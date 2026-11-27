@@ -87,3 +87,39 @@ def test_reconcile_never_overrides_a_recorded_profile(lm):
     _ps(lm, ["vllm-4gpu", "vllm-embed"])
     lm.main.reconcile_state()
     assert lm.state["active_profile"] == "inference-pair-a"
+
+
+# Adapress on 2026-11-27: comfyui, rembg and label-studio run beside the
+# default stack, so the running set matched no profile exactly and nothing was
+# adopted. Every GPU profile was then refused as "Insufficient VRAM".
+ADAPRESS_PS = ["comfyui", "label-studio", "rembg", "vllm-4gpu", "vllm-embed",
+               "open-webui", "loadout-manager"]
+
+
+def test_reconcile_adopts_default_stack_beside_other_managed_services(lm):
+    _ps(lm, ADAPRESS_PS)
+    lm.main.reconcile_state()
+    # inference-4gpu-large (vllm-4gpu alone) also fits; the wider one wins.
+    assert lm.state["active_profile"] == "inference-4gpu"
+    assert lm.state["running_services"] == ["vllm-4gpu", "vllm-embed"]
+
+
+def test_reconcile_refuses_candidates_that_do_not_nest(lm):
+    # inference-4gpu and inference-pair-a both fit; neither contains the other.
+    _ps(lm, ["vllm-4gpu", "vllm-embed", "vllm-pair-a"])
+    lm.main.reconcile_state()
+    assert lm.state["active_profile"] is None
+
+
+def test_adopted_stack_is_not_refused_as_insufficient_vram(lm):
+    _ps(lm, ADAPRESS_PS)
+    lm.set_free(2.0)  # vllm-4gpu holds ~22 GB of each 24 GB card
+    lm.main.reconcile_state()
+    # Huihui is refused by the incompatibility gate (stop first), as designed,
+    # not by the VRAM gate counting vllm-4gpu's memory as unmanaged.
+    r = lm.activate(HUIHUI)
+    assert r.status_code == 409
+    assert "incompatible" in r.json()["detail"], r.text
+    # Restarting the adopted profile passes the VRAM gate.
+    r = lm.activate("inference-4gpu")
+    assert r.status_code == 200, r.text
