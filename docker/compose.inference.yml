@@ -241,8 +241,8 @@ services:
   # run FP8 through Marlin, which needs every shard to be a multiple of 64, and
   # on-load FP8 also converts linear_attn.in_proj_ba (2 x 48 value heads = 96;
   # 48 per GPU at TP=2), so loading failed on every split (2026-11-27). The
-  # published FP8 checkpoint keeps that layer in bf16; a pre-quantized copy of
-  # this finetune could do the same. 0.82 leaves ~2 GB on GPU1 for vllm-embed.
+  # published FP8 checkpoint keeps that layer in bf16, and so do the pre-quantized
+  # copies served by loadout "inference-huihui-fp8-dual" (vllm-huihui*-fp8 below). 0.82 leaves ~2 GB on GPU1 for vllm-embed.
   # Mounts the model dir directly (not a slot symlink) so the served name is fixed.
   vllm-huihui:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
@@ -296,8 +296,8 @@ services:
   # run FP8 through Marlin, which needs every shard to be a multiple of 64, and
   # on-load FP8 also converts linear_attn.in_proj_ba (2 x 48 value heads = 96;
   # 48 per GPU at TP=2), so loading failed on every split (2026-11-27). The
-  # published FP8 checkpoint keeps that layer in bf16; a pre-quantized copy of
-  # this finetune could do the same. 0.82 leaves ~2 GB on GPU1 for vllm-embed.
+  # published FP8 checkpoint keeps that layer in bf16, and so do the pre-quantized
+  # copies served by loadout "inference-huihui-fp8-dual" (vllm-huihui*-fp8 below). 0.82 leaves ~2 GB on GPU1 for vllm-embed.
   # Mounts the model dir directly (not a slot symlink) so the served name is fixed.
   vllm-huihui-coder:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
@@ -343,6 +343,103 @@ services:
               capabilities: [gpu]
     profiles:
       - huihui
+
+  # ── vLLM: huihui-qwen3.8-27b-coder390-abliterated FP8 [GPU0+GPU3, NVLink pair A] ──
+  # Loadout "inference-huihui-fp8-dual". Pre-quantized block FP8 copy made by
+  # scripts/convert-fp8-block.sh (same format and skipped layers as the official
+  # Qwen3.8-27B-FP8, so Marlin FP8 loads it on these A5500s; no --quantization
+  # flag: vLLM reads it from config.json). ~14.3 GiB weights per GPU at TP=2; 0.92 leaves a
+  # 184k-token KV cache, so the full 131,072 context fits.
+  # Same host port and served name as the bf16 service, so clients don't change.
+  # Measured 2026-11-28 on vLLM 0.23.0: ~41 tok/s decode (bf16 2x2: ~24).
+  vllm-huihui-coder-fp8:
+    image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
+    container_name: vllm-huihui-coder-fp8
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "8005:8000"
+    volumes:
+      - /data/models/vllm:/models
+      - /data/models/hf-cache:/root/.cache/huggingface
+      - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
+    environment:
+      # GPU selection handled by device_ids below (one NVLink pair).
+      - NCCL_P2P_LEVEL=NVL
+      - NCCL_SHM_DISABLE=0
+      - HF_HOME=/root/.cache/huggingface
+    command: >
+      /models/huihui-qwen3.8-27b-coder390-abliterated-fp8
+      --served-model-name huihui-qwen3.8-27b-coder390-abliterated
+      --tensor-parallel-size 2
+      --max-model-len 131072
+      --gpu-memory-utilization 0.92
+      --max-num-seqs 16
+      --enable-prefix-caching
+      --language-model-only
+      --enable-auto-tool-choice
+      --tool-call-parser qwen3_coder
+      --reasoning-parser qwen3
+      --host 0.0.0.0
+      --port 8000
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['0', '3']
+              capabilities: [gpu]
+    profiles:
+      - huihui-fp8
+
+  # ── vLLM: huihui-qwen3.8-27b-abliterated FP8 [GPU1+GPU2, NVLink pair B] ──
+  # Loadout "inference-huihui-fp8-dual". Pre-quantized block FP8 copy made by
+  # scripts/convert-fp8-block.sh (same format and skipped layers as the official
+  # Qwen3.8-27B-FP8, so Marlin FP8 loads it on these A5500s; no --quantization
+  # flag: vLLM reads it from config.json). ~14.3 GiB weights per GPU at TP=2. 0.84 leaves room
+  # for vllm-embed on GPU1; at 0.84 131,072 context needs 4.16 GiB KV but only
+  # 3.98 GiB is left, so the context is 98,304 (124k-token KV cache).
+  # Same host port and served name as the bf16 service, so clients don't change.
+  # Measured 2026-11-28 on vLLM 0.23.0: ~41 tok/s decode (bf16 2x2: ~24).
+  vllm-huihui-fp8:
+    image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
+    container_name: vllm-huihui-fp8
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "8004:8000"
+    volumes:
+      - /data/models/vllm:/models
+      - /data/models/hf-cache:/root/.cache/huggingface
+      - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
+    environment:
+      # GPU selection handled by device_ids below (one NVLink pair).
+      - NCCL_P2P_LEVEL=NVL
+      - NCCL_SHM_DISABLE=0
+      - HF_HOME=/root/.cache/huggingface
+    command: >
+      /models/huihui-qwen3.8-27b-abliterated-fp8
+      --served-model-name huihui-qwen3.8-27b-abliterated
+      --tensor-parallel-size 2
+      --max-model-len 98304
+      --gpu-memory-utilization 0.84
+      --max-num-seqs 16
+      --enable-prefix-caching
+      --language-model-only
+      --enable-auto-tool-choice
+      --tool-call-parser qwen3_coder
+      --reasoning-parser qwen3
+      --host 0.0.0.0
+      --port 8000
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['1', '2']
+              capabilities: [gpu]
+    profiles:
+      - huihui-fp8
 
 networks:
   default:

@@ -66,6 +66,8 @@ def test_vllm_urls_use_container_names_and_internal_port():
         "vllm-embed": "http://vllm-embed:8000",
         "vllm-huihui": "http://vllm-huihui:8000",
         "vllm-huihui-coder": "http://vllm-huihui-coder:8000",
+        "vllm-huihui-fp8": "http://vllm-huihui-fp8:8000",
+        "vllm-huihui-coder-fp8": "http://vllm-huihui-coder-fp8:8000",
     }
 
 
