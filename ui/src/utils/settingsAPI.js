@@ -144,7 +144,7 @@ export async function updateAllServices() {
       method: 'POST',
     });
     if (response.ok) return response; // Return response for streaming
-    throw new Error('Failed to update services');
+    throw new Error(await errorDetail(response, `Update failed: HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to update services:', error);
     throw error;
@@ -157,7 +157,7 @@ export async function rollbackService(serviceName) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to rollback service');
+    throw new Error(await errorDetail(response, `Rollback failed: HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to rollback service:', error);
     throw error;

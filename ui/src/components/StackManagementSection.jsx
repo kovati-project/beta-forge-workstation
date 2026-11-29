@@ -1,13 +1,15 @@
 import { useState, useEffect } from 'react';
 import { getStackImages, updateAllServices, rollbackService } from '../utils/settingsAPI';
+import { readSSE } from '../utils/sse';
 import './StackManagementSection.css';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
-  const [updateProgress, setUpdateProgress] = useState('');
+  const [updateLines, setUpdateLines] = useState([]);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   useEffect(() => {
     const loadImages = async () => {
@@ -22,23 +24,26 @@ export function StackManagementSection({ isAppliance }) {
     if (!window.confirm('Pull latest images and restart all services? Brief downtime.')) return;
 
     setUpdating(true);
-    setUpdateProgress('Starting update process...');
+    setUpdateLines(['Starting update process...']);
     setError(null);
+    setNotice(null);
 
     try {
       const response = await updateAllServices();
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value);
-        setUpdateProgress((prev) => prev + chunk);
+      // The stream is HTTP 200 once it starts; its last line says how it went.
+      const lines = await readSSE(response, (line) => setUpdateLines((prev) => [...prev, line]));
+      const last = lines[lines.length - 1];
+      if (last === undefined) {
+        setError('Update failed: the stream ended without a result');
+      } else if (last === 'Update complete') {
+        setNotice('Update complete.');
+      } else if (last.startsWith('Update finished with')) {
+        setError(last);
+      } else {
+        setError(`Update did not finish: ${last}`);
       }
 
-      // Reload images after update
+      // Reload images, whatever the outcome: some services may have been updated
       const data = await getStackImages();
       setImages(data.images || []);
     } catch (err) {
@@ -51,8 +56,11 @@ export function StackManagementSection({ isAppliance }) {
   const handleRollback = async (serviceName) => {
     if (!window.confirm(`Roll back ${serviceName}?`)) return;
 
+    setError(null);
+    setNotice(null);
     try {
-      await rollbackService(serviceName);
+      const result = await rollbackService(serviceName);
+      setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)}).`);
       const data = await getStackImages();
       setImages(data.images || []);
     } catch (err) {
@@ -80,6 +88,7 @@ export function StackManagementSection({ isAppliance }) {
   return (
     <div className="stack-section">
       {error && <div className="error-banner">{error}</div>}
+      {notice && <div className="success-banner">{notice}</div>}
 
       <button
         className="update-all-btn"
@@ -89,9 +98,9 @@ export function StackManagementSection({ isAppliance }) {
         {updating ? '⟳ Updating all services...' : 'Update All Services'}
       </button>
 
-      {updating && (
+      {updateLines.length > 0 && (
         <div className="update-progress">
-          <pre>{updateProgress}</pre>
+          <pre>{updateLines.join('\n')}</pre>
         </div>
       )}
 

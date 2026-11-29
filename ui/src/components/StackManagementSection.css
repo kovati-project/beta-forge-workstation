@@ -29,6 +29,15 @@
   font-size: 9px;
 }
 
+.success-banner {
+  background-color: rgba(0, 255, 100, 0.1);
+  border: 1px solid var(--green);
+  border-radius: 4px;
+  padding: 8px;
+  color: var(--green);
+  font-size: 9px;
+}
+
 .update-all-btn {
   background-color: rgba(0, 255, 100, 0.1);
   border: 1px solid var(--green);
