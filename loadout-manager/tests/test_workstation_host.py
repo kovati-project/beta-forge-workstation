@@ -29,10 +29,14 @@ def test_env_example_defines_workstation_host():
     assert re.search(r"^WORKSTATION_HOST=\S+", text, re.M)
 
 
-def test_grafana_root_url_follows_workstation_host():
+def test_grafana_root_url_is_the_caddy_sub_path():
+    # Grafana used to advertise http://<WORKSTATION_HOST>:3001/ (#51). It is served
+    # under the ai.local Caddy site now (FR-13), the same literal name the
+    # Caddyfile uses, so the public URL and Caddy's prefix must agree.
     doc = yaml.safe_load((REPO / "docker" / "compose.monitoring.yml").read_text(encoding="utf-8"))
     env = dict(e.split("=", 1) for e in doc["services"]["grafana"]["environment"])
-    assert env["GF_SERVER_ROOT_URL"] == f"http://{DEFAULT}:3001/"
+    assert env["GF_SERVER_ROOT_URL"] == "https://ai.local/grafana/"
+    assert env["GF_SERVER_SERVE_FROM_SUB_PATH"] == "true"
 
 
 def test_service_compose_calls_pass_the_env_file(monkeypatch, tmp_path):

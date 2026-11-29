@@ -10,6 +10,11 @@
 #   bash scripts/init-secrets.sh --render-postgres-init
 #                                                      only render init.sql from
 #                                                      docker/.env (no new secrets)
+#   bash scripts/init-secrets.sh --ensure-webhook-token
+#                                                      only add ALERTMANAGER_WEBHOOK_TOKEN
+#                                                      to an existing docker/.env if it is
+#                                                      missing or empty (nothing else is
+#                                                      touched); then recreate alertmanager
 #
 # Writes:  docker/.env          (loaded automatically by all compose files)
 #          configs/authentik/.env  (legacy path — Authentik deploy script reads it)
@@ -53,11 +58,13 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"
 FORCE=0
 RENDER_ONLY=0
 RENDER_SEARXNG=0
+ENSURE_WEBHOOK=0
 for arg in "$@"; do
     case "$arg" in
         --force)                FORCE=1 ;;
         --render-postgres-init) RENDER_ONLY=1 ;;
         --render-searxng)       RENDER_SEARXNG=1 ;;
+        --ensure-webhook-token) ENSURE_WEBHOOK=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -218,7 +225,43 @@ render_searxng_settings() {
     log "$dst rendered from template (base_url host: ${WORKSTATION_HOST})"
 }
 
+# Upgrade path for hosts whose docker/.env predates ALERTMANAGER_WEBHOOK_TOKEN (#161):
+# add just that key, keep every other line byte-for-byte, never print the value.
+ensure_webhook_token() {
+    local key=ALERTMANAGER_WEBHOOK_TOKEN
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    if [[ -n "$(read_env_value "$ENV_FILE" "$key")" ]]; then
+        log "$key already set in $ENV_FILE - leaving it"
+        return 0
+    fi
+    local token
+    token=$(openssl rand -hex 16)
+    if grep -qE "^${key}=" "$ENV_FILE"; then
+        # Present but empty: fill it in. Write through the same inode (cat >), not
+        # mv/sed -i: loadout-manager bind-mounts this single file.
+        local tmp
+        tmp=$(umask 077; mktemp)
+        sed -E "s|^${key}=.*\$|${key}=${token}|" "$ENV_FILE" > "$tmp"
+        cat "$tmp" > "$ENV_FILE"
+        rm -f "$tmp"
+    else
+        [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE"
+        printf '%s=%s\n' "$key" "$token" >> "$ENV_FILE"
+    fi
+    log "$key generated and written to $ENV_FILE"
+    warn "Recreate alertmanager to pick it up:"
+    warn "  docker compose -f docker/compose.monitoring.yml up -d alertmanager"
+    warn "loadout-manager reads docker/.env per request: no restart needed."
+}
+
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
+if (( ENSURE_WEBHOOK )); then
+    ensure_webhook_token
+    exit $?
+fi
 if (( RENDER_SEARXNG )); then
     render_searxng_settings
     exit $?
@@ -299,6 +342,8 @@ WEBUI_SECRET_KEY=$(gen64)
 DIFY_SECRET_KEY=$(gen64)
 DIFY_DB_PASSWORD=$(gen32)
 GF_ADMIN_PASSWORD=$(gen32)
+# Bearer secret Alertmanager sends to loadout-manager's /api/alerts/webhook (#161)
+ALERTMANAGER_WEBHOOK_TOKEN=$(gen32)
 MINIO_ROOT_PASSWORD=$(gen32)
 POSTGRES_ADMIN_PASSWORD=$(gen32)
 LANGFUSE_DB_PASSWORD=$(gen32)
@@ -339,6 +384,7 @@ WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
 DIFY_SECRET_KEY=${DIFY_SECRET_KEY}
 DIFY_DB_PASSWORD=${DIFY_DB_PASSWORD}
 GF_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
+ALERTMANAGER_WEBHOOK_TOKEN=${ALERTMANAGER_WEBHOOK_TOKEN}
 MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
 POSTGRES_ADMIN_PASSWORD=${POSTGRES_ADMIN_PASSWORD}
 LANGFUSE_DB_PASSWORD=${LANGFUSE_DB_PASSWORD}

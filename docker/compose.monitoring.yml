@@ -25,6 +25,13 @@ services:
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=90d'
       - '--web.enable-lifecycle'
+      # Served behind Caddy at https://ai.local/prometheus/ with the prefix stripped:
+      # the external URL makes Prometheus write the prefix into its redirects and
+      # links; route-prefix=/ keeps /-/healthy, /metrics and the API at the root for
+      # healthchecks, Grafana and scrapes. Direct :9091 works at /query (its bare
+      # `/` redirects to the prefixed URL). docs/runbooks/caddy-subpaths.md
+      - '--web.external-url=https://ai.local/prometheus/'
+      - '--web.route-prefix=/'
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
       interval: 30s
@@ -48,7 +55,11 @@ services:
     environment:
       - GF_SECURITY_ADMIN_USER=admin
       - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
-      - GF_SERVER_ROOT_URL=http://${WORKSTATION_HOST:-10.10.10.2}:3001/
+      # Served behind Caddy at https://ai.local/grafana/ (Caddy does NOT strip the
+      # prefix: Grafana serves from the sub path itself). Direct :3001 redirects there.
+      # docs/runbooks/caddy-subpaths.md
+      - GF_SERVER_ROOT_URL=https://ai.local/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_INSTALL_PLUGINS=grafana-piechart-panel,grafana-worldmap-panel
     depends_on:
@@ -149,10 +160,21 @@ services:
     volumes:
       - ../configs/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml
       - alertmanager-data:/alertmanager
+    environment:
+      # Bearer secret for the loadout-manager webhook (configs/prometheus/alertmanager.yml
+      # http_config). Alertmanager cannot read env vars from its config, so the
+      # entrypoint below copies it into the file the config points at. Empty =
+      # webhook auth not set up yet (loadout-manager then accepts unauthenticated posts).
+      - ALERTMANAGER_WEBHOOK_TOKEN=${ALERTMANAGER_WEBHOOK_TOKEN:-}
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - '--config.file=/etc/alertmanager/alertmanager.yml'
-      - '--storage.path=/alertmanager'
-      - '--web.listen-address=:9093'
+      - |
+        umask 077
+        printf '%s' "$$ALERTMANAGER_WEBHOOK_TOKEN" > /tmp/webhook-token
+        exec /bin/alertmanager \
+          --config.file=/etc/alertmanager/alertmanager.yml \
+          --storage.path=/alertmanager \
+          --web.listen-address=:9093
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9093/-/healthy"]
       interval: 30s

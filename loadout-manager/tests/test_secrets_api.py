@@ -297,7 +297,9 @@ def test_managed_secret_consumers_exist_in_compose():
         for compose_file, service in spec["recreate"]:
             doc = yaml.safe_load((REPO / "docker" / compose_file).read_text(encoding="utf-8"))
             assert service in doc["services"], (key, compose_file, service)
-            assert f"${{{key}}}" in str(doc["services"][service]), (key, service)
+            text = str(doc["services"][service])
+            # `${KEY:-}` where an empty value is valid (an upgrade without the key)
+            assert f"${{{key}}}" in text or f"${{{key}:-}}" in text, (key, service)
 
 
 def test_deployed_container_points_env_file_at_a_writable_env():

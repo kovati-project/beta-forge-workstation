@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from . import access
 from .activity import log_event
 
 logger = logging.getLogger(__name__)
@@ -260,9 +261,24 @@ async def get_alert_history() -> Dict:
     return {"alerts": history()}
 
 
-@router.post("/alerts/webhook")
+def require_webhook_token(request: Request) -> None:
+    """Dependency: 401 unless the bearer secret matches (once one is configured).
+
+    A dependency, so it runs before the body is parsed: an unauthenticated
+    caller learns nothing from payload validation errors."""
+    if not access.webhook_authorized(request):
+        logger.warning("401 alerts webhook from %s: missing or wrong bearer token",
+                       request.client.host if request.client else "?")
+        raise HTTPException(status_code=401, detail="Invalid or missing webhook token",
+                            headers={"WWW-Authenticate": "Bearer"})
+
+
+@router.post("/alerts/webhook", dependencies=[Depends(require_webhook_token)])
 async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
-    """Alertmanager webhook receiver (payload version 4)."""
+    """Alertmanager webhook receiver (payload version 4).
+
+    Needs ``Authorization: Bearer $ALERTMANAGER_WEBHOOK_TOKEN`` once that is set
+    (api/access.py webhook_authorized); open until then."""
     if payload.version != "4":
         logger.warning("Alertmanager webhook payload version %s (expected 4)", payload.version)
     return {"status": "ok", "recorded": record_webhook(payload)}

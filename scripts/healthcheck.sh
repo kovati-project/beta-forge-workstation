@@ -216,9 +216,9 @@ else
     echo -e "  ${YELLOW}◇${NC} Label Studio (not running)"
 fi
 
-if curl -sf http://localhost:8888 &>/dev/null; then
-    # Unauthenticated / redirects to /lab or the login page (302)
-    check_service "JupyterLab" "http://localhost:8888" "200|302"
+if curl -sf http://localhost:8888/jupyter/login &>/dev/null; then
+    # base_url=/jupyter (compose.training.yml): / is a 404; the login page is a 200
+    check_service "JupyterLab" "http://localhost:8888/jupyter/login" "200|302"
 else
     echo -e "  ${YELLOW}◇${NC} JupyterLab (not running)"
 fi

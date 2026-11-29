@@ -154,6 +154,9 @@ services:
       - NVIDIA_VISIBLE_DEVICES=0
       - JUPYTER_ENABLE_LAB=yes
       - JUPYTER_TOKEN=${JUPYTER_TOKEN:-changeme}
+      # Served behind Caddy at https://ai.local/jupyter/ (Caddy keeps the prefix). The
+      # direct port moves to http://<host>:8888/jupyter/ with it: `/` is a 404 now.
+      - NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter
     deploy:
       resources:
         reservations:

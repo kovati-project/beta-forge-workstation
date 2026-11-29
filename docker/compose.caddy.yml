@@ -36,9 +36,14 @@ services:
       - caddy-config:/config
       - /var/log/caddy:/var/log/caddy
     networks:
-      - ai-auth
-      - ai-workstation
-      - ai-loadout
+      ai-auth:
+      ai-workstation:
+      ai-loadout:
+        # Fixed address: loadout-manager trusts the X-Authentik-Username / -Groups
+        # headers only from exactly this IP (LOADOUT_TRUSTED_PROXIES defaults to it,
+        # api/access.py). Must lie inside the ai-loadout subnet pinned in
+        # compose.loadout.yml (LOADOUT_NET_SUBNET), and not be its gateway (.1).
+        ipv4_address: ${CADDY_LOADOUT_IP:-172.29.250.254}
     healthcheck:
       # :80 redirects to HTTPS and there is no cert for localhost, so probe the admin API
       # (bound to 127.0.0.1 only; busybox resolves localhost to ::1 first)

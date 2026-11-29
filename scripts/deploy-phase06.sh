@@ -8,6 +8,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 export REPO_ROOT
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/loadout-network.sh
+source "$REPO_ROOT/scripts/lib/loadout-network.sh"
 LM_DIR="$REPO_ROOT/loadout-manager"
 
 echo "=== Phase 06: Loadout Manager Deploy ==="
@@ -43,6 +45,9 @@ echo "  ✓ Image built"
 
 echo "[4/4] Starting loadout manager..."
 remove_orphan loadout-manager ai-loadout-mgr
+# ai-loadout has a pinned subnet now (#161): stop here, before anything is stopped,
+# if the network on this host still has the old one.
+check_loadout_network || exit 1
 # compose.loadout.yml joins the external ai-workstation network (Alertmanager
 # reaches the alert webhook over it); create it if this runs before deploy-all.
 docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
