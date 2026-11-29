@@ -35,7 +35,11 @@ export function ServiceGroup({ group, onToggleService }) {
       {expanded && (
         <div className="service-group-content">
           {groupServices.length === 0 ? (
-            <div className="group-empty">No services in this group</div>
+            <div className="group-empty">
+              {state.servicesLoaded
+                ? 'No services in this group'
+                : state.servicesError ? 'Services could not be loaded' : 'Loading services…'}
+            </div>
           ) : (
             groupServices.map((service) => (
               <ServiceCard

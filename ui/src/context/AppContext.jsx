@@ -15,6 +15,9 @@ const initialState = {
   whisper: null,             // what the last switch did to whisper-stt (see utils/whisperNotice.js); null = left alone
   switchTarget: null,        // { name, since, confirmed } for a switch this UI started
   services: {},              // { [name]: { status, port, gpus, uptime, cpu, mem } }
+  servicesLoaded: false,     // bool — GET /api/services has answered at least once
+  servicesError: null,       // string | null — why the last GET /api/services failed (cleared by the next good poll)
+  statusError: null,         // string | null — why the last GET /status failed (cleared by the next good poll)
   alertCount: 0,             // int — drives Monitor badge
   systemMode: 'workstation', // 'workstation' | 'appliance'
 };
@@ -57,6 +60,7 @@ export function appReducer(state, action) {
 
       return {
         ...state,
+        statusError: null,
         activeProfile: activeProfile !== undefined ? activeProfile : state.activeProfile,
         switching,
         switchTarget,
@@ -87,7 +91,16 @@ export function appReducer(state, action) {
       return {
         ...state,
         services: services || state.services,
+        servicesLoaded: services ? true : state.servicesLoaded,
+        servicesError: services ? null : state.servicesError,
       };
+    }
+    // A failed poll keeps the last list (if any) and records why; the next good poll clears it.
+    case 'SET_SERVICES_ERROR': {
+      return state.servicesError === action.payload ? state : { ...state, servicesError: action.payload };
+    }
+    case 'SET_STATUS_ERROR': {
+      return state.statusError === action.payload ? state : { ...state, statusError: action.payload };
     }
     case 'SET_ALERT_COUNT': {
       return {
@@ -124,6 +137,14 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SET_SERVICES', payload: data });
   }, []);
 
+  const setServicesError = useCallback((message) => {
+    dispatch({ type: 'SET_SERVICES_ERROR', payload: message });
+  }, []);
+
+  const setStatusError = useCallback((message) => {
+    dispatch({ type: 'SET_STATUS_ERROR', payload: message });
+  }, []);
+
   const setAlertCount = useCallback((count) => {
     dispatch({ type: 'SET_ALERT_COUNT', payload: count });
   }, []);
@@ -145,6 +166,8 @@ export function AppProvider({ children }) {
     dispatch,
     setGpuStatus,
     setServices,
+    setServicesError,
+    setStatusError,
     setAlertCount,
     setSystemMode,
     setLastSwitched,

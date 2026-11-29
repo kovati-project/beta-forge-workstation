@@ -12,6 +12,14 @@
   min-height: 140px;
 }
 
+.service-grid-notice {
+  grid-column: 1 / -1;
+}
+
+.service-grid-notice:empty {
+  display: none;
+}
+
 .service-grid-empty {
   grid-column: 1 / -1;
   font-size: 10px;

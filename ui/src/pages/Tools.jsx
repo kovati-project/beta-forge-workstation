@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { ServiceGroup } from '../components/ServiceGroup';
+import { ServicesNotice } from '../components/ServicesNotice';
 import { SERVICE_GROUPS } from '../utils/serviceRegistry';
 import './Tools.css';
 
@@ -66,6 +67,8 @@ export function Tools() {
           {SERVICE_GROUPS.length} groups · {totalServices} services
         </span>
       </div>
+
+      <ServicesNotice />
 
       {error && (
         <div className="tools-error">

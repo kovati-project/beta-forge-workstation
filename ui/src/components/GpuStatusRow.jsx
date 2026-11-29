@@ -1,5 +1,6 @@
 import { useApp } from '../context/AppContext';
 import { GpuCard } from './GpuCard';
+import { Unavailable } from './Unavailable';
 import './GpuStatusRow.css';
 
 export function GpuStatusRow() {
@@ -11,6 +12,9 @@ export function GpuStatusRow() {
   if (hasGpus) {
     return (
       <div className="gpu-status-row">
+        {state.statusError && (
+          <Unavailable what="GPU status refresh" reason={`${state.statusError}. The cards show the last reading received.`} />
+        )}
         {state.gpus.map((gpu) => (
           <GpuCard key={gpu.index} gpu={gpu} activeProfile={state.activeProfile} />
         ))}
@@ -18,8 +22,11 @@ export function GpuStatusRow() {
     );
   }
 
-  if (telemetry && telemetry.available === false) {
-    const message = telemetry.error || 'NVML could not be read';
+  // GET /status itself failed and nothing has been received yet: the skeleton would
+  // look like "still loading" forever. Retried on the next poll.
+  const failure = !telemetry && state.statusError;
+  if ((telemetry && telemetry.available === false) || failure) {
+    const message = failure ? `GET /status failed: ${state.statusError}` : (telemetry.error || 'NVML could not be read');
     return (
       <div className="gpu-status-row">
         {Array.from({ length: 4 }).map((_, i) => (
