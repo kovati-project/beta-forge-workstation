@@ -1,0 +1,106 @@
+"""
+FR-04 / issue #122 - the /schedule routes must be reachable when a UI build
+(static/index.html) is present, and scheduled runs must not fail silently.
+
+The StaticFiles mount at "/" swallows any route registered after it, so the
+mount has to be the last registration. The UI-present app is built by importing
+a second copy of main.py while a dummy static/index.html exists.
+"""
+
+import asyncio
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from test_vram_gate import _run_one_scheduler_pass
+
+
+@pytest.fixture
+def ui_client(main_module):
+    static = Path(main_module.__file__).parent / "static"
+    index = static / "index.html"
+    assert not index.exists(), "refusing to clobber a real UI build"
+    created_dir = not static.exists()
+    static.mkdir(exist_ok=True)
+    index.write_text("<html><body>dummy-ui</body></html>")
+    try:
+        spec = importlib.util.spec_from_file_location("main_with_ui", main_module.__file__)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["main_with_ui"] = mod
+        spec.loader.exec_module(mod)
+        yield TestClient(mod.app), mod
+    finally:
+        sys.modules.pop("main_with_ui", None)
+        index.unlink()
+        if created_dir:
+            static.rmdir()
+
+
+def test_schedule_routes_work_with_ui_build_present(ui_client, monkeypatch, tmp_path):
+    client, mod = ui_client
+    monkeypatch.setattr(mod, "SCHEDULE_PATH", tmp_path / "schedule.json")
+    monkeypatch.setattr(mod, "schedule", [])
+
+    assert client.get("/schedule").status_code == 200
+
+    r = client.post("/schedule", json={"profile": "idle", "time": "03:00"})
+    assert r.status_code == 200, r.text
+    entry_id = r.json()["id"]
+    assert [e["id"] for e in client.get("/schedule").json()["schedule"]] == [entry_id]
+
+    assert client.delete(f"/schedule/{entry_id}").status_code == 200
+    assert client.get("/schedule").json()["schedule"] == []
+
+
+def test_ui_is_still_served_at_root(ui_client):
+    client, _ = ui_client
+    r = client.get("/")
+    assert r.status_code == 200 and "dummy-ui" in r.text
+    assert client.get("/health").status_code == 200
+
+
+# -- Refused scheduled runs are recorded, not silently "fired" ----------------
+
+@pytest.mark.anyio
+async def test_refused_scheduled_run_is_marked_failed_with_reason(lm, monkeypatch):
+    lm.set_free(1)  # training-lora-text cannot fit
+    await _run_one_scheduler_pass(lm, monkeypatch, "training-lora-text")
+    entry = lm.main.schedule[0]
+    assert entry["last_status"] == "failed"
+    assert entry["last_error"]
+    assert lm.docker.calls == []
+
+
+@pytest.mark.anyio
+async def test_accepted_scheduled_run_is_marked_fired(lm, monkeypatch):
+    await _run_one_scheduler_pass(lm, monkeypatch, "training-lora-text")
+    entry = lm.main.schedule[0]
+    assert entry["last_status"] == "fired" and entry["last_error"] is None
+
+
+@pytest.mark.anyio
+async def test_switch_task_is_referenced_until_done(lm, monkeypatch):
+    await _run_one_scheduler_pass(lm, monkeypatch, "training-lora-text")
+    await asyncio.sleep(0)
+    assert lm.main._switch_tasks == set()  # discarded by the done-callback
+
+
+# -- last_error is cleared when a new switch starts ---------------------------
+
+@pytest.mark.anyio
+async def test_new_switch_clears_stale_last_error(lm, monkeypatch):
+    lm.state["last_error"] = "stale failure from an earlier switch"
+    seen = []
+    orig = lm.main.broadcast_state
+
+    async def spy():
+        seen.append(lm.state["last_error"])
+        await orig()
+
+    monkeypatch.setattr(lm.main, "broadcast_state", spy)
+    assert lm.main._claim_switch()
+    await lm.main.do_switch("idle")
+    assert seen[0] is None
