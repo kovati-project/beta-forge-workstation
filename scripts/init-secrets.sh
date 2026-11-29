@@ -249,7 +249,7 @@ ensure_mcp_token() {
     fi
     printf '%s' "$content" > "$ENV_FILE"
     log "MCP_AUTH_TOKEN generated and written to $ENV_FILE"
-    warn "Recreate the consumers so they pick it up: mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
+    warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
 
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
@@ -335,7 +335,7 @@ WEBUI_SECRET_KEY=$(gen64)
 # its own key in /data/n8n/config on first start. Injecting an env var causes
 # mismatch failures if the var ever changes after first init.
 DIFY_SECRET_KEY=$(gen64)
-# Bearer token for mcp-fetch and mcp-code-exec (#138); sent by loadout-manager
+# Bearer token for the four MCP servers (#138, #164); sent by loadout-manager
 # and Open WebUI. `--ensure-mcp-token` adds it to an existing docker/.env.
 MCP_AUTH_TOKEN=$(gen64)
 DIFY_DB_PASSWORD=$(gen32)

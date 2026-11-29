@@ -1,5 +1,6 @@
 """
-Entry point of mcp-fetch: ``mcp-proxy`` with bearer-token auth in front (#138).
+Entry point of mcp-fetch and mcp-filesystem: ``mcp-proxy`` with bearer-token
+auth in front (#138, #164).
 
 mcp-proxy 0.14.0 has no server-side auth option. It builds one Starlette app in
 ``mcp_proxy.mcp_server.run_mcp_server``, so this swaps that module's

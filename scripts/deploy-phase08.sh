@@ -28,7 +28,7 @@ echo "  ✓ n8n files and MCP sandbox directories ready"
 
 # ── 3. Start agentic services ─────────────────────────────────────────────────
 echo "[3/4] Starting agentic services..."
-# mcp-fetch and mcp-code-exec refuse to start without MCP_AUTH_TOKEN (#138).
+# All four MCP servers refuse to start without MCP_AUTH_TOKEN (#138, #164).
 # Hosts set up before that need one added to docker/.env; no-op when set.
 bash "$REPO_ROOT/scripts/init-secrets.sh" --ensure-mcp-token
 # mcp-code-exec is behind the "code-exec" compose profile until the sandbox
@@ -68,9 +68,9 @@ echo "=== Deploy complete ==="
 echo ""
 echo "Services deployed (${READY}/${#SERVICES[@]}):"
 echo "  n8n              → http://${WORKSTATION_HOST}:5678"
-echo "  MCP filesystem   → :3100/mcp (streamable HTTP)"
+echo "  MCP filesystem   → mcp-filesystem:3100/mcp (Docker network only, bearer token)"
 echo "  MCP fetch        → mcp-fetch:3103/mcp (Docker network only, bearer token)"
-echo "  MCP browser      → :3101/mcp"
+echo "  MCP browser      → mcp-browser:3101/mcp (Docker network only, bearer token)"
 echo "  MCP code-exec    → mcp-code-exec:3102/mcp (Docker network only, bearer token)"
 echo ""
 echo "Next steps:"
