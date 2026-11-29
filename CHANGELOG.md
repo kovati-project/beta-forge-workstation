@@ -18,9 +18,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 - Monitor page layout (#198): tabs Overview (Hotspots, Resource history with a 1h/4h/8h/12h/24h selector that is remembered across reloads, and live Monitors tiles), Alerts (active alerts in full plus history), Logs and Traces. The tab is in the URL (`#/monitor/logs`). The active-alerts banner is a one-line summary that links to the Alerts tab.
 - `GET /api/metrics/gpu` no longer returns `vram_history` (the 30-minute in-memory VRAM sparkline, only filled while the page was open); use `/api/metrics/gpu/history`. `GET /api/metrics/system` now also returns `cpu_cores`, the per-core load for the CPU heatmap.
+- UI: a loadout switch that stopped whisper-stt for its VRAM now shows a notice on the Dashboard's active-loadout card and the Loadout page (`/status` `whisper`: stopped, restarted, or left stopped, with GPU and amount). A switch that stops whisper and then fails or aborts now reports `left_stopped` ("the switch failed, so whisper was not restarted") instead of staying at `stopped`.
+- UI: the Monitor page has an "Alert Channels" panel: which email/webhook channels are configured (settings only, no secrets), the last delivery result, and a "Send test" button. Read-only; the channels stay configured in `docker/.env`.
 - UI: a backup run that skipped items (a source not present, a database container not running) is shown as "completed with N skipped" with the list, not as plain success, on the Backups page and the Resources storage tab. `/api/backup/history` runs carry a new `skipped` list and `/api/backup/config` `last_backup` gains `skipped` and `failed`; `status` is unchanged.
 - UI: the setup wizard's network step shows the server's error (for example a 400 for a bad jumpbox IP) instead of staying silently on the form. Deleting a dataset file or vector collection and re-embedding show the server's `detail` instead of a fixed message.
-
 - `GET /api/metrics/containers` now returns `{"available": true, "containers": [...]}` (or `{"available": false, "reason": ...}` when Prometheus cannot be queried) instead of a bare list. `cpu_percent` comes from cAdvisor, `restarts` and `oom_killed` from Docker, and each is `null` when its source did not answer; they used to be hard-coded `0`, `0` and `false`. The Monitor container table shows a dash for `null`.
 
 ### Fixed

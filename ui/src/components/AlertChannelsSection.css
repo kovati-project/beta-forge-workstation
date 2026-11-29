@@ -1,0 +1,84 @@
+.alert-channels-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 10px;
+  color: var(--text2);
+}
+
+.alert-channels-note {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.alert-channels-note code {
+  font-family: 'JetBrains Mono', monospace;
+  color: var(--cyan);
+}
+
+.alert-channels-meta {
+  color: var(--text3);
+}
+
+.alert-channels-list,
+.alert-channels-result-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alert-channel {
+  background-color: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.alert-channel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-channel-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.alert-channel-summary {
+  word-break: break-word;
+}
+
+.alert-channels-section .alert-channel-error,
+.alert-channels-section .failed {
+  color: var(--red);
+}
+
+.alert-channels-section .ok {
+  color: var(--green);
+}
+
+.alert-channel-last {
+  font-size: 9px;
+  word-break: break-word;
+}
+
+.alert-channels-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.alert-channels-hint {
+  color: var(--text3);
+}
+
+.alert-channels-result {
+  word-break: break-word;
+}

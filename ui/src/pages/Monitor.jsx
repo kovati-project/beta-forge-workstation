@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import { Panel } from '../components/Panel';
 import { AlertSummary } from '../components/AlertSummary';
 import { ActiveAlertsList } from '../components/ActiveAlertsList';
+import { AlertChannelsSection } from '../components/AlertChannelsSection';
 import { AlertHistorySection } from '../components/AlertHistorySection';
 import { Hotspots } from '../components/Hotspots';
 import { LLMTracesSection } from '../components/LLMTracesSection';
@@ -107,6 +108,9 @@ export function Monitor() {
           </Panel>
           <Panel title="Alert history">
             <AlertHistorySection />
+          </Panel>
+          <Panel title="Alert channels">
+            <AlertChannelsSection />
           </Panel>
         </div>
       )}
