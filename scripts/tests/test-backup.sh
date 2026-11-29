@@ -237,6 +237,21 @@ check "has a manifest without FAILED" bash -c '[ -f "$1" ] && ! grep -q "## FAIL
 check "archived all 10 sources" [ "$(find "$RUN" -name '*.gz' | wc -l)" -eq 10 ]
 check "manifest does not list itself" bash -c '! grep -q "  MANIFEST.txt" "$1"' _ "$RUN/MANIFEST.txt"
 
+echo "backup.sh: Dify database gets a logical dump"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES ai-dify_dify-db-data" STUB_PG_RUNNING="postgres authentik-postgres dify-db" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "dify-db-dump.sql.gz exists" [ -s "$RUN/dify-db-dump.sql.gz" ]
+check "dump is a valid gzip of the container's dump" bash -c 'gzip -dc "$1" | grep -q "stub dump of dify-db"' _ "$RUN/dify-db-dump.sql.gz"
+check "dump is mode 600" [ "$(stat -c %a "$RUN/dify-db-dump.sql.gz")" = "600" ]
+echo "backup.sh: Dify database not running -> dump SKIPPED"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="postgres" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest SKIPPED line for dify-db-dump" grep -q "^SKIPPED dify-db-dump: container dify-db not running" "$RUN/MANIFEST.txt"
+
 echo "backup.sh: container-written archives belong to the invoking user"
 new_env
 stamp
@@ -373,21 +388,38 @@ check "archives training configs" [ -f "$RUN/training-configs.tar.gz" ]
 check "excludes .env from project configs" \
     bash -c '! tar tzf "$1" | grep -q "/\.env$"' _ "$RUN/project-configs.tar.gz"
 
-echo "backup.sh: several stale volumes, none in use -> SKIPPED, run succeeds"
+echo "backup.sh: several stale volumes, none in use, regenerable data -> SKIPPED, run succeeds"
 new_env
 make_old "$ROOT/20200101-000000"
 stamp
-STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
+STUB_VOLUMES="docker_grafana-data ai-monitoring_grafana-data ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
+STUB_VOLUMES_IN_USE="ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
 run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
 check "says Backup Complete" grep -q "Backup Complete" <<<"$OUT"
-check "warns about the stale volumes" grep -q "Several stale volumes match label-studio-data" <<<"$OUT"
-check "manifest has a SKIPPED line for label-studio" \
-    grep -q "^SKIPPED label-studio: several stale volumes" "$RUN/MANIFEST.txt"
+check "warns about the stale volumes" grep -q "Several stale volumes match grafana-data" <<<"$OUT"
+check "manifest has a SKIPPED line for grafana" \
+    grep -q "^SKIPPED grafana: several stale volumes" "$RUN/MANIFEST.txt"
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
-check "no label-studio archive" [ ! -e "$RUN/label-studio.tar.gz" ]
+check "no grafana archive" [ ! -e "$RUN/grafana.tar.gz" ]
 check "other volumes are still archived" [ -f "$RUN/qdrant.tar.gz" ]
 check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: several stale volumes, none in use, CORE data -> FAILED, exit 1"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+# After `docker compose down` nothing mounts any volume; qdrant has a leftover duplicate
+STUB_VOLUMES="docker_qdrant-data ai-storage_qdrant-data ai-storage_postgres-data" \
+STUB_VOLUMES_IN_USE="ai-storage_postgres-data" \
+run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "says Backup FAILED" grep -q "Backup FAILED" <<<"$OUT"
+check "error names the volume" grep -q "Several volumes match qdrant-data" <<<"$OUT"
+check "manifest FAILED lists qdrant" [ "$(manifest_failed)" = "qdrant" ]
+check "no qdrant archive" [ ! -e "$RUN/qdrant.tar.gz" ]
+check "other volumes are still archived" [ -f "$RUN/postgres.tar.gz" ]
+check "retention is skipped for a failed run" [ -e "$ROOT/20200101-000000" ]
 
 echo "backup.sh: several volumes, one in use -> that one is backed up"
 new_env
@@ -416,8 +448,12 @@ check "exits 0" [ "$RC" -eq 0 ]
 for n in minio loadout-manager openhands-state n8n-files caddy dify-db; do
     check "archives $n" [ -f "$RUN/$n.tar.gz" ]
 done
-check "minio archive excludes the backups bucket" \
+check "minio archive excludes the backups bucket (anchored)" \
     bash -c 'grep -q -- "--exclude=./backups" "$1"' _ "$WORK/docker-run$N.log"
+check "minio archive excludes the models bucket (anchored)" \
+    bash -c 'grep -q -- "--exclude=./models" "$1"' _ "$WORK/docker-run$N.log"
+check "no unanchored exclude (would drop nested dirs of that name)" \
+    bash -c '! grep -qE -- "--exclude=(backups|models)( |\$)" "$1"' _ "$WORK/docker-run$N.log"
 check "dify-storage (absent) is SKIPPED, not FAILED" \
     grep -q "^SKIPPED dify-storage: volume not found" "$RUN/MANIFEST.txt"
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
@@ -450,6 +486,20 @@ check "project-configs still excludes .env" \
 check "manifest documents the secrets file" grep -q "docker-env is a copy of docker/.env" "$RUN/MANIFEST.txt"
 check "docker-env is not uploaded to MinIO" \
     bash -c '[ ! -e "$1/local/backups/$(basename "$2")/docker-env" ] && [ -f "$1/local/backups/$(basename "$2")/project-configs.tar.gz" ]' _ "$WORK/minio$N" "$RUN"
+
+echo "backup.sh: docker-env stays owner-only with umask 000 and a world-writable BACKUP_ROOT"
+new_env
+make_repo
+chmod 777 "$ROOT"
+stamp
+( umask 000; BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+  check "exits 0" [ "$RC" -eq 0 ]
+  check "docker-env is mode 600" [ "$(stat -c %a "$RUN/docker-env")" = "600" ]
+  check "run directory is mode 700" [ "$(stat -c %a "$RUN")" = "700" ]
+  check "no file in the run is group/other accessible" bash -c '[ -z "$(find "$1" -type f -perm /077)" ]' _ "$RUN"
+  echo "$PASSES $FAILS" > "$WORK/counts$N" )
+read -r PASSES FAILS < "$WORK/counts$N"
+unset BACKUP_SH
 
 echo "backup.sh: missing docker/.env is SKIPPED"
 new_env
