@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import subprocess
@@ -22,15 +23,21 @@ from .envfile import read_env, set_env_values
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # docker/.env, bind-mounted read-write at /compose/.env (docker/compose.loadout.yml).
 ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
-SETUP_COMPLETE_FLAG = DATA_DIR / ".kovati-setup-complete"
+# Under /data/loadout-manager, the one data path compose.loadout.yml persists:
+# /data itself is not mounted, so a flag written beside it was lost whenever the
+# container was recreated and the wizard came back.
+SETUP_COMPLETE_FLAG = DATA_DIR / "loadout-manager" / ".kovati-setup-complete"
+# Where earlier versions wrote the flag. Still honoured (and copied to the
+# persisted path on first sight) so an install that finished the wizard does
+# not see it again after updating.
+LEGACY_SETUP_COMPLETE_FLAG = DATA_DIR / ".kovati-setup-complete"
 # Written by DELETE /setup/completion-flag: an explicit "run the wizard again"
 # that stops the status being derived from the host's state (cleared by /complete).
-# Under /data/loadout-manager, the one data path compose.loadout.yml persists:
-# /data itself is not mounted, so a marker beside the completion flag would be
-# lost when the container is recreated and the status would silently flip back.
+# Same directory as the completion flag, for the same reason.
 SETUP_RESET_FLAG = DATA_DIR / "loadout-manager" / ".kovati-setup-reset"
 # The loadout manager's persisted state (main.py STATE_PATH, same env var).
 STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/state.json"))
@@ -195,10 +202,16 @@ async def generate_secrets() -> Dict:
         raise HTTPException(status_code=500, detail=f"Secret generation failed: {e}")
 
 
+# Unchanged by the completion flag's move: it used to be derived from the flag's
+# directory, so it is pinned here. NOTE it is not under a path compose persists
+# either; see the PR notes.
+WIREGUARD_DIR = DATA_DIR / "wireguard"
+
+
 def _wg_key_file() -> Path:
-    """The WireGuard private key lives next to the completion flag (under
-    DATA_DIR), never in docker/.env, which several containers read."""
-    return SETUP_COMPLETE_FLAG.parent / "wireguard" / "private.key"
+    """The WireGuard private key lives under DATA_DIR, never in docker/.env,
+    which several containers read."""
+    return WIREGUARD_DIR / "private.key"
 
 
 def _run_wg(args: List[str], stdin: str = None) -> str:
@@ -461,11 +474,28 @@ def _has_profile_state() -> bool:
     return isinstance(saved, dict) and bool(saved.get("active_profile") or saved.get("last_switched"))
 
 
+def _completion_flag_present() -> bool:
+    """The completion flag, at its persisted path or (older versions) beside /data.
+    A flag found only at the old path is copied to the persisted one so it
+    survives the next container recreate; failing to copy is not an error."""
+    if SETUP_COMPLETE_FLAG.exists():
+        return True
+    if LEGACY_SETUP_COMPLETE_FLAG.exists():
+        try:
+            SETUP_COMPLETE_FLAG.parent.mkdir(parents=True, exist_ok=True)
+            SETUP_COMPLETE_FLAG.write_text("")
+        except OSError as e:
+            logger.warning("Could not copy the setup completion flag to %s: %s",
+                           SETUP_COMPLETE_FLAG, e)
+        return True
+    return False
+
+
 def _setup_state() -> tuple:
     """(complete, source). The flag file wins; otherwise a host configured by
     scripts counts as complete when docker/.env has every generated secret and
     a profile has been activated, unless the wizard was explicitly reset."""
-    if SETUP_COMPLETE_FLAG.exists():
+    if _completion_flag_present():
         return True, "flag"
     if _reset_flag().exists():
         return False, "reset"
@@ -505,8 +535,10 @@ async def get_setup_status() -> Dict:
 async def delete_completion_flag() -> Dict:
     """Delete completion flag to allow re-run."""
     try:
-        if SETUP_COMPLETE_FLAG.exists():
-            SETUP_COMPLETE_FLAG.unlink()
+        # Both: a flag left at the old path would bring the wizard's "complete"
+        # back through the fallback.
+        SETUP_COMPLETE_FLAG.unlink(missing_ok=True)
+        LEGACY_SETUP_COMPLETE_FLAG.unlink(missing_ok=True)
         _reset_flag().parent.mkdir(parents=True, exist_ok=True)
         _reset_flag().write_text("")
         return {"status": "deleted"}
