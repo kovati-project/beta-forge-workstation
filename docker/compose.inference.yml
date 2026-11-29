@@ -133,7 +133,7 @@ services:
   #                 all-reduce stays on NVLink (custom all-reduce on); only the
   #                 pipeline hand-off between the pairs crosses PCIe.
   #   8192          --max-num-batched-tokens: bigger prefill chunks.
-  #   0.82          leaves ~4 GB per GPU: whisper-stt shares GPU0, vllm-embed
+  #   0.82          leaves ~4 GB per GPU: whisper-stt sits on GPU2 (WHISPER_GPU), vllm-embed
   #                 GPU1, and CUDA graphs are allocated outside this budget.
   #   parsers       qwen3_coder emits structured (also streamed) tool calls for
   #                 Copilot agent mode, Continue and OpenHands; qwen3 splits the

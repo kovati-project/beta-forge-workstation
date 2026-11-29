@@ -100,11 +100,13 @@ READ_METHODS = {"GET", "HEAD"}
 OPEN_PATHS = {"/health", "/metrics", "/api/alerts/webhook"}
 # Read-only GET/HEAD the dashboard polls or the setup wizard needs before any
 # credential exists. Nothing here returns secrets, file contents or logs.
+# (GET /api/alerts, the active-alert list, is deliberately NOT here: it needs a key
+# or a sign-in, like the rest of the alert API; only the Alertmanager webhook is open.)
 OPEN_READ_PATHS = {
     "/status", "/loadouts",
     "/api/setup/status", "/api/auth/status",
     "/api/metrics/gpu", "/api/metrics/system", "/api/metrics/containers",
-    "/api/services", "/api/activity", "/api/alerts", "/api/training/status",
+    "/api/services", "/api/activity", "/api/training/status",
 }
 # POST that guards itself (loopback + no keys yet): api/keys.py bootstrap_api_key.
 BOOTSTRAP_PATH = "/api/keys/bootstrap"

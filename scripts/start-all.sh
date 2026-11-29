@@ -29,12 +29,21 @@ export REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
+source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
     log_error "Docker is not running"
     exit 1
 fi
+
+# ── Pre-flight: MCP_AUTH_TOKEN ───────────────────────────────────────────────
+# The MCP servers refuse to start without it (#138) and restart-loop; open-webui
+# also takes it. A docker/.env that predates it gets one added (nothing else is
+# changed, an existing token is never rotated). Fail fast, before any stack is
+# touched, if that is not possible.
+log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."
+ensure_mcp_token || exit 1
 
 # ── Pre-flight: storage directories ──────────────────────────────────────────
 log_step "Pre-flight: ensuring storage directories exist..."
@@ -253,7 +262,15 @@ fi
 start_service "Web UI (Open WebUI, SearXNG)" "compose.webui.yml" || exit 1
 log_step "Starting agentic services (n8n, MCP servers)..."
 # --force-recreate on n8n ensures the volume binding change (named→bind) takes effect
-$COMPOSE -f "$BASE/compose.agentic.yml" up -d --force-recreate n8n mcp-filesystem mcp-fetch mcp-browser || echo "Agentic services failed (optional)"
+# A failure here is reported and makes the final exit non-zero (#188), but the
+# remaining stacks are still started: n8n and the MCP servers are not a
+# prerequisite of the web UI, codegen or voice.
+if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d --force-recreate n8n mcp-filesystem mcp-fetch mcp-browser; then
+    log_error "Agentic services (n8n, MCP servers) failed to start; continuing with the other stacks"
+    log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
+    AGENTIC_FAILED=1
+    START_FAILED=1
+fi
 log_step "Starting code generation services (OpenHands)..."
 $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
 sleep 3
@@ -293,6 +310,7 @@ fi
 echo ""
 log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
+    [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
     log_error "Startup finished with errors (see above)."
     exit 1
 fi

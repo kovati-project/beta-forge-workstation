@@ -8,6 +8,11 @@
 #                           exist; GPU services are never started or recreated
 #   Scripts changed       → logged (takes effect on next run)
 #
+# Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
+# (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
+# #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
+# and the run exits non-zero.
+#
 # GPU services (vLLM, training, studio, whisper) belong to the loadout-manager.
 # A bare `docker compose up -d` on their stacks would start services on top of
 # the loadout that is serving and evict or OOM it (#123), so this script leaves
@@ -18,6 +23,12 @@
 #
 # Exits non-zero if any step failed; the failures are listed at the end.
 #
+# The last commit whose changes were applied without a failure is recorded in
+# scripts/.last-applied-commit (gitignored; override with UPDATE_STATE_FILE).
+# Changes are detected from that commit, not only from what `git pull` just
+# fetched, so a run that failed (or a manual `git pull` after it) is retried by
+# the next run instead of reporting "Already up to date".
+#
 # Usage: bash scripts/update.sh
 
 set -euo pipefail
@@ -27,6 +38,7 @@ REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
+source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -68,18 +80,41 @@ BEFORE=$(git rev-parse HEAD)
 git pull
 AFTER=$(git rev-parse HEAD)
 
-if [[ "$BEFORE" == "$AFTER" ]]; then
+# Last commit applied without failures (#188). Empty when there is none yet or
+# it is no longer in the repository; then only this pull's changes count.
+STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
+APPLIED=""
+if [[ -r "$STATE_FILE" ]]; then
+    APPLIED=$(head -n1 "$STATE_FILE" | tr -d '[:space:]')
+    if [[ -n "$APPLIED" ]] && ! git cat-file -e "${APPLIED}^{commit}" 2>/dev/null; then
+        warn "$STATE_FILE names a commit that is not in this repository; ignoring it"
+        APPLIED=""
+    fi
+fi
+
+if [[ "$BEFORE" == "$AFTER" && ( -z "$APPLIED" || "$APPLIED" == "$AFTER" ) ]]; then
     log "Already up to date ($(git rev-parse --short HEAD))"
+    echo "$AFTER" > "$STATE_FILE" 2>/dev/null || true
     echo ""
     echo "Nothing to do."
     exit 0
 fi
 
-log "Updated: $(git rev-parse --short "$BEFORE")..$(git rev-parse --short "$AFTER")"
+# Changes are taken from the last applied commit when that is older than the
+# one this run started from: the earlier run failed or was cut short.
+FROM="$BEFORE"
+if [[ -n "$APPLIED" && "$APPLIED" != "$AFTER" ]]; then
+    FROM="$APPLIED"
+    if [[ "$APPLIED" != "$BEFORE" ]]; then
+        warn "The last run did not finish cleanly; retrying everything since $(git rev-parse --short "$APPLIED")"
+    fi
+fi
+
+log "Updated: $(git rev-parse --short "$FROM")..$(git rev-parse --short "$AFTER")"
 echo ""
 
 # ── 2. Detect what changed ────────────────────────────────────────────────────
-CHANGED=$(git diff --name-only "$BEFORE" "$AFTER")
+CHANGED=$(git diff --name-only "$FROM" "$AFTER")
 
 UI_CHANGED=false
 PYTHON_CHANGED=false
@@ -117,6 +152,18 @@ fi
 # Drops a leftover N8N_ENCRYPTION_KEY line, but never deletes n8n's own key
 # file /data/n8n/config (the only copy of the key its credentials use; #134).
 n8n_retire_env_key "$REPO_ROOT/docker/.env"
+
+# ── 4b. Pre-flight: MCP_AUTH_TOKEN (#174) ────────────────────────────────────
+# The MCP servers (compose.agentic.yml) refuse to start without it and open-webui
+# (compose.webui.yml) sends it, so a docker/.env that predates it gets one added
+# (idempotent; nothing else changes and an existing token is never rotated).
+# If that is not possible, those two stacks are NOT recreated below (they would
+# restart-loop); everything else still updates and the run exits non-zero.
+MCP_TOKEN_OK=true
+if ! ensure_mcp_token; then
+    MCP_TOKEN_OK=false
+    fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
+fi
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
 if $UI_CHANGED || $PYTHON_CHANGED; then
@@ -161,6 +208,10 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
 
         if [[ "$compose_file" == compose.loadout.yml ]]; then
             continue   # handled by deploy-ui.sh above
+        fi
+        if ! $MCP_TOKEN_OK && [[ "$compose_file" == compose.agentic.yml || "$compose_file" == compose.webui.yml ]]; then
+            warn "$compose_file: skipped, MCP_AUTH_TOKEN is not set (see the error above)"
+            continue
         fi
 
         if ! existing=$(existing_services "$full"); then
@@ -258,9 +309,15 @@ if [[ ${#FAILURES[@]} -gt 0 ]]; then
     echo ""
     for f in "${FAILURES[@]}"; do err "$f"; done
     echo ""
+    # No record yet: remember where this run started, so the next run retries it
+    # instead of reporting "Already up to date" (an existing record is kept).
+    [[ -e "$STATE_FILE" ]] || echo "$FROM" > "$STATE_FILE" 2>/dev/null || true
     log "Commit: $(git log --oneline -1)"
+    log "Not recorded as applied: run scripts/update.sh again after fixing the above; it retries these changes."
     exit 1
 fi
+# Everything up to AFTER is applied: the next run starts from here.
+echo "$AFTER" > "$STATE_FILE" || warn "could not write $STATE_FILE; the next run will not know this one succeeded"
 echo -e "${GREEN}╔══════════════════════════════════════╗${NC}"
 echo -e "${GREEN}║           Update complete            ║${NC}"
 echo -e "${GREEN}╚══════════════════════════════════════╝${NC}"

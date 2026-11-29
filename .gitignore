@@ -39,3 +39,6 @@ loadout-manager/static/*
 
 # Deploy stamp written by sync-and-deploy.ps1 (removed after each sync)
 scripts/.deployed-commit
+
+# Last commit update.sh applied without failures (retry state)
+scripts/.last-applied-commit

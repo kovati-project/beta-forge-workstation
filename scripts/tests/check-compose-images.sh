@@ -10,6 +10,9 @@
 # and the check fails if one of them starts resolving again so the list cannot
 # go stale.
 #
+# Images with no tag, :latest, :main or a latest-*/*-latest tag fail (#135);
+# built images such as loadout-manager:latest are exempt.
+#
 # Usage: bash scripts/tests/check-compose-images.sh
 # Exit:  0 all resolve (or known broken), 1 a new unresolvable image or a stale
 #        KNOWN_BROKEN entry
@@ -40,6 +43,16 @@ mapfile -t BUILT < <(list_images | awk '$1 == 1 { print $2 }' | sort -u)
 mapfile -t IMAGES < <(list_images | awk '$1 == 0 { print $2 }' | sort -u)
 
 fail=0
+# Mutable tags (none, :latest, :main, latest-*, *-latest) float under a stateful
+# service and get pulled by `update-system.sh images` (#135)
+for img in "${IMAGES[@]}"; do
+    name="${img##*/}"
+    tag="${name#*:}"
+    if [ "$tag" = "$name" ] || [[ "$tag" == main || "$tag" == latest || "$tag" == latest-* || "$tag" == *-latest ]]; then
+        echo "FAIL    $img (mutable tag; pin a released version, see docker/.env.example)"
+        fail=1
+    fi
+done
 for img in "${BUILT[@]}"; do echo "skip    $img (built locally)"; done
 for img in "${IMAGES[@]}"; do
     if [[ "$img" == *'$'* ]]; then echo "FAIL    $img (unresolved variable)"; fail=1; continue; fi
