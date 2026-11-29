@@ -102,6 +102,31 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
 # profile (the ModelsTab "Restart Service" button: same VRAM footprint, already
 # admitted by the gates), and then with the switch slot held so a switch cannot
 # run underneath it. Anything else is refused and pointed at /activate.
+#
+# One exception: services in VRAM_GATED_SERVICES (whisper-stt) belong to no
+# profile and are controlled here directly. Stop is always allowed (it only
+# frees VRAM); start is allowed when NVML shows room for the service's
+# footprint on its GPU(s), checked with the switch slot held.
+
+def _env_gb(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if value <= 0:
+        logger.warning("Ignoring invalid %s=%r; using %g", name, raw, default)
+        return default
+    return value
+
+
+# UI service name -> GiB of VRAM it needs free on each of its GPUs
+# (config.GPU_ASSIGNMENT) to be started. whisper-stt: faster-whisper large-v3 at
+# int8_float16 is ~1.6 GB plus working memory (compose.voice.yml); 2 GB is an
+# estimate, not a measurement. Override with WHISPER_VRAM_GB.
+VRAM_GATED_SERVICES: Dict[str, float] = {"whisper-stt": _env_gb("WHISPER_VRAM_GB", 2.0)}
 
 _compose_gpu_cache: tuple = (None, frozenset())
 
@@ -191,6 +216,53 @@ def _gpu_gate(name: str):
                     + f". {hint}."))
     if not lm._claim_switch():
         raise HTTPException(status_code=409, detail="Profile switch in progress")
+    return lm
+
+
+def _vram_refusal(name: str, telemetry: Dict) -> Optional[str]:
+    """Why ``name`` cannot start for lack of VRAM, or None. Fails closed: GPUs
+    that cannot be read are a refusal, not a pass."""
+    need = VRAM_GATED_SERVICES[name]
+    wanted = sorted(GPU_ASSIGNMENT.get(name, []))
+    if not telemetry.get("available"):
+        return (f"Cannot verify VRAM for {name}: GPU telemetry unavailable "
+                f"({telemetry.get('error')})")
+    by_index = {g["index"]: g for g in telemetry["gpus"]}
+    missing = [i for i in wanted if i not in by_index]
+    if missing:
+        return f"GPU(s) {missing} used by {name} are not visible"
+    short = [(i, by_index[i]["vram_free_gb"]) for i in wanted
+             if by_index[i]["vram_free_gb"] < need]
+    if short:
+        detail = ", ".join(f"GPU{i} {free:.1f}GB free" for i, free in short)
+        return (f"Insufficient VRAM for {name}: {detail}, {need:g}GB needed. "
+                f"The active loadout leaves no room; switch to a smaller one "
+                f"(POST /activate/<profile>) or stop it first")
+    return None
+
+
+async def _vram_gate(name: str):
+    """Start gate for a VRAM_GATED_SERVICES member. Claims the switch slot (a
+    switch cannot run underneath the start, nor start while one runs), then
+    refuses with 409 unless the GPU has room. Returns the main module for
+    _release_gate. An already-running container passes: it holds its VRAM
+    already, so free memory says nothing about it."""
+    lm = _loadout_main()
+    if lm is None:
+        raise HTTPException(status_code=503, detail="Loadout state unavailable; cannot verify GPU safety")
+    if not lm._claim_switch():
+        raise HTTPException(status_code=409, detail="Profile switch in progress")
+    try:
+        existing = _sdk_find(SERVICE_MAP[name])
+        if existing is not None and existing.status == "running":
+            return lm
+        telemetry = await asyncio.to_thread(lm.get_gpu_telemetry)
+        reason = _vram_refusal(name, telemetry)
+        if reason:
+            raise HTTPException(status_code=409, detail=reason)
+    except BaseException:
+        _release_gate(lm)
+        raise
     return lm
 
 
@@ -308,12 +380,13 @@ def _sdk_find(docker_name: str):
 async def start_service(name: str) -> Dict:
     """Start a service via Docker SDK (fast, no path-resolution issues).
     Falls back to docker compose only when the container doesn't exist yet.
-    GPU services are refused unless they belong to the active profile."""
+    GPU services are refused unless they belong to the active profile
+    (whisper-stt: unless its GPU has room)."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = _gpu_gate(name)
+    gate = await _vram_gate(name) if name in VRAM_GATED_SERVICES else _gpu_gate(name)
     try:
         return await _start(name)
     finally:
@@ -395,12 +468,12 @@ async def _start(name: str) -> Dict:
 @router.post("/services/{name}/stop")
 async def stop_service(name: str) -> Dict:
     """Stop a service via Docker SDK. GPU services are refused unless they
-    belong to the active profile."""
+    belong to the active profile; whisper-stt is always stoppable."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = _gpu_gate(name)
+    gate = None if name in VRAM_GATED_SERVICES else _gpu_gate(name)
     try:
         return await _stop(name)
     finally:
@@ -423,8 +496,10 @@ async def _stop(name: str) -> Dict:
 
 
 # Upper bound for ?n= (the UI's "Max"). Larger values are rejected with 400, not
-# clamped, so a caller never silently gets less than it asked for.
-MAX_LOG_LINES = 100000
+# clamped, so a caller never silently gets less than it asked for. 20000 keeps a
+# request to a few MB: the Docker log is buffered whole, decoded and split.
+# ui/src/components/ServiceCard.jsx offers the same number as "Max".
+MAX_LOG_LINES = 20000
 
 
 @router.get("/services/{name}/logs")

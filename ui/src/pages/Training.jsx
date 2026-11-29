@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import { useApp } from '../context/AppContext';
 import { useTrainingStatus } from '../hooks/useTraining';
 import { TrainingModeSelector } from '../components/TrainingModeSelector';
 import { TextLoRAWorkflow } from '../components/TextLoRAWorkflow';

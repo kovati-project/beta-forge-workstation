@@ -5,6 +5,7 @@ caps n, and can return a text/plain attachment.
 """
 
 import threading
+from pathlib import Path
 from collections import namedtuple
 from types import SimpleNamespace
 
@@ -47,17 +48,26 @@ def test_logs_runs_in_a_worker_thread(logs_api):
 
 
 def test_logs_n_at_the_cap_is_accepted(logs_api):
-    r = logs_api.client.get("/api/services/vllm-a/logs", params={"n": 100000})
+    r = logs_api.client.get("/api/services/vllm-a/logs", params={"n": 20000})
     assert r.status_code == 200
-    assert logs_api.container.calls == [100000]
+    assert logs_api.container.calls == [20000]
 
 
-@pytest.mark.parametrize("n", [100001, 10**9, 0, -1])
+@pytest.mark.parametrize("n", [20001, 100000, 10**9, 0, -1])
 def test_logs_n_out_of_range_is_400_and_never_reaches_docker(logs_api, n):
     r = logs_api.client.get("/api/services/vllm-a/logs", params={"n": n})
     assert r.status_code == 400
-    assert "100000" in r.json()["detail"]
+    assert "20000" in r.json()["detail"]
     assert logs_api.container.calls == []
+
+
+def test_ui_max_log_option_matches_the_backend_cap(logs_api):
+    """ServiceCard's "Max" export option must not exceed what the API accepts."""
+    import re
+    jsx = (Path(__file__).resolve().parents[2] / "ui/src/components/ServiceCard.jsx").read_text()
+    m = re.search(r"value:\s*(\d+),\s*label:\s*'Max \((\d+)\)'", jsx)
+    assert m, "Max option not found in ServiceCard.jsx"
+    assert int(m.group(1)) == int(m.group(2)) == logs_api.services.MAX_LOG_LINES
 
 
 def test_logs_download_is_a_plain_text_attachment(logs_api):
