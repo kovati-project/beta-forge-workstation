@@ -53,7 +53,8 @@ profiles:
 
   # huihui-ai Qwen3.8-27B finetunes, one per loadout, each on all four GPUs in
   # bf16 with vllm-4gpu's TP=2 x PP=2 layout (FP8 on load cannot run on these
-  # A5500s; see compose.inference.yml). Base on port 8004, Coder390 on 8005;
+  # A5500s; see compose.inference.yml). Base on port 8014, Coder390 on 8015 (8004/8005
+  # belong to the FP8 loadout, which shares these GPUs);
   # served names are fixed (no slot symlinks). 0.82 per card plus vllm-embed
   # 0.08 on GPU1, as inference-4gpu.
   inference-huihui-4gpu:
@@ -90,8 +91,9 @@ profiles:
 
   # Both huihui-ai finetunes at once, as pre-quantized block FP8 copies (made by
   # scripts/convert-fp8-block.sh; see docs/runbooks/fp8-block-conversion.md),
-  # one per NVLink pair. Same host ports and served names as the bf16 loadouts
-  # (base 8004, Coder390 8005), so clients don't change. Coder390 on pair A
+  # one per NVLink pair. Host ports 8004 (base) and 8005 (Coder390) are the ones
+  # clients use; the bf16 loadouts moved to 8014/8015 so the two can never collide
+  # on a port (FR-16, #130). Coder390 on pair A
   # (0.92, 131k context); base on pair B at 0.84 beside vllm-embed (98k context).
   inference-huihui-fp8-dual:
     description: "Huihui Qwen3.8-27B + Coder390 abliterated (FP8), one per NVLink pair, plus embeddings"

@@ -51,9 +51,10 @@ PORT_MAP = {
     "vllm-pair-b": 8001,
     "vllm-4gpu": 8002,
     "vllm-embed": 8003,
-    "vllm-huihui": 8004,
-    "vllm-huihui-coder": 8005,
-    # FP8 loadout reuses the bf16 host ports; the loadouts are mutually exclusive.
+    # bf16 Huihui (loadouts inference-huihui-*-4gpu) sits on 8014/8015 so it can
+    # never collide with the FP8 pair, which owns 8004/8005 (FR-16, #130).
+    "vllm-huihui": 8014,
+    "vllm-huihui-coder": 8015,
     "vllm-huihui-fp8": 8004,
     "vllm-huihui-coder-fp8": 8005,
     "open-webui": 3000,

@@ -244,13 +244,17 @@ services:
   # published FP8 checkpoint keeps that layer in bf16, and so do the pre-quantized
   # copies served by loadout "inference-huihui-fp8-dual" (vllm-huihui*-fp8 below). 0.82 leaves ~2 GB on GPU1 for vllm-embed.
   # Mounts the model dir directly (not a slot symlink) so the served name is fixed.
+  # Host port 8014, NOT 8004: 8004/8005 belong to the FP8 pair below, which uses
+  # the same GPUs. Distinct ports mean the two loadouts can never fight over a
+  # port (FR-16, #130); the GPU overlap is blocked by incompatible_with in
+  # loadout-manager/profiles.yaml, and tests/test_huihui_and_reconcile.py checks both.
   vllm-huihui:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
     container_name: vllm-huihui
     restart: unless-stopped
     ipc: host
     ports:
-      - "8004:8000"
+      - "8014:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -299,13 +303,14 @@ services:
   # published FP8 checkpoint keeps that layer in bf16, and so do the pre-quantized
   # copies served by loadout "inference-huihui-fp8-dual" (vllm-huihui*-fp8 below). 0.82 leaves ~2 GB on GPU1 for vllm-embed.
   # Mounts the model dir directly (not a slot symlink) so the served name is fixed.
+  # Host port 8015, NOT 8005 (see vllm-huihui above).
   vllm-huihui-coder:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
     container_name: vllm-huihui-coder
     restart: unless-stopped
     ipc: host
     ports:
-      - "8005:8000"
+      - "8015:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -350,7 +355,7 @@ services:
   # Qwen3.8-27B-FP8, so Marlin FP8 loads it on these A5500s; no --quantization
   # flag: vLLM reads it from config.json). ~14.3 GiB weights per GPU at TP=2; 0.92 leaves a
   # 184k-token KV cache, so the full 131,072 context fits.
-  # Same host port and served name as the bf16 service, so clients don't change.
+  # Owns host port 8005 (the bf16 vllm-huihui-coder moved to 8015); served name unchanged.
   # Measured 2026-11-28 on vLLM 0.23.0: ~41 tok/s decode (bf16 2x2: ~24).
   vllm-huihui-coder-fp8:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
@@ -399,7 +404,7 @@ services:
   # flag: vLLM reads it from config.json). ~14.3 GiB weights per GPU at TP=2. 0.84 leaves room
   # for vllm-embed on GPU1; at 0.84 131,072 context needs 4.16 GiB KV but only
   # 3.98 GiB is left, so the context is 98,304 (124k-token KV cache).
-  # Same host port and served name as the bf16 service, so clients don't change.
+  # Owns host port 8004 (the bf16 vllm-huihui moved to 8014); served name unchanged.
   # Measured 2026-11-28 on vLLM 0.23.0: ~41 tok/s decode (bf16 2x2: ~24).
   vllm-huihui-fp8:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}

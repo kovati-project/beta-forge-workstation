@@ -133,9 +133,20 @@ Then switch the loadout manager back to the profile you want.
 
 The two Huihui FP8 copies have their own loadout, next to the BF16 ones:
 `vllm-huihui-coder-fp8` on GPU0+3 (port 8005) and `vllm-huihui-fp8` on GPU1+2
-(port 8004), plus `vllm-embed`. They use the same host ports and served model
-names as the BF16 services, so clients (Copilot, Continue, Open WebUI) work
-with either loadout. Activate it from the loadout manager.
+(port 8004), plus `vllm-embed`. Activate it from the loadout manager.
+
+**Ports.** The FP8 pair owns host ports 8004 and 8005, the endpoints
+clients should use for Huihui. The BF16 services (`vllm-huihui`,
+`vllm-huihui-coder`; loadouts `inference-huihui-4gpu` and
+`inference-huihui-coder-4gpu`) are on 8014 and 8015. They use the same GPUs as
+the FP8 pair, so they had been on 8004/8005 as well, which would collide if
+both were started (#130, FR-16). Now they can't collide on a port, and the
+loadout manager refuses to activate one while the other is active
+(`incompatible_with`). Don't start both by hand with
+`docker compose --profile huihui --profile huihui-fp8`: the ports no longer
+clash, but the GPUs do, and the second container fails with out-of-memory.
+The served model names are the same in both, so clients only need the port
+changed to use the BF16 loadouts.
 
 For another converted model, copy one of those services in
 `docker/compose.inference.yml`: point it at the `-fp8` directory, and don't

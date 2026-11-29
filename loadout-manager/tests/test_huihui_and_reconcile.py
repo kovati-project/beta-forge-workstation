@@ -72,9 +72,57 @@ def test_fp8_services_are_known_to_the_service_maps(lm):
         assert config.COMPOSE_FILES[svc] == "compose.inference.yml"
         assert config.PORT_MAP[svc] == port
         assert config.VLLM_URLS[svc] == f"http://{svc}:8000"
-    # Same host ports as the bf16 services, so clients don't change.
-    assert config.PORT_MAP["vllm-huihui-coder-fp8"] == config.PORT_MAP["vllm-huihui-coder"]
-    assert config.PORT_MAP["vllm-huihui-fp8"] == config.PORT_MAP["vllm-huihui"]
+
+
+def test_bf16_and_fp8_huihui_never_share_a_host_port(lm):
+    """FR-16 (#130): the bf16 and FP8 services use the same GPUs, so they must
+    not also fight over ports. FP8 owns 8004/8005, bf16 sits on 8014/8015."""
+    import config
+    assert (config.PORT_MAP["vllm-huihui"], config.PORT_MAP["vllm-huihui-coder"]) == (8014, 8015)
+    assert (config.PORT_MAP["vllm-huihui-fp8"], config.PORT_MAP["vllm-huihui-coder-fp8"]) == (8004, 8005)
+
+
+def _compose_services():
+    import pathlib, yaml, config
+    return yaml.safe_load(
+        (pathlib.Path(config.DOCKER_DIR) / "compose.inference.yml").read_text())["services"]
+
+
+def test_no_two_inference_services_publish_the_same_host_port():
+    seen = {}
+    for name, svc in _compose_services().items():
+        for mapping in svc.get("ports", []):
+            host_port = str(mapping).split(":")[-2]
+            assert host_port not in seen, f"{name} and {seen[host_port]} both publish {host_port}"
+            seen[host_port] = name
+
+
+def test_compose_host_ports_match_port_map(lm):
+    import config
+    for name, svc in _compose_services().items():
+        if name in config.PORT_MAP and svc.get("ports"):
+            assert [str(svc["ports"][0]).split(":")[-2]] == [str(config.PORT_MAP[name])], name
+
+
+def test_services_sharing_a_gpu_across_profiles_are_in_incompatible_loadouts(lm):
+    """If two huihui services reserve the same GPU, no loadout may list both and
+    their owning loadouts must exclude each other (both directions)."""
+    compose = _compose_services()
+    huihui = [n for n in compose if n.startswith("vllm-huihui")]
+    owner = {}
+    for pname, p in lm.profiles.items():
+        for svc in p.get("services", []):
+            if svc in huihui:
+                owner[svc] = pname
+    assert set(owner) == set(huihui), "every huihui service must belong to a loadout"
+    gpus = {n: set(compose[n]["deploy"]["resources"]["reservations"]["devices"][0]["device_ids"])
+            for n in huihui}
+    for a in huihui:
+        for b in huihui:
+            if a < b and gpus[a] & gpus[b]:
+                assert owner[a] != owner[b], f"{a} and {b} share GPUs inside one loadout"
+                assert owner[b] in lm.profiles[owner[a]]["incompatible_with"], (a, b)
+                assert owner[a] in lm.profiles[owner[b]]["incompatible_with"], (a, b)
 
 
 def test_fp8_profile_matches_compose(lm):
@@ -91,11 +139,11 @@ def test_fp8_profile_matches_compose(lm):
         cmd = c["command"].split()
         assert cmd[0].endswith("-fp8") and "--quantization" not in cmd
         assert "--tensor-parallel-size" in cmd and cmd[cmd.index("--tensor-parallel-size") + 1] == "2"
-    # Each FP8 service keeps the bf16 service's served name and host port.
+    # Each FP8 service keeps the bf16 service's served name; host ports differ (FR-16).
     for fp8, bf16 in (("vllm-huihui-coder-fp8", "vllm-huihui-coder"), ("vllm-huihui-fp8", "vllm-huihui")):
         name = lambda s: compose[s]["command"].split()[compose[s]["command"].split().index("--served-model-name") + 1]
         assert name(fp8) == name(bf16)
-        assert compose[fp8]["ports"] == compose[bf16]["ports"]
+        assert compose[fp8]["ports"] != compose[bf16]["ports"]
 
 
 def test_reconcile_adopts_fp8_stack(lm):
