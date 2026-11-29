@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Shared helpers: ask the loadout-manager which GPU loadout is active, and
+# re-activate it. Scripts that start containers use this so they never put a
+# GPU service on top of the loadout that is serving (#123).
+#
+# Source of truth, in order:
+#   1. GET $LOADOUT_API/status          (the running manager; includes the
+#                                         profile it restored from state.json)
+#   2. $LOADOUT_STATE_FILE               (state.json, default
+#                                         /data/loadout-manager/state.json) when
+#                                         the manager is not reachable
+#
+# Env knobs:
+#   LOADOUT_API         default http://localhost:8800
+#   LOADOUT_STATE_FILE  default /data/loadout-manager/state.json
+#   LOADOUT_API_KEY     optional; sent as a Bearer token on POSTs (needed when
+#                       LOADOUT_REQUIRE_AUTH is on)
+#
+# Usage: source "$REPO_ROOT/scripts/lib/loadout-state.sh"
+#
+# The JSON is parsed with sed on purpose: no jq or python3 dependency. Both
+# /status (FastAPI) and state.json (json.dump) are flat enough for it.
+
+LOADOUT_API="${LOADOUT_API:-http://localhost:8800}"
+LOADOUT_STATE_FILE="${LOADOUT_STATE_FILE:-/data/loadout-manager/state.json}"
+
+# Set by loadout_read_state.
+LOADOUT_ACTIVE_PROFILE=""    # "" when none is set
+LOADOUT_RUNNING_SERVICES=""  # space-separated, from the same source
+LOADOUT_SWITCHING="false"    # "true" while the manager is mid-switch
+LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
+
+# _json_string <key>  (JSON on stdin) -> the string value, or nothing for null.
+_json_string() {
+    tr -d '\n' | sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p'
+}
+
+# _json_list <key>  (JSON on stdin) -> the string elements, space separated.
+_json_list() {
+    tr -d '\n' | sed -n 's/.*"'"$1"'": *\[\([^]]*\)\].*/\1/p' | tr ',' ' ' | tr -d '"' \
+        | sed 's/^ *//;s/ *$//;s/  */ /g'
+}
+
+# loadout_read_state: fill the LOADOUT_* variables. Returns 0 when either the
+# API or the state file could be read, 1 when neither could.
+loadout_read_state() {
+    LOADOUT_ACTIVE_PROFILE=""
+    LOADOUT_RUNNING_SERVICES=""
+    LOADOUT_SWITCHING="false"
+    LOADOUT_SOURCE=""
+    local body
+    if body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) && [[ -n "$body" ]]; then
+        LOADOUT_SOURCE="api"
+    elif [[ -r "$LOADOUT_STATE_FILE" ]]; then
+        body=$(cat "$LOADOUT_STATE_FILE")
+        LOADOUT_SOURCE="state-file"
+    else
+        return 1
+    fi
+    LOADOUT_ACTIVE_PROFILE=$(printf '%s' "$body" | _json_string active_profile)
+    LOADOUT_RUNNING_SERVICES=$(printf '%s' "$body" | _json_list running_services)
+    if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
+        LOADOUT_SWITCHING="true"
+    fi
+    return 0
+}
+
+# container_running <name>: is a container with exactly this name running?
+container_running() {
+    docker ps --format '{{.Names}}' | grep -qx -- "$1"
+}
+
+# loadout_activate <profile>: POST /activate/<profile>. The manager answers 409
+# with the reason when it refuses (incompatible profile, not enough VRAM, switch
+# in progress); that body is printed to stderr, never swallowed. Returns 0 only
+# on a 2xx answer.
+loadout_activate() {
+    local profile="$1" code body_file
+    local -a auth=()
+    [[ -n "${LOADOUT_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $LOADOUT_API_KEY")
+    body_file=$(mktemp)
+    code=$(curl -sS --max-time 30 -o "$body_file" -w '%{http_code}' -X POST \
+        ${auth[@]+"${auth[@]}"} "$LOADOUT_API/activate/$profile") || code="000"
+    if [[ "$code" == 2* ]]; then
+        rm -f "$body_file"
+        return 0
+    fi
+    echo "  POST /activate/$profile failed (HTTP $code): $(cat "$body_file" 2>/dev/null)" >&2
+    rm -f "$body_file"
+    return 1
+}

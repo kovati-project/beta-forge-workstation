@@ -2,6 +2,12 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 14 — Operations Runbook: Start All Services
 # Starts AI workstation services in correct dependency order
+#
+# GPU services are NOT started directly. The loadout-manager owns them, so this
+# script re-activates the loadout that was active when the box went down (from
+# the manager's /status, or its state.json), and starts nothing on the GPUs if
+# there is none (#123). If that loadout is already running it is left alone.
+#
 # Usage: bash scripts/start-all.sh
 
 set -e
@@ -20,6 +26,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="$(dirname "$SCRIPT_DIR")/docker"
 export REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -154,22 +161,51 @@ for i in {1..30}; do
     sleep 1
 done
 
-# 6. Activate default inference profile
-log_step "Activating default inference profile (Qwen3.8-27B on vLLM, all 4 GPUs)..."
-curl -sX POST http://localhost:8800/activate/inference-4gpu || {
-    log_error "Failed to activate default profile"
-}
-sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+# 6. Restore the persisted GPU loadout (never force a default one)
+# The manager restored active_profile from /data/loadout-manager/state.json when
+# it started; /status reports it. Fall back to the file if the API is unreadable.
+# Only GPU stacks are involved: no compose.inference/training/studio `up` here.
+GPU_NOTE=""
+if ! loadout_read_state; then
+    GPU_NOTE="loadout state unreadable (no /status, no $LOADOUT_STATE_FILE)"
+    log_step "No GPU loadout restored: $GPU_NOTE. Nothing started on the GPUs."
+elif [ "$LOADOUT_SWITCHING" = "true" ]; then
+    GPU_NOTE="a loadout switch is already in progress"
+    log_step "Loadout manager is mid-switch; leaving the GPUs alone."
+elif [ -z "$LOADOUT_ACTIVE_PROFILE" ]; then
+    GPU_NOTE="no active loadout recorded (source: $LOADOUT_SOURCE)"
+    log_step "No active loadout recorded; nothing started on the GPUs."
+    log_step "  Pick one in the UI (http://${WORKSTATION_HOST}:8800) or: curl -X POST $LOADOUT_API/activate/<profile>"
+elif [ "$LOADOUT_ACTIVE_PROFILE" = "idle" ]; then
+    GPU_NOTE="active loadout is 'idle'"
+    log_step "Active loadout is 'idle'; nothing started on the GPUs."
+else
+    all_up=true
+    for svc in $LOADOUT_RUNNING_SERVICES; do
+        container_running "$svc" || all_up=false
+    done
+    if [ -z "$LOADOUT_RUNNING_SERVICES" ]; then all_up=false; fi
+    if $all_up; then
+        GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' already running, left as is"
+        log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is already running ($LOADOUT_RUNNING_SERVICES); not restarting it."
+    else
+        log_step "Activating persisted loadout '$LOADOUT_ACTIVE_PROFILE' (source: $LOADOUT_SOURCE)..."
+        if loadout_activate "$LOADOUT_ACTIVE_PROFILE"; then
+            GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' activating (models keep loading in the background)"
+            sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+        else
+            log_error "Failed to activate '$LOADOUT_ACTIVE_PROFILE'; GPUs left idle"
+            GPU_NOTE="activating '$LOADOUT_ACTIVE_PROFILE' FAILED"
+            START_FAILED=1
+        fi
+    fi
+fi
 
-# 7. Start inference services (default stack: vllm-4gpu + vllm-embed)
-start_service "Inference services (vLLM Qwen3.8-27B + embeddings)" "compose.inference.yml" || exit 1
-sleep 5
-
-# 8. Start training services (if available)
+# 7. Training support services that do not use a GPU. Kohya, JupyterLab and the
+# trainers sit behind compose profiles and run only inside a training loadout.
 if [ -f "$BASE/compose.training.yml" ]; then
-    log_step "Starting training services (Kohya, Label Studio, JupyterLab)..."
-    $COMPOSE -f "$BASE/compose.training.yml" up -d --force-recreate kohya || true
-    $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio jupyterlab || true
+    log_step "Starting Label Studio (CPU)..."
+    $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio || log_error "Label Studio failed to start (optional)"
     sleep 3
 fi
 
@@ -183,9 +219,18 @@ $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services 
 sleep 3
 
 # 10. Start voice services
+# Piper is CPU. Whisper shares GPU0 with the vLLM loadout (it fits next to the
+# 4gpu loadout and not necessarily beside others), so it is only brought back if
+# its container already exists; start-all never creates it.
 if [ -f "$BASE/compose.voice.yml" ]; then
-    log_step "Starting voice services (Whisper, Piper)..."
-    $COMPOSE -f "$BASE/compose.voice.yml" up -d
+    voice_services="piper piper-openai"
+    if docker ps -a --format '{{.Names}}' | grep -qx whisper; then
+        voice_services="whisper $voice_services"
+    else
+        log_step "Whisper has no container yet; not creating it here (GPU0 is shared with the loadout)."
+    fi
+    log_step "Starting voice services ($voice_services)..."
+    $COMPOSE -f "$BASE/compose.voice.yml" up -d $voice_services || log_error "Voice services failed to start"
     sleep 2
 fi
 
@@ -206,4 +251,9 @@ elif [ -f "$HOME/ai-workstation/scripts/healthcheck.sh" ]; then
 fi
 
 echo ""
+log_step "GPU loadout: ${GPU_NOTE}"
+if [ "${START_FAILED:-0}" = "1" ]; then
+    log_error "Startup finished with errors (see above)."
+    exit 1
+fi
 log_step "Startup complete. Services may still be initializing — wait 30s before heavy use."
