@@ -34,6 +34,8 @@ services:
             - driver: nvidia
               device_ids: ['0']
               capabilities: [gpu]
+    profiles:
+      - comfyui
 
   # ── InvokeAI: professional studio UI ───────────────────────────────────────
   # Alternative to ComfyUI for canvas/inpainting workflows.

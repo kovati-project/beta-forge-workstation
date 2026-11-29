@@ -198,6 +198,8 @@ services:
             - driver: nvidia
               device_ids: ['0', '1', '2', '3']
               capabilities: [gpu]
+    profiles:
+      - 4gpu
 
   # ── vLLM: embeddings [GPU1, ~2 GB] ───────────────────────────────────────────
   # nomic-embed-text-v1.5 for Open WebUI RAG and Continue.dev codebase search.
@@ -233,6 +235,9 @@ services:
             - driver: nvidia
               device_ids: ['1']
               capabilities: [gpu]
+    profiles:
+      - embed
+      - 4gpu
 
   # ── vLLM: Huihui Qwen3.8-27B abliterated [GPU0, GPU3, NVLink bridge A] ──
   # Loadout "inference-huihui-4gpu" (2026-11-24). bf16 Qwen3.8-27B finetune

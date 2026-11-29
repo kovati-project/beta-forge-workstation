@@ -31,13 +31,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: syntax check
-        run: for f in scripts/backup.sh scripts/healthcheck.sh scripts/enable-gpu-persistence.sh configs/drivers/verify-drivers.sh scripts/update-system.sh scripts/tests/*.sh; do bash -n "$f"; done
+        run: for f in scripts/backup.sh scripts/healthcheck.sh scripts/enable-gpu-persistence.sh configs/drivers/verify-drivers.sh scripts/update-system.sh scripts/update.sh scripts/start-all.sh scripts/deploy-phase03.sh scripts/tests/*.sh scripts/lib/*.sh; do bash -n "$f"; done
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
       - run: bash scripts/tests/test-update-system-model-remove.sh
+      # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
+      # service on top of the running loadout.
+      - run: bash scripts/tests/test-gpu-safe-start.sh
+      # The GPU stacks must still parse, and a bare `up -d` must select no GPU
+      # service (every GPU service sits behind a compose profile).
+      - name: compose files parse; GPU stacks start nothing by default
+        run: |
+          for f in inference training studio; do docker compose -f docker/compose.$f.yml config -q; done
+          test -z "$(docker compose -f docker/compose.inference.yml config --services)"
+          test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
+          test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
 
   backup-restore-cycle:
     name: backup -> restore cycle (real docker, scratch volumes)

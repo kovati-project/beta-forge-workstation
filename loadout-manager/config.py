@@ -120,7 +120,13 @@ COMPOSE_SERVICE_NAME: dict[str, str] = {"redis": "redis"}
 
 # Services that are gated behind a compose profile — must pass --profile when starting
 SERVICE_PROFILES = {
-    # vllm-4gpu and vllm-embed are the default stack (no profile).
+    # Every GPU service is behind a compose profile (#123), so a bare
+    # `docker compose up -d` starts no GPU service. vllm-embed also belongs to
+    # the "4gpu" profile in the compose file.
+    "vllm-4gpu":   "4gpu",
+    "vllm-embed":  "embed",
+    "kohya":       "kohya",
+    "comfyui":     "comfyui",
     "vllm-pair-a": "pair-a",
     "vllm-pair-b": "pair-b",
     "vllm-huihui": "huihui",
