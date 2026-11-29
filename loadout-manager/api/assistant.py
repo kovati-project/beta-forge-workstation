@@ -1,0 +1,419 @@
+"""Loadout assistant: an LLM, reached over any OpenAI-compatible API, that can
+read, create and edit custom loadouts, and activate or stop loadouts when doing
+so cannot take down the model it runs on.
+
+Backend
+  Any OpenAI-compatible /v1 endpoint: the local vLLM servers (the default is
+  vllm-4gpu), another box on the LAN, or a hosted provider. Settings persist in
+  /data/loadout-manager/assistant.json (LOADOUT_ASSISTANT_CONFIG_PATH, mode
+  0600 because it may hold an API key). The key is never returned by the API.
+
+Scope (deliberately narrow until this has had some use)
+  Tools: list_loadouts, get_status, create_loadout, update_loadout,
+  activate_loadout, stop_loadouts. No delete, no other part of the stack.
+  Built-in loadouts (profiles.yaml) are read-only to it, as to everyone.
+
+Self-protection
+  Every switch and /stop runs stop_all_services(), which brings down ALL the
+  managed compose stacks, not only the outgoing loadout. So when the assistant's
+  backend is one of the managed services (any local vLLM in
+  compose.inference.yml), any switch would kill the assistant mid-conversation.
+  resolve_self() works out which managed service, if any, serves the configured
+  base_url; while there is one, activate_loadout and stop_loadouts are refused.
+  `runs_on` overrides the detection ("external" or a service name).
+
+The main app passes an `ops` object holding the real operations, so this module
+does not import main and the tool loop can be tested with fakes.
+"""
+
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import httpx
+
+try:
+    from config import VLLM_URLS
+except ImportError:
+    from ..config import VLLM_URLS
+
+logger = logging.getLogger(__name__)
+
+CONFIG_PATH = Path(os.environ.get("LOADOUT_ASSISTANT_CONFIG_PATH",
+                                  "/data/loadout-manager/assistant.json"))
+
+DEFAULTS = {
+    "base_url": os.environ.get("LOADOUT_ASSISTANT_BASE_URL",
+                               VLLM_URLS["vllm-4gpu"] + "/v1"),
+    "model": os.environ.get("LOADOUT_ASSISTANT_MODEL", ""),
+    "api_key": "",
+    "runs_on": "auto",
+    "timeout_s": 120,
+}
+MAX_STEPS = 8
+MAX_HISTORY = 40
+MAX_MESSAGE_CHARS = 8000
+
+# Hosts that mean "this workstation" as seen from the loadout-manager container.
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
+
+
+class AssistantUnavailable(RuntimeError):
+    """The model server could not be reached or returned an unusable reply."""
+
+
+class ToolRefused(RuntimeError):
+    """An operation the assistant asked for was refused; the message says why."""
+
+
+# ── Config ───────────────────────────────────────────────────────────────────
+
+def normalize_base_url(url: str) -> str:
+    url = (url or "").strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("base_url must be an http(s) URL, e.g. http://vllm-4gpu:8000/v1")
+    if parsed.path in ("", "/"):
+        url += "/v1"
+    return url
+
+
+def load_config(path: Optional[Path] = None) -> Dict:
+    path = path or CONFIG_PATH
+    cfg = dict(DEFAULTS)
+    try:
+        if path.exists():
+            saved = json.loads(path.read_text())
+            if isinstance(saved, dict):
+                cfg.update({k: v for k, v in saved.items() if k in DEFAULTS})
+    except Exception as e:
+        logger.warning(f"Ignoring unreadable assistant config {path}: {e}")
+    return cfg
+
+
+def save_config(update: Dict, valid_services: List[str],
+                path: Optional[Path] = None) -> Dict:
+    """Merge `update` into the stored config. api_key: omitted = keep,
+    "" = clear. Raises ValueError on a bad value."""
+    path = path or CONFIG_PATH
+    cfg = load_config(path)
+    unknown = set(update) - set(DEFAULTS)
+    if unknown:
+        raise ValueError(f"unknown setting(s) {sorted(unknown)}")
+    if "base_url" in update:
+        cfg["base_url"] = normalize_base_url(update["base_url"])
+    if "model" in update:
+        if not isinstance(update["model"], str) or len(update["model"]) > 200:
+            raise ValueError("model must be a string (empty = the server's first model)")
+        cfg["model"] = update["model"].strip()
+    if "api_key" in update and update["api_key"] is not None:
+        if not isinstance(update["api_key"], str):
+            raise ValueError("api_key must be a string")
+        cfg["api_key"] = update["api_key"].strip()
+    if "runs_on" in update:
+        if update["runs_on"] not in ["auto", "external", *valid_services]:
+            raise ValueError("runs_on must be 'auto', 'external' or a managed service name")
+        cfg["runs_on"] = update["runs_on"]
+    if "timeout_s" in update:
+        t = update["timeout_s"]
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not 5 <= t <= 600:
+            raise ValueError("timeout_s must be between 5 and 600")
+        cfg["timeout_s"] = t
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, path)
+    return cfg
+
+
+def public_config(cfg: Dict) -> Dict:
+    out = {k: v for k, v in cfg.items() if k != "api_key"}
+    out["api_key_set"] = bool(cfg.get("api_key"))
+    return out
+
+
+# ── Which managed service is the assistant running on? ───────────────────────
+
+def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
+    """{"service": name or None, "reason": how it was decided}.
+
+    `catalog` is custom_loadouts.compose_catalog() over the managed files."""
+    runs_on = cfg.get("runs_on", "auto")
+    if runs_on == "external":
+        return {"service": None, "reason": "runs_on is set to external"}
+    if runs_on != "auto":
+        return {"service": runs_on, "reason": "runs_on is set explicitly"}
+    parsed = urlparse(cfg.get("base_url") or "")
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    for name, entry in catalog.items():
+        if host in (name.lower(), str(entry.get("container_name", "")).lower()):
+            return {"service": name, "reason": f"{host} is the managed container {name}"}
+    local = set(_LOCAL_HOSTS)
+    if os.environ.get("WORKSTATION_HOST"):
+        local.add(os.environ["WORKSTATION_HOST"].lower())
+    if host in local:
+        for name, entry in catalog.items():
+            if port in entry.get("host_ports", []):
+                return {"service": name,
+                        "reason": f"port {port} on this host is published by {name}"}
+        return {"service": None,
+                "reason": f"{host}:{port} is local but not a managed service"}
+    return {"service": None, "reason": f"{host} is not a managed service"}
+
+
+def switch_refusal(self_info: Dict, catalog: Dict[str, Dict]) -> Optional[str]:
+    svc = self_info.get("service")
+    if not svc:
+        return None
+    files = sorted({e["compose_file"] for e in catalog.values()})
+    where = (catalog.get(svc) or {}).get("compose_file", "a managed compose file")
+    return (f"Refused: the assistant is served by '{svc}' ({where}). Every loadout "
+            f"switch or stop takes down all managed stacks ({', '.join(files)}), which "
+            f"would stop the assistant itself. Switch from the Loadouts page instead, "
+            f"or point the assistant at a server outside the managed stacks.")
+
+
+# ── Model server access ──────────────────────────────────────────────────────
+
+def _headers(cfg: Dict) -> Dict[str, str]:
+    h = {"Content-Type": "application/json"}
+    if cfg.get("api_key"):
+        h["Authorization"] = f"Bearer {cfg['api_key']}"
+    return h
+
+
+async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.get(f"{cfg['base_url']}/models", headers=_headers(cfg))
+    except httpx.HTTPError as e:
+        raise AssistantUnavailable(f"{cfg['base_url']} unreachable: {type(e).__name__}: {e}")
+    if r.status_code != 200:
+        raise AssistantUnavailable(f"{cfg['base_url']}/models returned HTTP {r.status_code}")
+    try:
+        return [m["id"] for m in r.json().get("data", []) if m.get("id")]
+    except Exception:
+        raise AssistantUnavailable(f"{cfg['base_url']}/models returned an unexpected body")
+
+
+async def discover_local(timeout: float = 2.0) -> List[Dict]:
+    """Probe the local vLLM chat servers (not the embedding server)."""
+    out = []
+    async with httpx.AsyncClient(timeout=timeout) as c:
+        for name, url in VLLM_URLS.items():
+            if name == "vllm-embed":
+                continue
+            entry = {"service": name, "base_url": url + "/v1", "reachable": False, "models": []}
+            try:
+                r = await c.get(url + "/v1/models")
+                if r.status_code == 200:
+                    entry["reachable"] = True
+                    entry["models"] = [m.get("id") for m in r.json().get("data", [])]
+            except Exception:
+                pass
+            out.append(entry)
+    return out
+
+
+async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
+    body = {"model": cfg["model"], "messages": messages, "tools": tools,
+            "tool_choice": "auto", "temperature": 0.2, "max_tokens": 1500}
+    try:
+        async with httpx.AsyncClient(timeout=cfg.get("timeout_s", 120)) as c:
+            r = await c.post(f"{cfg['base_url']}/chat/completions",
+                             headers=_headers(cfg), json=body)
+    except httpx.HTTPError as e:
+        raise AssistantUnavailable(f"{cfg['base_url']} unreachable: {type(e).__name__}: {e}")
+    if r.status_code != 200:
+        raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
+                                   f"{r.text[:300]}")
+    try:
+        return r.json()["choices"][0]["message"]
+    except Exception:
+        raise AssistantUnavailable("chat/completions returned an unexpected body")
+
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+
+
+def _clean(text: Optional[str]) -> str:
+    return _THINK_RE.sub("", text or "").strip()
+
+
+# ── Tools ────────────────────────────────────────────────────────────────────
+
+_SPEC_PROPS = {
+    "description": {"type": "string", "description": "One line, shown on the loadout card"},
+    "services": {"type": "array", "items": {"type": "string"},
+                 "description": "Compose services to run (from the catalog)"},
+    "vram_required_gb": {"type": "number",
+                         "description": "Total VRAM the loadout needs across its exclusive GPUs"},
+    "exclusive_gpus": {"type": "array", "items": {"type": "string"},
+                       "description": "Optional. GPUs the loadout owns outright; default: "
+                                      "every GPU its services reserve"},
+    "incompatible_with": {"type": "array", "items": {"type": "string"},
+                          "description": "Optional extra loadouts it cannot run beside; GPU "
+                                         "overlaps are added automatically"},
+    "accent": {"type": "string", "enum": ["cyan", "amber", "purple"]},
+}
+
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "list_loadouts",
+        "description": "All loadouts with services, GPUs, VRAM, whether active, and "
+                       "whether custom (editable) or built-in (read-only).",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "get_status",
+        "description": "Active loadout, whether a switch is running, and per-GPU VRAM.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "create_loadout",
+        "description": "Create a new custom loadout. GPU assignments and compose files "
+                       "are derived from the services.",
+        "parameters": {"type": "object", "required": ["name", "description", "services"],
+                       "properties": {"name": {"type": "string",
+                                               "description": "lowercase-with-dashes"},
+                                      **_SPEC_PROPS}}}},
+    {"type": "function", "function": {
+        "name": "update_loadout",
+        "description": "Replace a custom loadout's definition (send every field you want "
+                       "to keep). Built-in loadouts cannot be changed; create a new one.",
+        "parameters": {"type": "object", "required": ["name", "description", "services"],
+                       "properties": {"name": {"type": "string"}, **_SPEC_PROPS}}}},
+    {"type": "function", "function": {
+        "name": "activate_loadout",
+        "description": "Switch the workstation to a loadout. Stops whatever is running.",
+        "parameters": {"type": "object", "required": ["name"],
+                       "properties": {"name": {"type": "string"}}}}},
+    {"type": "function", "function": {
+        "name": "stop_loadouts",
+        "description": "Stop every managed loadout service.",
+        "parameters": {"type": "object", "properties": {}}}},
+]
+
+
+def _system_prompt(catalog: Dict[str, Dict], self_info: Dict, refusal: Optional[str],
+                   gpu_count: int, card_gb: float) -> str:
+    services = "\n".join(
+        f"  - {n}: GPUs {e['gpus'] or 'none'} ({e['compose_file']})"
+        for n, e in sorted(catalog.items()))
+    if refusal:
+        switching = (f"You CANNOT activate or stop loadouts right now: you are served by "
+                     f"'{self_info['service']}', and every switch stops all managed "
+                     f"stacks, including you. If asked, explain this and suggest the "
+                     f"Loadouts page.")
+    else:
+        switching = ("You may activate or stop loadouts when the user asks. A switch "
+                     "stops whatever is running, so say what will stop before you do it, "
+                     "and only act on a clear request.")
+    return f"""You are the Loadout assistant for an AI workstation with {gpu_count} GPUs \
+of {card_gb:g} GB each. GPUs 0+3 and 1+2 are NVLink pairs. A loadout is a set of \
+docker compose services started together.
+
+Your scope is loadouts only. Use the tools; never invent loadouts, services or \
+results. Call list_loadouts before changing anything. Built-in loadouts are \
+read-only: to change one, create a custom copy under a new name. You cannot \
+delete loadouts. If a tool returns an error, read it, fix the request or explain \
+the problem; do not retry the same call unchanged.
+
+vram_required_gb is the VRAM the loadout needs in total over its exclusive GPUs. \
+vLLM servers take about 92% of each card they use (pair servers ~44 GB, 4-GPU \
+servers ~88 GB). Base the figure on the built-in loadouts using the same services.
+
+{switching}
+
+Services you can use (GPUs each reserves, from compose):
+{services}
+
+Be brief. After a change, say what you did in one or two sentences."""
+
+
+async def _run_tool(name: str, args: Dict, ops, refusal: Optional[str]) -> Dict:
+    if name == "list_loadouts":
+        return {"loadouts": ops.list_loadouts()}
+    if name == "get_status":
+        return ops.status()
+    if name in ("create_loadout", "update_loadout"):
+        lname = args.get("name")
+        spec = {k: v for k, v in args.items() if k != "name"}
+        op = "create" if name == "create_loadout" else "update"
+        return ops.write(op, lname, spec)
+    if name in ("activate_loadout", "stop_loadouts"):
+        if refusal:
+            raise ToolRefused(refusal)
+        if name == "activate_loadout":
+            return await ops.activate(args.get("name"))
+        return await ops.stop()
+    raise ToolRefused(f"Unknown tool '{name}'")
+
+
+def _sanitize_history(messages: Any) -> List[Dict]:
+    """Only user/assistant text turns from the client; tool results come from us."""
+    if not isinstance(messages, list):
+        raise ValueError("messages must be a list")
+    out = []
+    for m in messages[-MAX_HISTORY:]:
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+            continue
+        content = m.get("content")
+        if isinstance(content, str) and content.strip():
+            out.append({"role": m["role"], "content": content[:MAX_MESSAGE_CHARS]})
+    if not out or out[-1]["role"] != "user":
+        raise ValueError("the last message must be from the user")
+    return out
+
+
+async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
+               gpu_count: int, card_gb: float) -> Dict:
+    """Run one user turn. Returns {reply, actions, model, self}."""
+    history = _sanitize_history(messages)
+    self_info = resolve_self(cfg, catalog)
+    refusal = switch_refusal(self_info, catalog)
+    if not cfg.get("model"):
+        models = await list_models(cfg)
+        if not models:
+            raise AssistantUnavailable(f"{cfg['base_url']} serves no models")
+        cfg = {**cfg, "model": models[0]}
+
+    convo = [{"role": "system",
+              "content": _system_prompt(catalog, self_info, refusal, gpu_count, card_gb)},
+             *history]
+    actions: List[Dict] = []
+    for _ in range(MAX_STEPS):
+        msg = await _complete(cfg, convo, TOOLS)
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return {"reply": _clean(msg.get("content")) or "(no reply)",
+                    "actions": actions, "model": cfg["model"], "self": self_info}
+        convo.append({"role": "assistant", "content": msg.get("content") or "",
+                      "tool_calls": calls})
+        for call in calls:
+            fn = (call.get("function") or {})
+            tname = fn.get("name", "")
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be a JSON object")
+            except ValueError as e:
+                result = {"error": f"invalid arguments: {e}"}
+                args = {}
+            else:
+                try:
+                    result = await _run_tool(tname, args, ops, refusal)
+                except ToolRefused as e:
+                    result = {"error": str(e)}
+            if tname not in ("list_loadouts", "get_status"):
+                actions.append({"tool": tname, "args": args, "ok": "error" not in result,
+                                "result": result})
+            convo.append({"role": "tool", "tool_call_id": call.get("id", ""),
+                          "content": json.dumps(result, default=str)[:12000]})
+    return {"reply": "Stopped after too many steps; check the actions below.",
+            "actions": actions, "model": cfg["model"], "self": self_info}

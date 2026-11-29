@@ -1,0 +1,129 @@
+.loadout-assistant {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.la-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.la-title {
+  font-size: 11px;
+  color: var(--cyan);
+}
+
+.la-muted {
+  font-size: 9px;
+  color: var(--text3);
+  overflow-wrap: anywhere;
+}
+
+.la-ok { color: var(--green); }
+.la-warn { color: var(--amber); cursor: help; }
+
+.la-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 8px;
+  background: var(--surface2);
+}
+
+.la-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--text2);
+}
+
+.la-servers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.la-server {
+  font-family: var(--mono);
+  font-size: 10px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: 3px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.la-server.up { border-color: var(--green); }
+.la-server:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.la-row {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.la-note { white-space: pre-wrap; }
+
+.la-log {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.la-msg {
+  font-size: 11px;
+  padding: 6px 8px;
+  border-radius: 3px;
+  max-width: 90%;
+}
+
+.la-user {
+  align-self: flex-end;
+  background: var(--cyan-dim);
+}
+
+.la-assistant {
+  align-self: flex-start;
+  background: var(--surface2);
+}
+
+.la-content { white-space: pre-wrap; }
+
+.la-action {
+  margin-top: 4px;
+  font-size: 10px;
+}
+
+.la-action.ok { color: var(--green); }
+.la-action.fail { color: var(--red); }
+.la-action-error { color: var(--text2); white-space: pre-wrap; }
+.la-action-warn { color: var(--amber); }
+
+.la-error {
+  font-size: 10px;
+  color: var(--red);
+}
+
+.la-input {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+.la-input textarea {
+  flex: 1;
+  resize: vertical;
+}

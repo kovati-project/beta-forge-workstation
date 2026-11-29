@@ -1,0 +1,368 @@
+"""User-defined loadouts, kept next to the built-in ones in profiles.yaml.
+
+profiles.yaml ships with the repo and is mounted read-only (/app), so loadouts
+created from the GUI or by the assistant live in their own file under
+/data/loadout-manager (LOADOUT_CUSTOM_PROFILES_PATH). main.load_profiles()
+merges them in; everything downstream (gates, switch, /status) sees one dict.
+
+Only the operator's intent is stored: description, services, VRAM figure,
+optional exclusive GPUs / incompatibilities / accent. What the switch actually
+depends on is derived from the managed compose files every time:
+
+  compose_files   the managed files that define the services, in teardown order
+  gpu_assignment  each service's deploy.resources.reservations.devices device_ids
+  exclusive_gpus  defaults to every GPU the services reserve
+
+do_switch starts services with `docker compose up` and never applies
+gpu_assignment itself; the containers get the GPUs their compose entry
+reserves. Deriving the field from compose keeps the VRAM gate and the GPU
+claims honest no matter what a caller (or a model) writes.
+
+Services must come from the managed compose files (main.MANAGED_COMPOSE_FILES)
+because those are the only stacks a switch or /stop tears down. A loadout that
+started anything else would leave it holding VRAM behind the manager's back.
+"""
+
+import copy
+import logging
+import os
+import re
+import threading
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+
+import yaml
+
+logger = logging.getLogger(__name__)
+
+CUSTOM_PATH = Path(os.environ.get("LOADOUT_CUSTOM_PROFILES_PATH",
+                                  "/data/loadout-manager/custom-profiles.yaml"))
+
+
+def _env_number(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        logger.warning(f"Ignoring invalid {name}; using {default}")
+        return default
+
+
+GPU_COUNT = int(_env_number("LOADOUT_GPU_COUNT", 4))
+CARD_VRAM_GB = _env_number("LOADOUT_GPU_VRAM_GB", 24)
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
+SPEC_KEYS = {"description", "services", "vram_required_gb", "exclusive_gpus",
+             "incompatible_with", "accent"}
+ACCENTS = {"cyan", "amber", "purple"}
+MAX_SERVICES = 8
+MAX_DESCRIPTION = 200
+
+# One writer at a time; reads go through the atomic replace and need no lock.
+_write_lock = threading.Lock()
+
+
+class LoadoutError(ValueError):
+    """A loadout spec was refused. `errors` lists every problem found."""
+
+    def __init__(self, errors: List[str]):
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+# ── Compose catalog ──────────────────────────────────────────────────────────
+
+_catalog_cache: Dict[Tuple, Dict] = {}
+
+
+def _service_gpus(svc: Dict) -> List[str]:
+    """GPU indices a compose service reserves (device_ids, or count: all/N)."""
+    devices = (((svc.get("deploy") or {}).get("resources") or {})
+               .get("reservations") or {}).get("devices") or []
+    gpus: Set[str] = set()
+    for dev in devices:
+        if not isinstance(dev, dict):
+            continue
+        caps = {c for group in dev.get("capabilities") or []
+                for c in (group if isinstance(group, list) else [group])}
+        if dev.get("driver") != "nvidia" and "gpu" not in caps:
+            continue
+        ids = dev.get("device_ids")
+        if ids:
+            gpus.update(str(i) for i in ids)
+            continue
+        count = dev.get("count")
+        if count == "all":
+            gpus.update(str(i) for i in range(GPU_COUNT))
+        elif isinstance(count, int):
+            gpus.update(str(i) for i in range(min(count, GPU_COUNT)))
+    return sorted(gpus, key=int)
+
+
+def _host_ports(svc: Dict) -> List[int]:
+    """Published host ports ("8002:8000", "127.0.0.1:8002:8000", long syntax)."""
+    out = []
+    for p in svc.get("ports") or []:
+        published = None
+        if isinstance(p, dict):
+            published = p.get("published")
+        elif isinstance(p, (str, int)):
+            parts = str(p).split(":")
+            if len(parts) >= 2:
+                published = parts[-2]
+        try:
+            out.append(int(str(published).split("-")[0]))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
+    """service -> {compose_file, gpus, host_ports, container_name} over the
+    managed compose files. Cached on the files' mtimes. Raises if a file is
+    missing or unparsable: callers fail closed."""
+    paths = [Path(compose_dir) / f for f in files]
+    key = tuple((str(p), p.stat().st_mtime_ns) for p in paths)
+    cached = _catalog_cache.get(key)
+    if cached is not None:
+        return cached
+    catalog: Dict[str, Dict] = {}
+    for f, path in zip(files, paths):
+        doc = yaml.safe_load(path.read_text()) or {}
+        for name, svc in (doc.get("services") or {}).items():
+            svc = svc or {}
+            catalog.setdefault(name, {
+                "compose_file": f,
+                "gpus": _service_gpus(svc),
+                "host_ports": _host_ports(svc),
+                "container_name": svc.get("container_name") or name,
+            })
+    _catalog_cache.clear()
+    _catalog_cache[key] = catalog
+    return catalog
+
+
+def _gpu_union(services: Sequence[str], catalog: Dict[str, Dict]) -> Set[str]:
+    return {g for s in services for g in (catalog.get(s) or {}).get("gpus", [])}
+
+
+def _profile_gpus(p: Dict) -> Set[str]:
+    """Every GPU a (built-in or normalized) profile touches."""
+    gpus = {str(g) for g in p.get("exclusive_gpus") or []}
+    for idxs in (p.get("gpu_assignment") or {}).values():
+        gpus.update(str(g) for g in idxs or [])
+    return gpus
+
+
+# ── Validation / normalization ───────────────────────────────────────────────
+
+def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
+              others: Optional[Dict[str, Set[str]]] = None) -> Tuple[Dict, List[str]]:
+    """Validate a spec and return (profile as load_profiles() serves it, warnings).
+
+    `others`: GPU sets of the other custom loadouts, for automatic
+    incompatibility. Raises LoadoutError listing every problem."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    others = others or {}
+
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        errors.append("name must be 3-48 characters of a-z, 0-9 and '-', "
+                      "starting and ending with a letter or digit")
+    elif name in builtins:
+        errors.append(f"'{name}' is a built-in loadout (profiles.yaml) and is read-only")
+    if not isinstance(spec, dict):
+        raise LoadoutError(errors + ["spec must be an object"])
+    unknown = sorted(set(spec) - SPEC_KEYS)
+    if unknown:
+        errors.append(f"unknown field(s) {unknown}; allowed: {sorted(SPEC_KEYS)} "
+                      f"(compose_files and gpu_assignment are derived from compose)")
+
+    description = spec.get("description")
+    if not isinstance(description, str) or not description.strip():
+        errors.append("description is required")
+    elif len(description) > MAX_DESCRIPTION:
+        errors.append(f"description is longer than {MAX_DESCRIPTION} characters")
+
+    services = spec.get("services")
+    if not isinstance(services, list) or not services or \
+            not all(isinstance(s, str) for s in services):
+        errors.append("services must be a non-empty list of compose service names")
+        services = []
+    else:
+        if len(services) > MAX_SERVICES:
+            errors.append(f"at most {MAX_SERVICES} services")
+        if len(set(services)) != len(services):
+            errors.append("services contains duplicates")
+        missing = [s for s in services if s not in catalog]
+        if missing:
+            errors.append(f"service(s) {missing} are not defined in the managed compose "
+                          f"files; available: {sorted(catalog)}")
+
+    known = [s for s in dict.fromkeys(services) if s in catalog]
+    union = _gpu_union(known, catalog)
+
+    exclusive = spec.get("exclusive_gpus")
+    if exclusive is None:
+        exclusive_set = set(union)
+    elif not isinstance(exclusive, list):
+        errors.append("exclusive_gpus must be a list of GPU indices")
+        exclusive_set = set(union)
+    else:
+        exclusive_set = {str(g) for g in exclusive}
+        bad = sorted(exclusive_set - union, key=lambda g: (len(g), g))
+        if bad:
+            errors.append(f"exclusive_gpus {bad} are not reserved by any of the "
+                          f"services (they use GPUs {sorted(union, key=int) or 'none'})")
+
+    vram = spec.get("vram_required_gb")
+    if union:
+        if isinstance(vram, bool) or not isinstance(vram, (int, float)) or vram <= 0:
+            errors.append("vram_required_gb must be a positive number for a loadout "
+                          "that uses GPUs")
+        elif exclusive_set and vram > CARD_VRAM_GB * len(exclusive_set):
+            errors.append(f"vram_required_gb {vram:g} exceeds the "
+                          f"{CARD_VRAM_GB * len(exclusive_set):g} GB of GPUs "
+                          f"{sorted(exclusive_set, key=int)}")
+    else:
+        if vram not in (None, 0):
+            errors.append("vram_required_gb must be 0 or absent for a loadout "
+                          "whose services reserve no GPU")
+        vram = 0
+
+    declared = spec.get("incompatible_with") or []
+    if not isinstance(declared, list) or not all(isinstance(n, str) for n in declared):
+        errors.append("incompatible_with must be a list of loadout names")
+        declared = []
+    all_names = set(builtins) | set(others)
+    unknown_refs = [n for n in declared if n not in all_names or n == name]
+    if unknown_refs:
+        errors.append(f"incompatible_with names unknown loadout(s) {unknown_refs}")
+
+    accent = spec.get("accent")
+    if accent is not None and accent not in ACCENTS:
+        errors.append(f"accent must be one of {sorted(ACCENTS)}")
+
+    if errors:
+        raise LoadoutError(errors)
+
+    # GPU overlap inside the loadout: allowed (built-ins pair vllm-embed with a
+    # 4-GPU server), but worth saying so the VRAM figure accounts for it.
+    seen: Dict[str, str] = {}
+    for s in known:
+        for g in catalog[s]["gpus"]:
+            if g in seen:
+                warnings.append(f"{seen[g]} and {s} both reserve GPU{g}; "
+                                f"vram_required_gb must cover both")
+            else:
+                seen[g] = s
+
+    # Incompatible with anything that touches the same GPUs, like the built-ins.
+    auto = {n for n, p in builtins.items() if union & _profile_gpus(p)}
+    auto |= {n for n, g in others.items() if n != name and union & g}
+    incompatible = sorted(set(declared) | auto)
+
+    profile = {
+        "description": description.strip(),
+        "compose_files": sorted({catalog[s]["compose_file"] for s in known}),
+        "services": known,
+        "gpu_assignment": {s: list(catalog[s]["gpus"]) for s in known if catalog[s]["gpus"]},
+        "exclusive_gpus": sorted(exclusive_set, key=int),
+        "vram_required_gb": vram,
+        "incompatible_with": incompatible,
+        "custom": True,
+    }
+    if accent:
+        profile["accent"] = accent
+    return profile, warnings
+
+
+# ── Storage ──────────────────────────────────────────────────────────────────
+
+def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
+    """Stored specs by name. Absent file -> {}. A corrupt file raises."""
+    path = path or CUSTOM_PATH
+    if not path.exists():
+        return {}
+    doc = yaml.safe_load(path.read_text()) or {}
+    specs = doc.get("loadouts") if isinstance(doc, dict) else None
+    if specs is None:
+        return {}
+    if not isinstance(specs, dict):
+        raise ValueError(f"{path}: 'loadouts' is not a mapping")
+    return specs
+
+
+def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = ("# Custom loadouts written by Loadout Manager (GUI / assistant).\n"
+            "# Built-in loadouts are in loadout-manager/profiles.yaml.\n"
+            + yaml.safe_dump({"loadouts": specs}, sort_keys=True))
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(body)
+    if path.exists():
+        bak = path.with_suffix(path.suffix + ".bak")
+        bak.write_bytes(path.read_bytes())
+    os.replace(tmp, path)
+
+
+def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
+          path: Optional[Path] = None) -> Dict:
+    """builtins plus every stored custom loadout that still validates.
+
+    Never raises: a missing/corrupt custom file or a loadout whose services
+    left compose is logged and skipped, so the built-ins always load. A
+    skipped loadout that is active is then "not defined in profiles.yaml" to
+    the gates, which refuse to switch past it until it is stopped."""
+    merged = dict(builtins)
+    try:
+        specs = load_specs(path)
+    except Exception as e:
+        logger.error(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH}): {e}")
+        return merged
+    if not specs:
+        return merged
+    try:
+        catalog = compose_catalog(compose_dir, files)
+    except Exception as e:
+        logger.error(f"Custom loadouts not loaded: cannot read compose files: {e}")
+        return merged
+    others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
+                             if isinstance(s, str)], catalog)
+              for n, sp in specs.items() if n not in builtins}
+    for name, spec in specs.items():
+        try:
+            merged[name], _ = normalize(name, spec, builtins, catalog, others)
+        except LoadoutError as e:
+            logger.warning(f"Skipping custom loadout '{name}': {e}")
+    return merged
+
+
+def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
+          compose_dir: Path, files: Sequence[str],
+          path: Optional[Path] = None) -> Tuple[Optional[Dict], List[str]]:
+    """op = create | update | delete. Returns (normalized profile or None, warnings).
+
+    Raises LoadoutError (invalid spec), KeyError (no such custom loadout) or
+    FileExistsError (create over an existing name)."""
+    path = path or CUSTOM_PATH
+    with _write_lock:
+        specs = load_specs(path)
+        if op == "delete":
+            if name not in specs:
+                raise KeyError(name)
+            del specs[name]
+            _save_specs(specs, path)
+            return None, []
+        if op == "create" and (name in specs or name in builtins):
+            raise FileExistsError(name)
+        if op == "update" and name not in specs:
+            raise KeyError(name)
+        catalog = compose_catalog(compose_dir, files)
+        clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
+        others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
+                                 if isinstance(s, str)], catalog)
+                  for n, sp in specs.items() if n != name}
+        profile, warnings = normalize(name, clean, builtins, catalog, others)
+        specs[name] = clean
+        _save_specs(specs, path)
+        return profile, warnings

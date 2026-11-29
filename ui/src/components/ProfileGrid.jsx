@@ -1,12 +1,27 @@
 import { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ProfileCard } from './ProfileCard';
+import { LoadoutEditor } from './LoadoutEditor';
+import { Btn } from './Btn';
+import { deleteLoadout } from '../utils/loadoutAPI';
 import './ProfileGrid.css';
 
-export function ProfileGrid({ profiles, loading, error }) {
+export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const { state, startSwitch } = useApp();
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState(null);
+  // null = closed, {} = new loadout, profile = editing that custom loadout
+  const [editing, setEditing] = useState(null);
+
+  const handleDelete = async (profile) => {
+    if (!window.confirm(`Delete custom loadout '${profile.name}'?`)) return;
+    try {
+      await deleteLoadout(profile.name);
+      onChanged?.();
+    } catch (e) {
+      alert(`Could not delete: ${e.message}`);
+    }
+  };
 
   const handleActivate = async (profileName) => {
     setSelectedProfile(profileName);
@@ -61,6 +76,15 @@ export function ProfileGrid({ profiles, loading, error }) {
   }
 
   return (
+    <>
+    <div className="profile-grid-toolbar">
+      <Btn variant="gray" size="sm" onClick={() => setEditing({})}>+ New loadout</Btn>
+    </div>
+    {editing && (
+      <LoadoutEditor profile={editing.name ? editing : null}
+                     onClose={() => setEditing(null)}
+                     onSaved={() => { setEditing(null); onChanged?.(); }} />
+    )}
     <div className="profile-grid">
       {profiles.map((profile) => {
         const isActive = profile.active || profile.name === state.activeProfile;
@@ -77,10 +101,13 @@ export function ProfileGrid({ profiles, loading, error }) {
             isActive={isActive}
             isIncompatible={isIncompatible}
             onActivate={handleActivate}
+            onEdit={setEditing}
+            onDelete={handleDelete}
             switching={state.switching}
           />
         );
       })}
     </div>
+    </>
   );
 }

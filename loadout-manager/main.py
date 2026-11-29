@@ -29,6 +29,9 @@ from api import create_router
 from api import access as api_access
 from api.gpu import read_gpu_telemetry
 from api import secrets as secrets_api
+from api import custom_loadouts
+from api import assistant as assistant_api
+from api.activity import log_event
 
 app = FastAPI(title="Loadout Manager", version="1.0.0")
 
@@ -239,10 +242,17 @@ def reconcile_state() -> None:
     save_state()
     logger.info(f"reconcile: adopted already-running profile {name}")
 
-def load_profiles() -> Dict:
-    """Load and parse profiles.yaml."""
+def load_builtin_profiles() -> Dict:
+    """The built-in loadouts in profiles.yaml (read-only, shipped with the repo)."""
     with open(CONFIG_PATH) as f:
         return yaml.safe_load(f)["profiles"]
+
+
+def load_profiles() -> Dict:
+    """Built-in loadouts plus the custom ones (api/custom_loadouts.py). A bad
+    custom file never hides the built-ins."""
+    return custom_loadouts.merge(load_builtin_profiles(), secrets_api.COMPOSE_DIR,
+                                 MANAGED_COMPOSE_FILES)
 
 # ── GPU telemetry ────────────────────────────────────────────────────────────
 # The NVML reader itself lives in api/gpu.py (shared with api/metrics.py); this
@@ -780,7 +790,8 @@ def list_loadouts():
             "incompatible_with": p.get("incompatible_with", []),
             "accent": _profile_accent(p),
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
-            "active": name == state["active_profile"]
+            "active": name == state["active_profile"],
+            "custom": bool(p.get("custom")),
         }
         for name, p in profiles.items()
     }
@@ -804,9 +815,10 @@ def get_status():
         "gpu_telemetry": _telemetry_summary(telemetry),
     }
 
-@app.post("/activate/{profile_name}")
-async def activate_profile(profile_name: str, background_tasks: BackgroundTasks):
-    """Activate a profile (background task)."""
+async def _claim_activation(profile_name: str) -> None:
+    """Run the activation gates for profile_name and take the switch slot.
+    Raises HTTPException (404 unknown, 409 refused). The caller must then run
+    do_switch(profile_name), which releases the slot."""
     profiles = load_profiles()
     
     if profile_name not in profiles:
@@ -826,12 +838,19 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
 
     if not _claim_switch():
         raise HTTPException(409, "Profile switch already in progress")
+
+
+@app.post("/activate/{profile_name}")
+async def activate_profile(profile_name: str, background_tasks: BackgroundTasks):
+    """Activate a profile (background task)."""
+    await _claim_activation(profile_name)
     background_tasks.add_task(do_switch, profile_name)
     return {"message": f"Switching to '{profile_name}'", "status": "switching"}
 
-@app.post("/stop")
-async def stop_all():
-    """Stop all managed services."""
+
+async def _stop_all_managed() -> List[str]:
+    """Stop every managed stack under the switch slot. Returns the failures
+    (empty = all stopped). Raises HTTPException(409) while a switch runs."""
     # Hold the switch slot while stopping so an activation cannot start its
     # `up` underneath our `down`.
     if not _claim_switch():
@@ -849,9 +868,212 @@ async def stop_all():
     finally:
         state["switching"] = False
     await broadcast_state()
-    if failures:
+    return failures
+
+
+@app.post("/stop")
+async def stop_all():
+    """Stop all managed services."""
+    if await _stop_all_managed():
         raise HTTPException(502, state["last_error"])
     return {"message": "All services stopped"}
+
+# ── Custom loadouts (GUI editor and assistant) ───────────────────────────────
+# Built-ins stay in profiles.yaml (read-only); see api/custom_loadouts.py.
+
+def _loadout_catalog() -> Dict[str, Dict]:
+    try:
+        return custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+    except Exception as e:
+        raise HTTPException(503, f"Cannot read the managed compose files: {e}")
+
+
+def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict:
+    """Create/update/delete a custom loadout. Raises HTTPException."""
+    builtins = load_builtin_profiles()
+    if name in builtins:
+        raise HTTPException(403, f"'{name}' is a built-in loadout (profiles.yaml) and is "
+                                 f"read-only; create a custom loadout under a new name")
+    if op != "create" and (state["switching"] or name == state["active_profile"]):
+        raise HTTPException(409, f"'{name}' is active or a switch is running; stop it "
+                                 f"before changing it")
+    if op == "delete" and any(e.get("profile") == name for e in schedule):
+        raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
+    try:
+        profile, warnings = custom_loadouts.write(
+            op, name, spec, builtins, secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+    except custom_loadouts.LoadoutError as e:
+        raise HTTPException(422, {"message": "Invalid loadout", "errors": e.errors})
+    except FileExistsError:
+        raise HTTPException(409, f"A loadout named '{name}' already exists")
+    except KeyError:
+        raise HTTPException(404, f"No custom loadout '{name}'")
+    except Exception as e:
+        logger.error(f"Custom loadout {op} '{name}' failed: {e}")
+        raise HTTPException(500, f"Could not save custom loadouts: {e}")
+    log_event("loadout", f"{actor} {op}d custom loadout '{name}'")
+    logger.info(f"{actor} {op}d custom loadout '{name}'")
+    return {"name": name, "profile": profile, "warnings": warnings}
+
+
+@app.get("/loadouts/catalog")
+def loadout_catalog():
+    """Services a custom loadout can use, with the GPUs each reserves."""
+    catalog = _loadout_catalog()
+    return {
+        "services": {n: {"compose_file": e["compose_file"], "gpus": e["gpus"]}
+                     for n, e in catalog.items()},
+        "gpu_count": custom_loadouts.GPU_COUNT,
+        "card_vram_gb": custom_loadouts.CARD_VRAM_GB,
+        "accents": sorted(custom_loadouts.ACCENTS),
+    }
+
+
+@app.post("/loadouts", status_code=201)
+def create_loadout(body: Dict):
+    name = body.get("name")
+    spec = {k: v for k, v in body.items() if k != "name"}
+    return _write_loadout("create", name, spec, actor="user")
+
+
+@app.put("/loadouts/{name}")
+def update_loadout(name: str, body: Dict):
+    spec = {k: v for k, v in body.items() if k != "name"}
+    return _write_loadout("update", name, spec, actor="user")
+
+
+@app.delete("/loadouts/{name}")
+def delete_loadout(name: str):
+    return _write_loadout("delete", name, None, actor="user")
+
+
+# ── Loadout assistant ────────────────────────────────────────────────────────
+
+def _http_detail(e: HTTPException) -> str:
+    d = e.detail
+    if isinstance(d, dict):
+        return f"{d.get('message', 'Refused')}: {'; '.join(d.get('errors', []))}"
+    return str(d)
+
+
+class _AssistantOps:
+    """The real operations behind the assistant's tools (api/assistant.py).
+    A switch runs as a BackgroundTask of the chat request, like POST /activate."""
+
+    def __init__(self, background_tasks: BackgroundTasks):
+        self._bg = background_tasks
+
+    def list_loadouts(self) -> List[Dict]:
+        return [{"name": n, **{k: v for k, v in p.items()
+                               if k in ("description", "services", "exclusive_gpus",
+                                        "vram_required_gb", "incompatible_with",
+                                        "active", "custom")}}
+                for n, p in list_loadouts().items()]
+
+    def status(self) -> Dict:
+        telemetry = get_gpu_telemetry()
+        return {
+            "active_loadout": state["active_profile"],
+            "switching": state["switching"],
+            "last_error": state["last_error"],
+            "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
+                      "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
+            "gpu_telemetry_available": telemetry["available"],
+        }
+
+    def write(self, op: str, name: str, spec: Dict) -> Dict:
+        if not isinstance(name, str):
+            raise assistant_api.ToolRefused("name is required")
+        try:
+            return _write_loadout(op, name, spec, actor="assistant")
+        except HTTPException as e:
+            raise assistant_api.ToolRefused(_http_detail(e))
+
+    async def activate(self, name: str) -> Dict:
+        if not isinstance(name, str):
+            raise assistant_api.ToolRefused("name is required")
+        try:
+            await _claim_activation(name)
+        except HTTPException as e:
+            raise assistant_api.ToolRefused(_http_detail(e))
+        self._bg.add_task(do_switch, name)
+        log_event("loadout", f"assistant activated '{name}'")
+        return {"message": f"Switching to '{name}'; it runs in the background",
+                "status": "switching"}
+
+    async def stop(self) -> Dict:
+        try:
+            failures = await _stop_all_managed()
+        except HTTPException as e:
+            raise assistant_api.ToolRefused(_http_detail(e))
+        log_event("loadout", "assistant stopped all loadouts")
+        if failures:
+            raise assistant_api.ToolRefused(state["last_error"])
+        return {"message": "All managed services stopped"}
+
+
+def _assistant_state(cfg: Dict) -> Dict:
+    catalog = _loadout_catalog()
+    me = assistant_api.resolve_self(cfg, catalog)
+    refusal = assistant_api.switch_refusal(me, catalog)
+    return {**assistant_api.public_config(cfg), "self": me,
+            "can_switch": refusal is None, "switch_refusal": refusal,
+            "managed_services": sorted(catalog)}
+
+
+@app.get("/api/assistant/config")
+def get_assistant_config():
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.put("/api/assistant/config")
+def put_assistant_config(body: Dict):
+    try:
+        cfg = assistant_api.save_config(body, sorted(_loadout_catalog()))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    log_event("loadout", f"assistant backend set to {cfg['base_url']}")
+    return _assistant_state(cfg)
+
+
+@app.get("/api/assistant/discover")
+async def discover_assistant_backends():
+    """Local vLLM chat servers that answer /v1/models right now."""
+    return {"servers": await assistant_api.discover_local()}
+
+
+@app.post("/api/assistant/test")
+async def test_assistant_backend(body: Optional[Dict] = None):
+    """List the models of the configured backend, or of body.base_url/api_key."""
+    cfg = assistant_api.load_config()
+    if body and body.get("base_url"):
+        try:
+            cfg = {**cfg, "base_url": assistant_api.normalize_base_url(body["base_url"]),
+                   "api_key": body.get("api_key", cfg["api_key"]) or ""}
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+    try:
+        return {"ok": True, "base_url": cfg["base_url"],
+                "models": await assistant_api.list_models(cfg)}
+    except assistant_api.AssistantUnavailable as e:
+        return {"ok": False, "base_url": cfg["base_url"], "error": str(e)}
+
+
+@app.post("/api/assistant/chat")
+async def assistant_chat(body: Dict, background_tasks: BackgroundTasks):
+    """One user turn: body.messages is the [{role, content}] history, last one
+    from the user. The assistant may call loadout tools; see api/assistant.py."""
+    cfg = assistant_api.load_config()
+    catalog = _loadout_catalog()
+    try:
+        return await assistant_api.chat(body.get("messages"), cfg, _AssistantOps(background_tasks),
+                                        catalog, custom_loadouts.GPU_COUNT,
+                                        custom_loadouts.CARD_VRAM_GB)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except assistant_api.AssistantUnavailable as e:
+        raise HTTPException(502, f"Assistant backend unavailable: {e}")
+
 
 @app.get("/health")
 def health():
