@@ -1,42 +1,78 @@
 import { useState, useEffect } from 'react';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Panel } from '../components/Panel';
-import { ActiveAlertsBanner } from '../components/ActiveAlertsBanner';
-import { GPUTelemetrySection } from '../components/GPUTelemetrySection';
-import { SystemMetricsSection } from '../components/SystemMetricsSection';
-import { LLMTracesSection } from '../components/LLMTracesSection';
-import { ContainerHealthSection } from '../components/ContainerHealthSection';
-import { LogViewerSection } from '../components/LogViewerSection';
+import { AlertSummary } from '../components/AlertSummary';
+import { ActiveAlertsList } from '../components/ActiveAlertsList';
 import { AlertHistorySection } from '../components/AlertHistorySection';
+import { Hotspots } from '../components/Hotspots';
+import { LLMTracesSection } from '../components/LLMTracesSection';
+import { LogViewerSection } from '../components/LogViewerSection';
+import { MonitorTiles } from '../components/MonitorTiles';
+import { ResourceHistory } from '../components/ResourceHistory';
+import { useMonitorLive } from '../hooks/useMonitorLive';
 import { getAlerts } from '../utils/monitorAPI';
+import {
+  MONITOR_TABS,
+  loadRange,
+  saveRange,
+  tabFromParam,
+  tabPath,
+} from '../utils/historyChart';
 import './Monitor.css';
 
-const DEFAULT_OPEN = new Set(['gpu', 'system']);
+const ALERT_POLL_MS = 30000;
+
+function Overview({ alerts }) {
+  const live = useMonitorLive();
+  const [range, setRange] = useState(() => loadRange(window.localStorage));
+
+  const changeRange = (next) => {
+    setRange(next);
+    saveRange(window.localStorage, next);
+  };
+
+  return (
+    <div className="monitor-overview">
+      <AlertSummary alerts={alerts} />
+
+      <Panel title="Hotspots" subtitle="What is hot right now">
+        <Hotspots gpu={live.gpu} system={live.system} containers={live.containers} />
+      </Panel>
+
+      <Panel title="Resource history" subtitle="From Prometheus; one range for every graph">
+        <ResourceHistory range={range} onRangeChange={changeRange} />
+      </Panel>
+
+      <Panel title="Monitors" subtitle="Live status">
+        <MonitorTiles gpu={live.gpu} system={live.system} containers={live.containers} alerts={alerts} />
+      </Panel>
+    </div>
+  );
+}
 
 export function Monitor() {
   const { state } = useApp();
-  const [alerts, setAlerts] = useState([]);
-  const [openSections, setOpenSections] = useState(DEFAULT_OPEN);
+  const { tab: tabParam } = useParams();
+  const [alerts, setAlerts] = useState(null);
 
   useEffect(() => {
+    let cancelled = false;
     const loadAlerts = async () => {
       const data = await getAlerts();
-      setAlerts(data.active || []);
+      if (cancelled) return;
+      setAlerts({ active: data.active || [], available: data.available !== false });
     };
     loadAlerts();
-    const interval = setInterval(loadAlerts, 30000);
-    return () => clearInterval(interval);
+    const interval = setInterval(loadAlerts, ALERT_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, []);
 
-  const toggle = (key) =>
-    setOpenSections((prev) => {
-      const next = new Set(prev);
-      next.has(key) ? next.delete(key) : next.add(key);
-      return next;
-    });
-
-  const handleViewAlertHistory = () =>
-    setOpenSections((prev) => new Set([...prev, 'alerts']));
+  const tab = tabFromParam(tabParam);
+  if (tab === null) return <Navigate to={tabPath('overview')} replace />;
 
   return (
     <div className="monitor-page">
@@ -45,69 +81,47 @@ export function Monitor() {
         <span className="system-mode">{state?.systemMode || 'workstation'}</span>
       </header>
 
-      {alerts.length > 0 && (
-        <ActiveAlertsBanner alerts={alerts} onViewHistory={handleViewAlertHistory} />
-      )}
-
-      <div className="sections-grid">
-        <div className="sections-col sections-col--primary">
-          <Panel
-            title="GPU Telemetry"
-            icon="📊"
-            expanded={openSections.has('gpu')}
-            onToggle={() => toggle('gpu')}
+      <nav className="monitor-tabs" role="tablist" aria-label="Monitor sections">
+        {MONITOR_TABS.map((t) => (
+          <Link
+            key={t.id}
+            to={tabPath(t.id)}
+            role="tab"
+            aria-selected={t.id === tab}
+            className={`monitor-tab ${t.id === tab ? 'active' : ''}`}
           >
-            <GPUTelemetrySection />
+            {t.label}
+            {t.id === 'alerts' && alerts?.available && alerts.active.length > 0 && (
+              <span className="monitor-tab-badge">{alerts.active.length}</span>
+            )}
+          </Link>
+        ))}
+      </nav>
+
+      {tab === 'overview' && <Overview alerts={alerts} />}
+
+      {tab === 'alerts' && (
+        <div className="monitor-stack">
+          <Panel title="Active alerts">
+            <ActiveAlertsList alerts={alerts} />
           </Panel>
-
-          <Panel
-            title="System Metrics"
-            icon="💻"
-            expanded={openSections.has('system')}
-            onToggle={() => toggle('system')}
-          >
-            <SystemMetricsSection />
-          </Panel>
-
-          <Panel
-            title="Container Health"
-            icon="🐳"
-            expanded={openSections.has('containers')}
-            onToggle={() => toggle('containers')}
-          >
-            <ContainerHealthSection />
-          </Panel>
-        </div>
-
-        <div className="sections-col sections-col--secondary">
-          <Panel
-            title="Log Viewer"
-            icon="📝"
-            expanded={openSections.has('logs')}
-            onToggle={() => toggle('logs')}
-          >
-            <LogViewerSection />
-          </Panel>
-
-          <Panel
-            title="LLM Traces"
-            icon="🔍"
-            expanded={openSections.has('traces')}
-            onToggle={() => toggle('traces')}
-          >
-            <LLMTracesSection />
-          </Panel>
-
-          <Panel
-            title="Alert History"
-            icon="⚠️"
-            expanded={openSections.has('alerts')}
-            onToggle={() => toggle('alerts')}
-          >
+          <Panel title="Alert history">
             <AlertHistorySection />
           </Panel>
         </div>
-      </div>
+      )}
+
+      {tab === 'logs' && (
+        <Panel title="Log viewer">
+          <LogViewerSection />
+        </Panel>
+      )}
+
+      {tab === 'traces' && (
+        <Panel title="LLM traces">
+          <LLMTracesSection />
+        </Panel>
+      )}
     </div>
   );
 }

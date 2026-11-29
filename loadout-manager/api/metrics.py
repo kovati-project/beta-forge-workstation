@@ -2,7 +2,6 @@
 
 import logging
 import time
-from collections import deque
 from typing import Dict, List, Optional, Tuple
 import httpx
 import psutil
@@ -16,9 +15,6 @@ from .gpu import read_gpu_telemetry
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-# GPU VRAM history: 30 min at 3s resolution = 600 samples per GPU
-gpu_history = {i: deque(maxlen=600) for i in range(4)}
 
 
 def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
@@ -51,7 +47,9 @@ def _nvml_gpu_vram_used_gb() -> Optional[float]:
 
 @router.get("/metrics/gpu")
 async def get_gpu_metrics() -> Dict:
-    """Per-GPU telemetry: VRAM, utilization, temp, and 30-min VRAM history.
+    """Per-GPU live telemetry: VRAM, utilization, temp, power.
+
+    History lives in GET /api/metrics/gpu/history (Prometheus, api/metrics_history.py).
 
     Top-level `available` says whether NVML telemetry could be read. When it
     could not, `error` says why and every GPU reports null metrics rather than
@@ -63,11 +61,9 @@ async def get_gpu_metrics() -> Dict:
     for i in range(4):
         g = gpus.get(i)
         if g is not None:
-            gpu_history[i].append(g["vram_used_gb"])
             result[f"GPU{i}"] = {
                 **g,
                 "active":       g["utilization"] > 5 or g["vram_used_gb"] > 2.0,
-                "vram_history": list(gpu_history[i]),
             }
         else:
             # Keep the slot and keys so the Monitor page still renders; null
@@ -79,7 +75,6 @@ async def get_gpu_metrics() -> Dict:
                 "temp":          None,
                 "power_w":       None,
                 "active":        False,
-                "vram_history":  list(gpu_history[i]),
             }
 
     result["available"] = bool(gpus)
@@ -101,9 +96,15 @@ async def get_system_metrics() -> Dict:
 
     vram_used_gb = _nvml_gpu_vram_used_gb()
 
+    # One sampling window for both numbers; the overall load is the mean of the
+    # cores (the same value psutil.cpu_percent() gives).
+    cores = [round(c, 1) for c in psutil.cpu_percent(interval=0.2, percpu=True)]
+    cpu_load = round(sum(cores) / len(cores), 1) if cores else None
+
     return {
         "uptime_seconds":  int(time.time() - psutil.boot_time()),
-        "cpu_load_pct":    round(psutil.cpu_percent(interval=0.2), 1),
+        "cpu_load_pct":    cpu_load,
+        "cpu_cores":       cores,         # per-core percent, for the Monitor heatmap
         "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),
         "ram_total_gb":    round(vm.total / 1024 ** 3, 1),
         "vram_used_gb":    vram_used_gb,  # None when NVML telemetry unavailable

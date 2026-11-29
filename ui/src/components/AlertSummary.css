@@ -1,0 +1,44 @@
+.alert-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  font-size: 10px;
+  color: var(--text3);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.alert-summary-firing {
+  background-color: rgba(255, 179, 71, 0.08);
+  border-color: rgba(255, 179, 71, 0.3);
+}
+
+.alert-summary-unknown {
+  border-color: rgba(255, 179, 71, 0.3);
+  color: var(--amber);
+}
+
+.alert-summary-count {
+  color: var(--amber);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.alert-summary-names {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text2);
+}
+
+.alert-summary-link {
+  margin-left: auto;
+  color: var(--cyan);
+  flex: none;
+}

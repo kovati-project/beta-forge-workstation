@@ -33,6 +33,26 @@ export async function getContainerMetrics() {
   }
 }
 
+// History comes from Prometheus through the Loadout Manager (never directly).
+// Every failure is returned as {available: false, reason} so the charts can say
+// why there is no data instead of drawing an empty or made-up one.
+async function getHistory(path, range) {
+  try {
+    const response = await fetch(`${path}?range=${encodeURIComponent(range)}`);
+    if (response.ok) return await response.json();
+    if (response.status === 401) {
+      return { available: false, reason: 'Sign in required to read history (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
+    }
+    return { available: false, reason: `History request failed (HTTP ${response.status})` };
+  } catch (error) {
+    console.error('Failed to fetch history:', error);
+    return { available: false, reason: 'Could not reach the Loadout Manager API' };
+  }
+}
+
+export const getGPUHistory = (range) => getHistory('/api/metrics/gpu/history', range);
+export const getSystemHistory = (range) => getHistory('/api/metrics/system/history', range);
+
 export async function getTraces(params = {}) {
   try {
     const query = new URLSearchParams(params).toString();
@@ -69,10 +89,10 @@ export async function getAlerts() {
       const data = await response.json();
       return Array.isArray(data) ? { active: data, total: data.length } : data;
     }
-    return { active: [], total: 0 };
+    return { active: [], total: 0, available: false };
   } catch (error) {
     console.error('Failed to fetch alerts:', error);
-    return { active: [], total: 0 };
+    return { active: [], total: 0, available: false };
   }
 }
 

@@ -10,6 +10,19 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Added
+
+- Monitor: GPU usage history (#198). New `GET /api/metrics/gpu/history?range=1h|4h|8h|12h|24h` and `GET /api/metrics/system/history` read utilisation, VRAM, temperature and power per GPU, and CPU, RAM and storage, from Prometheus (`query_range`, at most 289 points per series), so history exists for times the page was closed and survives a loadout-manager restart. Both need credentials when API enforcement is on, and answer `{"available": false, "reason": ...}` when Prometheus is unreachable or has no data. The graphs are plain SVG with the alert thresholds as reference lines (temperature 83/90 °C, the 230 W power limit). Host check: the PromQL has only been exercised against a stub (see the PR).
+
+### Changed
+
+- Monitor page layout (#198): tabs Overview (Hotspots, Resource history with a 1h/4h/8h/12h/24h selector that is remembered across reloads, and live Monitors tiles), Alerts (active alerts in full plus history), Logs and Traces. The tab is in the URL (`#/monitor/logs`). The active-alerts banner is a one-line summary that links to the Alerts tab.
+- `GET /api/metrics/gpu` no longer returns `vram_history` (the 30-minute in-memory VRAM sparkline, only filled while the page was open); use `/api/metrics/gpu/history`. `GET /api/metrics/system` now also returns `cpu_cores`, the per-core load for the CPU heatmap.
+
+### Fixed
+
+- Monitor: the severity tags in Alert History were empty, and the CPU heatmap and RAM bars read fields the API never returned.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
