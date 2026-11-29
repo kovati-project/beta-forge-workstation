@@ -29,7 +29,7 @@ export function whisperNotice(whisper) {
     default:
       return {
         tone: 'warn',
-        text: `${freed} and stays stopped. Start it from Services once the active loadout leaves room for it.`,
+        text: `${freed} and stays stopped. Start it from Services once a loadout that leaves room for it is active.`,
         detail,
       };
   }

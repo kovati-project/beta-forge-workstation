@@ -36,6 +36,8 @@ test('left_stopped is a warning that points at Services', () => {
   assert.equal(n.tone, 'warn');
   assert.match(n.text, /stays stopped/);
   assert.match(n.text, /Services/);
+  // A failed switch reports left_stopped too (the backend's message says so).
+  assert.equal(whisperNotice({ action: 'left_stopped', message: 'the switch failed' }).detail, 'the switch failed');
 });
 
 test('missing gpu / held_gb fields do not break the text', () => {
