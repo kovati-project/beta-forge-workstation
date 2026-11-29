@@ -8,13 +8,13 @@ import { ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../data/servicesMock';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
-// The backend's `n` query param has no upper bound, so "Max" is a large
-// client-side ceiling rather than a server-enforced limit.
+// "Max" is the backend's cap on `n` (MAX_LOG_LINES in api/services.py);
+// larger values are rejected with 400, not clamped.
 const EXPORT_OPTIONS = [
   { value: 100, label: '100 lines' },
   { value: 1000, label: '1000 lines' },
   { value: 5000, label: '5000 lines' },
-  { value: 100000, label: 'Max (100000)' },
+  { value: 20000, label: 'Max (20000)' },
 ];
 
 function ServiceCardExpanded({ service, serviceName }) {
