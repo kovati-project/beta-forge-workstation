@@ -202,3 +202,24 @@ def test_verify_survives_an_unwritable_store(lm, keys, monkeypatch):
     monkeypatch.setattr(keys, "_save_keys", readonly)
     assert keys.verify_api_key(key) == "svc"
     assert keys.verify_api_key("nk_wrong") is None
+
+
+def test_unwritable_store_is_not_retried_on_every_request(lm, keys, monkeypatch):
+    key = _stored_key(lm, keys)
+    attempts = []
+
+    def readonly(store):
+        attempts.append(1)
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(keys, "_save_keys", readonly)
+    monkeypatch.setattr(keys, "TOUCH_INTERVAL_SECONDS", 3600.0)
+    for _ in range(4):
+        assert keys.verify_api_key(key) == "svc"
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("raw,expected", [("30", 30.0), ("abc", 60.0), ("", 60.0), ("-5", 0.0)])
+def test_malformed_touch_interval_does_not_crash_import(keys, monkeypatch, raw, expected):
+    monkeypatch.setenv("API_KEYS_TOUCH_INTERVAL", raw)
+    assert keys._touch_interval() == expected

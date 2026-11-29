@@ -48,7 +48,16 @@ _STORE_LOCK = threading.Lock()
 # so a busy client does not rewrite the whole store on every request. The
 # throttle is in memory (a restart just allows one more write), keyed by key
 # (store path, hash) so a deleted-and-recreated name is not suppressed.
-TOUCH_INTERVAL_SECONDS = float(os.getenv("API_KEYS_TOUCH_INTERVAL", "60"))
+def _touch_interval() -> float:
+    raw = os.getenv("API_KEYS_TOUCH_INTERVAL", "60")
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning("Ignoring invalid API_KEYS_TOUCH_INTERVAL=%r; using 60", raw)
+        return 60.0
+
+
+TOUCH_INTERVAL_SECONDS = _touch_interval()
 _LAST_TOUCH: Dict[tuple, float] = {}
 
 
@@ -127,6 +136,8 @@ def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
                             _save_keys(store)
                             _LAST_TOUCH[slot] = now
                         except OSError as e:     # a valid key must not 500 on a read-only volume
+                            # Throttle the retry (and the warning) like a success.
+                            _LAST_TOUCH[slot] = now
                             logger.warning("Could not record last_used for API key %r: %s", name, e)
                 return name
     return None
