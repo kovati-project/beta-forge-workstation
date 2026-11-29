@@ -322,7 +322,7 @@ check_command "MCP Fetch Server" "container_running mcp-fetch"
 echo ""
 echo -e "${BLUE}Voice Services:${NC}"
 check_optional "Whisper (Speech-to-Text)" whisper "http://localhost:9099/health" "200"
-check_optional "Piper (Text-to-Speech)" piper-openai "http://localhost:5000/api/synthesize" "200" "POST"
+check_optional "Piper (Text-to-Speech)" piper-openai "http://localhost:5000/health" "200"
 
 # 10. Observability
 echo ""
@@ -387,7 +387,6 @@ fi
 echo ""
 echo -e "${BLUE}Summary:${NC}"
 total=$((HEALTHY + UNHEALTHY))
-pct=$((HEALTHY * 100 / total))
 if [ $UNHEALTHY -eq 0 ]; then
     echo -e "  ${GREEN}✓ All services healthy${NC} ($HEALTHY/$total running)"
 elif [ $UNHEALTHY -le 3 ]; then

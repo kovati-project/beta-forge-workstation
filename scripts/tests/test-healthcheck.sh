@@ -142,6 +142,16 @@ run_hc STUB_RUNNING="$HUIHUI_RUN whisper" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_D
 rc=$?
 check "running whisper unhealthy: exit non-zero" test "$rc" -ne 0
 
+# 7. Piper is probed with GET /health on :5000 (piper-openai has no /api/synthesize)
+run_hc STUB_RUNNING="$HUIHUI_RUN piper-openai" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "piper healthy: exit 0" test "$rc" -eq 0
+check "piper: probes :5000/health" probed "localhost:5000/health"
+check "piper: does not probe /api/synthesize" not_probed "api/synthesize"
+run_hc STUB_RUNNING="$HUIHUI_RUN piper-openai" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="5000"
+rc=$?
+check "piper unhealthy: exit non-zero" test "$rc" -ne 0
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]
