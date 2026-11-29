@@ -660,6 +660,54 @@ run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu
 check "jupyterlab already running: not recreated"          bash -c '! jupyter_named'
 check "jupyterlab already running: says it is left as is"  out_has 'already running'
 
+# ── JUPYTER_TOKEN: compose.training.yml has no default any more ───────────────
+# Without the variable every compose command on that file fails (label-studio
+# included), so update.sh / start-all.sh / deploy-phase07.sh add one first (the
+# real init-secrets.sh, temp docker/.env only) and never rotate an existing one.
+echo "JUPYTER_TOKEN"
+jt_generated() { grep -Eq '^JUPYTER_TOKEN=[0-9a-f]{32}$' "$REPO/docker/.env"; }
+jt_kept()      { grep -qx 'JUPYTER_TOKEN=tok-jupyter-keep' "$REPO/docker/.env"; }
+jt_env()       { printf 'MCP_AUTH_TOKEN=%s\n%b' "$MCP_TOKEN_DEFAULT" "$1" > "$REPO/docker/.env"; }
+seed_env
+run update.sh STUB_CHANGED="docker/compose.training.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update: no token: one is generated"                 jt_generated
+check "update: no token: label-studio is still applied"    up_names '^compose.training.yml\|.*label-studio'
+check "update: no token: exits 0"                          rc_is 0
+jt_env 'JUPYTER_TOKEN=tok-jupyter-keep\n'
+run update.sh STUB_CHANGED="docker/compose.training.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update: token present: not rotated"                 jt_kept
+check "update: token present: label-studio is applied"     up_names '^compose.training.yml\|.*label-studio'
+seed_env
+run update.sh STUB_CHANGED="docker/compose.training.yml docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
+check "update: cannot ensure: still exits 0 (only jupyterlab is affected)" rc_is 0
+check "update: cannot ensure: warns that JupyterLab will refuse to start" out_has 'JUPYTER_TOKEN could not be ensured.*refuse to start'
+check "update: cannot ensure: the training stack is still applied" up_names '^compose.training.yml\|.*label-studio'
+check "update: cannot ensure: other stacks still update"   up_names '^compose.storage.yml\|'
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: no token: one is generated"              jt_generated
+check "start-all: no token: label-studio starts"           up_names '^compose.training.yml\|.*label-studio'
+jt_env 'JUPYTER_TOKEN=tok-jupyter-keep\n'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: token present: not rotated"              jt_kept
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_OPENSSL_FAIL=1
+check "start-all: cannot ensure: label-studio still starts" up_names '^compose.training.yml\|.*label-studio'
+check "start-all: cannot ensure: says why"                 err_has 'JUPYTER_TOKEN is missing from .*docker/.env and could not be added'
+check "start-all: cannot ensure: the rest still starts"    up_names '^compose.storage.yml\|'
+seed_env
+run deploy-phase07.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "phase07: no token: one is generated"                jt_generated
+check "phase07: no token: exits 0"                         rc_is 0
+seed_env
+run deploy-phase07.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_OPENSSL_FAIL=1
+check "phase07: cannot ensure: exits 0, label-studio still starts" bash -c '[ "$RC" = 0 ] && up_names "^compose.training.yml\|.*label-studio"'
+check "phase07: cannot ensure: jupyterlab is not started"  bash -c '! jupyter_named'
+check "phase07: cannot ensure: says why"                   out_has 'blocked: JUPYTER_TOKEN is not set'
+run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed" PHASE07_FORCE_JUPYTERLAB=1 STUB_OPENSSL_FAIL=1
+check "phase07: cannot ensure: PHASE07_FORCE_JUPYTERLAB does not override it" bash -c '! jupyter_named'
+seed_env
+
 # ── container_running under pipefail ──────────────────────────────────────────
 # `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger
 # than the pipe buffer, so a running container looked stopped.

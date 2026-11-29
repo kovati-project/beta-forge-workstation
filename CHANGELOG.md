@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Security
+
+- JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
+
 ### Added
 
 - Monitor: GPU usage history (#198). New `GET /api/metrics/gpu/history?range=1h|4h|8h|12h|24h` and `GET /api/metrics/system/history` read utilisation, VRAM, temperature and power per GPU, and CPU, RAM and storage, from Prometheus (`query_range`, at most 289 points per series), so history exists for times the page was closed and survives a loadout-manager restart. Both need credentials when API enforcement is on, and answer `{"available": false, "reason": ...}` when Prometheus is unreachable or has no data. The graphs are plain SVG with the alert thresholds as reference lines (temperature 83/90 °C, the 230 W power limit). Host check: the PromQL has only been exercised against a stub (see the PR).
@@ -39,6 +43,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Documentation
 
 - Docs refreshed after the 0.2.0 sweep: the troubleshooting runbook, README and `scripts/README.md` use profile-aware commands for GPU services (`/activate`, `--profile '*' down`) and no longer mention Ollama (except in the architecture diagram `docs/kovati-architecture.drawio`, still to be redrawn); `docs/security/access-model.md` records the MCP bearer token and the loopback OpenHands port; `docs/runbooks/caddy-subpaths.md` says OpenHands needs a recreate.
+
+### Upgrade notes
+
+- **JUPYTER_TOKEN.** No step is needed before pulling. After the update, a host whose `docker/.env` has no `JUPYTER_TOKEN` (or has `changeme`) gets a JupyterLab that exits at start until a token is set: `update.sh` and `start-all.sh` add a missing one, or run `bash scripts/init-secrets.sh --ensure-jupyter-token`; a literal `changeme` is never replaced automatically, edit it by hand. A running `jupyterlab` keeps its old token until it is recreated (a loadout switch does that). Because of its restart policy docker retries a refused start with growing delays until the token exists.
 
 ## [0.2.0] - 2026-11-29
 

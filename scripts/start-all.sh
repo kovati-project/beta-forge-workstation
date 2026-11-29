@@ -30,6 +30,7 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
+source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -44,6 +45,11 @@ fi
 # touched, if that is not possible.
 log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."
 ensure_mcp_token || exit 1
+
+# compose.training.yml has no default for JUPYTER_TOKEN: the jupyterlab service refuses
+# to start without one. Add it when missing (never rotated). This script never starts
+# jupyterlab (a loadout does), so a failure is reported and everything else goes on.
+ensure_jupyter_token || log_error "JUPYTER_TOKEN is not set: JupyterLab will refuse to start until it is (see above)"
 
 # ── Pre-flight: storage directories ──────────────────────────────────────────
 log_step "Pre-flight: ensuring storage directories exist..."

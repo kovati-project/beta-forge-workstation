@@ -39,6 +39,7 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
+source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -163,6 +164,14 @@ MCP_TOKEN_OK=true
 if ! ensure_mcp_token; then
     MCP_TOKEN_OK=false
     fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
+fi
+
+# ── 4c. Pre-flight: JUPYTER_TOKEN ────────────────────────────────────────────
+# compose.training.yml has no default for it: the jupyterlab service refuses to start
+# without one. Added when missing, never rotated. This script never starts jupyterlab
+# (GPU service, a loadout owns it), so a failure only warns.
+if ! ensure_jupyter_token; then
+    warn "JUPYTER_TOKEN could not be ensured: JupyterLab will refuse to start until it is set (run: bash scripts/init-secrets.sh --ensure-jupyter-token)"
 fi
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────

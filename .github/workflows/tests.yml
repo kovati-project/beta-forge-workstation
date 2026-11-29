@@ -50,8 +50,12 @@ jobs:
       # The GPU stacks must still parse, and a bare `up -d` must select no GPU
       # service (every GPU service sits behind a compose profile).
       - name: compose files parse; GPU stacks start nothing by default
+        # A missing JUPYTER_TOKEN must not break the file: only jupyterlab refuses to start
+        # (its command checks the token). Every loadout stop/switch runs `down` over this file.
         run: |
+          unset JUPYTER_TOKEN
           for f in inference training studio; do docker compose -f docker/compose.$f.yml config -q; done
+          docker compose -f docker/compose.training.yml --profile '*' config -q
           test -z "$(docker compose -f docker/compose.inference.yml config --services)"
           test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
           test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
