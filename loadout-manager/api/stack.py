@@ -78,14 +78,18 @@ async def list_stack_images() -> Dict:
         
         seen = set()
         for container in containers:
-            if container.image.id in seen:
+            # The reference the container was started with (e.g. v0.23.0), not
+            # tags[0], which is arbitrary when one image id carries many tags (#135)
+            ref = container.attrs.get("Config", {}).get("Image") or "unknown"
+            key = (ref, container.image.id)
+            if key in seen:
                 continue
-            seen.add(container.image.id)
-            
+            seen.add(key)
+
             images.append({
                 "service": container.name,
-                "image": container.image.tags[0] if container.image.tags else "unknown",
-                "digest": container.image.id[:64],
+                "image": ref,
+                "digest": container.image.id,
                 "previous_digest": None,  # Placeholder
             })
         
