@@ -11,7 +11,7 @@ export function HelpExpose() {
   ];
 
   const mcpServers = [
-    { name: 'mcp-filesystem', port: '3100', desc: 'Read and write files in the /data/ directory tree on the workstation.' },
+    { name: 'mcp-filesystem', port: '3100', desc: 'Read-only access to the documents, datasets, outputs and notebooks folders under /data/ on the workstation.' },
     { name: 'mcp-browser', port: '3101', desc: 'Headless browser control via Playwright. Enables web scraping and automation.' },
     { name: 'mcp-code-exec', port: '3102', desc: 'Sandboxed Python and shell execution environment.' },
     { name: 'mcp-fetch', port: '3103', desc: 'HTTP fetch and web scraping tool.' },

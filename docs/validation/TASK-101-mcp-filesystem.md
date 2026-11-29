@@ -48,7 +48,11 @@ stdin and exited 0. Nothing ever listened on 3100.
 
 The service is now `@modelcontextprotocol/server-filesystem` (pinned, built
 from `docker/mcp/filesystem/`) behind `mcp-proxy`, serving MCP streamable HTTP
-at `http://<host>:3100/mcp`.
+at `http://mcp-filesystem:3100/mcp`. Since #138/#164 the port is no longer
+published on the host and every request needs `Authorization: Bearer
+$MCP_AUTH_TOKEN` (see `docs/runbooks/mcp-client-access.md`), so a
+`curl http://<host>:3100/mcp` from the host or LAN is refused (connection
+refused), by design.
 
 Sandbox shape, changed deliberately: the sandbox root is still `/data` inside
 the container and read-only, but only user content is mounted into it
@@ -60,14 +64,14 @@ Container: uid 1000, read-only rootfs, `cap_drop: [ALL]`, `no-new-privileges`.
 Re-run on the host after deploying:
 
 ```bash
-bash scripts/validate-phase08.sh          # initialize handshake on :3100-3103/mcp
+bash scripts/validate-phase08.sh          # authenticated initialize handshake, run inside each container
 docker inspect mcp-filesystem --format '{{range .Mounts}}{{.Source}} -> {{.Destination}} rw={{.RW}}{{"\n"}}{{end}}'
 curl -s http://localhost:8800/api/mcp/servers | jq '.summary'
 ```
 
-Then, from any MCP client pointed at `http://10.10.10.2:3100/mcp` (or Open WebUI
-→ Admin Settings → External Tools → MCP (Streamable HTTP) →
-`http://mcp-filesystem:3100/mcp`): `list_allowed_directories` returns `/data`,
+Then, from a client on the `ai-workstation` Docker network (Open WebUI →
+Admin Settings → External Tools → MCP (Streamable HTTP) →
+`http://mcp-filesystem:3100/mcp`, with the bearer token): `list_allowed_directories` returns `/data`,
 `list_directory /data` shows the four mounts, `read_text_file /etc/passwd` and
 `/data/../etc/passwd` are refused (`Access denied - path outside allowed
 directories`), and `write_file` under `/data` fails with `EROFS`.
