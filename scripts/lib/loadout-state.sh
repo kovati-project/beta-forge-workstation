@@ -111,3 +111,22 @@ loadout_activate() {
     rm -f "$body_file"
     return 1
 }
+
+# loadout_profile_uses_gpu <profile> <gpu-index>: does the profile reserve that
+# GPU (its exclusive_gpus in loadout-manager/profiles.yaml)? Returns 0 yes,
+# 1 no, 2 when the profile or file cannot be found (callers should treat that
+# as "yes"). Read with awk on purpose, like the JSON above: no yaml dependency.
+# Env: LOADOUT_PROFILES_FILE (default $REPO_ROOT/loadout-manager/profiles.yaml)
+loadout_profile_uses_gpu() {
+    local profile="$1" gpu="$2"
+    local file="${LOADOUT_PROFILES_FILE:-${REPO_ROOT:-.}/loadout-manager/profiles.yaml}"
+    local gpus
+    [[ -r "$file" ]] || return 2
+    gpus=$(awk -v p="$profile" '
+        $0 ~ "^  " p ":[[:space:]]*$"            { inb = 1; found = 1; next }
+        inb && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { inb = 0 }
+        inb && /^    exclusive_gpus:/            { print; exit }
+        END { if (!found) exit 3 }' "$file") || return 2
+    gpus=$(printf '%s' "$gpus" | sed 's/^[^[]*\[//; s/\].*//' | tr -d "\"' " | tr ',' ' ')
+    case " $gpus " in *" $gpu "*) return 0 ;; *) return 1 ;; esac
+}
