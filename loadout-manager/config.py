@@ -303,9 +303,11 @@ CONFIG_SCHEMA = [
     ("Access",          "AUTHENTIK_TOKEN",       "Authentik API token (Directory > Tokens, intent API) for user and group management", True, []),
     ("Access",          "LANGFUSE_PUBLIC_KEY",   "Langfuse project public key (Langfuse UI > project settings > API Keys) for the LLM Traces panel; recreate loadout-manager to apply", True, []),
     ("Access",          "LANGFUSE_SECRET_KEY",   "Langfuse project secret key (same place; shown once) for the LLM Traces panel; recreate loadout-manager to apply", True, []),
-    ("System",          "KOVATI_OS_MODE",       "System mode: workstation or appliance",                 False, []),
-    ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for Loadout API writes and sensitive reads (true/false)", False, []),
-    ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username header is trusted (default 172.16.0.0/12)", False, []),
+    ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance",                 False, []),
+    ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for the Loadout API (true/false). Everything except health, status, telemetry reads and the UI files is protected. Create a key first (docs/security-api-access.md)", False, []),
+    ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username / X-Authentik-Groups headers are trusted (default 172.16.0.0/12)", False, []),
+    ("System",          "LOADOUT_ADMIN_GROUP",   "Authentik group allowed to use /api/admin, /api/secrets, /api/keys, /api/config and delete storage files (default 'authentik Admins'); API keys always count as admin", False, []),
+    ("System",          "LOADOUT_ALLOWED_ORIGINS", "Extra browser origins allowed to make writes, comma-separated (e.g. http://localhost:5173). WORKSTATION_HOST, ai.local and localhost are always allowed", False, []),
 ]
 
 CONFIG_SCHEMA_MAP = {

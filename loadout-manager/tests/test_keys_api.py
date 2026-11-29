@@ -162,3 +162,40 @@ def test_overlapping_operations_do_not_lose_updates(lm, keys, monkeypatch, other
         assert "fresh" in stored
     else:
         assert "victim" not in stored
+
+
+# ── scope (FR-02): the UI's API Keys page sends one ──────────────────────────
+
+def test_scope_is_stored_and_listed_via_query(lm, keys):
+    r = lm.client.post("/api/keys/generate", params={"name": "svc", "scope": "vllm-embed"})
+    assert r.status_code == 200 and r.json()["scope"] == "vllm-embed"
+    assert json.loads(keys.path.read_text())["svc"]["scope"] == "vllm-embed"
+    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] == "vllm-embed"
+
+
+def test_ui_json_body_creates_a_key_with_its_scope(lm, keys):
+    """exposeAPI.createAPIKey: POST /api/keys {name, scope}; the UI reads result.key."""
+    r = lm.client.post("/api/keys", json={"name": "ui-key", "scope": "all-inference"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["key"].startswith("nk_") and body["scope"] == "all-inference"
+    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] == "all-inference"
+    assert body["key"] not in keys.path.read_text()
+
+
+def test_scope_is_optional_and_validated(lm, keys):
+    assert lm.client.post("/api/keys/generate", params={"name": "plain"}).json()["scope"] is None
+    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] is None
+    assert lm.client.post("/api/keys", json={"name": "b", "scope": "has space"}).status_code == 400
+    assert lm.client.post("/api/keys", json={"name": "c"}).status_code == 200
+
+
+def test_scope_does_not_restrict_a_key(lm, keys, monkeypatch):
+    """Recorded, not enforced: documented in api/keys.py and docs/security-api-access.md."""
+    monkeypatch.setattr("api.access.ENV_FILE", keys.path.parent / ".env")
+    key = lm.client.post("/api/keys", json={"name": "narrow", "scope": "vllm-embed"}).json()
+    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
+    # enforcement is on and the test client is not a trusted proxy: a key is needed
+    assert lm.client.post("/api/keys", json={"name": "x"}).status_code == 401
+    r = lm.client.post("/stop", headers={"X-API-Key": key["key"]})
+    assert r.status_code == 200

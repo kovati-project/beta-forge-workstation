@@ -134,7 +134,7 @@ cmd_driver() {
     
     # Stop GPU workloads
     log_step "Stopping GPU workloads..."
-    curl -sX POST http://localhost:8800/stop || log_warn "Loadout Manager not reachable"
+    curl -sX POST ${LOADOUT_API_KEY:+-H "X-API-Key: $LOADOUT_API_KEY"} http://localhost:8800/stop || log_warn "Loadout Manager not reachable"
     sleep 5
     
     # Stop inference and training services. --profile '*' reaches the services
