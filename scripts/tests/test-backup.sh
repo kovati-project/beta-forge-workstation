@@ -54,7 +54,9 @@ case "$1" in
       inspect) in_list "$3" "${STUB_VOLUMES:-}" ;;
       ls) for v in ${STUB_VOLUMES:-}; do echo "$v"; done ;;
     esac ;;
-  ps) ;;
+  ps)
+    # `docker ps -aq --filter volume=<v>`: prints an id when v is in STUB_VOLUMES_IN_USE
+    for a in "$@"; do case "$a" in volume=*) in_list "${a#volume=}" "${STUB_VOLUMES_IN_USE:-}" && echo "container-id" ;; esac; done ;;
   inspect)
     c=${!#}
     if in_list "$c" "${STUB_PG_RUNNING:-}"; then echo true; else
@@ -67,7 +69,17 @@ case "$1" in
       # mc inside the minio container. The alias is "configured" only with STUB_MC_ALIAS=1.
       echo "docker exec $container $*" >> "${STUB_MINIO_LOG:-/dev/null}"
       case "$2" in
-        ls) [ -n "${STUB_MC_ALIAS:-}" ] ;;
+        ls)
+          [ -n "${STUB_MC_ALIAS:-}" ] || exit 1
+          if [ -n "$3" ]; then   # mc ls local/backups/: one line per stored run
+            for d in "$STUB_MINIO_STORE/$3"*/; do
+              [ -d "$d" ] && echo "[2026-01-01 00:00:00 UTC]     0B $(basename "$d")/"
+            done
+          fi
+          exit 0 ;;
+        rm)
+          echo "removed $5" >> "${STUB_MINIO_LOG:-/dev/null}"
+          rm -rf "$STUB_MINIO_STORE/${5%/}" ;;
         pipe)
           if [ -n "${STUB_MC_PIPE_FAIL:-}" ] && [ "$(basename "$3")" = "$STUB_MC_PIPE_FAIL" ]; then
             echo "mc: <ERROR> Unable to write to bucket." >&2; cat > /dev/null; exit 1
@@ -112,7 +124,7 @@ case "$1" in
     script=${script//\/source/$tree}
     script=${script//\/backup\//$dst/}
     umask 022
-    PATH="$STUB_CONTAINER_BIN:$PATH" sh -c "$script" sh "$file"
+    PATH="$STUB_CONTAINER_BIN:$PATH" sh -c "$script" sh "$file" "${@:6}"
     rc=$?
     rm -rf "$tree"
     exit $rc ;;
@@ -159,10 +171,21 @@ new_env() {
     echo "n8n" > "$DATA/n8n/database.sqlite"
 }
 
+# make_repo: a throwaway repo layout (scripts/backup.sh, configs/, docker/.env)
+# so a test can control REPO_ROOT, which backup.sh derives from its own path.
+make_repo() {
+    REPO="$WORK/case$N/repo"
+    mkdir -p "$REPO/scripts" "$REPO/configs" "$REPO/docker"
+    cp "$SCRIPT" "$REPO/scripts/backup.sh"
+    echo "x: 1" > "$REPO/configs/a.yml"
+    printf 'AUTHENTIK_SECRET_KEY=s3cret\n' > "$REPO/docker/.env"
+    chmod 644 "$REPO/docker/.env"
+}
+
 # run_backup <args...>: runs backup.sh; sets RC and OUT, and RUN to the new run dir
 run_backup() {
     OUT=$(PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
-          bash "$SCRIPT" "$@" 2>&1)
+          bash "${BACKUP_SH:-$SCRIPT}" "$@" 2>&1)
     RC=$?
     RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" 2>/dev/null | head -1)
 }
@@ -349,6 +372,126 @@ check "exits 0" [ "$RC" -eq 0 ]
 check "archives training configs" [ -f "$RUN/training-configs.tar.gz" ]
 check "excludes .env from project configs" \
     bash -c '! tar tzf "$1" | grep -q "/\.env$"' _ "$RUN/project-configs.tar.gz"
+
+echo "backup.sh: several stale volumes, none in use -> SKIPPED, run succeeds"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
+run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "says Backup Complete" grep -q "Backup Complete" <<<"$OUT"
+check "warns about the stale volumes" grep -q "Several stale volumes match label-studio-data" <<<"$OUT"
+check "manifest has a SKIPPED line for label-studio" \
+    grep -q "^SKIPPED label-studio: several stale volumes" "$RUN/MANIFEST.txt"
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "no label-studio archive" [ ! -e "$RUN/label-studio.tar.gz" ]
+check "other volumes are still archived" [ -f "$RUN/qdrant.tar.gz" ]
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: several volumes, one in use -> that one is backed up"
+new_env
+stamp
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data" \
+STUB_VOLUMES_IN_USE="ai-training_label-studio-data" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "archives label-studio" [ -f "$RUN/label-studio.tar.gz" ]
+
+echo "backup.sh: several volumes, several in use -> still ambiguous (FAILED)"
+new_env
+stamp
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data" \
+STUB_VOLUMES_IN_USE="docker_label-studio-data ai-training_label-studio-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists label-studio" [ "$(manifest_failed)" = "label-studio" ]
+
+echo "backup.sh: new sources are backed up when present, SKIPPED when absent"
+new_env
+for d in minio/data loadout-manager openhands/state n8n-files caddy; do mkdir -p "$DATA/$d"; done
+mkdir -p "$DATA/minio/backups/20200101-000000"
+stamp
+STUB_DOCKER_LOG="$WORK/docker-run$N.log" \
+STUB_VOLUMES="$ALL_VOLUMES ai-dify_dify-db-data" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+for n in minio loadout-manager openhands-state n8n-files caddy dify-db; do
+    check "archives $n" [ -f "$RUN/$n.tar.gz" ]
+done
+check "minio archive excludes the backups bucket" \
+    bash -c 'grep -q -- "--exclude=./backups" "$1"' _ "$WORK/docker-run$N.log"
+check "dify-storage (absent) is SKIPPED, not FAILED" \
+    grep -q "^SKIPPED dify-storage: volume not found" "$RUN/MANIFEST.txt"
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: absent optional sources are SKIPPED"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+for n in dify-db dify-storage minio loadout-manager openhands-state n8n-files caddy; do
+    check "manifest SKIPPED line for $n" grep -q "^SKIPPED $n:" "$RUN/MANIFEST.txt"
+done
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: docker/.env is included, mode 600, in a private run directory"
+new_env
+make_repo
+chmod 755 "$ROOT"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" STUB_MC_ALIAS=1 STUB_MINIO_STORE="$WORK/minio$N" \
+STUB_PG_RUNNING="minio" run_backup configs
+unset BACKUP_SH
+check "exits 0" [ "$RC" -eq 0 ]
+check "docker-env is in the run" [ -f "$RUN/docker-env" ]
+check "docker-env has the secrets" grep -q "AUTHENTIK_SECRET_KEY=s3cret" "$RUN/docker-env"
+check "docker-env is mode 600" [ "$(stat -c %a "$RUN/docker-env")" = "600" ]
+check "run directory is mode 700" [ "$(stat -c %a "$RUN")" = "700" ]
+check "project-configs still excludes .env" \
+    bash -c '! tar tzf "$1" | grep -q "\.env$"' _ "$RUN/project-configs.tar.gz"
+check "manifest documents the secrets file" grep -q "docker-env is a copy of docker/.env" "$RUN/MANIFEST.txt"
+check "docker-env is not uploaded to MinIO" \
+    bash -c '[ ! -e "$1/local/backups/$(basename "$2")/docker-env" ] && [ -f "$1/local/backups/$(basename "$2")/project-configs.tar.gz" ]' _ "$WORK/minio$N" "$RUN"
+
+echo "backup.sh: missing docker/.env is SKIPPED"
+new_env
+make_repo
+rm "$REPO/docker/.env"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+unset BACKUP_SH
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest SKIPPED line for docker-env" grep -q "^SKIPPED docker-env:" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: MinIO copies are pruned like local runs"
+new_env
+STORE="$WORK/minio$N"
+mkdir -p "$STORE/local/backups/20200101-000000" "$STORE/local/backups/20991231-000000" "$STORE/local/backups/keep-me"
+stamp
+STUB_MINIO_STORE="$STORE" STUB_MINIO_LOG="$WORK/minio$N.log" STUB_MC_ALIAS=1 \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "prunes the old MinIO run" [ ! -e "$STORE/local/backups/20200101-000000" ]
+check "mc rm was called for it" grep -q "removed local/backups/20200101-000000/" "$WORK/minio$N.log"
+check "keeps a recent MinIO run" [ -d "$STORE/local/backups/20991231-000000" ]
+check "keeps a non-run entry" [ -d "$STORE/local/backups/keep-me" ]
+check "keeps this run's copy" [ -f "$STORE/local/backups/$(basename "$RUN")/MANIFEST.txt" ]
+check "reports the prune" grep -q "Removed 1 old MinIO backup" <<<"$OUT"
+
+echo "backup.sh: MinIO is not pruned when the run failed"
+new_env
+STORE="$WORK/minio$N"
+mkdir -p "$STORE/local/backups/20200101-000000"
+stamp
+STUB_MINIO_STORE="$STORE" STUB_MC_ALIAS=1 STUB_VOLUMES="$ALL_VOLUMES" \
+STUB_FAIL_SOURCES="ai-storage_postgres-data" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "old MinIO run is kept" [ -d "$STORE/local/backups/20200101-000000" ]
+
+echo "backup.sh: footer matches the timer (03:30)"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "mentions 03:30" grep -q "03:30" <<<"$OUT"
+check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
 
 echo ""
 echo "backup.sh tests: $PASSES passed, $FAILS failed"
