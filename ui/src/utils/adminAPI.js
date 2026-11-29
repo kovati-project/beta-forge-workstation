@@ -23,15 +23,17 @@ export const adminAPI = {
     );
   },
 
+  // GET /api/admin/users and /groups answer 200 {available: false, reason, users: []}
+  // when there is no Authentik token; a failure (401 with enforcement on, 502) throws.
   async listUsers() {
     const res = await fetch('/api/admin/users');
-    if (!res.ok) throw new Error(`Users: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Users: HTTP ${res.status}`));
     return res.json();
   },
 
   async listGroups() {
     const res = await fetch('/api/admin/groups');
-    if (!res.ok) throw new Error(`Groups: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Groups: HTTP ${res.status}`));
     return res.json();
   },
 
@@ -91,7 +93,7 @@ export const adminAPI = {
   // API Key management
   async listKeys() {
     const res = await fetch('/api/keys');
-    if (!res.ok) throw new Error(`Keys: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `API keys: HTTP ${res.status}`));
     return res.json();
   },
 

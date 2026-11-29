@@ -61,29 +61,16 @@ export async function testMCP(name) {
   }
 }
 
+// GET /api/network: `routes` is what Caddy serves (read from its admin API);
+// routes_available is false, with routes_reason, when that could not be read.
 export async function getNetworkRoutes() {
   try {
     const response = await fetch('/api/network');
     if (response.ok) return await response.json();
-    return [];
+    return { routes: [], routes_available: false, routes_reason: `GET /api/network: HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to fetch network routes:', error);
-    return [];
-  }
-}
-
-export async function updateNetworkRoute(service, exposed) {
-  try {
-    const response = await fetch(`/api/network/routes/${service}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ exposed }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error('Failed to update route');
-  } catch (error) {
-    console.error('Failed to update network route:', error);
-    throw error;
+    return { routes: [], routes_available: false, routes_reason: error.message };
   }
 }
 

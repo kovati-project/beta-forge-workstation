@@ -20,6 +20,7 @@ export function OperationsPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   useEffect(() => {
     const init = async () => {
@@ -50,41 +51,51 @@ export function OperationsPanel() {
     init();
   }, []);
 
-  const handleBackup = async () => {
-    setActionInProgress('backup');
+  // Run one action; `notice` says what happened, `error` says what went wrong.
+  const runAction = async (key, action, successMessage) => {
+    setActionInProgress(key);
+    setNotice(null);
+    setError(null);
     try {
-      await operationsAPI.triggerBackup('full');
-      setError(null);
-      setTimeout(() => setActionInProgress(null), 2000);
+      const result = await action();
+      setNotice(successMessage(result));
     } catch (err) {
       setError(err.message);
+    } finally {
       setActionInProgress(null);
     }
   };
 
-  const handleUpdate = async () => {
-    if (!window.confirm('This will update the system. Continue?')) return;
-    setActionInProgress('update');
-    try {
-      await operationsAPI.triggerUpdate();
-      setError(null);
-      setTimeout(() => setActionInProgress(null), 2000);
-    } catch (err) {
-      setError(err.message);
-      setActionInProgress(null);
-    }
+  const handleBackup = () => runAction(
+    'backup',
+    () => operationsAPI.triggerBackup(),
+    () => 'Backup complete. See Backups for the run and its MANIFEST.txt.'
+  );
+
+  const handleImageUpdate = () => {
+    if (!window.confirm('Pull the latest images and recreate running services whose image changed? '
+      + 'GPU services are not touched.')) return;
+    return runAction(
+      'update',
+      () => operationsAPI.triggerImageUpdate(),
+      () => 'Image update complete.'
+    );
   };
 
   const handleRestartService = async (service) => {
     if (!window.confirm(`Restart ${service}?`)) return;
-    setActionInProgress(`restart-${service}`);
+    await runAction(
+      `restart-${service}`,
+      () => operationsAPI.restartService(service),
+      (r) => `${r.service} restarted (${r.current_status}).`
+    );
+    // Show the status Docker reports now, whether or not the restart worked.
     try {
-      await operationsAPI.restartService(service);
-      setError(null);
-      setTimeout(() => setActionInProgress(null), 2000);
-    } catch (err) {
-      setError(err.message);
-      setActionInProgress(null);
+      const serviceData = await operationsAPI.getServices();
+      setServices(serviceData.services || []);
+      setServicesReason(serviceData.available === false ? serviceData.reason : null);
+    } catch {
+      // keep the list we have
     }
   };
 
@@ -165,10 +176,13 @@ export function OperationsPanel() {
               <p className="service-port">{svc.port ? `:${svc.port}` : 'no published port'}</p>
               <button
                 className="btn-restart"
-                onClick={() => handleRestartService(svc.name)}
-                disabled={svc.status !== 'running' || actionInProgress === `restart-${svc.name}`}
+                onClick={() => handleRestartService(svc.container)}
+                disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
+                  || actionInProgress === `restart-${svc.container}`}
+                title={svc.gpu ? 'GPU services belong to the active loadout; activate a loadout instead'
+                  : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
               >
-                {actionInProgress === `restart-${svc.name}` ? 'Restarting...' : 'Restart'}
+                {actionInProgress === `restart-${svc.container}` ? 'Restarting...' : 'Restart'}
               </button>
             </div>
           ))}
@@ -231,7 +245,7 @@ export function OperationsPanel() {
       <div className="maintenance-grid">
         <div className="maintenance-card">
           <h3>System Backup</h3>
-          <p>Create a full backup of configs, models, and data.</p>
+          <p>Back up volumes, service data, databases and configs (not model weights) to /data/backups.</p>
           <button
             className="btn-action"
             onClick={handleBackup}
@@ -242,14 +256,16 @@ export function OperationsPanel() {
         </div>
 
         <div className="maintenance-card">
-          <h3>System Update</h3>
-          <p>Update OS, Docker, and application packages.</p>
+          <h3>Image Update</h3>
+          <p>Pull the latest container images and recreate the running services that changed.
+            GPU services are not touched; activate the loadout again for those. OS and driver
+            updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
           <button
             className="btn-action btn-update"
-            onClick={handleUpdate}
+            onClick={handleImageUpdate}
             disabled={actionInProgress === 'update'}
           >
-            {actionInProgress === 'update' ? 'Updating...' : 'Check & Update'}
+            {actionInProgress === 'update' ? 'Updating...' : 'Update Images'}
           </button>
         </div>
 
@@ -325,6 +341,7 @@ export function OperationsPanel() {
       <div className="ops-header">
         <h1>Operations & Maintenance</h1>
         {error && <div className="error-banner">{error}</div>}
+        {notice && <div className="notice-banner">{notice}</div>}
       </div>
 
       <div className="ops-tabs">
