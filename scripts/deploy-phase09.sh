@@ -9,6 +9,15 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/langfuse-salt.sh
+source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"
+
+# compose.storage.yml has no LANGFUSE_SALT default (#197): Langfuse refuses to start without
+# one. Add it to docker/.env if it is missing (never rotated), before the file is sourced
+# below. If that fails the deploy goes on; only Langfuse is affected.
+if [ -f "$REPO_ROOT/docker/.env" ]; then
+    ensure_langfuse_salt || echo "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
+fi
 
 # Load generated secrets (e.g. MINIO_ROOT_PASSWORD) so we never hardcode them below.
 if [ -f "$REPO_ROOT/docker/.env" ]; then

@@ -72,16 +72,19 @@ export async function getTraces(params = {}) {
   }
 }
 
+// GET /api/services/{name}/logs answers {logs: [line, ...]} (oldest first, each line
+// starts with Docker's timestamp). Resolves to that, or {logs: [], error} when the
+// request failed, so the viewer can say why instead of showing an empty log.
 export async function getInitialLogs(serviceName, lines = 200) {
   try {
     const response = await fetch(
-      `/api/services/${serviceName}/logs?n=${lines}`
+      `/api/services/${encodeURIComponent(serviceName)}/logs?n=${lines}`
     );
     if (response.ok) return await response.json();
-    return { lines: [] };
+    return { logs: [], error: await errorDetail(response, `Logs request failed (HTTP ${response.status})`) };
   } catch (error) {
     console.error('Failed to fetch logs:', error);
-    return { lines: [] };
+    return { logs: [], error: 'Could not reach the Loadout Manager API' };
   }
 }
 
@@ -100,14 +103,16 @@ export async function getAlerts() {
   }
 }
 
+// {alerts: [...]}, or {alerts: [], error} when the history could not be read (an
+// empty list would read as "no alerts").
 export async function getAlertHistory() {
   try {
     const response = await fetch('/api/alerts/history');
     if (response.ok) return await response.json();
-    return { alerts: [] };
+    return { alerts: [], error: await errorDetail(response, `Alert history request failed (HTTP ${response.status})`) };
   } catch (error) {
     console.error('Failed to fetch alert history:', error);
-    return { alerts: [] };
+    return { alerts: [], error: 'Could not reach the Loadout Manager API' };
   }
 }
 

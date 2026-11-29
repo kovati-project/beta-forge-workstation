@@ -29,6 +29,8 @@ mkdir -p "$STUB"
 
 # docker stub. Knobs (env):
 #   STUB_DOCKER_DOWN=1        `docker info` fails like a stopped daemon
+#   STUB_CONTAINERS="a b"     containers `docker ps -a --format {{.Names}}` lists (exist, any state)
+#   STUB_PS_FAIL=1            `docker ps -a --format` fails (docker cannot say)
 #   STUB_VOLUMES="a b"        names `docker volume ls -q` prints / inspect knows
 #   STUB_FAIL_SOURCES="x y"   `docker run` for these sources writes half an
 #                             archive, prints to stderr and exits 1
@@ -55,6 +57,8 @@ case "$1" in
       ls) for v in ${STUB_VOLUMES:-}; do echo "$v"; done ;;
     esac ;;
   ps)
+    # `docker ps -a --format {{.Names}}`: the containers in STUB_CONTAINERS (any state)
+    case " $* " in *" --format "*) [ -n "${STUB_PS_FAIL:-}" ] && exit 1; for c in ${STUB_CONTAINERS:-}; do echo "$c"; done; exit 0 ;; esac
     # `docker ps -aq --filter volume=<v>`: prints an id when v is in STUB_VOLUMES_IN_USE
     for a in "$@"; do case "$a" in volume=*) in_list "${a#volume=}" "${STUB_VOLUMES_IN_USE:-}" && echo "container-id" ;; esac; done ;;
   inspect)
@@ -160,6 +164,9 @@ chmod +x "$STUB"/* "$STUB_CONTAINER_BIN"/*
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 ALL_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_postgres-data ai-monitoring_prometheus-data ai-monitoring_grafana-data ai-storage_qdrant-data"
+# The core volumes (absent = FAILED) without the optional prometheus / grafana ones.
+CORE_CONTAINERS="open-webui label-studio postgres qdrant"
+CORE_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_postgres-data ai-storage_qdrant-data"
 N=0
 
 # new_env: fresh DATA_ROOT/BACKUP_ROOT for one test case
@@ -314,10 +321,92 @@ new_env
 rm -rf "$DATA/n8n" "$DATA/authentik"
 make_old "$ROOT/20200101-000000"
 stamp
-STUB_VOLUMES="" run_backup volumes
+STUB_VOLUMES="" run_backup models
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED says nothing-backed-up" [ "$(manifest_failed)" = "nothing-backed-up" ]
 check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+
+echo "backup.sh: core volumes entirely absent but deployed -> FAILED, exit 1 (optional ones stay SKIPPED)"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_CONTAINERS="$CORE_CONTAINERS" STUB_VOLUMES="" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "says Backup FAILED" grep -q "Backup FAILED" <<<"$OUT"
+check "names the missing core volume" grep -q "Core volume not found: qdrant-data" <<<"$OUT"
+check "manifest FAILED lists exactly the four core sources" \
+    [ "$(manifest_failed | sort | tr '\n' ' ')" = "label-studio open-webui postgres qdrant " ]
+check "no nothing-backed-up marker (the real cause is listed)" bash -c '! grep -qx "nothing-backed-up" "$1"' _ "$RUN/MANIFEST.txt"
+check "optional volumes are SKIPPED, not FAILED" \
+    bash -c 'grep -q "^SKIPPED grafana: volume not found" "$1" && grep -q "^SKIPPED prometheus: volume not found" "$1" && grep -q "^SKIPPED dify-db: volume not found" "$1" && grep -q "^SKIPPED dify-storage: volume not found" "$1"' _ "$RUN/MANIFEST.txt"
+check "retention is skipped for a failed run" [ -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: one core volume absent, the rest present -> only that one FAILED"
+new_env
+stamp
+STUB_CONTAINERS="$CORE_CONTAINERS" STUB_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_postgres-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists qdrant only" [ "$(manifest_failed)" = "qdrant" ]
+check "the others are listed as present, not skipped" bash -c '! grep -qE "^SKIPPED (open-webui|label-studio|postgres):" "$1"' _ "$RUN/MANIFEST.txt"
+check "the present core volumes are still archived" \
+    bash -c '[ -f "$1/open-webui.tar.gz" ] && [ -f "$1/label-studio.tar.gz" ] && [ -f "$1/postgres.tar.gz" ]' _ "$RUN"
+check "no qdrant archive" [ ! -e "$RUN/qdrant.tar.gz" ]
+
+echo "backup.sh: core volumes absent and the services never created -> SKIPPED, exit 0"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_CONTAINERS="" STUB_VOLUMES="" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+for n in open-webui label-studio postgres qdrant; do
+    check "$n is SKIPPED and the reason says it was never created" \
+        grep -q "^SKIPPED $n: volume not found and container $n never created (service not deployed)" "$RUN/MANIFEST.txt"
+done
+check "warns instead of an error" bash -c 'grep -q "never deployed on this host" <<<"$1" && ! grep -q "Core volume not found" <<<"$1"' _ "$OUT"
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: only qdrant is deployed and its volume is gone -> only qdrant FAILED"
+new_env
+stamp
+STUB_CONTAINERS="qdrant" STUB_VOLUMES="" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists qdrant only" [ "$(manifest_failed)" = "qdrant" ]
+check "the others are SKIPPED as never deployed" \
+    bash -c '[ "$(grep -c "^SKIPPED \(open-webui\|label-studio\|postgres\): volume not found and container .* never created" "$1")" = 3 ]' _ "$RUN/MANIFEST.txt"
+check "the error says the service is deployed" grep -q "Core volume not found: qdrant-data, but its service is deployed (container qdrant exists)" <<<"$OUT"
+
+echo "backup.sh: only Authentik's postgres exists -> the storage postgres volume is SKIPPED (exact container name)"
+new_env
+stamp
+STUB_CONTAINERS="authentik-postgres $CORE_CONTAINERS" STUB_VOLUMES="$CORE_VOLUMES" run_backup volumes
+check "exits 0 (all four volumes present)" [ "$RC" -eq 0 ]
+new_env
+stamp
+STUB_CONTAINERS="authentik-postgres open-webui label-studio qdrant" STUB_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_qdrant-data" run_backup volumes
+check "exits 0: authentik-postgres is not the storage postgres" [ "$RC" -eq 0 ]
+check "postgres is SKIPPED" grep -q "^SKIPPED postgres: volume not found and container postgres never created" "$RUN/MANIFEST.txt"
+new_env
+stamp
+STUB_CONTAINERS="postgres open-webui label-studio qdrant" STUB_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_qdrant-data" run_backup volumes
+check "storage postgres container exists but its volume is gone: FAILED (strict)" [ "$RC" -eq 1 ] && [ "$(manifest_failed)" = "postgres" ]
+
+echo "backup.sh: docker cannot list containers and a core volume is gone -> FAILED"
+new_env
+stamp
+STUB_PS_FAIL=1 STUB_CONTAINERS="" STUB_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_postgres-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists qdrant" [ "$(manifest_failed)" = "qdrant" ]
+check "the error says docker could not say" grep -q "docker could not say whether 'qdrant' is deployed" <<<"$OUT"
+
+echo "backup.sh: optional volumes absent, core present -> exit 0"
+new_env
+stamp
+STUB_VOLUMES="$CORE_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "grafana, prometheus, dify are SKIPPED" \
+    bash -c '[ "$(grep -c "^SKIPPED \(grafana\|prometheus\|dify-db\|dify-storage\): volume not found" "$1")" = 4 ]' _ "$RUN/MANIFEST.txt"
 
 echo "backup.sh: unexpected abort mid-run (set -e)"
 new_env
@@ -392,8 +481,8 @@ echo "backup.sh: several stale volumes, none in use, regenerable data -> SKIPPED
 new_env
 make_old "$ROOT/20200101-000000"
 stamp
-STUB_VOLUMES="docker_grafana-data ai-monitoring_grafana-data ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
-STUB_VOLUMES_IN_USE="ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
+STUB_VOLUMES="docker_grafana-data ai-monitoring_grafana-data ai-webui_open-webui-data ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
+STUB_VOLUMES_IN_USE="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_qdrant-data ai-storage_postgres-data" \
 run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
 check "says Backup Complete" grep -q "Backup Complete" <<<"$OUT"
@@ -410,8 +499,8 @@ new_env
 make_old "$ROOT/20200101-000000"
 stamp
 # After `docker compose down` nothing mounts any volume; qdrant has a leftover duplicate
-STUB_VOLUMES="docker_qdrant-data ai-storage_qdrant-data ai-storage_postgres-data" \
-STUB_VOLUMES_IN_USE="ai-storage_postgres-data" \
+STUB_VOLUMES="docker_qdrant-data ai-storage_qdrant-data ai-storage_postgres-data ai-webui_open-webui-data ai-training_label-studio-data" \
+STUB_VOLUMES_IN_USE="ai-storage_postgres-data ai-webui_open-webui-data ai-training_label-studio-data" \
 run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
 check "says Backup FAILED" grep -q "Backup FAILED" <<<"$OUT"
@@ -424,7 +513,7 @@ check "retention is skipped for a failed run" [ -e "$ROOT/20200101-000000" ]
 echo "backup.sh: several volumes, one in use -> that one is backed up"
 new_env
 stamp
-STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data" \
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data" \
 STUB_VOLUMES_IN_USE="ai-training_label-studio-data" run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
 check "archives label-studio" [ -f "$RUN/label-studio.tar.gz" ]
@@ -432,7 +521,7 @@ check "archives label-studio" [ -f "$RUN/label-studio.tar.gz" ]
 echo "backup.sh: several volumes, several in use -> still ambiguous (FAILED)"
 new_env
 stamp
-STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data" \
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data" \
 STUB_VOLUMES_IN_USE="docker_label-studio-data ai-training_label-studio-data" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists label-studio" [ "$(manifest_failed)" = "label-studio" ]

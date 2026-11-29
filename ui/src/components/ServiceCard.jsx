@@ -150,7 +150,8 @@ function ServiceCardExpanded({ service, serviceName }) {
       <div className="expanded-row">
         <span className="expanded-label">CPU:</span>
         <span className="expanded-value">
-          {(service.cpu_pct || 0).toFixed(1)}%
+          {/* GET /api/services sends no CPU figure: say so rather than show 0.0% */}
+          {service.cpu_pct == null ? '—' : `${service.cpu_pct.toFixed(1)}%`}
           {service.mem_gb && ` · Memory: ${service.mem_gb.toFixed(1)} GB`}
         </span>
       </div>

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { getServices } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
+import { Unavailable } from './Unavailable';
 import './OpenAIEndpointsSection.css';
 
 const OPENAI_ENDPOINTS = [
@@ -19,6 +20,7 @@ const OPENAI_ENDPOINTS = [
 
 export function OpenAIEndpointsSection() {
   const [services, setServices] = useState({});
+  const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(null);
 
@@ -28,12 +30,9 @@ export function OpenAIEndpointsSection() {
 
   const loadServices = async () => {
     setLoading(true);
-    const data = await getServices();
-    const serviceMap = {};
-    data.forEach((svc) => {
-      serviceMap[svc.name] = svc;
-    });
-    setServices(serviceMap);
+    const result = await getServices();
+    setServices(result.services);
+    setError(result.error);
     setLoading(false);
   };
 
@@ -56,6 +55,8 @@ export function OpenAIEndpointsSection() {
     <div className="openai-section">
       {loading ? (
         <div className="loading">Loading endpoints...</div>
+      ) : error ? (
+        <Unavailable what="endpoint status" reason={error} />
       ) : (
         <table className="endpoints-table">
           <thead>

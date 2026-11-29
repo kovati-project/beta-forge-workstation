@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
 import { getStackImages, updateAllServices, rollbackService } from '../utils/settingsAPI';
 import { readSSE } from '../utils/sse';
+import { Unavailable } from './Unavailable';
 import './StackManagementSection.css';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
+  const [imagesError, setImagesError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
   const [updateLines, setUpdateLines] = useState([]);
@@ -15,6 +17,7 @@ export function StackManagementSection({ isAppliance }) {
     const loadImages = async () => {
       const data = await getStackImages();
       setImages(data.images || []);
+      setImagesError(data.error || null);
       setLoading(false);
     };
     loadImages();
@@ -46,6 +49,7 @@ export function StackManagementSection({ isAppliance }) {
       // Reload images, whatever the outcome: some services may have been updated
       const data = await getStackImages();
       setImages(data.images || []);
+      setImagesError(data.error || null);
     } catch (err) {
       setError(`Update failed: ${err.message}`);
     } finally {
@@ -63,6 +67,7 @@ export function StackManagementSection({ isAppliance }) {
       setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
       const data = await getStackImages();
       setImages(data.images || []);
+      setImagesError(data.error || null);
     } catch (err) {
       setError(`Rollback failed: ${err.message}`);
     }
@@ -104,6 +109,9 @@ export function StackManagementSection({ isAppliance }) {
         </div>
       )}
 
+      {imagesError && <Unavailable what="image list" reason={imagesError} />}
+
+      {!imagesError && (
       <table className="stack-table">
         <thead>
           <tr>
@@ -144,6 +152,7 @@ export function StackManagementSection({ isAppliance }) {
           )}
         </tbody>
       </table>
+      )}
     </div>
   );
 }

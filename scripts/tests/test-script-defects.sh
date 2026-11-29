@@ -328,6 +328,57 @@ else
     echo "  skip real script without a controlling terminal (no setsid)"
 fi
 
+# --ensure-jupyter-token: compose.training.yml has no JUPYTER_TOKEN default, so a
+# docker/.env without one gets a generated token; nothing else changes and an
+# existing value is never rotated.
+fresh_init_repo
+printf 'FOO=1\nBAR=2' > "$REPO/docker/.env"          # no trailing newline, on purpose
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-jupyter-token
+check "ensure-jupyter: no token: exits 0"                    rc_is 0
+check "ensure-jupyter: no token: a 32-hex token is added"    grep -Eq '^JUPYTER_TOKEN=[0-9a-f]{32}$' "$REPO/docker/.env"
+check "ensure-jupyter: other lines are untouched"            bash -c 'grep -qx FOO=1 "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+check "ensure-jupyter: the token is not printed"             bash -c '! grep -Eq "[0-9a-f]{32}" "$0/out" "$0/err"' "$WORK"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-jupyter-token
+check "ensure-jupyter: present: exits 0 and changes nothing" bash -c 'cmp -s "$0" "$1"/docker/.env' "$WORK/env.before" "$REPO"
+printf 'FOO=1\nJUPYTER_TOKEN=\nBAR=2\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-jupyter-token
+check "ensure-jupyter: empty value: filled, one line"        bash -c '[ "$(grep -c "^JUPYTER_TOKEN=" "$0")" = 1 ] && grep -Eq "^JUPYTER_TOKEN=[0-9a-f]{32}$" "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+printf 'JUPYTER_TOKEN=changeme\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-jupyter-token
+check "ensure-jupyter: old 'changeme' is kept but flagged"   bash -c 'grep -qx JUPYTER_TOKEN=changeme "$0/docker/.env"' "$REPO"
+check "ensure-jupyter: ...with a warning"                    out_has "old default 'changeme'"
+rm -f "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-jupyter-token
+check "ensure-jupyter: no docker/.env: fails, creates none"  bash -c '[ "$1" != 0 ] && [ ! -e "$0/docker/.env" ]' "$REPO" "$RC"
+
+# --ensure-langfuse-salt (#197): adds a salt when missing or empty, never replaces one.
+fresh_init_repo
+printf 'FOO=1\nBAR=2' > "$REPO/docker/.env"          # no trailing newline, on purpose
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-langfuse-salt
+check "ensure-langfuse-salt: no salt: exits 0"               rc_is 0
+check "ensure-langfuse-salt: a 64-hex salt is added"         grep -Eq '^LANGFUSE_SALT=[0-9a-f]{64}$' "$REPO/docker/.env"
+check "ensure-langfuse-salt: other lines are untouched"      bash -c 'grep -qx FOO=1 "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+check "ensure-langfuse-salt: the salt is not printed"        bash -c '! grep -Eq "[0-9a-f]{64}" "$0/out" "$0/err"' "$WORK"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-langfuse-salt
+check "ensure-langfuse-salt: present: changes nothing"       bash -c 'cmp -s "$0" "$1"/docker/.env' "$WORK/env.before" "$REPO"
+printf 'LANGFUSE_SALT=my-existing-salt\nX=1\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-langfuse-salt
+check "ensure-langfuse-salt: an existing short salt is never replaced" grep -qx 'LANGFUSE_SALT=my-existing-salt' "$REPO/docker/.env"
+printf 'FOO=1\nLANGFUSE_SALT=\nBAR=2\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-langfuse-salt
+check "ensure-langfuse-salt: empty value: filled, one line"  bash -c '[ "$(grep -c "^LANGFUSE_SALT=" "$0")" = 1 ] && grep -Eq "^LANGFUSE_SALT=[0-9a-f]{64}$" "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+rm -f "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-langfuse-salt
+check "ensure-langfuse-salt: no docker/.env: fails, creates none" bash -c '[ "$1" != 0 ] && [ ! -e "$0/docker/.env" ]' "$REPO" "$RC"
+# a fresh full run generates it, and the generated-keys list knows it (carry-over logic)
+fresh_init_repo
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "full run: generates LANGFUSE_SALT"                    grep -Eq '^LANGFUSE_SALT=[0-9a-f]{64}$' "$REPO/docker/.env"
+check "full run: LANGFUSE_SALT is written once"              bash -c '[ "$(grep -c "^LANGFUSE_SALT=" "$0")" = 1 ]' "$REPO/docker/.env"
+fresh_init_repo
+
 # A directory where a rendered file belongs (Docker's bind-mount of a missing file).
 fresh_init_repo
 printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD=cccccccccccccccccccc\n' > "$REPO/docker/.env"
