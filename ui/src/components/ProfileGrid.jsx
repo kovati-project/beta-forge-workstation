@@ -1,15 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
-import { deleteLoadout } from '../utils/loadoutAPI';
+import { deleteLoadout, getCatalog } from '../utils/loadoutAPI';
 import './ProfileGrid.css';
 
 export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const { state, startSwitch } = useApp();
   // null = closed, {} = new loadout, profile = editing that custom loadout
   const [editing, setEditing] = useState(null);
+  // Stored custom loadouts the server left out because they no longer validate.
+  const [skipped, setSkipped] = useState({});
+  const loadoutCount = profiles?.length ?? 0;
+
+  useEffect(() => {
+    getCatalog().then((c) => setSkipped(c.skipped || {})).catch(() => {});
+  }, [loadoutCount]);
 
   const handleDelete = async (profile) => {
     if (!window.confirm(`Delete custom loadout '${profile.name}'?`)) return;
@@ -78,6 +85,14 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     <div className="profile-grid-toolbar">
       <Btn variant="gray" size="sm" onClick={() => setEditing({})}>+ New loadout</Btn>
     </div>
+    {Object.keys(skipped).length > 0 && (
+      <div className="profile-grid-error">
+        <div className="error-message">
+          ⚠ Hidden custom loadout(s) no longer valid:{' '}
+          {Object.entries(skipped).map(([n, why]) => `${n} (${why})`).join('; ')}
+        </div>
+      </div>
+    )}
     {editing && (
       <LoadoutEditor profile={editing.name ? editing : null}
                      onClose={() => setEditing(null)}

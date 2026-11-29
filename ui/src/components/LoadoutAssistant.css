@@ -127,3 +127,23 @@
   flex: 1;
   resize: vertical;
 }
+
+.la-proposal {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--amber);
+  border-radius: 3px;
+  background: var(--surface2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.la-proposal.done,
+.la-proposal.dismissed { border-color: var(--border); }
+
+.la-proposal-text {
+  font-size: 10px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}

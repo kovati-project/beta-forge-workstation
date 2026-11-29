@@ -42,3 +42,10 @@ export const testAssistantBackend = (cfg) =>
 
 export const assistantChat = (messages) =>
   call('/api/assistant/chat', { method: 'POST', body: JSON.stringify({ messages }) });
+
+// The assistant only proposes switches/stops; these run or drop one after the user decides.
+export const confirmAssistantAction = (id) =>
+  call('/api/assistant/confirm', { method: 'POST', body: JSON.stringify({ id }) });
+
+export const dismissAssistantAction = (id) =>
+  call('/api/assistant/dismiss', { method: 'POST', body: JSON.stringify({ id }) });

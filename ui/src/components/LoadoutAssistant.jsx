@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Btn } from './Btn';
 import {
   assistantChat,
+  confirmAssistantAction,
   discoverAssistantServers,
+  dismissAssistantAction,
   getAssistantConfig,
   saveAssistantConfig,
   testAssistantBackend,
@@ -12,8 +14,8 @@ import './LoadoutAssistant.css';
 const ACTION_LABELS = {
   create_loadout: 'Created',
   update_loadout: 'Updated',
-  activate_loadout: 'Activate',
-  stop_loadouts: 'Stop all',
+  activate_loadout: 'Proposed: activate',
+  stop_loadouts: 'Proposed: stop all',
 };
 
 function ActionChip({ action }) {
@@ -28,6 +30,44 @@ function ActionChip({ action }) {
       {action.ok && action.result?.warnings?.length > 0 && (
         <div className="la-action-warn">{action.result.warnings.join(' · ')}</div>
       )}
+    </div>
+  );
+}
+
+// A switch or stop the assistant asked for. Nothing has happened yet: the text
+// comes from the server's record of the proposal, and only this button runs it.
+function Proposal({ proposal, onResolved }) {
+  const [state, setState] = useState({ phase: 'pending', message: null });
+
+  const confirm = async () => {
+    setState({ phase: 'working', message: null });
+    try {
+      const r = await confirmAssistantAction(proposal.id);
+      setState({ phase: 'done', message: r.message });
+      onResolved(true);
+    } catch (e) {
+      setState({ phase: 'failed', message: e.message });
+    }
+  };
+
+  const dismiss = async () => {
+    setState({ phase: 'dismissed', message: null });
+    try { await dismissAssistantAction(proposal.id); } catch { /* it expires on its own */ }
+  };
+
+  return (
+    <div className={`la-proposal ${state.phase}`}>
+      <div className="la-proposal-text">{proposal.summary}</div>
+      {(state.phase === 'pending' || state.phase === 'failed') && (
+        <div className="la-row">
+          <Btn variant="cyan" size="sm" onClick={confirm}>Confirm</Btn>
+          <Btn variant="gray" size="sm" onClick={dismiss}>Dismiss</Btn>
+        </div>
+      )}
+      {state.phase === 'working' && <div className="la-muted">Working…</div>}
+      {state.phase === 'done' && <div className="la-action ok">✓ {state.message}</div>}
+      {state.phase === 'dismissed' && <div className="la-muted">Dismissed</div>}
+      {state.phase === 'failed' && <div className="la-action-error">{state.message}</div>}
     </div>
   );
 }
@@ -129,7 +169,8 @@ export function LoadoutAssistant({ onChanged }) {
     setError(null);
     try {
       const r = await assistantChat(next.map(({ role, content }) => ({ role, content })));
-      setMessages([...next, { role: 'assistant', content: r.reply, actions: r.actions }]);
+      setMessages([...next, { role: 'assistant', content: r.reply, actions: r.actions,
+                              proposals: r.proposals }]);
       if (r.actions?.some((a) => a.ok)) onChanged?.();
     } catch (e) {
       setError(e.message);
@@ -149,7 +190,7 @@ export function LoadoutAssistant({ onChanged }) {
               {' · '}
               <span className={config.can_switch ? 'la-ok' : 'la-warn'}
                     title={config.switch_refusal || config.self?.reason}>
-                {config.can_switch ? 'can switch loadouts' : `edit-only (runs on ${config.self?.service})`}
+                {config.can_switch ? 'can propose switches (you confirm)' : `edit-only (runs on ${config.self?.service})`}
               </span>
             </div>
           )}
@@ -173,6 +214,9 @@ export function LoadoutAssistant({ onChanged }) {
           <div key={i} className={`la-msg la-${m.role}`}>
             <div className="la-content">{m.content}</div>
             {m.actions?.map((a, j) => <ActionChip key={j} action={a} />)}
+            {m.proposals?.map((p) => (
+              <Proposal key={p.id} proposal={p} onResolved={(ok) => ok && onChanged?.()} />
+            ))}
           </div>
         ))}
         {busy && <div className="la-muted">Thinking…</div>}

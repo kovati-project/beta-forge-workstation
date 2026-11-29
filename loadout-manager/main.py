@@ -246,6 +246,13 @@ def reconcile_state() -> None:
                   if p.get("services") and set(p["services"]) <= live}
     widest = [n for n, s in candidates.items()
               if all(o <= s for o in candidates.values())]
+    if len(widest) > 1:
+        # A custom loadout with the same services as a built-in is a copy of
+        # it; the running stack is indistinguishable, so prefer the built-in
+        # rather than adopt nothing (which blinds the incompatibility gate).
+        builtin = [n for n in widest if not profiles[n].get("custom")]
+        if len(builtin) == 1:
+            widest = builtin
     if len(widest) != 1:
         logger.info(f"reconcile: running {sorted(live)} match "
                     f"{sorted(candidates) or 'no profile'}; not adopting")
@@ -493,8 +500,10 @@ def _check_incompatibility(profile_name: str, profiles: Dict) -> Optional[str]:
     if not (profiles[profile_name].get("services") or []):
         return None
     if active not in profiles:
+        why = custom_loadouts.skipped().get(active)
         return (f"Active profile '{active}' is not defined in profiles.yaml, so "
-                f"compatibility cannot be checked; stop it first")
+                f"compatibility cannot be checked; stop it first"
+                + (f" (custom loadout no longer valid: {why})" if why else ""))
     if _incompatible(active, profile_name, profiles):
         return (f"Profile '{profile_name}' is incompatible with the active "
                 f"profile '{active}'; stop it first")
@@ -938,6 +947,11 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
                                  f"before changing it")
     if op == "delete" and any(e.get("profile") == name for e in schedule):
         raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
+    if op == "delete":
+        refs = custom_loadouts.referenced_by(name)
+        if refs:
+            raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
+                                     f"update those first, or they would become invalid and disappear")
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
@@ -959,12 +973,16 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
 def loadout_catalog():
     """Services a custom loadout can use, with the GPUs each reserves."""
     catalog = _loadout_catalog()
+    load_profiles()          # refreshes custom_loadouts.skipped()
     return {
         "services": {n: {"compose_file": e["compose_file"], "gpus": e["gpus"]}
                      for n, e in catalog.items()},
         "gpu_count": custom_loadouts.GPU_COUNT,
         "card_vram_gb": custom_loadouts.CARD_VRAM_GB,
         "accents": sorted(custom_loadouts.ACCENTS),
+        # Stored custom loadouts that no longer validate (e.g. a compose service
+        # was renamed). They are left out of /loadouts; this says why.
+        "skipped": custom_loadouts.skipped(),
     }
 
 
@@ -997,10 +1015,9 @@ def _http_detail(e: HTTPException) -> str:
 
 class _AssistantOps:
     """The real operations behind the assistant's tools (api/assistant.py).
-    A switch runs as a BackgroundTask of the chat request, like POST /activate."""
 
-    def __init__(self, background_tasks: BackgroundTasks):
-        self._bg = background_tasks
+    Reads and loadout edits run directly. Activating and stopping only record a
+    proposal; POST /api/assistant/confirm runs it once the user has confirmed."""
 
     def list_loadouts(self) -> List[Dict]:
         return [{"name": n, **{k: v for k, v in p.items()
@@ -1028,27 +1045,36 @@ class _AssistantOps:
         except HTTPException as e:
             raise assistant_api.ToolRefused(_http_detail(e))
 
-    async def activate(self, name: str) -> Dict:
+    @staticmethod
+    def _awaiting(proposal: Dict) -> Dict:
+        return {"status": "awaiting_user_confirmation",
+                "message": "NOT done yet. The user has been asked to confirm in the UI; "
+                           "tell them what will happen and to press Confirm.",
+                "proposal": proposal}
+
+    async def propose_activate(self, name: str) -> Dict:
         if not isinstance(name, str):
             raise assistant_api.ToolRefused("name is required")
-        try:
-            await _claim_activation(name)
-        except HTTPException as e:
-            raise assistant_api.ToolRefused(_http_detail(e))
-        self._bg.add_task(do_switch, name)
-        log_event("loadout", f"assistant activated '{name}'")
-        return {"message": f"Switching to '{name}'; it runs in the background",
-                "status": "switching"}
+        profiles = load_profiles()
+        if name not in profiles:
+            raise assistant_api.ToolRefused(f"No loadout named '{name}'")
+        if state["switching"] or state["rotating"]:
+            raise assistant_api.ToolRefused(_busy_detail())
+        # Same gates as confirming will run; refusing now saves the user a click.
+        reason = validate_activation(name, profiles, await _read_gpu_telemetry())
+        if reason:
+            raise assistant_api.ToolRefused(reason)
+        running = list(state["running_services"])
+        summary = (f"Switch to '{name}'" +
+                   (f"; this stops '{state['active_profile'] or 'the running services'}' "
+                    f"({', '.join(running)})" if running else ""))
+        return self._awaiting(assistant_api.create_proposal("activate", name, summary))
 
-    async def stop(self) -> Dict:
-        try:
-            failures = await _stop_all_managed()
-        except HTTPException as e:
-            raise assistant_api.ToolRefused(_http_detail(e))
-        log_event("loadout", "assistant stopped all loadouts")
-        if failures:
-            raise assistant_api.ToolRefused(state["last_error"])
-        return {"message": "All managed services stopped"}
+    async def propose_stop(self) -> Dict:
+        running = list(state["running_services"])
+        summary = ("Stop every managed service" +
+                   (f" ({', '.join(running)} running)" if running else ""))
+        return self._awaiting(assistant_api.create_proposal("stop", None, summary))
 
 
 def _assistant_state(cfg: Dict) -> Dict:
@@ -1083,14 +1109,21 @@ async def discover_assistant_backends():
 
 @app.post("/api/assistant/test")
 async def test_assistant_backend(body: Optional[Dict] = None):
-    """List the models of the configured backend, or of body.base_url/api_key."""
+    """List the models of the configured backend, or of body.base_url.
+
+    The stored API key is only ever sent to the stored base_url. A different
+    URL is tried with the key in the request, if any, and otherwise with none:
+    falling back to the stored key would hand it to whatever host was typed."""
     cfg = assistant_api.load_config()
     if body and body.get("base_url"):
         try:
-            cfg = {**cfg, "base_url": assistant_api.normalize_base_url(body["base_url"]),
-                   "api_key": body.get("api_key", cfg["api_key"]) or ""}
+            url = assistant_api.normalize_base_url(body["base_url"])
         except ValueError as e:
             raise HTTPException(422, str(e))
+        key = body.get("api_key")
+        if not isinstance(key, str) or not key.strip():
+            key = cfg["api_key"] if url == cfg["base_url"] else ""
+        cfg = {**cfg, "base_url": url, "api_key": key.strip()}
     try:
         return {"ok": True, "base_url": cfg["base_url"],
                 "models": await assistant_api.list_models(cfg)}
@@ -1099,19 +1132,57 @@ async def test_assistant_backend(body: Optional[Dict] = None):
 
 
 @app.post("/api/assistant/chat")
-async def assistant_chat(body: Dict, background_tasks: BackgroundTasks):
+async def assistant_chat(body: Dict):
     """One user turn: body.messages is the [{role, content}] history, last one
-    from the user. The assistant may call loadout tools; see api/assistant.py."""
+    from the user. The assistant may call loadout tools; see api/assistant.py.
+    Activate/stop come back as `proposals` for the user to confirm."""
     cfg = assistant_api.load_config()
     catalog = _loadout_catalog()
     try:
-        return await assistant_api.chat(body.get("messages"), cfg, _AssistantOps(background_tasks),
+        return await assistant_api.chat(body.get("messages"), cfg, _AssistantOps(),
                                         catalog, custom_loadouts.GPU_COUNT,
                                         custom_loadouts.CARD_VRAM_GB)
     except ValueError as e:
         raise HTTPException(422, str(e))
     except assistant_api.AssistantUnavailable as e:
         raise HTTPException(502, f"Assistant backend unavailable: {e}")
+
+
+@app.post("/api/assistant/confirm")
+async def assistant_confirm(body: Dict, background_tasks: BackgroundTasks):
+    """Run a switch or stop the assistant proposed, after the user confirmed it
+    in the UI. Single use; the activation/stop gates run again now."""
+    prop = assistant_api.take_proposal(body.get("id"))
+    if prop is None:
+        raise HTTPException(404, "No such pending action; it expired, was already "
+                                 "used or was dismissed. Ask the assistant again.")
+    try:
+        catalog = _loadout_catalog()
+        refusal = assistant_api.switch_refusal(
+            assistant_api.resolve_self(assistant_api.load_config(), catalog), catalog)
+        if refusal:
+            raise HTTPException(409, refusal)
+        if prop["action"] == "activate":
+            await _claim_activation(prop["name"])
+            # From here do_switch owns the slot; nothing below can fail.
+            background_tasks.add_task(do_switch, prop["name"])
+            log_event("loadout", f"user confirmed assistant-proposed switch to '{prop['name']}'")
+            return {"message": f"Switching to '{prop['name']}'", "status": "switching"}
+        failures = await _stop_all_managed()
+        log_event("loadout", "user confirmed assistant-proposed stop of all loadouts")
+        if failures:
+            raise HTTPException(502, state["last_error"])
+        return {"message": "All services stopped", "status": "stopped"}
+    except HTTPException as e:
+        if e.status_code == 409:      # refused before anything ran: retryable
+            assistant_api.restore_proposal(prop)
+        raise
+
+
+@app.post("/api/assistant/dismiss")
+def assistant_dismiss(body: Dict):
+    """Forget a proposal the user declined."""
+    return {"dismissed": assistant_api.take_proposal(body.get("id")) is not None}
 
 
 @app.get("/health")

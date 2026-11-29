@@ -337,6 +337,7 @@ def lm(main_module, monkeypatch, tmp_path):
     monkeypatch.setattr(main, "STATE_PATH", tmp_path / "state.json")
     monkeypatch.setattr(main.custom_loadouts, "CUSTOM_PATH", tmp_path / "custom-profiles.yaml")
     monkeypatch.setattr(main.assistant_api, "CONFIG_PATH", tmp_path / "assistant.json")
+    main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
                       last_switched=None, running_services=[], last_error=None)

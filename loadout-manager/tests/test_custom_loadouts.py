@@ -132,3 +132,72 @@ def test_gates_apply_to_custom_loadouts(lm):
     r = lm.activate("pair-b-comfy")
     assert r.status_code == 409 and "incompatible" in r.json()["detail"]
     assert not lm.docker.starts
+
+
+# ── review fixes (#140) ─────────────────────────────────────────────────────
+
+def test_exclusive_gpus_cannot_be_narrowed_below_what_the_services_reserve(lm):
+    """vllm-4gpu reserves GPUs 0-3; claiming only GPU0 would shrink the VRAM gate."""
+    r = _create(lm, name="narrow", services=["vllm-4gpu"], vram_required_gb=1,
+                exclusive_gpus=["0"])
+    assert r.status_code == 422
+    assert any("must include every GPU" in e for e in r.json()["detail"]["errors"])
+    # Spelling all of them out is the same as the default and is fine.
+    assert _create(lm, name="full", services=["vllm-4gpu"], vram_required_gb=88,
+                   exclusive_gpus=["0", "1", "2", "3"]).status_code == 201
+
+
+def _ps(lm, names):
+    import subprocess
+
+    def rule(c):
+        if c.cmd[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(c.cmd, 0, "\n".join(names) + "\n", "")
+    lm.docker.rules.append(rule)
+
+
+def test_custom_copy_of_a_builtin_does_not_block_startup_adoption(lm):
+    assert _create(lm, name="my-4gpu", services=["vllm-4gpu", "vllm-embed"],
+                   vram_required_gb=88).status_code == 201
+    _ps(lm, ["vllm-4gpu", "vllm-embed", "open-webui"])
+    lm.main.reconcile_state()
+    assert lm.state["active_profile"] == "inference-4gpu"
+
+
+def test_two_custom_copies_of_each_other_are_still_ambiguous(lm):
+    for n in ("copy-one", "copy-two"):
+        assert _create(lm, name=n, services=["vllm-pair-b", "comfyui"]).status_code == 201
+    _ps(lm, ["vllm-pair-b", "comfyui"])
+    lm.main.reconcile_state()
+    assert lm.state["active_profile"] is None
+
+
+def test_deleting_a_loadout_another_one_lists_as_incompatible_is_refused(lm):
+    assert _create(lm, name="base-one", services=["vllm-pair-b"],
+                   vram_required_gb=44).status_code == 201
+    assert _create(lm, name="needs-base", services=["comfyui"], vram_required_gb=10,
+                   incompatible_with=["base-one"]).status_code == 201
+    r = lm.client.delete("/loadouts/base-one")
+    assert r.status_code == 409 and "needs-base" in r.json()["detail"]
+    assert "needs-base" in lm.main.load_profiles()
+    assert lm.client.delete("/loadouts/needs-base").status_code == 200
+    assert lm.client.delete("/loadouts/base-one").status_code == 200
+
+
+def test_loadouts_that_stop_validating_are_reported_not_just_logged(lm):
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text(
+        "loadouts:\n  gone:\n    description: x\n    services: [removed-service]\n"
+        "    vram_required_gb: 10\n")
+    r = lm.client.get("/loadouts/catalog")
+    assert "gone" in r.json()["skipped"] and "removed-service" in r.json()["skipped"]["gone"]
+    assert "gone" not in lm.client.get("/loadouts").json()
+
+
+def test_refusal_names_why_an_active_custom_loadout_vanished(lm):
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text(
+        "loadouts:\n  gone:\n    description: x\n    services: [removed-service]\n"
+        "    vram_required_gb: 10\n")
+    lm.main.state.update(active_profile="gone", running_services=["removed-service"])
+    r = lm.activate("inference-4gpu")
+    assert r.status_code == 409 and "removed-service" in r.json()["detail"]
+    assert lm.activate("idle").status_code == 200          # the way out stays open

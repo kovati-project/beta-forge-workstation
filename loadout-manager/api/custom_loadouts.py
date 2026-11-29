@@ -57,6 +57,14 @@ ACCENTS = {"cyan", "amber", "purple"}
 MAX_SERVICES = 8
 MAX_DESCRIPTION = 200
 
+# Custom loadouts the last merge() left out, name -> why (for the UI / assistant).
+_skipped: Dict[str, str] = {}
+
+
+def skipped() -> Dict[str, str]:
+    return dict(_skipped)
+
+
 # One writer at a time; reads go through the atomic replace and need no lock.
 _write_lock = threading.Lock()
 
@@ -213,6 +221,13 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
         if bad:
             errors.append(f"exclusive_gpus {bad} are not reserved by any of the "
                           f"services (they use GPUs {sorted(union, key=int) or 'none'})")
+        # The VRAM and incompatibility gates look at exclusive_gpus. Listing
+        # fewer GPUs than the services reserve would make them check less than
+        # the containers will actually take.
+        missing_gpus = sorted(union - exclusive_set, key=int)
+        if missing_gpus and not bad:
+            errors.append(f"exclusive_gpus must include every GPU the services reserve; "
+                          f"missing {missing_gpus}")
 
     vram = spec.get("vram_required_gb")
     if union:
@@ -314,10 +329,12 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
     skipped loadout that is active is then "not defined in profiles.yaml" to
     the gates, which refuse to switch past it until it is stopped."""
     merged = dict(builtins)
+    _skipped.clear()
     try:
         specs = load_specs(path)
     except Exception as e:
         logger.error(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH}): {e}")
+        _skipped["(custom loadouts file)"] = f"unreadable: {e}"
         return merged
     if not specs:
         return merged
@@ -325,6 +342,7 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         catalog = compose_catalog(compose_dir, files)
     except Exception as e:
         logger.error(f"Custom loadouts not loaded: cannot read compose files: {e}")
+        _skipped["(custom loadouts)"] = f"cannot read the compose files: {e}"
         return merged
     others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
                              if isinstance(s, str)], catalog)
@@ -334,7 +352,19 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
             merged[name], _ = normalize(name, spec, builtins, catalog, others)
         except LoadoutError as e:
             logger.warning(f"Skipping custom loadout '{name}': {e}")
+            _skipped[name] = str(e)
     return merged
+
+
+def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
+    """Stored custom loadouts that list `name` in incompatible_with. Deleting
+    `name` would make them invalid, and invalid ones are dropped from the list."""
+    try:
+        specs = load_specs(path)
+    except Exception:
+        return []
+    return sorted(n for n, sp in specs.items()
+                  if n != name and name in ((sp or {}).get("incompatible_with") or []))
 
 
 def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
