@@ -91,7 +91,7 @@ services:
 
   # ── SearXNG: self-hosted web search ────────────────────────────────────────
   searxng:
-    image: searxng/searxng:${SEARXNG_TAG:-2026.11.26-b5605b8f2}
+    image: searxng/searxng:${SEARXNG_TAG:-2026.11.28-d96f0ec9b}
     container_name: searxng
     restart: unless-stopped
     # The image runs granian as root unless told otherwise; its entrypoint

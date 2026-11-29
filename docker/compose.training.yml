@@ -43,7 +43,7 @@ services:
   # file under /workspace/configs to train with. Defaults to qlora_4gpu.yml.
   # Launched via: docker compose --profile training up axolotl
   axolotl:
-    image: winglian/axolotl:${AXOLOTL_TAG:-main-20251113}
+    image: winglian/axolotl:${AXOLOTL_TAG:-main-py3.11-cu121-2.3.1}
     container_name: axolotl
     restart: no
     security_opt:

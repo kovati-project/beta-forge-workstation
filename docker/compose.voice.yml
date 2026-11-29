@@ -4,7 +4,7 @@ services:
 
   # ── faster-whisper: STT with OpenAI-compatible API ────────────────────────
   whisper:
-    image: fedirz/faster-whisper-server:${FASTER_WHISPER_TAG:-0.6.0-rc.3-cuda}
+    image: fedirz/faster-whisper-server:${FASTER_WHISPER_TAG:-0.5.0-cuda}
     container_name: whisper
     restart: unless-stopped
     security_opt:

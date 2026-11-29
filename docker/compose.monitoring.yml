@@ -33,7 +33,7 @@ services:
 
   # ── Grafana: dashboards ────────────────────────────────────────────────────
   grafana:
-    image: grafana/grafana:${GRAFANA_TAG:-13.2.7}
+    image: grafana/grafana:${GRAFANA_TAG:-13.3.2}
     container_name: grafana
     restart: unless-stopped
     security_opt:
