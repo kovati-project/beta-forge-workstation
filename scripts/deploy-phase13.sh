@@ -142,18 +142,25 @@ if [ -f "$CADDY_SRC" ]; then
         if docker ps --format '{{.Names}}' | grep -qx "caddy"; then
             CADDY_WAS_RUNNING=1
         fi
-        remove_orphan caddy ai-caddy
-        if docker compose -f "$CADDY_COMPOSE" up -d; then
-            echo "✓ Caddy started"
-            if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then
-                if docker exec caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
-                    echo "✓ Caddy configuration reloaded"
-                else
-                    echo "⚠ Caddy reload failed — run: docker restart caddy"
+        # Non-fatal like the rest of this step: a running `caddy` from another
+        # compose project is reported (remove_orphan explains it) and left alone,
+        # instead of aborting the phase under `set -e` after Authentik started.
+        if remove_orphan caddy ai-caddy; then
+            if docker compose -f "$CADDY_COMPOSE" up -d; then
+                echo "✓ Caddy started"
+                if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then
+                    if docker exec caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
+                        echo "✓ Caddy configuration reloaded"
+                    else
+                        echo "⚠ Caddy reload failed — run: docker restart caddy"
+                    fi
                 fi
+            else
+                echo "⚠ Caddy failed to start — check: docker logs caddy"
             fi
         else
-            echo "⚠ Caddy failed to start — check: docker logs caddy"
+            echo "⚠ Caddy not (re)started: a running container named caddy belongs to another compose project (see above)."
+            echo "  Stop it yourself and re-run, or REMOVE_ORPHAN_FORCE=1 bash scripts/deploy-phase13.sh to replace it."
         fi
     else
         echo "NOTE: docker/compose.caddy.yml not found — Caddyfile deployed but Caddy not started"

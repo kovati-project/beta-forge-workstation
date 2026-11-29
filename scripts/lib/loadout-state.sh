@@ -112,6 +112,44 @@ loadout_activate() {
     return 1
 }
 
+# loadout_load_api_key: when LOADOUT_API_KEY is not already in the environment,
+# read it from $REPO_ROOT/docker/.env (never printed). No-op when neither has it.
+loadout_load_api_key() {
+    [[ -n "${LOADOUT_API_KEY:-}" ]] && return 0
+    local env_file="${REPO_ROOT:-.}/docker/.env" v
+    [[ -r "$env_file" ]] || return 0
+    v=$(grep -E '^LOADOUT_API_KEY=' "$env_file" | tail -n1 | cut -d= -f2-)
+    v="${v%$'\r'}"; v="${v#\"}"; v="${v%\"}"
+    [[ -n "$v" ]] && LOADOUT_API_KEY="$v"
+    return 0
+}
+
+# loadout_stop: POST /stop (stops every managed GPU service). Returns
+#   0  the manager answered 2xx: stopped
+#   2  the manager cannot be reached at all (connection refused / no such host)
+#   1  anything else (401/403 from auth enforcement, 502 = a service would not
+#      stop, 5xx, timeout); the reason is printed to stderr, never swallowed.
+# Sends LOADOUT_API_KEY as a Bearer token when set.
+loadout_stop() {
+    local code body_file rc=0
+    local -a auth=()
+    [[ -n "${LOADOUT_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $LOADOUT_API_KEY")
+    body_file=$(mktemp)
+    code=$(curl -sS --max-time 180 -o "$body_file" -w '%{http_code}' -X POST \
+        ${auth[@]+"${auth[@]}"} "$LOADOUT_API/stop" 2>/dev/null) || rc=$?
+    if [[ $rc -eq 0 && "$code" == 2* ]]; then
+        rm -f "$body_file"
+        return 0
+    fi
+    if [[ $rc -eq 6 || $rc -eq 7 ]]; then
+        rm -f "$body_file"
+        return 2
+    fi
+    echo "  POST /stop failed (HTTP ${code:-000}, curl exit $rc): $(cat "$body_file" 2>/dev/null)" >&2
+    rm -f "$body_file"
+    return 1
+}
+
 # loadout_profile_uses_gpu <profile> <gpu-index>: does the profile reserve that
 # GPU (its exclusive_gpus in loadout-manager/profiles.yaml)? Returns 0 yes,
 # 1 no, 2 when the profile or file cannot be found (callers should treat that
