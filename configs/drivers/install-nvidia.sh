@@ -79,22 +79,11 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Install and enable persistence service
+# 4. Persistence mode (applied after reboot)
 # ---------------------------------------------------------------------------
-SERVICE_SRC="$(dirname "$(realpath "$0")")/nvidia-persistence.service"
-SERVICE_DST="/etc/systemd/system/nvidia-persistence.service"
-
-echo "[4/4] Installing nvidia-persistence.service..."
-if [[ -f "$SERVICE_SRC" ]]; then
-    sudo cp "$SERVICE_SRC" "$SERVICE_DST"
-    sudo systemctl daemon-reload
-    sudo systemctl enable nvidia-persistence.service
-    echo "      Persistence service installed and enabled (starts after next reboot)."
-else
-    echo "      WARNING: nvidia-persistence.service not found at $SERVICE_SRC"
-    echo "      Copy it manually to $SERVICE_DST and run:"
-    echo "        sudo systemctl daemon-reload && sudo systemctl enable nvidia-persistence.service"
-fi
+echo "[4/4] Persistence mode (nvidia-persistenced)..."
+# The driver is not loaded until the reboot, so it cannot be enabled yet.
+echo "      After the reboot run: bash scripts/enable-gpu-persistence.sh --apply"
 
 # ---------------------------------------------------------------------------
 # Done — prompt reboot

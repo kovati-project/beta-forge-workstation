@@ -252,6 +252,12 @@ ADMIN_ONLY = [
     ("DELETE", "/api/storage/file?path=/data/x"),
     ("GET", "/api/keys"), ("POST", "/api/keys/generate?name=x"), ("DELETE", "/api/keys/x"),
     ("GET", "/api/config"), ("PATCH", "/api/config/LOADOUT_REQUIRE_AUTH"),
+    # custom loadouts and the loadout assistant (#140): writes are admin; chat's tools
+    # edit loadouts without confirmation, so it is gated like POST /loadouts
+    ("POST", "/loadouts"), ("PUT", "/loadouts/mine"), ("DELETE", "/loadouts/mine"),
+    ("PUT", "/api/assistant/config"), ("POST", "/api/assistant/test"),
+    ("POST", "/api/assistant/chat"), ("POST", "/api/assistant/confirm"),
+    ("POST", "/api/assistant/dismiss"),
 ]
 
 
@@ -394,3 +400,23 @@ def test_startup_hook_is_registered_and_warns(lm, access, caplog):
     caplog.set_level(logging.WARNING)
     asyncio.run(lm.main._log_security_posture())
     assert "SECURITY WARNING" in caplog.text
+
+
+@pytest.mark.parametrize("method,path,expected", [
+    ("POST", "/loadouts", True), ("PUT", "/loadouts/x", True), ("DELETE", "/loadouts/x", True),
+    ("GET", "/loadouts", False), ("GET", "/loadouts/x", False),
+    ("POST", "/loadoutsx", False),
+    ("PUT", "/api/assistant/config", True), ("POST", "/api/assistant/chat", True),
+    ("GET", "/api/assistant/config", False), ("GET", "/api/assistant/discover", False),
+    # activating and stopping stay ordinary: the assistant's confirm is gated, they are not
+    ("POST", "/activate/x", False), ("POST", "/stop", False),
+])
+def test_requires_admin_for_loadout_and_assistant_writes(access, method, path, expected):
+    assert access.requires_admin(method, path) is expected
+
+
+def test_signed_in_non_admin_can_still_read_loadouts_and_assistant_settings(lm, enforce):
+    c = _client(lm, CADDY_IP)
+    assert c.get("/api/assistant/config", headers=ALICE).status_code == 200
+    assert c.get("/api/assistant/discover", headers=ALICE).status_code != 403
+    assert c.get("/loadouts", headers=ALICE).status_code == 200

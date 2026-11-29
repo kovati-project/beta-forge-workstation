@@ -17,12 +17,21 @@ const AUTHENTIK_STATES = {
   not_ready: { label: '● Not ready', cls: 'error' },
 };
 
-// An optional section that fails to load degrades to "unavailable: <reason>"
-// instead of taking the whole panel down.
-const orUnavailable = (err) => ({ available: false, reason: err.message });
+// Every section loads on its own: one that fails (a 401 with enforcement on, Authentik
+// down, no token) shows "unavailable: <reason>" and leaves the others alone.
+const settle = (promise) => promise.then(
+  (value) => ({ value }),
+  (err) => ({ reason: err.message || String(err) })
+);
+// Why a settled section has no data: its request failed, or the API said available: false.
+const reasonOf = (result) => result.reason
+  ?? (result.value?.available === false ? (result.value.reason || 'unavailable') : null);
 
 /** Checkbox list of Authentik groups; `selected` and onChange use group names. */
-function GroupPicker({ groups, selected, onChange }) {
+function GroupPicker({ groups, groupsReason, selected, onChange }) {
+  if (groupsReason) {
+    return <Unavailable what="Authentik groups" reason={groupsReason} />;
+  }
   if (groups.length === 0) {
     return <p className="muted">No Authentik groups available.</p>;
   }
@@ -44,16 +53,19 @@ function GroupPicker({ groups, selected, onChange }) {
 export function AdminPanel() {
   const [tab, setTab] = useState('overview');
   const [status, setStatus] = useState(null);
+  const [statusReason, setStatusReason] = useState(null);
   const [users, setUsers] = useState([]);
+  const [usersReason, setUsersReason] = useState(null);
   const [groups, setGroups] = useState([]);
+  const [groupsReason, setGroupsReason] = useState(null);
   const [apps, setApps] = useState([]);
   const [appsReason, setAppsReason] = useState(null);
   const [policies, setPolicies] = useState(null);
   const [policiesReason, setPoliciesReason] = useState(null);
   const [logs, setLogs] = useState([]);
   const [logsReason, setLogsReason] = useState(null);
-  const [usersNote, setUsersNote] = useState(null);
   const [apiKeys, setApiKeys] = useState([]);
+  const [keysReason, setKeysReason] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -76,35 +88,31 @@ export function AdminPanel() {
 
   useEffect(() => {
     const init = async () => {
-      try {
-        setError(null);
-        const [authStatus, userList, groupList, appList, secPolicies, authLogs, keyList] = await Promise.all([
-          adminAPI.getStatus(),
-          adminAPI.listUsers(),
-          // Groups only feed the role picker; a failure must not blank the panel.
-          adminAPI.listGroups().catch(() => ({ groups: [] })),
-          adminAPI.listOAuth2Apps().catch(orUnavailable),
-          adminAPI.getSecurityPolicies().catch(orUnavailable),
-          adminAPI.getAuthLogs().catch(orUnavailable),
-          adminAPI.listKeys(),
-        ]);
+      const [st, us, gr, ap, po, lo, ke] = await Promise.all([
+        settle(adminAPI.getStatus()),
+        settle(adminAPI.listUsers()),
+        settle(adminAPI.listGroups()),
+        settle(adminAPI.listOAuth2Apps()),
+        settle(adminAPI.getSecurityPolicies()),
+        settle(adminAPI.getAuthLogs()),
+        settle(adminAPI.listKeys()),
+      ]);
 
-        setStatus(authStatus);
-        setUsers(userList.users || []);
-        setUsersNote(userList.note || null);
-        setGroups(groupList.groups || []);
-        setApps(appList.applications || []);
-        setAppsReason(appList.available === false ? appList.reason : null);
-        setPolicies(secPolicies.available === false ? null : secPolicies);
-        setPoliciesReason(secPolicies.available === false ? secPolicies.reason : null);
-        setLogs(authLogs.logs || []);
-        setLogsReason(authLogs.available === false ? authLogs.reason : null);
-        setApiKeys(keyList.keys || []);
-        setLoading(false);
-      } catch (err) {
-        setError(err.message);
-        setLoading(false);
-      }
+      setStatus(st.value ?? null);
+      setStatusReason(st.reason ?? null);
+      setUsers(us.value?.users || []);
+      setUsersReason(reasonOf(us));
+      setGroups(gr.value?.groups || []);
+      setGroupsReason(reasonOf(gr));
+      setApps(ap.value?.applications || []);
+      setAppsReason(reasonOf(ap));
+      setPolicies(reasonOf(po) ? null : po.value);
+      setPoliciesReason(reasonOf(po));
+      setLogs(lo.value?.logs || []);
+      setLogsReason(reasonOf(lo));
+      setApiKeys(ke.value?.keys || []);
+      setKeysReason(reasonOf(ke));
+      setLoading(false);
     };
 
     init();
@@ -209,16 +217,18 @@ export function AdminPanel() {
       <div className="status-grid">
         <div className="status-card">
           <h3>Authentication Service</h3>
-          <div className={`status-indicator ${authentikState.cls}`}>
-            {authentikState.label}
+          <div className={`status-indicator ${statusReason ? 'error' : authentikState.cls}`}>
+            {statusReason ? '● Unavailable' : authentikState.label}
           </div>
-          <p className="status-detail">{status?.message || status?.url || 'Not configured'}</p>
+          <p className="status-detail">
+            {statusReason || status?.message || status?.url || 'Not configured'}
+          </p>
         </div>
 
         <div className="status-card">
           <h3>Active Users</h3>
-          <div className="status-value">{usersNote ? '—' : users.length}</div>
-          <p className="status-detail">{usersNote || 'Registered accounts'}</p>
+          <div className="status-value">{usersReason ? '—' : users.length}</div>
+          <p className="status-detail">{usersReason ? `Unavailable: ${usersReason}` : 'Registered accounts'}</p>
         </div>
 
         <div className="status-card">
@@ -236,9 +246,13 @@ export function AdminPanel() {
 
       <div className="quick-links">
         <h3>Quick Access</h3>
-        <a href={`${status?.url}/if/admin/`} target="_blank" rel="noopener noreferrer" className="btn-link">
-          Open Authentik Admin Panel
-        </a>
+        {status?.url ? (
+          <a href={`${status.url}/if/admin/`} target="_blank" rel="noopener noreferrer" className="btn-link">
+            Open Authentik Admin Panel
+          </a>
+        ) : (
+          <p className="muted">The Authentik URL is not known: its status could not be read.</p>
+        )}
         <p className="muted">Configure users, apps, and policies in the web admin interface</p>
       </div>
     </div>
@@ -253,7 +267,7 @@ export function AdminPanel() {
         </button>
       </div>
 
-      {usersNote && <Unavailable what="Authentik users" reason={usersNote} />}
+      {usersReason && <Unavailable what="Authentik users" reason={usersReason} />}
 
       {showCreateUser && (
         <form className="create-form" onSubmit={handleCreateUser}>
@@ -280,7 +294,7 @@ export function AdminPanel() {
           <fieldset className="group-fieldset">
             <legend>Groups / roles</legend>
             <GroupPicker
-              groups={groups} selected={newUser.groups}
+              groups={groups} groupsReason={groupsReason} selected={newUser.groups}
               onChange={sel => setNewUser(v => ({ ...v, groups: sel }))}
             />
           </fieldset>
@@ -290,7 +304,7 @@ export function AdminPanel() {
         </form>
       )}
 
-      {users.length === 0 ? (
+      {usersReason ? null : users.length === 0 ? (
         <p className="empty">No users configured. Create one above or visit the Authentik admin panel.</p>
       ) : (
         <div className="users-table user-list">
@@ -357,7 +371,7 @@ export function AdminPanel() {
                   <fieldset className="group-fieldset">
                     <legend>Groups / roles</legend>
                     <GroupPicker
-                      groups={groups} selected={editUser.groups}
+                      groups={groups} groupsReason={groupsReason} selected={editUser.groups}
                       onChange={sel => setEditUser(v => ({ ...v, groups: sel }))}
                     />
                   </fieldset>
@@ -397,7 +411,9 @@ export function AdminPanel() {
         </div>
       </form>
 
-      {apiKeys.length === 0 ? (
+      {keysReason ? (
+        <Unavailable what="API keys" reason={keysReason} />
+      ) : apiKeys.length === 0 ? (
         <p className="empty">No API keys configured.</p>
       ) : (
         <div className="users-table">
@@ -552,7 +568,7 @@ export function AdminPanel() {
           Overview
         </button>
         <button className={`tab ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>
-          Users ({users.length})
+          Users ({usersReason ? '?' : users.length})
         </button>
         <button className={`tab ${tab === 'apps' ? 'active' : ''}`} onClick={() => setTab('apps')}>
           OAuth2 Apps ({appsReason ? '?' : apps.length})
@@ -564,7 +580,7 @@ export function AdminPanel() {
           Auth Logs
         </button>
         <button className={`tab ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>
-          API Keys ({apiKeys.length})
+          API Keys ({keysReason ? '?' : apiKeys.length})
         </button>
       </div>
 

@@ -3,7 +3,7 @@ Operations API - System maintenance, health checks, and runbook
 Endpoints for diagnostics, backups, service control, and operations
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -20,6 +20,7 @@ try:
 except ImportError:
     _YAML_AVAILABLE = False
 
+from . import backup as backup_api
 from . import runtime
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
@@ -119,6 +120,8 @@ async def service_status():
         "port": s["port"],
         "ports": s["ports"],
         "profiles": s["profiles"],
+        # GPU services belong to the loadout: POST /operations/restart-service refuses them.
+        "gpu": runtime.is_gpu_service(s),
         **runtime.service_status(s, states),
     } for s in catalog]
     return {
@@ -130,42 +133,129 @@ async def service_status():
     }
 
 @router.post("/operations/backup")
-async def trigger_backup(backup_type: str = "full"):
-    """Trigger a system backup."""
-    try:
-        return {
-            "status": "started",
-            "backup_type": backup_type,
-            "backup_id": f"backup-{datetime.utcnow().timestamp()}",
-            "estimated_duration": "15-30 minutes",
-            "message": "Backup job queued. Check logs for progress.",
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Backup error: {str(e)}")
+async def trigger_backup():
+    """Run a backup now: the same run as POST /api/backup/run (scripts/backup.sh in
+    a helper container), with the same SSE stream, 409 while one is running and
+    503 when the host repo path is unknown.
+
+    There is one kind of backup (``backup.sh all``: volumes, service data,
+    Postgres dumps and configs; not model weights), so the old ``backup_type``
+    parameter is gone. The stream ends with "Backup complete" or "Backup failed".
+    """
+    return await backup_api.run_backup_now()
+
+
+class RestartRequest(BaseModel):
+    service: Optional[str] = None
+
+
+# Recreating loadout-manager from inside itself kills the compose process
+# together with the container, so the new one is never created.
+SELF_SERVICE = "loadout-manager"
+_restart_lock = asyncio.Lock()
+_DETACHED: set = set()   # strong refs so detached restart tasks are not garbage collected
+
 
 @router.post("/operations/restart-service")
-async def restart_service(service: str):
-    """Restart a specific service."""
+async def restart_service(
+    body: Optional[RestartRequest] = None,
+    service: Optional[str] = Query(None),
+) -> Dict:
+    """Recreate one service's container (`up -d --force-recreate --no-deps`).
+
+    ``service`` is a compose service or container name, in the JSON body (what
+    the UI sends) or as a query parameter. Recreate rather than `restart`, so a
+    changed image or docker/.env value is picked up. Refused with 409:
+
+    * GPU services (profiles.yaml ``gpu_assignment`` or compose ``device_ids``):
+      the loadout decides what holds the GPUs; activate a loadout instead.
+    * loadout-manager itself (it cannot recreate its own container).
+    * a service with no container on this host (never deployed): nothing to restart.
+
+    404 for a name that is not in the compose files, 502 when compose fails or
+    the container is not running afterwards.
+    """
+    name = ((body.service if body and body.service else service) or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="service is required")
+    entry = runtime.find_service(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"{name!r} is not a service in the compose files")
+    label = entry["name"]
+    if label == SELF_SERVICE or entry["container"] == SELF_SERVICE:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{SELF_SERVICE} cannot recreate itself from the API (the container would be "
+                   f"removed with the request). On the host: docker compose -f "
+                   f"docker/{entry['compose_file']} up -d --force-recreate {label}")
+    if runtime.is_gpu_service(entry):
+        names = {entry["name"], entry["container"]}
+        loadouts = [n for n, p in runtime.load_profiles().items()
+                    if names & set(p.get("gpu_assignment") or {})]
+        hint = (f"Activate one of: {', '.join(loadouts)}." if loadouts
+                else "Activate a loadout that includes it.")
+        raise HTTPException(
+            status_code=409,
+            detail=f"{label} is a GPU service, owned by the active loadout; restarting it on its own "
+                   f"can contend for VRAM. {hint}")
+
     try:
-        return {
-            "status": "restarting",
-            "service": service,
-            "message": f"Service {service} restart initiated",
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Restart error: {str(e)}")
+        before = runtime.service_status(entry, await runtime.container_states())
+    except runtime.DockerUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    if before["status"] == runtime.NOT_DEPLOYED:
+        raise HTTPException(status_code=409,
+                            detail=f"{label} has no container on this host (not deployed); "
+                                   f"there is nothing to restart")
+
+    # Recreate and verify run as a detached task, awaited through a shield: if the
+    # client goes away mid-request (recreating Caddy drops the very connection the
+    # UI uses) the recreate still finishes instead of being cancelled half way.
+    task = asyncio.ensure_future(_recreate_and_verify(entry, before["status"]))
+    _DETACHED.add(task)
+    task.add_done_callback(_DETACHED.discard)
+    return await asyncio.shield(task)
+
+
+async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
+    label = entry["name"]
+    profile = entry["profiles"][0] if entry["profiles"] else None
+    argv = secrets_api._compose(entry["compose_file"], profile) \
+        + ["up", "-d", "--no-deps", "--force-recreate", label]
+    async with _restart_lock:
+        rc, out = await secrets_api._run(argv)
+    if rc != 0:
+        raise HTTPException(status_code=502,
+                            detail=f"Recreating {label} failed (exit {rc}): {out[-500:]}")
+    try:
+        after = runtime.service_status(entry, await runtime.container_states())["status"]
+    except runtime.DockerUnavailable:
+        after = None
+    if after is not None and after != "running":
+        raise HTTPException(status_code=502,
+                            detail=f"{label} was recreated but is {after}; see its logs "
+                                   f"(GET /api/operations/logs?service={label})")
+    return {"status": "restarted", "service": label, "container": entry["container"],
+            "previous_status": previous_status, "current_status": after or "unknown"}
+
 
 @router.post("/operations/system-update")
 async def system_update():
-    """Trigger system updates (OS and packages)."""
-    try:
-        return {
-            "status": "update_queued",
-            "message": "System updates queued. The system will restart if kernel updates are present.",
-            "estimated_duration": "10-20 minutes",
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Update error: {str(e)}")
+    """Not available from the API (501).
+
+    "System update" meant OS packages and a possible kernel reboot of the host,
+    which a container cannot and should not do. The part this stack can do is
+    updating its container images, and that is POST /api/stack/update; this
+    endpoint is deliberately not an alias for it, so a button that says "system
+    update" never silently means "pull images".
+    """
+    raise HTTPException(
+        status_code=501,
+        detail="System updates are not run from the API. OS packages, the NVIDIA driver and "
+               "images are updated on the host with: bash scripts/update-system.sh "
+               "[driver|images|model-add]. To update the container images of the running "
+               "services use POST /api/stack/update (Settings, Stack update).")
+
 
 def _check(name: str, status: str, detail: str) -> Dict:
     return {"check": name, "status": status, "detail": detail}

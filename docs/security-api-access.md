@@ -70,7 +70,10 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * `POST /api/stack/update` and `POST /api/stack/rollback/*`,
 * `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`,
 * `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
-  today, gated before they are wired to Authentik).
+  today, gated before they are wired to Authentik),
+* every write under `/loadouts` (custom loadouts) and `/api/assistant` (backend
+  URL and key, probing URLs, and chat, whose tools edit loadouts without a
+  confirmation step).
 
 (`POST /api/backup/run` and the read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip

@@ -155,7 +155,8 @@ async def _apply_service(name: str, compose_file: str):
     if not out:
         return [], None  # stopped: left stopped, it starts on the new image
     rc, out = await secrets_api._run(
-        secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", svc])
+        secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", svc],
+        env=secrets_api.active_profile_env())
     if rc != 0:
         return ([f"ERROR: {name}: up -d failed (exit {rc}): {out[-300:]}"],
                 f"{name}: up failed (exit {rc})")
