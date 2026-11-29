@@ -44,6 +44,9 @@ jobs:
       # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
       # update-system advice, runbook step 6.
       - run: bash scripts/tests/test-script-defects.sh
+      # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
+      # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
+      - run: bash scripts/tests/test-release.sh
       # The GPU stacks must still parse, and a bare `up -d` must select no GPU
       # service (every GPU service sits behind a compose profile).
       - name: compose files parse; GPU stacks start nothing by default

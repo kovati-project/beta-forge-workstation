@@ -34,9 +34,10 @@ from api import services as services_api
 from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
+from api import version as version_api
 from api.activity import log_event
 
-app = FastAPI(title="Loadout Manager", version="1.0.0")
+app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 
 # ── Middleware ───────────────────────────────────────────────────────────────
 

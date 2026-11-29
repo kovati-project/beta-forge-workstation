@@ -1,11 +1,16 @@
 import { useApp } from '../context/AppContext';
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
+import { useVersion } from '../hooks/useVersion';
 import { NavItem } from './NavItem';
 import { DotStatus } from './DotStatus';
 
 export function Sidebar() {
   const { state } = useApp();
   const { metrics } = useSystemMetrics();
+  const { version, info } = useVersion();
+  // Tooltip: whatever build info the deploy recorded (GET /api/version).
+  const buildInfo = [info?.build, info?.commit].filter((v) => v && v !== 'unknown');
+  const buildTitle = buildInfo.length ? buildInfo.join(' · ') : undefined;
   const productName = import.meta.env.VITE_PRODUCT_NAME || 'Kovati OS';
 
   // Determine uptime display
@@ -31,8 +36,13 @@ export function Sidebar() {
       <div className="sidebar-logo">
         <div className="sidebar-logomark">◆</div>
         <div className="sidebar-product-name">{productName}</div>
-        <div className="sidebar-product-sub">
-          {isAppliance ? 'Managed Appliance' : `v1.0.0-beta${gpuCount > 0 ? ` · ${gpuCount} GPU${gpuCount === 1 ? '' : 's'}` : ''}`}
+        <div
+          className="sidebar-product-sub"
+          title={buildTitle}
+        >
+          {isAppliance
+            ? ['Managed Appliance', version && `v${version}`].filter(Boolean).join(' · ')
+            : [version && `v${version}`, gpuCount > 0 && `${gpuCount} GPU${gpuCount === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}
         </div>
       </div>
 

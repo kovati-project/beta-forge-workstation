@@ -26,6 +26,11 @@ services:
         bind:
           create_host_path: false
       - ../loadout-manager:/app:ro
+      # Release version (api/version.py, GET /api/version). Outside /app on purpose:
+      # a file mount inside the read-only /app bind would need a mountpoint in the
+      # checkout. The image build context is ../loadout-manager, so the root VERSION
+      # cannot be COPYed in; this mount is how the running container sees it.
+      - ../VERSION:/VERSION:ro
       # Alertmanager routing (PATCH /api/operations/alert-routing, api/operations.py).
       # Read-write on this one directory only, not on configs/. A directory, not
       # the single file: the API replaces the file by rename so a reader never sees
@@ -78,6 +83,12 @@ services:
       # browser-facing address shown in the runbook. No default: unset shows a
       # <WORKSTATION_HOST> placeholder rather than an address nobody chose (#124).
       - WORKSTATION_HOST=${WORKSTATION_HOST:-}
+      # Optional build info shown by GET /api/version; "unknown" while empty. Set
+      # them in docker/.env if wanted. No script injects them: a value that only
+      # some commands set would change the config hash and make compose recreate
+      # this container (docker socket, switch state) on alternating commands.
+      - KOVATI_BUILD=${KOVATI_BUILD:-}
+      - GIT_SHA=${GIT_SHA:-}
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       # Admin panel (api/admin.py). Authentik is on the ai-auth network, so it
