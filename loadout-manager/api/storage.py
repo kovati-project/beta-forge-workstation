@@ -66,6 +66,26 @@ def _fmt(n: int) -> str:
     return f"{n:.1f} PB"
 
 
+# Filesystems that are not storage: kernel/pseudo, overlay and tmpfs-likes.
+_PSEUDO_FSTYPES = frozenset({
+    "", "overlay", "tmpfs", "devtmpfs", "ramfs", "proc", "sysfs", "nsfs", "cgroup", "cgroup2",
+    "devpts", "mqueue", "debugfs", "tracefs", "securityfs", "pstore", "bpf", "configfs",
+    "fusectl", "autofs", "binfmt_misc", "hugetlbfs", "rpc_pipefs", "squashfs", "efivarfs",
+    "selinuxfs", "fuse.lxcfs", "fuse.gvfsd-fuse",
+})
+
+
+def _is_real_partition(part) -> bool:
+    """A directory mount backed by a real block device (/dev/...) with a storage
+    fstype. Bind-mounted single files (/usr/bin/nvidia-cuda-mps-control) report
+    their backing device too, so a non-directory mountpoint is dropped."""
+    if part.fstype in _PSEUDO_FSTYPES:
+        return False
+    if not str(part.device).startswith("/dev/"):
+        return False
+    return os.path.isdir(part.mountpoint)
+
+
 def _get_partitions() -> List[Dict]:
     """Return disk partitions with usage stats."""
     if not _have_psutil:
@@ -87,9 +107,13 @@ def _get_partitions() -> List[Dict]:
             return []
 
     result = []
-    for part in psutil.disk_partitions(all=False):
+    seen = set()
+    for part in psutil.disk_partitions(all=True):
+        if not _is_real_partition(part) or part.device in seen:   # one entry per device
+            continue
         try:
             usage = psutil.disk_usage(part.mountpoint)
+            seen.add(part.device)
             result.append({
                 "device": part.device,
                 "mountpoint": part.mountpoint,
@@ -479,9 +503,10 @@ async def preview_file(path: str, n: int = 3) -> Dict:
 # DELETE /storage/file is the dataset/output file manager (DatasetsTab). It may
 # only remove things under these /data subdirectories (strictly below: the root
 # itself is a mount, never a file). Everything else under /data is the platform's
-# own state or somebody's stack: models (including the writable models/vllm slot
+# own state or somebody's stack: checkpoints (mounted read-only in
+# loadout-manager, compose.loadout.yml; nothing in the UI deletes them), models (including the writable models/vllm slot
 # store), loadout-manager (api_keys.json, state.json), backups, ...
-DELETABLE_ROOTS = ("datasets", "outputs", "checkpoints")
+DELETABLE_ROOTS = ("datasets", "outputs")
 
 # Never deletable, whatever DELETABLE_ROOTS says. This is the fallback that
 # still holds when the running containers' mounts cannot be inspected, and it
@@ -558,7 +583,7 @@ def _check_deletable(full_path: Path) -> None:
 
 @router.delete("/storage/file")
 async def delete_file(path: str) -> Dict:
-    """Delete a file or directory under datasets/, outputs/ or checkpoints/
+    """Delete a file or directory under datasets/ or outputs/
     that no running container has mounted."""
     try:
         # Not following the final link: deleting a symlink removes the link,

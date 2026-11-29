@@ -30,6 +30,10 @@ services:
       # disk (read-only); /data/models/vllm stays writable for downloads/slots.
       - /data/models:/data/models:ro
       - /data/checkpoints:/data/checkpoints:ro
+      # Datasets tab file manager (DELETE /api/storage/file; allowlist is datasets/
+      # and outputs/ in api/storage.py): read-write. checkpoints stays read-only.
+      - /data/datasets:/data/datasets
+      - /data/outputs:/data/outputs
       - /data/models/vllm:/data/models/vllm
       # persisted active-profile state (LOADOUT_STATE_PATH default); lost on recreate without this
       - /data/loadout-manager:/data/loadout-manager

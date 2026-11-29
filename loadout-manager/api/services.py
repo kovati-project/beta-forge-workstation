@@ -422,16 +422,32 @@ async def _stop(name: str) -> Dict:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# Upper bound for ?n= (the UI's "Max"). Larger values are rejected with 400, not
+# clamped, so a caller never silently gets less than it asked for.
+MAX_LOG_LINES = 100000
+
+
 @router.get("/services/{name}/logs")
-async def get_logs(name: str, n: int = 200) -> Dict:
-    """Get last N log lines for a service."""
+async def get_logs(name: str, n: int = 200, download: bool = False):
+    """Get last N log lines for a service (1..MAX_LOG_LINES, else 400).
+
+    ``download=1`` returns the same lines as a text/plain attachment.
+    """
+    if n < 1 or n > MAX_LOG_LINES:
+        raise HTTPException(status_code=400, detail=f"n must be between 1 and {MAX_LOG_LINES}")
     container = _get_container(name)
-    
+
     try:
-        logs = container.logs(tail=n, timestamps=True).decode('utf-8', errors='ignore')
-        return {"logs": logs.splitlines()}
+        # Blocking Docker SDK call: keep it off the event loop.
+        raw = await asyncio.to_thread(lambda: container.logs(tail=n, timestamps=True))
+        logs = raw.decode('utf-8', errors='ignore')
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    if download:
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(
+            logs, headers={"Content-Disposition": f'attachment; filename="{name}.log"'})
+    return {"logs": logs.splitlines()}
 
 
 @router.get("/services/{name}/logs/stream")
