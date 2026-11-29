@@ -105,7 +105,9 @@ could never fire. Checked statically (promtool, dcgm-exporter 3.3.6
 | `HighScrapeFail` | `rate()` of `prometheus_sd_failed_configs`, a gauge that is always 0 with static configs | Now rate of rejected scraped samples; unreachable targets stay with `ServiceDown` |
 | `GPUPressure` | `rate()` of a PCIe throughput sample is noise | Reduced to `DCGM_FI_DEV_GPU_UTIL > 95` |
 | `FilesystemCritical` | excluded `/` despite being the root-filesystem alert | Exclusion removed |
-| `GPUVRAMCritical` / `GPUVRAMWarning` | annotation said MB; DCGM reports MiB | Annotation only |
+| `GPUVRAMCritical` | annotation said MB; DCGM reports MiB | Annotation only |
+| `GPUVRAMWarning` | `FB_FREE < 2048` fires permanently while a vLLM profile holds 0.84-0.92 of each card (FR-18) | Removed; `GPUVRAMCritical` (< 1 GiB) stays, saturation is `vLLMKVCacheHigh` |
+| `GPUHighPowerDraw` | `> 225` W fires at the A5500's normal ~229 W full-load draw (230 W cap) (FR-17) | Removed; replaced by `GPUXidError`, temperature alerts stay |
 
 Not changed: `ServiceDown` (`up == 0`) semantics; a comment now lists the jobs
 expected to be down. `NetworkInterfaceDown`'s device regex is unverified (needs
