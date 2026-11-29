@@ -34,7 +34,7 @@ def test_stack_images_reports_the_started_reference_not_tags0(api, monkeypatch):
     assert r.status_code == 200
     (img,) = r.json()["images"]
     assert img["image"] == "vllm/vllm-openai:v0.23.0"
-    assert DIGEST.startswith(img["digest"])  # stack.py truncates to 64 chars
+    assert img["digest"] == DIGEST
 
 
 def test_stack_images_reports_untagged_images(api, monkeypatch):

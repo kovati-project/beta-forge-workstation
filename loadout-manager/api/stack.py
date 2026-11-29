@@ -89,7 +89,7 @@ async def list_stack_images() -> Dict:
             images.append({
                 "service": container.name,
                 "image": ref,
-                "digest": container.image.id[:64],
+                "digest": container.image.id,
                 "previous_digest": None,  # Placeholder
             })
         
