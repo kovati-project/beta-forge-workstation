@@ -59,6 +59,10 @@ jobs:
           test -z "$(docker compose -f docker/compose.inference.yml config --services)"
           test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
           test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
+      # Image tag policy (mutable, pre-release and dated tags) with no registry access:
+      # the policy's own test, then the repository's compose files against it.
+      - run: bash scripts/tests/test-check-compose-images.sh
+      - run: bash scripts/tests/check-compose-images.sh --tags-only
       # Stub ufw / sudo / id / ss on PATH; never touches a real firewall.
       - run: bash scripts/tests/test-setup-ufw.sh
 
