@@ -80,7 +80,7 @@ replaced in place (no backup is taken when nothing changes).
 
 `PORT_TABLE` at the top of `scripts/setup-ufw.sh`: one line per service,
 `GROUP PORT PROTO SCOPE LABEL`. Commented lines are off by default (PostgreSQL,
-exporters, MCP servers, SearXNG): containers still reach them via the Docker-subnet
+exporters, SearXNG; the MCP servers are no longer published at all): containers still reach them via the Docker-subnet
 rule, the LAN cannot. Port 5201 was seen listening in TASK-071 but is defined in no
 compose file here; identify it before allowing it. After editing, re-run with
 `--apply`; rules for entries you removed are **not** deleted automatically
