@@ -3,11 +3,16 @@ import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { Btn } from './Btn';
 import './APIKeysSection.css';
 
+// Enforced by the backend (loadout-manager/api/keys.py ACCESS_FOR_SCOPE, checked
+// by tests/test_keys_api.py): `admin` is a full operator key, every other scope
+// is read-only on the Loadout API (GET only, no admin routes).
 const SCOPES = [
-  { id: 'all-inference', label: 'All Inference' },
-  { id: 'vllm-4gpu', label: 'vLLM 4-GPU (Qwen3.8-27B)' },
-  { id: 'vllm-embed', label: 'vLLM embeddings' },
-  { id: 'vllm-pair-a', label: 'vLLM Pair A' },
+  { id: 'admin', label: 'Full access (admin: change anything, manage keys)' },
+  { id: 'read-only', label: 'Read-only (view status, never change)' },
+  { id: 'all-inference', label: 'All Inference (read-only on this API)' },
+  { id: 'vllm-4gpu', label: 'vLLM 4-GPU (Qwen3.8-27B) (read-only on this API)' },
+  { id: 'vllm-embed', label: 'vLLM embeddings (read-only on this API)' },
+  { id: 'vllm-pair-a', label: 'vLLM Pair A (read-only on this API)' },
 ];
 
 export function APIKeysSection() {
@@ -109,7 +114,7 @@ export function APIKeysSection() {
               keys.map((key) => (
                 <tr key={key.name}>
                   <td className="key-name">{key.name}</td>
-                  <td>{key.scope || '—'}</td>
+                  <td>{key.scope || (key.access ? `${key.access} (no scope)` : '—')}</td>
                   <td>{key.created}</td>
                   <td>{key.last_used || '—'}</td>
                   <td>
