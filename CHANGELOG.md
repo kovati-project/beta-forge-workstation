@@ -15,6 +15,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - UI: a loadout switch that stopped whisper-stt for its VRAM now shows a notice on the Dashboard's active-loadout card and the Loadout page (`/status` `whisper`: stopped, restarted, or left stopped, with GPU and amount). A switch that stops whisper and then fails or aborts now reports `left_stopped` ("the switch failed, so whisper was not restarted") instead of staying at `stopped`.
 - UI: the Monitor page has an "Alert Channels" panel: which email/webhook channels are configured (settings only, no secrets), the last delivery result, and a "Send test" button. Read-only; the channels stay configured in `docker/.env`.
 
+### Documentation
+
+- Docs refreshed after the 0.2.0 sweep: the troubleshooting runbook, README and `scripts/README.md` use profile-aware commands for GPU services (`/activate`, `--profile '*' down`) and no longer mention Ollama (except in the architecture diagram `docs/kovati-architecture.drawio`, still to be redrawn); `docs/security/access-model.md` records the MCP bearer token and the loopback OpenHands port; `docs/runbooks/caddy-subpaths.md` says OpenHands needs a recreate.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
