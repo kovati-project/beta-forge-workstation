@@ -123,7 +123,6 @@ mon     9091   tcp  mgmt  Prometheus
 # mon     9400   tcp  mgmt  DCGM exporter
 # mon     8989   tcp  mgmt  cAdvisor
 # mon     9093   tcp  mgmt  Alertmanager
-# agent   3100:3103 tcp mgmt MCP servers (filesystem/browser/code-exec/fetch)
 # agent   5001   tcp  mgmt  Dify API
 # web     8080   tcp  mgmt  SearXNG
 #

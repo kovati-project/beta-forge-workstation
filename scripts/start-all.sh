@@ -28,12 +28,21 @@ export REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
+source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
     log_error "Docker is not running"
     exit 1
 fi
+
+# ── Pre-flight: MCP_AUTH_TOKEN ───────────────────────────────────────────────
+# The MCP servers refuse to start without it (#138) and restart-loop; open-webui
+# also takes it. A docker/.env that predates it gets one added (nothing else is
+# changed, an existing token is never rotated). Fail fast, before any stack is
+# touched, if that is not possible.
+log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."
+ensure_mcp_token || exit 1
 
 # ── Pre-flight: storage directories ──────────────────────────────────────────
 log_step "Pre-flight: ensuring storage directories exist..."

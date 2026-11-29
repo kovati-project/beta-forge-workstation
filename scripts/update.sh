@@ -8,6 +8,11 @@
 #                           exist; GPU services are never started or recreated
 #   Scripts changed       → logged (takes effect on next run)
 #
+# Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
+# (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
+# #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
+# and the run exits non-zero.
+#
 # GPU services (vLLM, training, studio, whisper) belong to the loadout-manager.
 # A bare `docker compose up -d` on their stacks would start services on top of
 # the loadout that is serving and evict or OOM it (#123), so this script leaves
@@ -27,6 +32,7 @@ REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
+source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -117,6 +123,18 @@ fi
 # file /data/n8n/config (the only copy of the key its credentials use; #134).
 n8n_retire_env_key "$REPO_ROOT/docker/.env"
 
+# ── 4b. Pre-flight: MCP_AUTH_TOKEN (#174) ────────────────────────────────────
+# The MCP servers (compose.agentic.yml) refuse to start without it and open-webui
+# (compose.webui.yml) sends it, so a docker/.env that predates it gets one added
+# (idempotent; nothing else changes and an existing token is never rotated).
+# If that is not possible, those two stacks are NOT recreated below (they would
+# restart-loop); everything else still updates and the run exits non-zero.
+MCP_TOKEN_OK=true
+if ! ensure_mcp_token; then
+    MCP_TOKEN_OK=false
+    fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
+fi
+
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
 if $UI_CHANGED || $PYTHON_CHANGED; then
     if $UI_CHANGED && $PYTHON_CHANGED; then
@@ -160,6 +178,10 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
 
         if [[ "$compose_file" == compose.loadout.yml ]]; then
             continue   # handled by deploy-ui.sh above
+        fi
+        if ! $MCP_TOKEN_OK && [[ "$compose_file" == compose.agentic.yml || "$compose_file" == compose.webui.yml ]]; then
+            warn "$compose_file: skipped, MCP_AUTH_TOKEN is not set (see the error above)"
+            continue
         fi
 
         if ! existing=$(existing_services "$full"); then

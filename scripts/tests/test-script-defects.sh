@@ -10,7 +10,10 @@
 #   deploy-phase13.sh     works from any cwd
 #   update-system.sh      activate advice; `down --profile '*'` with errors shown
 #   update-system.sh      images: active loadout + non-GPU defaults, --all-profiles,
-#                         repo-root paths, pull errors surfaced (#169)
+#                         repo-root paths, pull errors surfaced (#169); every
+#                         docker/compose.*.yml is in the "all" list (#181)
+#   update-system.sh      check: a failing `pull --dry-run` is shown and exits
+#                         non-zero (#181)
 #   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
 #
@@ -142,6 +145,9 @@ cat > "$STUB/curl" <<'CURLEOF'
 exit 0
 CURLEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
+# `update-system.sh check` also asks nvidia-smi and apt: keep it off the host's.
+printf '#!/usr/bin/env bash\necho 590.00\n' > "$STUB/nvidia-smi"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
 chmod +x "$STUB"/*
@@ -424,6 +430,11 @@ check "images: does not pull other GPU services"             bash -c '! grep -Eq
 check "images: pulls the non-GPU label-studio by name"       pulled compose.training.yml 'label-studio'
 check "images: pulls rembg from the studio file"             pulled compose.studio.yml 'rembg'
 check "images: includes the caddy file"                      log_has "compose -f $REPO/docker/compose.caddy.yml pull"
+check "images: pulls openhands from the codegen file"        pulled compose.codegen.yml 'openhands'
+# Drift guard: a compose file added to docker/ must land in the "all" list.
+for f in $COMPOSE_FILES; do
+    check "images: the default run pulls from $f"            log_has "compose -f $REPO/docker/$f pull"
+done
 check "images: no bare pull (every pull names services)"     bash -c '! grep -Eq "pull( --dry-run)?$" "$0"' "$STUB_DOCKER_LOG"
 check "images: paths are absolute (no ./docker)"             bash -c '! grep -q -- "-f \./docker" "$0"' "$STUB_DOCKER_LOG"
 
@@ -444,7 +455,6 @@ check "images: loadout unreadable still pulls non-GPU ones"  pulled compose.stud
 run_in "$WORK/elsewhere" '' update-system.sh images --all-profiles $NOSTATE STUB_CURL_FAIL=1
 check "--all-profiles: exits 0"                              rc_is 0
 for f in $COMPOSE_FILES; do
-    case "$f" in compose.codegen.yml) continue ;; esac
     check "--all-profiles: pulls $f with --profile '*'"      log_has "compose -f $REPO/docker/$f --profile \\* pull"
 done
 
@@ -459,6 +469,22 @@ check "images: the other files are still pulled"             pulled compose.webu
 
 run_in "$WORK/elsewhere" '' update-system.sh images --bogus
 check "images: unknown option is rejected"                   rc_nonzero
+
+# ══ update-system.sh check (#181) ═════════════════════════════════════════════
+echo "update-system.sh check"
+run_in "$WORK/elsewhere" '' update-system.sh check
+check "check: exits 0 when the dry-run pull works"           rc_is 0
+check "check: does not report a failure"                     bash -c '! grep -Eqi "check failed|incomplete" "$0" "$1"' "$WORK/out" "$WORK/err"
+check "check: dry-runs the inference file by absolute path"  log_has "compose -f $REPO/docker/compose.inference.yml pull --dry-run"
+check "check: no stderr redirect hides a compose error"      bash -c '! grep -E "pull --dry-run.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
+
+run_in "$WORK/elsewhere" '' update-system.sh check STUB_FAIL_PULL="compose.inference.yml"
+check "check: a failing pull exits non-zero"                 rc_nonzero
+check "check: shows the compose error"                       err_has 'stub: pull failed for compose.inference.yml'
+check "check: says the image check failed"                   err_has 'Image update check failed for docker/compose.inference.yml'
+check "check: says the check is incomplete"                  err_has 'Update check incomplete'
+check "check: no longer calls a hard failure a network blip" bash -c '! grep -q "requires network" "$0" "$1"' "$WORK/out" "$WORK/err"
+check "check: the other sections still ran"                  out_has 'Python Packages'
 
 # ══ remove_orphan (#169) ══════════════════════════════════════════════════════
 echo "remove_orphan"

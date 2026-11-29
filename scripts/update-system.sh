@@ -53,6 +53,7 @@ EOF
 
 # Check for available updates
 cmd_check() {
+    local failed=0
     echo -e "${BLUE}=== Checking for Updates ===${NC}"
     echo ""
     
@@ -82,10 +83,18 @@ cmd_check() {
     echo -e "${BLUE}Docker Images:${NC}"
     log_step "Checking for image updates (this may take a minute)..."
     
-    # Pull latest manifests without pulling the images
-    docker compose -f "$REPO_ROOT/docker/compose.inference.yml" pull --dry-run 2>/dev/null | grep -E "^Pulling|Image|already|up to date" || {
-        log_warn "Could not check image updates (requires network)"
-    }
+    # Pull latest manifests without pulling the images. A compose/registry error
+    # is shown (not hidden) and makes the command exit non-zero (#181).
+    local compose_file="docker/compose.inference.yml" pull_out
+    if pull_out=$(docker compose -f "$REPO_ROOT/$compose_file" pull --dry-run 2>&1); then
+        grep -E "^Pulling|Image|already|up to date" <<< "$pull_out" \
+            || echo "  (no image status reported for $compose_file)"
+    else
+        log_error "Image update check failed for $compose_file (docker compose pull --dry-run):"
+        sed 's/^/  /' <<< "$pull_out" >&2
+        log_error "Is the Docker daemon running and the registry reachable?"
+        failed=1
+    fi
     
     # Python packages
     echo ""
@@ -94,6 +103,8 @@ cmd_check() {
         log_step "Checking pip packages..."
         pip list --outdated 2>/dev/null | head -10 || echo "  (pip not available or no updates)"
     fi
+
+    [ "$failed" = 0 ] || { log_error "Update check incomplete: see the errors above"; return 1; }
 }
 
 # Update NVIDIA driver
@@ -194,6 +205,7 @@ cmd_images() {
             "docker/compose.studio.yml"
             "docker/compose.webui.yml"
             "docker/compose.agentic.yml"
+            "docker/compose.codegen.yml"
             "docker/compose.voice.yml"
         )
     else
@@ -256,6 +268,8 @@ cmd_images() {
     echo "  GPU services (vLLM, training, studio): re-activate the loadout (reloads its models)"
     echo "    curl -X POST http://localhost:8800/activate/<active-profile>"
     echo "  Other stacks: docker compose -f docker/compose.<stack>.yml up -d <service>"
+    echo "    (before recreating compose.agentic.yml or compose.webui.yml on a host set up before #138:"
+    echo "     bash scripts/init-secrets.sh --ensure-mcp-token; the MCP servers need MCP_AUTH_TOKEN)"
     echo "  (a bare \`up -d\` on compose.inference.yml starts nothing: its services are profiled)"
     
     # Cleanup old images
