@@ -223,6 +223,14 @@ MANAGED_SECRETS = {
         "db_roles": [], "recreate": [("compose.storage.yml", "minio")], "rotate": None},
     "LANGFUSE_NEXTAUTH_SECRET": {
         "db_roles": [], "recreate": [("compose.storage.yml", "langfuse")], "rotate": None},
+    "LANGFUSE_SALT": {
+        # Langfuse's SALT (#197): the fast hash of every API secret key is made with it.
+        # A new value would not break the keys (each is re-checked against its
+        # bcrypt hash once and re-hashed), but there is no reason to rotate it, so the
+        # API leaves it alone like the other keys the installed data was made with.
+        "db_roles": [], "recreate": [("compose.storage.yml", "langfuse")],
+        "rotate": "Langfuse hashes API keys with this salt; keep the value it was set up with. "
+                  "Edit docker/.env by hand if you really must (existing keys are re-hashed on next use)."},
     "WEBUI_SECRET_KEY": {
         "db_roles": [], "recreate": [("compose.webui.yml", "open-webui")], "rotate": None},
     "MCP_AUTH_TOKEN": {

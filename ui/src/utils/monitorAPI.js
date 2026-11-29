@@ -72,22 +72,19 @@ export async function getTraces(params = {}) {
   }
 }
 
-// The last `lines` log lines of a service: {lines: [...]} (GET .../logs answers
-// {"logs": [...]}), plus {error} when the server refused (a container that does not
-// exist, a bad n) so the caller can say why instead of showing an empty panel.
+// GET /api/services/{name}/logs answers {logs: [line, ...]} (oldest first, each line
+// starts with Docker's timestamp). Resolves to that, or {logs: [], error} when the
+// request failed, so the viewer can say why instead of showing an empty log.
 export async function getInitialLogs(serviceName, lines = 200) {
   try {
     const response = await fetch(
       `/api/services/${encodeURIComponent(serviceName)}/logs?n=${lines}`
     );
-    if (response.ok) {
-      const data = await response.json();
-      return { lines: Array.isArray(data.logs) ? data.logs : [] };
-    }
-    return { lines: [], error: await errorDetail(response, `Failed to load logs (HTTP ${response.status})`) };
+    if (response.ok) return await response.json();
+    return { logs: [], error: await errorDetail(response, `Logs request failed (HTTP ${response.status})`) };
   } catch (error) {
     console.error('Failed to fetch logs:', error);
-    return { lines: [], error: 'Failed to load logs' };
+    return { logs: [], error: 'Could not reach the Loadout Manager API' };
   }
 }
 
@@ -106,14 +103,16 @@ export async function getAlerts() {
   }
 }
 
+// {alerts: [...]}, or {alerts: [], error} when the history could not be read (an
+// empty list would read as "no alerts").
 export async function getAlertHistory() {
   try {
     const response = await fetch('/api/alerts/history');
     if (response.ok) return await response.json();
-    return { alerts: [] };
+    return { alerts: [], error: await errorDetail(response, `Alert history request failed (HTTP ${response.status})`) };
   } catch (error) {
     console.error('Failed to fetch alert history:', error);
-    return { alerts: [] };
+    return { alerts: [], error: 'Could not reach the Loadout Manager API' };
   }
 }
 

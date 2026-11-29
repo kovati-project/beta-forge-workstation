@@ -36,3 +36,39 @@ export function createReplayFilter(shownLines) {
     return false;
   };
 }
+
+// The filter box of the log viewer: a case-insensitive regular expression, or, when
+// what was typed is not a valid one (an unfinished "(" or "["), the same text taken
+// literally, so typing a pattern never throws. null for an empty filter. Global, so
+// the viewer can walk the matches to highlight them; use line.search(re) to test.
+export function compileGrep(text) {
+  if (!text) return null;
+  try {
+    return new RegExp(text, 'gi');
+  } catch {
+    return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  }
+}
+
+// [{ text, match }] pieces of `line` split at the matches of `re` (from compileGrep).
+export function splitMatches(line, re) {
+  if (!re) return [{ text: line, match: false }];
+  const parts = [];
+  let last = 0;
+  re.lastIndex = 0;
+  let m;
+  while ((m = re.exec(line)) !== null) {
+    if (m[0] === '') { re.lastIndex += 1; continue; }
+    if (m.index > last) parts.push({ text: line.slice(last, m.index), match: false });
+    parts.push({ text: m[0], match: true });
+    last = m.index + m[0].length;
+  }
+  if (last < line.length) parts.push({ text: line.slice(last), match: false });
+  return parts.length > 0 ? parts : [{ text: line, match: false }];
+}
+
+// Delay before reconnect attempt number `attempt` (0 = the first) of the log stream, in
+// ms: 2s, 4s, 8s, 16s, then 30s.
+export function reconnectDelay(attempt) {
+  return Math.min(30000, 2000 * 2 ** Math.max(0, attempt));
+}

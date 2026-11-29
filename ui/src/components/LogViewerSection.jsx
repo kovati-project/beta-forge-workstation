@@ -1,16 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { getInitialLogs } from '../utils/monitorAPI';
-import { createReplayFilter } from '../utils/logTail';
-import {
-  BACKFILL_LINES,
-  MAX_LINES,
-  appendLines,
-  compileGrep,
-  filterLines,
-  getLogLevel,
-  highlightParts,
-  reconnectDelay,
-} from '../utils/logView';
+import { compileGrep, createReplayFilter, reconnectDelay, splitMatches } from '../utils/logTail';
+import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
 
 const SERVICES = [
@@ -27,62 +18,73 @@ const SERVICES = [
   'piper-tts',
 ];
 
+const BACKFILL_LINES = 200; // loaded first; the stream replays (and de-duplicates) the same tail
+const MAX_LINES = 500; // kept in the panel
+
 const STATUS_TEXT = {
   connecting: 'connecting...',
   live: 'live',
-  reconnecting: 'disconnected, retrying...',
+  reconnecting: 'disconnected, reconnecting...',
+};
+
+// Parse log level from line
+const getLogLevel = (line) => {
+  if (line.toUpperCase().includes('ERROR') || line.includes('❌'))
+    return 'ERROR';
+  if (line.toUpperCase().includes('WARN') || line.includes('⚠')) return 'WARN';
+  if (line.toUpperCase().includes('INFO') || line.includes('ℹ'))
+    return 'INFO';
+  return 'DEBUG';
 };
 
 export function LogViewerSection() {
   const [serviceName, setServiceName] = useState('axolotl');
-  const [lines, setLines] = useState([]); // [{id, text}], oldest first
+  const [logLines, setLogLines] = useState([]);
+  const [loadError, setLoadError] = useState(null);
   const [logLevel, setLogLevel] = useState('ALL');
   const [grepFilter, setGrepFilter] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(null);
   const [status, setStatus] = useState('connecting');
 
   const logContainerRef = useRef(null);
 
-  // Backfill the last lines, then follow the stream. The stream is asked for the
-  // same number of lines (?tail=, not the whole container log) so lines written
-  // between the two requests are not lost, and the ones already shown are dropped
-  // by timestamp. EventSource would reconnect by itself and replay that tail each
-  // time; instead an error closes it and a new one is opened after a backoff, again
-  // filtered against what is on screen, so a reconnect never repeats lines.
+  const grep = useMemo(() => compileGrep(grepFilter), [grepFilter]);
+
+  const filteredLines = useMemo(() => {
+    let lines = logLines;
+    if (logLevel !== 'ALL') lines = lines.filter((line) => getLogLevel(line) === logLevel);
+    if (grep) lines = lines.filter((line) => line.search(grep) !== -1);
+    return lines;
+  }, [logLines, logLevel, grep]);
+
+  // Load the last lines (GET .../logs answers {logs: [...]}), then follow the SSE
+  // stream (plain lines, each in `data:`). Each stream request replays the last
+  // BACKFILL_LINES lines, so the ones already shown are dropped by timestamp.
+  // EventSource would reconnect by itself and replay that tail every time; instead
+  // an error closes it and a new one is opened after a back-off (2s, 4s ... 30s),
+  // filtered against what is on screen, so a reconnect never repeats lines (lines
+  // older than the replayed tail that were written during a long outage are lost).
   useEffect(() => {
     let cancelled = false;
     let source = null;
     let timer = null;
     let attempt = 0;
-    let nextId = 0;
-    let shown = []; // the texts on screen, for the replay filter
-
-    const add = (texts) => {
-      if (texts.length === 0) return;
-      const firstId = nextId;
-      nextId += texts.length;
-      shown = [...shown, ...texts].slice(-MAX_LINES);
-      setLines((prev) => appendLines(prev, texts, firstId, MAX_LINES).lines);
-    };
+    let shown = []; // what is on screen, for the replay filter
 
     const connect = () => {
       if (cancelled) return;
       const isReplay = createReplayFilter(shown);
-      const es = new EventSource(
-        `/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${BACKFILL_LINES}`
-      );
+      const es = new EventSource(`/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${BACKFILL_LINES}`);
       source = es;
       es.onopen = () => {
         attempt = 0;
-        if (cancelled) return;
-        setStatus('live');
-        setLoadError(null); // the backfill failed but the container is there now
+        if (!cancelled) setStatus('live');
       };
       es.onmessage = (event) => {
         if (cancelled || isReplay(event.data)) return;
-        add([event.data]);
+        shown = [...shown, event.data].slice(-MAX_LINES);
+        setLogLines((prev) => [...prev, event.data].slice(-MAX_LINES));
       };
       es.onerror = () => {
         es.close();
@@ -94,20 +96,22 @@ export function LogViewerSection() {
       };
     };
 
-    const start = async () => {
+    const load = async () => {
       setLoading(true);
       setLoadError(null);
       setStatus('connecting');
-      setLines([]);
       const data = await getInitialLogs(serviceName, BACKFILL_LINES);
       if (cancelled) return;
+      const lines = data.logs || [];
+      shown = lines.slice(-MAX_LINES);
+      setLogLines(shown);
       setLoadError(data.error || null);
-      add(data.lines);
       setLoading(false);
+      if (data.error) return; // nothing to follow
       connect();
     };
-    start();
 
+    load();
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
@@ -115,21 +119,11 @@ export function LogViewerSection() {
     };
   }, [serviceName]);
 
-  const grep = useMemo(() => compileGrep(grepFilter), [grepFilter]);
-  const visible = useMemo(() => filterLines(lines, logLevel, grep), [lines, logLevel, grep]);
-
-  // Keep the newest line in view while auto-scroll is on.
   useEffect(() => {
-    const el = logContainerRef.current;
-    if (autoScroll && el) el.scrollTop = el.scrollHeight;
-  }, [visible, autoScroll, loading]);
-
-  const onScroll = () => {
-    const el = logContainerRef.current;
-    if (!el) return;
-    // Scrolling up pauses auto-scroll; coming back to the bottom resumes it.
-    setAutoScroll(el.scrollTop >= el.scrollHeight - el.clientHeight - 10);
-  };
+    if (autoScroll && logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [filteredLines, autoScroll, loading]);
 
   return (
     <div className="log-viewer-section">
@@ -176,36 +170,56 @@ export function LogViewerSection() {
         </label>
       </div>
 
-      {loadError && <div className="log-error">{loadError}</div>}
-
       {loading ? (
         <div className="log-content loading">Loading logs...</div>
+      ) : loadError ? (
+        <Unavailable what={`${serviceName} logs`} reason={loadError} />
       ) : (
-        <div ref={logContainerRef} className="log-content" onScroll={onScroll}>
-          {visible.length === 0 ? (
+        <div
+          ref={logContainerRef}
+          className="log-content"
+          onScroll={() => {
+            // Disable auto-scroll if user scrolls up
+            if (logContainerRef.current) {
+              const { scrollTop, scrollHeight, clientHeight } =
+                logContainerRef.current;
+              if (scrollTop < scrollHeight - clientHeight - 10) {
+                setAutoScroll(false);
+              } else {
+                setAutoScroll(true);
+              }
+            }
+          }}
+        >
+          {filteredLines.length === 0 ? (
             <div className="no-logs">
-              {lines.length === 0 ? 'No log lines yet' : 'No logs match filters'}
+              {logLines.length === 0 ? 'No log lines yet' : 'No logs match filters'}
             </div>
           ) : (
-            visible.map((line) => (
-              <div key={line.id} className={`log-line level-${getLogLevel(line.text).toLowerCase()}`}>
-                {highlightParts(line.text, grep).map((part, i) =>
-                  part.match ? (
-                    <mark key={i} className="grep-highlight">
-                      {part.text}
-                    </mark>
-                  ) : (
-                    <span key={i}>{part.text}</span>
-                  )
-                )}
-              </div>
-            ))
+            filteredLines.map((line, idx) => {
+              const level = getLogLevel(line);
+              const levelClass = `level-${level.toLowerCase()}`;
+              return (
+                <div key={idx} className={`log-line ${levelClass}`}>
+                  <span>
+                    {splitMatches(line, grep).map((part, i) => (
+                      part.match
+                        ? <mark key={i} className="grep-highlight">{part.text}</mark>
+                        : part.text
+                    ))}
+                  </span>
+                </div>
+              );
+            })
           )}
         </div>
       )}
 
       <div className="log-footer">
-        Showing {visible.length} of {lines.length} lines · {STATUS_TEXT[status]}
+        Showing {filteredLines.length} of {logLines.length} lines
+        {!loadError && (
+          <span className={`log-status ${status}`}> · {STATUS_TEXT[status]}</span>
+        )}
       </div>
     </div>
   );

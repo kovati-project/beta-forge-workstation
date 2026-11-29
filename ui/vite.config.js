@@ -26,5 +26,15 @@ export default defineConfig({
   build: {
     outDir: '../loadout-manager/static',
     emptyOutDir: true,
-  }
+  },
+  // `npm run test:ui`. The older pure-helper tests in tests/*.test.mjs run under
+  // `node --test` (npm run test:node) and are not picked up here.
+  test: {
+    environment: 'jsdom',
+    include: ['tests/ui/**/*.test.{js,jsx}'],
+    setupFiles: ['tests/ui/setup.js'],
+    css: false,
+    restoreMocks: true,
+    testTimeout: 15000,
+  },
 });

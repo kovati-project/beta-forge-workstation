@@ -28,7 +28,6 @@ EXPAND = {
 # UI calls with no backend route today (UI-1). Remove an entry when the
 # endpoint is added; strict xfail fails the run until you do.
 MISSING = {
-    "/api/platform/setup":       "no /api/platform router",
     "/api/storage/buckets/x":    "only GET /api/storage/buckets exists",
     "/api/storage/upload":       "no upload endpoint; Datasets upload cannot work",
     "/api/vectors/collections/x": "only GET /api/vectors/collections exists",

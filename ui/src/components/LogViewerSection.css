@@ -144,15 +144,6 @@
   padding: 0 2px;
 }
 
-.log-error {
-  background-color: var(--red-dim);
-  border: 1px solid var(--red);
-  border-radius: 2px;
-  color: var(--red);
-  font-size: 8px;
-  padding: 4px 8px;
-}
-
 .no-logs {
   text-align: center;
   color: var(--text3);
@@ -164,4 +155,8 @@
   color: var(--text3);
   text-align: right;
   padding: 0 4px;
+}
+
+.log-status.reconnecting {
+  color: var(--amber);
 }

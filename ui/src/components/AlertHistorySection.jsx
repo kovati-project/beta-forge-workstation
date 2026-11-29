@@ -1,16 +1,19 @@
 import { useState, useEffect } from 'react';
 import { getAlertHistory } from '../utils/monitorAPI';
 import { Tag } from './Tag';
+import { Unavailable } from './Unavailable';
 import './AlertHistorySection.css';
 
 export function AlertHistorySection() {
   const [alerts, setAlerts] = useState([]);
+  const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const loadAlerts = async () => {
       const data = await getAlertHistory();
       setAlerts(data.alerts || []);
+      setError(data.error || null);
       setLoading(false);
     };
     loadAlerts();
@@ -39,6 +42,10 @@ export function AlertHistorySection() {
 
   if (loading) {
     return <div className="loading">Loading alert history...</div>;
+  }
+
+  if (error) {
+    return <Unavailable what="alert history" reason={error} />;
   }
 
   return (

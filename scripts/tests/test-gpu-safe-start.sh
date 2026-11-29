@@ -380,7 +380,7 @@ check "no record and no new commits: nothing to do"        no_compose_calls
 check "no record and no new commits: records HEAD"         state_is bbbbbbb2222
 
 echo "update.sh MCP_AUTH_TOKEN"
-CHANGED_MCP="docker/compose.agentic.yml docker/compose.webui.yml docker/compose.storage.yml"
+CHANGED_MCP="docker/compose.agentic.yml docker/compose.webui.yml docker/compose.storage.yml docker/compose.voice.yml"
 mcp_env 'FOO=1\nGHCR_USER=someone\n'
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
 check "no token in docker/.env: update exits 0"            rc_is 0
@@ -407,13 +407,54 @@ check "no docker/.env: says how to fix it"                 err_has 'init-secrets
 check "no docker/.env: compose.agentic.yml is not applied" bash -c '! touched_stack compose.agentic.yml'
 check "no docker/.env: compose.webui.yml is not applied"   bash -c '! touched_stack compose.webui.yml'
 check "no docker/.env: says the stacks were skipped"       out_has 'compose.agentic.yml: skipped'
-check "no docker/.env: other stacks still update"          up_names '^compose.storage.yml\|'
+check "no docker/.env: other stacks still update"          up_names '^compose.voice.yml\|.*piper'
 mcp_env 'FOO=1\n'
 cp "$REPO/docker/.env" "$WORK/env.before"
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
 check "token cannot be generated: exits non-zero"          rc_nonzero
 check "token cannot be generated: docker/.env unchanged"   env_unchanged
 check "token cannot be generated: MCP stacks not applied"  bash -c '! touched_stack compose.agentic.yml && ! touched_stack compose.webui.yml'
+seed_env
+
+# ── LANGFUSE_SALT (#197): compose.storage.yml has no default for it ──────────
+# Added by the real init-secrets.sh (temp docker/.env only) before the storage stack is
+# touched; an existing value is never rotated; if it cannot be added the storage stack
+# is skipped (update.sh) or nothing starts (start-all.sh).
+echo "LANGFUSE_SALT"
+ls_generated() { grep -Eq '^LANGFUSE_SALT=[0-9a-f]{64}$' "$REPO/docker/.env"; }
+ls_kept()      { grep -qx 'LANGFUSE_SALT=salt-keep-me' "$REPO/docker/.env"; }
+ls_lines_is()  { [ "$(grep -c '^LANGFUSE_SALT=' "$REPO/docker/.env")" = "$1" ]; }
+ls_env()       { printf 'MCP_AUTH_TOKEN=%s\n%b' "$MCP_TOKEN_DEFAULT" "$1" > "$REPO/docker/.env"; }
+seed_env
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update: no salt: one is generated"                  ls_generated
+check "update: no salt: the storage stack is applied"      up_names '^compose.storage.yml\|'
+check "update: no salt: exits 0"                           rc_is 0
+ls_env 'LANGFUSE_SALT=salt-keep-me\n'
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update: salt present: never rotated"                ls_kept
+ls_env 'FOO=1\nLANGFUSE_SALT=\nBAR=2\n'
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update: empty salt: filled, still one line"         bash -c 'grep -Eq "^LANGFUSE_SALT=[0-9a-f]{64}$" "$0" && [ "$(grep -c ^LANGFUSE_SALT= "$0")" = 1 ] && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+seed_env
+run update.sh STUB_CHANGED="docker/compose.storage.yml docker/compose.voice.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
+check "update: cannot ensure: still exits 0 (only langfuse is affected)" rc_is 0
+check "update: cannot ensure: warns that Langfuse will refuse to start" out_has 'LANGFUSE_SALT could not be ensured.*refuse to start'
+check "update: cannot ensure: the storage stack is still applied" up_names '^compose.storage.yml\|'
+check "update: cannot ensure: other stacks still update"   up_names '^compose.voice.yml\|.*piper'
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: no salt: one is generated"               ls_generated
+check "start-all: no salt: storage comes up after it"      up_names '^compose.storage.yml\|'
+check "start-all: no salt: exits 0"                        rc_is 0
+ls_env 'LANGFUSE_SALT=salt-keep-me\n'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: salt present: never rotated"             ls_kept
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_OPENSSL_FAIL=1
+check "start-all: cannot ensure: still exits 0"            rc_is 0
+check "start-all: cannot ensure: says why"                 err_has 'LANGFUSE_SALT is missing from .*docker/.env and could not be added'
+check "start-all: cannot ensure: the storage stack still starts" up_names '^compose.storage.yml\|'
 seed_env
 
 # ── start-all.sh ──────────────────────────────────────────────────────────────
