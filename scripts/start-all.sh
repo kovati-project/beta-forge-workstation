@@ -30,6 +30,7 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
+source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -44,6 +45,12 @@ fi
 # touched, if that is not possible.
 log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."
 ensure_mcp_token || exit 1
+
+# compose.training.yml has no default for JUPYTER_TOKEN: without one every compose
+# command on that file fails, label-studio included. Add it when missing (never
+# rotated). Label Studio is optional here, so a failure skips it instead of stopping.
+JUPYTER_TOKEN_OK=true
+ensure_jupyter_token || JUPYTER_TOKEN_OK=false
 
 # ── Pre-flight: storage directories ──────────────────────────────────────────
 log_step "Pre-flight: ensuring storage directories exist..."
@@ -252,7 +259,9 @@ fi
 
 # 7. Training support services that do not use a GPU. Kohya, JupyterLab and the
 # trainers sit behind compose profiles and run only inside a training loadout.
-if [ -f "$BASE/compose.training.yml" ]; then
+if [ -f "$BASE/compose.training.yml" ] && ! $JUPYTER_TOKEN_OK; then
+    log_error "Label Studio not started: JUPYTER_TOKEN is not set (see the error above)"
+elif [ -f "$BASE/compose.training.yml" ]; then
     log_step "Starting Label Studio (CPU)..."
     $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio || log_error "Label Studio failed to start (optional)"
     sleep 3

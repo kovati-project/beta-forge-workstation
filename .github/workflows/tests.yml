@@ -50,8 +50,16 @@ jobs:
       # The GPU stacks must still parse, and a bare `up -d` must select no GPU
       # service (every GPU service sits behind a compose profile).
       - name: compose files parse; GPU stacks start nothing by default
+        # compose.training.yml requires JUPYTER_TOKEN (no default); a placeholder keeps
+        # `config` working here. The second check proves the requirement is enforced.
+        env:
+          JUPYTER_TOKEN: ci-placeholder-not-a-secret
         run: |
           for f in inference training studio; do docker compose -f docker/compose.$f.yml config -q; done
+          if env -u JUPYTER_TOKEN docker compose -f docker/compose.training.yml config -q 2>jt.err; then
+            echo "compose.training.yml rendered without JUPYTER_TOKEN"; exit 1
+          fi
+          grep -q "ensure-jupyter-token" jt.err
           test -z "$(docker compose -f docker/compose.inference.yml config --services)"
           test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
           test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg

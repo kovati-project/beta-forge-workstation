@@ -39,6 +39,7 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
+source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -165,6 +166,16 @@ if ! ensure_mcp_token; then
     fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
 fi
 
+# ── 4c. Pre-flight: JUPYTER_TOKEN ────────────────────────────────────────────
+# compose.training.yml has no default for it: without one every compose command on
+# that file fails (label-studio too). Added when missing, never rotated. If that is
+# not possible the training stack is skipped below and the run exits non-zero.
+JUPYTER_TOKEN_OK=true
+if ! ensure_jupyter_token; then
+    JUPYTER_TOKEN_OK=false
+    fail "JUPYTER_TOKEN could not be ensured; compose.training.yml is not applied (run: bash scripts/init-secrets.sh --ensure-jupyter-token)"
+fi
+
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
 if $UI_CHANGED || $PYTHON_CHANGED; then
     if $UI_CHANGED && $PYTHON_CHANGED; then
@@ -211,6 +222,11 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         fi
         if ! $MCP_TOKEN_OK && [[ "$compose_file" == compose.agentic.yml || "$compose_file" == compose.webui.yml ]]; then
             warn "$compose_file: skipped, MCP_AUTH_TOKEN is not set (see the error above)"
+            continue
+        fi
+
+        if ! $JUPYTER_TOKEN_OK && [[ "$compose_file" == compose.training.yml ]]; then
+            warn "$compose_file: skipped, JUPYTER_TOKEN is not set (see the error above)"
             continue
         fi
 

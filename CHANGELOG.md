@@ -10,6 +10,14 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Security
+
+- JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: `compose.training.yml` now requires it (`${JUPYTER_TOKEN:?...}`). `init-secrets.sh` already generated it on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value. `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step first.
+
+### Upgrade notes
+
+- **JUPYTER_TOKEN.** Compose evaluates the requirement for the whole file, so with no token in `docker/.env` every `docker compose -f docker/compose.training.yml ...` command (including `config`, `ps` and `down`, and label-studio) fails with a message naming the fix. Before pulling this change on a host whose `docker/.env` has no `JUPYTER_TOKEN`, run `bash scripts/init-secrets.sh --ensure-jupyter-token`. A token that is literally `changeme` is left alone but flagged; replace it by hand. A running `jupyterlab` keeps its old token until it is recreated (a loadout switch does that).
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep

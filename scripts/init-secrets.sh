@@ -19,6 +19,11 @@
 #                                                      docker/.env if it is missing or empty
 #                                                      (hosts set up before #138); changes
 #                                                      nothing else
+#   bash scripts/init-secrets.sh --ensure-jupyter-token
+#                                                      only add JUPYTER_TOKEN to an existing
+#                                                      docker/.env if it is missing or empty
+#                                                      (compose.training.yml no longer has a
+#                                                      default); changes nothing else
 #
 # Writes:  docker/.env          (loaded automatically by all compose files)
 #          configs/authentik/.env  (legacy path — Authentik deploy script reads it)
@@ -71,6 +76,7 @@ RENDER_ONLY=0
 RENDER_SEARXNG=0
 ENSURE_WEBHOOK=0
 ENSURE_MCP_TOKEN=0
+ENSURE_JUPYTER_TOKEN=0
 for arg in "$@"; do
     case "$arg" in
         --force)                FORCE=1 ;;
@@ -78,6 +84,7 @@ for arg in "$@"; do
         --render-searxng)       RENDER_SEARXNG=1 ;;
         --ensure-webhook-token) ENSURE_WEBHOOK=1 ;;
         --ensure-mcp-token)     ENSURE_MCP_TOKEN=1 ;;
+        --ensure-jupyter-token) ENSURE_JUPYTER_TOKEN=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -311,6 +318,40 @@ ensure_mcp_token() {
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
 
+# Add JUPYTER_TOKEN to a docker/.env that has none. compose.training.yml used to
+# fall back to the token "changeme"; it now refuses to render without one, so a
+# host that relied on the fallback needs a real token. Same rules as
+# ensure_mcp_token: rewritten in place (docker/.env is bind-mounted into
+# loadout-manager), an existing value is never rotated, the value is not printed.
+ensure_jupyter_token() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    local current
+    current="$(read_env_value "$ENV_FILE" JUPYTER_TOKEN)"
+    if [[ -n "$current" ]]; then
+        log "JUPYTER_TOKEN already set in $ENV_FILE"
+        [[ "$current" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
+        return 0
+    fi
+    local token content
+    token=$(openssl rand -hex 16) || return 1
+    [[ -n "$token" ]] || return 1
+    content="$(cat "$ENV_FILE"; printf x)"
+    content="${content%x}"
+    if grep -qE '^JUPYTER_TOKEN=' "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|^JUPYTER_TOKEN=.*\$|JUPYTER_TOKEN=${token}|"; printf x)"
+        content="${content%x}"
+    else
+        [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
+        content+="JUPYTER_TOKEN=${token}"$'\n'
+    fi
+    printf '%s' "$content" > "$ENV_FILE"
+    log "JUPYTER_TOKEN generated and written to $ENV_FILE"
+    warn "The JupyterLab login token changed; recreate jupyterlab to use it (a loadout switch does that)."
+}
+
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
 if (( ENSURE_WEBHOOK )); then
     ensure_webhook_token
@@ -318,6 +359,10 @@ if (( ENSURE_WEBHOOK )); then
 fi
 if (( ENSURE_MCP_TOKEN )); then
     ensure_mcp_token
+    exit $?
+fi
+if (( ENSURE_JUPYTER_TOKEN )); then
+    ensure_jupyter_token
     exit $?
 fi
 if (( RENDER_SEARXNG )); then

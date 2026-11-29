@@ -172,7 +172,11 @@ services:
     environment:
       - NVIDIA_VISIBLE_DEVICES=0
       - JUPYTER_ENABLE_LAB=yes
-      - JUPYTER_TOKEN=${JUPYTER_TOKEN:-changeme}
+      # No default: a well-known token on a notebook server is code execution on the
+      # host's data. Compose evaluates this for the WHOLE file (label-studio too), so a
+      # docker/.env without it fails every `compose -f compose.training.yml` command with
+      # the message below. Fix: bash scripts/init-secrets.sh --ensure-jupyter-token
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN:?JUPYTER_TOKEN is not set in docker/.env, run bash scripts/init-secrets.sh --ensure-jupyter-token}
       # Served behind Caddy at https://ai.local/jupyter/ (Caddy keeps the prefix). The
       # direct port moves to http://<host>:8888/jupyter/ with it: `/` is a 404 now.
       - NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter
