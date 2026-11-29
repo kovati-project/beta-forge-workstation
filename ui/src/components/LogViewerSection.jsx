@@ -1,151 +1,94 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { getInitialLogs } from '../utils/monitorAPI';
+import { compileGrep, createReplayFilter, splitMatches } from '../utils/logTail';
+import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
+
+const SERVICES = [
+  'axolotl',
+  'vllm-4gpu',
+  'vllm-embed',
+  'vllm-pair-a',
+  'vllm-pair-b',
+  'vllm-huihui',
+  'vllm-huihui-coder',
+  'vllm-huihui-fp8',
+  'vllm-huihui-coder-fp8',
+  'whisper-stt',
+  'piper-tts',
+];
+
+const MAX_LINES = 200;
+
+// Parse log level from line
+const getLogLevel = (line) => {
+  if (line.toUpperCase().includes('ERROR') || line.includes('❌'))
+    return 'ERROR';
+  if (line.toUpperCase().includes('WARN') || line.includes('⚠')) return 'WARN';
+  if (line.toUpperCase().includes('INFO') || line.includes('ℹ'))
+    return 'INFO';
+  return 'DEBUG';
+};
 
 export function LogViewerSection() {
   const [serviceName, setServiceName] = useState('axolotl');
   const [logLines, setLogLines] = useState([]);
-  const [filteredLines, setFilteredLines] = useState([]);
+  const [loadError, setLoadError] = useState(null);
   const [logLevel, setLogLevel] = useState('ALL');
   const [grepFilter, setGrepFilter] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
 
   const logContainerRef = useRef(null);
-  const eventSourceRef = useRef(null);
 
-  const services = [
-    'axolotl',
-    'vllm-4gpu',
-    'vllm-embed',
-    'vllm-pair-a',
-    'vllm-pair-b',
-    'vllm-huihui',
-    'vllm-huihui-coder',
-    'vllm-huihui-fp8',
-    'vllm-huihui-coder-fp8',
-    'whisper-stt',
-    'piper-tts',
-  ];
+  const grep = useMemo(() => compileGrep(grepFilter), [grepFilter]);
 
-  // Parse log level from line
-  const getLogLevel = (line) => {
-    if (line.toUpperCase().includes('ERROR') || line.includes('❌'))
-      return 'ERROR';
-    if (line.toUpperCase().includes('WARN') || line.includes('⚠')) return 'WARN';
-    if (line.toUpperCase().includes('INFO') || line.includes('ℹ'))
-      return 'INFO';
-    return 'DEBUG';
-  };
+  const filteredLines = useMemo(() => {
+    let lines = logLines;
+    if (logLevel !== 'ALL') lines = lines.filter((line) => getLogLevel(line) === logLevel);
+    if (grep) lines = lines.filter((line) => line.search(grep) !== -1);
+    return lines;
+  }, [logLines, logLevel, grep]);
 
-  // Filter lines based on log level and grep
-  const applyFilters = useCallback(
-    (lines) => {
-      let filtered = lines;
-
-      // Apply log level filter
-      if (logLevel !== 'ALL') {
-        filtered = filtered.filter((line) => getLogLevel(line) === logLevel);
-      }
-
-      // Apply grep filter
-      if (grepFilter) {
-        const regex = new RegExp(grepFilter, 'i');
-        filtered = filtered.filter((line) => regex.test(line));
-      }
-
-      return filtered;
-    },
-    [logLevel, grepFilter]
-  );
-
-  // Load initial logs
+  // Load the last lines (GET .../logs answers {logs: [...]}), then follow the SSE
+  // stream (plain lines, each in `data:`). The stream replays the same number of
+  // lines, so the ones already shown are dropped by timestamp.
   useEffect(() => {
-    const loadLogs = async () => {
+    let cancelled = false;
+    let source = null;
+
+    const load = async () => {
       setLoading(true);
-      const data = await getInitialLogs(serviceName, 200);
-      const lines = data.lines || [];
+      setLoadError(null);
+      const data = await getInitialLogs(serviceName, MAX_LINES);
+      if (cancelled) return;
+      const lines = data.logs || [];
       setLogLines(lines);
-      setFilteredLines(applyFilters(lines));
+      setLoadError(data.error || null);
       setLoading(false);
+      if (data.error) return; // nothing to follow
 
-      // Auto-scroll to bottom
-      if (logContainerRef.current) {
-        setTimeout(
-          () =>
-            (logContainerRef.current.scrollTop =
-              logContainerRef.current.scrollHeight),
-          0
-        );
-      }
+      const isReplay = createReplayFilter(lines);
+      source = new EventSource(`/api/services/${serviceName}/logs/stream?tail=${MAX_LINES}`);
+      source.onmessage = (event) => {
+        if (cancelled || isReplay(event.data)) return;
+        setLogLines((prev) => [...prev, event.data].slice(-MAX_LINES));
+      };
+      source.onerror = () => source.close();
     };
 
-    loadLogs();
-
-    // Close previous SSE if exists
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-    }
-
-    // Open new SSE stream
-    const eventSource = new EventSource(
-      `/api/services/${serviceName}/logs/stream`
-    );
-
-    eventSource.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        const newLines = data.line ? [data.line] : [];
-
-        setLogLines((prev) => {
-          const updated = [...prev, ...newLines];
-          // Keep only last 200 lines
-          return updated.slice(-200);
-        });
-
-        // Apply filters to new lines
-        setFilteredLines(() => {
-          const allFiltered = applyFilters([
-            ...logLines.slice(-199),
-            ...newLines,
-          ]);
-          return allFiltered.slice(-200);
-        });
-
-        // Auto-scroll if enabled
-        if (autoScroll && logContainerRef.current) {
-          setTimeout(
-            () =>
-              (logContainerRef.current.scrollTop =
-                logContainerRef.current.scrollHeight),
-            0
-          );
-        }
-      } catch (e) {
-        console.error('Failed to parse log message:', e);
-      }
-    };
-
-    eventSourceRef.current = eventSource;
-
+    load();
     return () => {
-      eventSource.close();
+      cancelled = true;
+      if (source) source.close();
     };
   }, [serviceName]);
 
-  // Update filters without reloading
   useEffect(() => {
-    setFilteredLines(applyFilters(logLines));
-  }, [logLevel, grepFilter, applyFilters]);
-
-  const highlightGrep = (line) => {
-    if (!grepFilter) return line;
-    const regex = new RegExp(`(${grepFilter})`, 'gi');
-    return line.replace(
-      regex,
-      '<mark class="grep-highlight">$1</mark>'
-    );
-  };
+    if (autoScroll && logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [filteredLines, autoScroll, loading]);
 
   return (
     <div className="log-viewer-section">
@@ -155,7 +98,7 @@ export function LogViewerSection() {
           onChange={(e) => setServiceName(e.target.value)}
           className="service-select"
         >
-          {services.map((svc) => (
+          {SERVICES.map((svc) => (
             <option key={svc} value={svc}>
               {svc}
             </option>
@@ -194,6 +137,8 @@ export function LogViewerSection() {
 
       {loading ? (
         <div className="log-content loading">Loading logs...</div>
+      ) : loadError ? (
+        <Unavailable what={`${serviceName} logs`} reason={loadError} />
       ) : (
         <div
           ref={logContainerRef}
@@ -212,18 +157,22 @@ export function LogViewerSection() {
           }}
         >
           {filteredLines.length === 0 ? (
-            <div className="no-logs">No logs match filters</div>
+            <div className="no-logs">
+              {logLines.length === 0 ? 'No log lines yet' : 'No logs match filters'}
+            </div>
           ) : (
             filteredLines.map((line, idx) => {
               const level = getLogLevel(line);
               const levelClass = `level-${level.toLowerCase()}`;
               return (
                 <div key={idx} className={`log-line ${levelClass}`}>
-                  <span
-                    dangerouslySetInnerHTML={{
-                      __html: highlightGrep(line),
-                    }}
-                  />
+                  <span>
+                    {splitMatches(line, grep).map((part, i) => (
+                      part.match
+                        ? <mark key={i} className="grep-highlight">{part.text}</mark>
+                        : part.text
+                    ))}
+                  </span>
                 </div>
               );
             })

@@ -148,6 +148,9 @@ test('nested monitor routes keep the Monitor title in the top bar', () => {
   assert.equal(pageNameFor('/monitor'), 'Monitor');
   for (const tab of ['alerts', 'logs', 'traces']) assert.equal(pageNameFor(`/monitor/${tab}`), 'Monitor');
   assert.equal(pageNameFor('/resources'), 'Resources');
+  for (const page of ['voice', 'operations', 'admin']) {
+    assert.equal(pageNameFor(`/${page}`), page[0].toUpperCase() + page.slice(1));
+  }
   assert.equal(pageNameFor('/'), 'Dashboard');
   assert.equal(pageNameFor('/nowhere'), 'Dashboard');
   assert.equal(pageNameFor('/constructor'), 'Dashboard');

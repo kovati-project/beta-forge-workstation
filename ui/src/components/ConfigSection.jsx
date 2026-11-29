@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
+import { Unavailable } from './Unavailable';
 import './ConfigSection.css';
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
+  const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState('');
@@ -20,6 +22,7 @@ export function ConfigSection({ isAppliance }) {
     setLoading(true);
     const data = await getConfig();
     setEntries(data.config || []);
+    setLoadError(data.error || null);
     setLoading(false);
   }
 
@@ -65,6 +68,14 @@ export function ConfigSection({ isAppliance }) {
 
   if (loading) {
     return <div className="config-section loading">Loading configuration...</div>;
+  }
+
+  if (loadError) {
+    return (
+      <div className="config-section">
+        <Unavailable what="configuration" reason={loadError} />
+      </div>
+    );
   }
 
   // Group entries by category

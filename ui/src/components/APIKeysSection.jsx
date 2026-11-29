@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { Btn } from './Btn';
+import { Unavailable } from './Unavailable';
 import './APIKeysSection.css';
 
 // Enforced by the backend (loadout-manager/api/keys.py ACCESS_FOR_SCOPE, checked
@@ -17,6 +18,7 @@ const SCOPES = [
 
 export function APIKeysSection() {
   const [keys, setKeys] = useState([]);
+  const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
@@ -34,6 +36,7 @@ export function APIKeysSection() {
     setLoading(true);
     const data = await getAPIKeys();
     setKeys(data.keys || []);
+    setLoadError(data.error || null);
     setLoading(false);
   };
 
@@ -92,6 +95,8 @@ export function APIKeysSection() {
 
       {loading ? (
         <div className="loading">Loading API keys...</div>
+      ) : loadError ? (
+        <Unavailable what="API keys" reason={loadError} />
       ) : (
         <table className="keys-table">
           <thead>

@@ -16,7 +16,9 @@ export default function Step1Hardware({ onComplete, onData }) {
       try {
         const data = await setupAPI.probeHardware();
         setHardware(data);
-        onData(data);
+        // Step 2 reads it as its `hardware` prop; spread into the wizard's data it
+        // arrived as cpu/gpus/... and Step 2 crashed on `hardware.total_vram_gb`.
+        onData({ hardware: data });
       } catch (err) {
         setError(err.message);
       } finally {
