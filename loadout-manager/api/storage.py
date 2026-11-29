@@ -12,6 +12,7 @@ try:
 except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 from .envfile import read_env
+from . import services as services_api
 
 router = APIRouter()
 
@@ -475,19 +476,97 @@ async def preview_file(path: str, n: int = 3) -> Dict:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# DELETE /storage/file is the dataset/output file manager (DatasetsTab). It may
+# only remove things under these /data subdirectories (strictly below: the root
+# itself is a mount, never a file). Everything else under /data is the platform's
+# own state or somebody's stack: models (including the writable models/vllm slot
+# store), loadout-manager (api_keys.json, state.json), backups, ...
+DELETABLE_ROOTS = ("datasets", "outputs", "checkpoints")
+
+# Never deletable, whatever DELETABLE_ROOTS says. This is the fallback that
+# still holds when the running containers' mounts cannot be inspected, and it
+# keeps a future edit to DELETABLE_ROOTS from exposing them.
+DELETE_DENYLIST = ("models/vllm", "loadout-manager")
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _running_mount_sources() -> List[tuple]:
+    """(container name, host path) of every bind mount of every running
+    container except this one. These are the directories somebody is reading or
+    writing right now: a training run's dataset, a UI's outputs.
+
+    Docker reports host paths. /data is bind-mounted at the same path here
+    (compose.loadout.yml), so they compare directly against DATA_DIR.
+    No Docker client means there are no containers to protect, so the static
+    lists above are what apply; a Docker client that fails is an error, not a
+    reason to delete (the caller refuses).
+    """
+    client = services_api.docker_client
+    if client is None:
+        return []
+    own_id = os.getenv("HOSTNAME", "")
+    out = []
+    for c in client.containers.list():           # running only
+        name = (c.name or "").lstrip("/")
+        if name == "loadout-manager" or (own_id and c.id.startswith(own_id)):
+            continue
+        for m in (c.attrs or {}).get("Mounts") or []:
+            if not m.get("Source"):
+                continue
+            src = Path(m["Source"]).resolve()
+            # Host-wide mounts (cadvisor and node-exporter mount /) are not
+            # "in use" in any useful sense and would block every delete.
+            if src in DATA_DIR.resolve().parents:
+                continue
+            out.append((name, src))
+    return out
+
+
+def _check_deletable(full_path: Path) -> None:
+    """Raise unless ``full_path`` (already resolved inside DATA_DIR, final
+    component unresolved) may be deleted."""
+    root = DATA_DIR.resolve()
+    if full_path == root or full_path.parent == root:
+        raise HTTPException(status_code=400, detail="Refusing to delete a top-level data directory")
+
+    for d in DELETE_DENYLIST:
+        denied = root / d
+        # inside it, or an ancestor that would take it along
+        if _is_within(full_path, denied) or _is_within(denied, full_path):
+            raise HTTPException(status_code=403, detail=f"Deleting {d} through the API is not allowed")
+
+    if not any(root / r in full_path.parents for r in DELETABLE_ROOTS):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Only files under {', '.join(DELETABLE_ROOTS)} can be deleted through the API")
+
+    try:
+        mounts = _running_mount_sources()
+    except Exception as e:
+        raise HTTPException(status_code=503,
+                            detail=f"Cannot check running containers' mounts, refusing to delete: {e}")
+    for name, src in mounts:
+        # inside a mounted directory, or an ancestor containing one
+        if _is_within(full_path, src) or _is_within(src, full_path):
+            raise HTTPException(
+                status_code=409,
+                detail=f"In use: {src} is mounted into running container {name}. Stop it first.")
+
+
 @router.delete("/storage/file")
 async def delete_file(path: str) -> Dict:
-    """Delete a file or directory."""
+    """Delete a file or directory under datasets/, outputs/ or checkpoints/
+    that no running container has mounted."""
     try:
         # Not following the final link: deleting a symlink removes the link,
         # never what it points at.
         full_path = _under_data(path, follow_symlinks=False)
+        _check_deletable(full_path)
         if not full_path.exists() and not full_path.is_symlink():
             raise HTTPException(status_code=404, detail="File not found")
-        # Top-level /data directories (models, datasets, checkpoints, backups,
-        # loadout-manager, ...) are mounts or whole stores, never a file.
-        if full_path.parent == DATA_DIR.resolve() or full_path == DATA_DIR.resolve():
-            raise HTTPException(status_code=400, detail="Refusing to delete a top-level data directory")
         if full_path.is_symlink() or full_path.is_file():
             full_path.unlink()
         else:
