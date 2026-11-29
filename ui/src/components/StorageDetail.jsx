@@ -52,7 +52,7 @@ function HardwareCard({ hardware }) {
   );
 }
 
-function MetaCard({ type, name, meta }) {
+function MetaCard({ type, meta }) {
   if (!meta) return null;
 
   const rows = [];
@@ -188,7 +188,7 @@ export function StorageDetail({ type, name, onBack }) {
         <div className="detail-body">
           <div className="detail-cards-row">
             <HardwareCard hardware={detail.hardware} />
-            <MetaCard type={type} name={name} meta={detail.meta} />
+            <MetaCard type={type} meta={detail.meta} />
           </div>
 
           <div className="detail-section">

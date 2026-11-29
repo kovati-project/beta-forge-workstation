@@ -110,25 +110,41 @@ services:
       - dify-redis-data:/data
 
   # ── MCP Servers ───────────────────────────────────────────────────────────
-  # All four speak MCP streamable HTTP at http://<host>:<port>/mcp (legacy SSE
+  # All four speak MCP streamable HTTP at http://<name>:<port>/mcp (legacy SSE
   # at /sse for the two behind mcp-proxy and for mcp-browser). Open WebUI,
   # loadout-manager and the UI's exported client config all use /mcp.
   # Images are built from docker/mcp/* with pinned server versions; nothing is
-  # installed at container start. Ports stay closed to the LAN by default
-  # (scripts/setup-ufw.sh); containers reach them over the Docker network.
+  # installed at container start.
   #
-  # Each server checks the HTTP Host header (DNS-rebinding protection) against
-  # loopback plus: its container name, host.docker.internal (loadout-manager
-  # sits on another network) and MCP_LAN_HOST, the address LAN clients use
-  # (defaults to WORKSTATION_HOST, so one host setting covers both; #81).
+  # None of the four is published on the host (#138, #164) and every one
+  # requires `Authorization: Bearer ${MCP_AUTH_TOKEN}` (docker/.env, generated
+  # by scripts/init-secrets.sh) on every request; they refuse to start without
+  # it. Why: code-exec runs code, and fetch and browser make requests from
+  # inside the Docker networks (an SSRF proxy to internal services), and
+  # filesystem serves user data. Callers reach them by container name on
+  # ai-workstation: loadout-manager (api/mcp.py) and Open WebUI
+  # (configs/open-webui/mcp-pipe.py).
+  # For a host-side client, add an override that publishes loopback only, e.g.
+  #   ports: ["127.0.0.1:3103:3103"]
+  # never 0.0.0.0, and never a docker0 address (it varies with the daemon's bip).
+  #
+  # Each server also checks the HTTP Host header (DNS-rebinding protection)
+  # against its container name and port (plus loopback for the browser).
 
   mcp-filesystem:
-    build: ./mcp/filesystem
-    image: kovati/mcp-filesystem:2.1.0
+    # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
+    # tag suffix means a host that still has the unauthenticated image builds
+    # the new one on `up` instead of silently reusing the old one (#164).
+    build:
+      context: ./mcp
+      dockerfile: filesystem/Dockerfile
+    image: kovati/mcp-filesystem:2.1.0-auth
     container_name: mcp-filesystem
     restart: unless-stopped
-    ports:
-      - "3100:3100"
+    # Not published (#164): it serves user data, so only containers on
+    # ai-workstation reach it (http://mcp-filesystem:3100/mcp), with the token.
+    environment:
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
     # Sandbox root is /data inside the container, read-only. Only user content
     # is mounted into it, not the service state that also lives under host
     # /data (authentik, n8n, caddy, minio, backups, ...), so no credentials are
@@ -146,8 +162,6 @@ services:
       - --host=0.0.0.0
       - --port=3100
       - --allowed-host=mcp-filesystem:3100
-      - --allowed-host=host.docker.internal:3100
-      - --allowed-host=${MCP_LAN_HOST:-${WORKSTATION_HOST:-10.10.10.2}}:3100
       - --
       - mcp-server-filesystem
       - /data
@@ -157,15 +171,20 @@ services:
     pids_limit: 64
 
   mcp-fetch:
-    build: ./mcp/fetch
-    image: kovati/mcp-fetch:2026.10.28
+    # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
+    # tag suffix means a host that still has the pre-#138 image builds the new
+    # one on `up` instead of silently running the unauthenticated one.
+    build:
+      context: ./mcp
+      dockerfile: fetch/Dockerfile
+    image: kovati/mcp-fetch:2026.10.28-auth
     container_name: mcp-fetch
     restart: unless-stopped
-    # Not on the LAN: fetch makes requests from inside the Docker network, so
-    # a LAN caller could use it to reach internal services. Same binding as
-    # mcp-code-exec (see there).
-    ports:
-      - "${MCP_BIND:-172.17.0.1}:3103:3103"
+    # Not published (#138): fetch makes requests from inside the Docker
+    # network, so anyone who reached it could use it as an SSRF proxy to
+    # internal services. Reached by name, with the bearer token.
+    environment:
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -174,7 +193,6 @@ services:
       - --host=0.0.0.0
       - --port=3103
       - --allowed-host=mcp-fetch:3103
-      - --allowed-host=host.docker.internal:3103
       - --
       - /opt/fetch/bin/mcp-server-fetch
     security_opt: ["no-new-privileges:true"]
@@ -183,20 +201,29 @@ services:
     pids_limit: 64
 
   mcp-browser:
-    image: mcr.microsoft.com/playwright/mcp:v0.0.83
+    # Playwright MCP has no auth option. The image (docker/mcp/browser) is
+    # Microsoft's, pinned, with auth-proxy.mjs as entry point: it requires the
+    # bearer token on :3101 and forwards to Playwright MCP, which it starts on
+    # 127.0.0.1:3102 inside this container, so Playwright is not reachable on
+    # the Docker network at all (#164). It also refuses to start without the token.
+    build: ./mcp/browser
+    image: kovati/mcp-browser:v0.0.83-auth
     container_name: mcp-browser
     restart: unless-stopped
-    ports:
-      - "3101:3101"
-    # The image entrypoint already runs headless Chromium with --no-sandbox
-    # (Chromium's own sandbox needs user namespaces, which cap_drop ALL and
-    # no-new-privileges rule out; the container is the sandbox instead).
+    # Not published (#164): the browser can reach anything on the Docker
+    # networks, so it is an SSRF proxy like mcp-fetch.
+    environment:
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+    # The image entrypoint runs headless Chromium with --no-sandbox (Chromium's
+    # own sandbox needs user namespaces, which cap_drop ALL and no-new-privileges
+    # rule out; the container is the sandbox instead). The proxy appends
+    # `--host 127.0.0.1 --port 3102` after these options, so they cannot move it.
     # --isolated keeps the profile in memory; nothing persists between sessions.
+    # --allowed-hosts is the Host headers Playwright accepts: the name callers
+    # use (the proxy forwards Host as received) and loopback, for in-container probes.
     command:
-      - --port=3101
-      - --host=0.0.0.0
       - --isolated
-      - --allowed-hosts=localhost:3101,127.0.0.1:3101,mcp-browser:3101,host.docker.internal:3101,${MCP_LAN_HOST:-${WORKSTATION_HOST:-10.10.10.2}}:3101
+      - --allowed-hosts=mcp-browser:3101,localhost:3101,127.0.0.1:3101
       - --output-dir=/tmp/playwright-output
     read_only: true
     tmpfs:
@@ -214,26 +241,31 @@ services:
     # ENABLE_MCP_CODE_EXEC=1 for deploy-phase08.sh, or
     # `docker compose --profile code-exec up -d`.
     profiles: ["code-exec"]
-    build: ./mcp/code-exec
-    image: kovati/mcp-code-exec:2
+    # Context is docker/mcp: the image shares common/bearer_auth.py. The tag
+    # was bumped with #138 so an old, unauthenticated image is never reused.
+    build:
+      context: ./mcp
+      dockerfile: code-exec/Dockerfile
+    image: kovati/mcp-code-exec:3
     container_name: mcp-code-exec
     restart: unless-stopped
-    # Published on the docker0 gateway address only, not on the LAN: that is
-    # what host.docker.internal (host-gateway) resolves to for loadout-manager
-    # and Open WebUI. Open WebUI can also use http://mcp-code-exec:3102/mcp on
-    # the ai-workstation network. 127.0.0.1 would break host.docker.internal.
-    ports:
-      - "${MCP_BIND:-172.17.0.1}:3102:3102"
+    # Not published (#138): it runs arbitrary code, so only containers on
+    # ai-workstation reach it (http://mcp-code-exec:3102/mcp), and only with
+    # the bearer token.
     # Process layout and isolation: docker/mcp/code-exec/server.py.
     # PID 1 (launcher.py) starts as uid 0 with only SETUID/SETGID, runs the
     # server as 10001 and snippets as 10002; no-new-privileges stops anything
     # from regaining capabilities.
     environment:
-      - MCP_ALLOWED_HOSTS=mcp-code-exec:3102,host.docker.internal:3102
+      - MCP_ALLOWED_HOSTS=mcp-code-exec:3102
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
     read_only: true
     tmpfs:
       - /tmp:size=16m,uid=10001,gid=10001,mode=0700
       - /scratch:size=64m,uid=10002,gid=10002,mode=0700
+    # NEVER add `seccomp=unconfined` here. The snippet filter (sandbox.py)
+    # leaves clone/clone3 namespace flags to Docker's default seccomp profile;
+    # without that profile a snippet could create namespaces.
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID]

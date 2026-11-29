@@ -314,7 +314,8 @@ echo ""
 echo -e "${BLUE}Agentic Services:${NC}"
 check_service "n8n" "http://localhost:5678" "200"
 check_optional "OpenHands" openhands "http://localhost:3003" "200"
-check_optional "Dify" dify-web "http://localhost:3010" "200|307"
+# dify-web (3010) is not deployed; dify-api is what n8n and clients use
+check_optional "Dify API" dify-api "http://localhost:5001/health" "200"
 check_command "MCP Filesystem Server" "container_running mcp-filesystem"
 check_command "MCP Fetch Server" "container_running mcp-fetch"
 
@@ -322,6 +323,7 @@ check_command "MCP Fetch Server" "container_running mcp-fetch"
 echo ""
 echo -e "${BLUE}Voice Services:${NC}"
 check_optional "Whisper (Speech-to-Text)" whisper "http://localhost:9099/health" "200"
+# Port 5000 is piper-openai, the OpenAI TTS adapter in front of Piper (no /api/synthesize)
 check_optional "Piper (Text-to-Speech)" piper-openai "http://localhost:5000/health" "200"
 
 # 10. Observability
