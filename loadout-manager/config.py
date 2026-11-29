@@ -36,7 +36,9 @@ SERVICE_MAP = {
     "qdrant": "qdrant",
     "minio": "minio",
     "postgres": "postgres",
-    "redis": "redis",
+    # Authentik's cache. Its compose service is `redis` but container_name is
+    # authentik-redis; lookups are by exact container name.
+    "redis": "authentik-redis",
     "langfuse": "langfuse",
     "prometheus": "prometheus",
     "grafana": "grafana",
@@ -100,8 +102,9 @@ COMPOSE_FILES = {
 
 # Maps UI service name → actual compose service name when they differ.
 # Only needed when the UI name differs from the compose service key.
-# whisper-stt and piper-tts are handled by SERVICE_MAP directly now.
-COMPOSE_SERVICE_NAME: dict[str, str] = {}
+# Defaults to the SERVICE_MAP value (the container_name, which equals the compose
+# service key for everything except redis).
+COMPOSE_SERVICE_NAME: dict[str, str] = {"redis": "redis"}
 
 # Services that are gated behind a compose profile — must pass --profile when starting
 SERVICE_PROFILES = {
