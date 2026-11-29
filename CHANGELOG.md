@@ -32,6 +32,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 - `validate-phase03` to `08`, `deploy-phase08`, `deploy-phase13` and `deploy-ui.sh` no longer pipe `docker ps` / `docker compose config` / `docker inspect` / `docker exec ... env` into `grep -q` under `pipefail` (SIGPIPE made a running container or defined service look absent now and then). They use `container_running` and the new `output_has` from `scripts/lib/loadout-state.sh`; container checks now match the exact name. A test fails if the pattern comes back in a script that enables `pipefail`.
 - `GET /api/services/{name}/logs/stream` takes an optional `tail` (0 to 20000, else 400; 0 = new lines only). Without it the whole container log is still replayed first, as before. The service card now backfills 100 lines and follows with `tail=100`, dropping the overlap by timestamp, instead of appending the entire log after the backfill; the training log view asks for `tail=200`, the most it ever keeps.
+- `POST /api/stack/update` now recreates `authentik-worker` right after `authentik` (same image), so the server and worker no longer run different versions after an update. If the server's apply fails the worker is left alone. Rolling back `authentik` rolls the worker back with it; the worker cannot be rolled back on its own (409). `authentik-postgres` holds a database and is still never recreated by the update; the update now says when its pulled image is newer than the running one, with the command to apply it by hand.
 
 ### Documentation
 

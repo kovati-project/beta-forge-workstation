@@ -162,8 +162,10 @@ def test_caddy_and_authentik_are_applied_last_caddy_the_very_last(stack):
     stack.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
     r, lines = _post_update(stack)
     order = [c[-1] for c in _ups(stack)]
-    assert order[-2:] == ["authentik", "caddy"]
-    assert len(order) > 3 and "caddy" not in order[:-1] and "authentik" not in order[:-2]
+    # the worker rides right behind the server (same image), still before Caddy
+    assert order[-3:] == ["authentik", "authentik-worker", "caddy"]
+    assert len(order) > 3 and "caddy" not in order[:-1] and "authentik" not in order[:-3]
+    assert "authentik-worker" not in order[:-2]
     assert lines.index("Applying caddy last: this connection may drop while it restarts; "
                        "the update continues on the server.") > lines.index("✓ authentik is up to date")
     assert lines[-1] == "Update complete"
