@@ -13,6 +13,8 @@ import httpx
 import pytest
 
 SESSION = "sess-123"
+TOKEN = "mcp-token-0123456789abcdef"
+AUTH_PORTS = {3102, 3103}      # mcp-code-exec and mcp-fetch require the bearer token (#138)
 
 
 class FakeMCP:
@@ -20,11 +22,17 @@ class FakeMCP:
         self.json_response = json_response
         self.down = set(down)
         self.calls = []
+        self.hosts = {}            # port -> Host name the request was addressed to
+        self.authorization = {}    # port -> every Authorization header seen (None if absent)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         port = request.url.port
         if port in self.down:
             raise httpx.ConnectError("refused", request=request)
+        self.hosts[port] = request.url.host
+        self.authorization.setdefault(port, []).append(request.headers.get("authorization"))
+        if port in AUTH_PORTS and request.headers.get("authorization") != f"Bearer {TOKEN}":
+            return httpx.Response(401, json={"error": "unauthorized"})
         if request.url.path != "/mcp":
             return httpx.Response(404)
         if request.method == "DELETE":
@@ -58,7 +66,19 @@ class FakeMCP:
 
 
 @pytest.fixture
-def mcp(lm, monkeypatch):
+def env_file(tmp_path, monkeypatch):
+    """docker/.env as the container sees it (/compose/.env), holding the token."""
+    from api import mcp as mod
+
+    path = tmp_path / ".env"
+    path.write_text(f"OTHER=1\nMCP_AUTH_TOKEN={TOKEN}\n")
+    monkeypatch.setattr(mod, "ENV_FILE", path)
+    monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
+    return path
+
+
+@pytest.fixture
+def mcp(lm, monkeypatch, env_file):
     from api import mcp as mod
 
     fake = FakeMCP()
@@ -121,3 +141,71 @@ def test_tools_list_with_json_responses(lm, mcp):
     r = lm.client.get("/api/mcp/servers/mcp-filesystem/tools")
     assert r.status_code == 200
     assert r.json() == {"server": "filesystem", "tools": [{"name": "t1"}, {"name": "t2"}], "count": 2}
+
+
+# ── #138: bearer token and container-name addressing ─────────────────────────
+
+def test_token_goes_to_code_exec_and_fetch_only(lm, mcp):
+    lm.client.get("/api/mcp/servers")
+    for port in AUTH_PORTS:
+        assert set(mcp.authorization[port]) == {f"Bearer {TOKEN}"}   # every request of the session
+    for port in (3100, 3101):
+        assert set(mcp.authorization[port]) == {None}                # never sent to the others
+
+
+def test_missing_token_is_reported_as_an_auth_error(lm, mcp, env_file):
+    env_file.write_text("OTHER=1\n")
+    body = lm.client.get("/api/mcp/servers").json()
+    by_name = {s["name"]: s for s in body["servers"]}
+    for name in ("code-exec", "fetch"):
+        assert by_name[name]["status"] == "error" and "401" in by_name[name]["error"]
+    assert by_name["filesystem"]["status"] == "up" and by_name["browser"]["status"] == "up"
+    assert lm.client.post("/api/mcp/mcp-fetch/test").status_code == 502
+
+
+def test_wrong_token_is_rejected(lm, mcp, env_file):
+    env_file.write_text("MCP_AUTH_TOKEN=some-other-token-0123456789\n")
+    assert lm.client.get("/api/mcp/servers/code-exec/tools").status_code == 502
+
+
+def test_token_is_reread_so_rotation_needs_no_restart(lm, mcp, env_file):
+    env_file.write_text("MCP_AUTH_TOKEN=stale-token-0123456789abcdef\n")
+    assert lm.client.post("/api/mcp/fetch/test").status_code == 502
+    env_file.write_text(f"MCP_AUTH_TOKEN={TOKEN}\n")
+    assert lm.client.post("/api/mcp/fetch/test").status_code == 200
+
+
+def test_token_falls_back_to_the_environment(lm, mcp, env_file, monkeypatch):
+    env_file.write_text("OTHER=1\n")
+    monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
+    assert lm.client.post("/api/mcp/code-exec/test").status_code == 200
+
+
+def test_unreadable_env_file_does_not_break_the_probe(lm, mcp, env_file, monkeypatch):
+    from api import mcp as mod
+
+    monkeypatch.setattr(mod, "read_env", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
+    monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
+    assert lm.client.post("/api/mcp/fetch/test").status_code == 200
+
+
+def test_mcp_host_template_addresses_servers_by_container_name(lm, mcp, monkeypatch):
+    from api import mcp as mod
+
+    monkeypatch.setattr(mod, "MCP_HOST", "mcp-{name}")
+    body = lm.client.get("/api/mcp/servers").json()
+    assert {s["name"]: s["url"] for s in body["servers"]} == {
+        "filesystem": "http://mcp-filesystem:3100/mcp",
+        "browser": "http://mcp-browser:3101/mcp",
+        "code-exec": "http://mcp-code-exec:3102/mcp",
+        "fetch": "http://mcp-fetch:3103/mcp",
+    }
+    assert mcp.hosts == {3100: "mcp-filesystem", 3101: "mcp-browser", 3102: "mcp-code-exec", 3103: "mcp-fetch"}
+
+
+def test_plain_mcp_host_is_used_for_every_server(lm, mcp, monkeypatch):
+    from api import mcp as mod
+
+    monkeypatch.setattr(mod, "MCP_HOST", "localhost")
+    lm.client.get("/api/mcp/servers")
+    assert set(mcp.hosts.values()) == {"localhost"}
