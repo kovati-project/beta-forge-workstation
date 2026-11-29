@@ -214,7 +214,14 @@ bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMS
 bash scripts/backup.sh configs     # configs only (fast)
 ```
 
-Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically.
+Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
+
+Sources that are not present (for example Dify when it is not deployed) or whose volume name
+matches several stale volumes with none in use are listed as `SKIPPED` in the run's
+`MANIFEST.txt`; a skip never fails the run. `docker/.env` (Authentik secret key, DB passwords) is
+copied to `docker-env` in the run directory with mode 600; the run directory is mode 700 and
+`docker-env` is not uploaded to MinIO. Keep run directories private. MinIO copies under
+`local/backups/` are pruned with the same 30-day retention as local runs.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
