@@ -12,8 +12,8 @@ export function LiveTrainingView({ mode, config, onStop }) {
   const [metrics, setMetrics] = useState({
     step: 0,
     totalSteps: config?.lora_config?.epochs || 1,
-    loss: 0,
-    gradNorm: 0,
+    loss: null,      // null until a log line reports one
+    gradNorm: null,
     eta: '—',
   });
   const [stopping, setStopping] = useState(false);
@@ -123,19 +123,19 @@ export function LiveTrainingView({ mode, config, onStop }) {
 
       {/* GPU VRAM */}
       <div className="gpu-section">
-        <div className="section-title">GPU VRAM (all 4):</div>
+        <div className="section-title">GPU VRAM:</div>
         <div className="gpu-bars">
           {state.gpus?.map((gpu) => (
             <div key={gpu.index} className="gpu-bar-item">
               <span className="gpu-label">GPU{gpu.index}</span>
               <div className="gpu-bar-wrapper">
                 <VBar
-                  pct={Math.round((gpu.vram_used_gb / 24) * 100)}
+                  pct={gpu.vram_total_gb ? Math.round((gpu.vram_used_gb / gpu.vram_total_gb) * 100) : 0}
                   variant="cyan"
                 />
               </div>
               <span className="gpu-value">
-                {gpu.vram_used_gb.toFixed(1)}/24 GB
+                {gpu.vram_used_gb.toFixed(1)}/{gpu.vram_total_gb} GB
               </span>
             </div>
           ))}
@@ -146,9 +146,9 @@ export function LiveTrainingView({ mode, config, onStop }) {
       <div className="metrics-section">
         <div className="metrics-row">
           <span className="metric-label">LOSS:</span>
-          <span className="metric-value">{metrics.loss.toFixed(4)}</span>
+          <span className="metric-value">{metrics.loss == null ? '—' : metrics.loss.toFixed(4)}</span>
           <span className="metric-label">GRAD NORM:</span>
-          <span className="metric-value">{metrics.gradNorm.toFixed(3)}</span>
+          <span className="metric-value">{metrics.gradNorm == null ? '—' : metrics.gradNorm.toFixed(3)}</span>
           <span className="metric-label">LR:</span>
           <span className="metric-value">{config?.lora_config?.lr || '—'}</span>
           <span className="metric-label">ETA:</span>

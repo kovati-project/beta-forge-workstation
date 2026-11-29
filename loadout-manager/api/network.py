@@ -20,13 +20,11 @@ from .envfile import read_env, set_env_values
 
 router = APIRouter()
 
-# The Caddyfile as mounted in the caddy container (docker/compose.caddy.yml).
-CADDYFILE = "/etc/caddy/Caddyfile"
 # Caddy's admin API listens on 127.0.0.1:2019 INSIDE the caddy container (its
 # default; compose.caddy.yml's healthcheck relies on that). It is not reachable
 # as caddy:2019 from other containers, and publishing it on the Docker networks
 # would let any container rewrite the proxy's config with no authentication. So
-# it is read from inside the container, the way `caddy reload` is run.
+# it is read from inside the container with `docker exec`.
 CADDY_SERVERS_URL = "http://127.0.0.1:2019/config/apps/http/servers/"
 
 
@@ -232,12 +230,15 @@ async def update_network_config(
     body: Optional[NetworkUpdate] = None,
     jumpbox_ip: Optional[str] = Query(None),
 ) -> Dict:
-    """Set the jumpbox IP: validate it, save it to docker/.env, reload Caddy.
+    """Set the jumpbox IP: validate it and save it to docker/.env.
 
     Takes the JSON body the UI sends ({"jumpbox_ip": ...}) or a query parameter.
-    Nothing is reported as done that was not: a missing or invalid address is a
-    400, a failed write is a 500, and a failed Caddy reload is a 502 (the value
-    is saved by then, and the message says so).
+    The value is recorded and shown back (GET /api/network), but nothing in the
+    stack consumes it: the Caddyfile has no reference to it, no compose file
+    passes it to a container, and the firewall rules are set by scripts, not by
+    this value. So no service is reloaded and the response says `applied: false`
+    rather than claiming an effect. A missing or invalid address is a 400 and a
+    failed write is a 500.
     """
     raw = body.jumpbox_ip if body and body.jumpbox_ip is not None else jumpbox_ip
     if raw is None or not raw.strip():
@@ -252,18 +253,11 @@ async def update_network_config(
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Failed to save JUMPBOX_IP to docker/.env: {e}")
 
-    # Reload only a Caddy that is running; a stopped or never-deployed Caddy has
-    # nothing to reload and reads its config when it starts.
-    if await secrets_api._db_container_state("caddy") != "running":
-        reload_result = "skipped: caddy is not running"
-    else:
-        rc, out = await secrets_api._run(
-            ["docker", "exec", "caddy", "caddy", "reload", "--config", CADDYFILE])
-        if rc != 0:
-            raise HTTPException(
-                status_code=502,
-                detail=f"JUMPBOX_IP was saved to docker/.env, but the Caddy reload failed "
-                       f"(exit {rc}): {out[-300:]}")
-        reload_result = "reloaded"
-
-    return {"status": "updated", "jumpbox_ip": ip, "persisted": True, "caddy_reload": reload_result}
+    return {
+        "status": "saved",
+        "jumpbox_ip": ip,
+        "persisted": True,
+        "applied": False,
+        "note": "Saved to docker/.env and shown here. No service reads this value yet, "
+                "so nothing was reloaded and no routing or firewall rule changed.",
+    }

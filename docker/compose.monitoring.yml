@@ -105,10 +105,13 @@ services:
     command:
       - '--path.procfs=/host/proc'
       - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
     healthcheck:
-      # the image ships busybox wget, not curl
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9100/metrics"]
+      # the image ships busybox wget, not curl. Probe `/` (landing page), not
+      # /metrics: --spider closes mid-stream and floods node-exporter's log
+      # with "broken pipe" errors (FR-15).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/"]
       interval: 30s
       timeout: 10s
       retries: 3

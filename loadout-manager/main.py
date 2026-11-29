@@ -121,6 +121,83 @@ def _compose(compose_file: str) -> List[str]:
     return secrets_api._compose(compose_file.split("/")[-1])
 
 
+# Profile `environment:` keys that reach `docker compose`, each with the
+# pattern its whole value must match. They are interpolated into compose
+# files (compose.inference.yml puts them inside vllm-4gpu's `command`), so an
+# unchecked value could add vLLM flags and an unchecked key could override any
+# ${VAR} the stacks read, secrets included. Add a key here only together with
+# the ${KEY:-default} it feeds in a compose file.
+PROFILE_ENV_ALLOWLIST = {
+    "VLLM_TENSOR_PARALLEL_SIZE": re.compile(r"[1-8]"),
+    "VLLM_PIPELINE_PARALLEL_SIZE": re.compile(r"[1-8]"),
+}
+
+
+def validate_profile_env(profile_name: str, raw) -> Dict[str, str]:
+    """A profile's `environment:` mapping, checked and normalised to str values.
+
+    Raises ValueError for anything but a mapping of allowlisted keys to values
+    that match that key's pattern. Absent or empty means no overrides.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Profile '{profile_name}': environment must be a mapping, "
+                         f"got {type(raw).__name__}")
+    env: Dict[str, str] = {}
+    for key, value in raw.items():
+        pattern = PROFILE_ENV_ALLOWLIST.get(key) if isinstance(key, str) else None
+        if pattern is None:
+            raise ValueError(f"Profile '{profile_name}': environment key {str(key)[:60]!r} is "
+                             f"not allowed (allowed: {', '.join(sorted(PROFILE_ENV_ALLOWLIST))})")
+        # bool is an int subclass; `true` must not become "True".
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError(f"Profile '{profile_name}': {key} must be a string or integer, "
+                             f"got {type(value).__name__}")
+        text = str(value)
+        if not pattern.fullmatch(text):
+            raise ValueError(f"Profile '{profile_name}': {key}={text[:40]!r} does not match "
+                             f"{pattern.pattern}")
+        env[key] = text
+    return env
+
+
+def _profile_compose_env(profile_name: str, profile: Dict) -> Optional[Dict[str, str]]:
+    """Process environment for this profile's `docker compose` calls, or None.
+
+    None (subprocess inherits as-is) when the profile sets nothing, so those
+    profiles run exactly as before. Otherwise the manager's own environment
+    plus the validated overrides. Process env outranks --env-file in compose
+    interpolation, so the profile wins over docker/.env.
+    """
+    overrides = validate_profile_env(profile_name, profile.get("environment"))
+    if not overrides:
+        return None
+    logger.info(f"Profile '{profile_name}' compose environment: {overrides}")
+    return {**os.environ, **overrides}
+
+
+def active_profile_compose_env() -> Optional[Dict[str, str]]:
+    """The running profile's compose environment, for every compose call that
+    can (re)create one of its containers outside do_switch: a single-service
+    start (api/services.py), a secret rotation's force-recreate (api/secrets.py)
+    and a stack image update (api/stack.py). Without it those would bring
+    vllm-4gpu up with the compose defaults instead of the profile's TP/PP.
+
+    None when no profile is active or it sets nothing. An invalid or unreadable
+    profile also yields None (logged): a bad profiles.yaml must not break an
+    unrelated recreate, and do_switch refuses such a profile anyway."""
+    name = state["active_profile"]
+    if not name:
+        return None
+    try:
+        profile = load_profiles().get(name)
+        return _profile_compose_env(name, profile) if isinstance(profile, dict) else None
+    except Exception as e:
+        logger.warning(f"Not applying profile environment for '{name}': {e}")
+        return None
+
+
 def _start_plan(profile_name: str, profile: Dict) -> List[tuple]:
     """[(compose_file, [services])] for a profile: one `up` per compose file.
 
@@ -152,6 +229,9 @@ STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/st
 state = {
     "active_profile": None,
     "switching": False,
+    # True while a platform-secret rotation (api/secrets.py) holds the switch
+    # slot. Not persisted; see _claim_switch().
+    "rotating": False,
     "last_switched": None,
     "running_services": [],
     # Why the last switch or stop did not complete, or None. Not persisted:
@@ -194,6 +274,7 @@ def load_state() -> None:
         # when the process died is not in flight now, and persisting True would
         # wedge every subsequent activate/stop behind the 409 guard.
         state["switching"] = False
+        state["rotating"] = False
         logger.info(f"Restored state: active_profile={state['active_profile']}")
     except Exception as e:
         logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
@@ -207,10 +288,18 @@ def reconcile_state() -> None:
 
     A stack started by hand with docker compose (or one that kept running
     while loadout-manager was replaced) otherwise shows as "no active
-    profile" while its GPUs are fully in use, and the incompatibility gate
-    cannot see it. Only an exact match against exactly one profile is
-    adopted; a recorded profile is never overridden. Read-only towards
-    docker: nothing is started or stopped.
+    profile" while its GPUs are fully in use, and both gates misread it: the
+    incompatibility gate cannot see it, and the VRAM gate counts its memory as
+    unmanaged, so every GPU profile is refused as "Insufficient VRAM".
+
+    A profile is a candidate when all of its services are running. Other
+    managed services may run next to it (comfyui, rembg and label-studio run
+    beside vllm-4gpu on Adapress), so an exact match is too strict. The
+    candidate is adopted when its services include every other candidate's
+    (inference-4gpu over inference-4gpu-large, which is vllm-4gpu alone); two
+    candidates that don't nest are ambiguous and nothing is adopted. A
+    recorded profile is never overridden. Read-only towards docker: nothing
+    is started or stopped.
     """
     if state["active_profile"] or state["switching"]:
         return
@@ -227,13 +316,15 @@ def reconcile_state() -> None:
     live = set(out.stdout.split()) & managed
     if not live:
         return
-    matches = [n for n, p in profiles.items()
-               if p.get("services") and set(p["services"]) == live]
-    if len(matches) != 1:
+    candidates = {n: set(p["services"]) for n, p in profiles.items()
+                  if p.get("services") and set(p["services"]) <= live}
+    widest = [n for n, s in candidates.items()
+              if all(o <= s for o in candidates.values())]
+    if len(widest) != 1:
         logger.info(f"reconcile: running {sorted(live)} match "
-                    f"{matches or 'no profile'}; not adopting")
+                    f"{sorted(candidates) or 'no profile'}; not adopting")
         return
-    name = matches[0]
+    name = widest[0]
     state["active_profile"] = name
     state["running_services"] = list(profiles[name]["services"])
     save_state()
@@ -242,7 +333,19 @@ def reconcile_state() -> None:
 def load_profiles() -> Dict:
     """Load and parse profiles.yaml."""
     with open(CONFIG_PATH) as f:
-        return yaml.safe_load(f)["profiles"]
+        profiles = yaml.safe_load(f)["profiles"]
+    # Normalise each profile's `environment:` (unquoted 4 -> "4").
+    #
+    # One bad profile must not take every other profile (and the startup
+    # reconcile) down with it. It is logged, left as written, and refused when
+    # someone tries to activate it (validate_activation, and do_switch again).
+    for name, profile in profiles.items():
+        if isinstance(profile, dict) and "environment" in profile:
+            try:
+                profile["environment"] = validate_profile_env(name, profile["environment"])
+            except ValueError as e:
+                logger.error(f"Invalid profile environment, '{name}' cannot be activated: {e}")
+    return profiles
 
 # ── GPU telemetry ────────────────────────────────────────────────────────────
 # The NVML reader itself lives in api/gpu.py (shared with api/metrics.py); this
@@ -257,6 +360,8 @@ SERVICE_TYPES = {
     "vllm-embed": "inference",
     "vllm-huihui": "inference",
     "vllm-huihui-coder": "inference",
+    "vllm-huihui-fp8": "inference",
+    "vllm-huihui-coder-fp8": "inference",
     "axolotl": "training",
     "kohya": "training",
     "unsloth": "training",
@@ -402,11 +507,33 @@ def _claim_switch() -> bool:
     """Atomically take the single switch slot. Callers must not await between
     checking and claiming, so the flag is raised the moment a request is
     accepted rather than when its background task happens to start; a second
-    request arriving meanwhile then sees it and is refused."""
-    if state["switching"]:
+    request arriving meanwhile then sees it and is refused.
+
+    A secret rotation recreates containers too, so it is mutually exclusive
+    with a switch: it takes the same slot via _claim_rotation() and this
+    refuses while it is held."""
+    if state["switching"] or state["rotating"]:
         return False
     state["switching"] = True
     return True
+
+
+def _claim_rotation() -> bool:
+    """Atomically take the slot for a secret rotation (no await between the
+    check and the claim). Refused while a switch/stop or another rotation runs."""
+    if state["switching"] or state["rotating"]:
+        return False
+    state["rotating"] = True
+    return True
+
+
+def _release_rotation() -> None:
+    state["rotating"] = False
+
+
+def _busy_detail() -> str:
+    return ("A secret rotation is in progress" if state["rotating"]
+            else "Profile switch already in progress")
 
 
 # ── Activation gates ─────────────────────────────────────────────────────────
@@ -536,6 +663,10 @@ def validate_activation(profile_name: str, profiles: Dict,
     event loop while the gate itself (which looks at ``state``) still runs with
     no await between it and the claim. Without ``telemetry`` it is read here,
     synchronously, which is only appropriate from a worker thread or a test."""
+    try:
+        validate_profile_env(profile_name, profiles[profile_name].get("environment"))
+    except ValueError as e:
+        return f"Profile '{profile_name}' has an invalid environment and cannot be activated: {e}"
     reason = _check_incompatibility(profile_name, profiles)
     if reason:
         return reason
@@ -598,6 +729,7 @@ async def do_switch(profile_name: str):
     """Background task: switch to new profile. The caller has already claimed
     the switch slot with _claim_switch(); this releases it when done."""
     state["switching"] = True
+    state["last_error"] = None  # a new switch starts clean; failures re-set it
     await broadcast_state()
     try:
         try:
@@ -610,6 +742,9 @@ async def do_switch(profile_name: str):
 
         try:
             plan = _start_plan(profile_name, profile)
+            # Validated again here: this is where the values reach compose,
+            # and `profile` need not have come through load_profiles().
+            compose_env = _profile_compose_env(profile_name, profile)
         except Exception as e:
             raise _SwitchAborted(f"Cannot plan '{profile_name}': {type(e).__name__}: {e}")
 
@@ -623,7 +758,8 @@ async def do_switch(profile_name: str):
                 pulled = await _run_blocking(
                     _compose(cf) + ["pull", "--policy", "missing", "--ignore-buildable",
                                     "--quiet"] + svcs,
-                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S)
+                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S,
+                    env=compose_env)
                 if pulled.returncode != 0:
                     logger.warning(f"Pre-pull for {cf} failed (exit {pulled.returncode}): "
                                    f"{(pulled.stderr or '').strip()[:200]}")
@@ -665,7 +801,8 @@ async def do_switch(profile_name: str):
                     # separate projects now, and teardown already emptied them.
                     result = await _run_blocking(
                         _compose(cf) + ["up", "-d"] + svcs,
-                        capture_output=True, text=True, timeout=UP_TIMEOUT_S)
+                        capture_output=True, text=True, timeout=UP_TIMEOUT_S,
+                        env=compose_env)
                     if result.returncode != 0:
                         raise RuntimeError(f"Docker compose failed for {cf}: "
                                            f"{(result.stderr or '').strip()[:500]}")
@@ -811,8 +948,8 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
     
     if profile_name not in profiles:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
-    if state["switching"]:
-        raise HTTPException(409, "Profile switch already in progress")
+    if state["switching"] or state["rotating"]:
+        raise HTTPException(409, _busy_detail())
     
     # Incompatibility and VRAM gates (shared with the scheduler). idle
     # (requirement 0) needs no telemetry, so it stays reachable with NVML down.
@@ -825,7 +962,7 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
         raise HTTPException(409, reason)
 
     if not _claim_switch():
-        raise HTTPException(409, "Profile switch already in progress")
+        raise HTTPException(409, _busy_detail())
     background_tasks.add_task(do_switch, profile_name)
     return {"message": f"Switching to '{profile_name}'", "status": "switching"}
 
@@ -835,7 +972,7 @@ async def stop_all():
     # Hold the switch slot while stopping so an activation cannot start its
     # `up` underneath our `down`.
     if not _claim_switch():
-        raise HTTPException(409, "Profile switch in progress")
+        raise HTTPException(409, _busy_detail().replace("already ", ""))
     try:
         failures = await stop_all_services()
         if failures:
@@ -934,29 +1071,6 @@ def prometheus_metrics():
     """Prometheus scrape endpoint (text exposition format)."""
     return PlainTextResponse(render_metrics(), media_type=_METRICS_CONTENT_TYPE)
 
-# ── Static Files (React Build) ───────────────────────────────────────────────
-
-STATIC_DIR = Path(__file__).parent / "static"
-if (STATIC_DIR / "index.html").exists():
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
-    logger.info(f"Serving React UI from {STATIC_DIR}")
-else:
-    # React build not present — serve a minimal redirect page
-    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
-
-    @app.get("/", response_class=HTMLResponse)
-    def ui_fallback():
-        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
-<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
-align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
-h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
-</style></head><body>
-<h1>⚡ Kovati OS</h1>
-<p>React UI not built yet.</p>
-<p>On the workstation, run:</p>
-<code>bash scripts/deploy-ui.sh</code>
-</body></html>"""
-
 # ── Scheduler ────────────────────────────────────────────────────────────────
 # Time-based profile switching: run training overnight, drop back to inference
 # in the morning, without anyone being at the keyboard.
@@ -967,6 +1081,20 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
 schedule: List[Dict] = []
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
+# Strong references to in-flight switch tasks: the event loop only keeps weak
+# ones, so an unreferenced task can be garbage-collected mid-switch.
+_switch_tasks: set = set()
+
+
+def _record_result(entry: Dict, status: str, reason: str = None) -> None:
+    """Remember what happened the last time `entry` came due, so a refused
+    run is visible in GET /schedule instead of looking like it fired.
+    Policy: a refused entry is marked failed, not retried; it runs again at
+    its next scheduled time."""
+    entry["last_status"] = status          # "fired" | "failed"
+    entry["last_error"] = reason
+    entry["last_run"] = time.time()
+    save_schedule()
 
 
 def load_schedule() -> None:
@@ -1023,19 +1151,25 @@ async def scheduler_loop() -> None:
                 profiles = load_profiles()
                 if profile not in profiles:
                     logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
+                    _record_result(entry, "failed", f"unknown profile '{profile}'")
                     continue
                 # Same gates as POST /activate; no await between this and the claim.
                 telemetry = await _read_gpu_telemetry()
                 reason = validate_activation(profile, profiles, telemetry)
                 if reason:
                     logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
+                    _record_result(entry, "failed", f"refused: {reason}")
                     continue
                 if not _claim_switch():
                     logger.warning(f"Schedule {entry['id']}: switch already in "
                                    f"progress, skipping {profile}")
+                    _record_result(entry, "failed", "refused: switch already in progress")
                     continue
                 logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                asyncio.create_task(do_switch(profile))
+                _record_result(entry, "fired")
+                task = asyncio.create_task(do_switch(profile))
+                _switch_tasks.add(task)
+                task.add_done_callback(_switch_tasks.discard)
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -1097,6 +1231,33 @@ async def _start_scheduler():
     _scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Scheduler started")
 
+
+# ── Static Files (React Build) ───────────────────────────────────────────────
+# Must stay the LAST route registration: a mount at "/" swallows every route
+# registered after it (404/405). Add new routes above this block.
+
+# LOADOUT_STATIC_DIR lets tests point at a scratch directory instead of the
+# (gitignored) real build in ./static.
+STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
+if (STATIC_DIR / "index.html").exists():
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    logger.info(f"Serving React UI from {STATIC_DIR}")
+else:
+    # React build not present — serve a minimal redirect page
+    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
+
+    @app.get("/", response_class=HTMLResponse)
+    def ui_fallback():
+        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
+<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
+align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
+h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
+</style></head><body>
+<h1>⚡ Kovati OS</h1>
+<p>React UI not built yet.</p>
+<p>On the workstation, run:</p>
+<code>bash scripts/deploy-ui.sh</code>
+</body></html>"""
 
 # ── Startup ──────────────────────────────────────────────────────────────────
 

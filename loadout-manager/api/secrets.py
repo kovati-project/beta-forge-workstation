@@ -34,21 +34,23 @@ if not COMPOSE_DIR.exists():
 HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
-_rotation_lock = asyncio.Lock()
 
 
 class RotationError(Exception):
     pass
 
 
-async def _run(argv: List[str], stdin: Optional[str] = None) -> Tuple[int, str]:
-    """Run a command, return (exit code, combined output). Never raises."""
+async def _run(argv: List[str], stdin: Optional[str] = None,
+               env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+    """Run a command, return (exit code, combined output). Never raises.
+    ``env`` replaces the process environment when given (None inherits)."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            env=env,
         )
     except OSError as e:
         return 127, str(e)
@@ -93,7 +95,8 @@ async def _recreate_if_running(compose_file: str, service: str,
         return {"service": service, "status": "error", "detail": out[-500:]}
     if not out:
         return {"service": service, "status": "not running"}
-    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service])
+    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service],
+                         env=active_profile_env())
     if rc != 0:
         logger.error("recreate %s failed: %s", service, out[-500:])
         return {"service": service, "status": "error", "detail": out[-500:]}
@@ -141,7 +144,23 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
                             f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
             raise RotationError(msg)
         changed.append(role)
-    set_env_values(ENV_FILE, {key: new})
+    try:
+        set_env_values(ENV_FILE, {key: new})
+    except Exception as e:
+        msg = f"writing {ENV_FILE} failed: {e}"
+        try:
+            intact = read_env(ENV_FILE).get(key) == old
+        except Exception:
+            intact = False
+        if not intact:
+            msg += (f"; {ENV_FILE} could not be verified and may be damaged, check "
+                    f"{key} in it before restarting anything")
+        for done in changed:
+            if old is None or (await _set_role_password(*done, old))[0] != 0:
+                msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
+                        f"no longer matches docker/.env (see "
+                        f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
+        raise RotationError(msg)
     return skipped
 
 
@@ -152,6 +171,40 @@ def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
             if pair not in seen:
                 seen.append(pair)
     return seen
+
+
+def _main():
+    import main  # late: main imports this package
+    return main
+
+
+def active_profile_env() -> Optional[Dict[str, str]]:
+    """The active loadout profile's compose environment (see
+    main.active_profile_compose_env), so a recreate keeps its TP/PP settings.
+    None when there is nothing to apply."""
+    try:
+        return _main().active_profile_compose_env()
+    except Exception as e:
+        logger.warning("Could not resolve the active profile's environment: %s", e)
+        return None
+
+
+def _claim_rotation():
+    """Take the single switch/rotation slot, or refuse with 409.
+
+    A profile switch and a rotation both recreate containers, so they must not
+    overlap in either direction. The claim is atomic (no await between check and
+    set) and main._claim_switch() refuses while it is held, so a switch arriving
+    mid-rotation is rejected too. A second rotation is also refused rather than
+    queued: a queued one could otherwise start in the middle of a switch.
+    """
+    m = _main()
+    if m.state["switching"]:
+        raise HTTPException(status_code=409,
+                            detail="a profile switch is in progress; retry when it finishes")
+    if not m._claim_rotation():
+        raise HTTPException(status_code=409,
+                            detail="a secret rotation is already in progress; retry when it finishes")
 
 
 def _require_env_file():
@@ -184,13 +237,15 @@ async def rotate_secret(key: str) -> Dict:
     if spec["rotate"] is not None:
         raise HTTPException(status_code=409, detail=f"{key} cannot be rotated: {spec['rotate']}")
     _require_env_file()
-
-    async with _rotation_lock:
+    _claim_rotation()
+    try:
         try:
             not_deployed = await _rotate_value(key, read_env(ENV_FILE))
         except RotationError as e:
             raise HTTPException(status_code=502, detail=str(e))
         services = [await _recreate_if_running(f, s) for f, s in _consumers([key])]
+    finally:
+        _main()._release_rotation()
 
     ok = all(s["status"] != "error" for s in services)
     return {
@@ -206,7 +261,8 @@ async def rotate_secret(key: str) -> Dict:
 async def rotate_all_secrets() -> Dict:
     """Rotate every rotatable platform-managed secret present in docker/.env."""
     _require_env_file()
-    async with _rotation_lock:
+    _claim_rotation()
+    try:
         env = read_env(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
         for key, spec in MANAGED_SECRETS.items():
@@ -223,6 +279,8 @@ async def rotate_all_secrets() -> Dict:
             except RotationError as e:
                 failed.append({"key": key, "detail": str(e)})
         services = [await _recreate_if_running(f, s) for f, s in _consumers(rotated)]
+    finally:
+        _main()._release_rotation()
 
     ok = not failed and all(s["status"] != "error" for s in services)
     return {

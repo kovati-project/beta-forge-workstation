@@ -60,7 +60,7 @@ export function StackManagementSection({ isAppliance }) {
     setNotice(null);
     try {
       const result = await rollbackService(serviceName);
-      setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)}).`);
+      setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
       const data = await getStackImages();
       setImages(data.images || []);
     } catch (err) {

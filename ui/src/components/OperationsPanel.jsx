@@ -85,7 +85,11 @@ export function OperationsPanel() {
   };
 
   const handleRestartService = async (service) => {
-    if (!window.confirm(`Restart ${service}?`)) return;
+    const note = service === 'caddy'
+      ? '\n\nThis UI is served through Caddy: the connection will drop while it restarts. '
+        + 'The restart still completes; reload the page afterwards.'
+      : '';
+    if (!window.confirm(`Restart ${service}?${note}`)) return;
     await runAction(
       `restart-${service}`,
       () => operationsAPI.restartService(service),
@@ -123,24 +127,35 @@ export function OperationsPanel() {
           <div className="health-card">
             <h3>Status</h3>
             <div className={`health-status ${health.status}`}>
-              {health.status === 'healthy' ? '● Healthy' : '● Error'}
+              {{ healthy: '● Healthy', degraded: '● Degraded', unknown: '● Unknown' }[health.status] || '● Error'}
             </div>
+            {health.reasons?.length > 0 && (
+              <div className="health-reasons">{health.reasons.join('; ')}</div>
+            )}
           </div>
 
           <div className="health-card">
             <h3>Uptime</h3>
             <div className="health-value">
-              {Math.floor(health.uptime_seconds / 86400)}d {Math.floor((health.uptime_seconds % 86400) / 3600)}h
+              {health.uptime_seconds == null
+                ? 'Unavailable'
+                : `${Math.floor(health.uptime_seconds / 86400)}d ${Math.floor((health.uptime_seconds % 86400) / 3600)}h`}
             </div>
           </div>
 
           <div className="health-card">
             <h3>Storage</h3>
-            <div className="health-value">{health.disk_used_gb} GB / {health.disk_total_gb} GB</div>
-            <div className="progress-bar">
-              <div className="progress-fill" style={{ width: `${health.disk_percent}%` }}></div>
-              <span className="progress-text">{health.disk_percent}%</span>
-            </div>
+            {health.disk_total_gb == null ? (
+              <div className="health-value">Unavailable</div>
+            ) : (
+              <>
+                <div className="health-value">{health.disk_used_gb} GB / {health.disk_total_gb} GB</div>
+                <div className="progress-bar">
+                  <div className="progress-fill" style={{ width: `${health.disk_percent}%` }}></div>
+                  <span className="progress-text">{health.disk_percent}%</span>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="health-card">

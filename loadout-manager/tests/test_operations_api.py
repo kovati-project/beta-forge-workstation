@@ -242,3 +242,41 @@ def test_diagnostics_reflect_gpu_telemetry(api, lm):
     checks = api.client.get("/api/operations/diagnostics").json()["diagnostics"]
     gpu = next(c for c in checks if c["check"] == "GPU Memory")
     assert gpu["status"] != "pass"
+
+
+def test_restart_finishes_even_if_the_client_disconnects_mid_request(dk, monkeypatch):
+    """Recreating Caddy drops the connection the request came in on; the recreate
+    and its verification must not be cancelled with the request."""
+    import asyncio
+    from api import operations
+    dk.host.add("caddy", "running")
+    finished = []
+
+    async def slow_recreate(entry, previous_status):
+        await gate.wait()
+        finished.append(entry["name"])
+        return {"status": "restarted", "service": entry["name"]}
+
+    monkeypatch.setattr(operations, "_recreate_and_verify", slow_recreate)
+    gate = None
+
+    async def drive():
+        nonlocal gate
+        gate = asyncio.Event()
+        req = asyncio.ensure_future(
+            operations.restart_service(body=operations.RestartRequest(service="caddy"), service=None))
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if operations._DETACHED:
+                break
+        req.cancel()                          # the client went away
+        try:
+            await req
+        except asyncio.CancelledError:
+            pass
+        assert finished == []
+        gate.set()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(drive())
+    assert finished == ["caddy"]

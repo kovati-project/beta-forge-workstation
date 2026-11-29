@@ -153,7 +153,7 @@ export async function updateAllServices() {
 
 export async function rollbackService(serviceName) {
   try {
-    const response = await fetch(`/api/stack/rollback/${serviceName}`, {
+    const response = await fetch(`/api/stack/rollback/${encodeURIComponent(serviceName)}`, {
       method: 'POST',
     });
     if (response.ok) return await response.json();
@@ -208,7 +208,7 @@ export async function runBackupNow() {
       method: 'POST',
     });
     if (response.ok) return response; // Return response for streaming
-    throw new Error('Failed to start backup');
+    throw new Error(await errorDetail(response, `Failed to start backup (HTTP ${response.status})`));
   } catch (error) {
     console.error('Failed to start backup:', error);
     throw error;
@@ -217,11 +217,11 @@ export async function runBackupNow() {
 
 export async function deleteBackup(backupId) {
   try {
-    const response = await fetch(`/api/backup/${backupId}`, {
+    const response = await fetch(`/api/backup/${encodeURIComponent(backupId)}`, {
       method: 'DELETE',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to delete backup');
+    throw new Error(await errorDetail(response, `Failed to delete backup (HTTP ${response.status})`));
   } catch (error) {
     console.error('Failed to delete backup:', error);
     throw error;
@@ -252,13 +252,13 @@ export async function getConfig() {
 
 export async function updateConfig(key, value) {
   try {
-    const response = await fetch(`/api/config/${key}`, {
+    const response = await fetch(`/api/config/${encodeURIComponent(key)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ value }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to update config');
+    throw new Error(await errorDetail(response, `Failed to update config (HTTP ${response.status})`));
   } catch (error) {
     console.error('Failed to update config:', error);
     throw error;

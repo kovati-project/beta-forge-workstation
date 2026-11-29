@@ -1,0 +1,188 @@
+"""
+FR-23 input validation and rotation safety (issue #136).
+
+* /api/vectors/search only accepts safe Qdrant collection names.
+* Secret rotation refuses while a profile switch is running, and puts the
+  database role back if docker/.env cannot be written after ALTER ROLE.
+
+Same harness as test_secrets_api.py / test_service_urls.py. What this can NOT
+prove: that real psql/compose/Qdrant behave as the fakes do.
+"""
+
+import httpx
+import pytest
+
+from conftest import ENV_SAMPLE
+
+
+def _alters(api):
+    return [proc.input for argv, proc in api.exec.procs if "psql" in argv]
+
+
+@pytest.fixture
+def seeded(api):
+    api.env_file.write_text(ENV_SAMPLE)
+    # Every database container exists and is running.
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    return api
+
+
+# ── vectors ─────────────────────────────────────────────────────────────────
+
+def _mock_qdrant(monkeypatch, handler):
+    from api import vectors
+    transport = httpx.MockTransport(handler)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(vectors.httpx, "AsyncClient",
+                        lambda *a, **k: real(*a, transport=transport, **k))
+    return vectors
+
+
+@pytest.mark.parametrize("name", ["../admin", "a/b", "a?x=1", "a" * 65, "sp ace", "%2e%2e", ""])
+def test_vector_search_rejects_bad_collection_names(lm, monkeypatch, name):
+    seen = []
+    _mock_qdrant(monkeypatch, lambda request: seen.append(request) or httpx.Response(200, json={}))
+    resp = lm.client.post("/api/vectors/search", params={"collection": name}, json=[0.1, 0.2])
+    assert resp.status_code == 400
+    assert seen == []
+
+
+def test_vector_search_accepts_a_normal_collection_name(lm, monkeypatch):
+    seen = []
+    vectors = _mock_qdrant(monkeypatch, lambda request: seen.append(str(request.url))
+                           or httpx.Response(200, json={"result": []}))
+    resp = lm.client.post("/api/vectors/search", params={"collection": "docs_v1-a"}, json=[0.1, 0.2])
+    assert resp.status_code == 200
+    assert seen == [f"{vectors.QDRANT_URL}/collections/docs_v1-a/points/search"]
+
+
+# ── secrets ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("path", ["/api/secrets/MINIO_ROOT_PASSWORD/rotate",
+                                  "/api/secrets/rotate-all"])
+def test_rotation_refused_while_switching(seeded, lm, path):
+    before = seeded.env_file.read_text()
+    lm.state["switching"] = True
+    try:
+        r = seeded.client.post(path)
+    finally:
+        lm.state["switching"] = False
+    assert r.status_code == 409 and "switch" in r.json()["detail"]
+    assert seeded.env_file.read_text() == before
+    assert _alters(seeded) == [] and seeded.exec.find("up") == []
+
+
+def test_env_write_failure_rolls_the_role_back(seeded, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("read-only file system")
+    monkeypatch.setattr(seeded.secrets, "set_env_values", boom)
+    before = seeded.env_file.read_text()
+    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502 and "read-only" in r.json()["detail"]
+    assert seeded.env_file.read_text() == before
+    statements = _alters(seeded)
+    assert len(statements) == 2
+    assert "'langfuse-db-old'" in statements[-1]          # old password put back
+    assert seeded.exec.find("up") == []
+
+
+# ── rotation and switching exclude each other, both ways ────────────────────
+
+def test_switch_is_refused_while_a_rotation_runs(seeded, lm):
+    """The rotation holds the slot for its whole run; a switch/stop/schedule
+    claim made mid-rotation (while docker is being driven) is refused."""
+    seen = {}
+
+    def during_alter(argv):
+        seen["claim"] = lm.main._claim_switch()
+        seen["rotating"] = lm.state["rotating"]
+        seen["activate"] = seeded.client.post("/activate/idle")
+
+    seeded.exec.on(lambda a: "psql" in a, effect=during_alter)
+    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 200
+    assert seen["claim"] is False and seen["rotating"] is True
+    assert seen["activate"].status_code == 409
+    assert "rotation" in seen["activate"].json()["detail"]
+    assert lm.state["rotating"] is False and lm.state["switching"] is False
+
+
+def test_stop_is_refused_while_a_rotation_runs(seeded, lm):
+    seen = {}
+    seeded.exec.on(lambda a: "psql" in a,
+                   effect=lambda a: seen.setdefault("stop", seeded.client.post("/stop")))
+    assert seeded.client.post("/api/secrets/rotate-all").status_code == 200
+    assert seen["stop"].status_code == 409
+
+
+def test_a_second_rotation_is_refused_not_queued(seeded, lm):
+    seen = {}
+    seeded.exec.on(lambda a: "psql" in a,
+                   effect=lambda a: seen.setdefault(
+                       "second", seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")))
+    assert seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate").status_code == 200
+    assert seen["second"].status_code == 409
+    assert "already in progress" in seen["second"].json()["detail"]
+
+
+def test_rotation_releases_the_slot_after_a_failure(seeded, lm):
+    seeded.exec.on(lambda a: "psql" in a, rc=1, lines=["boom"])
+    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502
+    assert lm.state["rotating"] is False
+    assert lm.main._claim_switch() is True
+    lm.state["switching"] = False
+
+
+def test_failed_restore_after_env_write_failure_is_reported(seeded, monkeypatch):
+    """ALTER ROLE back to the old password also fails: the error says so."""
+    def boom(*a, **k):
+        raise OSError("no space left on device")
+    monkeypatch.setattr(seeded.secrets, "set_env_values", boom)
+    calls = {"n": 0}
+
+    def fail_restore(argv):
+        calls["n"] += 1
+    # the forward ALTER succeeds; the restore ALTER fails
+    seeded.exec.rules.insert(0, lambda argv: (1, ["restore refused"])
+                             if "psql" in argv and calls["n"] >= 1 else None)
+    seeded.exec.on(lambda a: "psql" in a, effect=fail_restore)
+    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502
+    assert "could NOT restore" in r.json()["detail"]
+
+
+def test_set_env_values_puts_the_file_back_when_the_write_fails(tmp_path, monkeypatch):
+    from api import envfile
+    path = tmp_path / ".env"
+    path.write_text("A=1\nB=2\n")
+    real_open = open
+    state = {"first": True}
+
+    def flaky_open(p, mode="r", *a, **k):
+        f = real_open(p, mode, *a, **k)
+        if str(p) == str(path) and mode == "r+" and state["first"]:
+            state["first"] = False
+            real_write = f.write
+
+            class W:
+                def __getattr__(self, n):
+                    return getattr(f, n)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *e):
+                    f.close()
+
+                def write(self, data):
+                    real_write(data[:3])          # damaged, then the disk "fills"
+                    raise OSError("no space left on device")
+            return W()
+        return f
+
+    monkeypatch.setattr("builtins.open", flaky_open)
+    with pytest.raises(OSError):
+        envfile.set_env_values(path, {"A": "changed"})
+    monkeypatch.undo()
+    assert path.read_text() == "A=1\nB=2\n"

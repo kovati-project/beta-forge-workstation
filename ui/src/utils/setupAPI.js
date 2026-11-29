@@ -26,7 +26,7 @@ export const setupAPI = {
     const res = await fetch('/api/setup/network', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jumpbox_ip: jumpboxIp, enable_caddy: enableCaddy }),
+      body: JSON.stringify({ ...(jumpboxIp?.trim() ? { jumpbox_ip: jumpboxIp.trim() } : {}), enable_caddy: enableCaddy }),
     });
     return res.json();
   },

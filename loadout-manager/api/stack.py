@@ -11,11 +11,14 @@ from typing import AsyncIterator, Dict, List, Optional, Tuple
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from fastapi.responses import StreamingResponse
 import docker
+import yaml
 
 try:
-    from config import COMPOSE_FILES, GPU_ASSIGNMENT, SERVICE_MAP, SERVICE_PROFILES
+    from config import (COMPOSE_FILES, COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT, SERVICE_MAP,
+                        SERVICE_PROFILES)
 except ImportError:
-    from ..config import COMPOSE_FILES, GPU_ASSIGNMENT, SERVICE_MAP, SERVICE_PROFILES
+    from ..config import (COMPOSE_FILES, COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT, SERVICE_MAP,
+                          SERVICE_PROFILES)
 
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
@@ -37,7 +40,18 @@ IMAGE_HISTORY_DB = "/data/image_history.db"
 PREVIOUS_IMAGES_PATH = os.getenv(
     "STACK_PREVIOUS_IMAGES_PATH", "/data/loadout-manager/stack-previous-images.json")
 
-_rollback_lock = asyncio.Lock()
+# One lock for everything that recreates stack services (update and rollback), so
+# a rollback cannot interleave with an update that is re-applying the same service.
+_stack_lock = asyncio.Lock()
+
+
+def _key(compose_file: str, service: str) -> str:
+    """Identity of a service in the rollback records: the compose file and the
+    compose service name in it. The service name alone is NOT unique:
+    ``postgres`` is the shared storage database in compose.storage.yml and
+    Authentik's own database (container ``authentik-postgres``) in
+    compose.auth.yml, and ``redis`` likewise."""
+    return f"{compose_file}:{service}"
 
 
 def _load_previous() -> Dict[str, Dict]:
@@ -152,7 +166,7 @@ async def list_stack_images() -> Dict:
                 entry = runtime.find_service(container.name)
             except Exception:
                 entry = None
-            rec = previous.get((entry or {}).get("name") or container.name) or {}
+            rec = (previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
             images.append({
                 "service": container.name,
                 "image": container.image.tags[0] if container.image.tags else "unknown",
@@ -163,6 +177,13 @@ async def list_stack_images() -> Dict:
         return {"images": images}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _compose_service(name: str) -> str:
+    """The compose service key for a UI service name. SERVICE_MAP maps to the
+    container name, which differs from the compose service for Authentik's redis
+    (container ``authentik-redis``, service ``redis``)."""
+    return COMPOSE_SERVICE_NAME.get(name, SERVICE_MAP.get(name, name))
 
 
 def _is_gpu_service(name: str) -> bool:
@@ -205,7 +226,7 @@ async def _running_image(container: str) -> Optional[Tuple[str, str]]:
     return parts[0], parts[1]
 
 
-async def _remember_previous(name: str, before: Optional[Tuple[str, str]]) -> Optional[str]:
+async def _remember_previous(key: str, name: str, before: Optional[Tuple[str, str]]) -> Optional[str]:
     """After a service was applied, keep the image it ran before as the rollback
     target, unless the update did not change the image (then the older record, if
     any, still describes the real previous image). Returns a note for the stream
@@ -217,7 +238,7 @@ async def _remember_previous(name: str, before: Optional[Tuple[str, str]]) -> Op
     if rc == 0 and out.strip() == image_id:
         return None  # same image: nothing to roll back to
     try:
-        _record_previous(name, image_id, image_ref)
+        _record_previous(key, image_id, image_ref)
     except (OSError, ValueError) as e:
         return f"Note: {name}: could not record its previous image ({e}); it cannot be rolled back"
     return None
@@ -225,6 +246,42 @@ async def _remember_previous(name: str, before: Optional[Tuple[str, str]]) -> Op
 
 def _sse(text: str) -> str:
     return f"data: {text}\n\n"
+
+
+# Edge services are applied after everything else. SELF_CUTTING ones also break
+# the connection the update stream is delivered on, so they go last and detached.
+APPLY_LAST = ("authentik", "caddy")
+SELF_CUTTING = {"caddy"}
+_DETACHED: set = set()   # strong refs so detached apply tasks are not garbage collected
+
+
+def _apply_rank(name: str) -> int:
+    return 1 + APPLY_LAST.index(name) if name in APPLY_LAST else 0
+
+
+async def _apply_service(name: str, compose_file: str):
+    """Recreate one service if its image changed (only if it is running).
+    Returns (stream lines, error text or None)."""
+    svc = _compose_service(name)
+    rc, out = await secrets_api._run(
+        secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
+    if rc != 0:
+        return ([f"ERROR: {name}: could not check whether it is running: {out[-300:]}"],
+                f"{name}: could not check whether it is running")
+    if not out:
+        return [], None  # stopped: left stopped, it starts on the new image
+    before = await _running_image(out.splitlines()[0])
+    rc, out = await secrets_api._run(
+        secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", svc],
+        env=secrets_api.active_profile_env())
+    if rc != 0:
+        return ([f"ERROR: {name}: up -d failed (exit {rc}): {out[-300:]}"],
+                f"{name}: up failed (exit {rc})")
+    lines = [f"✓ {name} is up to date"]
+    note = await _remember_previous(_key(compose_file, svc), name, before)
+    if note:
+        lines.append(note)
+    return lines, None
 
 
 @router.post("/stack/update")
@@ -235,7 +292,8 @@ async def update_all_services():
        --env-file and --project-directory the rest of the API uses.
     2. For each service that is RUNNING and is not a GPU/profile service,
        `up -d --no-deps <service>`: compose recreates it only if its image
-       changed. Stopped services are left stopped. GPU and profile services are
+       changed. Authentik and then Caddy are applied last, Caddy detached from
+       the client connection, because recreating Caddy drops this stream. Stopped services are left stopped. GPU and profile services are
        skipped with a message: the loadout brings them up, so activate the
        current loadout again to move them onto the new images.
 
@@ -244,8 +302,11 @@ async def update_all_services():
     """
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
+    if _stack_lock.locked():
+        raise HTTPException(status_code=409,
+                            detail="A stack update or rollback is already running; try again when it finishes")
 
-    async def event_generator():
+    async def update_events():
         errors: List[str] = []
         pulled: List[str] = []
         try:
@@ -273,29 +334,31 @@ async def update_all_services():
                            "current loadout again to run them on the new images): "
                            + ", ".join(sorted(skipped)))
 
-            for name, compose_file in sorted(COMPOSE_FILES.items(), key=lambda kv: (kv[1], kv[0])):
-                if compose_file not in pulled or _is_gpu_service(name):
-                    continue
-                svc = SERVICE_MAP.get(name, name)
-                rc, out = await secrets_api._run(
-                    secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
-                if rc != 0:
-                    errors.append(f"{name}: could not check whether it is running")
-                    yield _sse(f"ERROR: {name}: could not check whether it is running: {out[-300:]}")
-                    continue
-                if not out:
-                    continue  # stopped: left stopped, it starts on the new image
-                before = await _running_image(out.splitlines()[0])
-                rc, out = await secrets_api._run(
-                    secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", svc])
-                if rc != 0:
-                    errors.append(f"{name}: up failed (exit {rc})")
-                    yield _sse(f"ERROR: {name}: up -d failed (exit {rc}): {out[-300:]}")
+            todo = [(n, f) for n, f in COMPOSE_FILES.items() if f in pulled and not _is_gpu_service(n)]
+            todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
+            for name, compose_file in todo:
+                if name in SELF_CUTTING:
+                    # Recreating Caddy drops the very connection this stream
+                    # travels over (the UI reaches the API through Caddy). Run it
+                    # detached and shielded so a dropped client cannot cancel the
+                    # apply half way, and say so before it happens.
+                    yield _sse(f"Applying {name} last: this connection may drop while it restarts; "
+                               f"the update continues on the server.")
+                    task = asyncio.ensure_future(_apply_service(name, compose_file))
+                    _DETACHED.add(task)
+                    task.add_done_callback(_DETACHED.discard)
+                    try:
+                        msgs, err = await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        logger.warning("client went away while %s was being applied; "
+                                       "the apply continues detached", name)
+                        raise
                 else:
-                    yield _sse(f"✓ {name} is up to date")
-                    note = await _remember_previous(name, before)
-                    if note:
-                        yield _sse(note)
+                    msgs, err = await _apply_service(name, compose_file)
+                for m in msgs:
+                    yield _sse(m)
+                if err:
+                    errors.append(err)
         except Exception as e:
             logger.exception("stack update failed")
             errors.append(str(e))
@@ -306,76 +369,186 @@ async def update_all_services():
         else:
             yield _sse("Update complete")
 
+    async def event_generator():
+        # The lock is taken here, when the stream starts (not in the endpoint, where
+        # a client that never reads the stream would leave it held). Another
+        # request that slipped in between gets a line instead of a second update.
+        if _stack_lock.locked():
+            yield _sse("ERROR: a stack update or rollback is already running; "
+                       "try again when it finishes")
+            return
+        await _stack_lock.acquire()
+        inner = update_events()
+        try:
+            async for chunk in inner:
+                yield chunk
+        finally:
+            await inner.aclose()
+            _release_stack_lock()
+
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+def _release_stack_lock() -> None:
+    """Release the update/rollback lock, but not while a detached apply (Caddy,
+    which outlives a dropped client) is still running: it releases when that ends."""
+    pending = [t for t in _DETACHED if not t.done()]
+    if pending:
+        pending[-1].add_done_callback(lambda _t: _stack_lock.release())
+    else:
+        _stack_lock.release()
+
+
+def _compose_project(compose_file: str) -> Optional[str]:
+    """The compose project name a file declares (``name:``), None if it has none."""
+    try:
+        data = yaml.safe_load((secrets_api.COMPOSE_DIR / compose_file).read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return None
+    name = data.get("name") if isinstance(data, dict) else None
+    return str(name) if name else None
+
+
+_LABELS_FORMAT = ('{{index .Config.Labels "com.docker.compose.project"}}|'
+                  '{{index .Config.Labels "com.docker.compose.service"}}')
 
 
 @router.post("/stack/rollback/{service}")
 async def rollback_service(service: str) -> Dict:
     """Put a service back on the image it ran before the last update that changed it.
 
-    /api/stack/update records that image (id and compose image reference) per
-    service. Rollback tags the recorded id back onto the reference and recreates
-    the service from it (`up -d --no-deps --force-recreate`; nothing is pulled).
+    ``service`` is what the UI lists: a container name (or a compose service
+    name). It is resolved to ONE compose file and service, and the rollback acts
+    on exactly that container and compose project: the records are keyed by
+    ``<compose file>:<compose service>``, because service names repeat across
+    files (``postgres`` is the shared database in compose.storage.yml and
+    Authentik's own, container ``authentik-postgres``, in compose.auth.yml).
 
-    404 unknown service, or no previous image recorded; 409 for GPU/loadout
-    services (the loadout owns them), and when the
-    recorded image is no longer on this host (pruned); 502 when docker or compose
-    fails or the service is not running afterwards.
+    /api/stack/update records the image (id and compose image reference) a
+    service ran before it changed. Rollback tags the recorded id back onto the
+    reference, recreates the service from it (`up -d --no-deps --force-recreate`;
+    nothing is pulled) and then VERIFIES that the container is running that image
+    id. If the recreate fails, or the container ends up on a different image (the
+    image reference changed since the update, for example a pin edited in
+    docker/.env), the response is an error and the tag is put back as it was.
+
+    404 unknown service, or not updated by /api/stack/update, or no previous
+    image recorded; 409 for GPU/loadout services (the loadout owns them), for
+    references pinned by digest, when the recorded image is no longer on this
+    host (pruned), when the named container belongs to a different compose
+    project or service than resolved, and while an update is running; 502 when
+    docker or compose fails or the outcome does not verify.
     """
     try:
-        entry = runtime.find_service(service)
+        entry = runtime.find_service(service)   # a container name wins over a service name
     except Exception:
         entry = None
-    name = entry["name"] if entry else service
-    if name not in COMPOSE_FILES:
+    if entry is None:
         raise HTTPException(status_code=404, detail=f"Service {service} not found")
-    if _is_gpu_service(name) or (entry and runtime.is_gpu_service(entry)):
+    compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
+    # the name the update flow knows this exact (compose file, service) by
+    ui_name = next((n for n, f in COMPOSE_FILES.items()
+                    if f == compose_file and _compose_service(n) == svc), None)
+    if ui_name is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"{container} ({compose_file}, service {svc}) is not updated by "
+                   f"POST /api/stack/update, so it has no previous image to roll back to")
+    if _is_gpu_service(ui_name) or entry["profiles"] or runtime.is_gpu_service(entry):
         raise HTTPException(
             status_code=409,
-            detail=f"{name} is a GPU/loadout service; the active loadout owns it. Roll back its "
+            detail=f"{container} is a GPU/loadout service; the active loadout owns it. Roll back its "
                    f"image on the host, then activate the loadout again")
+    key = _key(compose_file, svc)
 
     try:
-        rec = _load_previous().get(name)
+        rec = _load_previous().get(key)
     except (OSError, ValueError) as e:
         raise HTTPException(status_code=500, detail=f"Cannot read the recorded previous images: {e}")
     if not rec or not rec.get("image_id") or not rec.get("image_ref"):
         raise HTTPException(
             status_code=404,
-            detail=f"No previous image is recorded for {name}: POST /api/stack/update has not "
-                   f"replaced its image since recording was added")
+            detail=f"No previous image is recorded for {container} ({key}): POST /api/stack/update "
+                   f"has not replaced its image since recording was added")
     image_id, image_ref = rec["image_id"], rec["image_ref"]
+    if "@" in image_ref:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{container} is pinned by digest ({image_ref}), which cannot be re-tagged. "
+                   f"Roll it back by editing the pin in docker/.env or the compose file and "
+                   f"recreating it on the host")
 
-    async with _rollback_lock:
+    if _stack_lock.locked():
+        raise HTTPException(status_code=409,
+                            detail="A stack update or rollback is already running; try again when it finishes")
+    async with _stack_lock:
+        # The container that carries this name must be this compose service in this
+        # project; never act on a look-alike. (Absent container: nothing to check.)
+        rc, out = await secrets_api._run(["docker", "inspect", "--format", _LABELS_FORMAT, container])
+        if rc == 0:
+            project, _, labelled_svc = out.strip().partition("|")
+            expected_project = _compose_project(compose_file)
+            if labelled_svc != svc or (expected_project and project != expected_project):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Container {container} is service {labelled_svc or '?'} of compose project "
+                           f"{project or '?'}, not {svc} of {expected_project or compose_file}; "
+                           f"refusing to recreate it")
+
         rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_id])
         if rc != 0:
             raise HTTPException(
                 status_code=409,
-                detail=f"The previous image of {name} ({image_id[:19]}) is no longer on this host "
+                detail=f"The previous image of {container} ({image_id[:19]}) is no longer on this host "
                        f"(removed or pruned), so it cannot be restored: {out[-200:]}")
+        # What the reference points at now, to put it back if the rollback fails.
+        rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
+        tag_was = out.strip() if rc == 0 and out.strip().startswith("sha256:") else None
+
+        async def restore_tag() -> str:
+            if tag_was is None or tag_was == image_id:
+                return ""
+            rc_, out_ = await secrets_api._run(["docker", "tag", tag_was, image_ref])
+            return (f" {image_ref} was pointed back at the image it had before."
+                    if rc_ == 0 else f" Could not point {image_ref} back ({out_[-200:]}).")
+
         rc, out = await secrets_api._run(["docker", "tag", image_id, image_ref])
         if rc != 0:
             raise HTTPException(status_code=502,
                                 detail=f"docker tag {image_ref} failed (exit {rc}): {out[-300:]}")
-        compose_file = COMPOSE_FILES[name]
-        svc = SERVICE_MAP.get(name, name)
         rc, out = await secrets_api._run(
-            secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", "--force-recreate", svc])
+            secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", "--force-recreate", svc],
+            env=secrets_api.active_profile_env())
         if rc != 0:
             raise HTTPException(
                 status_code=502,
-                detail=f"{image_ref} was re-tagged but recreating {name} failed (exit {rc}): "
-                       f"{out[-300:]}")
+                detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}): "
+                       f"{out[-300:]}" + await restore_tag())
         rc, out = await secrets_api._run(
             secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
         if rc != 0 or not out:
             raise HTTPException(
                 status_code=502,
-                detail=f"{name} was recreated from the previous image but is not running; "
-                       f"see its logs (GET /api/operations/logs?service={name})")
+                detail=f"{container} was recreated from the previous image but is not running; "
+                       f"see its logs (GET /api/operations/logs?service={container})")
+        # Verify the outcome: the running container must be on the rolled-back image.
+        running = await _running_image(container)
+        if running is None:
+            raise HTTPException(
+                status_code=502,
+                detail=f"{container} is running after the recreate, but its image could not be read "
+                       f"back, so the rollback is NOT verified")
+        if running[0] != image_id:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Rollback failed: {container} was recreated but runs image {running[0][:19]} "
+                       f"({running[1]}), not the previous image {image_id[:19]} ({image_ref}). "
+                       f"The image reference compose uses no longer matches the recorded one "
+                       f"(was a pin changed in docker/.env?)." + await restore_tag())
         try:
-            _clear_previous(name)
+            _clear_previous(key)
         except (OSError, ValueError) as e:
-            logger.warning("rolled back %s but could not clear its record: %s", name, e)
+            logger.warning("rolled back %s but could not clear its record: %s", key, e)
 
-    return {"status": "rolled back", "service": name, "image": image_ref, "image_id": image_id}
+    return {"status": "rolled back", "service": container, "compose_file": compose_file,
+            "compose_service": svc, "image": image_ref, "image_id": image_id, "verified": True}

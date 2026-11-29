@@ -38,7 +38,7 @@ nvidia-smi nvlink --status -i 3
 # Expected: 4 active links per GPU at 14.062 GB/s
 
 # GPU persistence mode
-sudo systemctl status nvidia-persistence.service
+sudo systemctl status nvidia-persistenced.service
 # Expected: active (running)
 
 # Docker GPU access
@@ -89,7 +89,7 @@ GPU3    NV4     NODE    PHB      X
 |------|---------|
 | `/etc/modprobe.d/blacklist-nouveau.conf` | Nouveau driver blacklist |
 | `/etc/docker/daemon.json` | Docker default runtime = nvidia, log rotation |
-| `/etc/systemd/system/nvidia-persistence.service` | Persistence mode on boot |
+| `/etc/systemd/system/nvidia-persistenced.service.d/10-persistence-mode.conf` | Persistence mode on boot |
 | `~/.bashrc` | CUDA PATH and LD_LIBRARY_PATH exports |
 
 ---
@@ -114,4 +114,4 @@ Critical ordering:
 | Only some GPUs visible | Check PCIe slot seating; run `lspci \| grep NVIDIA` |
 | NVLink shows inactive links | Check physical bridge installation; run `nvidia-smi nvlink --errorcounters -i 0` |
 | Docker GPU access fails | Run `nvidia-ctk runtime configure --runtime=docker && systemctl restart docker` |
-| Persistence mode not surviving reboot | `systemctl enable nvidia-persistence.service` |
+| Persistence mode not surviving reboot | `bash scripts/enable-gpu-persistence.sh --apply` |

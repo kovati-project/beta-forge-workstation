@@ -36,6 +36,8 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | `init-secrets.sh` | workstation | generate 16 secrets; patch all compose files and configs |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
+| `convert-fp8-block.sh` | workstation | convert a BF16 model to block FP8 that loads on the A5500s (CPU only); see [docs/runbooks/fp8-block-conversion.md](../docs/runbooks/fp8-block-conversion.md) |
+| `stage-hf-upload.sh` | workstation | build a Hugging Face upload folder for a converted model (hard links, card, license); see the same runbook |
 
 ### deploy-all.sh flags
 
@@ -81,7 +83,8 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 
 | Script | Purpose |
 | ------ | ------- |
-| `start-all.sh` | Start all services in dependency order (called by systemd on boot) |
+| `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded |
+| `update.sh` | `git pull`, then apply what changed. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
 | `update-system.sh` | Pull latest images and restart services |

@@ -10,7 +10,7 @@ export function Sidebar() {
 
   // Determine uptime display
   const formatUptime = (seconds) => {
-    if (!seconds) return '0s';
+    if (seconds == null) return '—';
     const days = Math.floor(seconds / 86400);
     const hours = Math.floor((seconds % 86400) / 3600);
     const mins = Math.floor((seconds % 3600) / 60);
@@ -19,8 +19,11 @@ export function Sidebar() {
     return `${mins}m`;
   };
 
-  const gpuCount = state.gpus?.length || 4;
-  const totalVram = gpuCount * 24; // Assuming 24GB per A5500
+  // Only what telemetry reports: nothing is assumed when it is empty.
+  const gpus = state.gpus || [];
+  const gpuCount = gpus.length;
+  const totalVram = Math.round(gpus.reduce((sum, g) => sum + (g.vram_total_gb || 0), 0));
+  const gpuSummary = gpuCount > 0 ? `${gpuCount} GPU${gpuCount === 1 ? '' : 's'} · ${totalVram} GB` : 'GPUs unavailable';
   const isAppliance = state.systemMode === 'appliance';
 
   return (
@@ -29,7 +32,7 @@ export function Sidebar() {
         <div className="sidebar-logomark">◆</div>
         <div className="sidebar-product-name">{productName}</div>
         <div className="sidebar-product-sub">
-          {isAppliance ? 'Managed Appliance' : `v1.0.0-beta · ${gpuCount}× A5500`}
+          {isAppliance ? 'Managed Appliance' : `v1.0.0-beta${gpuCount > 0 ? ` · ${gpuCount} GPU${gpuCount === 1 ? '' : 's'}` : ''}`}
         </div>
       </div>
 
@@ -67,7 +70,7 @@ export function Sidebar() {
       <div className="sidebar-footer">
         <div className="sidebar-footer-item">
           <DotStatus status="green" />
-          <span>{gpuCount}× A5500 · {totalVram} GB</span>
+          <span>{gpuSummary}</span>
         </div>
         <div className="sidebar-footer-item">
           uptime {formatUptime(metrics?.uptime_seconds)}

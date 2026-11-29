@@ -128,8 +128,9 @@ class Call:
 
     START_VERBS = {"up", "start", "run", "create"}
 
-    def __init__(self, seq, cmd, switching, active, on_loop):
+    def __init__(self, seq, cmd, switching, active, on_loop, env=None):
         self.seq = seq
+        self.env = env                  # subprocess env= (None => inherited unchanged)
         self.cmd = [str(c) for c in cmd]
         self.switching = switching      # state["switching"] at call time
         self.active = active            # state["active_profile"] at call time
@@ -178,7 +179,8 @@ class FakeDocker:
         except RuntimeError:
             on_loop = False
         st = self._main.state
-        rec = Call(len(self.calls), cmd, st["switching"], st["active_profile"], on_loop)
+        rec = Call(len(self.calls), cmd, st["switching"], st["active_profile"], on_loop,
+                   env=kwargs.get("env"))
         self.calls.append(rec)
         if self.delay:
             time.sleep(self.delay)
@@ -333,7 +335,7 @@ def lm(main_module, monkeypatch, tmp_path):
 
     monkeypatch.delenv("KOVATI_OS_MODE", raising=False)
     monkeypatch.setattr(main, "STATE_PATH", tmp_path / "state.json")
-    main.state.update(active_profile=None, switching=False,
+    main.state.update(active_profile=None, switching=False, rotating=False,
                       last_switched=None, running_services=[], last_error=None)
     main._ws_clients.clear()
 
@@ -394,12 +396,14 @@ class FakeExec:
     def __init__(self, real):
         self._real = real
         self.calls = []
+        self.kwargs = []  # kwargs of each call, parallel to calls (e.g. env=)
         self.procs = []   # (argv, FakeProc); FakeProc.input is what went to stdin
         self.rules = []   # callables(argv) -> None | (rc, lines)
 
     async def __call__(self, *argv, **kwargs):
         argv = [str(a) for a in argv]
         self.calls.append(argv)
+        self.kwargs.append(kwargs)
         for rule in self.rules:
             out = rule(argv)
             if out == "passthrough":
@@ -460,6 +464,8 @@ def api(lm, monkeypatch, tmp_path):
     for mod in (secrets, setup):
         monkeypatch.setattr(mod, "ENV_FILE", env_file)
     monkeypatch.setattr(setup, "SETUP_COMPLETE_FLAG", tmp_path / "data" / ".kovati-setup-complete")
+    monkeypatch.setattr(setup, "SETUP_RESET_FLAG",
+                        tmp_path / "data" / "loadout-manager" / ".kovati-setup-reset")
 
     data = tmp_path / "data"
     backups = data / "backups"
