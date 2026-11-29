@@ -1,0 +1,39 @@
+.active-alerts-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+}
+
+.active-alerts-table th {
+  text-align: left;
+  padding: 6px 8px;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text3);
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border);
+}
+
+.active-alerts-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text2);
+  vertical-align: top;
+}
+
+.active-alert-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.active-alert-muted {
+  color: var(--text3);
+  white-space: nowrap;
+}
+
+.active-alerts-empty {
+  padding: 16px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--text3);
+}

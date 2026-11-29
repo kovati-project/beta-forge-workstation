@@ -45,7 +45,7 @@ function HardwareCard({ hardware }) {
       </div>
       {hardware.percent > 0 && (
         <div className="detail-hardware-card__bar">
-          <VBar value={hardware.percent} label={`${hardware.percent}% used`} variant={color} />
+          <VBar pct={hardware.percent} variant={color} />
         </div>
       )}
     </div>

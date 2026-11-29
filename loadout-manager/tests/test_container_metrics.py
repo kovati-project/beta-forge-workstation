@@ -1,0 +1,127 @@
+"""
+GET /api/metrics/containers (#198 follow-up): memory and CPU from Prometheus
+(cAdvisor), restart count and OOM state from Docker; a value that no source gave is
+null, never 0 / false (the page used to show those defaults as facts).
+
+Prometheus is an httpx.MockTransport, Docker a stub client. This can NOT prove that
+cAdvisor labels containers with `name` as the fake does, or that the live Docker API
+reports RestartCount / State.OOMKilled in the shape assumed here.
+"""
+
+from types import SimpleNamespace
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+
+
+class FakeProm:
+    def __init__(self):
+        self.memory = {"vllm-4gpu": 8 * 1024 ** 3, "grafana": 200 * 1024 ** 2}
+        self.cpu = {"vllm-4gpu": 153.456, "grafana": 0.0}
+        self.fail = None
+        self.cpu_fails = False
+        self.queries = []
+
+    def handler(self, request):
+        if self.fail:
+            raise self.fail
+        q = parse_qs(request.url.query.decode())["query"][0]
+        self.queries.append(q)
+        if "container_cpu" in q:
+            if self.cpu_fails:
+                return httpx.Response(200, json={"status": "error", "errorType": "timeout"})
+            data = self.cpu
+        else:
+            data = self.memory
+        result = [{"metric": {"name": n}, "value": [1, str(v)]} for n, v in data.items()]
+        return httpx.Response(200, json={"status": "success",
+                                         "data": {"resultType": "vector", "result": result}})
+
+
+class FakeContainer:
+    def __init__(self, name, restarts, oom, state_extra=None):
+        self.name = name
+        self.status = "running"
+        self.attrs = {"RestartCount": restarts, "State": {"OOMKilled": oom, **(state_extra or {})}}
+
+
+@pytest.fixture
+def cm(lm, monkeypatch):
+    from api import metrics, runtime
+    prom = FakeProm()
+    real = httpx.AsyncClient
+    monkeypatch.setattr(metrics.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(prom.handler), **kw))
+    docker = SimpleNamespace(error=None, containers=[
+        FakeContainer("vllm-4gpu", 3, True), FakeContainer("grafana", 0, False)])
+
+    def from_env():
+        if docker.error:
+            raise docker.error
+        return SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: docker.containers),
+                               close=lambda: None)
+
+    monkeypatch.setattr(runtime, "docker", SimpleNamespace(from_env=from_env))
+    prom.docker = docker
+    prom.client = lm.client
+    return prom
+
+
+def _by_name(body):
+    assert body["available"] is True
+    return {c["name"]: c for c in body["containers"]}
+
+
+def test_real_values_from_prometheus_and_docker(cm):
+    c = _by_name(cm.client.get("/api/metrics/containers").json())
+    assert c["vllm-4gpu"] == {"name": "vllm-4gpu", "memory_mb": 8192.0, "cpu_percent": 153.5,
+                              "restarts": 3, "oom_killed": True}
+    assert c["grafana"]["restarts"] == 0 and c["grafana"]["oom_killed"] is False
+    assert c["grafana"]["cpu_percent"] == 0.0           # measured zero, not a default
+
+
+def test_docker_unreachable_gives_null_restarts_not_zero(cm):
+    cm.docker.error = RuntimeError("no socket")
+    c = _by_name(cm.client.get("/api/metrics/containers").json())
+    for row in c.values():
+        assert row["restarts"] is None and row["oom_killed"] is None
+        assert row["memory_mb"] > 0 and row["cpu_percent"] is not None
+
+
+def test_container_unknown_to_docker_is_null(cm):
+    cm.docker.containers = [FakeContainer("grafana", 1, False)]
+    c = _by_name(cm.client.get("/api/metrics/containers").json())
+    assert c["vllm-4gpu"]["restarts"] is None and c["vllm-4gpu"]["oom_killed"] is None
+    assert c["grafana"]["restarts"] == 1
+
+
+def test_missing_docker_fields_are_null(cm):
+    cm.docker.containers = [SimpleNamespace(name="grafana", status="running", attrs={"State": {}})]
+    c = _by_name(cm.client.get("/api/metrics/containers").json())
+    assert c["grafana"]["restarts"] is None and c["grafana"]["oom_killed"] is None
+
+
+def test_cpu_query_failure_nulls_cpu_only(cm):
+    cm.cpu_fails = True
+    c = _by_name(cm.client.get("/api/metrics/containers").json())
+    assert all(row["cpu_percent"] is None for row in c.values())
+    assert c["vllm-4gpu"]["memory_mb"] == 8192.0 and c["vllm-4gpu"]["restarts"] == 3
+
+
+def test_a_container_without_a_cpu_sample_is_null(cm):
+    del cm.cpu["grafana"]
+    c = _by_name(cm.client.get("/api/metrics/containers").json())
+    assert c["grafana"]["cpu_percent"] is None and c["vllm-4gpu"]["cpu_percent"] == 153.5
+
+
+def test_prometheus_down_is_unavailable_not_an_empty_list(cm):
+    cm.fail = httpx.ConnectError("refused")
+    body = cm.client.get("/api/metrics/containers").json()
+    assert body["available"] is False and body["reason"]
+    assert "containers" not in body
+
+
+def test_no_containers_reported_is_available_and_empty(cm):
+    cm.memory = {}
+    assert cm.client.get("/api/metrics/containers").json() == {"available": True, "containers": []}
