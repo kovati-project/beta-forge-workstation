@@ -174,7 +174,9 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             if is_gpu_service "$svc"; then skipped_gpu+=("$svc"); else targets+=("$svc"); fi
         done
         # Services in the file that were never created, for the notice below.
-        all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ')
+        # Only for the notice: a failure here must not abort the run (set -e)
+        # before the failure summary prints.
+        all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ') || all_defined=""
         new_services=()
         for svc in $all_defined; do
             grep -qx -- "$svc" <<< "$existing" || new_services+=("$svc")
