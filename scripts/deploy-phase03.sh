@@ -93,6 +93,14 @@ to_start=()
 for c in vllm-4gpu vllm-embed; do
     if container_running "$c"; then
         echo "  $c is already running; leaving it as is"
+        # Never recreate it here (a restart reloads the model: minutes of
+        # downtime), but do not stay silent when it no longer matches the repo.
+        if compose_config_drifted "$c" "$REPO_ROOT/docker/compose.inference.yml" "$c"; then
+            echo "  WARNING: $c was created from an older compose config than the one in this repo" >&2
+            echo "           (service definition or .env changed) and is still running that old config." >&2
+            echo "           To apply it at a quiet moment (recreates it and reloads the model):" >&2
+            echo "             docker compose -f docker/compose.inference.yml up -d $c" >&2
+        fi
     else
         remove_orphan "$c" ai-inference
         to_start+=("$c")

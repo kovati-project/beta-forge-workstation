@@ -6,7 +6,8 @@
 # GPU services are NOT started directly. The loadout-manager owns them, so this
 # script re-activates the loadout that was active when the box went down (from
 # the manager's /status, or its state.json), and starts nothing on the GPUs if
-# there is none (#123). If that loadout is already running it is left alone.
+# there is none (#123). If that loadout is already running it is left alone, and
+# if it is only partly running just the stopped containers are started.
 #
 # Usage: bash scripts/start-all.sh
 
@@ -70,6 +71,11 @@ for cname in kohya langfuse n8n; do
         n8n)     expected="n8nio/n8n" ;;
     esac
     if [[ -n "$old_image" && "$old_image" != *"$expected"* ]]; then
+        # kohya holds GPU memory for a loadout: never remove it while it runs.
+        if [[ "$cname" == kohya ]] && container_running kohya; then
+            log_error "kohya is running with image $old_image (expected *$expected*); not removing a running GPU container. Switch loadouts to replace it."
+            continue
+        fi
         log_step "Removing stale $cname container (image: $old_image)..."
         docker rm -f "$cname" 2>/dev/null || true
     fi
@@ -180,15 +186,13 @@ elif [ "$LOADOUT_ACTIVE_PROFILE" = "idle" ]; then
     GPU_NOTE="active loadout is 'idle'"
     log_step "Active loadout is 'idle'; nothing started on the GPUs."
 else
-    all_up=true
+    up_svcs="" down_svcs=""
     for svc in $LOADOUT_RUNNING_SERVICES; do
-        container_running "$svc" || all_up=false
+        if container_running "$svc"; then up_svcs="$up_svcs $svc"; else down_svcs="$down_svcs $svc"; fi
     done
-    if [ -z "$LOADOUT_RUNNING_SERVICES" ]; then all_up=false; fi
-    if $all_up; then
-        GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' already running, left as is"
-        log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is already running ($LOADOUT_RUNNING_SERVICES); not restarting it."
-    else
+    if [ -z "$up_svcs" ]; then
+        # Nothing of the loadout is up (the normal case at boot): have the
+        # manager bring the whole profile up.
         log_step "Activating persisted loadout '$LOADOUT_ACTIVE_PROFILE' (source: $LOADOUT_SOURCE)..."
         if loadout_activate "$LOADOUT_ACTIVE_PROFILE"; then
             GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' activating (models keep loading in the background)"
@@ -197,6 +201,37 @@ else
             log_error "Failed to activate '$LOADOUT_ACTIVE_PROFILE'; GPUs left idle"
             GPU_NOTE="activating '$LOADOUT_ACTIVE_PROFILE' FAILED"
             START_FAILED=1
+        fi
+    elif [ -z "$down_svcs" ]; then
+        GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' already running, left as is"
+        log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is already running ($LOADOUT_RUNNING_SERVICES); not restarting it."
+    else
+        # Partly up (for example vllm-embed exited and the model is healthy).
+        # Re-activating would take down every managed stack and reload the
+        # healthy model (minutes of downtime). Start only the stopped
+        # containers, with the config they were created with, like the Docker
+        # restart policy would. A service with no container at all needs the
+        # manager to create it, which is a whole-profile activation: that is
+        # left to the operator.
+        log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is partly running (up:$up_svcs; down:$down_svcs); starting only the stopped containers."
+        missing="" started=""
+        for svc in $down_svcs; do
+            if ! container_exists "$svc"; then
+                missing="$missing $svc"
+            elif docker start "$svc" >/dev/null; then
+                started="$started $svc"
+            else
+                log_error "docker start $svc failed"
+                missing="$missing $svc"
+            fi
+        done
+        if [ -n "$missing" ]; then
+            log_error "Could not start:$missing (no container, or it failed to start). The healthy part of '$LOADOUT_ACTIVE_PROFILE' was left running."
+            log_error "  To re-create the whole loadout (reloads every model): curl -X POST $LOADOUT_API/activate/$LOADOUT_ACTIVE_PROFILE"
+            GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' PARTLY running; not started:$missing"
+            START_FAILED=1
+        else
+            GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' was partly running; restarted$started, left the rest as is"
         fi
     fi
 fi
