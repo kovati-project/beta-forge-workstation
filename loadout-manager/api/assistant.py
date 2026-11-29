@@ -35,11 +35,14 @@ The main app passes an `ops` object holding the real operations, so this module
 does not import main and the tool loop can be tested with fakes.
 """
 
+import asyncio
+import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
+import socket
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -132,13 +135,79 @@ def clear_proposals() -> None:
 # ── Config ───────────────────────────────────────────────────────────────────
 
 def normalize_base_url(url: str) -> str:
-    url = (url or "").strip().rstrip("/")
+    if not isinstance(url, str):
+        raise ValueError("base_url must be a string")
+    url = url.strip().rstrip("/")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url must be an http(s) URL, e.g. http://vllm-4gpu:8000/v1")
     if parsed.path in ("", "/"):
         url += "/v1"
     return url
+
+
+# Addresses the backend URL may never point at, whatever else is allowed. The
+# backend is routinely on this machine or the LAN (a local vLLM, Ollama, another
+# box), so loopback and private ranges are fine; what is refused is what a model
+# server is never found at and a probe can only be after: link-local addresses
+# (169.254.0.0/16, fe80::/10), which hold the cloud instance-metadata service, and
+# multicast/broadcast.
+_METADATA_ADDRS = {ipaddress.ip_address(a) for a in
+                   ("169.254.169.254", "fd00:ec2::254", "100.100.100.200")}
+_METADATA_NAMES = {"metadata.google.internal", "metadata", "instance-data"}
+
+
+def _blocked_reason(addr: str) -> Optional[str]:
+    try:
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])      # strip an IPv6 zone
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip in _METADATA_ADDRS:
+        return "a cloud metadata address"
+    if ip.is_link_local:
+        return "a link-local address"
+    if ip.is_multicast or ip == ipaddress.ip_address("255.255.255.255"):
+        return "a multicast or broadcast address"
+    return None
+
+
+def _resolve(host: str, port: int) -> List[str]:
+    """Every address ``host`` resolves to ([] if it does not resolve)."""
+    try:
+        return sorted({info[4][0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
+    except (OSError, UnicodeError):
+        return []
+
+
+def check_target(url: str) -> None:
+    """Raise ValueError if ``url`` (already normalised, http/https) points where a
+    model backend never is: a link-local/metadata or multicast address, by
+    literal (including 2852039166-style forms the OS also accepts) or by
+    resolving the name. Loopback, private and public addresses are allowed.
+
+    A name that does not resolve passes: the probe then fails with the real
+    error. Blocking (DNS); use acheck_target from async code. Not a defence
+    against DNS rebinding between this check and the request; the check
+    exists to stop the casual probe, and the caller could save the same URL
+    through PUT /api/assistant/config anyway (which runs this check too).
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise ValueError("base_url has no host")
+    if host in _METADATA_NAMES:
+        raise ValueError(f"{host} is a cloud metadata name; refusing to use it as a backend")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    for addr in _resolve(host, port):
+        why = _blocked_reason(addr)
+        if why:
+            raise ValueError(f"{host} is {why} ({addr}); refusing to use it as a backend")
+
+
+async def acheck_target(url: str) -> None:
+    await asyncio.to_thread(check_target, url)
 
 
 def load_config(path: Optional[Path] = None) -> Dict:

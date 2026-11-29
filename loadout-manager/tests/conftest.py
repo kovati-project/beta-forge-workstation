@@ -340,6 +340,18 @@ def main_module():
     return importlib.import_module("main")
 
 
+def _numeric_only_resolve(host, port):
+    """assistant._resolve without DNS: IP literals (in any form the OS accepts)
+    resolve, names do not (so they pass the target check, as an unresolvable
+    name does for real)."""
+    import socket
+    try:
+        return sorted({i[4][0] for i in socket.getaddrinfo(
+            host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)})
+    except (OSError, UnicodeError):
+        return []
+
+
 @pytest.fixture
 def lm(main_module, monkeypatch, tmp_path):
     """Fresh, fully-mocked Loadout Manager harness for one test."""
@@ -352,6 +364,10 @@ def lm(main_module, monkeypatch, tmp_path):
     monkeypatch.setattr(main, "STATE_PATH", tmp_path / "state.json")
     monkeypatch.setattr(main.custom_loadouts, "CUSTOM_PATH", tmp_path / "custom-profiles.yaml")
     monkeypatch.setattr(main.assistant_api, "CONFIG_PATH", tmp_path / "assistant.json")
+    monkeypatch.setattr(main.assistant_api, "_resolve", _numeric_only_resolve)   # no real DNS
+    # api/secrets.py is bound to whichever copy of main.py was imported last (a
+    # test loads a second one); point it back at this harness's module.
+    monkeypatch.setattr(main.secrets_api, "_host", main)
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
