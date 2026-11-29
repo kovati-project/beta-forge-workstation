@@ -3,7 +3,9 @@
 # never start a GPU service on top of the running loadout. Also covers the #134
 # follow-ups in those scripts and deploy-phase07.sh: kohya is only removed when
 # stopped, n8n's key file is never deleted, phase 03 fails when a model never
-# loads, and phase 07 does not start jupyterlab (GPU0) over a loadout.
+# loads, and phase 07 does not start jupyterlab (GPU0) over a loadout. And #174:
+# start-all.sh and update.sh make sure docker/.env has MCP_AUTH_TOKEN before they
+# recreate the MCP servers (the real init-secrets.sh runs, in the temp repo only).
 #
 # Runs copies of the real scripts (and the real docker/compose.*.yml files)
 # inside a temporary repo, against stub `docker`, `curl`, `git` and `sleep` on
@@ -36,6 +38,10 @@ check() { # check <description> <command...>
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/data/models/vllm/qwen3.8-27b-fp8"
 cp "$REAL_ROOT"/scripts/update.sh "$REAL_ROOT"/scripts/start-all.sh "$REAL_ROOT"/scripts/deploy-phase07.sh "$REPO/scripts/"
+# The real init-secrets.sh, run only as `--ensure-mcp-token` against the temp
+# repo's docker/.env (REPO_ROOT comes from its own location, so it cannot reach
+# the host's secrets).
+cp "$REAL_ROOT"/scripts/init-secrets.sh "$REPO/scripts/"
 cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
 mkdir -p "$REPO/loadout-manager"
 cp "$REAL_ROOT"/loadout-manager/profiles.yaml "$REPO/loadout-manager/"
@@ -51,6 +57,12 @@ done
 printf '#!/usr/bin/env bash\necho "deploy-ui.sh" >> "$STUB_DOCKER_LOG"\n[ -z "${STUB_FAIL_UI:-}" ]\n' \
     > "$REPO/scripts/deploy-ui.sh"
 
+# Every script now ensures MCP_AUTH_TOKEN first (#174): the default temp
+# docker/.env already has one, so only the tests that care change it.
+MCP_TOKEN_DEFAULT="tok-default-not-a-real-secret"
+seed_env() { printf 'MCP_AUTH_TOKEN=%s\n' "$MCP_TOKEN_DEFAULT" > "$REPO/docker/.env"; }
+seed_env
+
 # ── stubs ─────────────────────────────────────────────────────────────────────
 STUB="$WORK/bin"
 mkdir -p "$STUB"
@@ -65,6 +77,8 @@ mkdir -p "$STUB"
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
 #   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
+#   STUB_TOKEN_LOG=file     per compose up/pull: "token:<0|1>|<file>|<verb>", 1 when
+#                           STUB_ENV_FILE had MCP_AUTH_TOKEN at that moment
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_DOCKER_LOG"
@@ -105,6 +119,11 @@ case "$1" in
     verb=$1; shift
     base=$(basename "$file")
     echo "compose|$base|$verb|$*" >> "$STUB_COMPOSE_LOG"
+    # Did docker/.env hold a non-empty MCP_AUTH_TOKEN when this stack was touched?
+    if [ "$verb" = up ] || [ "$verb" = pull ]; then
+      if grep -Eq '^MCP_AUTH_TOKEN=.+' "$STUB_ENV_FILE" 2>/dev/null; then t=1; else t=0; fi
+      echo "token:$t|$base|$verb" >> "$STUB_TOKEN_LOG"
+    fi
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
@@ -164,11 +183,20 @@ case "$1" in
 esac
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+# openssl: the real one (init-secrets.sh generates the token with it), unless
+# STUB_OPENSSL_FAIL is set.
+REAL_OPENSSL="$(command -v openssl || true)"
+cat > "$STUB/openssl" <<OPENSSL_EOF
+#!/usr/bin/env bash
+[ -n "\${STUB_OPENSSL_FAIL:-}" ] && { echo "stub: openssl failed" >&2; exit 1; }
+exec "$REAL_OPENSSL" "\$@"
+OPENSSL_EOF
 chmod +x "$STUB"/*
 
 # ── runner ────────────────────────────────────────────────────────────────────
 export STUB_DOCKER_LOG="$WORK/docker.log" STUB_COMPOSE_LOG="$WORK/compose.log"
 export STUB_CURL_LOG="$WORK/curl.log" STUB_GIT_N="$WORK/git.n"
+export STUB_TOKEN_LOG="$WORK/token.log" STUB_ENV_FILE="$REPO/docker/.env"
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
 # The scripts only ever touch n8n's key file through this path (never the host's).
 export N8N_CONFIG_FILE="$WORK/n8n-config"
@@ -177,7 +205,7 @@ RC=0
 run() {
     local script=$1
     shift
-    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; rm -f "$STUB_GIT_N"
+    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; rm -f "$STUB_GIT_N"
     RC=0
     env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/$script" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
 }
@@ -271,8 +299,8 @@ check "voice: says what it skipped"                        out_has 'not created,
 
 # n8n's key file is never deleted (#134); a leftover .env line is only dropped
 # when the key file holds a key.
-n8n_env() { printf 'FOO=1\nN8N_ENCRYPTION_KEY=abc123\nBAR=2\n' > "$REPO/docker/.env"; }
-n8n_clean() { rm -f "$REPO"/docker/.env "$REPO"/docker/.env.bak-* "$N8N_CONFIG_FILE"; }
+n8n_env() { printf 'FOO=1\nN8N_ENCRYPTION_KEY=abc123\nBAR=2\nMCP_AUTH_TOKEN=%s\n' "$MCP_TOKEN_DEFAULT" > "$REPO/docker/.env"; }
+n8n_clean() { rm -f "$REPO"/docker/.env.bak-* "$N8N_CONFIG_FILE"; seed_env; }
 n8n_clean; n8n_env; printf '{"encryptionKey":"abc123"}' > "$N8N_CONFIG_FILE"; cp "$N8N_CONFIG_FILE" "$WORK/n8n.orig"
 run update.sh STUB_STATUS_JSON="$NONE"
 check "n8n: update.sh leaves /data/n8n/config in place"    cmp -s "$N8N_CONFIG_FILE" "$WORK/n8n.orig"
@@ -283,6 +311,56 @@ run update.sh STUB_STATUS_JSON="$NONE"
 check "n8n: no key file: update.sh keeps the .env line"    bash -c 'grep -q "^N8N_ENCRYPTION_KEY=abc123" "$0"/docker/.env' "$REPO"
 check "n8n: no key file: update.sh creates no key file"    bash -c '[ ! -e "$N8N_CONFIG_FILE" ]'
 n8n_clean
+
+# ── MCP_AUTH_TOKEN (#174): ensured before any stack is touched ────────────────
+# init-secrets.sh is the real one; the temp docker/.env is the only file it can
+# reach. A 64-hex token is what `openssl rand -hex 32` writes.
+mcp_env()       { printf '%b' "$1" > "$REPO/docker/.env"; }
+token_generated() { grep -Eq '^MCP_AUTH_TOKEN=[0-9a-f]{64}$' "$REPO/docker/.env"; }
+token_lines_is() { [ "$(grep -c '^MCP_AUTH_TOKEN=' "$REPO/docker/.env")" = "$1" ]; }
+token_kept()    { grep -qx "MCP_AUTH_TOKEN=$MCP_TOKEN_DEFAULT" "$REPO/docker/.env"; }
+# every compose up/pull saw a token, and there was at least one
+stacks_saw_token() { [ -s "$STUB_TOKEN_LOG" ] && ! grep -q '^token:0' "$STUB_TOKEN_LOG"; }
+env_unchanged() { cmp -s "$REPO/docker/.env" "$WORK/env.before"; }
+touched_stack() { positional up | grep -Eq "^$1\|" || positional pull | grep -Eq "^$1\|"; }
+export -f touched_stack
+
+echo "update.sh MCP_AUTH_TOKEN"
+CHANGED_MCP="docker/compose.agentic.yml docker/compose.webui.yml docker/compose.storage.yml"
+mcp_env 'FOO=1\nGHCR_USER=someone\n'
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "no token in docker/.env: update exits 0"            rc_is 0
+check "no token: one is generated"                         token_generated
+check "no token: the other keys are untouched"             grep -q '^FOO=1$' "$REPO/docker/.env"
+check "no token: it is there before any stack is applied"  stacks_saw_token
+check "no token: the MCP servers' stack is applied"        up_names '^compose.agentic.yml\|'
+check "no token: open-webui's stack is applied"            up_names '^compose.webui.yml\|'
+seed_env
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "token present: it is not rotated"                   token_kept
+check "token present: exits 0"                             rc_is 0
+mcp_env 'FOO=1\nMCP_AUTH_TOKEN=\nBAR=2\n'
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "empty token: replaced by a generated one"           token_generated
+check "empty token: still exactly one MCP_AUTH_TOKEN line" token_lines_is 1
+check "empty token: neighbours are kept"                   bash -c 'grep -q "^FOO=1$" "$0" && grep -q "^BAR=2$" "$0"' "$REPO/docker/.env"
+# Cannot be ensured: the two consumer stacks are not applied, the rest still is.
+rm -f "$REPO/docker/.env"
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "no docker/.env: exits non-zero"                     rc_nonzero
+check "no docker/.env: the error names MCP_AUTH_TOKEN"     err_has 'MCP_AUTH_TOKEN could not be ensured'
+check "no docker/.env: says how to fix it"                 err_has 'init-secrets.sh --ensure-mcp-token'
+check "no docker/.env: compose.agentic.yml is not applied" bash -c '! touched_stack compose.agentic.yml'
+check "no docker/.env: compose.webui.yml is not applied"   bash -c '! touched_stack compose.webui.yml'
+check "no docker/.env: says the stacks were skipped"       out_has 'compose.agentic.yml: skipped'
+check "no docker/.env: other stacks still update"          up_names '^compose.storage.yml\|'
+mcp_env 'FOO=1\n'
+cp "$REPO/docker/.env" "$WORK/env.before"
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
+check "token cannot be generated: exits non-zero"          rc_nonzero
+check "token cannot be generated: docker/.env unchanged"   env_unchanged
+check "token cannot be generated: MCP stacks not applied"  bash -c '! touched_stack compose.agentic.yml && ! touched_stack compose.webui.yml'
+seed_env
 
 # ── start-all.sh ──────────────────────────────────────────────────────────────
 echo "start-all.sh"
@@ -374,6 +452,41 @@ run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "n8n: no key file: start-all.sh keeps the .env line" bash -c 'grep -q "^N8N_ENCRYPTION_KEY=abc123" "$0"/docker/.env' "$REPO"
 check "n8n: no key file: start-all.sh still exits 0"       rc_is 0
 n8n_clean
+
+# MCP_AUTH_TOKEN (#174): a docker/.env that predates it must not send the MCP
+# servers into a restart loop; if it cannot be fixed, nothing is started.
+echo "start-all.sh MCP_AUTH_TOKEN"
+mcp_env 'FOO=1\n'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "no token in docker/.env: start-all exits 0"         rc_is 0
+check "no token: one is generated"                         token_generated
+check "no token: the other keys are untouched"             grep -q '^FOO=1$' "$REPO/docker/.env"
+check "no token: every stack was brought up after it"      stacks_saw_token
+check "no token: the MCP servers are recreated"            up_names '^compose.agentic.yml\|.*mcp-filesystem mcp-fetch mcp-browser'
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "token present: it is not rotated"                   token_kept
+check "token present: says it is already set"              out_has 'already set'
+check "token present: exits 0"                             rc_is 0
+mcp_env 'MCP_AUTH_TOKEN=\nFOO=1\n'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "empty token: replaced by a generated one"           token_generated
+check "empty token: still exactly one MCP_AUTH_TOKEN line" token_lines_is 1
+rm -f "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+check "no docker/.env: exits non-zero"                     rc_nonzero
+check "no docker/.env: says what is wrong, on stderr"      err_has 'MCP_AUTH_TOKEN is missing from .*docker/.env and could not be added'
+check "no docker/.env: says how to fix it"                 err_has 'init-secrets.sh --ensure-mcp-token'
+check "no docker/.env: no stack is touched"               bash -c '! [ -s "$STUB_COMPOSE_LOG" ]'
+check "no docker/.env: nothing is removed"                 bash -c '! grep -q "^docker rm" "$STUB_DOCKER_LOG"'
+check "no docker/.env: no loadout is activated"            no_post
+mcp_env 'FOO=1\n'
+cp "$REPO/docker/.env" "$WORK/env.before"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_OPENSSL_FAIL=1
+check "token cannot be generated: exits non-zero"          rc_nonzero
+check "token cannot be generated: docker/.env unchanged"   env_unchanged
+check "token cannot be generated: no stack is touched"     bash -c '! [ -s "$STUB_COMPOSE_LOG" ]'
+seed_env
 
 # ── deploy-phase03.sh ─────────────────────────────────────────────────────────
 echo "deploy-phase03.sh"
