@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { compileGrep, createReplayFilter, lastLogTimestamp, logTimestamp, splitMatches } from '../src/utils/logTail.js';
+import { compileGrep, createReplayFilter, lastLogTimestamp, logTimestamp, reconnectDelay, splitMatches } from '../src/utils/logTail.js';
 
 const L = (s, text = 'x') => `2026-11-29T10:00:${s}.123456789Z ${text}`;
 
@@ -69,4 +69,9 @@ test('matches are split out for highlighting, with the text untouched', () => {
   ]);
   // an empty match (a*) must not loop forever
   assert.ok(splitMatches('bbb', compileGrep('a*')).length >= 1);
+});
+
+test('reconnect delay backs off to 30 seconds', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 20].map(reconnectDelay), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  assert.equal(reconnectDelay(-1), 2000);
 });

@@ -136,8 +136,9 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #                            confirmation step, so it must not be a way around /loadouts
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
                         "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant")
-# DELETE /api/backup/{id} removes a backup run (as root, via a helper container).
-ADMIN_DELETE_PREFIXES = ("/api/backup",)
+# DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
+# DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.
+ADMIN_DELETE_PREFIXES = ("/api/backup", "/api/vectors/collections")
 
 # CSRF: no browser sends these, so requests without them are not browser traffic.
 CSRF_HEADER = "x-requested-with"
