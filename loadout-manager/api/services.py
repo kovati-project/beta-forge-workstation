@@ -574,8 +574,14 @@ def _release_log_stream() -> None:
 
 
 @router.get("/services/{name}/logs/stream")
-async def stream_logs(name: str, request: Request):
+async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
     """Stream logs for a service (SSE).
+
+    ``tail`` (optional, 0..MAX_LOG_LINES, else 400) replays only the last N lines
+    before following; ``tail=0`` is "new lines only". Without it the whole
+    container log is replayed first, as before. A caller that already loaded the
+    recent lines separately passes a small ``tail`` so the stream does not send
+    them all again.
 
     The Docker SDK generator blocks, so each chunk is pulled in a worker thread
     of a dedicated pool (one in flight per stream, so nothing buffers
@@ -584,6 +590,11 @@ async def stream_logs(name: str, request: Request):
     streams are open at once; more get 429.
     """
     from fastapi.responses import StreamingResponse
+
+    if tail is not None and (tail < 0 or tail > MAX_LOG_LINES):
+        raise HTTPException(status_code=400, detail=f"tail must be between 0 and {MAX_LOG_LINES}")
+    # only what the caller asked for: no tail argument means docker's own default (all)
+    log_opts = {"tail": tail} if tail is not None else {}
 
     if _open_log_streams >= MAX_LOG_STREAMS:
         raise HTTPException(status_code=429,
@@ -603,7 +614,7 @@ async def stream_logs(name: str, request: Request):
         job = None            # the concurrent future of the thread call in flight
         try:
             job = _log_stream_pool.submit(
-                lambda: container.logs(stream=True, follow=True, timestamps=True))
+                lambda: container.logs(stream=True, follow=True, timestamps=True, **log_opts))
             stream = await asyncio.wrap_future(job)
             job = None
             it = iter(stream)

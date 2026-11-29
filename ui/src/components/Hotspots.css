@@ -1,0 +1,128 @@
+.hs {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 18px;
+}
+
+.hs-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hs-heading {
+  font-size: 9px;
+  color: var(--text3);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.hs-note {
+  font-size: 9px;
+  color: var(--text3);
+}
+
+.hs-gpus {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hs-gpu {
+  display: grid;
+  grid-template-columns: 44px repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  align-items: center;
+  padding: 6px 8px;
+  background-color: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.hs-gpu-name {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.hs-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hs-cell-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 9px;
+}
+
+.hs-cell-label {
+  color: var(--text3);
+}
+
+.hs-cell-value {
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.hs-heatmap {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 2px;
+  padding: 6px;
+  background-color: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.hs-core {
+  aspect-ratio: 1;
+  border-radius: 1px;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  min-width: 0;
+}
+
+.hs-containers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hs-container {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 56px;
+  gap: 8px;
+  align-items: center;
+  font-size: 9px;
+}
+
+.hs-container-name {
+  color: var(--text2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hs-container-mem {
+  color: var(--text);
+  text-align: right;
+}
+
+@media (max-width: 1100px) {
+  .hs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 700px) {
+  .hs-gpu {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hs-gpu-name {
+    grid-column: 1 / -1;
+  }
+}
