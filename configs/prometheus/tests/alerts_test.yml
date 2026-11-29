@@ -240,3 +240,214 @@ tests:
       - eval_time: 15m
         alertname: ProfileServiceDown
         exp_alerts: []
+
+  # ── FR-06: FP8 huihui targets (loadout inference-huihui-fp8-dual) ─────────
+  # vllm-huihui-fp8 is profile_gated: stopped while another loadout is active it
+  # fires neither ServiceDown nor ProfileServiceDown; while its own loadout is
+  # active and it stays down for 10m, ProfileServiceDown fires.
+  - name: fp8_vllm_target_down_does_not_page_when_not_expected
+    interval: 1m
+    input_series:
+      - series: 'up{job="vllm-huihui-fp8", instance="vllm-huihui-fp8:8000", service="vllm-huihui-fp8", engine="vllm", profile_gated="true", gpus="1,2"}'
+        values: '0+0x20'
+      - series: 'loadout_service_expected{job="loadout-manager", instance="loadout-manager:8800", profile="inference-4gpu", service="vllm-4gpu"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ProfileServiceDown
+        exp_alerts: []
+
+  - name: fp8_vllm_target_down_pages_when_loadout_expects_it
+    interval: 1m
+    input_series:
+      - series: 'up{job="vllm-huihui-coder-fp8", instance="vllm-huihui-coder-fp8:8000", service="vllm-huihui-coder-fp8", engine="vllm", profile_gated="true", gpus="0,3"}'
+        values: '0+0x20'
+      - series: 'loadout_service_expected{job="loadout-manager", instance="loadout-manager:8800", profile="inference-huihui-fp8-dual", service="vllm-huihui-coder-fp8"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ProfileServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: service
+              profile: inference-huihui-fp8-dual
+              service: vllm-huihui-coder-fp8
+            exp_annotations:
+              summary: "Profile service vllm-huihui-coder-fp8 unavailable"
+              description: "vllm-huihui-coder-fp8 should be running for loadout profile inference-huihui-fp8-dual but has not answered a scrape for 10 minutes"
+
+  # ── FR-18: free-VRAM warning removed, KV-cache alert instead ──────────────
+  - name: low_free_vram_alone_does_not_warn
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_FB_FREE{gpu="0"}'
+        values: '1900+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GPUVRAMWarning
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GPUVRAMCritical
+        exp_alerts: []
+
+  - name: vllm_kv_cache_high_new_metric_name
+    interval: 1m
+    input_series:
+      - series: 'vllm:kv_cache_usage_perc{job="vllm-huihui-coder-fp8", instance="vllm-huihui-coder-fp8:8000", model_name="m", engine="0"}'
+        values: '0.97+0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: vLLMKVCacheHigh
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: vLLMKVCacheHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: inference
+              job: vllm-huihui-coder-fp8
+              instance: "vllm-huihui-coder-fp8:8000"
+              model_name: m
+            exp_annotations:
+              summary: "vLLM KV cache nearly full"
+              description: "vLLM KV cache 97% used on vllm-huihui-coder-fp8 (vllm-huihui-coder-fp8:8000, model m) for 10 minutes"
+
+  - name: vllm_kv_cache_high_old_metric_name
+    interval: 1m
+    input_series:
+      - series: 'vllm:gpu_cache_usage_perc{job="vllm-pair-a", instance="vllm-pair-a:8000", model_name="m", engine="0"}'
+        values: '0.99+0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: vLLMKVCacheHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: inference
+              job: vllm-pair-a
+              instance: "vllm-pair-a:8000"
+              model_name: m
+            exp_annotations:
+              summary: "vLLM KV cache nearly full"
+              description: "vLLM KV cache 99% used on vllm-pair-a (vllm-pair-a:8000, model m) for 10 minutes"
+
+  - name: vllm_kv_cache_quiet_at_moderate_use
+    interval: 1m
+    input_series:
+      - series: 'vllm:kv_cache_usage_perc{job="vllm-huihui-coder-fp8", instance="vllm-huihui-coder-fp8:8000", model_name="m", engine="0"}'
+        values: '0.32+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: vLLMKVCacheHigh
+        exp_alerts: []
+
+  # GPUPressure no longer flaps: brief dips below 95% do not reset it, and a
+  # short burst does not start it.
+  - name: gpu_pressure_ignores_short_dips
+    interval: 1m
+    input_series:
+      # 100% with a single 90% dip every 5 min: 10m average stays > 95
+      - series: 'DCGM_FI_DEV_GPU_UTIL{gpu="1"}'
+        values: '100 100 100 100 90 100 100 100 100 90 100 100 100 100 90 100 100 100 100 90 100 100 100 100 90 100 100 100 100 90 100 100 100 100 90'
+    alert_rule_test:
+      - eval_time: 33m
+        alertname: GPUPressure
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              component: training
+              gpu: "1"
+            exp_annotations:
+              summary: "GPU sustained high utilization"
+              description: "GPU 1 sustained > 95% average utilization for 30+ min (normal for training)"
+
+  # ── FR-17: no alert on normal full-load power draw ────────────────────────
+  # The A5500 sits at its 229-230 W cap under load; that must not page. A
+  # healthy loaded card (229 W, 100% util, 70 C, no XID) triggers no GPU alert.
+  - name: gpu_full_load_is_quiet
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_POWER_USAGE{gpu="0"}'
+        values: '229+0x40'
+      - series: 'DCGM_FI_DEV_GPU_UTIL{gpu="0"}'
+        values: '100+0x40'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="0"}'
+        values: '70+0x40'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0"}'
+        values: '0+0x40'
+      - series: 'DCGM_FI_DEV_FB_FREE{gpu="0"}'
+        values: '1900+0x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GPUHighPowerDraw
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GPUHighTemperature
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GPUCriticalTemperature
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GPUXidError
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GPUVRAMCritical
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: GPUHighPowerDraw
+        exp_alerts: []
+
+  # A hot card is the signal that matters (thermal throttling follows), and it
+  # fires after its `for`.
+  - name: gpu_high_temperature_fires
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="2"}'
+        values: '86+0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GPUHighTemperature
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GPUHighTemperature
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: gpu
+              gpu: "2"
+            exp_annotations:
+              summary: "GPU 2 high temperature"
+              description: "GPU 2 temperature 86°C exceeds 83°C threshold for 2 minutes"
+
+  # A new XID code fires once and resolves after 15 minutes; a stable value
+  # (including a stale non-zero one from earlier) does not keep paging.
+  - name: gpu_xid_error_fires_on_new_code_only
+    interval: 1m
+    input_series:
+      # gpu 0: 0 then Xid 79 appears at minute 10 and stays
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0"}'
+        values: '0x9 79+0x40'
+      # gpu 1: stale XID 43 from before the window, never changes
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="1"}'
+        values: '43+0x50'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GPUXidError
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: GPUXidError
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: gpu
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU 0 reported an XID error"
+              description: "GPU 0 reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+      - eval_time: 40m
+        alertname: GPUXidError
+        exp_alerts: []

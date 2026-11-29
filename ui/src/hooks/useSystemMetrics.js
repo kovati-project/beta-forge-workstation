@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 export function useSystemMetrics() {
   const [metrics, setMetrics] = useState(null);
@@ -16,7 +16,7 @@ export function useSystemMetrics() {
         } else {
           setError('API unreachable');
         }
-      } catch (err) {
+      } catch {
         setError('API unreachable');
       }
     };

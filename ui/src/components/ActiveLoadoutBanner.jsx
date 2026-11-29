@@ -32,10 +32,11 @@ export function ActiveLoadoutBanner() {
       try {
         const response = await fetch('/stop', { method: 'POST' });
         if (!response.ok) {
-          alert('Failed to stop services');
+          const body = await response.json().catch(() => null);
+          alert(`Failed to stop services${body?.detail ? `: ${body.detail}` : ''}`);
         }
       } catch (error) {
-        alert('Error stopping services');
+        alert(`Error stopping services: ${error.message}`);
       }
     }
   };
@@ -62,6 +63,10 @@ export function ActiveLoadoutBanner() {
     );
   }
 
+  const lastError = state.lastError ? (
+    <div className="loadout-error" role="alert">⚠ {state.lastError}</div>
+  ) : null;
+
   if (!state.activeProfile) {
     return (
       <div className="loadout-banner loadout-banner-empty">
@@ -69,6 +74,7 @@ export function ActiveLoadoutBanner() {
           <div className="loadout-empty-text">
             No active profile — select a loadout to begin
           </div>
+          {lastError}
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
             Go to Loadout
           </Btn>
@@ -97,6 +103,8 @@ export function ActiveLoadoutBanner() {
             </Tag>
           ))}
         </div>
+
+        {lastError}
 
         <div className="loadout-banner-buttons">
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>

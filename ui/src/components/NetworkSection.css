@@ -25,6 +25,15 @@
   margin-bottom: 8px;
 }
 
+.info-banner {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  color: var(--text2);
+  font-size: 9px;
+  margin-bottom: 8px;
+}
+
 .config-item {
   display: flex;
   justify-content: space-between;

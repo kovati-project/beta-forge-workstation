@@ -116,10 +116,13 @@ services:
     command:
       - '--path.procfs=/host/proc'
       - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
     healthcheck:
-      # the image ships busybox wget, not curl
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9100/metrics"]
+      # the image ships busybox wget, not curl. Probe `/` (landing page), not
+      # /metrics: --spider closes mid-stream and floods node-exporter's log
+      # with "broken pipe" errors (FR-15).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -158,7 +161,12 @@ services:
     ports:
       - "9093:9093"
     volumes:
-      - ../configs/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml
+      # The directory, read-only, not the single file: loadout-manager replaces
+      # alertmanager.yml by rename (PATCH /api/operations/alert-routing), and a
+      # single-file bind mount keeps showing the old inode after a rename.
+      # --config.file below still names the file; prometheus.yml and alerts.yml
+      # in the same directory are visible but unused here.
+      - ../configs/prometheus:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
     environment:
       # Bearer secret for the loadout-manager webhook (configs/prometheus/alertmanager.yml

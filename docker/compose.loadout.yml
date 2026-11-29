@@ -26,10 +26,21 @@ services:
         bind:
           create_host_path: false
       - ../loadout-manager:/app:ro
+      # Alertmanager routing (PATCH /api/operations/alert-routing, api/operations.py).
+      # Read-write on this one directory only, not on configs/. A directory, not
+      # the single file: the API replaces the file by rename so a reader never sees
+      # a half-written config, and a rename cannot cross a single-file bind mount.
+      # compose.monitoring.yml mounts the same directory into Alertmanager for the
+      # same reason (a file mount would keep pointing at the old inode).
+      - ../configs/prometheus:/configs/prometheus
       # Models tab: scan /data/models and /data/checkpoints for models already on
       # disk (read-only); /data/models/vllm stays writable for downloads/slots.
       - /data/models:/data/models:ro
       - /data/checkpoints:/data/checkpoints:ro
+      # Datasets tab file manager (DELETE /api/storage/file; allowlist is datasets/
+      # and outputs/ in api/storage.py): read-write. checkpoints stays read-only.
+      - /data/datasets:/data/datasets
+      - /data/outputs:/data/outputs
       - /data/models/vllm:/data/models/vllm
       # persisted active-profile state (LOADOUT_STATE_PATH default); lost on recreate without this
       - /data/loadout-manager:/data/loadout-manager
@@ -59,12 +70,13 @@ services:
       # services by container name and container port, like #87 does for Qdrant etc.
       - WHISPER_URL=http://whisper:8000
       - PIPER_URL=http://piper-openai:8000
-      # MCP servers (compose.agentic.yml) are on the ai-workstation network;
-      # reach them through their published ports on the host.
-      # Integration note: kept as #93 chose. api/mcp.py builds every server URL
-      # from one MCP_HOST plus a per-server port, so container names (mcp-fetch,
-      # mcp-browser, ...) would need a code change there; no other PR reaches MCP.
-      - MCP_HOST=host.docker.internal
+      # MCP servers (compose.agentic.yml) are on the ai-workstation network, so
+      # they are reached by container name ({name} = filesystem, browser,
+      # code-exec, fetch; api/mcp.py). mcp-fetch and mcp-code-exec are not
+      # published on the host (#138). They also need MCP_AUTH_TOKEN, which
+      # api/mcp.py reads from the mounted docker/.env on each probe, so a
+      # rotation does not require recreating this container.
+      - MCP_HOST=mcp-{name}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     deploy:

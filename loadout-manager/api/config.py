@@ -1,22 +1,30 @@
 """User-configurable settings API endpoints."""
 
-import asyncio
-import os
-from pathlib import Path
+import logging
 from typing import Dict, List
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 try:
-    from config import CONFIG_SCHEMA, CONFIG_SCHEMA_MAP
+    from config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 except ImportError:
-    from ..config import CONFIG_SCHEMA, CONFIG_SCHEMA_MAP
+    from ..config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 
 from . import secrets as secrets_api  # owns ENV_FILE
 from .envfile import read_env, set_env_values
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Services a setting can name in its `affects` list that are not in
+# config.COMPOSE_FILES (that map drives the service list and start/stop, so it
+# is left alone). A test checks every `affects` entry resolves to a file.
+_EXTRA_COMPOSE_FILES = {
+    "unsloth": "compose.training.yml",
+    "label-studio": "compose.training.yml",
+    "jupyterlab": "compose.training.yml",
+}
 
 MASKED = "••••••"
 
@@ -25,16 +33,30 @@ class UpdateConfigRequest(BaseModel):
     value: str
 
 
-async def _restart_services(service_names: List[str]):
+def _compose_file(service: str):
+    return COMPOSE_FILES.get(service) or _EXTRA_COMPOSE_FILES.get(service)
+
+
+async def _recreate_services(service_names: List[str]) -> List[Dict]:
+    """Recreate the affected services that are running, so they re-read docker/.env.
+
+    `docker compose restart` keeps the container's old environment, so it is not
+    used. Same pattern as secret rotation (api/secrets.py): a running service is
+    recreated with `up -d --force-recreate --no-deps`, the result is awaited and
+    its exit code checked. A stopped service (including a GPU or profile service
+    that is simply not in the active loadout) is NOT started; it reads the new
+    value whenever it is next started.
+    """
+    results = []
     for svc in service_names:
-        try:
-            await asyncio.create_subprocess_exec(
-                "docker", "compose", "restart", svc,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-        except Exception as e:
-            print(f"Failed to restart {svc}: {e}")
+        compose_file = _compose_file(svc)
+        if compose_file is None:
+            results.append({"service": svc, "status": "error",
+                            "detail": "no compose file known for this service"})
+            continue
+        results.append(await secrets_api._recreate_if_running(
+            compose_file, svc, SERVICE_PROFILES.get(svc)))
+    return results
 
 
 @router.get("/config")
@@ -57,12 +79,14 @@ async def get_config() -> Dict:
 
 
 @router.patch("/config/{key}")
-async def update_config(
-    key: str,
-    body: UpdateConfigRequest,
-    background_tasks: BackgroundTasks,
-) -> Dict:
-    """Update a single user-configurable setting."""
+async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
+    """Update a single user-configurable setting and apply it.
+
+    The value is written to docker/.env, then every affected service that is
+    running is recreated and the outcome awaited. If a recreate fails the value
+    is still saved (a later start picks it up) but the response is a 502 that
+    says which services did not pick it up, instead of claiming success.
+    """
     if key not in CONFIG_SCHEMA_MAP:
         raise HTTPException(status_code=400, detail=f"Unknown config key: {key}")
 
@@ -74,7 +98,14 @@ async def update_config(
         raise HTTPException(status_code=500, detail=f"Failed to update .env: {e}")
 
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
-    if affects:
-        background_tasks.add_task(_restart_services, affects)
+    services = await _recreate_services(affects) if affects else []
 
-    return {"status": "updated", "key": key, "affects": affects}
+    failed = [s for s in services if s["status"] == "error"]
+    if failed:
+        for s in failed:
+            logger.error("config %s: recreate %s failed: %s", key, s["service"], s.get("detail"))
+        raise HTTPException(status_code=502, detail=(
+            f"{key} was saved to docker/.env but not applied: "
+            + "; ".join(f"{s['service']}: {s.get('detail') or 'error'}" for s in failed)))
+
+    return {"status": "updated", "key": key, "affects": affects, "services": services}

@@ -109,7 +109,7 @@ export function APIKeysSection() {
               keys.map((key) => (
                 <tr key={key.name}>
                   <td className="key-name">{key.name}</td>
-                  <td>{key.scope}</td>
+                  <td>{key.scope || '—'}</td>
                   <td>{key.created}</td>
                   <td>{key.last_used || '—'}</td>
                   <td>
