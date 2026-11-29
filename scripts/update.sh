@@ -26,6 +26,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
+source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -113,11 +114,9 @@ if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
 fi
 
 # ── 4. Pre-flight: n8n key cleanup ───────────────────────────────────────────
-if grep -q "^N8N_ENCRYPTION_KEY=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
-    log "Removing stale N8N_ENCRYPTION_KEY from docker/.env..."
-    sed -i '/^N8N_ENCRYPTION_KEY=/d' "$REPO_ROOT/docker/.env"
-    rm -f /data/n8n/config
-fi
+# Drops a leftover N8N_ENCRYPTION_KEY line, but never deletes n8n's own key
+# file /data/n8n/config (the only copy of the key its credentials use; #134).
+n8n_retire_env_key "$REPO_ROOT/docker/.env"
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
 if $UI_CHANGED || $PYTHON_CHANGED; then

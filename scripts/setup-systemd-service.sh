@@ -54,6 +54,19 @@ fi
 log_step "All scripts found"
 echo ""
 
+# One ExecStop per stack. Every compose file is its own project (`name:` at the
+# top of the file), so they must NOT be merged into a single `down`: that
+# collapses to one project (ai-storage) and stops only the storage stack (#134).
+# `--profile '*'` also stops the services behind profiles (vLLM, Kohya, ComfyUI).
+# The `-` prefix keeps one failing stack from skipping the ones after it.
+# Reverse of the start order; configs/systemd/ai-workstation.service is the same
+# list (scripts/tests/test-script-defects.sh checks both).
+EXEC_STOP=""
+for stack in webui agentic codegen voice training studio inference loadout caddy auth monitoring storage; do
+    EXEC_STOP+="ExecStop=-docker compose -f $PROJECT_DIR/docker/compose.$stack.yml --profile '*' down"$'\n'
+done
+EXEC_STOP="${EXEC_STOP%$'\n'}"
+
 # Create systemd service for startup
 log_step "Creating systemd service: ai-workstation.service"
 
@@ -70,18 +83,9 @@ RemainAfterExit=yes
 User=$USER_NAME
 WorkingDirectory=$PROJECT_DIR
 ExecStart=$PROJECT_DIR/scripts/start-all.sh
-ExecStop=docker compose -f $PROJECT_DIR/docker/compose.webui.yml \\
-                        -f $PROJECT_DIR/docker/compose.agentic.yml \\
-                        -f $PROJECT_DIR/docker/compose.codegen.yml \\
-                        -f $PROJECT_DIR/docker/compose.voice.yml \\
-                        -f $PROJECT_DIR/docker/compose.training.yml \\
-                        -f $PROJECT_DIR/docker/compose.inference.yml \\
-                        -f $PROJECT_DIR/docker/compose.loadout.yml \\
-                        -f $PROJECT_DIR/docker/compose.auth.yml \\
-                        -f $PROJECT_DIR/docker/compose.monitoring.yml \\
-                        -f $PROJECT_DIR/docker/compose.storage.yml down
+${EXEC_STOP}
 TimeoutStartSec=600
-TimeoutStopSec=120
+TimeoutStopSec=300
 StandardOutput=journal
 StandardError=journal
 
