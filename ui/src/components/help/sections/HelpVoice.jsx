@@ -19,7 +19,7 @@ export function HelpVoice() {
           </ul>
           <p>Go to <span className="help-code">/#/tools</span> → Voice I/O group and start both services if the status indicators on the Voice page show them as offline.</p>
           <div className="help-tip">
-            <strong>Tip:</strong> Whisper uses the GPU for inference. Ensure a loadout with at least one free GPU is active — Whisper works on GPU 0 even while <span className="help-code">inference-pair-a</span> is active (since pair-a uses GPU 0+3 but Whisper can share GPU 0 via time-slicing).
+            <strong>Tip:</strong> Whisper uses the GPU for inference. Ensure a loadout with at least one free GPU is active — Whisper runs on GPU 2 by default (<span className="help-code">WHISPER_GPU</span>), which has room under <span className="help-code">inference-4gpu</span> and the Huihui loadouts. Loadouts that leave under 2 GB free on that GPU (for example <span className="help-code">inference-pair-b</span>) need whisper stopped or moved to another GPU.
           </div>
         </div>
       </Panel>

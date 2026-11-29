@@ -112,6 +112,7 @@ export function MCPServersSection() {
       await loadServices();
     } catch (error) {
       console.error('Toggle failed:', error);
+      alert(`Failed to ${currentStatus === 'stopped' ? 'start' : 'stop'} ${name}: ${error.message}`);
     } finally {
       setToggling(null);
     }

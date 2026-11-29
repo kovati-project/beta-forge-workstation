@@ -1,0 +1,443 @@
+"""Outbound alert notifications: email and an authenticated webhook.
+
+Alertmanager already posts every notification to ``POST /api/alerts/webhook``
+(api/alerts.py), which records it in the in-app history. This module forwards the
+same notifications OFF the box. Nothing is enabled by default: each channel is
+off until its environment variables are set (see docs/runbooks/alert-notifications.md).
+
+Why here and not as Alertmanager receivers: Alertmanager cannot read environment
+variables or include a receiver conditionally, so an env-driven receiver means
+rewriting alertmanager.yml at container start. That fights the PATCH
+/api/operations/alert-routing endpoint (it rewrites the file without comments and
+reloads, but a rendered copy would not change) and needs YAML built in shell from
+operator-supplied strings. Forwarding here keeps alertmanager.yml static and the
+routing editable, and the whole path is covered by tests with stubbed SMTP/HTTP.
+Alertmanager still decides grouping, repeat_interval and send_resolved; this module
+sends once per notification Alertmanager delivers.
+
+Channels (all settings are process environment; a secret may instead be given as
+``<NAME>_FILE``, the path of a file holding it, which wins over ``<NAME>``):
+
+  webhook   ALERT_WEBHOOK_URL            http(s) endpoint, receives a POST (secret: ntfy topics
+                                         and similar are the only access control)
+            ALERT_WEBHOOK_BEARER_TOKEN   -> ``Authorization: Bearer <token>``
+            ALERT_WEBHOOK_BASIC_USER / ALERT_WEBHOOK_BASIC_PASSWORD -> HTTP Basic
+            ALERT_WEBHOOK_FORMAT         ``json`` (default: Alertmanager's webhook JSON) or
+                                         ``text`` (plain message plus Title/Priority/Tags
+                                         headers, what ntfy renders nicely)
+  email     ALERT_EMAIL_TO               comma-separated recipients
+            ALERT_SMTP_HOST, ALERT_SMTP_PORT (default 587)
+            ALERT_SMTP_SECURITY          ``starttls`` (default), ``ssl`` or ``none``
+            ALERT_SMTP_USER / ALERT_SMTP_PASSWORD   optional login (never without TLS)
+            ALERT_EMAIL_FROM             default: the SMTP user, else alerts@<this host>
+  both      ALERT_NOTIFY_MIN_SEVERITY    info | warning (default) | critical
+            ALERT_NOTIFY_RESOLVED        true (default) | false
+
+Secrets are never logged and never returned by the API; failures are reported by
+exception class and HTTP status only, because httpx and smtplib messages can
+contain the URL or the server banner.
+"""
+
+import asyncio
+import base64
+import logging
+import os
+import smtplib
+import socket
+import ssl
+import time
+from datetime import datetime, timezone
+from email.message import EmailMessage
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import APIRouter, HTTPException
+
+from .activity import log_event
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+SEVERITY_RANK = {"info": 0, "warning": 1, "critical": 2}
+_TRUE = {"1", "true", "yes", "on"}
+
+HTTP_TIMEOUT_S = 10.0
+SMTP_TIMEOUT_S = 15.0
+# Delivery attempts per notification and the pause before attempts 2 and 3.
+ATTEMPTS = 3
+BACKOFF_S = (2.0, 10.0)
+
+# name -> {"ok": bool, "at": iso8601, "error": str | None}; last delivery result
+# per channel, for GET /api/alerts/channels. Held in memory only.
+_last: Dict[str, Dict[str, Any]] = {}
+# Strong references so fire-and-forget delivery tasks are not garbage collected.
+_tasks: set = set()
+# Replaceable in tests so retries cost nothing.
+_sleep = asyncio.sleep
+
+
+# ── configuration ────────────────────────────────────────────────────────────
+
+class ConfigError(Exception):
+    """A channel is configured but unusable; the message never contains a secret."""
+
+
+def _env(name: str) -> str:
+    return (os.environ.get(name) or "").strip()
+
+
+def _secret(name: str) -> str:
+    """``<name>_FILE`` (a path) wins over ``<name>``. Raises ConfigError if the
+    file cannot be read, so a typo disables the channel loudly instead of
+    sending without credentials."""
+    path = _env(name + "_FILE")
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError as e:
+            raise ConfigError(f"{name}_FILE is not readable ({type(e).__name__})")
+    return _env(name)
+
+
+def min_severity() -> str:
+    raw = _env("ALERT_NOTIFY_MIN_SEVERITY").lower() or "warning"
+    if raw not in SEVERITY_RANK:
+        logger.warning("Ignoring invalid ALERT_NOTIFY_MIN_SEVERITY=%r; using warning", raw)
+        return "warning"
+    return raw
+
+
+def send_resolved() -> bool:
+    raw = _env("ALERT_NOTIFY_RESOLVED").lower()
+    return True if not raw else raw in _TRUE
+
+
+def webhook_config() -> Optional[Dict[str, Any]]:
+    """None when the webhook channel is off; a dict when on; ConfigError when
+    it is half-configured."""
+    url = _secret("ALERT_WEBHOOK_URL")
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ConfigError("ALERT_WEBHOOK_URL is not an http(s):// URL")
+    token = _secret("ALERT_WEBHOOK_BEARER_TOKEN")
+    user = _env("ALERT_WEBHOOK_BASIC_USER")
+    password = _secret("ALERT_WEBHOOK_BASIC_PASSWORD")
+    if token and (user or password):
+        raise ConfigError("set either ALERT_WEBHOOK_BEARER_TOKEN or ALERT_WEBHOOK_BASIC_USER/PASSWORD, not both")
+    if bool(user) != bool(password):
+        raise ConfigError("ALERT_WEBHOOK_BASIC_USER and ALERT_WEBHOOK_BASIC_PASSWORD must be set together")
+    fmt = (_env("ALERT_WEBHOOK_FORMAT") or "json").lower()
+    if fmt not in ("json", "text"):
+        raise ConfigError("ALERT_WEBHOOK_FORMAT must be json or text")
+    auth = "bearer" if token else "basic" if user else "none"
+    if auth != "none" and parts.scheme == "http":
+        # Credentials are still sent (the operator may be on a private network);
+        # the status endpoint shows the scheme so it is visible.
+        logger.warning("Alert webhook sends %s credentials over plain http", auth)
+    return {"url": url, "host": parts.hostname, "scheme": parts.scheme,
+            "token": token, "user": user, "password": password, "auth": auth, "format": fmt}
+
+
+def email_config() -> Optional[Dict[str, Any]]:
+    to = [a.strip() for a in _env("ALERT_EMAIL_TO").split(",") if a.strip()]
+    host = _env("ALERT_SMTP_HOST")
+    if not to and not host:
+        return None
+    if not to or not host:
+        raise ConfigError("ALERT_EMAIL_TO and ALERT_SMTP_HOST must both be set")
+    for addr in to:
+        if "@" not in addr or any(c in addr for c in "\r\n<> "):
+            raise ConfigError("ALERT_EMAIL_TO contains an invalid address")
+    security = (_env("ALERT_SMTP_SECURITY") or "starttls").lower()
+    if security not in ("starttls", "ssl", "none"):
+        raise ConfigError("ALERT_SMTP_SECURITY must be starttls, ssl or none")
+    port_raw = _env("ALERT_SMTP_PORT")
+    try:
+        port = int(port_raw) if port_raw else (465 if security == "ssl" else 587)
+    except ValueError:
+        raise ConfigError("ALERT_SMTP_PORT is not a number")
+    user = _env("ALERT_SMTP_USER")
+    password = _secret("ALERT_SMTP_PASSWORD")
+    if bool(user) != bool(password):
+        raise ConfigError("ALERT_SMTP_USER and ALERT_SMTP_PASSWORD must be set together")
+    if user and security == "none":
+        raise ConfigError("refusing to send SMTP credentials without TLS (ALERT_SMTP_SECURITY=none)")
+    sender = _env("ALERT_EMAIL_FROM") or (user if "@" in user else f"alerts@{socket.gethostname()}")
+    if any(c in sender for c in "\r\n"):
+        raise ConfigError("ALERT_EMAIL_FROM is invalid")
+    return {"to": to, "host": host, "port": port, "security": security,
+            "user": user, "password": password, "from": sender}
+
+
+def channel_states() -> Dict[str, Dict[str, Any]]:
+    """Public view of both channels (no secrets): enabled, why not, last result."""
+    states: Dict[str, Dict[str, Any]] = {}
+    for name, loader in (("webhook", webhook_config), ("email", email_config)):
+        try:
+            cfg = loader()
+            error = None
+        except ConfigError as e:
+            cfg, error = None, str(e)
+        state: Dict[str, Any] = {"enabled": cfg is not None, "error": error,
+                                 "last_result": _last.get(name)}
+        if cfg is not None and name == "webhook":
+            state.update(host=cfg["host"], scheme=cfg["scheme"], auth=cfg["auth"], format=cfg["format"])
+        if cfg is not None and name == "email":
+            state.update(recipients=len(cfg["to"]), smtp_host=cfg["host"], port=cfg["port"],
+                         security=cfg["security"], auth=bool(cfg["user"]))
+        states[name] = state
+    return states
+
+
+# ── message construction ─────────────────────────────────────────────────────
+
+def _clean(text: str, limit: int = 200) -> str:
+    """One line, no control characters (safe in an email Subject or HTTP header)."""
+    out = "".join(c if c.isprintable() else " " for c in str(text))
+    return " ".join(out.split())[:limit]
+
+
+def select_alerts(payload: Dict[str, Any], *, force: bool = False) -> List[Dict[str, Any]]:
+    """Alerts in a notification that should leave the box, per the severity floor
+    and the resolved switch. ``force`` (the test message) skips both."""
+    floor = SEVERITY_RANK[min_severity()]
+    resolved_ok = send_resolved()
+    keep = []
+    for alert in payload.get("alerts") or []:
+        if force:
+            keep.append(alert)
+            continue
+        severity = (alert.get("labels") or {}).get("severity", "info")
+        if SEVERITY_RANK.get(severity, 0) < floor:
+            continue
+        if alert.get("status") == "resolved" and not resolved_ok:
+            continue
+        keep.append(alert)
+    return keep
+
+
+def _top_severity(alerts: List[Dict[str, Any]]) -> str:
+    return max(((a.get("labels") or {}).get("severity", "info") for a in alerts),
+               key=lambda s: SEVERITY_RANK.get(s, 0), default="info")
+
+
+def build_title(alerts: List[Dict[str, Any]]) -> str:
+    firing = [a for a in alerts if a.get("status") != "resolved"]
+    state = "FIRING" if firing else "RESOLVED"
+    names = sorted({(a.get("labels") or {}).get("alertname", "alert") for a in alerts})
+    return _clean(f"[{state}:{len(alerts)}] {', '.join(names)}", 150)
+
+
+def build_text(alerts: List[Dict[str, Any]]) -> str:
+    lines = []
+    for a in alerts:
+        labels, ann = a.get("labels") or {}, a.get("annotations") or {}
+        head = f"{'RESOLVED' if a.get('status') == 'resolved' else 'FIRING'} " \
+               f"{labels.get('severity', 'info')}: {labels.get('alertname', 'alert')}"
+        where = labels.get("gpu") and f" (gpu {labels['gpu']})" or labels.get("instance") and f" ({labels['instance']})" or ""
+        lines.append(_clean(head + where, 300))
+        detail = ann.get("description") or ann.get("summary")
+        if detail:
+            lines.append("  " + _clean(detail, 500))
+    return "\n".join(lines)
+
+
+def build_json(payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    body = dict(payload)
+    body["alerts"] = alerts
+    body["status"] = "firing" if any(a.get("status") != "resolved" for a in alerts) else "resolved"
+    return body
+
+
+# ── senders ──────────────────────────────────────────────────────────────────
+
+class _Retryable(Exception):
+    """Transient failure (5xx, 429, connection trouble). The text is only a class
+    name or a status code, so it is safe to log and return."""
+
+
+class _Permanent(Exception):
+    """Retrying cannot help (4xx, SMTP 5xx, bad credentials). Same text rule."""
+
+
+async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> None:
+    headers: Dict[str, str] = {}
+    kwargs: Dict[str, Any]
+    if cfg["format"] == "text":
+        priority = {"critical": "5", "warning": "3"}.get(_top_severity(alerts), "2")
+        headers.update({"Title": build_title(alerts).encode("ascii", "replace").decode(),
+                        "Priority": priority, "Content-Type": "text/plain; charset=utf-8"})
+        kwargs = {"content": build_text(alerts).encode("utf-8")}
+    else:
+        kwargs = {"json": build_json(payload, alerts)}
+    if cfg["auth"] == "bearer":
+        headers["Authorization"] = f"Bearer {cfg['token']}"
+    elif cfg["auth"] == "basic":
+        raw = base64.b64encode(f"{cfg['user']}:{cfg['password']}".encode("utf-8")).decode()
+        headers["Authorization"] = f"Basic {raw}"
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False) as client:
+        resp = await client.post(cfg["url"], headers=headers, **kwargs)
+    if resp.status_code >= 500 or resp.status_code in (408, 429):
+        raise _Retryable(f"HTTP {resp.status_code}")
+    if not 200 <= resp.status_code < 300:
+        raise _Permanent(f"HTTP {resp.status_code}")
+
+
+def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str) -> None:
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = cfg["from"]
+    msg["To"] = ", ".join(cfg["to"])
+    msg.set_content(body)
+    ctx = ssl.create_default_context()
+    if cfg["security"] == "ssl":
+        smtp: smtplib.SMTP = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S, context=ctx)
+    else:
+        smtp = smtplib.SMTP(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S)
+    with smtp:
+        if cfg["security"] == "starttls":
+            smtp.starttls(context=ctx)
+        if cfg["user"]:
+            smtp.login(cfg["user"], cfg["password"])
+        smtp.send_message(msg)
+
+
+async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]]) -> None:
+    try:
+        await asyncio.to_thread(_send_email_blocking, cfg, build_title(alerts), build_text(alerts))
+    except smtplib.SMTPServerDisconnected as e:
+        raise _Retryable(type(e).__name__)
+    except smtplib.SMTPResponseException as e:     # before OSError: SMTPException is an OSError
+        if 400 <= e.smtp_code < 500:
+            raise _Retryable(f"SMTP {e.smtp_code}")
+        raise _Permanent(f"SMTP {e.smtp_code}")
+    except smtplib.SMTPException as e:            # e.g. every recipient refused
+        raise _Permanent(type(e).__name__)
+    except (OSError, TimeoutError) as e:          # connection refused, DNS, timeout, TLS
+        raise _Retryable(type(e).__name__)
+
+
+async def _deliver_one(send, attempts: int) -> Dict[str, Any]:
+    error = "unknown"
+    for attempt in range(attempts):
+        try:
+            await send()
+            return {"ok": True, "at": _now(), "error": None}
+        except _Permanent as e:
+            error = str(e)
+            break
+        except _Retryable as e:
+            error = str(e)
+        except httpx.TransportError as e:   # connect/read timeout, DNS, TLS handshake
+            error = type(e).__name__        # never str(e): it can contain the URL
+        except Exception as e:
+            error = type(e).__name__
+            break
+        if attempt + 1 < attempts:
+            await _sleep(BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)])
+    return {"ok": False, "at": _now(), "error": error}
+
+
+def _now() -> str:
+    return datetime.fromtimestamp(time.time(), timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+async def deliver(payload: Dict[str, Any], *, force: bool = False,
+                  attempts: int = ATTEMPTS) -> Dict[str, Dict[str, Any]]:
+    """Send one Alertmanager notification to every enabled channel.
+
+    Returns {channel: {"ok", "at", "error"}} for the channels that were tried
+    (empty when nothing is enabled or no alert passes the filters). Never raises:
+    a notification failure must not turn into a failed Alertmanager webhook call.
+    """
+    results: Dict[str, Dict[str, Any]] = {}
+    try:
+        alerts = select_alerts(payload, force=force)
+        if not alerts:
+            return results
+        jobs = []
+        for name, loader, make in (
+            ("webhook", webhook_config, lambda cfg: (lambda: _post_webhook(cfg, payload, alerts))),
+            ("email", email_config, lambda cfg: (lambda: _send_email(cfg, alerts))),
+        ):
+            try:
+                cfg = loader()
+            except ConfigError as e:
+                results[name] = {"ok": False, "at": _now(), "error": f"not configured: {e}"}
+                _last[name] = results[name]
+                continue
+            if cfg is not None:
+                jobs.append((name, make(cfg)))
+        outcomes = await asyncio.gather(*(_deliver_one(send, attempts) for n, send in jobs))
+        for (name, _), outcome in zip(jobs, outcomes):
+            results[name] = _last[name] = outcome
+            if not outcome["ok"]:
+                logger.warning("Alert notification via %s failed: %s", name, outcome["error"])
+                log_event("alert_notify", f"{name} notification failed: {outcome['error']}")
+    except Exception as e:  # defensive: the contract above
+        logger.warning("Alert notification dispatch failed: %s", type(e).__name__)
+    return results
+
+
+def _any_channel_configured() -> bool:
+    """True when at least one channel is on or half-configured (deliver() then
+    records the configuration error instead of staying silent)."""
+    for loader in (webhook_config, email_config):
+        try:
+            if loader() is not None:
+                return True
+        except ConfigError:
+            return True
+    return False
+
+
+def schedule(payload: Dict[str, Any]) -> None:
+    """Fire-and-forget deliver(), so Alertmanager's webhook call returns at once.
+    Does nothing when no channel is configured (the default)."""
+    if not _any_channel_configured():
+        return
+    task = asyncio.get_running_loop().create_task(deliver(payload))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+# ── routes ───────────────────────────────────────────────────────────────────
+
+@router.get("/alerts/channels")
+async def get_channels() -> Dict[str, Any]:
+    """Which off-box notification channels are enabled, and how the last delivery
+    went. Settings only; no URL path, token or password is returned."""
+    return {"min_severity": min_severity(), "send_resolved": send_resolved(),
+            "channels": channel_states()}
+
+
+@router.post("/alerts/channels/test")
+async def test_channels() -> Dict[str, Any]:
+    """Send a test notification to every enabled channel (one attempt, so a
+    failure is reported here instead of being retried in the background)."""
+    now = _now()
+    payload = {
+        "version": "4", "groupKey": "test", "status": "firing", "receiver": "test",
+        "groupLabels": {"alertname": "TestNotification"},
+        "commonLabels": {"alertname": "TestNotification", "severity": "warning"},
+        "commonAnnotations": {}, "externalURL": "",
+        "alerts": [{
+            "status": "firing",
+            "labels": {"alertname": "TestNotification", "severity": "warning", "component": "test"},
+            "annotations": {"summary": "Test notification from the Loadout Manager",
+                            "description": "If you can read this, this channel works."},
+            "startsAt": now, "endsAt": "0001-01-01T00:00:00Z", "generatorURL": "", "fingerprint": "test",
+        }],
+    }
+    results = await deliver(payload, force=True, attempts=1)
+    if not results:
+        raise HTTPException(status_code=409, detail="No notification channel is configured "
+                            "(see docs/runbooks/alert-notifications.md)")
+    log_event("alert_notify", "test notification sent: " + ", ".join(
+        f"{n} {'ok' if r['ok'] else 'failed'}" for n, r in results.items()))
+    return {"results": results}

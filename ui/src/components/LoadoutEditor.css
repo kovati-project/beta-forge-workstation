@@ -1,0 +1,105 @@
+.loadout-editor-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 16px;
+}
+
+.loadout-editor {
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  padding: 16px;
+  width: min(560px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.loadout-editor-title {
+  font-size: 12px;
+  color: var(--cyan);
+}
+
+.le-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--text2);
+  flex: 1;
+}
+
+.le-field input,
+.le-field select,
+.la-settings input,
+.la-settings select,
+.la-input textarea {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: 3px;
+  padding: 5px 7px;
+}
+
+.le-row {
+  display: flex;
+  gap: 10px;
+}
+
+.le-group {
+  margin-top: 4px;
+}
+
+.le-services {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.le-service {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.le-service.on {
+  border-color: var(--cyan);
+  background: var(--cyan-dim);
+}
+
+.le-muted {
+  font-size: 9px;
+  color: var(--text3);
+}
+
+.le-error {
+  color: var(--red);
+  background: var(--red-dim);
+  border-radius: 3px;
+  padding: 6px 8px;
+  font-size: 10px;
+  white-space: pre-wrap;
+  font-family: var(--mono);
+}
+
+.le-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

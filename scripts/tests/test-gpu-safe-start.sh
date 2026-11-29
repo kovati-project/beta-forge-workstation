@@ -73,7 +73,10 @@ mkdir -p "$STUB"
 # docker stub. Knobs (env):
 #   STUB_CONTAINERS="a b"   containers that exist (`docker ps -a`)
 #   STUB_RUNNING="a b"      containers that are running (`docker ps`)
+#   STUB_RUNNING_HASH / STUB_WANT_HASH  compose config-hash label of the running
+#                           container / `config --hash` answer (default both h1)
 #   STUB_KOHYA_IMAGE=ref    image reported for the kohya container
+#   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
 #   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
@@ -85,14 +88,18 @@ echo "docker $*" >> "$STUB_DOCKER_LOG"
 case "$1" in
   info|login) exit 0 ;;
   rm) exit 0 ;;
+  start) [ " ${STUB_START_FAIL:-} " = " $2 " ] && exit 1; exit 0 ;;
   ps)
     if [[ " $* " == *" -a "* ]]; then for c in ${STUB_CONTAINERS:-}; do echo "$c"; done
     else for c in ${STUB_RUNNING:-}; do echo "$c"; done; fi ;;
   inspect)
-    name=$2
+    # the container name is the argument that is not --format or its value
+    allargs="$*"; shift; name=""
+    while [ $# -gt 0 ]; do case "$1" in --format) shift 2 ;; *) name=$1; shift ;; esac; done
     case " ${STUB_CONTAINERS:-} ${STUB_RUNNING:-} authentik " in *" $name "*) ;; *) echo "Error: No such object: $name" >&2; exit 1 ;; esac
-    case "$*" in
+    case "$allargs" in
       *State.Health*) echo healthy ;;
+      *config-hash*) echo "${STUB_RUNNING_HASH:-h1}" ;;
       *Labels*) echo ai-inference ;;
       *Config.Image*)
         case "$name" in
@@ -123,7 +130,9 @@ case "$1" in
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
-    if [ "$verb" = config ]; then
+    if [ "$verb" = config ] && [ "${1:-}" = --hash ]; then
+      echo "$2 ${STUB_WANT_HASH:-h1}"
+    elif [ "$verb" = config ]; then
       awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{gsub(/[: ]/,"");print}' "$file"
     fi ;;
   *) exit 0 ;;
@@ -427,8 +436,28 @@ run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui 
 check "loadout already running: it is not re-activated"    no_post
 check "loadout already running: says so"                   out_has 'already running'
 
+# Partly running (vllm-embed exited, the model is healthy): the healthy part must
+# not be touched, so no whole-profile activation. Only the stopped container that
+# exists is started, by name, with `docker start` (its own config).
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
+    STUB_RUNNING="vllm-huihui vllm-huihui-coder"
+check "partly running: not re-activated"                   no_post
+check "partly running: starts only the stopped container"  bash -c 'grep -Fxq "docker start vllm-embed" "$STUB_DOCKER_LOG" && [ "$(grep -c "^docker start" "$STUB_DOCKER_LOG")" = 1 ]'
+check "partly running: nothing removed or recreated"       bash -c '! grep -Eq "^docker (rm|stop|restart|kill)" "$STUB_DOCKER_LOG" && ! gpu_up_issued'
+check "partly running: exits 0 and says what it did"       bash -c '[ "$RC" = 0 ] && grep -q "partly running" "$WORK/out"'
+
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vllm-huihui"
-check "loadout partly running: it is re-activated"         posted inference-huihui-4gpu
+check "partly running, no container for the rest: not re-activated" no_post
+check "partly running, no container for the rest: exits non-zero"   rc_nonzero
+check "partly running, no container for the rest: points at /activate" err_has 'POST .*/activate/inference-huihui-4gpu'
+
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
+    STUB_RUNNING="vllm-huihui vllm-huihui-coder" STUB_START_FAIL=vllm-embed
+check "docker start fails: not re-activated, exits non-zero" bash -c '! [ -s "$STUB_CURL_LOG" ] && [ "$RC" != 0 ]'
+
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" STUB_RUNNING=""
+check "nothing of the loadout running (boot): activated"   posted inference-huihui-4gpu
+check "nothing running: no docker start"                   bash -c '! grep -q "^docker start" "$STUB_DOCKER_LOG"'
 
 echo '{"active_profile": "training-lora-image", "last_switched": 1.5, "running_services": ["kohya", "label-studio"]}' \
     > "$WORK/state.json"
@@ -571,6 +600,14 @@ run deploy-phase03.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu
 check "4gpu already serving: exits 0"                      rc_is 0
 check "4gpu already serving: nothing recreated or removed" bash -c '! positional up | grep -q . && ! grep -q "^docker rm" "$STUB_DOCKER_LOG"'
 
+check "4gpu already serving, config unchanged: no warning" bash -c '! grep -q WARNING "$WORK/err"'
+
+run deploy-phase03.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed" \
+    STUB_RUNNING_HASH=old STUB_WANT_HASH=new
+check "stale running service: exits 0"                     rc_is 0
+check "stale running service: warns for both, with the command" bash -c '[ "$(grep -c "WARNING: vllm-.* older compose config" "$WORK/err")" = 2 ] && grep -q "compose.inference.yml up -d vllm-4gpu" "$WORK/err"'
+check "stale running service: still not recreated or removed" bash -c '! positional up | grep -q . && ! grep -q "^docker rm" "$STUB_DOCKER_LOG"'
+
 run deploy-phase03.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="vllm-pair-a" STUB_RUNNING=""
 check "stopped pair A shell is cleaned up"                 bash -c 'grep -q "^docker rm -f vllm-pair-a" "$STUB_DOCKER_LOG"'
 
@@ -622,6 +659,23 @@ check "PHASE07_FORCE_JUPYTERLAB=1 starts it anyway"        jupyter_named
 run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed jupyterlab" STUB_RUNNING="vllm-4gpu vllm-embed jupyterlab"
 check "jupyterlab already running: not recreated"          bash -c '! jupyter_named'
 check "jupyterlab already running: says it is left as is"  out_has 'already running'
+
+# ── container_running under pipefail ──────────────────────────────────────────
+# `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger
+# than the pipe buffer, so a running container looked stopped.
+echo "container_running"
+cr() {
+    bash -c '
+        set -o pipefail
+        source "$1/scripts/lib/loadout-state.sh"
+        docker() { echo "$STUB_FIRST"; seq 1 40000; }
+        container_running "$2"
+    ' _ "$REPO" "$1"
+}
+export REPO; export -f cr
+check "found even with output larger than the pipe buffer" env STUB_FIRST=vllm-4gpu bash -c 'cr vllm-4gpu'
+check "absent name is not found"                           bash -c '! STUB_FIRST=vllm-4gpu cr vllm-embed'
+check "a name that is only a substring/regex is not found" bash -c '! STUB_FIRST=vllm-4gpu cr "vllm-.gpu"'
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

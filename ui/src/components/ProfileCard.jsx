@@ -62,7 +62,7 @@ function VramCheck({ profile, gpuMap }) {
   );
 }
 
-export function ProfileCard({ profile, isActive, isIncompatible, onActivate, switching }) {
+export function ProfileCard({ profile, isActive, isIncompatible, onActivate, onEdit, onDelete, switching }) {
   const { state } = useApp();
 
   // Build GPU map from current status
@@ -95,7 +95,10 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, swi
       {isIncompatible && <div className="profile-badge lock">🔒</div>}
 
       <div className="profile-header">
-        <div className="profile-name">{profile.name}</div>
+        <div className="profile-name">
+          {profile.name}
+          {profile.custom && <span className="profile-custom-tag">custom</span>}
+        </div>
         <div className="profile-description">{profile.description}</div>
       </div>
 
@@ -118,6 +121,15 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, swi
       >
         {isActive ? '✓ Active' : 'Activate'}
       </Btn>
+
+      {profile.custom && (
+        <div className="profile-custom-actions">
+          <Btn variant="gray" size="sm" disabled={isActive || switching}
+               onClick={() => onEdit?.(profile)}>Edit</Btn>
+          <Btn variant="gray" size="sm" disabled={isActive || switching}
+               onClick={() => onDelete?.(profile)}>Delete</Btn>
+        </div>
+      )}
 
       {isIncompatible && (
         <div className="incompatible-tooltip">

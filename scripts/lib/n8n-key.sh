@@ -51,7 +51,13 @@ n8n_retire_env_key() {
         echo "[!] Could not back up $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
         return 0
     fi
-    sed -i '/^N8N_ENCRYPTION_KEY=/d' "$env_file"
+    # Rewrite in place (keep the inode): docker/.env is bind-mounted as a single
+    # file into loadout-manager, and `sed -i` would leave it reading the old one.
+    local tmp
+    tmp=$(mktemp) || return 0
+    grep -v '^N8N_ENCRYPTION_KEY=' "$env_file" > "$tmp" || true
+    cat "$tmp" > "$env_file"
+    rm -f "$tmp"
 
     if [[ "$cfg_key" == "$env_key" ]]; then
         echo "Removed N8N_ENCRYPTION_KEY from $env_file (n8n keeps the same key in $cfg; backup: $backup)"

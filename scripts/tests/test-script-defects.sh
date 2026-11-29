@@ -141,13 +141,45 @@ EOF
 cat > "$STUB/curl" <<'CURLEOF'
 #!/usr/bin/env bash
 # STUB_STATUS=<json> is served for GET /status; STUB_CURL_FAIL=1 makes curl fail.
+# POST /stop (driver): logged as "curl POST /stop auth=yes|no"; STUB_STOP_CODE
+# (default 200) is the HTTP code, STUB_STOP_UNREACH=1 = connection refused (exit 7).
 [ -n "${STUB_CURL_FAIL:-}" ] && exit 7
+url="" out="" want_code="" method=GET auth=no
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    -w) want_code=1; shift 2 ;;
+    -X) method=$2; shift 2 ;;
+    -H) case "$2" in "Authorization: Bearer "*) auth=yes ;; esac; shift 2 ;;
+    --max-time) shift 2 ;;
+    http*) url=$1; shift ;;
+    *) shift ;;
+  esac
+done
+case "$url" in
+  */stop)
+    echo "curl $method /stop auth=$auth" >> "$STUB_DOCKER_LOG"
+    [ -n "${STUB_STOP_UNREACH:-}" ] && exit 7
+    code=${STUB_STOP_CODE:-200}
+    [ -n "$out" ] && echo '{"detail":"stub stop answer"}' > "$out"
+    [ -n "$want_code" ] && printf '%s' "$code"
+    exit 0 ;;
+esac
 [ -n "${STUB_STATUS:-}" ] && printf '%s' "$STUB_STATUS"
 exit 0
 CURLEOF
+# nvidia-smi: --query-gpu=driver_version (update-system.sh check) prints 590.00;
+# --query-compute-apps (driver) lists STUB_GPU_APPS (one "pid, name" per ;);
+# STUB_SMI_FAIL=1 = the driver is not answering. Keeps the host's off the tests.
+cat > "$STUB/nvidia-smi" <<'SMIEOF'
+#!/usr/bin/env bash
+[ -n "${STUB_SMI_FAIL:-}" ] && { echo "NVIDIA-SMI has failed" >&2; exit 9; }
+case "$*" in *driver_version*) echo 590.00; exit 0 ;; esac
+[ -n "${STUB_GPU_APPS:-}" ] && echo "$STUB_GPU_APPS" | tr ';' '\n'
+exit 0
+SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
-# `update-system.sh check` also asks nvidia-smi and apt: keep it off the host's.
-printf '#!/usr/bin/env bash\necho 590.00\n' > "$STUB/nvidia-smi"
+# `update-system.sh check` also asks apt: keep it off the host's.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
@@ -155,6 +187,7 @@ chmod +x "$STUB"/*
 
 export STUB_DOCKER_LOG="$WORK/docker.log"
 RC=0
+export RC WORK   # read by the `bash -c` predicates below
 # run_in <cwd> <stdin-text> <script> [VAR=value | script-arg ...]: run a copied
 # script from <cwd>. Words of the form NAME=value go into its environment; the
 # rest are its arguments.
@@ -366,6 +399,12 @@ check "same key in the file: .env line is removed"           bash -c '! grep -q 
 check "same key in the file: config file is untouched"       cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
 check "same key in the file: .env is backed up first"        bash -c 'grep -q N8N_ENCRYPTION_KEY "$0".bak-*' "$N8N_ENVF"
 check "same key in the file: the backup is mode 600"         bash -c '[ "$(stat -c %a "$0".bak-* 2>/dev/null || stat -f %Lp "$0".bak-*)" = 600 ]' "$N8N_ENVF"
+# docker/.env is a single-file bind mount in loadout-manager: same inode afterwards.
+rm -f "$N8N_ENVF"* "$N8N_CFG"; printf '{"encryptionKey":"abc123"}' > "$N8N_CFG"
+printf 'A=1\nN8N_ENCRYPTION_KEY=abc123\n' > "$N8N_ENVF"; chmod 640 "$N8N_ENVF"
+INO_BEFORE=$(stat -c %i "$N8N_ENVF")
+( N8N_CONFIG_FILE="$N8N_CFG"; source "$REAL_ROOT/scripts/lib/n8n-key.sh"; n8n_retire_env_key "$N8N_ENVF" ) > /dev/null 2>&1
+check "the .env keeps its inode and mode (bind mount)"       bash -c '[ "$(stat -c %i "$0")" = "$1" ] && [ "$(stat -c %a "$0")" = 640 ] && ! grep -q N8N_ENCRYPTION_KEY "$0"' "$N8N_ENVF" "$INO_BEFORE"
 
 n8n_case $'{\n  "encryptionKey": "filekey"\n}\n' $'N8N_ENCRYPTION_KEY="envkey"\n'
 check "different key: config file is untouched"              cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
@@ -394,6 +433,15 @@ check "finds docker/.env from another cwd"                   out_has 'docker/.en
 check "auth stack is started with an absolute compose path"  log_has "compose -f $REPO/docker/compose.auth.yml up -d"
 check "caddy is started with an absolute compose path"       log_has "compose -f $REPO/docker/compose.caddy.yml up -d"
 check "no cwd-relative compose path remains"                 bash -c '! grep -Eq "compose -f docker/" "$0"' "$STUB_DOCKER_LOG"
+# A running caddy from another compose project is reported, not fatal (the step is
+# documented as non-fatal), and is not removed.
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_ORPHANS="caddy:other-project:true"
+check "foreign running caddy: the phase still exits 0"       rc_is 0
+check "foreign running caddy: it is not removed"             bash -c '! grep -q "docker rm" "$STUB_DOCKER_LOG"'
+check "foreign running caddy: the refusal is shown"          err_has 'REFUSING to remove running container caddy'
+check "foreign running caddy: the phase says Caddy was not started" out_has 'Caddy not \(re\)started'
+check "foreign running caddy: caddy is not brought up"       bash -c '! grep -q "compose.caddy.yml up" "$STUB_DOCKER_LOG"'
+check "foreign running caddy: Authentik was already started" log_has 'compose.auth.yml up -d'
 rm -f "$REPO/docker/.env"
 run_in "$WORK/elsewhere" '' deploy-phase13.sh
 check "missing docker/.env is reported from any cwd"         rc_nonzero
@@ -413,10 +461,56 @@ check "driver: stops inference with --profile '*'"           log_has "compose -f
 check "driver: stops training with --profile '*'"            log_has "compose -f $REPO/docker/compose.training.yml --profile \\* down"
 check "driver: installs the driver"                          log_has 'sudo apt install -y nvidia-driver-590'
 check "driver: no stderr redirect hides a compose error"     bash -c '! grep -E "compose.*down.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
+check "driver: also stops studio and voice (ComfyUI, InvokeAI, whisper)" bash -c 'grep -q "compose.studio.yml --profile \* down" "$0" && grep -q "compose.voice.yml --profile \* down" "$0"' "$STUB_DOCKER_LOG"
+check "driver: stops the loadout manager first"              log_has 'curl POST /stop auth=no'
+check "driver: exits 0 and reboots when everything stopped"  bash -c '[ "$RC" = 0 ] && grep -q "^sudo reboot" "$STUB_DOCKER_LOG"'
+
+# The /stop call carries the API key (env or docker/.env) and a refusal counts.
+driver_run LOADOUT_API_KEY=k-from-env
+check "driver: /stop sends the API key from the environment" log_has 'curl POST /stop auth=yes'
+printf 'FOO=1\nLOADOUT_API_KEY=k-from-dotenv\n' > "$REPO/docker/.env"
+driver_run
+check "driver: /stop sends the API key from docker/.env"     log_has 'curl POST /stop auth=yes'
+check "driver: the key is never printed"                     bash -c '! grep -q "k-from" "$WORK/out" "$WORK/err" "$STUB_DOCKER_LOG"'
+rm -f "$REPO/docker/.env"
+
+driver_run STUB_STOP_CODE=401
+check "driver: /stop 401 aborts before apt"                  bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: /stop 401 is reported with its answer"        err_has 'POST /stop failed \(HTTP 401'
+check "driver: /stop 401 says nothing was installed"         err_has 'nothing was installed'
+check "driver: /stop 401: the compose stacks are still brought down" log_has 'compose.inference.yml --profile \* down'
+driver_run STUB_STOP_CODE=502 --force
+check "driver: --force installs despite a failed /stop"      bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
+check "driver: --force warns about it"                       out_has '--force: installing the driver although'
+driver_run STUB_STOP_UNREACH=1
+check "driver: manager not running is only a warning"        bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+check "driver: ...and says so"                               out_has 'Loadout Manager not reachable'
+
 driver_run STUB_FAIL_DOWN="compose.inference.yml"
 check "driver: a failed down shows the compose error"        err_has 'stub: compose down failed for compose.inference.yml'
-check "driver: a failed down warns that GPU services may run" out_has 'GPU services may still be running'
+check "driver: a failed down aborts before apt and reboot"   bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: a failed down names the stack"                err_has 'compose.inference.yml: down failed'
 check "driver: training is still stopped after that failure" log_has 'compose.training.yml --profile \* down'
+check "driver: studio and voice too"                         bash -c 'grep -q "compose.studio.yml --profile \* down" "$0" && grep -q "compose.voice.yml --profile \* down" "$0"' "$STUB_DOCKER_LOG"
+driver_run STUB_FAIL_DOWN="compose.studio.yml"
+check "driver: a failed studio down aborts too"              bash -c '[ "$RC" != 0 ] && ! grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+driver_run STUB_FAIL_DOWN="compose.inference.yml" --force
+check "driver: --force installs after a failed down"         bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
+check "driver: --force still shows what did not stop"        err_has 'compose.inference.yml: down failed'
+driver_run --force STUB_FAIL_DOWN="compose.inference.yml"
+check "driver: --force may come before or after the version" bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
+
+driver_run STUB_GPU_APPS='4242, python3;4343, VLLM::EngineCore'
+check "driver: a compute process still on a GPU aborts"      bash -c '[ "$RC" != 0 ] && ! grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+check "driver: ...and is listed"                             err_has 'GPU compute processes still running: 4242, python3'
+driver_run STUB_SMI_FAIL=1
+check "driver: nvidia-smi not answering is a warning, not an abort" bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+check "driver: ...and says the GPUs were not verified"       out_has 'not verifying that the GPUs are free'
+
+run_in "$REPO" 'yes\n' update-system.sh driver 590 --bogus
+check "driver: unknown option is rejected before anything runs" bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
+run_in "$REPO" 'yes\n' update-system.sh driver 570
+check "driver: versions below 580 are still refused"         bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
 
 # ══ update-system.sh images (#169) ════════════════════════════════════════════
 echo "update-system.sh images"
@@ -467,6 +561,13 @@ check "images: a failed pull exits non-zero"                 rc_nonzero
 check "images: shows the compose error"                      err_has 'stub: pull failed for compose.studio.yml'
 check "images: names the failed file"                        err_has 'Pull failed for: docker/compose.studio.yml'
 check "images: the other files are still pulled"             pulled compose.webui.yml '[a-z-]+'
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS='{"active_profile": "x", "switching": false, "running_services": ["vllm-4gpu", "ghost-svc"]}'
+check "images: a loadout service in no compose file is reported" out_has "Loadout service 'ghost-svc' is not defined in any compose file"
+check "images: ...and the known one is not"                  bash -c '! grep -q "Loadout service .vllm-4gpu. is not defined" "$WORK/out"'
+check "images: ...but the run still pulls the rest and exits 0" bash -c '[ "$RC" = 0 ] && grep -q "pull.*vllm-4gpu" "$STUB_DOCKER_LOG"'
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS='{"active_profile": "x", "switching": false, "running_services": ["vllm-4gpu"]}'
+check "images FILE: no 'not defined' warning for a service in another file" bash -c '! grep -q "is not defined in any compose file" "$WORK/out"'
 
 run_in "$WORK/elsewhere" '' update-system.sh images --bogus
 check "images: unknown option is rejected"                   rc_nonzero
