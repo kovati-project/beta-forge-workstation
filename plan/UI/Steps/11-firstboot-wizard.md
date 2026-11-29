@@ -402,7 +402,7 @@ HEALTH_CHECKS = [
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**"Go to Dashboard"** → writes a `setup_complete` flag to a local file (`/data/.kovati-setup-complete`) → redirects to `/#/dashboard`. The flag prevents the wizard from running again on next boot; re-run requires deletion of this file or the Settings > Re-run button.
+**"Go to Dashboard"** → writes a `setup_complete` flag to a local file (`/data/loadout-manager/.kovati-setup-complete`, the persisted directory; an older `/data/.kovati-setup-complete` is still honoured) → redirects to `/#/dashboard`. The flag prevents the wizard from running again on next boot; re-run requires deletion of this file or the Settings > Re-run button.
 
 ---
 

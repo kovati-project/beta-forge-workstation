@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. The old path is still honoured and copied to the new one the first time setup status is read, and a wizard reset removes both. `GET /api/setup/status` `flag_path` shows the new path.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
