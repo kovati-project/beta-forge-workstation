@@ -2,6 +2,7 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 06: Loadout Manager
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0
@@ -21,7 +22,7 @@ echo "=== Phase 06 Validation ==="
 echo ""
 
 # Service
-check "Loadout Manager container running" "docker ps --filter name=loadout-manager | grep -q loadout-manager"
+check "Loadout Manager container running" "container_running loadout-manager"
 check "API responding at :8800" "curl -sf http://localhost:8800/health"
 
 # Endpoints
@@ -37,7 +38,7 @@ check "training-lora-text profile exists" "curl -sf http://localhost:8800/loadou
 
 # Docker socket access
 echo ""
-check "Docker socket accessible" "docker ps --filter name=vllm-4gpu 2>/dev/null | head -1"
+check "Docker socket accessible" "docker ps --filter name=vllm-4gpu > /dev/null"
 
 echo ""
 echo "Result: ${PASS} passed, ${FAIL} failed"

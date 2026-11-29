@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- `validate-phase03` to `08`, `deploy-phase08`, `deploy-phase13` and `deploy-ui.sh` no longer pipe `docker ps` / `docker compose config` / `docker inspect` / `docker exec ... env` into `grep -q` under `pipefail` (SIGPIPE made a running container or defined service look absent now and then). They use `container_running` and the new `output_has` from `scripts/lib/loadout-state.sh`; container checks now match the exact name. A test fails if the pattern comes back in a script that enables `pipefail`.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep

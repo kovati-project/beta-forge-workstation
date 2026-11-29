@@ -7,6 +7,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 
 echo "=== Phase 08: Agentic Workflows & MCP Deploy ==="
 echo ""
@@ -55,7 +57,7 @@ echo "[4/4] Verifying services..."
 
 READY=0
 for svc in "${SERVICES[@]}"; do
-    if docker ps --filter name=$svc --filter status=running | grep -q $svc; then
+    if container_running "$svc"; then
         echo "  ✓ $svc running"
         READY=$(( READY + 1 ))
     else
