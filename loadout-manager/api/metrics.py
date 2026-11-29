@@ -1,9 +1,9 @@
 """Metrics and monitoring API endpoints."""
 
 import logging
+import math
 import time
-from collections import deque
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 import httpx
 import psutil
 from fastapi import APIRouter
@@ -12,13 +12,11 @@ try:
     from config import PROMETHEUS_URL
 except ImportError:
     from ..config import PROMETHEUS_URL
+from . import runtime
 from .gpu import read_gpu_telemetry
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-# GPU VRAM history: 30 min at 3s resolution = 600 samples per GPU
-gpu_history = {i: deque(maxlen=600) for i in range(4)}
 
 
 def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
@@ -51,7 +49,9 @@ def _nvml_gpu_vram_used_gb() -> Optional[float]:
 
 @router.get("/metrics/gpu")
 async def get_gpu_metrics() -> Dict:
-    """Per-GPU telemetry: VRAM, utilization, temp, and 30-min VRAM history.
+    """Per-GPU live telemetry: VRAM, utilization, temp, power.
+
+    History lives in GET /api/metrics/gpu/history (Prometheus, api/metrics_history.py).
 
     Top-level `available` says whether NVML telemetry could be read. When it
     could not, `error` says why and every GPU reports null metrics rather than
@@ -63,11 +63,9 @@ async def get_gpu_metrics() -> Dict:
     for i in range(4):
         g = gpus.get(i)
         if g is not None:
-            gpu_history[i].append(g["vram_used_gb"])
             result[f"GPU{i}"] = {
                 **g,
                 "active":       g["utilization"] > 5 or g["vram_used_gb"] > 2.0,
-                "vram_history": list(gpu_history[i]),
             }
         else:
             # Keep the slot and keys so the Monitor page still renders; null
@@ -79,7 +77,6 @@ async def get_gpu_metrics() -> Dict:
                 "temp":          None,
                 "power_w":       None,
                 "active":        False,
-                "vram_history":  list(gpu_history[i]),
             }
 
     result["available"] = bool(gpus)
@@ -101,9 +98,15 @@ async def get_system_metrics() -> Dict:
 
     vram_used_gb = _nvml_gpu_vram_used_gb()
 
+    # One sampling window for both numbers; the overall load is the mean of the
+    # cores (the same value psutil.cpu_percent() gives).
+    cores = [round(c, 1) for c in psutil.cpu_percent(interval=0.2, percpu=True)]
+    cpu_load = round(sum(cores) / len(cores), 1) if cores else None
+
     return {
         "uptime_seconds":  int(time.time() - psutil.boot_time()),
-        "cpu_load_pct":    round(psutil.cpu_percent(interval=0.2), 1),
+        "cpu_load_pct":    cpu_load,
+        "cpu_cores":       cores,         # per-core percent, for the Monitor heatmap
         "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),
         "ram_total_gb":    round(vm.total / 1024 ** 3, 1),
         "vram_used_gb":    vram_used_gb,  # None when NVML telemetry unavailable
@@ -124,27 +127,63 @@ async def _prometheus_scalar(query: str) -> float:
     return 0.0
 
 
+async def _instant_by_name(client: httpx.AsyncClient, query: str) -> Dict[str, float]:
+    """{container name: value} for a Prometheus instant query. Raises on any failure."""
+    r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query})
+    r.raise_for_status()
+    body = r.json()
+    if body.get("status") != "success":
+        raise ValueError(f"Prometheus query failed ({body.get('errorType') or 'error'})")
+    out: Dict[str, float] = {}
+    for item in body["data"]["result"]:
+        name = (item.get("metric") or {}).get("name") or "unknown"
+        value = float(item["value"][1])
+        if math.isfinite(value):
+            out[name] = value
+    return out
+
+
 @router.get("/metrics/containers")
-async def get_container_metrics() -> List[Dict]:
-    """Container metrics from Prometheus/cAdvisor."""
-    containers = []
+async def get_container_metrics() -> Dict:
+    """Per-container memory and CPU (cAdvisor via Prometheus) plus restart count and
+    OOM state (Docker).
+
+    {"available": true, "containers": [{name, memory_mb, cpu_percent, restarts,
+    oom_killed}]}. A field is null when its source did not answer (CPU: the CPU
+    query failed; restarts / oom_killed: Docker unreachable or the container is not
+    known to it); it is never filled with a default. Memory is the container list's
+    source: when Prometheus cannot answer, {"available": false, "reason": ...}.
+    """
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            r = await client.get(
-                f"{PROMETHEUS_URL}/api/v1/query",
-                params={"query": 'container_memory_usage_bytes{name!=""}'},
-            )
-            data = r.json()
-            for result in data.get("data", {}).get("result", []):
-                name = result.get("metric", {}).get("name", "unknown")
-                mem_bytes = float(result["value"][1])
-                containers.append({
-                    "name": name,
-                    "memory_mb": round(mem_bytes / 1024 ** 2, 1),
-                    "cpu_percent": 0,
-                    "restarts": 0,
-                    "oom_killed": False,
-                })
+            memory = await _instant_by_name(
+                client, 'max by (name) (container_memory_usage_bytes{name!=""})')
+            try:   # percent of one core over the last minute
+                cpu: Optional[Dict[str, float]] = await _instant_by_name(
+                    client,
+                    '100 * sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[1m]))')
+            except Exception as e:
+                logger.warning("Container CPU query failed: %s", e)
+                cpu = None
     except Exception as e:
-        print(f"Container metrics query failed: {e}")
-    return containers
+        logger.warning("Container metrics query failed: %s", e)
+        return {"available": False,
+                "reason": f"Prometheus could not be queried for container metrics ({type(e).__name__})"}
+
+    try:
+        states: Optional[Dict[str, Dict]] = await runtime.container_states()
+    except runtime.DockerUnavailable as e:
+        logger.warning("Container restart counts unavailable: %s", e)
+        states = None
+
+    containers = []
+    for name, mem_bytes in memory.items():
+        st = (states or {}).get(name) or {}
+        containers.append({
+            "name": name,
+            "memory_mb": round(mem_bytes / 1024 ** 2, 1),
+            "cpu_percent": round(cpu[name], 1) if cpu is not None and name in cpu else None,
+            "restarts": st.get("restarts"),
+            "oom_killed": st.get("oom_killed"),
+        })
+    return {"available": True, "containers": containers}

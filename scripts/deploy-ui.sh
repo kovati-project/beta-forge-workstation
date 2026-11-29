@@ -13,6 +13,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # output_has
 export REPO_ROOT
 UI_DIR="$REPO_ROOT/ui"
 LM_DIR="$REPO_ROOT/loadout-manager"
@@ -137,7 +138,7 @@ if $BUILD_DOCKER; then
   check_loadout_network || fail "ai-loadout network needs a one-time recreate (see above)"
 
   # Bring down existing container (graceful)
-  if docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null | grep -q .; then
+  if output_has . docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null; then
     docker compose -f "$COMPOSE_FILE" stop "$SERVICE_NAME"
     ok "Stopped existing container"
   fi
