@@ -15,7 +15,10 @@ except ImportError:
 router = APIRouter()
 
 # The collection name is interpolated into a Qdrant URL path; allow only safe names.
-_COLLECTION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# Dots are fine inside a name (Qdrant allows them: "my.docs"), but a name made of
+# dots only is "." / ".." in a URL path, so it is refused, as is anything with
+# "/", "?", "#", "%" or a space. The segment is also quoted when it is used.
+_COLLECTION_RE = re.compile(r"^(?!\.+$)[A-Za-z0-9_.-]{1,64}$")
 
 
 def _vector_size(vectors):
@@ -82,7 +85,7 @@ async def search_vectors(collection: str, query: List[float], limit: int = 10) -
     try:
         async with httpx.AsyncClient() as client:
             response = await client.post(
-                f"{QDRANT_URL}/collections/{collection}/points/search",
+                f"{QDRANT_URL}/collections/{quote(collection, safe='')}/points/search",
                 json={"vector": query, "limit": limit}
             )
             response.raise_for_status()
