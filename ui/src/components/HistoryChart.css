@@ -155,3 +155,12 @@ text.hc-threshold-info { fill: var(--text3); }
   border: 1px dashed var(--border);
   border-radius: 4px;
 }
+
+.hc-dot {
+  stroke: none;
+}
+
+.hc-fill-s0 { fill: var(--cyan); }
+.hc-fill-s1 { fill: var(--amber); }
+.hc-fill-s2 { fill: var(--purple); }
+.hc-fill-s3 { fill: var(--green); }

@@ -13,6 +13,7 @@ import {
   RANGE_STORAGE_KEY,
   formatTime,
   formatValue,
+  isolatedPoints,
   linePath,
   loadRange,
   nearestPoint,
@@ -25,6 +26,7 @@ import {
   yDomain,
   yTicks,
 } from '../src/utils/historyChart.js';
+import { pageNameFor } from '../src/utils/pageName.js';
 
 function fakeStorage(initial = {}) {
   const data = { ...initial };
@@ -106,8 +108,13 @@ test('a hole in the data splits the line instead of bridging it', () => {
 
 test('line paths use one M per run', () => {
   const d = linePath([[[0, 0], [10, 10]], [[20, 5]]], (t) => t, (v) => 100 - v);
-  assert.equal(d, 'M0,100L10,90M20,95');
+  assert.equal(d, 'M0,100L10,90');   // the one-point run is not a path
   assert.equal(linePath([], (t) => t, (v) => v), '');
+  // a bare moveto paints nothing, so a one-sample run is drawn as a dot instead
+  assert.equal(linePath([[[5, 5]]], (t) => t, (v) => v), '');
+  const runs = splitSegments([[0, 1], [30, 2], [300, 9], [600, 4], [630, 5]], 30);
+  assert.deepEqual(isolatedPoints(runs), [[300, 9]]);
+  assert.deepEqual(isolatedPoints([]), []);
 });
 
 test('hovering finds the nearest sample, and nothing inside a gap', () => {
@@ -135,4 +142,14 @@ test('times show HH:MM, with the date on windows that span days', () => {
   const ts = Date.UTC(2026, 10, 29, 13, 5) / 1000;
   assert.match(formatTime(ts), /^\d\d:\d\d$/);
   assert.match(formatTime(ts, true), /^\d\d-\d\d \d\d:\d\d$/);
+});
+
+test('nested monitor routes keep the Monitor title in the top bar', () => {
+  assert.equal(pageNameFor('/monitor'), 'Monitor');
+  for (const tab of ['alerts', 'logs', 'traces']) assert.equal(pageNameFor(`/monitor/${tab}`), 'Monitor');
+  assert.equal(pageNameFor('/resources'), 'Resources');
+  assert.equal(pageNameFor('/'), 'Dashboard');
+  assert.equal(pageNameFor('/nowhere'), 'Dashboard');
+  assert.equal(pageNameFor('/constructor'), 'Dashboard');
+  assert.equal(pageNameFor(undefined), 'Dashboard');
 });

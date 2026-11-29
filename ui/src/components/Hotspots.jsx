@@ -85,6 +85,9 @@ function GpuRows({ gpu }) {
 
 function CpuHeatmap({ system }) {
   if (!system) return <div className="hs-note">Loading CPU load...</div>;
+  if (Object.keys(system).length === 0) {
+    return <Unavailable what="per-core CPU load" reason="Could not reach /api/metrics/system" />;
+  }
   const cores = Array.isArray(system.cpu_cores) ? system.cpu_cores : [];
   if (!cores.length) return <Unavailable what="per-core CPU load" reason="/api/metrics/system returned no per-core data" />;
   return (
@@ -99,31 +102,61 @@ function CpuHeatmap({ system }) {
   );
 }
 
-function TopContainers({ containers }) {
-  if (!containers) return <div className="hs-note">Loading containers...</div>;
-  const top = [...containers]
-    .filter((c) => typeof c.memory_mb === 'number')
-    .sort((a, b) => b.memory_mb - a.memory_mb)
+function TopList({ heading, rows, valueOf, format, empty }) {
+  const top = rows
+    .filter((c) => typeof valueOf(c) === 'number')
+    .sort((x, y) => valueOf(y) - valueOf(x))
     .slice(0, TOP_CONTAINERS);
+  const max = top.length ? valueOf(top[0]) : 0;
   return (
     <>
-      <div className="hs-heading">Top containers by memory</div>
+      <div className="hs-heading">{heading}</div>
       {top.length === 0 ? (
-        <div className="hs-note">No container metrics reported (is cAdvisor running?)</div>
+        <div className="hs-note">{empty}</div>
       ) : (
         <div className="hs-containers">
           {top.map((c) => (
             <div key={c.name} className="hs-container">
               <span className="hs-container-name" title={c.name}>{c.name}</span>
-              <VBar pct={(c.memory_mb / top[0].memory_mb) * 100} variant="purple" />
-              <span className="hs-container-mem">
-                {c.memory_mb >= 1024 ? `${(c.memory_mb / 1024).toFixed(1)} GB` : `${Math.round(c.memory_mb)} MB`}
-              </span>
+              <VBar pct={max > 0 ? (valueOf(c) / max) * 100 : 0} variant="purple" />
+              <span className="hs-container-mem">{format(valueOf(c))}</span>
             </div>
           ))}
         </div>
       )}
-      <div className="hs-note">Per-container CPU is not collected.</div>
+    </>
+  );
+}
+
+const formatMemory = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+
+function TopContainers({ containers }) {
+  if (!containers) return <div className="hs-note">Loading containers...</div>;
+  if (containers.available === false) {
+    return (
+      <>
+        <div className="hs-heading">Top containers</div>
+        <Unavailable what="container metrics" reason={containers.reason} />
+      </>
+    );
+  }
+  const rows = containers.containers || [];
+  return (
+    <>
+      <TopList
+        heading="Top containers by memory"
+        rows={[...rows]}
+        valueOf={(c) => c.memory_mb}
+        format={formatMemory}
+        empty="No container metrics reported (is cAdvisor running?)"
+      />
+      <TopList
+        heading="Top containers by CPU (% of one core)"
+        rows={[...rows]}
+        valueOf={(c) => c.cpu_percent}
+        format={(v) => `${v.toFixed(1)}%`}
+        empty="CPU not reported"
+      />
     </>
   );
 }

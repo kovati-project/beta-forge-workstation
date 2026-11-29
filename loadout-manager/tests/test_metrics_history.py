@@ -143,10 +143,10 @@ def test_only_allow_listed_queries_reach_prometheus(prom):
     prom.client.get("/api/metrics/gpu/history?range=1h&query=up&metric=x&step=1&start=0")
     queries = {q["query"] for _, q in prom.requests}
     assert queries == {
-        "avg_over_time(DCGM_FI_DEV_GPU_UTIL[30s])",
-        "max_over_time(DCGM_FI_DEV_FB_USED[30s])",
-        "max_over_time(DCGM_FI_DEV_GPU_TEMP[30s])",
-        "avg_over_time(DCGM_FI_DEV_POWER_USAGE[30s])",
+        "avg by (gpu) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[30s]))",
+        "max by (gpu) (max_over_time(DCGM_FI_DEV_FB_USED[30s]))",
+        "max by (gpu) (max_over_time(DCGM_FI_DEV_GPU_TEMP[30s]))",
+        "avg by (gpu) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[30s]))",
     }
     assert all(q["step"] == "30" for _, q in prom.requests)
 
@@ -183,8 +183,37 @@ def test_series_with_unexpected_labels_are_ignored_and_bounded(prom):
     temp = prom.client.get("/api/metrics/gpu/history").json()["metrics"]["temperature"]["series"]
     assert "abc" not in temp
     assert temp["0"][0][1] == 60.0                                    # first one wins
-    assert len(temp) <= 8
+    assert len(temp) <= 4                                             # one colour each
     assert list(temp)[:4] == ["0", "1", "2", "3"]                     # numeric order
+
+
+def test_queries_aggregate_away_labels_that_change_when_dcgm_is_recreated(prom):
+    """dcgm-exporter's Hostname label changes on recreate; the stub cannot run
+    PromQL, so check the aggregation is in the query text (by (gpu) / by (mountpoint))."""
+    prom.client.get("/api/metrics/gpu/history")
+    prom.client.get("/api/metrics/system/history")
+    for _, q in prom.requests:
+        query = q["query"]
+        assert "by (gpu)" in query or "by (mountpoint)" in query or query.startswith(
+            ("100 * max(", "100 * (1 - avg(")), query
+
+
+def test_two_series_for_one_gpu_are_joined_not_dropped(prom):
+    """Guard for a Prometheus that still returns one series per label set."""
+    def split(query, series):
+        if "GPU_TEMP" in query:
+            old = series[0]
+            half = len(old["values"]) // 2
+            series[:] = [
+                {"metric": {"gpu": "0", "Hostname": "old"}, "values": old["values"][:half]},
+                {"metric": {"gpu": "0", "Hostname": "new"}, "values": old["values"][half:]},
+            ] + series[1:]
+
+    prom.mutate = split
+    temp = prom.client.get("/api/metrics/gpu/history").json()["metrics"]["temperature"]["series"]
+    assert len(temp["0"]) == 121                       # both halves, no hole
+    assert [p[0] for p in temp["0"]] == sorted(p[0] for p in temp["0"])
+    assert sorted(temp) == ["0", "1", "2", "3"]
 
 
 def test_partial_data_is_available_with_empty_series_for_the_gap(prom):

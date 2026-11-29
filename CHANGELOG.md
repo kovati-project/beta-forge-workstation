@@ -21,9 +21,12 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - UI: a backup run that skipped items (a source not present, a database container not running) is shown as "completed with N skipped" with the list, not as plain success, on the Backups page and the Resources storage tab. `/api/backup/history` runs carry a new `skipped` list and `/api/backup/config` `last_backup` gains `skipped` and `failed`; `status` is unchanged.
 - UI: the setup wizard's network step shows the server's error (for example a 400 for a bad jumpbox IP) instead of staying silently on the form. Deleting a dataset file or vector collection and re-embedding show the server's `detail` instead of a fixed message.
 
+- `GET /api/metrics/containers` now returns `{"available": true, "containers": [...]}` (or `{"available": false, "reason": ...}` when Prometheus cannot be queried) instead of a bare list. `cpu_percent` comes from cAdvisor, `restarts` and `oom_killed` from Docker, and each is `null` when its source did not answer; they used to be hard-coded `0`, `0` and `false`. The Monitor container table shows a dash for `null`.
+
 ### Fixed
 
-- Monitor: the severity tags in Alert History were empty, and the CPU heatmap and RAM bars read fields the API never returned.
+- Monitor: the severity tags in Alert History were empty, and the CPU heatmap and RAM bars read fields the API never returned. The top bar said "Dashboard" on `#/monitor/<tab>`.
+- Storage page: the partition and hardware usage bars always rendered at 0% (they passed `value` to a component that takes `pct`).
 - The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. From this version on the flag survives recreates. The old path is still read and copied to the new one if it is found, but on the first update the old flag is already gone with the old container, so the host-derived status applies (all generated secrets in `docker/.env` plus a persisted profile); a host that finished the wizard but never activated a profile may see the wizard once. A wizard reset removes both paths. `GET /api/setup/status` `flag_path` shows the new path.
 
 ### Documentation

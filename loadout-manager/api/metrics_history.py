@@ -52,8 +52,9 @@ RangeName = Literal["1h", "4h", "8h", "12h", "24h"]
 # Per-query timeout (connect + read), and a ceiling for one whole request.
 QUERY_TIMEOUT_S = 5.0
 REQUEST_TIMEOUT_S = 10.0
-# Never relay more series than this per metric (4 GPUs; a handful of mounts).
-MAX_SERIES = 8
+# Never relay more series than this per metric. The chart has four line colours
+# (4 GPUs; the first four mount points by name, "/" first).
+MAX_SERIES = 4
 
 # Reference lines. Each value is the one in configs/prometheus/alerts.yml
 # (tests/test_metrics_history.py parses that file and fails if they drift),
@@ -83,17 +84,22 @@ def _spec(query: str, unit: str, agg: str, label: str,
             "group": group, "scale": scale}
 
 
+# Every query aggregates away everything but the identifying label (`by (gpu)`,
+# `by (mountpoint)`, or a single series). dcgm-exporter also labels each sample
+# with Hostname/UUID/..., and those change when the container is recreated, so
+# without the aggregation a window spanning a recreate has two series per GPU.
+#
 # DCGM reports framebuffer in MiB (scale 1/1024 gives GiB, the unit the live
 # /api/metrics/gpu uses). Aggregation is per step window: avg for rates of work,
 # max for the values you want a spike to show up in.
 GPU_METRICS: Dict[str, Dict[str, Any]] = {
-    "utilization": _spec("avg_over_time(DCGM_FI_DEV_GPU_UTIL[{step}s])",
+    "utilization": _spec("avg by (gpu) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[{step}s]))",
                          "%", "avg", "Utilization", group="gpu"),
-    "vram_used":   _spec("max_over_time(DCGM_FI_DEV_FB_USED[{step}s])",
+    "vram_used":   _spec("max by (gpu) (max_over_time(DCGM_FI_DEV_FB_USED[{step}s]))",
                          "GB", "max", "VRAM used", group="gpu", scale=1 / 1024),
-    "temperature": _spec("max_over_time(DCGM_FI_DEV_GPU_TEMP[{step}s])",
+    "temperature": _spec("max by (gpu) (max_over_time(DCGM_FI_DEV_GPU_TEMP[{step}s]))",
                          "°C", "max", "Temperature", group="gpu"),
-    "power":       _spec("avg_over_time(DCGM_FI_DEV_POWER_USAGE[{step}s])",
+    "power":       _spec("avg by (gpu) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[{step}s]))",
                          "W", "avg", "Power draw", group="gpu"),
 }
 
@@ -101,7 +107,7 @@ GPU_METRICS: Dict[str, Dict[str, Any]] = {
 SYSTEM_METRICS: Dict[str, Dict[str, Any]] = {
     "cpu":     _spec('100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[{rate_window}s])))',
                      "%", "avg", "CPU"),
-    "ram":     _spec("100 * (1 - min_over_time(node_memory_MemAvailable_bytes[{step}s])"
+    "ram":     _spec("100 * max(1 - min_over_time(node_memory_MemAvailable_bytes[{step}s])"
                      " / node_memory_MemTotal_bytes)",
                      "%", "max", "RAM"),
     "storage": _spec(f"100 * max by (mountpoint) (1 - node_filesystem_avail_bytes{{{_FS}}}"
@@ -156,11 +162,18 @@ def _parse_matrix(body: Any, spec: Dict[str, Any]) -> Dict[str, List[List[float]
     series: Dict[str, List[List[float]]] = {}
     for item in data.get("result") or []:
         key = _series_key(item.get("metric") or {}, spec["group"])
-        if key is None or key in series:
+        if key is None:
             continue
         points = _points(item.get("values"), spec["scale"])
-        if points:
-            series[key] = points
+        if not points:
+            continue
+        if key in series:
+            # Same line under another label set (the queries aggregate these away,
+            # so this is only a guard): join them by time, first sample wins.
+            merged = {p[0]: p for p in points}
+            merged.update({p[0]: p for p in series[key]})
+            points = [merged[t] for t in sorted(merged)]
+        series[key] = points
     keys = sorted(series, key=lambda k: (not k.isdigit(), int(k) if k.isdigit() else 0, k))
     return {k: series[k] for k in keys[:MAX_SERIES]}
 

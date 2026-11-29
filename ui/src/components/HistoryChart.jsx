@@ -3,6 +3,7 @@ import {
   formatAxisValue,
   formatTime,
   formatValue,
+  isolatedPoints,
   linePath,
   nearestPoint,
   splitSegments,
@@ -38,6 +39,9 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
   const series = metric?.series || {};
   const thresholds = metric?.thresholds || [];
   const keys = Object.keys(series);
+  // Lines close together (83 and 90 °C) would print their labels on top of each
+  // other: every label but the highest goes under its line.
+  const sortedThresholds = [...thresholds].sort((a, b) => a.value - b.value);
   const colorOf = (k, i) => (colorFor ? colorFor(k) : i) % SERIES_CLASSES;
 
   const header = (
@@ -119,7 +123,7 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
             </text>
           ))}
 
-          {thresholds.map((t) => (
+          {sortedThresholds.map((t, ti) => (
             <g key={t.value}>
               <line
                 x1={M.left}
@@ -130,7 +134,7 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
               />
               <text
                 x={W - M.right - 2}
-                y={sy(t.value) - 3}
+                y={ti < sortedThresholds.length - 1 ? sy(t.value) + 9 : sy(t.value) - 3}
                 textAnchor="end"
                 className={`hc-threshold-label hc-threshold-${t.severity || 'info'}`}
               >
@@ -139,13 +143,17 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
             </g>
           ))}
 
-          {keys.map((k, i) => (
-            <path
-              key={k}
-              d={linePath(splitSegments(series[k], step), sx, sy)}
-              className={`hc-line hc-s${colorOf(k, i)}`}
-            />
-          ))}
+          {keys.map((k, i) => {
+            const segments = splitSegments(series[k], step);
+            return (
+              <g key={k}>
+                <path d={linePath(segments, sx, sy)} className={`hc-line hc-s${colorOf(k, i)}`} />
+                {isolatedPoints(segments).map((p) => (
+                  <circle key={p[0]} cx={sx(p[0])} cy={sy(p[1])} r="2.2" className={`hc-dot hc-fill-s${colorOf(k, i)}`} />
+                ))}
+              </g>
+            );
+          })}
 
           {hoverX !== null && (
             <line x1={hoverX} x2={hoverX} y1={M.top} y2={M.top + PLOT_H} className="hc-cursor" />

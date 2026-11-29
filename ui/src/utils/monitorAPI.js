@@ -22,14 +22,17 @@ export async function getSystemMetrics() {
   }
 }
 
+// {available: true, containers: [...]}, or {available: false, reason} when the
+// request failed or the API could not query Prometheus. A container's cpu_percent,
+// restarts and oom_killed are null when their source did not answer.
 export async function getContainerMetrics() {
   try {
     const response = await fetch('/api/metrics/containers');
     if (response.ok) return await response.json();
-    return [];
+    return { available: false, reason: `Container metrics request failed (HTTP ${response.status})` };
   } catch (error) {
     console.error('Failed to fetch container metrics:', error);
-    return [];
+    return { available: false, reason: 'Could not reach /api/metrics/containers' };
   }
 }
 

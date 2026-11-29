@@ -65,11 +65,20 @@ function systemTile(system) {
 
 function containerTile(containers) {
   if (!containers) return <Tile key="ctr" title="Containers"><div className="mt-sub">Loading...</div></Tile>;
-  const totalGb = containers.reduce((sum, c) => sum + (c.memory_mb || 0), 0) / 1024;
+  if (containers.available === false) {
+    return (
+      <Tile key="ctr" title="Containers" tone="warn">
+        <div className="mt-big">unavailable</div>
+        <div className="mt-sub">{containers.reason || 'Could not reach /api/metrics/containers'}</div>
+      </Tile>
+    );
+  }
+  const rows = containers.containers || [];
+  const totalGb = rows.reduce((sum, c) => sum + (c.memory_mb || 0), 0) / 1024;
   return (
-    <Tile key="ctr" title="Containers" tone={containers.length ? 'neutral' : 'warn'}>
-      <div className="mt-big">{containers.length || 'none reported'}</div>
-      <div className="mt-sub">{containers.length ? `${totalGb.toFixed(1)} GB memory in use` : 'is cAdvisor running?'}</div>
+    <Tile key="ctr" title="Containers" tone={rows.length ? 'neutral' : 'warn'}>
+      <div className="mt-big">{rows.length || 'none reported'}</div>
+      <div className="mt-sub">{rows.length ? `${totalGb.toFixed(1)} GB memory in use` : 'is cAdvisor running?'}</div>
     </Tile>
   );
 }
@@ -103,7 +112,7 @@ export function MonitorTiles({ gpu, system, containers, alerts }) {
         {alertTile(alerts)}
       </div>
       <div className="mt-health">
-        <ContainerHealthSection />
+        <ContainerHealthSection containers={containers} />
       </div>
     </div>
   );

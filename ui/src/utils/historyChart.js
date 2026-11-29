@@ -101,8 +101,15 @@ export function splitSegments(points, step) {
 export function linePath(segments, sx, sy) {
   const f = (n) => Math.round(n * 10) / 10;
   return segments
+    .filter((seg) => seg.length > 1)   // a lone moveto paints nothing: see isolatedPoints
     .map((seg) => seg.map((p, i) => `${i === 0 ? 'M' : 'L'}${f(sx(p[0]))},${f(sy(p[1]))}`).join(''))
     .join('');
+}
+
+// The one-sample runs: an isolated sample has no line to draw, so the chart marks
+// it with a dot.
+export function isolatedPoints(segments) {
+  return segments.filter((seg) => seg.length === 1).map((seg) => seg[0]);
 }
 
 // The point of a (time-sorted) series nearest to time `t`, or null when the series
