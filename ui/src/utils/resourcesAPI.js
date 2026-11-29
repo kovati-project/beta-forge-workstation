@@ -1,5 +1,5 @@
 // Resources API utilities
-import { errorDetail } from './apiErrors';
+import { errorDetail } from './apiErrors.js';
 
 export async function loadLoRA(path, baseModel) {
   try {
@@ -34,8 +34,7 @@ export async function activateVllmModel(slot, model) {
     body: JSON.stringify({ slot, model }),
   });
   if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to activate model');
+    throw new Error(await errorDetail(response, 'Failed to activate model'));
   }
   return response.json();
 }
@@ -46,8 +45,7 @@ export async function searchHuggingFace(query, task = '', limit = 20) {
   if (task) params.set('task', task);
   const response = await fetch(`/api/models/hf/search?${params}`);
   if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Hugging Face search failed');
+    throw new Error(await errorDetail(response, 'Hugging Face search failed'));
   }
   return response.json();
 }
@@ -55,8 +53,7 @@ export async function searchHuggingFace(query, task = '', limit = 20) {
 export async function getLocalModels() {
   const response = await fetch('/api/models/local');
   if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to scan local models');
+    throw new Error(await errorDetail(response, 'Failed to scan local models'));
   }
   return response.json();
 }
@@ -68,8 +65,7 @@ export async function registerLocalModel(path, name) {
     body: JSON.stringify({ path, name }),
   });
   if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to register model');
+    throw new Error(await errorDetail(response, 'Failed to register model'));
   }
   return response.json();
 }
@@ -81,8 +77,7 @@ export async function downloadVllmModel(repoId, localName) {
     body: JSON.stringify({ repo_id: repoId, local_name: localName }),
   });
   if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to start download');
+    throw new Error(await errorDetail(response, 'Failed to start download'));
   }
   return response.json();
 }
@@ -132,7 +127,7 @@ export async function deleteStorageFile(path) {
       method: 'DELETE',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to delete file');
+    throw new Error(await errorDetail(response, `Failed to delete file (HTTP ${response.status})`));
   } catch (error) {
     console.error('Failed to delete file:', error);
     throw error;
@@ -154,7 +149,7 @@ export async function deleteVectorCollection(name) {
   try {
     const response = await fetch(`/api/vectors/collections/${name}`, { method: 'DELETE' });
     if (response.ok) return await response.json();
-    throw new Error('Failed to delete collection');
+    throw new Error(await errorDetail(response, `Failed to delete collection (HTTP ${response.status})`));
   } catch (error) {
     console.error('Failed to delete collection:', error);
     throw error;
@@ -169,7 +164,7 @@ export async function reEmbedCollection(name) {
       body: JSON.stringify({ collection: name }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to re-embed collection');
+    throw new Error(await errorDetail(response, `Failed to re-embed collection (HTTP ${response.status})`));
   } catch (error) {
     console.error('Failed to re-embed collection:', error);
     throw error;
