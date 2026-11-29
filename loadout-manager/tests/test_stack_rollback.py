@@ -479,3 +479,180 @@ def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
 
     during, after = asyncio.run(drive())
     assert during is True and after is False
+
+
+# ── Authentik: the worker follows the server; its postgres is report-only ────
+
+AK_REF = "ghcr.io/goauthentik/server:2025.2.4"
+
+
+def _auth_ups(api):
+    return [c for c in api.exec.calls
+            if "up" in c and c[c.index("-f") + 1].endswith("compose.auth.yml")]
+
+
+def _ak_fake(api, worker_running=True, ref=AK_REF, before=OLD, after=NEW):
+    """Authentik server and worker run `before`; the pulled tag is `after`."""
+    def ps(a):
+        return "ps" in a and a[-1] in ("authentik", "authentik-worker", "caddy") \
+            and (worker_running or a[-1] != "authentik-worker")
+    api.exec.on(ps, lines=["c0ffee"])     # `ps -q` prints a container id, which is what gets inspected
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and a[-1] == "c0ffee", lines=[f"{before} {ref}"])
+    api.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == ref, lines=[after])
+
+
+def test_update_recreates_the_authentik_worker_right_after_the_server(stack):
+    _ak_fake(stack)
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"
+    ups = [c[-1] for c in _auth_ups(stack)]
+    assert "authentik" in ups and "authentik-worker" in ups
+    assert ups.index("authentik-worker") == ups.index("authentik") + 1
+    assert "✓ authentik-worker is up to date" in lines
+    # --no-deps: the worker's apply never touches postgres or redis
+    assert all("--no-deps" in c for c in _auth_ups(stack))
+    # still before Caddy, which cuts the connection
+    calls = stack.exec.calls
+    worker_up = next(i for i, c in enumerate(calls) if c[-2:] == ["--no-deps", "authentik-worker"])
+    caddy_up = next(i for i, c in enumerate(calls) if c[-2:] == ["--no-deps", "caddy"] and "up" in c)
+    assert worker_up < caddy_up
+
+
+def test_update_records_the_previous_image_of_both_authentik_services(stack):
+    _ak_fake(stack)
+    _post_update(stack)
+    rec = _stored(stack)
+    assert rec["compose.auth.yml:authentik"]["image_id"] == OLD
+    assert rec["compose.auth.yml:authentik-worker"]["image_id"] == OLD
+
+
+def test_update_leaves_a_stopped_authentik_worker_stopped(stack):
+    _ak_fake(stack, worker_running=False)
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"
+    assert "authentik" in [c[-1] for c in _auth_ups(stack)]
+    assert "authentik-worker" not in [c[-1] for c in _auth_ups(stack)]
+
+
+def test_failed_authentik_server_apply_does_not_move_the_worker_alone(stack):
+    _ak_fake(stack)
+    stack.exec.on(lambda a: "up" in a and a[-1] == "authentik", rc=1, lines=["boom"])
+    lines = _post_update(stack)
+    assert lines[-1].startswith("Update finished with 1 error(s)")
+    assert "authentik-worker" not in [c[-1] for c in _auth_ups(stack)]
+    assert any(l.startswith("Skipped authentik-worker") for l in lines)
+
+
+def test_failed_worker_apply_is_an_error_of_the_update(stack):
+    _ak_fake(stack)
+    stack.exec.on(lambda a: "up" in a and a[-1] == "authentik-worker", rc=1, lines=["boom"])
+    lines = _post_update(stack)
+    assert lines[-1].startswith("Update finished with 1 error(s)")
+    assert "authentik-worker: up failed" in lines[-1]
+
+
+def test_update_never_recreates_authentik_postgres_and_says_when_it_is_behind(stack):
+    def pg(a):
+        return a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a) and a[-1] == "authentik-postgres"
+    stack.exec.on(pg, lines=[f"{OLD} postgres:15-alpine"])
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == "postgres:15-alpine",
+                  lines=[NEW])
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"       # a note, not an error
+    # no compose command ever names the authentik postgres service
+    assert not [c for c in _auth_ups(stack) if c[-1] == "postgres"]
+    (note,) = [l for l in lines if l.startswith("Note: authentik-postgres")]
+    assert "compose.auth.yml up -d --no-deps postgres" in note
+
+
+def test_authentik_postgres_that_is_current_is_not_reported(stack):
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and a[-1] == "authentik-postgres",
+                  lines=[f"{NEW} postgres:15-alpine"])
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == "postgres:15-alpine",
+                  lines=[NEW])
+    assert not [l for l in _post_update(stack) if "authentik-postgres" in l]
+
+
+def _ak_labels(api):
+    def rule(a):
+        if a[:2] == ["docker", "inspect"] and "com.docker.compose" in " ".join(a):
+            return 0, [f"ai-auth-stack|{a[-1]}"]
+    api.exec.rules.append(rule)
+
+
+def _ak_rollback_ready(api, worker_running=True, worker_image=OLD):
+    _ak_labels(api)
+    api.exec.on(lambda a: "ps" in a and a[-1] in ("authentik", "authentik-worker")
+                and (worker_running or a[-1] != "authentik-worker"), lines=["c0ffee"])
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a)
+                and a[-1] == "authentik", lines=[f"{OLD} {AK_REF}"])
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a)
+                and a[-1] == "authentik-worker", lines=[f"{worker_image} {AK_REF}"])
+
+
+def _ak_records(api):
+    api.record_path.parent.mkdir(parents=True, exist_ok=True)
+    api.record_path.write_text(json.dumps({
+        "compose.auth.yml:authentik": {"image_id": OLD, "image_ref": AK_REF, "recorded_at": "x"},
+        "compose.auth.yml:authentik-worker": {"image_id": OLD, "image_ref": AK_REF, "recorded_at": "x"},
+    }))
+
+
+def test_rollback_of_authentik_recreates_the_worker_in_the_same_command(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 200, r.text
+    assert r.json()["also_rolled_back"] == ["authentik-worker"]
+    (up,) = [c for c in stack.exec.calls if "up" in c]
+    assert up[-6:] == ["up", "-d", "--no-deps", "--force-recreate", "authentik", "authentik-worker"]
+    assert not stack.exec.find("pull")
+    assert ["docker", "tag", OLD, AK_REF] in stack.exec.calls
+    assert _stored(stack) == {}     # both records are used up
+
+
+def test_rollback_of_authentik_leaves_a_stopped_worker_stopped(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack, worker_running=False)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 200, r.text
+    assert "also_rolled_back" not in r.json()
+    (up,) = [c for c in stack.exec.calls if "up" in c]
+    assert up[-1] == "authentik"
+
+
+def test_the_worker_cannot_be_rolled_back_on_its_own(stack):
+    _ak_records(stack)
+    for name in ("authentik-worker",):
+        r = _rollback(stack, name)
+        assert r.status_code == 409
+        assert "rollback/authentik" in r.json()["detail"]
+    assert stack.exec.calls == []
+    assert len(_stored(stack)) == 2
+
+
+def test_a_worker_that_ends_on_another_image_is_a_502_and_keeps_the_record(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack, worker_image=NEW)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 502
+    assert "authentik-worker" in r.json()["detail"] and "differ" in r.json()["detail"]
+    assert "compose.auth.yml:authentik" in _stored(stack)
+
+
+def test_a_look_alike_worker_container_blocks_the_whole_rollback(stack):
+    _ak_records(stack)
+    def rule(a):
+        if a[:2] == ["docker", "inspect"] and "com.docker.compose" in " ".join(a):
+            return 0, ["some-other-project|authentik-worker" if a[-1] == "authentik-worker"
+                       else "ai-auth-stack|authentik"]
+    stack.exec.rules.append(rule)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 409 and "refusing" in r.json()["detail"]
+    assert not stack.exec.find("tag") and not [c for c in stack.exec.calls if "up" in c]
+
+
+def test_authentik_postgres_has_no_rollback_because_the_update_never_touches_it(stack):
+    r = _rollback(stack, "authentik-postgres")
+    assert r.status_code == 404 and "is not updated by" in r.json()["detail"]
+    assert stack.exec.calls == []
