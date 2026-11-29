@@ -460,6 +460,8 @@ def api(lm, monkeypatch, tmp_path):
     for mod in (secrets, setup):
         monkeypatch.setattr(mod, "ENV_FILE", env_file)
     monkeypatch.setattr(setup, "SETUP_COMPLETE_FLAG", tmp_path / "data" / ".kovati-setup-complete")
+    monkeypatch.setattr(setup, "SETUP_RESET_FLAG",
+                        tmp_path / "data" / "loadout-manager" / ".kovati-setup-reset")
 
     data = tmp_path / "data"
     backups = data / "backups"

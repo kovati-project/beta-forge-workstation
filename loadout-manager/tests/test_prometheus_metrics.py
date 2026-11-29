@@ -148,6 +148,11 @@ def test_prometheus_does_not_scrape_services_without_metrics():
     assert not {"ollama", "comfyui", "open-webui"} & set(_jobs())
 
 
+# Containers that run on the host but are in no loadout profile or repo compose
+# file yet (block-FP8 copies of the huihui models). Scraped, never paged on.
+HOST_ONLY_VLLM = ("vllm-huihui-fp8", "vllm-huihui-coder-fp8")
+
+
 def test_profile_gated_jobs_are_labelled_with_their_container(main_module):
     profiles = main_module.load_profiles()
     in_profiles = {svc for p in profiles.values() for svc in p["services"]}
@@ -160,11 +165,12 @@ def test_profile_gated_jobs_are_labelled_with_their_container(main_module):
             gated[name] = labels["service"]
             # service label == container name == the service in profiles.yaml
             assert labels["service"] == host, name
-            assert host in in_profiles, name
+            assert host in in_profiles or host in HOST_ONLY_VLLM, name
         else:
             # every target whose container is started by a loadout profile
             # must be marked, or ServiceDown fires while it is not active
             assert host not in in_profiles, \
                 f"{name} scrapes profile-managed {host} but is not profile_gated"
-    assert gated == {"vllm-pair-a": "vllm-pair-a", "vllm-pair-b": "vllm-pair-b",
-                     "vllm-4gpu": "vllm-4gpu", "vllm-embed": "vllm-embed"}
+    assert gated == {n: n for n in (
+        "vllm-pair-a", "vllm-pair-b", "vllm-4gpu", "vllm-embed",
+        "vllm-huihui", "vllm-huihui-coder", *HOST_ONLY_VLLM)}
