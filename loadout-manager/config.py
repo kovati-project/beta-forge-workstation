@@ -1,5 +1,6 @@
 """Configuration and shared utilities for Kovati OS backend."""
 
+import logging
 import os
 from enum import Enum
 from pathlib import Path
@@ -146,6 +147,23 @@ SERVICE_PROFILES = {
     "invokeai":    "studio",
 }
 
+
+def _whisper_gpu() -> int:
+    """GPU index of the whisper container (WHISPER_GPU, compose.voice.yml pins
+    it with device_ids). Display only: the activation gates read real free VRAM
+    from NVML, so whisper's memory is accounted for wherever it sits. 2 is the
+    default (see compose.voice.yml for the per-profile headroom table)."""
+    raw = os.getenv("WHISPER_GPU", "2").strip() or "2"
+    try:
+        gpu = int(raw)
+        if gpu >= 0:
+            return gpu
+    except ValueError:
+        pass
+    logging.getLogger(__name__).warning(f"Ignoring invalid WHISPER_GPU={raw!r}; using 2")
+    return 2
+
+
 GPU_ASSIGNMENT = {
     "vllm-pair-a": [0, 3],
     "vllm-pair-b": [1, 2],
@@ -159,7 +177,7 @@ GPU_ASSIGNMENT = {
     "kohya": [1, 2],
     "comfyui": [0],
     "invokeai": [0],
-    "whisper-stt": [0],
+    "whisper-stt": [_whisper_gpu()],
 }
 
 # Secrets the platform generates and owns. scripts/init-secrets.sh is the

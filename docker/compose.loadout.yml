@@ -55,6 +55,26 @@ services:
       # Alertmanager by container name over ai-workstation (GET /api/alerts);
       # Alertmanager posts back to http://loadout-manager:8800/api/alerts/webhook.
       - ALERTMANAGER_URL=http://alertmanager:9093
+      # Off-box alert notifications (api/notify.py); every channel is off while its
+      # variables are empty. Secrets come from docker/.env or a *_FILE path.
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+      - ALERT_WEBHOOK_URL_FILE=${ALERT_WEBHOOK_URL_FILE:-}
+      - ALERT_WEBHOOK_BEARER_TOKEN=${ALERT_WEBHOOK_BEARER_TOKEN:-}
+      - ALERT_WEBHOOK_BEARER_TOKEN_FILE=${ALERT_WEBHOOK_BEARER_TOKEN_FILE:-}
+      - ALERT_WEBHOOK_BASIC_USER=${ALERT_WEBHOOK_BASIC_USER:-}
+      - ALERT_WEBHOOK_BASIC_PASSWORD=${ALERT_WEBHOOK_BASIC_PASSWORD:-}
+      - ALERT_WEBHOOK_BASIC_PASSWORD_FILE=${ALERT_WEBHOOK_BASIC_PASSWORD_FILE:-}
+      - ALERT_WEBHOOK_FORMAT=${ALERT_WEBHOOK_FORMAT:-}
+      - ALERT_EMAIL_TO=${ALERT_EMAIL_TO:-}
+      - ALERT_SMTP_HOST=${ALERT_SMTP_HOST:-}
+      - ALERT_SMTP_PORT=${ALERT_SMTP_PORT:-}
+      - ALERT_SMTP_SECURITY=${ALERT_SMTP_SECURITY:-}
+      - ALERT_SMTP_USER=${ALERT_SMTP_USER:-}
+      - ALERT_SMTP_PASSWORD=${ALERT_SMTP_PASSWORD:-}
+      - ALERT_SMTP_PASSWORD_FILE=${ALERT_SMTP_PASSWORD_FILE:-}
+      - ALERT_EMAIL_FROM=${ALERT_EMAIL_FROM:-}
+      - ALERT_NOTIFY_MIN_SEVERITY=${ALERT_NOTIFY_MIN_SEVERITY:-}
+      - ALERT_NOTIFY_RESOLVED=${ALERT_NOTIFY_RESOLVED:-}
       # browser-facing address shown in the runbook. No default: unset shows a
       # <WORKSTATION_HOST> placeholder rather than an address nobody chose (#124).
       - WORKSTATION_HOST=${WORKSTATION_HOST:-}
@@ -82,6 +102,9 @@ services:
       # ai-workstation (where compose.voice.yml runs), so it reaches the voice
       # services by container name and container port, like #87 does for Qdrant etc.
       - WHISPER_URL=http://whisper:8000
+      # GPU the whisper container is pinned to (compose.voice.yml); only used to
+      # report whisper-stt's GPU. Must equal the value compose.voice.yml sees.
+      - WHISPER_GPU=${WHISPER_GPU:-2}
       - PIPER_URL=http://piper-openai:8000
       # MCP servers (compose.agentic.yml) are on the ai-workstation network, so
       # they are reached by container name ({name} = filesystem, browser,
