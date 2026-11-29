@@ -55,6 +55,8 @@ export function ProfileGrid({ profiles, loading, error }) {
     );
   }
 
+  const activeDef = profiles.find((p) => p.name === state.activeProfile);
+
   return (
     <div className="profile-grid">
       {profiles.map((profile) => {
@@ -62,8 +64,9 @@ export function ProfileGrid({ profiles, loading, error }) {
         const isIncompatible =
           !isActive &&
           state.activeProfile &&
-          profile.incompatible_with &&
-          profile.incompatible_with.includes(state.activeProfile);
+          // Symmetric, like the backend's _incompatible(): either side may declare it.
+          (profile.incompatible_with?.includes(state.activeProfile) ||
+            activeDef?.incompatible_with?.includes(profile.name));
 
         return (
           <ProfileCard
