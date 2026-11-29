@@ -158,12 +158,12 @@ check_topo_pair 1 2 "pair B: GPU1↔GPU2"
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- [7] Persistence mode ---"
-PERSIST=$(nvidia-smi --query-gpu=persistence_mode --format=csv,noheader | sed -n 1p)
-info "Persistence mode: $PERSIST"
-if echo "$PERSIST" | grep -qi "enabled"; then
-    ok "Persistence mode enabled"
+PERSIST_ALL=$(nvidia-smi --query-gpu=persistence_mode --format=csv,noheader)
+info "Persistence mode: $(paste -sd, - <<<"$PERSIST_ALL")"
+if [ -n "$PERSIST_ALL" ] && ! grep -qvi '^ *enabled *$' <<<"$PERSIST_ALL"; then
+    ok "Persistence mode enabled on all GPUs"
 else
-    fail "Persistence mode not enabled — check nvidia-persistence.service"
+    fail "Persistence mode not enabled on every GPU. Fix: bash scripts/enable-gpu-persistence.sh --apply (dry run without --apply)"
 fi
 
 # ---------------------------------------------------------------------------

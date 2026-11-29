@@ -83,7 +83,8 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 
 | Script | Purpose |
 | ------ | ------- |
-| `start-all.sh` | Start all services in dependency order (called by systemd on boot) |
+| `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded |
+| `update.sh` | `git pull`, then apply what changed. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
 | `update-system.sh` | Pull latest images and restart services |

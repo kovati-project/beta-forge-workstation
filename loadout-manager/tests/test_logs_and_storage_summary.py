@@ -123,3 +123,247 @@ def test_summary_endpoint_returns_only_real_partitions(api, partitions):
     r = api.client.get("/api/storage/summary")
     assert r.status_code == 200
     assert {p["device"] for p in r.json()["partitions"]} == {"/dev/nvme0n1p2", "/dev/sdb1"}
+
+
+def _wait_streams_drained(timeout=5.0):
+    """A stream's slot comes back when its reader thread returns, which is
+    shortly after the request ends, not at the same instant."""
+    import time
+    from api import services
+    deadline = time.monotonic() + timeout
+    while services._open_log_streams and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert services._open_log_streams == 0, "log stream slots leaked"
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_stream_slots(api):
+    yield
+    _wait_streams_drained()
+
+
+# ── #158: /logs/stream must not block the event loop ─────────────────────────
+
+class SlowStream:
+    """Fake docker log stream: sleeps between chunks, records close()."""
+
+    def __init__(self, n=50, delay=0.2):
+        self.n, self.delay, self.i = n, delay, 0
+        self.closed = threading.Event()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        import time
+        if self.closed.is_set() or self.i >= self.n:
+            raise StopIteration
+        time.sleep(self.delay)
+        self.i += 1
+        return f"2026-01-01T00:00:0{self.i % 10}Z line {self.i}\n".encode()
+
+    def close(self):
+        self.closed.set()
+
+
+class StreamContainer(LogContainer):
+    def __init__(self, stream):
+        super().__init__()
+        self.stream = stream
+
+    def logs(self, tail=200, timestamps=False, stream=False, **kw):
+        return self.stream if stream else super().logs(tail=tail)
+
+
+async def _drive_stream(app, on_first_chunk):
+    """Run GET /logs/stream through raw ASGI so the test controls disconnect.
+
+    Calls ``on_first_chunk()`` (async) after the first body chunk, then sends
+    http.disconnect.  Returns once the app returns.
+    """
+    import asyncio
+
+    got_chunk = asyncio.Event()
+    disconnect = asyncio.Event()
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "GET", "scheme": "http", "path": "/api/services/vllm-a/logs/stream",
+             "raw_path": b"/api/services/vllm-a/logs/stream", "query_string": b"",
+             "headers": [(b"host", b"t")], "client": ("c", 1), "server": ("t", 80)}
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        if msg["type"] == "http.response.body" and msg.get("body"):
+            got_chunk.set()
+
+    task = asyncio.ensure_future(app(scope, receive, send))
+    await asyncio.wait_for(got_chunk.wait(), 5)
+    result = await on_first_chunk()
+    disconnect.set()
+    await asyncio.wait_for(task, 10)
+    return result
+
+
+def test_stream_logs_does_not_block_other_requests(api, monkeypatch):
+    import asyncio
+    import time
+    import httpx
+    from api import services
+
+    # The delay is the margin: a blocked loop would make the other request wait
+    # about one delay, an unblocked one answers in milliseconds. 1.0 s against a
+    # 0.5 s threshold leaves a slow CI runner room.
+    stream = SlowStream(n=50, delay=1.0)
+    monkeypatch.setattr(services, "_get_container",
+                        lambda name: StreamContainer(stream))
+    app = api.client.app
+
+    async def other_request():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://t") as c:
+            t = time.monotonic()
+            await c.get("/api/services")
+            return time.monotonic() - t
+
+    elapsed = asyncio.run(_drive_stream(app, other_request))
+    assert elapsed < 0.5, f"event loop was blocked for {elapsed:.2f}s"
+
+
+def test_stream_logs_disconnect_closes_docker_stream(api, monkeypatch):
+    import asyncio
+    from api import services
+
+    stream = SlowStream(n=1000, delay=0.05)
+    monkeypatch.setattr(services, "_get_container",
+                        lambda name: StreamContainer(stream))
+
+    async def noop():
+        return None
+
+    asyncio.run(_drive_stream(api.client.app, noop))
+    assert stream.closed.is_set()
+    assert stream.i < 1000
+
+
+# ── bounded pool for log streams ─────────────────────────────────────────────
+
+class BlockingStream(SlowStream):
+    """Idle container: __next__ blocks until close() (what a real quiet
+    `docker logs -f` read does). Records the reader's thread name."""
+
+    def __init__(self):
+        super().__init__(n=10**9, delay=0)
+        self.threads = []
+
+    def __next__(self):
+        self.threads.append(threading.current_thread().name)
+        self.closed.wait(30)
+        raise StopIteration
+
+
+def test_stream_reads_run_in_the_dedicated_pool(api, monkeypatch):
+    import asyncio
+    from api import services
+
+    stream = SlowStream(n=3, delay=0.01)
+    names = []
+    orig_next = SlowStream.__next__
+
+    def spy(self):
+        names.append(threading.current_thread().name)
+        return orig_next(self)
+
+    monkeypatch.setattr(SlowStream, "__next__", spy)
+    monkeypatch.setattr(services, "_get_container", lambda name: StreamContainer(stream))
+
+    async def noop():
+        return None
+
+    asyncio.run(_drive_stream(api.client.app, noop))
+    assert names and all(n.startswith("log-stream") for n in names), names
+    _wait_streams_drained()
+
+
+def test_stream_slot_is_given_back_when_the_blocked_read_returns(api, monkeypatch):
+    """Idle container, client disconnects: close() releases the reader thread and
+    only then does the slot come back."""
+    import asyncio
+    import time
+    from api import services
+
+    # A client that connects to an idle container receives no body chunk, so
+    # drive the app by hand and count slots around the disconnect.
+    stream = BlockingStream()
+    monkeypatch.setattr(services, "_get_container", lambda name: StreamContainer(stream))
+
+    async def run():
+        disconnect = asyncio.Event()
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                 "method": "GET", "scheme": "http", "path": "/api/services/vllm-a/logs/stream",
+                 "raw_path": b"/api/services/vllm-a/logs/stream", "query_string": b"",
+                 "headers": [(b"host", b"t")], "client": ("c", 1), "server": ("t", 80)}
+        sent = False
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(msg):
+            return None
+
+        task = asyncio.ensure_future(api.client.app(scope, receive, send))
+        for _ in range(100):
+            if services._open_log_streams == 1 and stream.threads:
+                break
+            await asyncio.sleep(0.05)
+        assert services._open_log_streams == 1 and stream.threads
+        disconnect.set()
+        await asyncio.wait_for(task, 10)
+        for _ in range(100):
+            if services._open_log_streams == 0:
+                break
+            await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+    assert stream.closed.is_set()
+    assert services._open_log_streams == 0
+
+
+def test_stream_beyond_the_cap_is_429_and_does_not_leak_a_slot(api, monkeypatch):
+    from api import services
+
+    monkeypatch.setattr(services, "_get_container", lambda name: StreamContainer(SlowStream(n=1)))
+    held = [services._acquire_log_stream() for _ in range(services.MAX_LOG_STREAMS)]
+    try:
+        assert all(held)
+        r = api.client.get("/api/services/vllm-a/logs/stream")
+        assert r.status_code == 429
+        assert str(services.MAX_LOG_STREAMS) in r.json()["detail"]
+        assert services._open_log_streams == services.MAX_LOG_STREAMS   # untouched by the refusal
+        assert not services._acquire_log_stream()                       # the cap holds
+    finally:
+        for _ in held:
+            services._release_log_stream()
+
+
+def test_finished_stream_releases_its_slot(api, monkeypatch):
+    from api import services
+
+    monkeypatch.setattr(services, "_get_container",
+                        lambda name: StreamContainer(SlowStream(n=2, delay=0)))
+    with api.client.stream("GET", "/api/services/vllm-a/logs/stream") as r:
+        assert r.status_code == 200
+        body = "".join(r.iter_text())
+    assert body.count("data: ") == 2
+    _wait_streams_drained()
