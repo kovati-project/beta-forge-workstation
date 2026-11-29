@@ -4,7 +4,7 @@ services:
 
   # ── Prometheus: metrics collection ────────────────────────────────────────
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:${PROMETHEUS_TAG:-v3.16.0}
     container_name: prometheus
     restart: unless-stopped
     security_opt:
@@ -33,7 +33,7 @@ services:
 
   # ── Grafana: dashboards ────────────────────────────────────────────────────
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:${GRAFANA_TAG:-13.3.2}
     container_name: grafana
     restart: unless-stopped
     security_opt:
@@ -89,7 +89,7 @@ services:
 
   # ── Node Exporter: system metrics ─────────────────────────────────────────
   node-exporter:
-    image: prom/node-exporter:latest
+    image: prom/node-exporter:${NODE_EXPORTER_TAG:-v1.13.1}
     container_name: node-exporter
     restart: unless-stopped
     security_opt:
@@ -118,7 +118,7 @@ services:
 
   # ── cAdvisor: Docker container metrics ────────────────────────────────────
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:latest
+    image: gcr.io/cadvisor/cadvisor:${CADVISOR_TAG:-v0.55.1}
     container_name: cadvisor
     restart: unless-stopped
     # no no-new-privileges/cap_drop (#68): runs privileged to read host and
@@ -140,7 +140,7 @@ services:
 
   # ── AlertManager: alert routing and notification ──────────────────────────
   alertmanager:
-    image: prom/alertmanager:latest
+    image: prom/alertmanager:${ALERTMANAGER_TAG:-v0.35.1}
     container_name: alertmanager
     restart: unless-stopped
     security_opt:

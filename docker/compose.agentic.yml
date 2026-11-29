@@ -32,7 +32,7 @@ services:
 
   # ── Dify: LLM app development platform ────────────────────────────────────
   dify-api:
-    image: langgenius/dify-api:latest
+    image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
     container_name: dify-api
     restart: unless-stopped
     security_opt:
@@ -57,7 +57,7 @@ services:
       - "5001:5001"
 
   dify-web:
-    image: langgenius/dify-web:latest
+    image: langgenius/dify-web:${DIFY_TAG:-1.20.0}
     container_name: dify-web
     restart: unless-stopped
     security_opt:
