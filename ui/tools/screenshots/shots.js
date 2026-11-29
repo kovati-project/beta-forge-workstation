@@ -1,0 +1,42 @@
+// What `npm run screenshots` photographs: every page, plus a few states.
+// `route` is the hash route, `mode` the mock API mode (tools/mock-api), `overrides`
+// replaces single endpoints, `click` (a CSS selector) is clicked before the shot.
+const incompleteSetup = {
+  'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }),
+};
+
+export const SHOTS = [
+  { name: 'dashboard', route: '/dashboard' },
+  { name: 'loadout', route: '/loadout' },
+  { name: 'tools', route: '/tools' },
+  { name: 'training', route: '/training' },
+  { name: 'resources-models', route: '/resources?tab=models' },
+  { name: 'resources-datasets', route: '/resources?tab=datasets' },
+  { name: 'resources-checkpoints', route: '/resources?tab=checkpoints' },
+  { name: 'resources-vectors', route: '/resources?tab=vectors' },
+  { name: 'resources-storage', route: '/resources?tab=storage' },
+  { name: 'expose', route: '/expose' },
+  { name: 'voice', route: '/voice' },
+  { name: 'monitor-overview', route: '/monitor' },
+  { name: 'monitor-alerts', route: '/monitor/alerts' },
+  { name: 'monitor-logs', route: '/monitor/logs' },
+  { name: 'monitor-traces', route: '/monitor/traces' },
+  { name: 'operations', route: '/operations' },
+  { name: 'admin', route: '/admin' },
+  { name: 'settings', route: '/settings' },
+  { name: 'setup', route: '/setup', overrides: incompleteSetup },
+  { name: 'help', route: '/help' },
+  // states
+  { name: 'dashboard-unavailable', route: '/dashboard', mode: 'unavailable' },
+  { name: 'dashboard-500', route: '/dashboard', mode: '500' },
+  { name: 'monitor-overview-unavailable', route: '/monitor', mode: 'unavailable' },
+  { name: 'monitor-overview-network', route: '/monitor', mode: 'network' },
+  { name: 'monitor-overview-24h', route: '/monitor', click: '.rh-range-btn:last-child' },
+  { name: 'monitor-alerts-401', route: '/monitor/alerts', mode: '401' },
+  { name: 'settings-unavailable', route: '/settings', mode: 'unavailable' },
+  { name: 'admin-unavailable', route: '/admin', mode: 'unavailable' },
+  { name: 'operations-unavailable', route: '/operations', mode: 'unavailable' },
+  { name: 'expose-500', route: '/expose', mode: '500' },
+];
+
+export const WIDTHS = [1440, 900];

@@ -2,7 +2,7 @@
  * First-Boot Wizard Container
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import ProgressBar from './ProgressBar';
 import Step1Hardware from './Step1Hardware';
 import Step2Profile from './Step2Profile';
@@ -54,11 +54,16 @@ export default function SetupWizard() {
     }
   };
 
-  const handleStepData = (data) => {
-    const newData = { ...stepData, ...data };
-    setStepData(newData);
-    sessionStorage.setItem('setup_data', JSON.stringify(newData));
-  };
+  // Stable identity: the steps list it in their effect dependencies, so a new
+  // function on every render made Step 1 probe the hardware again after each
+  // result it stored (an endless stream of POST /api/setup/probe).
+  const handleStepData = useCallback((data) => {
+    setStepData((prev) => {
+      const next = { ...prev, ...data };
+      sessionStorage.setItem('setup_data', JSON.stringify(next));
+      return next;
+    });
+  }, []);
 
   const CurrentStepComponent = STEPS[currentStep].component;
 
