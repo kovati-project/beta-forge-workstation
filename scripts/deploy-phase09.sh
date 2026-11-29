@@ -12,10 +12,11 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/langfuse-salt.sh
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"
 
-# compose.storage.yml requires LANGFUSE_SALT (no default, #197): add it to docker/.env if
-# it is missing (never rotated), before the file is read or sourced below.
+# compose.storage.yml has no LANGFUSE_SALT default (#197): Langfuse refuses to start without
+# one. Add it to docker/.env if it is missing (never rotated), before the file is sourced
+# below. If that fails the deploy goes on; only Langfuse is affected.
 if [ -f "$REPO_ROOT/docker/.env" ]; then
-    ensure_langfuse_salt || exit 1
+    ensure_langfuse_salt || echo "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
 fi
 
 # Load generated secrets (e.g. MINIO_ROOT_PASSWORD) so we never hardcode them below.

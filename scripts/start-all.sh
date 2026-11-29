@@ -47,11 +47,11 @@ log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."
 ensure_mcp_token || exit 1
 
 # ── Pre-flight: LANGFUSE_SALT (#197) ─────────────────────────────────────────
-# compose.storage.yml requires it (no default), so without one every command on the
-# storage stack fails. Added when missing, never rotated; fail fast if that is not
-# possible, before any stack is touched.
+# compose.storage.yml has no default for it: the langfuse service refuses to start without
+# one. Added when missing, never rotated. If that is not possible, report it and go on:
+# the rest of the storage stack does not depend on it.
 log_step "Pre-flight: ensuring LANGFUSE_SALT is set..."
-ensure_langfuse_salt || exit 1
+ensure_langfuse_salt || log_error "LANGFUSE_SALT is not set: Langfuse will refuse to start until it is (see above)"
 
 # ── Pre-flight: storage directories ──────────────────────────────────────────
 log_step "Pre-flight: ensuring storage directories exist..."

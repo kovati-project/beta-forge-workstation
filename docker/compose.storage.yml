@@ -97,11 +97,11 @@ services:
     environment:
       - DATABASE_URL=postgresql://langfuse:${LANGFUSE_DB_PASSWORD}@postgres:5432/langfuse
       - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET}
-      # Required by langfuse:2 (it refuses to start without it) and used for the fast hash
-      # of API secret keys. No default: compose evaluates this for the WHOLE file, so a
-      # docker/.env without it fails every command on compose.storage.yml with the message
-      # below. Fix with --ensure-langfuse-salt (never rotates an existing value).
-      - SALT=${LANGFUSE_SALT:?LANGFUSE_SALT is not set in docker/.env, run bash scripts/init-secrets.sh --ensure-langfuse-salt}
+      # Required by langfuse:2 and used for the fast hash of API secret keys. No default.
+      # The interpolation stays non-fatal on purpose: compose evaluates it for the WHOLE file
+      # (shared postgres, minio, qdrant too), so a missing value must not break those. The
+      # check is in this service's command below. Fix: --ensure-langfuse-salt (never rotates).
+      - SALT=${LANGFUSE_SALT:-}
       # Must be the URL the *browser* uses to reach Langfuse (NextAuth builds
       # sign-in callback URLs from it). Langfuse cannot run under a path prefix
       # (Next.js basePath is compile-time), so Caddy serves it on its own host,
@@ -110,6 +110,22 @@ services:
       # set LANGFUSE_URL=http://<WORKSTATION_HOST>:3002 in docker/.env.
       - NEXTAUTH_URL=${LANGFUSE_URL:-https://langfuse.ai.local}
       - LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES=true
+    # Refuse to start with a clear message when the salt is empty; only this service is
+    # affected. (langfuse:2 itself rejects an empty SALT too, with "A strong Salt is
+    # required", but at the first import of its env module, not necessarily at start.)
+    # The image's entrypoint (migrations, then exec of this command) is unchanged; the node
+    # line is the image's own default command. The restart policy retries with growing
+    # delays until the salt exists.
+    command:
+      - sh
+      - -c
+      - |
+        if [ -z "$$SALT" ]; then
+          echo "ERROR: SALT is empty (LANGFUSE_SALT is not set in docker/.env); refusing to start Langfuse." >&2
+          echo "Run: bash scripts/init-secrets.sh --ensure-langfuse-salt  (it never replaces an existing value)" >&2
+          exit 1
+        fi
+        exec node ./web/server.js --keepAliveTimeout 110000
     depends_on:
       - postgres
     healthcheck:

@@ -167,13 +167,11 @@ if ! ensure_mcp_token; then
 fi
 
 # ── 4c. Pre-flight: LANGFUSE_SALT (#197) ─────────────────────────────────────
-# compose.storage.yml has no default for it: without one every compose command on that
-# file fails. Added when missing, never rotated. If that is not possible the storage
-# stack is skipped below and the run exits non-zero.
-LANGFUSE_SALT_OK=true
+# compose.storage.yml has no default for it: the langfuse service refuses to start without
+# one. Added when missing, never rotated. If that is not possible the run goes on (only
+# Langfuse is affected) and says so.
 if ! ensure_langfuse_salt; then
-    LANGFUSE_SALT_OK=false
-    fail "LANGFUSE_SALT could not be ensured; compose.storage.yml is not applied (run: bash scripts/init-secrets.sh --ensure-langfuse-salt)"
+    warn "LANGFUSE_SALT could not be ensured: Langfuse will refuse to start until it is set (run: bash scripts/init-secrets.sh --ensure-langfuse-salt)"
 fi
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
@@ -219,10 +217,6 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
 
         if [[ "$compose_file" == compose.loadout.yml ]]; then
             continue   # handled by deploy-ui.sh above
-        fi
-        if ! $LANGFUSE_SALT_OK && [[ "$compose_file" == compose.storage.yml ]]; then
-            warn "$compose_file: skipped, LANGFUSE_SALT is not set (see the error above)"
-            continue
         fi
         if ! $MCP_TOKEN_OK && [[ "$compose_file" == compose.agentic.yml || "$compose_file" == compose.webui.yml ]]; then
             warn "$compose_file: skipped, MCP_AUTH_TOKEN is not set (see the error above)"

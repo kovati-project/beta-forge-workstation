@@ -438,10 +438,10 @@ run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTI
 check "update: empty salt: filled, still one line"         bash -c 'grep -Eq "^LANGFUSE_SALT=[0-9a-f]{64}$" "$0" && [ "$(grep -c ^LANGFUSE_SALT= "$0")" = 1 ] && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
 seed_env
 run update.sh STUB_CHANGED="docker/compose.storage.yml docker/compose.voice.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
-check "update: cannot ensure: exits non-zero"              rc_nonzero
-check "update: cannot ensure: names LANGFUSE_SALT"         err_has 'LANGFUSE_SALT could not be ensured'
-check "update: cannot ensure: storage stack not touched"   bash -c '! touched_stack compose.storage.yml'
-check "update: cannot ensure: says it was skipped"         out_has 'compose.storage.yml: skipped'
+check "update: cannot ensure: still exits 0 (only langfuse is affected)" rc_is 0
+check "update: cannot ensure: warns that Langfuse will refuse to start" out_has 'LANGFUSE_SALT could not be ensured.*refuse to start'
+check "update: cannot ensure: the storage stack is still applied" up_names '^compose.storage.yml\|'
+check "update: cannot ensure: other stacks still update"   up_names '^compose.voice.yml\|.*piper'
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "start-all: no salt: one is generated"               ls_generated
@@ -452,9 +452,9 @@ run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "start-all: salt present: never rotated"             ls_kept
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_OPENSSL_FAIL=1
-check "start-all: cannot ensure: exits non-zero"           rc_nonzero
+check "start-all: cannot ensure: still exits 0"            rc_is 0
 check "start-all: cannot ensure: says why"                 err_has 'LANGFUSE_SALT is missing from .*docker/.env and could not be added'
-check "start-all: cannot ensure: nothing is started"       bash -c '! [ -s "$STUB_COMPOSE_LOG" ]'
+check "start-all: cannot ensure: the storage stack still starts" up_names '^compose.storage.yml\|'
 seed_env
 
 # ── start-all.sh ──────────────────────────────────────────────────────────────
