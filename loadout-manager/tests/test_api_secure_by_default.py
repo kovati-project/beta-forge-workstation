@@ -71,7 +71,7 @@ def test_every_route_is_protected_unless_allowlisted(lm, enforce):
 @pytest.mark.parametrize("path", [
     "/status", "/loadouts", "/health", "/metrics", "/api/setup/status", "/api/auth/status",
     "/api/metrics/gpu", "/api/metrics/system", "/api/metrics/containers",
-    "/api/services", "/api/activity", "/api/alerts", "/api/training/status", "/",
+    "/api/services", "/api/activity", "/api/training/status", "/",
 ])
 def test_allowlisted_reads_stay_open(lm, enforce, path):
     assert _client(lm, LAN_IP).get(path).status_code != 401

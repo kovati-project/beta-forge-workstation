@@ -214,7 +214,7 @@ export async function getBackupHistory() {
 export async function runBackupNow() {
   try {
     const response = await fetch('/api/backup/run', { method: 'POST' });
-    if (!response.ok) throw new Error(`Failed to start backup (HTTP ${response.status})`);
+    if (!response.ok) throw new Error(await errorDetail(response, `Failed to start backup (HTTP ${response.status})`));
     // The endpoint streams the script's output (SSE); wait for it to finish.
     const text = await response.text();
     const lines = text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6));

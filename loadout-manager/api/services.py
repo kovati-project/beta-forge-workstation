@@ -355,7 +355,7 @@ async def list_services() -> Dict:
         result[svc_name] = {
             "status": _status_map.get(raw_status, raw_status),
             "port": PORT_MAP.get(svc_name),
-            "image": container.image.tags[0] if container and container.image.tags else None,
+            "image": container.attrs.get("Config", {}).get("Image") if container else None,
             "uptime_seconds": _get_uptime(container) if container else 0,
             "compose_file": COMPOSE_FILES.get(svc_name),
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
@@ -377,7 +377,7 @@ async def get_service(name: str) -> Dict:
         "name": name,
         "status": _status_map.get(container.status, container.status),
         "port": PORT_MAP.get(name),
-        "image": container.image.tags[0] if container.image.tags else None,
+        "image": container.attrs.get("Config", {}).get("Image"),
         "image_id": container.image.id,
         "uptime_seconds": _get_uptime(container),
         "compose_file": COMPOSE_FILES.get(name),

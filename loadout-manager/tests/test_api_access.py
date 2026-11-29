@@ -89,6 +89,9 @@ def test_off_values(access, monkeypatch, value):
     ("GET", "/api/config"),
     ("GET", "/api/backup/list"),
     ("GET", "/api/admin/anything"),
+    ("GET", "/api/alerts"),
+    ("GET", "/api/alerts/history"),
+    ("GET", "/api/alerts/channels"),
     ("GET", "/api/traces"),
     ("GET", "/api/traces?limit=5"),
 ])

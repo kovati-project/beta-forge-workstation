@@ -35,7 +35,7 @@ Everything is protected except:
 
 * `GET`/`HEAD`: `/status`, `/loadouts`, `/health`, `/metrics`, `/api/setup/status`,
   `/api/auth/status`, `/api/metrics/{gpu,system,containers}`, `/api/services`
-  (list only), `/api/activity`, `/api/alerts`, `/api/training/status`
+  (list only), `/api/activity`, `/api/training/status`
 * the built UI files (`static/`, only paths that are real files, plus `/`)
 * `POST /api/alerts/webhook` (Alertmanager)
 * `POST /api/keys/bootstrap` (guards itself, see below)
