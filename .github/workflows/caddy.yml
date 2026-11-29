@@ -52,5 +52,5 @@ jobs:
           docker rm "$id"
           "$RUNNER_TEMP/caddy" version
       - name: route tests
-        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py tests/test_caddy_langfuse_routes.py
         working-directory: loadout-manager
