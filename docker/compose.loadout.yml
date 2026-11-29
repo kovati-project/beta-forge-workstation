@@ -55,8 +55,9 @@ services:
       # Alertmanager by container name over ai-workstation (GET /api/alerts);
       # Alertmanager posts back to http://loadout-manager:8800/api/alerts/webhook.
       - ALERTMANAGER_URL=http://alertmanager:9093
-      # browser-facing address shown in API responses (OAuth redirect URIs, runbook)
-      - WORKSTATION_HOST=${WORKSTATION_HOST:-10.10.10.2}
+      # browser-facing address shown in the runbook. No default: unset shows a
+      # <WORKSTATION_HOST> placeholder rather than an address nobody chose (#124).
+      - WORKSTATION_HOST=${WORKSTATION_HOST:-}
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       # Admin panel (api/admin.py). Authentik is on the ai-auth network, so it
@@ -64,6 +65,18 @@ services:
       # API token created in Authentik (Directory -> Tokens, intent "API").
       - AUTHENTIK_URL=${AUTHENTIK_URL:-http://host.docker.internal:9080}
       - AUTHENTIK_TOKEN=${AUTHENTIK_TOKEN:-}
+      # Authentik superuser group that POST /api/auth/users/{id}/promote adds
+      # users to (api/auth.py). Authentik's built-in admin group by default.
+      - AUTHENTIK_ADMIN_GROUP=${AUTHENTIK_ADMIN_GROUP:-authentik Admins}
+      # api/traces.py. In-network address (container name, internal port), NOT
+      # ${LANGFUSE_URL}: in docker/.env that is the browser-facing URL (NEXTAUTH_URL).
+      # Keys: Langfuse UI -> project settings -> API keys (see docker/.env.example).
+      # The API re-reads the keys from docker/.env on each request, so saving them
+      # on the Settings page needs no recreate. Unset keys make GET /api/traces
+      # answer {"available": false, "reason": ...}.
+      - LANGFUSE_URL=http://langfuse:3000
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000
       # because this container was only on ai-loadout; with #82 it is also on
       # ai-workstation (where compose.voice.yml runs), so it reaches the voice

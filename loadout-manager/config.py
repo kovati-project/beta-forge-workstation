@@ -14,7 +14,6 @@ STATIC_DIR = BASE_DIR / "loadout-manager" / "static"
 
 # Environment
 APPLIANCE_MODE = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
-JUMPBOX_IP = os.getenv("JUMPBOX_IP", "10.0.0.1")
 
 # Service discovery
 SERVICE_MAP = {
@@ -128,7 +127,13 @@ COMPOSE_SERVICE_NAME: dict[str, str] = {"redis": "redis"}
 
 # Services that are gated behind a compose profile — must pass --profile when starting
 SERVICE_PROFILES = {
-    # vllm-4gpu and vllm-embed are the default stack (no profile).
+    # Every GPU service is behind a compose profile (#123), so a bare
+    # `docker compose up -d` starts no GPU service. vllm-embed also belongs to
+    # the "4gpu" profile in the compose file.
+    "vllm-4gpu":   "4gpu",
+    "vllm-embed":  "embed",
+    "kohya":       "kohya",
+    "comfyui":     "comfyui",
     "vllm-pair-a": "pair-a",
     "vllm-pair-b": "pair-b",
     "vllm-huihui": "huihui",
@@ -312,6 +317,8 @@ CONFIG_SCHEMA = [
     ("Training",        "UNSLOTH_JUPYTER_PASSWORD", "Unsloth JupyterLab password",                        True,  ["unsloth"]),
     ("Training",        "AXOLOTL_CONFIG",        "Axolotl training config filename (e.g. qlora_4gpu.yml)", False, []),
     ("Access",          "AUTHENTIK_TOKEN",       "Authentik API token (Directory > Tokens, intent API) for user and group management", True, []),
+    ("Access",          "LANGFUSE_PUBLIC_KEY",   "Langfuse project public key (Langfuse UI > project settings > API Keys) for the LLM Traces panel; applies immediately, no restart", True, []),
+    ("Access",          "LANGFUSE_SECRET_KEY",   "Langfuse project secret key (same place; shown once) for the LLM Traces panel; applies immediately, no restart", True, []),
     ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance",                 False, []),
     ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for the Loadout API (true/false). Everything except health, status, telemetry reads and the UI files is protected. Create a key first (docs/security-api-access.md)", False, []),
     ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username / X-Authentik-Groups headers are trusted (default 172.16.0.0/12)", False, []),

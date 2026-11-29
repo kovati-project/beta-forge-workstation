@@ -1,9 +1,10 @@
 """
 /api/operations/* — the Operations panel's actions.
 
-Every defect is xfail(strict=True): these endpoints report success without
-doing anything. A fix makes its test XPASS and fails the run until the marker
-is removed.
+OPS-1..3 are xfail(strict=True): these endpoints report success without doing
+anything. A fix makes its test XPASS and fails the run until the marker is
+removed. OPS-4 (diagnostics) was fixed in #124 and is a plain test now; the
+other #124 endpoints are tested in test_no_fabricated_data.py.
 """
 
 import pytest
@@ -40,12 +41,8 @@ def test_system_update_does_something(api):
     assert r.status_code >= 400 or _ran_something(api)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="OPS-4: /operations/diagnostics is a hard-coded list of passes "
-           "('All 4 GPUs: 24GB each', '2 bridges connected', ...); it reports "
-           "GPU memory as passing while NVML is unreachable.")
 def test_diagnostics_reflect_gpu_telemetry(api, lm):
+    """OPS-4: GPU memory is not reported as passing while NVML is unreachable."""
     lm.telemetry_down()
     checks = api.client.get("/api/operations/diagnostics").json()["diagnostics"]
     gpu = next(c for c in checks if c["check"] == "GPU Memory")

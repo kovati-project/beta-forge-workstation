@@ -22,6 +22,8 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from . import secrets as secrets_api  # _run: subprocesses that never raise
+
 router = APIRouter()
 
 # Same path inside this container (read-only mount) and on the host.
@@ -34,12 +36,12 @@ HELPER_NAME = "loadout-backup"
 
 RUN_ID = re.compile(r"^\d{8}-\d{6}$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-SCHEDULE = {
-    "schedule": "daily 02:00",
-    "schedule_source": "systemd ai-workstation-backup.timer "
-                       "(installed by scripts/setup-systemd-service.sh)",
-    "schedule_editable": False,
-}
+# scripts/install-backup-timer.sh installs this systemd unit pair on the host.
+TIMER_UNIT = "ai-workstation-backup.timer"
+# Where the host's units would be visible from this container (not mounted by
+# default, so the file check usually finds nothing).
+SYSTEMD_UNIT_DIR = Path(os.getenv("SYSTEMD_UNIT_DIR", "/etc/systemd/system"))
+INSTALLED_BY = "installed by scripts/install-backup-timer.sh"
 
 _run_lock = asyncio.Lock()
 
@@ -103,12 +105,54 @@ def _helper_command(repo: str) -> List[str]:
     ]
 
 
+_ON_CALENDAR = re.compile(r"OnCalendar=([^;}\n]+)")
+
+
+async def _timer_state() -> Dict:
+    """The backup timer as the host's systemd reports it, if that is visible from
+    here; otherwise "unknown". Nothing is assumed about a timer nobody checked.
+
+    1. `systemctl show` (works only where systemctl can reach the host's systemd).
+    2. The unit file, if the host's unit directory is mounted: gives the schedule,
+       but not whether the timer is enabled or running.
+    """
+    rc, out = await secrets_api._run(
+        ["systemctl", "show", TIMER_UNIT, "--no-pager",
+         "--property=LoadState,ActiveState,UnitFileState,TimersCalendar"])
+    props = dict(l.split("=", 1) for l in out.splitlines() if "=" in l) if rc == 0 else {}
+    if "LoadState" in props:
+        if props["LoadState"] == "not-found":
+            return {"timer": "not_installed", "schedule": None,
+                    "schedule_source": f"systemd: {TIMER_UNIT} is not installed "
+                                       f"(run scripts/install-backup-timer.sh)"}
+        m = _ON_CALENDAR.search(props.get("TimersCalendar", ""))
+        return {"timer": props.get("ActiveState") or "unknown",
+                "timer_enabled": props.get("UnitFileState") or None,
+                "schedule": m.group(1).strip() if m else None,
+                "schedule_source": f"systemd {TIMER_UNIT} ({INSTALLED_BY}), read with systemctl"}
+
+    unit = SYSTEMD_UNIT_DIR / TIMER_UNIT
+    try:
+        m = _ON_CALENDAR.search(unit.read_text())
+    except OSError:
+        m = None
+    if m:
+        return {"timer": "installed", "schedule": m.group(1).strip(),
+                "schedule_source": f"systemd {TIMER_UNIT} ({INSTALLED_BY}), read from {unit}; "
+                                   "whether it is enabled and running is not known from here"}
+    return {"timer": "unknown", "schedule": None,
+            "schedule_source": f"unknown: the host's systemd is not visible from this container. "
+                               f"The systemd timer {TIMER_UNIT} is {INSTALLED_BY}; check it on the "
+                               f"host with: systemctl list-timers {TIMER_UNIT}"}
+
+
 @router.get("/backup/config")
 async def get_backup_config() -> Dict:
     runs = _runs()
     last = runs[0] if runs else None
     return {
-        **SCHEDULE,
+        **await _timer_state(),
+        "schedule_editable": False,
         "destination": str(BACKUP_ROOT),
         "last_backup": ({"date": last["date"], "size": last["size"], "status": last["status"]}
                         if last else None),
@@ -120,7 +164,8 @@ async def update_backup_config() -> Dict:
     raise HTTPException(
         status_code=501,
         detail="The backup schedule is the systemd timer ai-workstation-backup.timer on the "
-               "host; change it there (systemctl edit ai-workstation-backup.timer).")
+               "host. Change it there by re-running scripts/install-backup-timer.sh with "
+               "BACKUP_ONCALENDAR set (it rewrites the unit; do not edit the unit by hand).")
 
 
 @router.get("/backup/history")

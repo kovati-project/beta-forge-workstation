@@ -4,9 +4,22 @@
 
 import { useState, useEffect } from 'react';
 import { adminAPI } from '../utils/adminAPI';
+import { Unavailable } from './Unavailable';
 import './AdminPanel.css';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
+
+// GET /api/admin/status: 'ready', or the 503 detail's authentik value.
+const AUTHENTIK_STATES = {
+  ready: { label: '● Ready', cls: 'ready' },
+  token_not_configured: { label: '● Token not configured', cls: 'error' },
+  unreachable: { label: '● Unreachable', cls: 'error' },
+  not_ready: { label: '● Not ready', cls: 'error' },
+};
+
+// An optional section that fails to load degrades to "unavailable: <reason>"
+// instead of taking the whole panel down.
+const orUnavailable = (err) => ({ available: false, reason: err.message });
 
 /** Checkbox list of Authentik groups; `selected` and onChange use group names. */
 function GroupPicker({ groups, selected, onChange }) {
@@ -34,8 +47,12 @@ export function AdminPanel() {
   const [users, setUsers] = useState([]);
   const [groups, setGroups] = useState([]);
   const [apps, setApps] = useState([]);
+  const [appsReason, setAppsReason] = useState(null);
   const [policies, setPolicies] = useState(null);
+  const [policiesReason, setPoliciesReason] = useState(null);
   const [logs, setLogs] = useState([]);
+  const [logsReason, setLogsReason] = useState(null);
+  const [usersNote, setUsersNote] = useState(null);
   const [apiKeys, setApiKeys] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -66,18 +83,22 @@ export function AdminPanel() {
           adminAPI.listUsers(),
           // Groups only feed the role picker; a failure must not blank the panel.
           adminAPI.listGroups().catch(() => ({ groups: [] })),
-          adminAPI.listOAuth2Apps(),
-          adminAPI.getSecurityPolicies(),
-          adminAPI.getAuthLogs(),
+          adminAPI.listOAuth2Apps().catch(orUnavailable),
+          adminAPI.getSecurityPolicies().catch(orUnavailable),
+          adminAPI.getAuthLogs().catch(orUnavailable),
           adminAPI.listKeys(),
         ]);
 
         setStatus(authStatus);
         setUsers(userList.users || []);
+        setUsersNote(userList.note || null);
         setGroups(groupList.groups || []);
         setApps(appList.applications || []);
-        setPolicies(secPolicies);
+        setAppsReason(appList.available === false ? appList.reason : null);
+        setPolicies(secPolicies.available === false ? null : secPolicies);
+        setPoliciesReason(secPolicies.available === false ? secPolicies.reason : null);
         setLogs(authLogs.logs || []);
+        setLogsReason(authLogs.available === false ? authLogs.reason : null);
         setApiKeys(keyList.keys || []);
         setLoading(false);
       } catch (err) {
@@ -178,6 +199,9 @@ export function AdminPanel() {
     }
   };
 
+  const authentikState = AUTHENTIK_STATES[status?.authentik]
+    || { label: `● ${status?.authentik || 'Unknown'}`, cls: 'error' };
+
   const renderOverview = () => (
     <div className="admin-section">
       <h2>System Overview</h2>
@@ -185,28 +209,28 @@ export function AdminPanel() {
       <div className="status-grid">
         <div className="status-card">
           <h3>Authentication Service</h3>
-          <div className={`status-indicator ${status?.authentik === 'ready' ? 'ready' : 'error'}`}>
-            {status?.authentik === 'ready' ? '● Ready' : '● Offline'}
+          <div className={`status-indicator ${authentikState.cls}`}>
+            {authentikState.label}
           </div>
-          <p className="status-detail">{status?.url || 'Not configured'}</p>
+          <p className="status-detail">{status?.message || status?.url || 'Not configured'}</p>
         </div>
 
         <div className="status-card">
           <h3>Active Users</h3>
-          <div className="status-value">{users.length}</div>
-          <p className="status-detail">Registered accounts</p>
+          <div className="status-value">{usersNote ? '—' : users.length}</div>
+          <p className="status-detail">{usersNote || 'Registered accounts'}</p>
         </div>
 
         <div className="status-card">
           <h3>OAuth2 Applications</h3>
-          <div className="status-value">{apps.length}</div>
-          <p className="status-detail">Configured apps</p>
+          <div className="status-value">{appsReason ? '—' : apps.length}</div>
+          <p className="status-detail">{appsReason ? `Unavailable: ${appsReason}` : 'Configured apps'}</p>
         </div>
 
         <div className="status-card">
-          <h3>Recent Logins</h3>
-          <div className="status-value">{logs.length}</div>
-          <p className="status-detail">Past 24 hours</p>
+          <h3>Recent Auth Events</h3>
+          <div className="status-value">{logsReason ? '—' : logs.length}</div>
+          <p className="status-detail">{logsReason ? `Unavailable: ${logsReason}` : 'Latest from Authentik'}</p>
         </div>
       </div>
 
@@ -228,6 +252,8 @@ export function AdminPanel() {
           {showCreateUser ? 'Cancel' : '+ Create User'}
         </button>
       </div>
+
+      {usersNote && <Unavailable what="Authentik users" reason={usersNote} />}
 
       {showCreateUser && (
         <form className="create-form" onSubmit={handleCreateUser}>
@@ -402,20 +428,28 @@ export function AdminPanel() {
     <div className="admin-section">
       <h2>OAuth2 Applications</h2>
       
-      {apps.length === 0 ? (
-        <p className="empty">No applications configured.</p>
+      {appsReason ? (
+        <Unavailable what="OAuth2 applications" reason={appsReason} />
+      ) : apps.length === 0 ? (
+        <p className="empty">No OAuth2 providers are configured in Authentik.</p>
       ) : (
         <div className="apps-grid">
           {apps.map((app) => (
             <div key={app.client_id} className="app-card">
               <h3>{app.name}</h3>
-              <div className={`app-status ${app.enabled ? 'enabled' : 'disabled'}`}>
-                {app.enabled ? '✓ Enabled' : '○ Disabled'}
-              </div>
+              {typeof app.enabled === 'boolean' && (
+                <div className={`app-status ${app.enabled ? 'enabled' : 'disabled'}`}>
+                  {app.enabled ? '✓ Enabled' : '○ Disabled'}
+                </div>
+              )}
               <div className="app-details">
                 <p><strong>Client ID:</strong> {app.client_id}</p>
                 <p><strong>Redirect URIs:</strong></p>
-                <code>{app.redirect_uris}</code>
+                {(app.redirect_uris || []).length === 0 ? (
+                  <code>none configured</code>
+                ) : (
+                  (app.redirect_uris || []).map((uri) => <code key={uri}>{uri}</code>)
+                )}
               </div>
             </div>
           ))}
@@ -424,69 +458,42 @@ export function AdminPanel() {
     </div>
   );
 
+  const POLICY_LABELS = {
+    require_auth: 'API access requires credentials',
+    trusted_proxies: 'Trusted proxies (identity header)',
+    identity_header: 'Identity header',
+    open_without_credentials: 'Routes open without credentials (everything else is protected)',
+    admin_only_prefixes: 'Admin-only route prefixes',
+    writes_protected: 'Methods that need credentials',
+  };
+
+  const policyValue = (value) => {
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (Array.isArray(value)) return value.join(', ') || 'none';
+    return String(value);
+  };
+
   const renderPolicies = () => (
     <div className="admin-section">
       <h2>Security Policies</h2>
-      
-      {policies && (
-        <div className="policies-grid">
-          <div className="policy-item">
-            <span className="policy-key">MFA Enabled</span>
-            <span className={`policy-value ${policies.mfa_enabled ? 'yes' : 'no'}`}>
-              {policies.mfa_enabled ? 'Yes' : 'No'}
-            </span>
+
+      {policiesReason ? (
+        <Unavailable what="security policies" reason={policiesReason} />
+      ) : policies && (
+        <>
+          <p className="muted">Enforced by loadout-manager: {policies.source}</p>
+          <div className="policies-grid">
+            {Object.entries(policies.policies || {}).map(([key, value]) => (
+              <div className="policy-item" key={key}>
+                <span className="policy-key">{POLICY_LABELS[key] || key}</span>
+                <span className={`policy-value ${value === true ? 'yes' : value === false ? 'no' : ''}`}>
+                  {policyValue(value)}
+                </span>
+              </div>
+            ))}
           </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">Min Password Length</span>
-            <span className="policy-value">{policies.password_min_length} chars</span>
-          </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">Require Uppercase</span>
-            <span className={`policy-value ${policies.password_require_uppercase ? 'yes' : 'no'}`}>
-              {policies.password_require_uppercase ? 'Yes' : 'No'}
-            </span>
-          </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">Require Special Chars</span>
-            <span className={`policy-value ${policies.password_require_special ? 'yes' : 'no'}`}>
-              {policies.password_require_special ? 'Yes' : 'No'}
-            </span>
-          </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">Session Timeout</span>
-            <span className="policy-value">{policies.session_timeout_minutes} min</span>
-          </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">Login Attempts Limit</span>
-            <span className="policy-value">{policies.login_attempts_limit} attempts</span>
-          </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">IP Whitelist</span>
-            <span className={`policy-value ${policies.ip_whitelist_enabled ? 'yes' : 'no'}`}>
-              {policies.ip_whitelist_enabled ? 'Enabled' : 'Disabled'}
-            </span>
-          </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">TLS Enforced</span>
-            <span className={`policy-value ${policies.tls_enforced ? 'yes' : 'no'}`}>
-              {policies.tls_enforced ? 'Yes' : 'No'}
-            </span>
-          </div>
-          
-          <div className="policy-item">
-            <span className="policy-key">Network Isolation</span>
-            <span className={`policy-value ${policies.network_isolation ? 'yes' : 'no'}`}>
-              {policies.network_isolation ? 'Enabled' : 'Disabled'}
-            </span>
-          </div>
-        </div>
+          {policies.not_reported && <p className="muted">{policies.not_reported}</p>}
+        </>
       )}
     </div>
   );
@@ -495,8 +502,10 @@ export function AdminPanel() {
     <div className="admin-section">
       <h2>Authentication Logs</h2>
       
-      {logs.length === 0 ? (
-        <p className="empty">No auth logs available.</p>
+      {logsReason ? (
+        <Unavailable what="authentication logs" reason={logsReason} />
+      ) : logs.length === 0 ? (
+        <p className="empty">Authentik has no authentication events yet.</p>
       ) : (
         <div className="logs-table">
           <div className="table-header">
@@ -507,12 +516,12 @@ export function AdminPanel() {
             <span className="col-app">Application</span>
           </div>
           {logs.slice(0, 20).map((log, idx) => (
-            <div key={idx} className={`table-row ${log.event.includes('error') ? 'error' : ''}`}>
-              <span className="col-time">{new Date(log.timestamp).toLocaleString()}</span>
-              <span className="col-user">{log.user}</span>
+            <div key={idx} className={`table-row ${/error|failed/.test(log.event || '') ? 'error' : ''}`}>
+              <span className="col-time">{log.timestamp ? new Date(log.timestamp).toLocaleString() : '—'}</span>
+              <span className="col-user">{log.user || '—'}</span>
               <span className="col-event">{log.event}</span>
-              <span className="col-ip">{log.ip}</span>
-              <span className="col-app">{log.application}</span>
+              <span className="col-ip">{log.ip || '—'}</span>
+              <span className="col-app">{log.application || '—'}</span>
             </div>
           ))}
         </div>
@@ -546,7 +555,7 @@ export function AdminPanel() {
           Users ({users.length})
         </button>
         <button className={`tab ${tab === 'apps' ? 'active' : ''}`} onClick={() => setTab('apps')}>
-          OAuth2 Apps ({apps.length})
+          OAuth2 Apps ({appsReason ? '?' : apps.length})
         </button>
         <button className={`tab ${tab === 'policies' ? 'active' : ''}`} onClick={() => setTab('policies')}>
           Security Policies

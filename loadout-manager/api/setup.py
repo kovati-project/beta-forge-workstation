@@ -26,6 +26,14 @@ router = APIRouter()
 # docker/.env, bind-mounted read-write at /compose/.env (docker/compose.loadout.yml).
 ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
 SETUP_COMPLETE_FLAG = DATA_DIR / ".kovati-setup-complete"
+# Written by DELETE /setup/completion-flag: an explicit "run the wizard again"
+# that stops the status being derived from the host's state (cleared by /complete).
+# Under /data/loadout-manager, the one data path compose.loadout.yml persists:
+# /data itself is not mounted, so a marker beside the completion flag would be
+# lost when the container is recreated and the status would silently flip back.
+SETUP_RESET_FLAG = DATA_DIR / "loadout-manager" / ".kovati-setup-reset"
+# The loadout manager's persisted state (main.py STATE_PATH, same env var).
+STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/state.json"))
 
 
 def _read_cpu_model() -> str:
@@ -240,7 +248,7 @@ async def setup_network(request: Request) -> Dict:
     """Configure network and WireGuard.
 
     Takes a JSON body (what the wizard UI sends) or query parameters:
-    jumpbox_ip, enable_caddy, and optionally lan_ip. Values are validated as
+    enable_caddy, and optionally jumpbox_ip and lan_ip. Values are validated as
     IP addresses before anything is written, so nothing can inject extra lines
     into docker/.env, and only these keys are changed in it.
     """
@@ -254,10 +262,14 @@ async def setup_network(request: Request) -> Dict:
             raise HTTPException(status_code=400, detail="Body must be a JSON object")
         params.update(body)
 
-    jumpbox_ip = _ip_or_400("jumpbox_ip", params.get("jumpbox_ip", "10.0.0.1"))
+    # The jumpbox is optional: with none given nothing is saved (no invented
+    # default address), and the response says jumpbox_ip is null.
+    raw_jumpbox = str(params.get("jumpbox_ip") or "").strip()
+    jumpbox_ip = _ip_or_400("jumpbox_ip", raw_jumpbox) if raw_jumpbox else None
     enable_caddy = _as_bool(params.get("enable_caddy", True))
-    updates = {"JUMPBOX_IP": jumpbox_ip,
-               "CADDY_ENABLED": "true" if enable_caddy else "false"}
+    updates = {"CADDY_ENABLED": "true" if enable_caddy else "false"}
+    if jumpbox_ip:
+        updates["JUMPBOX_IP"] = jumpbox_ip
     if params.get("lan_ip"):
         updates["KOVATI_OS_LAN_IP"] = _ip_or_400("lan_ip", params["lan_ip"])
 
@@ -436,12 +448,43 @@ async def validate_stack():
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+def _reset_flag() -> Path:
+    return SETUP_RESET_FLAG
+
+
+def _has_profile_state() -> bool:
+    """True if the loadout manager has ever activated a profile on this host."""
+    try:
+        saved = json.loads(STATE_PATH.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(saved, dict) and bool(saved.get("active_profile") or saved.get("last_switched"))
+
+
+def _setup_state() -> tuple:
+    """(complete, source). The flag file wins; otherwise a host configured by
+    scripts counts as complete when docker/.env has every generated secret and
+    a profile has been activated, unless the wizard was explicitly reset."""
+    if SETUP_COMPLETE_FLAG.exists():
+        return True, "flag"
+    if _reset_flag().exists():
+        return False, "reset"
+    try:
+        env = read_env(ENV_FILE)
+    except OSError:
+        return False, "none"
+    if all(env.get(k) for k in GENERATED_SECRETS) and _has_profile_state():
+        return True, "derived"
+    return False, "none"
+
+
 @router.post("/setup/complete")
 async def mark_setup_complete() -> Dict:
     """Mark setup as complete."""
     try:
         SETUP_COMPLETE_FLAG.parent.mkdir(parents=True, exist_ok=True)
         SETUP_COMPLETE_FLAG.write_text("")
+        _reset_flag().unlink(missing_ok=True)
         return {"status": "complete"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -449,9 +492,11 @@ async def mark_setup_complete() -> Dict:
 
 @router.get("/setup/status")
 async def get_setup_status() -> Dict:
-    """Check if setup is complete."""
+    """Check if setup is complete (see _setup_state for how it is decided)."""
+    complete, source = _setup_state()
     return {
-        "complete": SETUP_COMPLETE_FLAG.exists(),
+        "complete": complete,
+        "source": source,
         "flag_path": str(SETUP_COMPLETE_FLAG),
     }
 
@@ -462,6 +507,8 @@ async def delete_completion_flag() -> Dict:
     try:
         if SETUP_COMPLETE_FLAG.exists():
             SETUP_COMPLETE_FLAG.unlink()
+        _reset_flag().parent.mkdir(parents=True, exist_ok=True)
+        _reset_flag().write_text("")
         return {"status": "deleted"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

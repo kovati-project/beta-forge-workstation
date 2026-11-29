@@ -89,6 +89,8 @@ def test_off_values(access, monkeypatch, value):
     ("GET", "/api/config"),
     ("GET", "/api/backup/list"),
     ("GET", "/api/admin/anything"),
+    ("GET", "/api/traces"),
+    ("GET", "/api/traces?limit=5"),
 ])
 def test_on_no_credentials_401(lm, enforce, method, path):
     r = _client(lm, LAN_IP).request(method, path)
@@ -233,6 +235,7 @@ def test_is_protected_policy(access):
     assert not p("GET", "/status")
     assert not p("HEAD", "/loadouts")
     assert p("GET", "/api/secrets/x") and p("HEAD", "/api/config")
+    assert p("GET", "/api/traces") and p("HEAD", "/api/traces")
     assert not p("GET", "/api/metrics/gpu")
     assert not p("POST", "/api/alerts/webhook")
     assert not p("GET", "/metrics")

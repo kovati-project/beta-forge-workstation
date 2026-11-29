@@ -501,6 +501,22 @@ stamp
 read -r PASSES FAILS < "$WORK/counts$N"
 unset BACKUP_SH
 
+echo "backup.sh: BACKUP_ONLY_VOLUMES test hook needs its marker"
+new_env
+stamp
+BACKUP_ONLY_VOLUMES="some-vol" STUB_VOLUMES="some-vol" run_backup volumes
+check "refuses without BACKUP_TEST_HOOK (exit 2)" [ "$RC" -eq 2 ]
+check "says why" grep -q "test-only hook" <<<"$OUT"
+check "creates no run directory" [ -z "$(ls -A "$ROOT")" ]
+stamp
+BACKUP_TEST_HOOK=brc-test BACKUP_ONLY_VOLUMES="some-vol" STUB_VOLUMES="some-vol" run_backup volumes
+check "with the marker, exits 0" [ "$RC" -eq 0 ]
+check "archives only the named volume" [ "$(find "$RUN" -name '*.gz' | wc -l)" -eq 1 ] 
+check "archive is named after the volume" [ -f "$RUN/some-vol.tar.gz" ]
+stamp
+BACKUP_TEST_HOOK=brc-test BACKUP_ONLY_VOLUMES="some-vol" STUB_VOLUMES="some-vol" run_backup all
+check "hook outside mode 'volumes' exits 2" [ "$RC" -eq 2 ]
+
 echo "backup.sh: missing docker/.env is SKIPPED"
 new_env
 make_repo

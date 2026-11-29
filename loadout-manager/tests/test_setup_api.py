@@ -8,6 +8,7 @@ temp files.
 SET-4..SET-8 were strict xfails documenting defects; they are plain tests now.
 """
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -69,6 +70,78 @@ def test_completion_flag_lifecycle(api):
     assert api.client.get("/api/setup/status").json()["complete"] is True
     assert api.client.delete("/api/setup/completion-flag").status_code == 200
     assert api.client.get("/api/setup/status").json()["complete"] is False
+
+
+def _script_configured(api, monkeypatch, profile=True):
+    """A host set up by scripts: every secret in docker/.env and a persisted profile."""
+    from config import GENERATED_SECRETS
+    api.env_file.write_text("".join(f"{k}=v-{k}\n" for k in GENERATED_SECRETS))
+    state = api.tmp / "state.json"
+    state.write_text(json.dumps({"active_profile": "inference-4gpu" if profile else None,
+                                 "last_switched": None, "running_services": []}))
+    monkeypatch.setattr(api.setup, "STATE_PATH", state)
+
+
+def test_status_false_on_fresh_install(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is False and r["source"] == "none"
+
+
+def test_status_true_when_configured_by_scripts(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "derived"
+
+
+def test_status_false_with_secrets_but_no_profile(api, monkeypatch):
+    _script_configured(api, monkeypatch, profile=False)
+    assert api.client.get("/api/setup/status").json()["complete"] is False
+
+
+def test_status_false_with_profile_but_missing_secret(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    api.env_file.write_text("KOVATI_OS_MODE=workstation\n")
+    assert api.client.get("/api/setup/status").json()["complete"] is False
+
+
+def test_status_true_after_wizard_completes(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    api.client.post("/api/setup/complete")
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "flag"
+
+
+def test_delete_flag_override_forces_the_wizard_on_a_configured_host(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    assert api.client.delete("/api/setup/completion-flag").status_code == 200
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is False and r["source"] == "reset"
+    api.client.post("/api/setup/complete")
+    assert api.client.get("/api/setup/status").json()["complete"] is True
+
+
+def test_reset_marker_is_on_a_path_compose_persists():
+    """/data is not mounted in the container, only subpaths. A reset marker that
+    is not under a mounted path is lost on recreate and the status flips back.
+    The default is read from the source: the fixtures patch the module value."""
+    src = (REPO / "loadout-manager" / "api" / "setup.py").read_text()
+    m = re.search(r'^SETUP_RESET_FLAG = DATA_DIR((?: / "[^"]+")+)$', src, re.M)
+    assert m, "SETUP_RESET_FLAG default not found"
+    default = Path("/data").joinpath(*re.findall(r'"([^"]+)"', m.group(1)))
+
+    compose = yaml.safe_load((REPO / "docker" / "compose.loadout.yml").read_text())
+    mounts = []
+    for v in compose["services"]["loadout-manager"]["volumes"]:
+        target = v["target"] if isinstance(v, dict) else v.split(":")[1]
+        mounts.append(Path(target))
+    assert any(mt in default.parents for mt in mounts), (default, mounts)
+
+
+def test_reset_marker_is_written_under_the_persisted_directory(api):
+    api.client.delete("/api/setup/completion-flag")
+    marker = api.setup.SETUP_RESET_FLAG
+    assert marker.exists() and marker.parent.name == "loadout-manager"
 
 
 @pytest.mark.parametrize("hardware, expected", [
@@ -220,6 +293,18 @@ def test_network_rejects_a_non_ip_and_writes_nothing(api, bad):
     assert r.status_code == 400
     assert api.env_file.read_text() == ENV_SAMPLE
     assert not [c for c in api.docker.calls if c.cmd and c.cmd[0] == "wg"]
+
+
+def test_network_without_a_jumpbox_ip_saves_none_and_invents_none(api):
+    api.env_file.write_text(ENV_SAMPLE)
+    _reply(api, "wg", stdout="wg-key-material\n")
+    for body in ({"enable_caddy": True}, {"jumpbox_ip": ""}, {"jumpbox_ip": "  "}):
+        r = api.client.post("/api/setup/network", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["jumpbox_ip"] is None
+        assert "JUMPBOX_IP" not in _env(api)
+        assert "10.0.0.1" not in api.env_file.read_text()
+        assert _env(api)["CADDY_ENABLED"] == "true"
 
 
 def test_network_does_not_invent_a_lan_ip(api):
