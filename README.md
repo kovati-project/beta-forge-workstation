@@ -4,7 +4,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 
 **Access:** `kasemo@<WORKSTATION_HOST>` (via jumpbox `10.10.10.1`); the host address is set once in `docker/.env`, see [Changing the workstation host](#changing-the-workstation-host)
 
-**Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) and [docs/releasing.md](docs/releasing.md); a running host reports it at `GET /api/version`
+**Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md); a running host reports it at `GET /api/version`
 
 ---
 
@@ -21,7 +21,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |
 | Auth | Authentik (9080), Caddy reverse proxy |
 | Voice | Whisper STT (9099), Piper TTS (5000) |
-| Code | OpenHands (3003), Continue.dev |
+| Code | OpenHands (`https://openhands.ai.local`; port 3003 is loopback only), Continue.dev |
 
 Full port reference: [plan/PROJECT_PLAN.md](plan/PROJECT_PLAN.md#key-ports-reference)
 
@@ -85,8 +85,11 @@ cd ~/ai-workstation
 bash scripts/deploy-phase06.sh
 
 # Or restart a specific compose stack manually
-docker compose -f docker/compose.inference.yml up -d --force-recreate
 docker compose -f docker/compose.webui.yml up -d --force-recreate
+# GPU services (vLLM, Kohya, ComfyUI, trainers) sit behind compose profiles, so a
+# bare `up -d` on compose.inference.yml / compose.training.yml / compose.studio.yml
+# starts nothing; re-activate the loadout instead:
+curl -X POST http://localhost:8800/activate/<active-profile>
 ```
 
 ---
@@ -111,14 +114,16 @@ Stack files in `docker/`:
 
 | File | Services |
 |---|---|
-| `compose.inference.yml` | vLLM (4-GPU default + embeddings, pair A/B profiles) |
+| `compose.inference.yml` | vLLM (4-GPU default + embeddings, pair A/B and Huihui profiles; every service is behind a compose profile) |
 | `compose.webui.yml` | Open WebUI, SearXNG |
 | `compose.loadout.yml` | Loadout Manager |
 | `compose.storage.yml` | MinIO, Qdrant, PostgreSQL, Langfuse |
 | `compose.monitoring.yml` | Prometheus, Grafana, DCGM, Node Exporter |
-| `compose.auth.yml` | Authentik, Caddy |
+| `compose.auth.yml` | Authentik |
+| `compose.caddy.yml` | Caddy |
 | `compose.agentic.yml` | n8n, Dify, MCP servers |
-| `compose.training.yml` | Kohya_ss, Axolotl, JupyterLab, Label Studio |
+| `compose.training.yml` | Kohya_ss, Axolotl, Unsloth, JupyterLab, Label Studio (the GPU ones are behind compose profiles) |
+| `compose.studio.yml` | ComfyUI, InvokeAI, rembg (ComfyUI and InvokeAI are behind compose profiles) |
 | `compose.codegen.yml` | OpenHands |
 | `compose.voice.yml` | Whisper, Piper |
 
@@ -145,15 +150,19 @@ docker logs <container> --tail 50  # recent logs
 ### Pull latest Docker images and restart
 
 ```bash
-bash scripts/update-system.sh images               # all stacks
+bash scripts/update-system.sh images               # unprofiled services plus the active loadout
+bash scripts/update-system.sh images --all-profiles # every image, GPU ones included
 bash scripts/update-system.sh images compose.inference.yml  # one stack
 ```
 
-After pulling, force-recreate to apply:
+Running containers keep their old image until recreated. GPU services are recreated
+by re-activating the loadout (it reloads its models):
 
 ```bash
-docker compose -f docker/compose.inference.yml up -d --force-recreate
+curl -X POST http://localhost:8800/activate/<active-profile>
 ```
+
+Other stacks: `docker compose -f docker/compose.<stack>.yml up -d <service>`.
 
 ### Add / remove models
 
@@ -198,7 +207,12 @@ curl http://localhost:8800/status
 ```
 
 The API controls Docker on the host. Turn on `LOADOUT_REQUIRE_AUTH=true` and
-create an API key (then add `-H "X-API-Key: nk_..."` to the writes above); see
+create an API key (then add `-H "Authorization: Bearer nk_..."` to the writes above;
+`-H "X-API-Key: nk_..."` is accepted too). `/activate` and `/stop` are ordinary operator
+writes: any signed-in Authentik user may call them, but a read-only-scoped API key (any
+scope other than `admin`, which includes the UI's default selection) gets 403. Use an
+`admin`-scope (or legacy unscoped) key. Admin-only routes are `/loadouts` writes,
+`/api/keys`, `/api/config` and similar. See
 [docs/security-api-access.md](docs/security-api-access.md) for the lockout-safe
 steps, roles and CSRF rules.
 
@@ -279,7 +293,7 @@ prefix, the SearXNG `base_url`, OAuth redirect URIs shown by the loadout
 manager, and the URLs the deploy/validate scripts print) comes from one value,
 `WORKSTATION_HOST` in `docker/.env`. It can be an IP or a hostname such as
 `kovati.lan`; when unset it falls back to `10.10.10.2`. Service-to-service
-traffic (Open WebUI, Caddy, Prometheus, n8n/Dify to Ollama) uses container names
+traffic (Open WebUI, Caddy, Prometheus, n8n/Dify to vLLM) uses container names
 on the Docker networks and does not depend on it.
 
 To move the workstation to a new address:

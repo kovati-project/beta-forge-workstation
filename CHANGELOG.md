@@ -18,10 +18,17 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 - Monitor page layout (#198): tabs Overview (Hotspots, Resource history with a 1h/4h/8h/12h/24h selector that is remembered across reloads, and live Monitors tiles), Alerts (active alerts in full plus history), Logs and Traces. The tab is in the URL (`#/monitor/logs`). The active-alerts banner is a one-line summary that links to the Alerts tab.
 - `GET /api/metrics/gpu` no longer returns `vram_history` (the 30-minute in-memory VRAM sparkline, only filled while the page was open); use `/api/metrics/gpu/history`. `GET /api/metrics/system` now also returns `cpu_cores`, the per-core load for the CPU heatmap.
+- UI: a backup run that skipped items (a source not present, a database container not running) is shown as "completed with N skipped" with the list, not as plain success, on the Backups page and the Resources storage tab. `/api/backup/history` runs carry a new `skipped` list and `/api/backup/config` `last_backup` gains `skipped` and `failed`; `status` is unchanged.
+- UI: the setup wizard's network step shows the server's error (for example a 400 for a bad jumpbox IP) instead of staying silently on the form. Deleting a dataset file or vector collection and re-embedding show the server's `detail` instead of a fixed message.
 
 ### Fixed
 
 - Monitor: the severity tags in Alert History were empty, and the CPU heatmap and RAM bars read fields the API never returned.
+- The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. From this version on the flag survives recreates. The old path is still read and copied to the new one if it is found, but on the first update the old flag is already gone with the old container, so the host-derived status applies (all generated secrets in `docker/.env` plus a persisted profile); a host that finished the wizard but never activated a profile may see the wizard once. A wizard reset removes both paths. `GET /api/setup/status` `flag_path` shows the new path.
+
+### Documentation
+
+- Docs refreshed after the 0.2.0 sweep: the troubleshooting runbook, README and `scripts/README.md` use profile-aware commands for GPU services (`/activate`, `--profile '*' down`) and no longer mention Ollama (except in the architecture diagram `docs/kovati-architecture.drawio`, still to be redrawn); `docs/security/access-model.md` records the MCP bearer token and the loopback OpenHands port; `docs/runbooks/caddy-subpaths.md` says OpenHands needs a recreate.
 
 ## [0.2.0] - 2026-11-29
 
