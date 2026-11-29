@@ -496,8 +496,10 @@ async def _stop(name: str) -> Dict:
 
 
 # Upper bound for ?n= (the UI's "Max"). Larger values are rejected with 400, not
-# clamped, so a caller never silently gets less than it asked for.
-MAX_LOG_LINES = 100000
+# clamped, so a caller never silently gets less than it asked for. 20000 keeps a
+# request to a few MB: the Docker log is buffered whole, decoded and split.
+# ui/src/components/ServiceCard.jsx offers the same number as "Max".
+MAX_LOG_LINES = 20000
 
 
 @router.get("/services/{name}/logs")
