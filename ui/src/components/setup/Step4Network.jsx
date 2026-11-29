@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 
 export default function Step4Network({ onComplete, onData }) {
-  const [jumpboxIp, setJumpboxIp] = useState('10.0.0.1');
+  const [jumpboxIp, setJumpboxIp] = useState('');
   const [enableCaddy, setEnableCaddy] = useState(true);
   const [pubkey, setPubkey] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -33,7 +33,7 @@ export default function Step4Network({ onComplete, onData }) {
         <div className="network-summary">
           <div className="config-item">
             <h4>Jumpbox IP</h4>
-            <code>{jumpboxIp}</code>
+            <code>{jumpboxIp.trim() || 'not set'}</code>
           </div>
 
           <div className="config-item">
@@ -65,12 +65,12 @@ export default function Step4Network({ onComplete, onData }) {
 
       <div className="network-form">
         <div className="form-group">
-          <label>Jumpbox / Reverse Proxy IP</label>
+          <label>Jumpbox / Reverse Proxy IP (optional)</label>
           <input
             type="text"
             value={jumpboxIp}
             onChange={(e) => setJumpboxIp(e.target.value)}
-            placeholder="10.0.0.1"
+            placeholder="e.g. 203.0.113.5"
           />
         </div>
 

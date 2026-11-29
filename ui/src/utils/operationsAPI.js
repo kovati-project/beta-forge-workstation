@@ -4,6 +4,7 @@
  */
 
 import { withBase } from './basePath.js';
+import { errorDetail } from './apiErrors';
 
 export const operationsAPI = {
   async getHealth() {
@@ -64,7 +65,7 @@ export const operationsAPI = {
     url.searchParams.set('limit', limit);
 
     const res = await fetch(url);
-    if (!res.ok) throw new Error(`Logs: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Logs: ${res.status}`));
     return res.json();
   },
 };

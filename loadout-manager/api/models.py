@@ -41,12 +41,16 @@ _download_state: dict = {}
 
 
 @router.post("/models/load-lora")
-async def load_lora(name: str) -> Dict:
-    """Load a LoRA checkpoint."""
-    return {
-        "status": "loading",
-        "lora": name,
-    }
+async def load_lora() -> Dict:
+    """Not implemented. This used to answer "loading" without loading anything (#124).
+
+    No parameters are declared, so a client's request body never fails
+    validation before it gets the real answer."""
+    raise HTTPException(
+        status_code=501,
+        detail="Loading a LoRA at runtime is not supported: the vLLM services do not run with "
+               "runtime LoRA loading enabled. Merge the adapter into a model, put the model "
+               "in /data/models/vllm and activate it with POST /api/models/vllm/activate.")
 
 
 HF_API = "https://huggingface.co/api/models"

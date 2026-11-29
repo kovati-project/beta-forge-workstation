@@ -75,13 +75,15 @@ def test_config_reports_the_real_schedule_and_last_run(api):
     _make_run(api, "20261002-020000")
     cfg = api.client.get("/api/backup/config").json()
     assert cfg["schedule_editable"] is False and "systemd" in cfg["schedule_source"]
+    # Nothing can see the host's systemd here: the schedule is unknown, not invented.
+    assert cfg["timer"] == "unknown" and cfg["schedule"] is None
     assert cfg["destination"] == str(api.backups)
     assert cfg["last_backup"]["status"] == "success"
 
 
 def test_schedule_cannot_be_changed_from_the_api(api):
     r = api.client.patch("/api/backup/config", params={"schedule": "0 3 * * *"})
-    assert r.status_code == 501 and "systemctl" in r.json()["detail"]
+    assert r.status_code == 501 and "install-backup-timer.sh" in r.json()["detail"]
 
 
 # ── running a backup ────────────────────────────────────────────────────────
