@@ -98,9 +98,12 @@ services:
       - DATABASE_URL=postgresql://langfuse:${LANGFUSE_DB_PASSWORD}@postgres:5432/langfuse
       - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET}
       # Must be the URL the *browser* uses to reach Langfuse (NextAuth builds
-      # sign-in callback URLs from it). Host port 3002 is published above; set
-      # LANGFUSE_URL in docker/.env when browsing from another machine/proxy.
-      - NEXTAUTH_URL=${LANGFUSE_URL:-http://localhost:3002}
+      # sign-in callback URLs from it). Langfuse cannot run under a path prefix
+      # (Next.js basePath is compile-time), so Caddy serves it on its own host,
+      # https://langfuse.ai.local (see docs/runbooks/caddy-subpaths.md). Sign-in on
+      # the published port 3002 redirects there; to use that port instead (no Caddy),
+      # set LANGFUSE_URL=http://<WORKSTATION_HOST>:3002 in docker/.env.
+      - NEXTAUTH_URL=${LANGFUSE_URL:-https://langfuse.ai.local}
       - LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES=true
     depends_on:
       - postgres
