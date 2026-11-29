@@ -167,17 +167,18 @@ esac
 [ -n "${STUB_STATUS:-}" ] && printf '%s' "$STUB_STATUS"
 exit 0
 CURLEOF
-# nvidia-smi: lists STUB_GPU_APPS (one "pid, name" per ;) as compute apps;
-# STUB_SMI_FAIL=1 = the driver is not answering.
+# nvidia-smi: --query-gpu=driver_version (update-system.sh check) prints 590.00;
+# --query-compute-apps (driver) lists STUB_GPU_APPS (one "pid, name" per ;);
+# STUB_SMI_FAIL=1 = the driver is not answering. Keeps the host's off the tests.
 cat > "$STUB/nvidia-smi" <<'SMIEOF'
 #!/usr/bin/env bash
 [ -n "${STUB_SMI_FAIL:-}" ] && { echo "NVIDIA-SMI has failed" >&2; exit 9; }
+case "$*" in *driver_version*) echo 590.00; exit 0 ;; esac
 [ -n "${STUB_GPU_APPS:-}" ] && echo "$STUB_GPU_APPS" | tr ';' '\n'
 exit 0
 SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
-# `update-system.sh check` also asks nvidia-smi and apt: keep it off the host's.
-printf '#!/usr/bin/env bash\necho 590.00\n' > "$STUB/nvidia-smi"
+# `update-system.sh check` also asks apt: keep it off the host's.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
