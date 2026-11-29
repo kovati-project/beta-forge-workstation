@@ -1,16 +1,11 @@
-import { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ProfileCard } from './ProfileCard';
 import './ProfileGrid.css';
 
 export function ProfileGrid({ profiles, loading, error }) {
   const { state, startSwitch } = useApp();
-  const [showConfirmation, setShowConfirmation] = useState(false);
-  const [selectedProfile, setSelectedProfile] = useState(null);
 
   const handleActivate = async (profileName) => {
-    setSelectedProfile(profileName);
-    
     // For now, skip confirmation and activate directly
     // In a full implementation, check if confirmation is needed
     await activateProfile(profileName);
@@ -26,7 +21,7 @@ export function ProfileGrid({ profiles, loading, error }) {
         const body = await response.json().catch(() => null);
         alert(`Failed to activate profile${body?.detail ? `: ${body.detail}` : ''}`);
       }
-    } catch (error) {
+    } catch {
       alert('Error activating profile');
     }
   };
