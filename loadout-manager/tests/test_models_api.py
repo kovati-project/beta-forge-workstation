@@ -377,3 +377,79 @@ def test_disk_scans_do_not_run_on_the_event_loop(models_api, monkeypatch):
     monkeypatch.setattr(models_api.models, "_dir_size_gb", lambda d: on_loop.append(d) or 0.0)
     models_api.client.get("/api/models/vllm/local")
     assert on_loop, "spy was not exercised"
+
+
+# ── /models/vllm/models: default endpoint follows the active profile ─────────
+
+def _vllm_backend(monkeypatch, models_api, replies):
+    """replies: {host: model ids | Exception}. Returns the list of hosts requested."""
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.host)
+        r = replies[request.url.host]
+        if isinstance(r, Exception):
+            raise r
+        return httpx.Response(200, json={"object": "list", "data": [{"id": i} for i in r]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(models_api.models.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    return seen
+
+
+def test_vllm_models_defaults_to_the_active_profiles_endpoints(models_api, monkeypatch):
+    from main import state
+    monkeypatch.setitem(state, "running_services", ["open-webui", "vllm-pair-b", "vllm-huihui"])
+    seen = _vllm_backend(monkeypatch, models_api,
+                         {"vllm-pair-b": ["qwen"], "vllm-huihui": ["huihui"]})
+
+    r = models_api.client.get("/api/models/vllm/models")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert seen == ["vllm-pair-b", "vllm-huihui"]  # never the old vllm-pair-a default
+    assert [(m["id"], m["endpoint"]) for m in body["data"]] == [
+        ("qwen", "vllm-pair-b"), ("huihui", "vllm-huihui")]
+    assert body["errors"] == {}
+
+
+def test_vllm_models_partial_failure_still_returns_the_reachable_endpoint(models_api, monkeypatch):
+    from main import state
+    monkeypatch.setitem(state, "running_services", ["vllm-pair-a", "vllm-pair-b"])
+    _vllm_backend(monkeypatch, models_api,
+                  {"vllm-pair-a": httpx.ConnectError("Temporary failure in name resolution"),
+                   "vllm-pair-b": ["qwen"]})
+    r = models_api.client.get("/api/models/vllm/models")
+    assert r.status_code == 200
+    assert [m["id"] for m in r.json()["data"]] == ["qwen"]
+    assert "vllm-pair-a" in r.json()["errors"]
+
+
+def test_vllm_models_503_when_no_vllm_service_is_running(models_api, monkeypatch):
+    from main import state
+    monkeypatch.setitem(state, "running_services", ["open-webui"])
+    seen = _vllm_backend(monkeypatch, models_api, {})
+    r = models_api.client.get("/api/models/vllm/models")
+    assert r.status_code == 503
+    assert "No vLLM service is running" in r.json()["detail"]
+    assert seen == []
+
+
+def test_vllm_models_503_with_reason_when_nothing_is_reachable(models_api, monkeypatch):
+    from main import state
+    monkeypatch.setitem(state, "running_services", ["vllm-pair-a"])
+    _vllm_backend(monkeypatch, models_api,
+                  {"vllm-pair-a": httpx.ConnectError("Temporary failure in name resolution")})
+    r = models_api.client.get("/api/models/vllm/models")
+    assert r.status_code == 503
+    assert "vllm-pair-a" in r.json()["detail"]
+    assert "Temporary failure in name resolution" in r.json()["detail"]
+
+
+def test_vllm_models_explicit_endpoint_still_works_and_unknown_is_400(models_api, monkeypatch):
+    seen = _vllm_backend(monkeypatch, models_api, {"vllm-4gpu": ["big"]})
+    r = models_api.client.get("/api/models/vllm/models", params={"endpoint": "vllm-4gpu"})
+    assert r.status_code == 200
+    assert seen == ["vllm-4gpu"]
+    assert models_api.client.get("/api/models/vllm/models",
+                                 params={"endpoint": "nope"}).status_code == 400
