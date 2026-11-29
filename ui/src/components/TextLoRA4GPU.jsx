@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import { Btn } from './Btn';
-import { Tag } from './Tag';
 import { TRAINING_PROFILES } from '../utils/trainingConfig';
 import './TextLoRA4GPU.css';
 
-export function TextLoRA4GPU({ onNext, onBack, initialValue }) {
+export function TextLoRA4GPU({ onNext, onBack }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const profile = TRAINING_PROFILES.text;
 
