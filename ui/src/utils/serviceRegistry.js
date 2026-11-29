@@ -50,11 +50,11 @@ export const SERVICE_URLS = {
   'kohya': 'http://{host}:7860',
   'axolotl': 'http://{host}:6006',
   'unsloth': 'http://{host}:8889',
-  'label-studio': 'http://{host}:8080',
+  'label-studio': 'https://ai.local/label-studio/',   // HOST has a prefix; the direct port's pages link to it
   'jupyterlab': 'http://{host}:8888/jupyter/',   // base_url=/jupyter (served under it, / is a 404)
   'n8n': 'http://{host}:5678',
   'dify': 'http://{host}:80',
-  'openhands': 'http://{host}:3000',
+  'openhands': 'https://openhands.ai.local/',         // cannot run under a prefix; own Caddy host
   'whisper-stt': 'http://{host}:9099',
   'piper-tts': 'http://{host}:5000',
   'open-webui': 'http://{host}:3000',
@@ -63,7 +63,7 @@ export const SERVICE_URLS = {
   'minio-console': 'http://{host}:9001',
   'qdrant': 'http://{host}:6333',
   'postgres': 'http://{host}:5432',
-  'langfuse': 'http://{host}:3002',
+  'langfuse': 'https://langfuse.ai.local/',           // NEXTAUTH_URL is that host; own Caddy host
   'prometheus': 'http://{host}:9091/query',     // external-url has a prefix; the bare / redirects to it
   'grafana': 'http://{host}:3001',
   'authentik': 'http://{host}:9080',

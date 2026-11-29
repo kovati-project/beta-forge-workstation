@@ -133,6 +133,14 @@ services:
       - LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT=/label-studio/files
       - LABEL_STUDIO_USERNAME=admin@local.dev
       - LABEL_STUDIO_PASSWORD=${LABEL_STUDIO_PASSWORD:-admin}
+      # Served behind Caddy at https://ai.local/label-studio/ (Caddy strips the prefix).
+      # HOST makes Label Studio write its links, static files and redirects under the
+      # prefix (Django's FORCE_SCRIPT_NAME). Django also rejects the login POST from
+      # https://ai.local as cross-origin (it sees plain http behind the proxy) unless that
+      # origin is trusted. The direct port (:8081) stops being usable for the UI: its pages
+      # link to ai.local; /health still answers there.
+      - LABEL_STUDIO_HOST=https://ai.local/label-studio
+      - LABEL_STUDIO_CSRF_TRUSTED_ORIGINS=https://ai.local
 
   # ── JupyterLab: experimentation ───────────────────────────────────────────
   jupyterlab:

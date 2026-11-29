@@ -37,7 +37,7 @@
 # handshake with an internal-CA certificate. Add any extra hostname that clients
 # use to reach this box here; Caddy only serves names it has a certificate for.
 #
-# How each app is mounted (FR-13, #50; details and the Authentik step for the two
+# How each app is mounted (FR-13, #50; details and the Authentik step for the
 # subdomains in docs/runbooks/caddy-subpaths.md). A path prefix only works for an
 # app that can generate its own links under that prefix, so every app below is
 # either configured for its prefix (the setting is named next to it) or has its
@@ -49,10 +49,11 @@
 #   /n8n/        n8n                 N8N_PATH + N8N_EDITOR_BASE_URL (prefix stripped)
 #   /jupyter/    JupyterLab          --ServerApp.base_url via NOTEBOOK_ARGS (prefix kept)
 #   /minio/      MinIO console       MINIO_BROWSER_REDIRECT_URL (prefix stripped)
+#   /label-studio/ Label Studio      LABEL_STUDIO_HOST=https://ai.local/label-studio (prefix stripped)
 #   webui.ai.local  Open WebUI       cannot run under a prefix (built with root-absolute URLs)
 #   dify.ai.local   Dify             cannot run under a prefix (Next.js basePath is compile-time)
-#   /label-studio/, /openhands/, /langfuse/  NOT fixed: same class of problem, outside FR-13;
-#                                    expect broken assets/links until each gets a hostname.
+#   openhands.ai.local  OpenHands    cannot run under a prefix (router basename "/" is compiled in)
+#   langfuse.ai.local   Langfuse     cannot run under a prefix (Next.js basePath is compile-time)
 #
 # Each `redir /x /x/` makes the bare prefix work (a `handle /x/*` block does not match
 # `/x`, which used to 404). WebSocket upgrades pass through reverse_proxy untouched;
@@ -116,8 +117,17 @@ ai.local, localhost {
 	}
 
 	# ────── Label Studio (Dataset Annotation) ──────────────────────
-	# Not fixed for sub-paths (outside FR-13): expect broken links under /label-studio/.
+	# LABEL_STUDIO_HOST=https://ai.local/label-studio makes Label Studio write its links,
+	# static files and redirects under /label-studio, and it expects the prefix to be
+	# stripped (keeping it 404s). It also needs LABEL_STUDIO_CSRF_TRUSTED_ORIGINS, or the
+	# login POST is rejected as cross-origin. Two things in Label Studio ignore the prefix
+	# and are sent back under it here: the redirect of a page that needs a login
+	# (/user/login/?next=...), and its font files (root-absolute /static/fonts/ URLs in its
+	# CSS). Not covered, harmless 404s on ai.local: /heidi-tips (tips widget) and /__lsa/
+	# (its usage-analytics beacon).
 	redir /label-studio /label-studio/ permanent
+	@label_studio_root path /user/login /user/login/ /static/fonts/*
+	redir @label_studio_root /label-studio{uri}
 	handle /label-studio/* {
 		import authentik_forward_auth
 		uri strip_prefix /label-studio
@@ -139,22 +149,18 @@ ai.local, localhost {
 		}
 	}
 
-	# ────── OpenHands (Autonomous Agent) ───────────────────────────
-	# Not fixed for sub-paths (outside FR-13).
-	redir /openhands /openhands/ permanent
-	handle /openhands/* {
-		import authentik_forward_auth
-		uri strip_prefix /openhands
-		reverse_proxy openhands:3000
+	# ────── OpenHands (Autonomous Agent) -> openhands.ai.local ─────
+	# Moved to its own hostname below. Old /openhands links keep working.
+	redir /openhands https://openhands.ai.local/
+	handle_path /openhands/* {
+		redir https://openhands.ai.local{uri}
 	}
 
-	# ────── Langfuse (LLM Observability) ───────────────────────────
-	# Not fixed for sub-paths (outside FR-13): Next.js basePath is compile-time.
-	redir /langfuse /langfuse/ permanent
-	handle /langfuse/* {
-		import authentik_forward_auth
-		uri strip_prefix /langfuse
-		reverse_proxy langfuse:3000
+	# ────── Langfuse (LLM Observability) -> langfuse.ai.local ──────
+	# Moved to its own hostname below. Old /langfuse links keep working.
+	redir /langfuse https://langfuse.ai.local/
+	handle_path /langfuse/* {
+		redir https://langfuse.ai.local{uri}
 	}
 
 	# ────── Dify (No-Code AI Application) -> dify.ai.local ─────────
@@ -232,20 +238,86 @@ webui.ai.local {
 # assets stay at /_next/...), so it gets its own hostname. The browser talks to the
 # API on the same host: paths as in Dify's own nginx config. dify-web is given
 # CONSOLE_API_URL / APP_API_URL = https://dify.ai.local (docker/compose.agentic.yml).
-# Same Authentik requirements as webui.ai.local. Note that /v1 (the API-key service
-# API) sits behind forward auth too, like everything else.
+# Same Authentik requirements as webui.ai.local.
+#
+# /v1 is Dify's service API, called by programs (no browser, so no Authentik session)
+# with an app or dataset API key as `Authorization: Bearer <key>`. dify-api checks that
+# key itself on every /v1 route except the public `GET /v1/` welcome, so a /v1 request
+# that carries a Bearer header skips forward auth. Everything else stays behind it: a
+# /v1 request without that header (a browser navigating there) and the whole console. The
+# console and web-app APIs also use Bearer tokens, but they live under /console/api and
+# /api, which the exemption does not match.
+#
+# forward_auth is inside each handle, not above them: a site-level one runs before any
+# handle (directive order) and would gate the exempt route too.
 dify.ai.local {
 	tls internal
 
-	import authentik_forward_auth
+	@dify_service_api {
+		path_regexp ^/v1(/|$)
+		header_regexp Authorization (?i)^Bearer\s+\S
+	}
+	handle @dify_service_api {
+		# not from Authentik on this route: nothing downstream may take a client's word for it
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy dify-api:5001
+	}
 
 	@dify_api path /console/api /console/api/* /api /api/* /v1 /v1/* /files /files/*
 	handle @dify_api {
+		import authentik_forward_auth
 		reverse_proxy dify-api:5001
 	}
 	handle {
+		import authentik_forward_auth
 		reverse_proxy dify-web:3000
 	}
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# OpenHands: the frontend is a single-page app built with root-absolute asset URLs and a
+# router basename of "/" (verified on 0.59: index.html loads /assets/..., and the server
+# has no root-path setting), so it cannot live under /openhands/. Own hostname, same
+# forward auth. Its socket.io WebSocket (/socket.io) passes through untouched.
+# Same Authentik requirements as webui.ai.local.
+openhands.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+	reverse_proxy openhands:3000
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# Langfuse (v2, Next.js): basePath is fixed when the image is built (NEXT_PUBLIC_BASE_PATH
+# set at run time is ignored: verified, /langfuse/api/... 404s while the assets stay at
+# /_next/...), so it gets its own hostname. NEXTAUTH_URL must be https://langfuse.ai.local
+# (docker/compose.storage.yml, LANGFUSE_URL).
+# Same Authentik requirements as webui.ai.local.
+#
+# Note: SDK ingestion (/api/public/*, Basic auth with Langfuse's own keys) sits behind
+# forward auth here like everything else, so an SDK outside this stack cannot use this
+# hostname. Inside the stack, clients use langfuse:3000 directly.
+langfuse.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+	reverse_proxy langfuse:3000
 
 	log {
 		format json

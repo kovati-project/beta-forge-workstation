@@ -47,11 +47,19 @@ def _block(text, header):
 # the unauthenticated Authentik setup route).
 PATH_ROUTES = [p for p in re.findall(r"^\thandle (/[a-z0-9-]+)/\* \{", CADDYFILE, re.M)
                if "import authentik_forward_auth" in _block(CADDYFILE, f"\thandle {p}/*")]
-SUBDOMAIN_REDIRECTS = {"/webui": "https://webui.ai.local", "/dify": "https://dify.ai.local"}
+SUBDOMAIN_REDIRECTS = {
+    "/webui": "https://webui.ai.local",
+    "/dify": "https://dify.ai.local",
+    "/openhands": "https://openhands.ai.local",
+    "/langfuse": "https://langfuse.ai.local",
+}
+HOST_SITES = ("webui.ai.local", "dify.ai.local", "openhands.ai.local", "langfuse.ai.local")
 
 
 def test_route_table_was_parsed():
-    assert {"/loadout", "/grafana", "/prometheus", "/n8n", "/jupyter", "/minio"} <= set(PATH_ROUTES)
+    assert {"/loadout", "/grafana", "/prometheus", "/n8n", "/jupyter", "/minio", "/label-studio"} <= set(PATH_ROUTES)
+    # these cannot run under a prefix; a proxied /x/* route for them would shadow the redirect
+    assert not {"/webui", "/dify", "/openhands", "/langfuse"} & set(PATH_ROUTES)
 
 
 @pytest.mark.parametrize("prefix", PATH_ROUTES)
@@ -80,7 +88,7 @@ def test_every_proxied_route_still_requires_forward_auth():
     sites = ["\thandle /" + p.strip("/") + "/*" for p in PATH_ROUTES]
     for header in sites:
         assert "import authentik_forward_auth" in _block(CADDYFILE, header), header
-    for host in ("webui.ai.local", "dify.ai.local"):
+    for host in HOST_SITES:
         assert "import authentik_forward_auth" in _block(CADDYFILE, host), host
 
 
@@ -151,5 +159,98 @@ def test_open_webui_has_its_own_host():
 
 
 def test_new_hostnames_have_internal_certificates():
-    for host in ("webui.ai.local", "dify.ai.local"):
+    for host in HOST_SITES:
         assert "tls internal" in _block(CADDYFILE, host)
+
+
+def test_openhands_has_its_own_host():
+    site = _block(CADDYFILE, "openhands.ai.local")
+    assert "reverse_proxy openhands:3000" in site
+
+
+def test_langfuse_has_its_own_host_and_nextauth_url_matches():
+    site = _block(CADDYFILE, "langfuse.ai.local")
+    assert "reverse_proxy langfuse:3000" in site
+    # NextAuth builds its callback URLs from NEXTAUTH_URL: it must be the host Caddy serves
+    doc = yaml.safe_load((DOCKER / "compose.storage.yml").read_text(encoding="utf-8"))
+    env = [e for e in doc["services"]["langfuse"]["environment"] if e.startswith("NEXTAUTH_URL=")]
+    assert env == ["NEXTAUTH_URL=${LANGFUSE_URL:-https://langfuse.ai.local}"]
+
+
+def test_label_studio_host_csrf_origin_and_caddy_strips():
+    env = _compose_env("compose.training.yml", "label-studio")
+    assert env["LABEL_STUDIO_HOST"] == "https://ai.local/label-studio"
+    # without it Django rejects the login POST from https://ai.local (it sees http behind the proxy)
+    assert env["LABEL_STUDIO_CSRF_TRUSTED_ORIGINS"] == "https://ai.local"
+    route = _route("/label-studio")
+    assert "uri strip_prefix /label-studio" in route      # keeping the prefix 404s
+    assert "reverse_proxy label-studio:8080" in route
+
+
+def test_label_studio_paths_that_ignore_the_prefix_are_sent_back_under_it():
+    m = re.search(r"^\t@label_studio_root path ([^\n]+)$", CADDYFILE, re.M)
+    assert m, "the redirect matcher for Label Studio's unprefixed paths is gone"
+    assert set(m.group(1).split()) == {"/user/login", "/user/login/", "/static/fonts/*"}
+    assert re.search(r"^\tredir @label_studio_root /label-studio\{uri\}$", CADDYFILE, re.M)
+
+
+# ── Dify /v1: API-key traffic skips forward auth, nothing else does ───────────
+
+DIFY = _block(CADDYFILE, "dify.ai.local")
+BYPASS = _block(DIFY, "\thandle @dify_service_api")
+
+
+def _bypass_matcher():
+    body = _block(DIFY, "\t@dify_service_api")
+    path = re.search(r"^\t\tpath_regexp (\S+)$", body, re.M).group(1)
+    hdr = re.search(r"^\t\theader_regexp Authorization (\S+)$", body, re.M)
+    assert hdr, "the bypass must look at the Authorization header"
+    assert set(re.findall(r"^\t\t(\w+)", body, re.M)) == {"path_regexp", "header_regexp"}  # both, ANDed
+    return re.compile(path), re.compile(hdr.group(1))
+
+
+def _exempt(path, authorization):
+    path_re, auth_re = _bypass_matcher()
+    return bool(path_re.search(path)) and authorization is not None and bool(auth_re.search(authorization))
+
+
+@pytest.mark.parametrize("path", ["/v1", "/v1/", "/v1/chat-messages", "/v1/datasets/abc/documents"])
+@pytest.mark.parametrize("auth", ["Bearer app-abc", "bearer app-abc", "BEARER  app-abc", "Bearer\tapp-abc"])
+def test_dify_keyed_v1_requests_skip_forward_auth(path, auth):
+    assert _exempt(path, auth)
+
+
+@pytest.mark.parametrize("path,auth", [
+    ("/v1/chat-messages", None),                     # a browser, or a client with no key
+    ("/v1/chat-messages", "Basic YTpi"),
+    ("/v1/chat-messages", "Bearer"),
+    ("/v1/chat-messages", "Bearer   "),
+    ("/v1/chat-messages", "Bearerx abc"),
+    ("/console/api/setup", "Bearer eyJ.jwt"),        # the console also uses Bearer: stays protected
+    ("/console/api/v1/x", "Bearer abc"),
+    ("/api/passport", "Bearer abc"),
+    ("/files/abc", "Bearer abc"),
+    ("/", "Bearer abc"),
+    ("/v10", "Bearer abc"),
+    ("/v1x/y", "Bearer abc"),
+    ("/x/v1/y", "Bearer abc"),
+    ("/signin", "Bearer abc"),
+])
+def test_dify_everything_else_still_needs_forward_auth(path, auth):
+    assert not _exempt(path, auth)
+
+
+def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
+    assert "authentik_forward_auth" not in BYPASS
+    assert "reverse_proxy dify-api:5001" in BYPASS
+    # a client must not be able to pass itself off as an Authentik user on this route
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+        assert f"request_header -{h}" in BYPASS
+    # every other handler in the site (the console/api split and the web app) is gated, and no
+    # site-level forward auth sits above the handles (it would run before them and gate the
+    # exempt route too)
+    assert "import authentik_forward_auth" in _block(DIFY, "\thandle @dify_api")
+    assert "import authentik_forward_auth" in _block(DIFY, "\thandle")
+    assert not re.search(r"^\timport authentik_forward_auth", DIFY, re.M)
+    assert DIFY.index("handle @dify_service_api") < DIFY.index("handle @dify_api")
+    assert DIFY.count("reverse_proxy dify-api:5001") == 2 and "dify-web:3000" in DIFY
