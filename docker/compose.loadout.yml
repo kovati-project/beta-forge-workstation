@@ -37,6 +37,10 @@ services:
       # disk (read-only); /data/models/vllm stays writable for downloads/slots.
       - /data/models:/data/models:ro
       - /data/checkpoints:/data/checkpoints:ro
+      # Datasets tab file manager (DELETE /api/storage/file; allowlist is datasets/
+      # and outputs/ in api/storage.py): read-write. checkpoints stays read-only.
+      - /data/datasets:/data/datasets
+      - /data/outputs:/data/outputs
       - /data/models/vllm:/data/models/vllm
       # persisted active-profile state (LOADOUT_STATE_PATH default); lost on recreate without this
       - /data/loadout-manager:/data/loadout-manager
@@ -60,6 +64,15 @@ services:
       # API token created in Authentik (Directory -> Tokens, intent "API").
       - AUTHENTIK_URL=${AUTHENTIK_URL:-http://host.docker.internal:9080}
       - AUTHENTIK_TOKEN=${AUTHENTIK_TOKEN:-}
+      # api/traces.py. In-network address (container name, internal port), NOT
+      # ${LANGFUSE_URL}: in docker/.env that is the browser-facing URL (NEXTAUTH_URL).
+      # Keys: Langfuse UI -> project settings -> API keys (see docker/.env.example).
+      # The API re-reads the keys from docker/.env on each request, so saving them
+      # on the Settings page needs no recreate. Unset keys make GET /api/traces
+      # answer {"available": false, "reason": ...}.
+      - LANGFUSE_URL=http://langfuse:3000
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000
       # because this container was only on ai-loadout; with #82 it is also on
       # ai-workstation (where compose.voice.yml runs), so it reaches the voice

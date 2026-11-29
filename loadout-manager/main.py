@@ -729,6 +729,7 @@ async def do_switch(profile_name: str):
     """Background task: switch to new profile. The caller has already claimed
     the switch slot with _claim_switch(); this releases it when done."""
     state["switching"] = True
+    state["last_error"] = None  # a new switch starts clean; failures re-set it
     await broadcast_state()
     try:
         try:
@@ -1070,29 +1071,6 @@ def prometheus_metrics():
     """Prometheus scrape endpoint (text exposition format)."""
     return PlainTextResponse(render_metrics(), media_type=_METRICS_CONTENT_TYPE)
 
-# ── Static Files (React Build) ───────────────────────────────────────────────
-
-STATIC_DIR = Path(__file__).parent / "static"
-if (STATIC_DIR / "index.html").exists():
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
-    logger.info(f"Serving React UI from {STATIC_DIR}")
-else:
-    # React build not present — serve a minimal redirect page
-    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
-
-    @app.get("/", response_class=HTMLResponse)
-    def ui_fallback():
-        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
-<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
-align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
-h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
-</style></head><body>
-<h1>⚡ Kovati OS</h1>
-<p>React UI not built yet.</p>
-<p>On the workstation, run:</p>
-<code>bash scripts/deploy-ui.sh</code>
-</body></html>"""
-
 # ── Scheduler ────────────────────────────────────────────────────────────────
 # Time-based profile switching: run training overnight, drop back to inference
 # in the morning, without anyone being at the keyboard.
@@ -1103,6 +1081,20 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
 schedule: List[Dict] = []
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
+# Strong references to in-flight switch tasks: the event loop only keeps weak
+# ones, so an unreferenced task can be garbage-collected mid-switch.
+_switch_tasks: set = set()
+
+
+def _record_result(entry: Dict, status: str, reason: str = None) -> None:
+    """Remember what happened the last time `entry` came due, so a refused
+    run is visible in GET /schedule instead of looking like it fired.
+    Policy: a refused entry is marked failed, not retried; it runs again at
+    its next scheduled time."""
+    entry["last_status"] = status          # "fired" | "failed"
+    entry["last_error"] = reason
+    entry["last_run"] = time.time()
+    save_schedule()
 
 
 def load_schedule() -> None:
@@ -1159,19 +1151,25 @@ async def scheduler_loop() -> None:
                 profiles = load_profiles()
                 if profile not in profiles:
                     logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
+                    _record_result(entry, "failed", f"unknown profile '{profile}'")
                     continue
                 # Same gates as POST /activate; no await between this and the claim.
                 telemetry = await _read_gpu_telemetry()
                 reason = validate_activation(profile, profiles, telemetry)
                 if reason:
                     logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
+                    _record_result(entry, "failed", f"refused: {reason}")
                     continue
                 if not _claim_switch():
                     logger.warning(f"Schedule {entry['id']}: switch already in "
                                    f"progress, skipping {profile}")
+                    _record_result(entry, "failed", "refused: switch already in progress")
                     continue
                 logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                asyncio.create_task(do_switch(profile))
+                _record_result(entry, "fired")
+                task = asyncio.create_task(do_switch(profile))
+                _switch_tasks.add(task)
+                task.add_done_callback(_switch_tasks.discard)
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -1233,6 +1231,33 @@ async def _start_scheduler():
     _scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Scheduler started")
 
+
+# ── Static Files (React Build) ───────────────────────────────────────────────
+# Must stay the LAST route registration: a mount at "/" swallows every route
+# registered after it (404/405). Add new routes above this block.
+
+# LOADOUT_STATIC_DIR lets tests point at a scratch directory instead of the
+# (gitignored) real build in ./static.
+STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
+if (STATIC_DIR / "index.html").exists():
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    logger.info(f"Serving React UI from {STATIC_DIR}")
+else:
+    # React build not present — serve a minimal redirect page
+    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
+
+    @app.get("/", response_class=HTMLResponse)
+    def ui_fallback():
+        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
+<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
+align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
+h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
+</style></head><body>
+<h1>⚡ Kovati OS</h1>
+<p>React UI not built yet.</p>
+<p>On the workstation, run:</p>
+<code>bash scripts/deploy-ui.sh</code>
+</body></html>"""
 
 # ── Startup ──────────────────────────────────────────────────────────────────
 
