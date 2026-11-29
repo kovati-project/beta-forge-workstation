@@ -151,13 +151,15 @@ profiles:
     incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-4gpu, 
                         inference-4gpu-large, dual-stack, training-lora-text, training-lora-image]
 
-  # NOTE: currently identical to inference-4gpu. The manager does not pass a
-  # profile "environment" to compose, and compose.inference.yml hard-codes
-  # TP/PP for vllm-4gpu, so a TP=2 PP=2 setting here would be dead config.
-  # Making it real needs the manager to pass profile env to `docker compose up`
-  # and compose to use ${VLLM_TP:-2}-style defaults.
+  # `environment` is handed to `docker compose pull/up` for this profile only
+  # (see PROFILE_ENV_ALLOWLIST in main.py: the keys below, single digit 1-8) and
+  # feeds ${VLLM_TENSOR_PARALLEL_SIZE:-2} / ${VLLM_PIPELINE_PARALLEL_SIZE:-2}
+  # in compose.inference.yml. The compose defaults are also 2 x 2, so today
+  # this container is configured the same as inference-4gpu's vllm-4gpu: the
+  # env makes the profile's TP/PP explicit and changeable without touching
+  # compose, it does not by itself change what runs.
   inference-4gpu-large:
-    description: "Same container as inference-4gpu (vllm-4gpu, all GPUs); separate slot for 130B+ models"
+    description: "Pipeline-parallel 130B+ models (all GPUs, TP=2 PP=2)"
     compose_files:
       - compose.inference.yml
     services:
@@ -169,6 +171,9 @@ profiles:
     incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-pair-b,
                         inference-4gpu, dual-stack, image-studio, training-lora-text, 
                         training-lora-image, training-unsloth]
+    environment:
+      VLLM_TENSOR_PARALLEL_SIZE: "2"
+      VLLM_PIPELINE_PARALLEL_SIZE: "2"
 
   idle:
     description: "No GPU allocation — CPU-only services and maintenance"
