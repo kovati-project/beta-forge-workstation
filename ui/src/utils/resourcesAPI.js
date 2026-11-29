@@ -16,14 +16,18 @@ export async function loadLoRA(path, baseModel) {
   }
 }
 
+// The read helpers below (vLLM models, bucket listings, vector collections, storage
+// summary) throw when the request fails, with the API's `detail` as the message: an
+// empty list is a real answer ("nothing here"), so a failure must not be returned as
+// one. Callers show the message ("Unavailable: ...").
 export async function getVllmLocalModels() {
   try {
     const response = await fetch('/api/models/vllm/local');
     if (response.ok) return await response.json();
-    return { models: [], slots: {} };
+    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch vLLM local models:', error);
-    return { models: [], slots: {} };
+    throw error;
   }
 }
 
@@ -97,17 +101,6 @@ export async function getVllmDownloadStatus() {
   }
 }
 
-export async function getStorageBuckets(bucket) {
-  try {
-    const response = await fetch(`/api/storage/buckets/${bucket}`);
-    if (response.ok) return await response.json();
-    return [];
-  } catch (error) {
-    console.error(`Failed to fetch ${bucket} bucket:`, error);
-    return [];
-  }
-}
-
 export async function getStoragePreview(path, lines = 5) {
   try {
     const response = await fetch(
@@ -134,14 +127,16 @@ export async function deleteStorageFile(path) {
   }
 }
 
+// {collections: [{name, count, dimension}]}; count and dimension are null when Qdrant's
+// collection info could not be read (api/vectors.py).
 export async function getVectorCollections() {
   try {
     const response = await fetch('/api/vectors/collections');
     if (response.ok) return await response.json();
-    return [];
+    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch vector collections:', error);
-    return [];
+    throw error;
   }
 }
 
@@ -175,10 +170,10 @@ export async function getStorageSummary() {
   try {
     const response = await fetch('/api/storage/summary');
     if (response.ok) return await response.json();
-    return null;
+    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch storage summary:', error);
-    return null;
+    throw error;
   }
 }
 
@@ -199,10 +194,10 @@ export async function getBackupHistory() {
   try {
     const response = await fetch('/api/backup/history');
     if (response.ok) return await response.json();
-    return [];
+    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch backup history:', error);
-    return [];
+    throw error;
   }
 }
 

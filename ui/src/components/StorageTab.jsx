@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getStorageSummary, getBackupHistory, runBackupNow } from '../utils/resourcesAPI';
+import { getBackupConfig } from '../utils/settingsAPI';
+import { settle, reasonOf } from '../utils/settle';
+import { Unavailable } from './Unavailable';
 import { VBar } from './VBar';
 import { backupState } from '../utils/backupStatus';
 import { Btn } from './Btn';
@@ -74,7 +77,27 @@ function CollectionTable({ type, columns, rows, onSelect }) {
   );
 }
 
-function BackupSection({ storage, backups, backingUp, onRunBackup }) {
+// What GET /api/backup/config says about the schedule. The schedule is the host's systemd
+// timer (scripts/install-backup-timer.sh); the backend does not store one and refuses to
+// change it (PATCH /api/backup/config is 501), so it is shown, never edited, here.
+function ScheduleValue({ config }) {
+  if (!config) return <span className="schedule-note">Loading…</span>;
+  if (config.unavailable) return <span className="schedule-note">Unavailable: {config.unavailable}</span>;
+  const state = [config.timer, config.timer_enabled].filter(Boolean).join(', ');
+  let headline;
+  if (config.timer === 'not_installed') headline = <strong>Not installed</strong>;
+  else if (config.schedule) headline = <code className="schedule-spec">{config.schedule}</code>;
+  else headline = <strong>Unknown</strong>;
+  return (
+    <>
+      {headline}
+      {config.schedule && state && <span className="schedule-note"> (timer: {state})</span>}
+      {config.schedule_source && <div className="schedule-note">{config.schedule_source}</div>}
+    </>
+  );
+}
+
+function BackupSection({ backupConfig, backups, historyError, backingUp, onRunBackup }) {
   return (
     <>
       <section className="storage-section">
@@ -82,12 +105,8 @@ function BackupSection({ storage, backups, backingUp, onRunBackup }) {
         <div className="backup-info">
           <div className="backup-row">
             <div className="label">Schedule:</div>
-            <div className="value">
-              <input
-                type="text"
-                defaultValue={storage?.backup_schedule ?? '0 6 * * *'}
-                className="schedule-input"
-              />
+            <div className="value" data-testid="backup-schedule">
+              <ScheduleValue config={backupConfig} />
             </div>
           </div>
         </div>
@@ -101,6 +120,7 @@ function BackupSection({ storage, backups, backingUp, onRunBackup }) {
 
       <section className="storage-section">
         <h3>Backup History</h3>
+        {historyError ? <Unavailable what="backup history" reason={historyError} /> : (
         <table className="backups-table">
           <thead>
             <tr>
@@ -131,6 +151,7 @@ function BackupSection({ storage, backups, backingUp, onRunBackup }) {
             )}
           </tbody>
         </table>
+        )}
       </section>
     </>
   );
@@ -140,6 +161,9 @@ export function StorageTab() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState(null);
   const [backups, setBackups] = useState([]);
+  const [summaryError, setSummaryError] = useState(null);
+  const [historyError, setHistoryError] = useState(null);
+  const [backupConfig, setBackupConfig] = useState(null);
   const [loading, setLoading] = useState(true);
   const [backingUp, setBackingUp] = useState(false);
 
@@ -158,9 +182,14 @@ export function StorageTab() {
 
   const loadAll = async () => {
     setLoading(true);
-    const [summary, history] = await Promise.all([getStorageSummary(), getBackupHistory()]);
-    setData(summary);
-    setBackups(history?.backups ?? []);
+    const [summary, history, cfg] = await Promise.all([
+      settle(getStorageSummary()), settle(getBackupHistory()), getBackupConfig(),
+    ]);
+    setData(summary.value ?? null);
+    setSummaryError(reasonOf(summary));
+    setBackups(history.value?.backups ?? []);
+    setHistoryError(reasonOf(history));
+    setBackupConfig(cfg);
     setLoading(false);
   };
 
@@ -230,6 +259,9 @@ export function StorageTab() {
 
   return (
     <div className="storage-tab">
+      {summaryError && <Unavailable what="storage summary" reason={summaryError} />}
+
+      {!summaryError && (<>
       <section className="storage-section">
         <h3>Hardware / Partitions</h3>
         {partitions.length === 0 ? (
@@ -291,8 +323,11 @@ export function StorageTab() {
         />
       </section>
 
+      </>)}
+
       <BackupSection
-        storage={data}
+        backupConfig={backupConfig}
+        historyError={historyError}
         backups={backups}
         backingUp={backingUp}
         onRunBackup={handleRunBackup}
