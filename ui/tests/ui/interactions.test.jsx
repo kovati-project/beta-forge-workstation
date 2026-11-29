@@ -391,6 +391,86 @@ describe('Log viewer', () => {
     expect(pageText(container)).toMatch(/a new line/);
   });
 
+  describe('stream reconnect', () => {
+    const streams = () => FakeEventSource.instances.filter((s) => s.url.startsWith('/api/services/axolotl/logs/stream'));
+    const advance = async (ms) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    const replayTail = '2026-11-29T10:19:00.000000000Z DEBUG vllm.engine: step 19 processed batch size=8';
+
+    it('shows live, then "reconnecting" on an error, and reopens after the back-off without repeating lines', async () => {
+      const { container } = await open();
+      const first = streams()[0];
+      await act(async () => { first.open(); });
+      expect(pageText(container)).toMatch(/Showing 20 of 20 lines · live/);
+
+      vi.useFakeTimers();
+      try {
+        await act(async () => { first.fail(); });
+        expect(first.closed).toBe(true);                 // the browser's own auto-reconnect is not used
+        expect(pageText(container)).toMatch(/Showing 20 of 20 lines · disconnected, reconnecting/);
+        await advance(1999);
+        expect(streams()).toHaveLength(1);
+        await advance(1);
+        expect(streams()).toHaveLength(2);               // reopened after 2s
+        const second = streams()[1];
+        expect(second.url).toBe('/api/services/axolotl/logs/stream?tail=200');
+
+        await act(async () => { second.open(); });
+        expect(pageText(container)).toMatch(/· live/);
+        // the new stream replays the tail (already shown), then goes on with new lines
+        await act(async () => { second.emit(replayTail); });
+        expect(pageText(container)).toMatch(/Showing 20 of 20 lines/);
+        await act(async () => { second.emit('2026-11-29T11:00:00.000000000Z INFO after the reconnect'); });
+        expect(pageText(container)).toMatch(/Showing 21 of 21 lines/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('backs off 2s, 4s, 8s while it keeps failing and starts over once connected', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        for (const [wait, count] of [[2000, 2], [4000, 3], [8000, 4]]) {
+          await act(async () => { streams().at(-1).fail(); });
+          await advance(wait - 1);
+          expect(streams()).toHaveLength(count - 1);
+          await advance(1);
+          expect(streams()).toHaveLength(count);
+        }
+        await act(async () => { streams().at(-1).open(); });
+        await act(async () => { streams().at(-1).fail(); });
+        await advance(2000);                               // the delay is back to 2s
+        expect(streams()).toHaveLength(5);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops reconnecting when the page is left', async () => {
+      const { unmount } = await open();
+      vi.useFakeTimers();
+      try {
+        await act(async () => { streams()[0].fail(); });
+        unmount();
+        await advance(60000);
+        expect(streams()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the newest 500 lines', async () => {
+      const { container } = await open();
+      const s = streams()[0];
+      await act(async () => {
+        for (let i = 0; i < 600; i++) s.emit(`2026-11-29T12:00:00.${String(i).padStart(9, '0')}Z INFO line ${i}`);
+      });
+      expect(pageText(container)).toMatch(/Showing 500 of 500 lines/);
+      expect(pageText(container)).toMatch(/line 599/);
+      expect(pageText(container)).not.toMatch(/line 99\b/);
+    });
+  });
+
   it('survives a half-typed regular expression', async () => {
     const { container, filter } = await open();
     await type(filter, 'step (1');

@@ -70,6 +70,7 @@ These need the admin role on top of authentication: `/api/admin/*`,
   `GET /api/setup/status` stays open, the UI asks it before anyone signs in),
 * `POST /api/stack/update` and `POST /api/stack/rollback/*`,
 * `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`,
+* `DELETE /api/vectors/collections/{name}` (drops a Qdrant collection and its points),
 * `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
   today, gated before they are wired to Authentik),
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (backend

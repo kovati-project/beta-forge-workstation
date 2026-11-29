@@ -117,6 +117,7 @@ const ROUTES = [
     () => ({ files: [], path: '/data/datasets/text/formatted' })],
   ['GET', '/api/storage/preview', (r) => ({ path: r.query.get('path'), lines: ['{"text": "hello"}'], total_lines: 1 })],
   ['GET', '/api/vectors/collections', () => d.vectorCollections(), () => ({ collections: [] })],
+  ['DELETE', '/api/vectors/collections/:name', (r) => ({ status: 'deleted', collection: r.params.name })],
 
   // backups (api/backup.py) and the Operations alias
   ['GET', '/api/backup/config', () => d.backupConfig(), () => d.backupConfigNoTimer()],
@@ -169,15 +170,19 @@ const ROUTES = [
   ['POST', '/api/setup/probe', () => d.setupProbe()],
   ['POST', '/api/setup/recommend', () => d.setupRecommend()],
   ['POST', '/api/setup/generate-secrets', () => d.setupSecrets()],
-  ['POST', '/api/setup/network', () => ({ status: 'ok' })],
+  // api/setup.py: the jumpbox is optional (null when none was given).
+  ['POST', '/api/setup/network', (r) => ({
+    jumpbox_ip: r.body?.jumpbox_ip || null,
+    wireguard_pubkey: 'mock-wireguard-public-key=',
+    caddy_enabled: r.body?.enable_caddy !== false,
+  })],
   ['POST', '/api/setup/provision', () => sse(['Provisioning...', 'Provisioning complete'])],
   ['POST', '/api/setup/validate', () => sse(['Validating...', 'Validation complete'])],
   ['POST', '/api/setup/complete', () => ({ status: 'complete' })],
 ].map(([method, path, normal, unavailable]) => ({ method, path, ...compile(path), normal, unavailable: unavailable || normal }));
 
 // Not served by the backend (the UI asks for them anyway; see the tests that name them).
-// /api/platform/setup, /api/storage/buckets/:bucket, /api/vectors/re-embed,
-// DELETE /api/vectors/collections/:name, /api/storage/upload.
+// /api/storage/buckets/:bucket, /api/vectors/re-embed, /api/storage/upload.
 
 export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now() } = {}) {
   if (!MODES.includes(mode)) throw new Error(`unknown mock API mode: ${mode}`);

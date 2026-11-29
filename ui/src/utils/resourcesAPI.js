@@ -142,7 +142,7 @@ export async function getVectorCollections() {
 
 export async function deleteVectorCollection(name) {
   try {
-    const response = await fetch(`/api/vectors/collections/${name}`, { method: 'DELETE' });
+    const response = await fetch(`/api/vectors/collections/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (response.ok) return await response.json();
     throw new Error(await errorDetail(response, `Failed to delete collection (HTTP ${response.status})`));
   } catch (error) {
