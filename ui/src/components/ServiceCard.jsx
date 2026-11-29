@@ -38,7 +38,7 @@ function ServiceCardExpanded({ service, serviceName }) {
           const data = await response.json();
           if (!cancelled) setLogs(data.logs || []);
         }
-      } catch (error) {
+      } catch {
         if (!cancelled) setLogsError('Failed to load logs');
       }
 

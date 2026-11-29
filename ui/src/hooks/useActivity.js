@@ -16,7 +16,7 @@ export function useActivity() {
         } else {
           setError('API unreachable');
         }
-      } catch (err) {
+      } catch {
         setError('API unreachable');
       }
     };
