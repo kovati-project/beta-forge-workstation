@@ -23,9 +23,15 @@ Two independent layers, both implemented here and applied by main.py:
    below (health/status/telemetry reads the dashboard polls, the built UI files,
    the Alertmanager webhook, and the first-key bootstrap, which guards itself).
 
-   Some routes also need the admin role (requires_admin): an API key, or an
-   Authentik user in LOADOUT_ADMIN_GROUP. API keys are operator credentials and
-   count as admin; their ``scope`` label is recorded but not enforced.
+   Some routes also need the admin role (requires_admin): an admin-scoped API
+   key, or an Authentik user in LOADOUT_ADMIN_GROUP. API keys carry a scope
+   (api/keys.py): ``admin`` (also what a key without a scope has) is a full
+   operator credential, every other scope is read-only: such a key gets role
+   "viewer" and is refused on any write and on every admin route (check_permissions).
+
+3. Host header allowlist (always on, see check_host): a DNS-rebinding page is
+   served from a hostname the attacker controls, so refusing unknown hostnames
+   stops it reading this API from a victim's browser.
 
 Settings are read from the process environment first, then from docker/.env
 (ENV_FILE), so the Settings page can toggle them without a recreate. The
@@ -45,7 +51,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
 from .envfile import read_env
-from .keys import KEY_PREFIX, key_count, verify_api_key
+from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,7 @@ TRUSTED_PROXIES_SETTING = "LOADOUT_TRUSTED_PROXIES"
 ADMIN_GROUP_SETTING = "LOADOUT_ADMIN_GROUP"
 ALLOWED_ORIGINS_SETTING = "LOADOUT_ALLOWED_ORIGINS"
 WORKSTATION_HOST_SETTING = "WORKSTATION_HOST"
+ALLOWED_HOSTS_SETTING = "LOADOUT_ALLOWED_HOSTS"
 
 # Caddy and loadout-manager share the ai-loadout bridge network
 # (docker/compose.caddy.yml, docker/compose.loadout.yml). Its subnet comes from
@@ -105,6 +112,8 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 CSRF_HEADER = "x-requested-with"
 CSRF_EXEMPT_PATHS = {"/api/alerts/webhook"}      # Alertmanager, never a browser
 DEFAULT_ORIGIN_HOSTS = ("ai.local", "localhost", "127.0.0.1")
+# Host header names accepted without configuration (see host_allowed).
+DEFAULT_HOST_SUFFIXES = (".local",)
 LOADOUT_PORT = "8800"
 
 _TRUE = {"1", "true", "yes", "on"}
@@ -199,6 +208,78 @@ def requires_admin(method: str, path: str) -> bool:
     if method == "POST" and norm == BOOTSTRAP_PATH:
         return False
     return any(_under(norm, p) for p in ADMIN_PREFIXES)
+
+
+# ── Host header allowlist (FR-03, DNS rebinding) ─────────────────────────────
+
+def _hostname_of(value: str) -> str:
+    """Lower-case hostname from a Host header or origin: no port, brackets or trailing dot."""
+    value = value.strip().lower()
+    if "://" in value:
+        value = urlsplit(value).netloc
+    if value.startswith("["):                       # [::1]:8800
+        return value[1:].split("]", 1)[0]
+    if value.count(":") == 1:                       # name:8800, 10.0.0.2:8800
+        value = value.split(":", 1)[0]
+    return value.rstrip(".")
+
+
+def allowed_hosts() -> List[str]:
+    """Host names (and ``*.suffix`` patterns) accepted besides the built-in rules.
+
+    WORKSTATION_HOST, ai.local, localhost, the hosts of LOADOUT_ALLOWED_ORIGINS
+    and LOADOUT_ALLOWED_HOSTS (comma-separated; ``*.example.com`` or
+    ``.example.com`` matches subdomains)."""
+    names = [_setting(WORKSTATION_HOST_SETTING, ""), *DEFAULT_ORIGIN_HOSTS]
+    names += [_hostname_of(o) for o in _setting(ALLOWED_ORIGINS_SETTING, "").split(",") if o.strip()]
+    result = [_hostname_of(n) for n in names if n.strip()]
+    for pattern in _setting(ALLOWED_HOSTS_SETTING, "").split(","):
+        pattern = pattern.strip().lower()
+        if pattern.startswith(("*.", ".")):
+            result.append("*." + pattern.lstrip("*."))
+        elif pattern:
+            result.append(_hostname_of(pattern))
+    return list(dict.fromkeys(n for n in result if n))
+
+
+def host_allowed(host_header: str) -> bool:
+    """Whether a request's Host header names this machine rather than an attacker.
+
+    DNS rebinding needs a hostname the attacker's DNS answers for, so the rule
+    is: an IP literal (the box reached at its LAN address; a rebound page never
+    has one), a name with no dot (``localhost``, the Docker service name
+    ``loadout-manager`` that Prometheus and Caddy use; a public site always has
+    a dot), ``*.local`` (mDNS; cannot be registered in public DNS), or a name
+    the operator listed. No Host header (HTTP/1.0 scripts) is not a browser."""
+    name = _hostname_of(host_header or "")
+    if not name:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    if "." not in name or name.endswith(DEFAULT_HOST_SUFFIXES):
+        return True
+    for allowed in allowed_hosts():
+        if allowed.startswith("*."):
+            if name.endswith(allowed[1:]):
+                return True
+        elif name == allowed:
+            return True
+    return False
+
+
+def check_host(request: HTTPConnection) -> Optional[JSONResponse]:
+    """400 when the Host header is not one of ours. Applies in every mode."""
+    host = request.headers.get("host", "")
+    if host_allowed(host):
+        return None
+    logger.warning("400 %s %s: Host %r not allowed", request.scope.get("method", "GET"),
+                   request.url.path, host)
+    return JSONResponse(status_code=400, content={
+        "detail": f"Host {host!r} is not allowed. Reach this service by IP address, "
+                  f"ai.local or WORKSTATION_HOST, or add the name to {ALLOWED_HOSTS_SETTING}."})
 
 
 # ── Origin / CSRF (FR-03) ────────────────────────────────────────────────────
@@ -305,8 +386,9 @@ def authenticate(request: HTTPConnection) -> Optional[Tuple[str, str]]:
     trusted proxy; from anyone else it is ignored, in every mode."""
     key = _presented_key(request)
     if key and key.startswith(KEY_PREFIX):
-        name = verify_api_key(key)
-        if name:
+        found = lookup_api_key(key)
+        if found:
+            name, request.state.key_access = found
             return "api_key", name
     user = request.headers.get(IDENTITY_HEADER, "").strip()
     if user and _from_trusted_proxy(request):
@@ -315,9 +397,12 @@ def authenticate(request: HTTPConnection) -> Optional[Tuple[str, str]]:
 
 
 def role_for(request: HTTPConnection, auth_method: str) -> str:
-    """"admin" or "user" for a request authenticate() accepted."""
+    """"admin", "user" or "viewer" for a request authenticate() accepted.
+
+    An API key is admin or, with any other scope, viewer (read-only); a missing
+    scope record means authenticate() did not vouch for it, so least privilege."""
     if auth_method == "api_key":
-        return "admin"
+        return "admin" if getattr(request.state, "key_access", None) == ACCESS_ADMIN else "viewer"
     groups = [g.strip() for g in request.headers.get(GROUPS_HEADER, "").split("|")]
     if _from_trusted_proxy(request) and admin_group() in groups:
         return "admin"
@@ -360,20 +445,42 @@ def check_admin(request: Request) -> Optional[JSONResponse]:
                    getattr(request.state, "user", "?"), admin_group())
     return JSONResponse(status_code=403, content={
         "detail": f"Admin only: sign in as a member of the '{admin_group()}' group "
-                  "or use an API key."})
+                  "or use an API key with scope 'admin'."})
+
+
+def check_scope(request: Request) -> Optional[JSONResponse]:
+    """403 when a read-only API key attempts a write.
+
+    Only meaningful after authenticate_request set request.state.role."""
+    if getattr(request.state, "role", None) != "viewer" or request.method.upper() in READ_METHODS | {"OPTIONS"}:
+        return None
+    logger.warning("403 %s %s: read-only API key %r", request.method, request.url.path,
+                   getattr(request.state, "user", "?"))
+    return JSONResponse(status_code=403, content={
+        "detail": "This API key is read-only (GET and HEAD only). "
+                  "Use a key with scope 'admin' to change anything."})
+
+
+def check_permissions(request: Request) -> Optional[JSONResponse]:
+    """Role and scope checks for an authenticated request: read-only keys may
+    not write, admin routes need the admin role. 403 response or None."""
+    denied = check_scope(request)
+    if denied is not None:
+        return denied
+    return check_admin(request)
 
 
 def check_request(request: Request) -> Optional[JSONResponse]:
-    """None when the request may proceed; a 401/403 response otherwise."""
-    denied = check_csrf(request)
+    """None when the request may proceed; a 400/401/403 response otherwise."""
+    denied = check_csrf(request) or check_host(request)
     if denied is not None:
         return denied
-    if not require_auth_enabled() or not is_protected(request.method, request.url.path):
+    if not auth_enforced() or not is_protected(request.method, request.url.path):
         return None
     denied = authenticate_request(request)
     if denied is not None:
         return denied
-    return check_admin(request)
+    return check_permissions(request)
 
 
 def check_websocket(websocket: HTTPConnection) -> Optional[str]:
@@ -385,6 +492,8 @@ def check_websocket(websocket: HTTPConnection) -> Optional[str]:
     also authenticate (API key header, or identity from a trusted proxy);
     browsers cannot set custom headers on a WebSocket, so a browser client
     needs the Authentik session via Caddy."""
+    if not host_allowed(websocket.headers.get("host", "")):
+        return f"host {websocket.headers.get('host', '')!r} not allowed"
     origin = websocket.headers.get("origin")
     if origin is not None and not origin_allowed(origin, websocket.headers.get("host", "")):
         return f"origin {origin!r} not allowed"

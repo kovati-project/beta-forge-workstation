@@ -272,7 +272,8 @@ CONFIG_SCHEMA = [
     ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance",                 False, []),
     ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for the Loadout API (true/false). Everything except health, status, telemetry reads and the UI files is protected. Create a key first (docs/security-api-access.md)", False, []),
     ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username / X-Authentik-Groups headers are trusted (default 172.16.0.0/12)", False, []),
-    ("System",          "LOADOUT_ADMIN_GROUP",   "Authentik group allowed to use /api/admin, /api/secrets, /api/keys, /api/config and delete storage files (default 'authentik Admins'); API keys always count as admin", False, []),
+    ("System",          "LOADOUT_ADMIN_GROUP",   "Authentik group allowed to use /api/admin, /api/secrets, /api/keys, /api/config and delete storage files (default 'authentik Admins'); API keys with scope admin (or no scope) count as admin, other scopes are read-only", False, []),
+    ("System",          "LOADOUT_ALLOWED_HOSTS", "Extra Host names the Loadout API answers to, comma-separated (e.g. box.tailnet.ts.net or *.corp.example). IP addresses, localhost, ai.local, *.local, WORKSTATION_HOST and names without a dot are always allowed; anything else gets 400 (DNS-rebinding defence)", False, []),
     ("System",          "LOADOUT_ALLOWED_ORIGINS", "Extra browser origins allowed to make writes, comma-separated (e.g. http://localhost:5173). WORKSTATION_HOST, ai.local and localhost are always allowed", False, []),
 ]
 

@@ -185,17 +185,59 @@ def test_ui_json_body_creates_a_key_with_its_scope(lm, keys):
 
 def test_scope_is_optional_and_validated(lm, keys):
     assert lm.client.post("/api/keys/generate", params={"name": "plain"}).json()["scope"] is None
-    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] is None
-    assert lm.client.post("/api/keys", json={"name": "b", "scope": "has space"}).status_code == 400
+    listed = lm.client.get("/api/keys").json()["keys"][0]
+    assert listed["scope"] is None and listed["access"] == "admin"   # no scope = legacy = full
     assert lm.client.post("/api/keys", json={"name": "c"}).status_code == 200
+    # Unknown labels are refused (a typo must not silently yield an admin key).
+    for bad in ("has space", "read_only", "superuser", "x" * 70):
+        r = lm.client.post("/api/keys", json={"name": "b", "scope": bad})
+        assert r.status_code == 400 and "Valid scopes" in r.json()["detail"], bad
+    assert lm.client.post("/api/keys", json={"name": "d", "scope": ""}).json()["scope"] is None
 
 
-def test_scope_does_not_restrict_a_key(lm, keys, monkeypatch):
-    """Recorded, not enforced: documented in api/keys.py and docs/security-api-access.md."""
-    monkeypatch.setattr("api.access.ENV_FILE", keys.path.parent / ".env")
-    key = lm.client.post("/api/keys", json={"name": "narrow", "scope": "vllm-embed"}).json()
-    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
-    # enforcement is on and the test client is not a trusted proxy: a key is needed
-    assert lm.client.post("/api/keys", json={"name": "x"}).status_code == 401
-    r = lm.client.post("/stop", headers={"X-API-Key": key["key"]})
-    assert r.status_code == 200
+@pytest.mark.parametrize("scope,access", [
+    ("admin", "admin"), ("read-only", "read-only"),
+    ("all-inference", "read-only"), ("vllm-4gpu", "read-only"),
+    ("vllm-embed", "read-only"), ("vllm-pair-a", "read-only"),
+])
+def test_every_scope_the_ui_offers_is_accepted_and_mapped(lm, keys, scope, access):
+    r = lm.client.post("/api/keys", json={"name": "k", "scope": scope})
+    assert r.status_code == 200, r.text
+    assert r.json()["access"] == access
+    assert lm.client.get("/api/keys").json()["keys"][0]["access"] == access
+
+
+def test_access_for_scope_defaults_and_fails_closed(keys):
+    assert keys.access_for_scope(None) == "admin" and keys.access_for_scope("") == "admin"
+    assert keys.access_for_scope("admin") == "admin"
+    assert keys.access_for_scope("something-hand-edited") == "read-only"
+
+
+def test_scope_ui_options_are_all_known(lm):
+    """The scope ids in ui/src/components/APIKeysSection.jsx must all be valid."""
+    import re
+    from pathlib import Path
+    from api import keys as keys_mod
+    jsx = Path(__file__).resolve().parents[2] / "ui/src/components/APIKeysSection.jsx"
+    ids = re.findall(r"\{ id: '([^']+)', label:", jsx.read_text())
+    assert ids, "SCOPES list not found in APIKeysSection.jsx"
+    for scope_id in ids:
+        assert scope_id in keys_mod.ACCESS_FOR_SCOPE, scope_id
+
+
+def test_bootstrap_refuses_to_overwrite_a_corrupt_store(lm, keys):
+    """A damaged key file reads as 'no keys'; bootstrap must not replace it."""
+    keys.path.parent.mkdir(parents=True, exist_ok=True)
+    keys.path.write_text("{ not json")
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        keys.create_key("admin", only_if_empty=True)
+    assert e.value.status_code == 409 and "refusing to overwrite" in e.value.detail
+    assert keys.path.read_text() == "{ not json"
+    keys.path.write_text("[]")                      # valid JSON, wrong shape
+    with pytest.raises(HTTPException):
+        keys.create_key("admin", only_if_empty=True)
+    keys.path.write_text("{}")                      # genuinely empty store: fine
+    assert keys.create_key("admin", only_if_empty=True)["name"] == "admin"
+    keys.path.unlink()                              # missing file: fresh install
+    assert keys.create_key("again", only_if_empty=True)["name"] == "again"

@@ -63,7 +63,8 @@ Credentials, either one:
 These need the admin role on top of authentication: `/api/admin/*`,
 `/api/secrets*`, `/api/keys*`, `/api/config*` and `DELETE /api/storage/file`.
 
-* An API key is an operator credential and counts as admin.
+* An API key counts as admin when its scope is `admin` or it has none (see
+  "API key scopes" below). Keys with any other scope are read-only.
 * An Authentik user is admin when `X-Authentik-Groups` (group names joined with
   `|`) contains `LOADOUT_ADMIN_GROUP`, default `authentik Admins`, Authentik's
   built-in administrators group. Match is exact.
@@ -75,8 +76,30 @@ could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
 otherwise escalate. Not yet role-gated, and worth a follow-up: `/api/backup`
 restore/delete, `/api/stack/update|rollback`, `/api/setup/*`.
 
-API key `scope` (the UI's API Keys page sends one) is stored and listed but
-**not enforced**: every valid key has the same access.
+### API key scopes
+
+A key's `scope` is enforced. Create keys with `POST /api/keys` `{"name", "scope"}`
+(what the UI sends) or `POST /api/keys/generate?name=&scope=`; the response and
+`GET /api/keys` carry `scope` and the effective `access`.
+
+| scope | access | meaning |
+|---|---|---|
+| none / `admin` | `admin` | full operator credential, every route |
+| `read-only` | `read-only` | GET/HEAD on non-admin routes only |
+| `all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a` | `read-only` | the labels the UI's API Keys page offers; they name an inference target, not a management right, so on the Loadout API they read only |
+
+A read-only key gets 403 on any POST/PUT/PATCH/DELETE and on every admin route,
+including admin GETs such as `/api/secrets` and `/api/keys` (so it cannot read
+or mint credentials). It may open `/ws`. Unknown scope labels are refused with
+400 when creating a key (a typo must not become an admin key); a stored label
+the code does not know is treated as read-only.
+
+Keys created before scopes were enforced have no scope and keep full access. The
+scope cannot be changed afterwards: revoke the key and create another. The first
+key from `bootstrap` has no scope (admin) unless `scope=` is given.
+
+Scopes do not restrict anything on the model servers (vLLM, Open WebUI); those
+do not read this key store.
 
 ### First key and lockout safety
 
@@ -170,6 +193,20 @@ http://localhost:8800` to the backend (`ui/vite.config.js`).
 FastAPI's `/docs` "Try it out" does not send the header, so writes from it get
 403 when run from a browser; use curl or a key header there.
 
+## Host header allowlist (DNS rebinding)
+
+Every request, in every mode, must carry a `Host` header that names this
+machine; otherwise it gets 400. A DNS-rebinding page is served from a hostname
+the attacker's DNS controls, so refusing unknown hostnames stops it reading
+this API (file previews, service logs, network config) from a victim's browser
+on the LAN, which the CSRF check alone does not (reads carry no `Origin`).
+Accepted: IP literals, names without a dot (`localhost`, `loadout-manager`),
+`*.local` (so `ai.local` and the Caddy hosts), `WORKSTATION_HOST`, hosts of
+`LOADOUT_ALLOWED_ORIGINS`, and anything in `LOADOUT_ALLOWED_HOSTS`
+(comma-separated; `*.example.com` matches subdomains). If you reach the box by
+another DNS name (a tailnet name, a corporate domain), add it there or you will
+see `400 Host ... is not allowed`.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -178,4 +215,5 @@ FastAPI's `/docs` "Try it out" does not send the header, so writes from it get
 | `LOADOUT_TRUSTED_PROXIES` | `172.16.0.0/12` | CIDRs whose `X-Authentik-*` headers are believed |
 | `LOADOUT_ADMIN_GROUP` | `authentik Admins` | Authentik group with admin rights |
 | `LOADOUT_ALLOWED_ORIGINS` | empty | extra browser origins for writes and CORS |
+| `LOADOUT_ALLOWED_HOSTS` | empty | extra Host names accepted (DNS-rebinding allowlist) |
 | `WORKSTATION_HOST` | `10.10.10.2` | also added to the allowed origins |
