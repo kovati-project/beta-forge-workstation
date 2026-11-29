@@ -135,7 +135,16 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
                             f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
             raise RotationError(msg)
         changed.append(role)
-    set_env_values(ENV_FILE, {key: new})
+    try:
+        set_env_values(ENV_FILE, {key: new})
+    except Exception as e:
+        msg = f"writing {ENV_FILE} failed: {e}"
+        for done in changed:
+            if old is None or (await _set_role_password(*done, old))[0] != 0:
+                msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
+                        f"no longer matches docker/.env (see "
+                        f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
+        raise RotationError(msg)
     return skipped
 
 
@@ -146,6 +155,14 @@ def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
             if pair not in seen:
                 seen.append(pair)
     return seen
+
+
+def _refuse_while_switching():
+    """A profile switch recreates containers; rotating mid-switch would race it."""
+    import main  # late: main imports this package
+    if main.state["switching"]:
+        raise HTTPException(status_code=409,
+                            detail="a profile switch is in progress; retry when it finishes")
 
 
 def _require_env_file():
@@ -178,6 +195,7 @@ async def rotate_secret(key: str) -> Dict:
     if spec["rotate"] is not None:
         raise HTTPException(status_code=409, detail=f"{key} cannot be rotated: {spec['rotate']}")
     _require_env_file()
+    _refuse_while_switching()
 
     async with _rotation_lock:
         try:
@@ -200,6 +218,7 @@ async def rotate_secret(key: str) -> Dict:
 async def rotate_all_secrets() -> Dict:
     """Rotate every rotatable platform-managed secret present in docker/.env."""
     _require_env_file()
+    _refuse_while_switching()
     async with _rotation_lock:
         env = read_env(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
