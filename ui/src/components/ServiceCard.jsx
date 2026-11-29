@@ -92,7 +92,7 @@ function ServiceCardExpanded({ service, serviceName }) {
         try {
           const body = await response.json();
           if (body && body.detail) detail = body.detail;
-        } catch (e) {
+        } catch {
           // non-JSON error body; keep the status text
         }
         throw new Error(detail);

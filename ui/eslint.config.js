@@ -29,6 +29,11 @@ export default [
     },
   },
   {
+    // node --test files (npm test): run under Node, so URL / Headers are globals
+    files: ["tests/**/*.mjs"],
+    languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.node },
+  },
+  {
     files: ["vite.config.js", "eslint.config.js"],
     languageOptions: { globals: globals.node },
   },
