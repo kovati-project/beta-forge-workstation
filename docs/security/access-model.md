@@ -28,15 +28,23 @@ LAN client -> workstation:<published port> -> service     (no gate)
 - Ph01 (`ai.local` DNS / reverse-proxy layer) was skipped, and Caddy forward-auth
   (Ph13, #50) does not yet cover everything. Clients therefore connect to each
   service directly on its published host port.
-- Every `ports:` entry in `docker/compose.*.yml` currently binds `0.0.0.0` (the
-  MCP servers used to bind a specific address but are no longer published; a
-  loopback or single-address bind would show up as `ok` in `--check`). A
-  `0.0.0.0` port is reachable from anything that can route to the host, unless
-  a firewall rule stops it. With UFW off, nothing does.
+- Every `ports:` entry in `docker/compose.*.yml` binds `0.0.0.0`, with one
+  exception: OpenHands `:3003` is bound to `127.0.0.1` (#192; it holds the Docker
+  socket and has no login, so it is reached at `https://openhands.ai.local`
+  behind forward auth). The MCP servers are not published at all (#163, #173).
+  A loopback or single-address bind shows up as `ok` in `--check`. A `0.0.0.0`
+  port is reachable from anything that can route to the host, unless a firewall
+  rule stops it. With UFW off, nothing does.
 - Many of those services have no authentication of their own:
-  loadout-manager `:8800` (holds the Docker socket), Qdrant `:6333/6334`,
+  loadout-manager `:8800` (holds the Docker socket; API enforcement exists but
+  is off until `LOADOUT_REQUIRE_AUTH=true`), Qdrant `:6333/6334`,
   vLLM `:8000-8005` and `:8014-8015` (no `--api-key`), Prometheus `:9091`, Alertmanager `:9093`,
-  MinIO, exporters, and the MCP servers.
+  MinIO and exporters.
+- The four MCP servers do have their own check: a bearer token
+  (`MCP_AUTH_TOKEN`, 401 without it), and they are reachable only over the
+  `ai-workstation` Docker network by container name
+  ([../runbooks/mcp-client-access.md](../runbooks/mcp-client-access.md)). One
+  token covers all four.
 - Caddy fronts a subset (see `configs/caddy/Caddyfile.security`). For those
   services the direct port is a bypass of forward-auth, which is why the
   `--check` report lists them as exposures.
@@ -47,7 +55,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 |---|---|---|
 | UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
-| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager, MCP, dify-api, searxng) | #68, FR-08 | deliberately deferred: rewrites every compose file |
+| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager, dify-api, searxng) | #68, FR-08 | deliberately deferred: rewrites every compose file |
 | Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
 | vLLM backends have no `--api-key` | FR-08 | open |
 | Caddy/Authentik forward-auth incomplete | #50 | open |

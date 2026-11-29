@@ -14,6 +14,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 - The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. From this version on the flag survives recreates. The old path is still read and copied to the new one if it is found, but on the first update the old flag is already gone with the old container, so the host-derived status applies (all generated secrets in `docker/.env` plus a persisted profile); a host that finished the wizard but never activated a profile may see the wizard once. A wizard reset removes both paths. `GET /api/setup/status` `flag_path` shows the new path.
 
+### Documentation
+
+- Docs refreshed after the 0.2.0 sweep: the troubleshooting runbook, README and `scripts/README.md` use profile-aware commands for GPU services (`/activate`, `--profile '*' down`) and no longer mention Ollama (except in the architecture diagram `docs/kovati-architecture.drawio`, still to be redrawn); `docs/security/access-model.md` records the MCP bearer token and the loopback OpenHands port; `docs/runbooks/caddy-subpaths.md` says OpenHands needs a recreate.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
