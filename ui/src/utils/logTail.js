@@ -66,3 +66,9 @@ export function splitMatches(line, re) {
   if (last < line.length) parts.push({ text: line.slice(last), match: false });
   return parts.length > 0 ? parts : [{ text: line, match: false }];
 }
+
+// Delay before reconnect attempt number `attempt` (0 = the first) of the log stream, in
+// ms: 2s, 4s, 8s, 16s, then 30s.
+export function reconnectDelay(attempt) {
+  return Math.min(30000, 2000 * 2 ** Math.max(0, attempt));
+}

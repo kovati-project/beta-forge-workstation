@@ -22,6 +22,9 @@ export class FakeEventSource {
   }
   close() { this.closed = true; this.readyState = 2; }
   emit(data) { this.onmessage?.({ data }); }
+  open() { this.readyState = 1; this.onopen?.(); }
+  // The connection drops (or the server answers an error): what a real EventSource reports with `error`.
+  fail() { this.onerror?.(); }
 }
 globalThis.EventSource = FakeEventSource;
 window.EventSource = FakeEventSource;
