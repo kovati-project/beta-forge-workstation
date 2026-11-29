@@ -1,3 +1,4 @@
+import './utils/http';  // must run before any fetch: adds the CSRF header to writes
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { AppProvider } from './context/AppContext';
