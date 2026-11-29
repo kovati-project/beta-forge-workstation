@@ -51,7 +51,7 @@ WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # /api/alerts: the active-alert list is also the "API call" way to pull alerts
 # from outside (curl with an API key); /api/alerts/webhook stays open (OPEN_PATHS).
 SENSITIVE_PREFIXES = ("/api/secrets", "/api/keys", "/api/admin", "/api/backup", "/api/config",
-                      "/api/traces", "/api/alerts")
+                      "/api/auth/users", "/api/operations/logs", "/api/traces", "/api/alerts")
 # Unattended callers that cannot present a key. Matched exactly.
 OPEN_PATHS = {"/health", "/metrics", "/api/alerts/webhook"}
 

@@ -67,6 +67,19 @@ except Exception as e:
     print(f"Warning: Docker client not available: {e}")
 
 
+def _active_profile_env():
+    """Compose environment of the active loadout profile (TP/PP for vllm-4gpu),
+    so a start outside a switch does not fall back to the compose defaults."""
+    lm = _loadout_main()
+    if lm is None:
+        return None
+    try:
+        return lm.active_profile_compose_env()
+    except Exception as e:
+        logger.warning("Could not resolve the active profile's environment: %s", e)
+        return None
+
+
 async def _compose(compose_file: str, subcommand: str, *args: str, profile: str = None) -> tuple[int, str]:
     """Run: docker compose [--project-directory <dir>] [--env-file <.env>] [--profile <name>] -f <file> <subcommand> [args...]
     Returns (exit_code, combined_output)."""
@@ -86,6 +99,7 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
+        env=_active_profile_env() if subcommand == "up" else None,
     )
     stdout, _ = await proc.communicate()
     output = stdout.decode(errors="replace") if stdout else ""
