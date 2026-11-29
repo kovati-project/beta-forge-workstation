@@ -32,9 +32,20 @@ export const operationsAPI = {
   },
 
   // scripts/backup.sh via a helper container (the same run as the Backups page).
+  // Resolves { message, lines, run }: `run` is the run just made as GET /api/backup/history
+  // describes it (status, skipped, failed), or null if that could not be read. The stream's
+  // last line says "Backup complete" even when sources were skipped, so callers use `run`.
   async triggerBackup() {
     const res = await fetch('/api/operations/backup', { method: 'POST' });
-    return streamedResult(res, 'Backup', (last) => last.startsWith('✓'));
+    const result = await streamedResult(res, 'Backup', (last) => last.startsWith('✓'));
+    let run = null;
+    try {
+      const hist = await fetch('/api/backup/history?n=1');
+      if (hist.ok) run = (await hist.json()).backups?.[0] ?? null;
+    } catch {
+      // the backup itself succeeded; the caller says the details could not be read
+    }
+    return { ...result, run };
   },
 
   // `service` is a compose service or container name; the container name is
