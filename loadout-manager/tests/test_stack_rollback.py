@@ -261,7 +261,9 @@ def test_record_is_written_atomically(stack, monkeypatch):
 def test_images_list_reports_the_previous_digest(stack, monkeypatch):
     from types import SimpleNamespace
     _record(stack)
-    c = SimpleNamespace(name="grafana", image=SimpleNamespace(id=NEW, tags=[REF]))
+    # #165: the listing reads the started reference from attrs["Config"]["Image"]
+    c = SimpleNamespace(name="grafana", image=SimpleNamespace(id=NEW, tags=[REF]),
+                        attrs={"Config": {"Image": REF}})
     monkeypatch.setattr(stack.stack, "docker_client",
                         SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: [c])))
     (img,) = stack.client.get("/api/stack/images").json()["images"]
