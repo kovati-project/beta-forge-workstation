@@ -106,13 +106,23 @@ ai.local, localhost {
 	# ────── n8n (Workflow Automation) ──────────────────────────────
 	# N8N_PATH=/n8n/ + N8N_EDITOR_BASE_URL (prefix stripped: n8n serves /assets and
 	# /rest at its root and only writes the prefix into the page). The editor's push
-	# channel is a WebSocket. Its one root-absolute link, /rest/sentry.js, 404s
-	# harmlessly (telemetry). Webhook URLs stay on :5678 (WEBHOOK_URL), outside forward
+	# channel is a WebSocket. Webhook URLs stay on :5678 (WEBHOOK_URL), outside forward
 	# auth, on purpose.
 	redir /n8n /n8n/ permanent
 	handle /n8n/* {
 		import authentik_forward_auth
 		uri strip_prefix /n8n
+		reverse_proxy n8n:5678
+	}
+
+	# n8n's page template has one URL that ignores the prefix: <script src="/rest/sentry.js">
+	# (root-absolute; the other links get N8N_PATH). n8n itself serves that file at its root,
+	# so it is proxied as is. It sets window.sentry (the frontend DSN from
+	# N8N_FRONTEND_SENTRY_DSN, empty by default); the editor treats a missing file the same
+	# as an empty DSN, so the 404 it got before cost a failed request on every page load and
+	# made a configured DSN impossible to use. Exact path only: no other /rest/* is exposed.
+	handle /rest/sentry.js {
+		import authentik_forward_auth
 		reverse_proxy n8n:5678
 	}
 
@@ -123,8 +133,8 @@ ai.local, localhost {
 	# login POST is rejected as cross-origin. Two things in Label Studio ignore the prefix
 	# and are sent back under it here: the redirect of a page that needs a login
 	# (/user/login/?next=...), and its font files (root-absolute /static/fonts/ URLs in its
-	# CSS). Not covered, harmless 404s on ai.local: /heidi-tips (tips widget) and /__lsa/
-	# (its usage-analytics beacon).
+	# CSS). Not covered, a harmless 404 on ai.local: /heidi-tips (tips widget). (Its usage
+	# beacon, /__lsa/, is not sent: COLLECT_ANALYTICS=false in docker/compose.training.yml.)
 	redir /label-studio /label-studio/ permanent
 	@label_studio_root path /user/login /user/login/ /static/fonts/*
 	redir @label_studio_root /label-studio{uri}
@@ -310,14 +320,39 @@ openhands.ai.local {
 # (docker/compose.storage.yml, LANGFUSE_URL).
 # Same Authentik requirements as webui.ai.local.
 #
-# Note: SDK ingestion (/api/public/*, Basic auth with Langfuse's own keys) sits behind
-# forward auth here like everything else, so an SDK outside this stack cannot use this
-# hostname. Inside the stack, clients use langfuse:3000 directly.
+# /api/public/* is Langfuse's public API (SDK ingestion, prompts, scores, ...). Programs
+# call it with the project's keys as HTTP Basic auth (`Authorization: Basic base64(pk:sk)`)
+# and have no Authentik session, so a request to it that carries a Basic header skips
+# forward auth. Langfuse checks the keys itself (a made-up pair gets 401 from it), the same
+# arrangement as Dify's /v1 above. The header must look the way Langfuse parses it, which
+# is strict (`Basic ` with one space, case-sensitive, base64 body), so anything else is
+# not exempt. Everything else stays behind Authentik: the web UI, /api/auth and /api/trpc
+# (the UI's own calls), and /api/public/* without that header. Not exempt, on purpose:
+# `Authorization: Bearer <public key>`, which Langfuse accepts with a reduced scope for
+# browser-side score submission.
+#
+# Only routes under /api/public are matched, and Langfuse's own routes there all check the
+# keys except /api/public/health and /api/public/ready (no data). forward_auth is inside
+# each handle, not above them, for the reason given at dify.ai.local.
 langfuse.ai.local {
 	tls internal
 
-	import authentik_forward_auth
-	reverse_proxy langfuse:3000
+	@langfuse_public_api {
+		path_regexp ^/api/public(/|$)
+		header_regexp Authorization "^Basic [A-Za-z0-9+/]+=*$"
+	}
+	handle @langfuse_public_api {
+		# not from Authentik on this route: nothing downstream may take a client's word for it
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy langfuse:3000
+	}
+
+	handle {
+		import authentik_forward_auth
+		reverse_proxy langfuse:3000
+	}
 
 	log {
 		format json

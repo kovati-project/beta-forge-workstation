@@ -254,3 +254,169 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert not re.search(r"^\timport authentik_forward_auth", DIFY, re.M)
     assert DIFY.index("handle @dify_service_api") < DIFY.index("handle @dify_api")
     assert DIFY.count("reverse_proxy dify-api:5001") == 2 and "dify-web:3000" in DIFY
+
+
+# ── n8n: the one root-absolute URL in its page, /rest/sentry.js ───────────────
+
+def test_n8n_sentry_script_is_proxied_as_is_behind_forward_auth():
+    # n8n writes <script src="/rest/sentry.js"> without N8N_PATH; n8n serves it at its own root.
+    body = _block(CADDYFILE, "\thandle /rest/sentry.js")
+    assert "import authentik_forward_auth" in body
+    assert "reverse_proxy n8n:5678" in body
+    assert "strip_prefix" not in body and "rewrite" not in body
+    # exact file only: a wider /rest/* would put n8n's whole REST API on ai.local with no prefix
+    assert not re.search(r"^\thandle /rest(/\*)?\s*\{", CADDYFILE, re.M)
+    assert "\thandle /rest/sentry.js {" in CADDYFILE
+    # no frontend DSN is configured, so the script it serves is inert (see the Caddyfile comment)
+    assert "N8N_FRONTEND_SENTRY_DSN" not in _compose_env("compose.agentic.yml", "n8n")
+
+
+# ── Langfuse /api/public: keyed (Basic) traffic skips forward auth, nothing else does ──
+
+LANGFUSE = _block(CADDYFILE, "langfuse.ai.local")
+LANGFUSE_BYPASS = _block(LANGFUSE, "\thandle @langfuse_public_api")
+
+
+def _go_re(pattern):
+    # Go's `$` only matches at the very end; Python's also matches before a trailing newline
+    return re.compile(pattern.replace("$", r"\Z"))
+
+
+def _langfuse_matcher():
+    body = _block(LANGFUSE, "\t@langfuse_public_api")
+    path = re.search(r"^\t\tpath_regexp (\S+)$", body, re.M).group(1)
+    hdr = re.search(r'^\t\theader_regexp Authorization "([^"]+)"$', body, re.M)
+    assert hdr, "the bypass must look at the Authorization header (quoted: it contains a space)"
+    assert set(re.findall(r"^\t\t(\w+)", body, re.M)) == {"path_regexp", "header_regexp"}  # both, ANDed
+    return _go_re(path), _go_re(hdr.group(1))
+
+
+def _langfuse_exempt(path, authorization):
+    path_re, auth_re = _langfuse_matcher()
+    return bool(path_re.search(path)) and authorization is not None and bool(auth_re.search(authorization))
+
+
+def _basic(user="pk-lf-1234", password="sk-lf-5678"):
+    import base64
+    return "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+
+
+@pytest.mark.parametrize("path", [
+    "/api/public/ingestion", "/api/public/traces", "/api/public/v2/prompts/x", "/api/public/health",
+    "/api/public", "/api/public/",
+])
+@pytest.mark.parametrize("auth", [
+    _basic(), _basic("a", "b"), _basic("pk-lf-é", "sk"), "Basic YTpi", "Basic YTpiYw==", "Basic YTpiYwA=",
+])
+def test_langfuse_keyed_public_api_requests_skip_forward_auth(path, auth):
+    assert _langfuse_exempt(path, auth)
+
+
+@pytest.mark.parametrize("path,auth", [
+    ("/api/public/ingestion", None),                       # no credentials: a browser, or a client with no keys
+    ("/api/public/ingestion", ""),
+    ("/api/public/ingestion", "Bearer pk-lf-1234"),        # public-key-only scope: not part of this exemption
+    ("/api/public/ingestion", "Basic"),
+    ("/api/public/ingestion", "Basic "),
+    ("/api/public/ingestion", "Basic  YTpi"),              # Langfuse splits on one space
+    ("/api/public/ingestion", "basic YTpi"),               # and compares the scheme case-sensitively
+    ("/api/public/ingestion", "BASIC YTpi"),
+    ("/api/public/ingestion", "Basic\tYTpi"),
+    ("/api/public/ingestion", "Basicx YTpi"),
+    ("/api/public/ingestion", "Basic YTpi extra"),
+    ("/api/public/ingestion", "Basic YTpi\n"),
+    ("/api/public/ingestion", "Basic not base64!"),
+    ("/api/public/ingestion", "Basic =YTpi"),
+    ("/api/public/ingestion", " Basic YTpi"),
+    ("/api/public/ingestion", "Digest YTpi"),
+    ("/", "Basic YTpi"),                                   # the web UI stays gated whatever it sends
+    ("/project/abc/traces", "Basic YTpi"),
+    ("/api/auth/session", "Basic YTpi"),                   # NextAuth: the UI's own login endpoints
+    ("/api/auth/callback/credentials", "Basic YTpi"),
+    ("/api/trpc/traces.all", "Basic YTpi"),                # the UI's data calls (session cookie, not keys)
+    ("/api/admin/api-keys", "Basic YTpi"),
+    ("/api/publicx", "Basic YTpi"),
+    ("/api/public-x/y", "Basic YTpi"),
+    ("/api/publics/ingestion", "Basic YTpi"),
+    ("/x/api/public/ingestion", "Basic YTpi"),
+    ("/api/v2/api/public/x", "Basic YTpi"),
+    ("/API/PUBLIC/ingestion", "Basic YTpi"),               # Next.js routes are case-sensitive; stay gated
+    ("/api/public\n/x", "Basic YTpi"),
+])
+def test_langfuse_everything_else_still_needs_forward_auth(path, auth):
+    assert not _langfuse_exempt(path, auth)
+
+
+def test_langfuse_bypass_is_the_only_unauthenticated_route_and_comes_first():
+    assert "authentik_forward_auth" not in LANGFUSE_BYPASS
+    assert "reverse_proxy langfuse:3000" in LANGFUSE_BYPASS
+    # a client must not be able to pass itself off as an Authentik user on this route
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+        assert f"request_header -{h}" in LANGFUSE_BYPASS
+    # everything else in the site goes through forward auth, and no site-level forward auth sits
+    # above the handles (it runs before them and would gate the exempt route too)
+    assert "import authentik_forward_auth" in _block(LANGFUSE, "\thandle")
+    assert not re.search(r"^\timport authentik_forward_auth", LANGFUSE, re.M)
+    assert LANGFUSE.index("handle @langfuse_public_api") < LANGFUSE.index("\thandle {")
+    assert LANGFUSE.count("reverse_proxy langfuse:3000") == 2
+    assert len(re.findall(r"^\thandle\b", LANGFUSE, re.M)) == 2    # nothing else was added
+
+
+def test_langfuse_basic_header_shape_is_the_one_langfuse_parses():
+    # Langfuse (v2) accepts `Authorization: Basic <base64(pk:sk)>` for the full-scope keys
+    # (authHeader.startsWith("Basic "), split(" ")[1], atob). A header an SDK builds from
+    # Langfuse-shaped keys, short or long, must pass.
+    for pk, sk in (("pk-lf-00000000-0000-0000-0000-000000000000", "sk-lf-ffffffff-ffff-ffff-ffff-ffffffffffff"),
+                   ("p", "s" * 200)):
+        assert _langfuse_exempt("/api/public/ingestion", _basic(pk, sk))
+
+
+# ── Label Studio image and analytics ─────────────────────────────────────────
+
+def test_label_studio_image_is_pinned_and_phone_home_is_off():
+    doc = yaml.safe_load((DOCKER / "compose.training.yml").read_text(encoding="utf-8"))
+    image = doc["services"]["label-studio"]["image"]
+    assert re.fullmatch(r"heartexlabs/label-studio:\$\{LABEL_STUDIO_TAG:-\d+\.\d+\.\d+\}", image), image
+    # the unprefixed login redirect and font paths are version-specific: do not float
+    assert ":latest" not in image
+    env = _compose_env("compose.training.yml", "label-studio")
+    assert env["COLLECT_ANALYTICS"] == "false"
+    # the vendor's error reporters (browser and server) have their own switches; empty = off
+    assert env["SENTRY_DSN"] == "" and env["FRONTEND_SENTRY_DSN"] == ""
+
+
+# ── dashboard links point at what Caddy serves ───────────────────────────────
+
+REGISTRY = (REPO / "ui" / "src" / "utils" / "serviceRegistry.js").read_text(encoding="utf-8")
+REGISTRY_URLS = dict(re.findall(r"^\s*'([a-z0-9-]+)':\s*'([^']+)'", REGISTRY.split("export const SERVICE_URLS")[1], re.M))
+SITE_ADDRESSES = set(re.findall(r"^([a-z0-9.]+\.local)(?:, [a-z.]+)? \{", CADDYFILE, re.M)) | {"ai.local"}
+
+
+def test_registry_was_parsed():
+    assert REGISTRY_URLS["comfyui"] == "http://{host}:8188"
+    assert {"grafana", "n8n", "dify", "open-webui", "authentik"} <= set(REGISTRY_URLS)
+    assert {"ai.local", "webui.ai.local", "dify.ai.local", "auth.ai.local"} <= SITE_ADDRESSES
+
+
+def test_dashboard_links_to_caddy_apps_use_a_host_and_path_caddy_serves():
+    for name, url in REGISTRY_URLS.items():
+        m = re.fullmatch(r"https://([a-z0-9.]+\.local)(/.*)", url)
+        if not m:
+            continue
+        host, path = m.groups()
+        assert host in SITE_ADDRESSES, f"{name}: {host} is not a Caddy site"
+        if host == "ai.local":
+            # a path link must hit a proxied /x/* route
+            prefix = path.rstrip("/")
+            assert prefix in PATH_ROUTES, f"{name}: {path} is not a proxied route"
+            assert path == prefix + "/", name
+        else:
+            assert path == "/", name
+
+
+@pytest.mark.parametrize("name", [
+    "grafana", "prometheus", "n8n", "jupyterlab", "minio", "minio-console", "label-studio",
+    "open-webui", "dify", "openhands", "langfuse", "authentik",
+])
+def test_dashboard_links_for_apps_behind_caddy_are_not_direct_ports(name):
+    assert REGISTRY_URLS[name].startswith("https://") and "{host}" not in REGISTRY_URLS[name], name

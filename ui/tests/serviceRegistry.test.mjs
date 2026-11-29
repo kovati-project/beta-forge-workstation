@@ -1,0 +1,61 @@
+// Run with `npm test` (node --test, no extra dependencies).
+//
+// The dashboard's "open" links for the apps Caddy serves must be the Caddy URLs
+// (https://ai.local/<prefix>/ or the app's own *.ai.local host), not direct ports.
+// loadout-manager/tests/test_caddyfile_routes.py checks the same table against the
+// Caddyfile itself.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { SERVICE_GROUPS, SERVICE_URLS, getServiceUrl } from '../src/utils/serviceRegistry.js';
+
+const CADDY = {
+  'grafana': 'https://ai.local/grafana/',
+  'prometheus': 'https://ai.local/prometheus/',
+  'n8n': 'https://ai.local/n8n/',
+  'jupyterlab': 'https://ai.local/jupyter/',
+  'minio': 'https://ai.local/minio/',
+  'minio-console': 'https://ai.local/minio/',
+  'label-studio': 'https://ai.local/label-studio/',
+  'open-webui': 'https://webui.ai.local/',
+  'dify': 'https://dify.ai.local/',
+  'openhands': 'https://openhands.ai.local/',
+  'langfuse': 'https://langfuse.ai.local/',
+  'authentik': 'https://auth.ai.local/',
+};
+
+test('apps served by Caddy open at their Caddy URL', () => {
+  for (const [name, url] of Object.entries(CADDY)) {
+    assert.equal(SERVICE_URLS[name], url, name);
+  }
+});
+
+test('no app served by Caddy keeps a {host}:port link', () => {
+  for (const name of Object.keys(CADDY)) {
+    assert.doesNotMatch(SERVICE_URLS[name], /\{host\}/, name);
+  }
+});
+
+test('Caddy URLs do not depend on the page host', () => {
+  globalThis.window = { location: { hostname: '192.168.1.102' } };
+  try {
+    assert.equal(getServiceUrl('dify'), 'https://dify.ai.local/');
+    assert.equal(getServiceUrl('n8n'), 'https://ai.local/n8n/');
+    // services Caddy does not serve still use the host the dashboard was opened on
+    assert.equal(getServiceUrl('comfyui'), 'http://192.168.1.102:8188');
+    assert.equal(getServiceUrl('no-such-service'), null);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('every service in a group that has a link, has a well-formed one', () => {
+  for (const group of SERVICE_GROUPS) {
+    for (const name of group.services) {
+      const url = SERVICE_URLS[name];
+      if (url === undefined) continue;   // no web page (exporters, MCP servers)
+      assert.match(url, /^https?:\/\/(\{host\}(:\d+)?|[a-z.]+\.local)(\/|$)/, name);
+    }
+  }
+});
