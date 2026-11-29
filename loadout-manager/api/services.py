@@ -9,7 +9,7 @@ from pathlib import Path
 import docker
 import docker.errors
 import yaml
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 
@@ -451,19 +451,51 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
 
 
 @router.get("/services/{name}/logs/stream")
-async def stream_logs(name: str):
-    """Stream logs for a service (SSE)."""
+async def stream_logs(name: str, request: Request):
+    """Stream logs for a service (SSE).
+
+    The Docker SDK generator blocks, so each chunk is pulled in a worker thread
+    (one in flight at a time, so nothing buffers unboundedly). On client
+    disconnect or cancellation the docker stream is closed, which unblocks and
+    ends the worker thread.
+    """
     from fastapi.responses import StreamingResponse
-    
-    container = _get_container(name)
-    
+
+    container = await asyncio.to_thread(_get_container, name)
+    _end = object()
+
     async def event_generator():
+        stream = None
+        pending = None
         try:
-            for line in container.logs(stream=True, follow=True, timestamps=True):
+            stream = await asyncio.to_thread(
+                container.logs, stream=True, follow=True, timestamps=True)
+            it = iter(stream)
+            while True:
+                pending = asyncio.ensure_future(asyncio.to_thread(next, it, _end))
+                while True:
+                    done, _ = await asyncio.wait({pending}, timeout=1.0)
+                    if done:
+                        break
+                    if await request.is_disconnected():
+                        return
+                line = pending.result()
+                pending = None
+                if line is _end:
+                    return
                 decoded = line.decode('utf-8', errors='ignore').strip()
                 if decoded:
                     yield f"data: {decoded}\n\n"
         except Exception as e:
             yield f"data: Error: {e}\n\n"
-    
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                try:
+                    close()
+                except Exception:
+                    logger.debug("closing log stream failed", exc_info=True)
+            if pending is not None and not pending.done():
+                pending.cancel()
+
     return StreamingResponse(event_generator(), media_type="text/event-stream")
