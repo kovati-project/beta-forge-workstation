@@ -314,6 +314,8 @@ def main_module():
     tmp = tempfile.mkdtemp(prefix="loadout-tests-")
     os.environ["LOADOUT_STATE_PATH"] = str(Path(tmp) / "state.json")
     os.environ["LOADOUT_SCHEDULE_PATH"] = str(Path(tmp) / "schedule.json")
+    os.environ["LOADOUT_CUSTOM_PROFILES_PATH"] = str(Path(tmp) / "custom-profiles.yaml")
+    os.environ["LOADOUT_ASSISTANT_CONFIG_PATH"] = str(Path(tmp) / "assistant.json")
     os.environ.pop("KOVATI_OS_MODE", None)
 
     sys.modules["pynvml"] = _build_pynvml_stub()
@@ -335,6 +337,10 @@ def lm(main_module, monkeypatch, tmp_path):
 
     monkeypatch.delenv("KOVATI_OS_MODE", raising=False)
     monkeypatch.setattr(main, "STATE_PATH", tmp_path / "state.json")
+    monkeypatch.setattr(main.custom_loadouts, "CUSTOM_PATH", tmp_path / "custom-profiles.yaml")
+    monkeypatch.setattr(main.assistant_api, "CONFIG_PATH", tmp_path / "assistant.json")
+    main.assistant_api.clear_proposals()
+    monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
                       last_switched=None, running_services=[], last_error=None)
     main._ws_clients.clear()

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Test harness for #123: update.sh, start-all.sh and deploy-phase03.sh must
-# never start a GPU service on top of the running loadout.
+# never start a GPU service on top of the running loadout. Also covers the #134
+# follow-ups in those scripts and deploy-phase07.sh: kohya is only removed when
+# stopped, n8n's key file is never deleted, phase 03 fails when a model never
+# loads, and phase 07 does not start jupyterlab (GPU0) over a loadout.
 #
 # Runs copies of the real scripts (and the real docker/compose.*.yml files)
 # inside a temporary repo, against stub `docker`, `curl`, `git` and `sleep` on
@@ -32,8 +35,10 @@ check() { # check <description> <command...>
 # ── a throwaway repo with copies of the real scripts and compose files ────────
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/data/models/vllm/qwen3.8-27b-fp8"
-cp "$REAL_ROOT"/scripts/update.sh "$REAL_ROOT"/scripts/start-all.sh "$REPO/scripts/"
+cp "$REAL_ROOT"/scripts/update.sh "$REAL_ROOT"/scripts/start-all.sh "$REAL_ROOT"/scripts/deploy-phase07.sh "$REPO/scripts/"
 cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+mkdir -p "$REPO/loadout-manager"
+cp "$REAL_ROOT"/loadout-manager/profiles.yaml "$REPO/loadout-manager/"
 cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"
 # deploy-phase03 writes under /data; point the copy at the temp dir.
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase03.sh" > "$REPO/scripts/deploy-phase03.sh"
@@ -55,7 +60,7 @@ mkdir -p "$STUB"
 #   STUB_RUNNING="a b"      containers that are running (`docker ps`)
 #   STUB_RUNNING_HASH / STUB_WANT_HASH  compose config-hash label of the running
 #                           container / `config --hash` answer (default both h1)
-#   STUB_KOHYA_IMAGE        image string `docker inspect` reports for kohya
+#   STUB_KOHYA_IMAGE=ref    image reported for the kohya container
 #   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
@@ -113,7 +118,8 @@ esac
 EOF
 
 # curl stub. Knobs: STUB_STATUS_JSON (body of GET /status), STUB_STATUS_FAIL=1
-# (/status unreachable), STUB_ACTIVATE_CODE (HTTP code for POST /activate/*).
+# (/status unreachable), STUB_ACTIVATE_CODE (HTTP code for POST /activate/*),
+# STUB_MODELS_FAIL="8002 8003" (those ports' /v1/models never answer).
 cat > "$STUB/curl" <<'EOF'
 #!/usr/bin/env bash
 url="" out="" want_code="" method=GET
@@ -136,6 +142,9 @@ case "$url" in
     code=${STUB_ACTIVATE_CODE:-200}
     [ -n "$out" ] && echo '{"detail":"stub answer"}' > "$out"
     [ -n "$want_code" ] && printf '%s' "$code" ;;
+  *:8002/v1/models|*:8003/v1/models)
+    port=${url##*:}; port=${port%%/*}
+    [[ " ${STUB_MODELS_FAIL:-} " == *" $port "* ]] && exit 22 ;;
   *) : ;;
 esac
 exit 0
@@ -161,6 +170,8 @@ chmod +x "$STUB"/*
 export STUB_DOCKER_LOG="$WORK/docker.log" STUB_COMPOSE_LOG="$WORK/compose.log"
 export STUB_CURL_LOG="$WORK/curl.log" STUB_GIT_N="$WORK/git.n"
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
+# The scripts only ever touch n8n's key file through this path (never the host's).
+export N8N_CONFIG_FILE="$WORK/n8n-config"
 RC=0
 # run <script> [VAR=value ...]: run the copied script with a clean log set.
 run() {
@@ -258,6 +269,21 @@ check "voice: only the existing piper is applied"          bash -c 'positional u
 check "voice: whisper (GPU0) is not created"               bash -c '! gpu_up_issued'
 check "voice: says what it skipped"                        out_has 'not created, so not started here'
 
+# n8n's key file is never deleted (#134); a leftover .env line is only dropped
+# when the key file holds a key.
+n8n_env() { printf 'FOO=1\nN8N_ENCRYPTION_KEY=abc123\nBAR=2\n' > "$REPO/docker/.env"; }
+n8n_clean() { rm -f "$REPO"/docker/.env "$REPO"/docker/.env.bak-* "$N8N_CONFIG_FILE"; }
+n8n_clean; n8n_env; printf '{"encryptionKey":"abc123"}' > "$N8N_CONFIG_FILE"; cp "$N8N_CONFIG_FILE" "$WORK/n8n.orig"
+run update.sh STUB_STATUS_JSON="$NONE"
+check "n8n: update.sh leaves /data/n8n/config in place"    cmp -s "$N8N_CONFIG_FILE" "$WORK/n8n.orig"
+check "n8n: update.sh drops the stale .env line"           bash -c '! grep -q N8N_ENCRYPTION_KEY "$0"/docker/.env && grep -q "^FOO=1" "$0"/docker/.env' "$REPO"
+check "n8n: update.sh backs the .env up first"             bash -c 'grep -q abc123 "$0"/docker/.env.bak-*' "$REPO"
+n8n_clean; n8n_env
+run update.sh STUB_STATUS_JSON="$NONE"
+check "n8n: no key file: update.sh keeps the .env line"    bash -c 'grep -q "^N8N_ENCRYPTION_KEY=abc123" "$0"/docker/.env' "$REPO"
+check "n8n: no key file: update.sh creates no key file"    bash -c '[ ! -e "$N8N_CONFIG_FILE" ]'
+n8n_clean
+
 # ── start-all.sh ──────────────────────────────────────────────────────────────
 echo "start-all.sh"
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
@@ -301,12 +327,6 @@ run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui 
 check "nothing of the loadout running (boot): activated"   posted inference-huihui-4gpu
 check "nothing running: no docker start"                   bash -c '! grep -q "^docker start" "$STUB_DOCKER_LOG"'
 
-# kohya with an unexpected image string is replaced only when it is not running.
-run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="kohya" STUB_RUNNING="kohya" STUB_KOHYA_IMAGE="other/kohya:1"
-check "running kohya with an odd image is not removed"     bash -c '! grep -q "^docker rm" "$STUB_DOCKER_LOG"'
-run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="kohya" STUB_RUNNING="" STUB_KOHYA_IMAGE="other/kohya:1"
-check "stopped kohya with an odd image is still removed"   bash -c 'grep -q "^docker rm -f kohya" "$STUB_DOCKER_LOG"'
-
 echo '{"active_profile": "training-lora-image", "last_switched": 1.5, "running_services": ["kohya", "label-studio"]}' \
     > "$WORK/state.json"
 run start-all.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_STATE_FILE="$WORK/state.json"
@@ -328,6 +348,32 @@ check "idle profile: activates nothing"                    no_post
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_ACTIVATE_CODE=409 STUB_CONTAINERS="" STUB_RUNNING=""
 check "activation refused: exits non-zero"                 rc_nonzero
 check "activation refused: reason is shown"                err_has 'stub answer'
+
+# kohya's stale-image pre-flight must not kill a running training container.
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="kohya" STUB_RUNNING="kohya" STUB_KOHYA_IMAGE="ghcr.io/other/kohya:old"
+check "kohya running, old image: docker rm -f kohya is not run" bash -c '! grep -q "^docker rm -f kohya" "$STUB_DOCKER_LOG"'
+check "kohya running, old image: says it is left alone"    out_has 'kohya is running with an older image'
+check "kohya running, old image: start-all still succeeds" rc_is 0
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="kohya" STUB_RUNNING="" STUB_KOHYA_IMAGE="ghcr.io/other/kohya:old"
+check "kohya stopped, old image: it is removed as before"  grep -q '^docker rm -f kohya' "$STUB_DOCKER_LOG"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="kohya" STUB_RUNNING="kohya"
+check "kohya running, current image: nothing is removed"   bash -c '! grep -q "^docker rm" "$STUB_DOCKER_LOG"'
+
+# n8n: the key file survives (#134).
+n8n_clean; n8n_env; printf '{"encryptionKey":"abc123"}' > "$N8N_CONFIG_FILE"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "n8n: start-all.sh leaves /data/n8n/config in place" cmp -s "$N8N_CONFIG_FILE" "$WORK/n8n.orig"
+check "n8n: start-all.sh drops the stale .env line"        bash -c '! grep -q N8N_ENCRYPTION_KEY "$0"/docker/.env && grep -q "^BAR=2" "$0"/docker/.env' "$REPO"
+check "n8n: start-all.sh backs the .env up first"          bash -c 'grep -q abc123 "$0"/docker/.env.bak-*' "$REPO"
+n8n_clean; n8n_env; printf '{"encryptionKey":"different"}' > "$N8N_CONFIG_FILE"; cp "$N8N_CONFIG_FILE" "$WORK/n8n.orig"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "n8n: differing key: key file is still untouched"    cmp -s "$N8N_CONFIG_FILE" "$WORK/n8n.orig"
+check "n8n: differing key: the difference is reported"     err_has 'DIFFERS'
+n8n_clean; n8n_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "n8n: no key file: start-all.sh keeps the .env line" bash -c 'grep -q "^N8N_ENCRYPTION_KEY=abc123" "$0"/docker/.env' "$REPO"
+check "n8n: no key file: start-all.sh still exits 0"       rc_is 0
+n8n_clean
 
 # ── deploy-phase03.sh ─────────────────────────────────────────────────────────
 echo "deploy-phase03.sh"
@@ -365,6 +411,55 @@ check "stale running service: still not recreated or removed" bash -c '! positio
 
 run deploy-phase03.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="vllm-pair-a" STUB_RUNNING=""
 check "stopped pair A shell is cleaned up"                 bash -c 'grep -q "^docker rm -f vllm-pair-a" "$STUB_DOCKER_LOG"'
+
+# A model that never loads fails the deploy (#134). Timeouts are 0 so the stub
+# curl is asked once and the script gives up at once.
+P3A="PHASE03_MODEL_TIMEOUT=0"
+P3B="PHASE03_EMBED_TIMEOUT=0"
+run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_MODELS_FAIL="8002" $P3A $P3B
+check "vllm-4gpu never loads: exits non-zero"              rc_nonzero
+check "vllm-4gpu never loads: says which one, on stderr"   err_has 'vllm-4gpu is not serving'
+check "vllm-4gpu never loads: does not print Deploy complete" bash -c '! grep -q "Deploy complete" "$WORK/out"'
+check "vllm-4gpu never loads: the embed check still ran"   out_has 'vllm-embed ready'
+check "vllm-4gpu never loads: containers are left running" bash -c '! grep -Eq "^docker (stop|rm|kill)" "$STUB_DOCKER_LOG"'
+run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_MODELS_FAIL="8003" $P3A $P3B
+check "vllm-embed never loads: exits non-zero"             rc_nonzero
+check "vllm-embed never loads: says which one"             err_has 'vllm-embed is not serving'
+run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_MODELS_FAIL="8002 8003" $P3A $P3B
+check "both never load: exits non-zero and names both"     bash -c '[ "$RC" != 0 ] && grep -q "vllm-4gpu is not serving" "$WORK/err" && grep -q "vllm-embed is not serving" "$WORK/err"'
+run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" $P3A $P3B
+check "both serve: exits 0 and prints Deploy complete"     bash -c '[ "$RC" = 0 ] && grep -q "Deploy complete" "$WORK/out"'
+
+# ── deploy-phase07.sh ─────────────────────────────────────────────────────────
+echo "deploy-phase07.sh"
+TRAINING_IMAGE='{"active_profile":"training-lora-image","switching":false,"running_services":["kohya"],"gpus":[]}'
+jupyter_named() { positional up | grep -Eq '^compose.training.yml\|.*jupyterlab'; }
+export -f jupyter_named
+run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "4gpu holds GPU0: exits 0"                           rc_is 0
+check "4gpu holds GPU0: jupyterlab is not started"         bash -c '! jupyter_named'
+check "4gpu holds GPU0: label-studio still starts"         up_names '^compose.training.yml\|.*label-studio'
+check "4gpu holds GPU0: says why and how to override"      out_has "holds GPU0.*|PHASE07_FORCE_JUPYTERLAB"
+check "4gpu holds GPU0: no GPU service is named at all"    bash -c '! gpu_up_issued'
+run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+check "huihui holds GPU0: jupyterlab is not started"       bash -c '! jupyter_named'
+run deploy-phase07.sh STUB_STATUS_JSON="$TRAINING_IMAGE" STUB_CONTAINERS="kohya" STUB_RUNNING="kohya"
+check "training-lora-image leaves GPU0 free: jupyterlab starts" jupyter_named
+run deploy-phase07.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "no loadout: jupyterlab starts"                      jupyter_named
+run deploy-phase07.sh STUB_STATUS_JSON='{"active_profile":"idle","switching":false,"running_services":[],"gpus":[]}' STUB_CONTAINERS="" STUB_RUNNING=""
+check "idle loadout: jupyterlab starts"                    jupyter_named
+run deploy-phase07.sh STUB_STATUS_JSON='{"active_profile":"not-a-profile","switching":false,"running_services":[],"gpus":[]}' STUB_CONTAINERS="" STUB_RUNNING=""
+check "unknown profile: refused (assume it holds GPU0)"    bash -c '! jupyter_named'
+run deploy-phase07.sh STUB_STATUS_JSON='{"active_profile":"training-lora-image","switching":true,"running_services":[],"gpus":[]}' STUB_CONTAINERS="" STUB_RUNNING=""
+check "switch in progress: refused"                        bash -c '! jupyter_named'
+run deploy-phase07.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="" STUB_RUNNING=""
+check "loadout state unreadable: refused"                  bash -c '! jupyter_named'
+run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed" PHASE07_FORCE_JUPYTERLAB=1
+check "PHASE07_FORCE_JUPYTERLAB=1 starts it anyway"        jupyter_named
+run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed jupyterlab" STUB_RUNNING="vllm-4gpu vllm-embed jupyterlab"
+check "jupyterlab already running: not recreated"          bash -c '! jupyter_named'
+check "jupyterlab already running: says it is left as is"  out_has 'already running'
 
 # ── container_running under pipefail ──────────────────────────────────────────
 # `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger

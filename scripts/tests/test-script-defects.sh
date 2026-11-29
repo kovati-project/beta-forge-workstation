@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# Test harness for #134 (FR-21, script defects):
+#   reset-secrets.sh      real project-prefixed volume names; `down` covers
+#                         profiled services (--profile '*') and every stack
+#   init-secrets.sh       backs up docker/.env, keeps non-generated keys, refuses
+#                         to render into a directory
+#   systemd ExecStop      one `down --profile '*'` per stack, in the generated
+#                         unit and in configs/systemd/ai-workstation.service
+#   n8n key cleanup       never deletes /data/n8n/config
+#   deploy-phase13.sh     works from any cwd
+#   update-system.sh      activate advice; `down --profile '*'` with errors shown
+#   runbook step 6        renders init.sql and searxng before the first `up`
+#
+# (start-all.sh, update.sh, deploy-phase03.sh and deploy-phase07.sh are covered
+# in test-gpu-safe-start.sh, which has the stubs for them.)
+#
+# Runs copies of the real scripts inside a temporary repo, against stub `docker`,
+# `curl`, `sudo`, `systemctl` and `sleep` on PATH. Nothing touches a Docker
+# daemon, systemd, the loadout-manager, /etc or /data. What it can NOT prove: how
+# the real docker CLI treats `--profile '*'` or what real systemd does with the
+# unit (it only checks the text).
+#
+# Usage: bash scripts/tests/test-script-defects.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL_ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; fi
+}
+
+# ── a throwaway repo with copies of the real scripts, compose files, templates ─
+REPO="$WORK/repo"
+mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/configs/postgres" "$REPO/configs/searxng" \
+    "$REPO/configs/authentik" "$REPO/configs/caddy" "$WORK/elsewhere" "$WORK/systemd"
+cp "$REAL_ROOT"/scripts/{reset-secrets,init-secrets,update-system,deploy-phase13}.sh "$REPO/scripts/"
+cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"
+cp "$REAL_ROOT"/configs/postgres/init.sql.template "$REPO/configs/postgres/"
+cp "$REAL_ROOT"/configs/searxng/settings.yml.template "$REPO/configs/searxng/"
+echo "example.test { respond OK }" > "$REPO/configs/caddy/Caddyfile.security"
+# init-secrets.sh collects entropy from /dev/tty when it can open one. The copy
+# used by most tests has the path pointed at nothing, so a developer running this
+# in a terminal is never asked to type; one test below runs the real file with no
+# controlling terminal instead.
+sed 's#/dev/tty#/nonexistent/tty#g' "$REAL_ROOT/scripts/init-secrets.sh" > "$REPO/scripts/init-secrets-notty.sh"
+# setup-systemd-service.sh writes to /etc and needs root: point it at a temp dir
+# and drop the root check, in a copy.
+sed -e "s#/etc/systemd/system#$WORK/systemd#g" -e 's#"\$EUID" -ne 0#0 -ne 0#' \
+    "$REAL_ROOT/scripts/setup-systemd-service.sh" > "$REPO/scripts/setup-systemd-service.sh"
+for s in start-all.sh healthcheck.sh backup.sh install-backup-timer.sh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/$s"
+done
+# deploy-phase13 writes under /data and /var/log with sudo (stubbed); keep its
+# own paths out of the real filesystem anyway.
+sed "s#/data/#$WORK/data/#g; s#/var/log/#$WORK/log/#g" "$REAL_ROOT/scripts/deploy-phase13.sh" > "$REPO/scripts/deploy-phase13.sh"
+
+# ── stubs ─────────────────────────────────────────────────────────────────────
+STUB="$WORK/bin"
+mkdir -p "$STUB"
+
+# docker stub. Knobs (env):
+#   STUB_VOLUMES="a b"      volumes that exist (`docker volume ls`)
+#   STUB_VOLUMES_FAIL=1     `docker volume ls` fails
+#   STUB_FAIL_DOWN="f ..."  `docker compose -f <f> ... down` exits 1 for these
+#                           compose file basenames
+#   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
+cat > "$STUB/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_DOCKER_LOG"
+case "$1" in
+  compose)
+    file="" verb=""
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = "-f" ] && file=$(basename "$a")
+      case "$a" in down|up|pull|config) verb=$a ;; esac
+      prev=$a
+    done
+    if [ "$verb" = down ] && [[ " ${STUB_FAIL_DOWN:-} " == *" $file "* ]]; then
+      echo "stub: compose down failed for $file" >&2; exit 1
+    fi ;;
+  volume)
+    if [ "$2" = ls ]; then
+      [ -n "${STUB_VOLUMES_FAIL:-}" ] && { echo "stub: cannot reach the docker daemon" >&2; exit 1; }
+      for v in ${STUB_VOLUMES:-}; do echo "$v"; done
+    fi ;;
+  inspect) exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+# curl: every probe succeeds. sudo: logged, never run. systemctl, sleep: no-ops.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/curl"
+printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+chmod +x "$STUB"/*
+
+export STUB_DOCKER_LOG="$WORK/docker.log"
+RC=0
+# run_in <cwd> <stdin-text> <script> [VAR=value | script-arg ...]: run a copied
+# script from <cwd>. Words of the form NAME=value go into its environment; the
+# rest are its arguments.
+run_in() {
+    local cwd=$1 input=$2 script=$3 a
+    local -a envs=() args=()
+    shift 3
+    for a in "$@"; do
+        if [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then envs+=("$a"); else args+=("$a"); fi
+    done
+    : > "$STUB_DOCKER_LOG"
+    RC=0
+    (cd "$cwd" && printf '%b' "$input" \
+        | env PATH="$STUB:$PATH" ${envs[@]+"${envs[@]}"} bash "$REPO/scripts/$script" ${args[@]+"${args[@]}"}) \
+        > "$WORK/out" 2> "$WORK/err" || RC=$?
+}
+out_has() { grep -Eq -- "$1" "$WORK/out" "$WORK/err"; }
+err_has() { grep -Eq -- "$1" "$WORK/err"; }
+log_has() { grep -Eq -- "$1" "$STUB_DOCKER_LOG"; }
+rc_is()   { [ "$RC" = "$1" ]; }
+rc_nonzero() { [ "$RC" != 0 ]; }
+
+COMPOSE_FILES=$(cd "$REAL_ROOT/docker" && ls compose.*.yml)
+
+# ══ reset-secrets.sh ══════════════════════════════════════════════════════════
+echo "reset-secrets.sh"
+seed_secret_files() {
+    mkdir -p "$REPO/configs/authentik"
+    printf 'GHCR_TOKEN=ghp_old\nAUTHENTIK_TOKEN=tok-keep-me\nHUGGINGFACE_TOKEN=hf_x\nVLLM_TAG=v0.99\n' > "$REPO/docker/.env"
+    echo "POSTGRES_PASSWORD=x" > "$REPO/configs/authentik/.env"
+    echo "x" > "$REPO/configs/postgres/init.sql"
+    echo "x" > "$REPO/configs/searxng/settings.yml"
+    rm -f "$REPO"/docker/.env.bak-*
+}
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh \
+    STUB_VOLUMES="ai-storage_postgres-data ai-storage_qdrant-data ai-monitoring_grafana-data ai-agentic_dify-db-data unrelated_postgres-data"
+check "exits 0"                                              rc_is 0
+for f in $COMPOSE_FILES; do
+    check "down covers $f with --profile '*'"                log_has "compose -f docker/$f --profile \\* down"
+done
+check "volume advice uses the real project-prefixed names"   out_has 'docker volume rm ai-storage_postgres-data ai-storage_qdrant-data ai-agentic_dify-db-data ai-monitoring_grafana-data'
+check "no bare volume names in the advice"                   bash -c '! grep -Eq "volume rm.* (postgres|qdrant|grafana|prometheus)-data" "$0"' "$WORK/out"
+check "volumes that do not exist are not suggested"          bash -c '! grep -q "prometheus-data\|unrelated" "$0"' "$WORK/out"
+check "docker/.env is removed"                               bash -c '[ ! -e "$0/docker/.env" ]' "$REPO"
+check "docker/.env is backed up first (keeps AUTHENTIK_TOKEN)" bash -c 'grep -q "^AUTHENTIK_TOKEN=tok-keep-me" "$0"/docker/.env.bak-*' "$REPO"
+check "the backup is mode 600"                               bash -c '[ "$(stat -c %a "$0"/docker/.env.bak-* 2>/dev/null || stat -f %Lp "$0"/docker/.env.bak-*)" = 600 ]' "$REPO"
+check "rendered init.sql and settings.yml are removed"       bash -c '[ ! -e "$0/configs/postgres/init.sql" ] && [ ! -e "$0/configs/searxng/settings.yml" ]' "$REPO"
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_VOLUMES=""
+check "no data volumes: says there is nothing to remove"     out_has 'nothing to remove'
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_VOLUMES_FAIL=1
+check "docker volume ls fails: still lists prefixed names"   out_has 'docker volume rm ai-storage_postgres-data'
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_FAIL_DOWN="compose.webui.yml"
+check "a failing down is reported with the compose error"    err_has 'stub: compose down failed for compose.webui.yml'
+check "a failing down names the stack"                       err_has 'could not stop docker/compose.webui.yml'
+check "the other stacks are still stopped"                   log_has 'compose.storage.yml --profile \* down'
+check "the summary lists the stack that did not stop"        out_has 'did not stop cleanly: docker/compose.webui.yml'
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
+check "answering n stops nothing"                            bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"
+check "answering n keeps docker/.env"                        bash -c '[ -f "$0/docker/.env" ]' "$REPO"
+
+# ══ init-secrets.sh ═══════════════════════════════════════════════════════════
+echo "init-secrets.sh"
+OLD_ENV='# old
+GHCR_USER=octo
+GHCR_TOKEN=ghp_oldtoken
+WEBUI_SECRET_KEY=old-webui-secret
+LANGFUSE_DB_PASSWORD=oldlangfusepassword0123456789
+AUTHENTIK_TOKEN=tok-keep-me
+HUGGINGFACE_TOKEN=hf_keep_me
+VLLM_TAG=v0.99.1
+LOADOUT_API_KEY=first
+LOADOUT_API_KEY=second
+WORKSTATION_HOST=kovati.test
+'
+fresh_init_repo() {
+    rm -rf "$REPO/docker/.env" "$REPO"/docker/.env.bak-* "$REPO/configs/authentik/.env" \
+        "$REPO/configs/postgres/init.sql" "$REPO/configs/searxng/settings.yml" "$REPO/.gitignore"
+    rmdir "$REPO/configs/postgres/init.sql" 2>/dev/null || true
+}
+fresh_init_repo
+printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/old.env"
+# stdin: confirm overwrite, blank GitHub user, blank PAT
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
+check "regenerate over an existing .env: exits 0"            rc_is 0
+check "the old .env is backed up unchanged"                  bash -c 'cmp -s "$0" "$1"/docker/.env.bak-*' "$WORK/old.env" "$REPO"
+check "the backup is mode 600"                               bash -c '[ "$(stat -c %a "$0"/docker/.env.bak-* 2>/dev/null || stat -f %Lp "$0"/docker/.env.bak-*)" = 600 ]' "$REPO"
+check "AUTHENTIK_TOKEN is preserved"                         grep -qx 'AUTHENTIK_TOKEN=tok-keep-me' "$REPO/docker/.env"
+check "HUGGINGFACE_TOKEN is preserved"                       grep -qx 'HUGGINGFACE_TOKEN=hf_keep_me' "$REPO/docker/.env"
+check "VLLM_TAG is preserved"                                grep -qx 'VLLM_TAG=v0.99.1' "$REPO/docker/.env"
+check "a repeated key keeps its last value, once"            bash -c '[ "$(grep -c "^LOADOUT_API_KEY=" "$0")" = 1 ] && grep -qx "LOADOUT_API_KEY=second" "$0"' "$REPO/docker/.env"
+check "generated secrets really are new"                     bash -c '! grep -qx "WEBUI_SECRET_KEY=old-webui-secret" "$0" && ! grep -q "oldlangfusepassword" "$0"' "$REPO/docker/.env"
+check "blank GHCR answers keep the old GHCR credentials"     bash -c 'grep -qx "GHCR_USER=octo" "$0" && grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0"' "$REPO/docker/.env"
+check "WORKSTATION_HOST survives"                            grep -qx 'WORKSTATION_HOST=kovati.test' "$REPO/docker/.env"
+check "no key is written twice (GENERATED_KEYS is in step)"  bash -c '[ -z "$(grep -E "^[A-Za-z_][A-Za-z0-9_]*=" "$0" | cut -d= -f1 | sort | uniq -d)" ]' "$REPO/docker/.env"
+check "the new .env is mode 600"                             bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
+check "init.sql was rendered with the new passwords"         bash -c '! grep -q "@[A-Z0-9_]*_PASSWORD@" "$0"' "$REPO/configs/postgres/init.sql"
+check "the backup name is gitignored"                        grep -q '^\.env\.bak-\*' "$REAL_ROOT/.gitignore"
+check "tells the user where the backup is"                   out_has 'saved to docker/.env.bak-'
+
+fresh_init_repo
+printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/old.env"
+run_in "$WORK/elsewhere" 'y\nnewuser\nnewtoken\n' init-secrets-notty.sh
+check "a new GHCR login replaces the old one"                bash -c 'grep -qx "GHCR_USER=newuser" "$0" && grep -qx "GHCR_TOKEN=newtoken" "$0"' "$REPO/docker/.env"
+
+fresh_init_repo
+printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/old.env"
+run_in "$WORK/elsewhere" 'n\n' init-secrets-notty.sh
+check "answering n: .env is untouched"                       cmp -s "$WORK/old.env" "$REPO/docker/.env"
+check "answering n: no backup is made"                       bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1' "$REPO"
+
+fresh_init_repo
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "first run (no .env): exits 0"                         rc_is 0
+check "first run: no backup, nothing 'kept'"                 bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && ! grep -q "Kept from" "$0/docker/.env"' "$REPO"
+
+# The real file (not the /dev/tty-less copy) must run quietly when there is no
+# controlling terminal (before, every keystroke read printed a /dev/tty error). setsid drops it; without setsid the check is skipped.
+if command -v setsid >/dev/null 2>&1; then
+    fresh_init_repo
+    : > "$STUB_DOCKER_LOG"; RC=0
+    printf '\n\n' | env PATH="$STUB:$PATH" setsid -w bash "$REPO/scripts/init-secrets.sh" > "$WORK/out" 2> "$WORK/err" || RC=$?
+    check "real script without a controlling terminal: exits 0" rc_is 0
+    check "real script without a terminal: wrote docker/.env"   test -s "$REPO/docker/.env"
+    check "real script without a terminal: no /dev/tty errors"  bash -c '! grep -q "/dev/tty" "$0"' "$WORK/err"
+else
+    echo "  skip real script without a controlling terminal (no setsid)"
+fi
+
+# A directory where a rendered file belongs (Docker's bind-mount of a missing file).
+fresh_init_repo
+printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD=cccccccccccccccccccc\n' > "$REPO/docker/.env"
+mkdir "$REPO/configs/postgres/init.sql"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "init.sql is a directory: render fails"                rc_nonzero
+check "init.sql is a directory: says so and how to fix it"   err_has 'is a directory.*|sudo rmdir'
+check "init.sql is a directory: nothing is moved inside it"  bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/postgres/init.sql"
+rmdir "$REPO/configs/postgres/init.sql"
+mkdir "$REPO/configs/searxng/settings.yml"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-searxng
+check "settings.yml is a directory: render fails"            rc_nonzero
+check "settings.yml is a directory: nothing moved inside it" bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/searxng/settings.yml"
+rmdir "$REPO/configs/searxng/settings.yml"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "missing init.sql: renders a regular file"             bash -c '[ -f "$0" ] && [ ! -d "$0" ]' "$REPO/configs/postgres/init.sql"
+fresh_init_repo
+
+# ══ systemd ExecStop ══════════════════════════════════════════════════════════
+echo "systemd units"
+# check_unit <file>: one single-project `down --profile '*'` per compose file.
+unit_stop_lines() { grep '^ExecStop=' "$1"; }
+unit_ok() {
+    local unit=$1 line n_expected got want
+    n_expected=$(echo "$COMPOSE_FILES" | wc -l | tr -d ' ')
+    [ "$(unit_stop_lines "$unit" | wc -l | tr -d ' ')" = "$n_expected" ] || return 1
+    while IFS= read -r line; do
+        [ "$(grep -o ' -f ' <<< "$line" | wc -l | tr -d ' ')" = 1 ] || return 1   # one project per down
+        [[ "$line" == *" --profile '*' down" ]] || return 1
+    done < <(unit_stop_lines "$unit")
+    got=$(unit_stop_lines "$unit" | grep -o 'compose\.[a-z]*\.yml' | sort)
+    want=$(echo "$COMPOSE_FILES" | sort)
+    [ "$got" = "$want" ]
+}
+unit_tolerates_failure() { ! unit_stop_lines "$1" | grep -qv '^ExecStop=-'; }
+unit_no_merge() { ! unit_stop_lines "$1" | grep -E -q ' -f .* -f '; }
+unit_stop_timeout_ok() { local t; t=$(sed -n 's/^TimeoutStopSec=//p' "$1"); [ "${t:-0}" -ge 240 ]; }
+
+check "configs/systemd/ai-workstation.service: one down --profile '*' per stack" unit_ok "$REAL_ROOT/configs/systemd/ai-workstation.service"
+check "configs/systemd/ai-workstation.service: no ExecStop merges projects"      unit_no_merge "$REAL_ROOT/configs/systemd/ai-workstation.service"
+check "configs/systemd/ai-workstation.service: one failure does not skip the rest" unit_tolerates_failure "$REAL_ROOT/configs/systemd/ai-workstation.service"
+check "configs/systemd/ai-workstation.service: TimeoutStopSec fits 12 downs"     unit_stop_timeout_ok "$REAL_ROOT/configs/systemd/ai-workstation.service"
+
+run_in "$WORK/elsewhere" '' setup-systemd-service.sh
+GEN="$WORK/systemd/ai-workstation.service"
+check "setup-systemd-service.sh (stubbed) exits 0"           rc_is 0
+check "generated unit exists"                                test -s "$GEN"
+check "generated unit: one down --profile '*' per stack"     unit_ok "$GEN"
+check "generated unit: no ExecStop merges projects"          unit_no_merge "$GEN"
+check "generated unit: one failure does not skip the rest"   unit_tolerates_failure "$GEN"
+check "generated unit: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$GEN"
+check "generated unit: paths point at the project dir"       grep -q "^ExecStop=-docker compose -f $REPO/docker/compose.storage.yml" "$GEN"
+
+# ══ n8n key cleanup (lib) ═════════════════════════════════════════════════════
+echo "n8n key cleanup"
+N8N_CFG="$WORK/n8n-config"
+N8N_ENVF="$WORK/n8n.env"
+n8n_case() { # n8n_case <config-json-or-empty> <env contents>
+    rm -f "$N8N_ENVF"* "$N8N_CFG"
+    [ -n "$1" ] && printf '%s' "$1" > "$N8N_CFG"
+    printf '%s' "$2" > "$N8N_ENVF"
+    [ -f "$N8N_CFG" ] && cp "$N8N_CFG" "$WORK/n8n-config.orig"
+    ( N8N_CONFIG_FILE="$N8N_CFG"; source "$REAL_ROOT/scripts/lib/n8n-key.sh"; n8n_retire_env_key "$N8N_ENVF" ) \
+        > "$WORK/out" 2> "$WORK/err"
+    RC=$?
+}
+n8n_case '{"encryptionKey":"abc123"}' $'A=1\nN8N_ENCRYPTION_KEY=abc123\nB=2\n'
+check "same key in the file: .env line is removed"           bash -c '! grep -q N8N_ENCRYPTION_KEY "$0" && grep -q "^A=1" "$0" && grep -q "^B=2" "$0"' "$N8N_ENVF"
+check "same key in the file: config file is untouched"       cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
+check "same key in the file: .env is backed up first"        bash -c 'grep -q N8N_ENCRYPTION_KEY "$0".bak-*' "$N8N_ENVF"
+check "same key in the file: the backup is mode 600"         bash -c '[ "$(stat -c %a "$0".bak-* 2>/dev/null || stat -f %Lp "$0".bak-*)" = 600 ]' "$N8N_ENVF"
+# docker/.env is a single-file bind mount in loadout-manager: same inode afterwards.
+rm -f "$N8N_ENVF"* "$N8N_CFG"; printf '{"encryptionKey":"abc123"}' > "$N8N_CFG"
+printf 'A=1\nN8N_ENCRYPTION_KEY=abc123\n' > "$N8N_ENVF"; chmod 640 "$N8N_ENVF"
+INO_BEFORE=$(stat -c %i "$N8N_ENVF")
+( N8N_CONFIG_FILE="$N8N_CFG"; source "$REAL_ROOT/scripts/lib/n8n-key.sh"; n8n_retire_env_key "$N8N_ENVF" ) > /dev/null 2>&1
+check "the .env keeps its inode and mode (bind mount)"       bash -c '[ "$(stat -c %i "$0")" = "$1" ] && [ "$(stat -c %a "$0")" = 640 ] && ! grep -q N8N_ENCRYPTION_KEY "$0"' "$N8N_ENVF" "$INO_BEFORE"
+
+n8n_case $'{\n  "encryptionKey": "filekey"\n}\n' $'N8N_ENCRYPTION_KEY="envkey"\n'
+check "different key: config file is untouched"              cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
+check "different key: warns that it differs"                 err_has 'DIFFERS'
+check "different key: the old value stays in the backup"     bash -c 'grep -q envkey "$0".bak-*' "$N8N_ENVF"
+
+n8n_case '' $'N8N_ENCRYPTION_KEY=only-copy\n'
+check "no config file: the .env line is kept"                grep -q '^N8N_ENCRYPTION_KEY=only-copy' "$N8N_ENVF"
+check "no config file: nothing is created or backed up"      bash -c '[ ! -e "$0" ] && ! ls "$1".bak-* >/dev/null 2>&1' "$N8N_CFG" "$N8N_ENVF"
+check "no config file: says why on stderr"                   err_has 'Keeping the .env line'
+
+n8n_case '{"something":"else"}' $'N8N_ENCRYPTION_KEY=only-copy\n'
+check "config without a key: the .env line is kept"          grep -q '^N8N_ENCRYPTION_KEY=only-copy' "$N8N_ENVF"
+check "config without a key: config is untouched"            cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
+
+n8n_case '{"encryptionKey":"abc"}' $'A=1\n'
+check "no N8N_ENCRYPTION_KEY in .env: nothing happens"       bash -c '[ "$(cat "$0")" = "A=1" ] && ! ls "$0".bak-* >/dev/null 2>&1' "$N8N_ENVF"
+check "never fails the caller (set -e safe)"                 rc_is 0
+
+# ══ deploy-phase13.sh ═════════════════════════════════════════════════════════
+echo "deploy-phase13.sh"
+printf 'X=1\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh
+check "runs from another cwd: exits 0"                       rc_is 0
+check "finds docker/.env from another cwd"                   out_has 'docker/.env present'
+check "auth stack is started with an absolute compose path"  log_has "compose -f $REPO/docker/compose.auth.yml up -d"
+check "caddy is started with an absolute compose path"       log_has "compose -f $REPO/docker/compose.caddy.yml up -d"
+check "no cwd-relative compose path remains"                 bash -c '! grep -Eq "compose -f docker/" "$0"' "$STUB_DOCKER_LOG"
+rm -f "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh
+check "missing docker/.env is reported from any cwd"         rc_nonzero
+check "missing docker/.env: says to run init-secrets.sh"     out_has 'init-secrets.sh first'
+
+# ══ update-system.sh ══════════════════════════════════════════════════════════
+echo "update-system.sh"
+run_in "$REPO" '' update-system.sh images compose.webui.yml
+check "images: exits 0"                                      rc_is 0
+check "images: points at /activate for GPU services"         out_has 'activate/<active-profile>'
+check "images: no longer advises a bare up -d --force-recreate" bash -c '! grep -q "up -d --force-recreate" "$0" "$1"' "$WORK/out" "$WORK/err"
+
+# `driver`: needs a "yes", a backup script, apt (via sudo stub).
+driver_run() { run_in "$REPO" 'yes\n' update-system.sh driver 590 "$@"; }
+driver_run
+check "driver: stops inference with --profile '*'"           log_has 'compose -f \./docker/compose.inference.yml --profile \* down'
+check "driver: stops training with --profile '*'"            log_has 'compose -f \./docker/compose.training.yml --profile \* down'
+check "driver: installs the driver"                          log_has 'sudo apt install -y nvidia-driver-590'
+check "driver: no stderr redirect hides a compose error"     bash -c '! grep -E "compose.*down.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
+driver_run STUB_FAIL_DOWN="compose.inference.yml"
+check "driver: a failed down shows the compose error"        err_has 'stub: compose down failed for compose.inference.yml'
+check "driver: a failed down warns that GPU services may run" out_has 'GPU services may still be running'
+check "driver: training is still stopped after that failure" log_has 'compose.training.yml --profile \* down'
+
+# ══ runbook ═══════════════════════════════════════════════════════════════════
+echo "runbook deploy-integration-2026-11.md"
+RUNBOOK="$REAL_ROOT/docs/runbooks/deploy-integration-2026-11.md"
+line_of() { grep -n -m1 -- "$1" "$RUNBOOK" | cut -d: -f1; }
+before() { local a b; a=$(line_of "$1"); b=$(line_of "$2"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
+check "step 6 renders init.sql before storage is brought up"  before 'init-secrets.sh --render-postgres-init' 'up -d --no-deps postgres qdrant minio'
+check "step 6 renders searxng settings before the web UI up"  before 'init-secrets.sh --render-searxng' 'up -d --no-deps searxng open-webui'
+check "step 6 guards against init.sql being a directory"      grep -q 'sudo rmdir' "$RUNBOOK"
+check "step 6 warns against a bare init-secrets.sh run"       grep -q 'Never run `scripts/init-secrets.sh` without an argument' "$RUNBOOK"
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[ "$FAILS" = 0 ]
