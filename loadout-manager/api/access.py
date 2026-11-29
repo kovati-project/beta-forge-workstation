@@ -47,9 +47,10 @@ DEFAULT_TRUSTED_PROXIES = "172.16.0.0/12"
 IDENTITY_HEADER = "X-Authentik-Username"
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-# /api/traces returns LLM prompts and completions from Langfuse.
+# /api/traces returns LLM prompts and completions from Langfuse; /api/assistant
+# exposes the assistant's backend settings and probes servers on the LAN.
 SENSITIVE_PREFIXES = ("/api/secrets", "/api/keys", "/api/admin", "/api/backup", "/api/config",
-                      "/api/traces")
+                      "/api/auth/users", "/api/operations/logs", "/api/traces", "/api/assistant")
 # Unattended callers that cannot present a key. Matched exactly.
 OPEN_PATHS = {"/health", "/metrics", "/api/alerts/webhook"}
 

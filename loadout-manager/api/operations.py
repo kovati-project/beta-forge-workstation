@@ -3,13 +3,14 @@ Operations API - System maintenance, health checks, and runbook
 Endpoints for diagnostics, backups, service control, and operations
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import asyncio
 import httpx
-import subprocess
+import re
+import shutil
 import os
 import tempfile
 
@@ -19,72 +20,112 @@ try:
 except ImportError:
     _YAML_AVAILABLE = False
 
+from . import backup as backup_api
+from . import runtime
+from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
+from .envfile import read_env
+from .gpu import read_gpu_telemetry
+
 router = APIRouter(tags=["operations"])
 
-# Workstation address shown in the runbook (IP or hostname), from docker/.env (#51)
-WORKSTATION_HOST = os.getenv("WORKSTATION_HOST", "10.10.10.2")
+# Paths whose filesystem the diagnostics report capacity for. /data itself is a
+# directory in the container's own filesystem; /data/models is the bind mount
+# of the host's data disk (docker/compose.loadout.yml), so it is tried first.
+DATA_PROBE_PATHS = ("/data/models", "/data")
+
+DISK_FULL_PERCENT = 90   # same threshold as the Storage Capacity diagnostic
+
+
+def _read_uptime() -> Optional[int]:
+    """Seconds since boot (the kernel's, shared with the host), None if unreadable."""
+    try:
+        with open("/proc/uptime") as f:
+            return int(float(f.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _read_disk() -> Optional[Dict]:
+    """Capacity of the data disk, None if it cannot be read. Uses statvfs
+    directly, not a `df` subprocess, so it cannot block or hang the event loop."""
+    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+    try:
+        usage = shutil.disk_usage(data_dir)
+    except OSError:
+        return None
+    if not usage.total:
+        return None
+    return {"path": data_dir, "total": usage.total, "used": usage.used}
+
 
 @router.get("/operations/health")
 async def system_health():
-    """Get comprehensive system health status."""
+    """System health, from what can be measured here.
+
+    ``status`` is "healthy" only when the data disk could be read and is under
+    90% full and the Docker daemon answers. It is "degraded" when one of those
+    fails (``reasons`` says which) and "unknown" when the disk could not be
+    read and nothing else is wrong. A figure that cannot be read is null, never
+    0.
+    """
+    uptime_sec, disk = await asyncio.gather(
+        asyncio.to_thread(_read_uptime), asyncio.to_thread(_read_disk))
+
+    reasons: List[str] = []
+    unknown: List[str] = []
     try:
-        # Get system uptime
-        uptime_sec = 0
-        try:
-            with open("/proc/uptime") as f:
-                uptime_sec = int(float(f.read().split()[0]))
-        except:
-            pass
-        
-        # Get disk usage
-        disk_used = disk_total = 0
-        try:
-            result = subprocess.run(
-                ["df", "-B1", "/data"],
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
-            if result.returncode == 0:
-                lines = result.stdout.strip().split("\n")
-                if len(lines) > 1:
-                    parts = lines[1].split()
-                    disk_total = int(parts[1])
-                    disk_used = int(parts[2])
-        except:
-            pass
-        
-        return {
-            "status": "healthy",
-            "timestamp": datetime.utcnow().isoformat(),
-            "uptime_seconds": uptime_sec,
-            "disk_total_gb": round(disk_total / 1e9, 2) if disk_total else 0,
-            "disk_used_gb": round(disk_used / 1e9, 2) if disk_used else 0,
-            "disk_percent": round((disk_used / disk_total * 100), 1) if disk_total else 0,
-        }
-    except Exception as e:
-        return {
-            "status": "error",
-            "error": str(e),
-        }
+        await runtime.docker_version()
+    except runtime.DockerUnavailable as e:
+        reasons.append(f"Docker daemon unavailable: {e}")
+    if disk is None:
+        unknown.append("data disk could not be read")
+        disk_percent = None
+    else:
+        disk_percent = round(disk["used"] / disk["total"] * 100, 1)
+        if disk_percent >= DISK_FULL_PERCENT:
+            reasons.append(f"data disk {disk_percent}% full")
+
+    status = "degraded" if reasons else ("unknown" if unknown else "healthy")
+    return {
+        "status": status,
+        "reasons": reasons + unknown,
+        "timestamp": datetime.utcnow().isoformat(),
+        "uptime_seconds": uptime_sec,
+        "disk_path": disk["path"] if disk else None,
+        "disk_total_gb": round(disk["total"] / 1e9, 2) if disk else None,
+        "disk_used_gb": round(disk["used"] / 1e9, 2) if disk else None,
+        "disk_percent": disk_percent,
+    }
 
 @router.get("/operations/services")
 async def service_status():
-    """Get status of all deployed services."""
-    services = [
-        {"name": "vLLM Qwen3.8-27B (4-GPU)", "port": 8002, "status": "running"},
-        {"name": "vLLM embeddings", "port": 8003, "status": "running"},
-        {"name": "Open WebUI", "port": 3000, "status": "running"},
-        {"name": "Grafana", "port": 3001, "status": "running"},
-        {"name": "Langfuse", "port": 3002, "status": "running"},
-        {"name": "MinIO", "port": 9000, "status": "running"},
-        {"name": "Qdrant", "port": 6333, "status": "running"},
-        {"name": "Prometheus", "port": 9091, "status": "running"},
-        {"name": "Piper TTS", "port": 5000, "status": "running"},
-        {"name": "Whisper STT", "port": 9099, "status": "running"},
-    ]
-    
+    """Status of every service defined in the compose files, from Docker.
+
+    Each service is what Docker reports for its container (running, exited,
+    restarting, ...) or ``not_deployed`` when it was never created on this host.
+    When Docker cannot be queried nothing is guessed:
+    ``{"available": false, "reason": ...}``.
+    """
+    catalog = runtime.compose_catalog()
+    try:
+        states = await runtime.container_states()
+    except runtime.DockerUnavailable as e:
+        return {"available": False, "reason": str(e), "services": [], "total": len(catalog),
+                "running": 0, "timestamp": datetime.utcnow().isoformat()}
+
+    services = [{
+        "name": s["name"],
+        "container": s["container"],
+        "compose_file": s["compose_file"],
+        "port": s["port"],
+        "ports": s["ports"],
+        "profiles": s["profiles"],
+        # GPU services belong to the loadout: POST /operations/restart-service refuses them.
+        "gpu": runtime.is_gpu_service(s),
+        **runtime.service_status(s, states),
+    } for s in catalog]
     return {
+        "available": True,
         "services": services,
         "total": len(services),
         "running": len([s for s in services if s["status"] == "running"]),
@@ -92,118 +133,326 @@ async def service_status():
     }
 
 @router.post("/operations/backup")
-async def trigger_backup(backup_type: str = "full"):
-    """Trigger a system backup."""
-    try:
-        return {
-            "status": "started",
-            "backup_type": backup_type,
-            "backup_id": f"backup-{datetime.utcnow().timestamp()}",
-            "estimated_duration": "15-30 minutes",
-            "message": "Backup job queued. Check logs for progress.",
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Backup error: {str(e)}")
+async def trigger_backup():
+    """Run a backup now: the same run as POST /api/backup/run (scripts/backup.sh in
+    a helper container), with the same SSE stream, 409 while one is running and
+    503 when the host repo path is unknown.
+
+    There is one kind of backup (``backup.sh all``: volumes, service data,
+    Postgres dumps and configs; not model weights), so the old ``backup_type``
+    parameter is gone. The stream ends with "Backup complete" or "Backup failed".
+    """
+    return await backup_api.run_backup_now()
+
+
+class RestartRequest(BaseModel):
+    service: Optional[str] = None
+
+
+# Recreating loadout-manager from inside itself kills the compose process
+# together with the container, so the new one is never created.
+SELF_SERVICE = "loadout-manager"
+_restart_lock = asyncio.Lock()
+_DETACHED: set = set()   # strong refs so detached restart tasks are not garbage collected
+
 
 @router.post("/operations/restart-service")
-async def restart_service(service: str):
-    """Restart a specific service."""
+async def restart_service(
+    body: Optional[RestartRequest] = None,
+    service: Optional[str] = Query(None),
+) -> Dict:
+    """Recreate one service's container (`up -d --force-recreate --no-deps`).
+
+    ``service`` is a compose service or container name, in the JSON body (what
+    the UI sends) or as a query parameter. Recreate rather than `restart`, so a
+    changed image or docker/.env value is picked up. Refused with 409:
+
+    * GPU services (profiles.yaml ``gpu_assignment`` or compose ``device_ids``):
+      the loadout decides what holds the GPUs; activate a loadout instead.
+    * loadout-manager itself (it cannot recreate its own container).
+    * a service with no container on this host (never deployed): nothing to restart.
+
+    404 for a name that is not in the compose files, 502 when compose fails or
+    the container is not running afterwards.
+    """
+    name = ((body.service if body and body.service else service) or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="service is required")
+    entry = runtime.find_service(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"{name!r} is not a service in the compose files")
+    label = entry["name"]
+    if label == SELF_SERVICE or entry["container"] == SELF_SERVICE:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{SELF_SERVICE} cannot recreate itself from the API (the container would be "
+                   f"removed with the request). On the host: docker compose -f "
+                   f"docker/{entry['compose_file']} up -d --force-recreate {label}")
+    if runtime.is_gpu_service(entry):
+        names = {entry["name"], entry["container"]}
+        loadouts = [n for n, p in runtime.load_profiles().items()
+                    if names & set(p.get("gpu_assignment") or {})]
+        hint = (f"Activate one of: {', '.join(loadouts)}." if loadouts
+                else "Activate a loadout that includes it.")
+        raise HTTPException(
+            status_code=409,
+            detail=f"{label} is a GPU service, owned by the active loadout; restarting it on its own "
+                   f"can contend for VRAM. {hint}")
+
     try:
-        return {
-            "status": "restarting",
-            "service": service,
-            "message": f"Service {service} restart initiated",
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Restart error: {str(e)}")
+        before = runtime.service_status(entry, await runtime.container_states())
+    except runtime.DockerUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    if before["status"] == runtime.NOT_DEPLOYED:
+        raise HTTPException(status_code=409,
+                            detail=f"{label} has no container on this host (not deployed); "
+                                   f"there is nothing to restart")
+
+    # Recreate and verify run as a detached task, awaited through a shield: if the
+    # client goes away mid-request (recreating Caddy drops the very connection the
+    # UI uses) the recreate still finishes instead of being cancelled half way.
+    task = asyncio.ensure_future(_recreate_and_verify(entry, before["status"]))
+    _DETACHED.add(task)
+    task.add_done_callback(_DETACHED.discard)
+    return await asyncio.shield(task)
+
+
+async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
+    label = entry["name"]
+    profile = entry["profiles"][0] if entry["profiles"] else None
+    argv = secrets_api._compose(entry["compose_file"], profile) \
+        + ["up", "-d", "--no-deps", "--force-recreate", label]
+    async with _restart_lock:
+        rc, out = await secrets_api._run(argv)
+    if rc != 0:
+        raise HTTPException(status_code=502,
+                            detail=f"Recreating {label} failed (exit {rc}): {out[-500:]}")
+    try:
+        after = runtime.service_status(entry, await runtime.container_states())["status"]
+    except runtime.DockerUnavailable:
+        after = None
+    if after is not None and after != "running":
+        raise HTTPException(status_code=502,
+                            detail=f"{label} was recreated but is {after}; see its logs "
+                                   f"(GET /api/operations/logs?service={label})")
+    return {"status": "restarted", "service": label, "container": entry["container"],
+            "previous_status": previous_status, "current_status": after or "unknown"}
+
 
 @router.post("/operations/system-update")
 async def system_update():
-    """Trigger system updates (OS and packages)."""
-    try:
-        return {
-            "status": "update_queued",
-            "message": "System updates queued. The system will restart if kernel updates are present.",
-            "estimated_duration": "10-20 minutes",
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Update error: {str(e)}")
+    """Not available from the API (501).
+
+    "System update" meant OS packages and a possible kernel reboot of the host,
+    which a container cannot and should not do. The part this stack can do is
+    updating its container images, and that is POST /api/stack/update; this
+    endpoint is deliberately not an alias for it, so a button that says "system
+    update" never silently means "pull images".
+    """
+    raise HTTPException(
+        status_code=501,
+        detail="System updates are not run from the API. OS packages, the NVIDIA driver and "
+               "images are updated on the host with: bash scripts/update-system.sh "
+               "[driver|images|model-add]. To update the container images of the running "
+               "services use POST /api/stack/update (Settings, Stack update).")
+
+
+def _check(name: str, status: str, detail: str) -> Dict:
+    return {"check": name, "status": status, "detail": detail}
+
 
 @router.get("/operations/diagnostics")
 async def run_diagnostics():
-    """Run system diagnostics and return results."""
-    return {
-        "diagnostics": [
-            {"check": "GPU Memory", "status": "pass", "detail": "All 4 GPUs: 24GB each = 96GB total"},
-            {"check": "NVLink Topology", "status": "pass", "detail": "2 bridges connected (A: GPU0-GPU3, B: GPU1-GPU2)"},
-            {"check": "Network Connectivity", "status": "pass", "detail": "10GbE bridge active, 1GbE management active"},
-            {"check": "Storage Capacity", "status": "pass", "detail": "3.2TB used / 12TB total (26%)"},
-            {"check": "Docker Daemon", "status": "pass", "detail": "Version 25.0.1"},
-            {"check": "NVIDIA Drivers", "status": "pass", "detail": "Driver 550.xx, CUDA 12.4"},
-        ],
-        "overall": "pass",
-        "timestamp": datetime.utcnow().isoformat(),
-    }
+    """Run system diagnostics: each check is measured now, or reported as failing.
+
+    status is "pass", "fail" or "unknown" (the check could not be made). Only
+    what can be measured from this container is checked: GPU telemetry (NVML),
+    the Docker daemon, and the /data filesystem.
+    """
+    checks: List[Dict] = []
+
+    telemetry = await asyncio.to_thread(read_gpu_telemetry)
+    if telemetry["available"]:
+        gpus = telemetry["gpus"]
+        total = sum(g["vram_total_gb"] for g in gpus)
+        used = sum(g["vram_used_gb"] for g in gpus)
+        checks.append(_check("GPU Memory", "pass",
+                             f"{len(gpus)} GPU(s) visible, {total:.1f} GB VRAM total, {used:.1f} GB in use"))
+    else:
+        checks.append(_check("GPU Memory", "fail", f"GPU telemetry unavailable: {telemetry['error']}"))
+
+    try:
+        checks.append(_check("Docker Daemon", "pass", f"Version {await runtime.docker_version()}"))
+    except runtime.DockerUnavailable as e:
+        checks.append(_check("Docker Daemon", "fail", str(e)))
+
+    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+    try:
+        usage = shutil.disk_usage(data_dir)
+        pct = usage.used / usage.total * 100 if usage.total else 0
+        checks.append(_check("Storage Capacity", "pass" if pct < 90 else "fail",
+                             f"{usage.used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
+                             f"({pct:.0f}%) on {data_dir}"))
+    except OSError as e:
+        checks.append(_check("Storage Capacity", "unknown", f"cannot read {data_dir}: {e}"))
+
+    statuses = {c["status"] for c in checks}
+    overall = "fail" if "fail" in statuses else ("unknown" if "unknown" in statuses else "pass")
+    return {"diagnostics": checks, "overall": overall, "timestamp": datetime.utcnow().isoformat()}
+
+
+def _workstation_host() -> str:
+    """The browser-facing address from docker/.env (read per call, so a change
+    applies without recreating loadout-manager), else the process environment.
+    Empty when neither is set: the runbook then shows a placeholder."""
+    try:
+        value = read_env(secrets_api.ENV_FILE).get("WORKSTATION_HOST")
+    except OSError:
+        value = None
+    return (value or os.getenv("WORKSTATION_HOST") or "").strip()
+
+
+def _fmt_ports(service: Dict) -> str:
+    return ", ".join(f":{p}" for p in service["ports"]) or "no published port"
+
+
+def build_runbook() -> List[Dict]:
+    """The runbook for this host, generated from profiles.yaml and the compose
+    files, so loadout names, services and ports cannot drift from what is deployed."""
+    host = _workstation_host() or "<WORKSTATION_HOST>"
+    catalog = runtime.compose_catalog()
+    by_name = {s["name"]: s for s in catalog}
+    lm_port = (by_name.get("loadout-manager") or {}).get("port")
+    api = f"http://localhost:{lm_port}" if lm_port else "http://localhost:<loadout-manager port>"
+    profiles = runtime.load_profiles()
+
+    loadout_lines = []
+    for name, p in profiles.items():
+        services = ", ".join(p.get("services") or []) or "no GPU services"
+        gpus = sorted({str(g) for ids in (p.get("gpu_assignment") or {}).values() for g in ids})
+        gpu_text = f"GPUs {','.join(gpus)}" if gpus else "no GPUs"
+        vram = p.get("vram_required_gb")
+        vram_text = f", needs {vram} GB free VRAM" if vram else ""
+        loadout_lines.append(f"{name}: {p.get('description', '')} ({services}; {gpu_text}{vram_text})")
+
+    by_file: Dict[str, List[str]] = {}
+    for s in catalog:
+        gate = f" [profile {','.join(s['profiles'])}]" if s["profiles"] else ""
+        by_file.setdefault(s["compose_file"], []).append(f"{s['name']} {_fmt_ports(s)}{gate}")
+    service_lines = [f"{f}: {'; '.join(items)}" for f, items in by_file.items()]
+
+    first = next(iter(profiles), None)
+    startup = [
+        f"SSH into the workstation: ssh <user>@{host}",
+        "Verify the Docker daemon: docker ps",
+        "Check the GPUs are visible: nvidia-smi (profiles.yaml assumes GPUs 0-3)",
+        "Run the health check: bash scripts/healthcheck.sh",
+        f"Open the Loadout Manager: http://{host}:{lm_port}" if lm_port
+        else "Open the Loadout Manager from its published port (see Services and ports)",
+        f"Activate a loadout: curl -X POST {api}/activate/<loadout> "
+        f"(loadouts are listed below{f', e.g. {first}' if first else ''})",
+        "Verify inference: curl http://localhost:<port>/v1/models for each vLLM service "
+        "of the active loadout (ports are listed below)",
+    ]
+
+    return [
+        {"section": "Startup Sequence", "steps": startup},
+        {"section": "Loadouts (from loadout-manager/profiles.yaml)",
+         "steps": loadout_lines or ["profiles.yaml could not be read"]},
+        {"section": "Services and ports (from docker/compose.*.yml)",
+         "steps": service_lines or [f"no compose files found in {secrets_api.COMPOSE_DIR}"]},
+        {"section": "Common Tasks", "steps": [
+            "Download a model: Models page (Hugging Face) or "
+            "huggingface-cli download <repo> --local-dir /data/models/vllm/<name>",
+            "View GPU status: nvidia-smi (watch -n 1 for continuous)",
+            "Check service logs: docker logs -f <container_name>, or the Logs tab here",
+            f"Switch loadout: curl -X POST {api}/activate/<loadout>",
+            "Update images: Settings, Stack update (GPU and loadout services are not "
+            "recreated by it; re-activate the loadout)",
+        ]},
+        {"section": "Maintenance", "steps": [
+            "Backups: scripts/install-backup-timer.sh installs ai-workstation-backup.timer "
+            "(nightly; check with: systemctl list-timers ai-workstation-backup.timer). "
+            "It runs scripts/backup.sh into /data/backups: volumes, service data, Postgres "
+            "dumps and configs, not model weights. 'Run now' is on the Backups page.",
+            "Update code and compose changes: bash scripts/update.sh",
+            "Update the NVIDIA driver or images, or add a model: bash scripts/update-system.sh "
+            "[driver|images|model-add]",
+            "Security audit: bash scripts/security-hardening-audit.sh",
+        ]},
+        {"section": "Troubleshooting", "steps": [
+            "Service won't start: docker logs <container> and df -h /data",
+            "GPU out of memory: activate a smaller loadout or stop the competing containers",
+            "Proxy or network issues: GET /api/network shows the Caddy container state; "
+            "docker logs caddy; the Caddyfile is /data/caddy/Caddyfile",
+            "Slow inference: watch nvidia-smi for thermal throttling",
+        ]},
+    ]
+
 
 @router.get("/operations/runbook")
 async def get_runbook():
-    """Get operations runbook with procedures."""
+    """Operations runbook, generated from profiles.yaml and the compose files."""
     return {
-        "runbook": [
-            {
-                "section": "Startup Sequence",
-                "steps": [
-                    "1. Power on workstation and wait for bootloader",
-                    "2. Check BIOS POST messages for GPU detection (4x A5500 expected)",
-                    f"3. SSH into workstation: ssh kasemo@{WORKSTATION_HOST}",
-                    "4. Verify Docker daemon: docker ps",
-                    "5. Run health check: bash scripts/healthcheck.sh",
-                    "6. Activate loadout profile: curl -X POST http://localhost:8800/activate/inference-4gpu",
-                    "7. Verify services: curl http://localhost:8002/v1/models (vLLM, Qwen3.8-27B)",
-                ]
-            },
-            {
-                "section": "Common Tasks",
-                "steps": [
-                    "Download a model: Models page (Hugging Face) or huggingface-cli download <repo> --local-dir /data/models/vllm/<name>",
-                    "View GPU status: nvidia-smi (watch -n 1 for continuous)",
-                    "Check service logs: docker logs -f <container_name>",
-                    "Restart all services: bash scripts/start-all.sh",
-                    "Switch profiles: curl -X POST http://localhost:8800/activate/training-lora-text",
-                ]
-            },
-            {
-                "section": "Maintenance",
-                "steps": [
-                    "Weekly: Backup configs and models to MinIO",
-                    "Monthly: Update OS and Docker images",
-                    "Quarterly: Deep security audit (configs/authentik/.env)",
-                    "Yearly: Full system re-provisioning test",
-                ]
-            },
-            {
-                "section": "Troubleshooting",
-                "steps": [
-                    "Service won't start: Check docker logs and disk space",
-                    "GPU out of memory: Activate smaller profile or stop competing containers",
-                    "Network issues: Ping jumpbox (10.10.10.1) and verify Caddy config",
-                    "Slow inference: Monitor GPU memory with nvidia-smi, check for thermal throttling",
-                ]
-            },
-        ]
+        "runbook": build_runbook(),
+        "generated_from": ["loadout-manager/profiles.yaml", "docker/compose.*.yml"],
     }
 
+
+_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s?(.*)$")
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_LEVEL_WORD = re.compile(r"\b(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG)\b")
+_LEVEL_KV = re.compile(r"\blevel=\"?(critical|fatal|error|warning|warn|info|debug)\b", re.I)
+DEFAULT_LOG_SERVICE = "loadout-manager"
+MAX_LOG_LINES = 500
+
+
+def _log_level(message: str) -> str:
+    m = _LEVEL_WORD.search(message) or _LEVEL_KV.search(message)
+    if not m:
+        return "UNKNOWN"
+    level = m.group(1).upper()
+    return "WARNING" if level == "WARN" else level
+
+
+def _parse_logs(raw: bytes) -> List[Dict]:
+    """`docker logs --timestamps` output as entries, newest first."""
+    entries = []
+    for line in raw.decode(errors="replace").splitlines():
+        line = _ANSI.sub("", line).rstrip()
+        if not line:
+            continue
+        m = _LOG_TS.match(line)
+        timestamp, message = (m.group(1), m.group(2)) if m else (None, line)
+        entries.append({"timestamp": timestamp, "level": _log_level(message), "message": message})
+    entries.reverse()
+    return entries
+
+
 @router.get("/operations/logs")
-async def get_operation_logs(service: str = None, limit: int = 50):
-    """Get operation logs (stub)."""
-    return {
-        "logs": [
-            {"timestamp": "2026-06-06T12:30:45Z", "level": "INFO", "message": "System health check passed"},
-            {"timestamp": "2026-06-06T11:15:22Z", "level": "INFO", "message": "Backup job completed (2.3TB)"},
-            {"timestamp": "2026-06-06T10:00:00Z", "level": "WARNING", "message": "GPU 2 temp: 78°C (normal)"},
-        ],
-        "total": 342,
-    }
+async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
+    """Recent log lines of a compose service's container, newest first.
+
+    ``service`` is a compose service or container name (default: loadout-manager
+    itself).
+    Read from `docker logs`; the level is taken from the line when it carries
+    one, else UNKNOWN. ``total`` is the number of lines returned.
+    """
+    service = (service or DEFAULT_LOG_SERVICE).strip()
+    entry = runtime.find_service(service)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"{service!r} is not a service in the compose files")
+    limit = max(1, min(limit, MAX_LOG_LINES))
+    base = {"service": service, "container": entry["container"], "logs": [], "total": 0}
+    try:
+        raw = await runtime.container_logs(entry["container"], limit)
+    except runtime.DockerUnavailable as e:
+        return {**base, "available": False, "reason": str(e)}
+    if raw is None:
+        return {**base, "available": False,
+                "reason": f"container {entry['container']} does not exist on this host"}
+    logs = _parse_logs(raw)
+    return {**base, "available": True, "logs": logs, "total": len(logs)}
 
 
 # ── Alerts + alert routing ─────────────────────────────────────────────────────

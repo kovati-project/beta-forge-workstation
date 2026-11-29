@@ -371,6 +371,16 @@ if command -v nvidia-smi &>/dev/null; then
             echo "    $line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
         done || echo "    ${YELLOW}(nvidia-smi not available)${NC}"
     
+    # Persistence mode keeps the driver loaded between CUDA processes. The packaged
+    # nvidia-persistenced unit starts the daemon with --no-persistence-mode, so the
+    # service can be "active" while every GPU is Disabled (scripts/enable-gpu-persistence.sh).
+    # A degradation, not an outage: warn only.
+    persist_all=$(nvidia-smi --query-gpu=persistence_mode --format=csv,noheader 2>/dev/null || true)
+    if [ -n "$persist_all" ] && grep -qvi '^ *enabled *$' <<<"$persist_all"; then
+        echo -e "  ${YELLOW}⚠${NC} Persistence mode is not Enabled on every GPU (fix: bash scripts/enable-gpu-persistence.sh --apply)"
+        WARNINGS=$(( WARNINGS + 1 ))
+    fi
+
     # Check for ECC errors
     if command -v nvidia-smi &>/dev/null; then
         ecc_errors=$(nvidia-smi -q -d ECC 2>/dev/null | grep -c "1 error" || true)

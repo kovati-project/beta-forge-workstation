@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { getNetwork, updateJumpboxIP } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
+import { Unavailable } from './Unavailable';
 import './NetworkSection.css';
 
 export function NetworkSection({ isAppliance }) {
@@ -47,12 +48,25 @@ export function NetworkSection({ isAppliance }) {
     return <div className="network-section loading">Loading network config...</div>;
   }
 
-  if (!network) {
-    return <div className="network-section empty">No network data</div>;
+  if (!network || network.unavailable) {
+    return (
+      <div className="network-section">
+        <Unavailable what="network configuration" reason={network?.unavailable || 'no data returned'} />
+      </div>
+    );
   }
 
-  const wireGuardStatus = network.wireguard_connected ? 'connected' : 'disconnected';
-  const caddyStatus = network.caddy_running ? 'running' : 'stopped';
+  // null means "could not be determined": shown as unknown, never as down.
+  const wireGuardText = network.wireguard_connected === null
+    ? `unknown${network.wireguard_reason ? ` (${network.wireguard_reason})` : ''}`
+    : `${network.wireguard_connected ? 'connected' : 'not connected'} · ${network.wireguard_peers ?? 0} peers`;
+  const wireGuardDot = network.wireguard_connected === null ? 'gray'
+    : network.wireguard_connected ? 'green' : 'red';
+  const caddyText = network.caddy_running === null
+    ? `unknown${network.caddy_reason ? ` (${network.caddy_reason})` : ''}`
+    : (network.caddy_status === 'not_deployed' ? 'not deployed' : network.caddy_status);
+  const caddyDot = network.caddy_running === null ? 'gray' : network.caddy_running ? 'green' : 'red';
+  const interfaces = network.interfaces || {};
 
   return (
     <div className="network-section">
@@ -78,7 +92,7 @@ export function NetworkSection({ isAppliance }) {
           </div>
         ) : (
           <div className="view-mode">
-            <span className="value">{network.jumpbox_ip}</span>
+            <span className="value">{network.jumpbox_ip || 'not configured'}</span>
             {!isAppliance && (
               <button className="edit-btn" onClick={handleEditIP}>
                 Edit
@@ -91,39 +105,40 @@ export function NetworkSection({ isAppliance }) {
       <div className="config-item">
         <span className="label">WireGuard</span>
         <span className="status">
-          <DotStatus active={network.wireguard_connected} />
-          {wireGuardStatus} · {network.wireguard_peers || 0} peers
-          <a href="#" className="link">
-            Config ↗
-          </a>
+          <DotStatus status={wireGuardDot} />
+          {wireGuardText}
         </span>
       </div>
 
       <div className="config-item">
         <span className="label">Caddy Proxy</span>
         <span className="status">
-          <DotStatus active={network.caddy_running} />
-          {caddyStatus}
-          <a href="#" className="link">
-            Config ↗
-          </a>
+          <DotStatus status={caddyDot} />
+          {caddyText}
         </span>
       </div>
 
       <div className="config-item">
-        <span className="label">Management IF</span>
-        <span className="value">
-          {network.management_if?.name || 'eth1'} ·{' '}
-          {network.management_if?.ip || '192.168.1.100'} (1GbE)
-        </span>
-      </div>
-
-      <div className="config-item">
-        <span className="label">Data IF</span>
-        <span className="value">
-          {network.data_if?.name || 'eth0'} · {network.data_if?.ip || '10.0.0.5'}{' '}
-          (10GbE)
-        </span>
+        <span className="label">Interfaces</span>
+        {interfaces.available === false ? (
+          <Unavailable what="network interfaces" reason={interfaces.reason} />
+        ) : (
+          <span className="value">
+            {(interfaces.items || []).length === 0 && 'none'}
+            {(interfaces.items || []).map((nic) => (
+              <div key={nic.name}>
+                {nic.name} · {nic.ip || 'no IPv4 address'}
+                {nic.speed_mbps ? ` · ${nic.speed_mbps} Mb/s` : ''}
+                {nic.is_up === false ? ' · down' : ''}
+              </div>
+            ))}
+            {interfaces.scope === 'container' && (
+              <div className="muted">
+                as seen from inside the loadout-manager container, not the host's NICs
+              </div>
+            )}
+          </span>
+        )}
       </div>
 
       <div className="config-item">

@@ -1,0 +1,137 @@
+# Access model and known security debt
+
+Tracks #33 (TASK-071), the UFW finding FR-08, and #68 (compose bind rewrite).
+Operator steps for the firewall itself are in
+[../runbooks/ufw-setup.md](../runbooks/ufw-setup.md). This page records what the
+access model is today, what it was meant to be, and what closes the gap.
+
+Status when written (2026-11-28): UFW is **disabled** on the host
+(`ENABLED=no` in `/etc/ufw/ufw.conf`). The repo-side tooling is ready; enabling
+it on the host is step 7 of #75 and has not been done or validated.
+
+## Intended model (Ph01 / Ph13)
+
+```
+client -> jumpbox / ai.local -> Caddy (TLS + Authentik forward-auth) -> service
+```
+
+- Services are reachable only through the reverse proxy, which authenticates
+  every request.
+- UFW allows service ports only from the jumpbox, default-deny for the rest.
+
+## Actual model today
+
+```
+LAN client -> workstation:<published port> -> service     (no gate)
+```
+
+- Ph01 (`ai.local` DNS / reverse-proxy layer) was skipped, and Caddy forward-auth
+  (Ph13, #50) does not yet cover everything. Clients therefore connect to each
+  service directly on its published host port.
+- Every `ports:` entry in `docker/compose.*.yml` currently binds `0.0.0.0` (the
+  MCP servers used to bind a specific address but are no longer published; a
+  loopback or single-address bind would show up as `ok` in `--check`). A
+  `0.0.0.0` port is reachable from anything that can route to the host, unless
+  a firewall rule stops it. With UFW off, nothing does.
+- Many of those services have no authentication of their own:
+  loadout-manager `:8800` (holds the Docker socket), Qdrant `:6333/6334`,
+  vLLM `:8000-8005` and `:8014-8015` (no `--api-key`), Prometheus `:9091`, Alertmanager `:9093`,
+  MinIO, exporters, and the MCP servers.
+- Caddy fronts a subset (see `configs/caddy/Caddyfile.security`). For those
+  services the direct port is a bypass of forward-auth, which is why the
+  `--check` report lists them as exposures.
+
+## Known security debt
+
+| Item | Where tracked | Status |
+|---|---|---|
+| UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
+| Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
+| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager, MCP, dify-api, searxng) | #68, FR-08 | deliberately deferred: rewrites every compose file |
+| Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
+| vLLM backends have no `--api-key` | FR-08 | open |
+| Caddy/Authentik forward-auth incomplete | #50 | open |
+| SSH password authentication still enabled | TASK-071 | open |
+
+Until the first two rows are closed, "no service port reachable from outside the
+LAN" depends on the network perimeter alone, not on this host.
+
+## Docker bypasses UFW
+
+Docker publishes a port by DNAT in the `nat` table. Packets to a published port
+are forwarded to the container, so they traverse the `FORWARD` chain
+(`DOCKER-USER`, `DOCKER`), never UFW's `INPUT` rules. Consequently
+`ufw default deny incoming` plus per-port `ufw allow from <cidr>` rules protect
+host processes such as sshd, but **do not restrict containers' published ports**.
+
+Two mitigations:
+
+1. **DOCKER-USER chain (available now).**
+   `scripts/setup-ufw.sh --docker-user` installs a managed block into
+   `/etc/ufw/after.rules` that drops new DNAT'd connections to published ports
+   unless they come from a management CIDR or a Docker bridge subnet. It matches
+   the original destination port (`--ctorigdstport`), i.e. the host port as
+   written in the compose file. The allowed ports come from the same
+   `PORT_TABLE`, so internal-only ports are dropped from the LAN.
+2. **Bind to `127.0.0.1` or the Docker network only (held, #68).** Changing
+   `"5432:5432"` to `"127.0.0.1:5432:5432"`, or removing `ports:` for services
+   only other containers use, removes the exposure at the source and does not
+   depend on firewall state. It requires editing every compose file and
+   recreating services, so it is intentionally not part of the UFW work. The
+   compose port binds are unchanged by this change.
+
+Use both eventually: the firewall is the safety net, the bind is the control.
+
+## Tooling
+
+`scripts/setup-ufw.sh` (one script for dry-run, apply and audit):
+
+| Command | Effect |
+|---|---|
+| `scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user` | dry run, prints the exact commands |
+| `sudo scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user --apply` | apply (SSH rules first, then ports, defaults deny in / allow out, DOCKER-USER block, enable); idempotent |
+| `scripts/setup-ufw.sh --check [--allow-from CIDR]` | read-only audit; exit 0 clean, 1 on findings, 3 when state could not be read (never a pass) |
+
+There is deliberately no default CIDR: a wrong guess locks you out or leaves the
+host open. This host is on `192.168.1.0/24` (TASK-070).
+
+`--check` verifies that UFW is active, the default policies are deny incoming /
+allow outgoing, the DOCKER-USER block is present in `after.rules` AND loaded
+(`iptables -S DOCKER-USER` jumps to `ufw-mgmt-docker`), and (with a CIDR) every
+`PORT_TABLE` rule exists. It reads root-only state with `sudo -n` when not
+root. If that state cannot be read (no root, no passwordless sudo) the item is
+reported `UNKNOWN`, the run ends with `RESULT: UNVERIFIED` and exit code 3:
+a cron or CI run as an ordinary user is never reported green. It then reads
+every `ports:` entry from `docker/compose.*.yml` and reports each as:
+
+- `ok`: loopback or single-interface bind, or a table port whose allow rule
+  was read from live `ufw status`. Without readable state or a CIDR the tag is
+  `unverified` instead (the table only says what the script would configure);
+  a table port whose live rule is missing is tagged `note` (counted above).
+- `UNPARSED`: an entry the audit cannot classify (IPv6 bind, port range,
+  long form, variable without default). Counts toward a non-zero exit; review
+  it by hand.
+- `FINDING`: published but missing from `PORT_TABLE`. Applying would block it
+  from the LAN. Add it to the table or stop publishing it. Counts toward a
+  non-zero exit.
+- `EXPOSED`: known debt. Either an internal-only service (the commented-out
+  section of `PORT_TABLE`) published on `0.0.0.0`, or a port that
+  `Caddyfile.security` reverse-proxies (`reverse_proxy <service>:<container
+  port>`) and that is also open directly. Does not change the exit code.
+
+The vLLM Huihui backends are in the table because Continue and Copilot talk
+to them directly and Caddy does not proxy them: `:8004`/`:8005` (FP8 loadout)
+and `:8014`/`:8015` (bf16 loadouts). If a Caddy site
+is ever added for them, `--check` will start flagging the direct ports.
+
+Tests: `bash scripts/tests/test-setup-ufw.sh` (stubs `ufw`, `sudo`, `id`, `ss`).
+The tests never touch a real firewall.
+
+## Validation still needed on the host
+
+Not done from the repo side:
+
+1. `sudo scripts/setup-ufw.sh --check --allow-from <CIDR>` before and after.
+2. From a LAN client in the CIDR: a representative port (`:8800`) answers.
+3. From a client outside the CIDR (e.g. mobile data): published ports time out.
+   This is the acceptance criterion of #33.

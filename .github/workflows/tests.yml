@@ -36,6 +36,7 @@ jobs:
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
+      - run: bash scripts/tests/test-enable-gpu-persistence.sh
       # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
       # service on top of the running loadout.
       - run: bash scripts/tests/test-gpu-safe-start.sh
@@ -50,6 +51,8 @@ jobs:
           test -z "$(docker compose -f docker/compose.inference.yml config --services)"
           test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
           test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
+      # Stub ufw / sudo / id / ss on PATH; never touches a real firewall.
+      - run: bash scripts/tests/test-setup-ufw.sh
 
   backup-restore-cycle:
     name: backup -> restore cycle (real docker, scratch volumes)

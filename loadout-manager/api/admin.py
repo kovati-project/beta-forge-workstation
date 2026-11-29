@@ -6,19 +6,20 @@ Endpoints for Authentik integration and admin operations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Dict, List, Optional
+import asyncio
 import httpx
 import os
 from pathlib import Path
 
+from . import access
 from .envfile import read_env
 
 router = APIRouter(tags=["admin"])
 
 AUTHENTIK_URL = os.getenv("AUTHENTIK_URL", "http://host.docker.internal:9080")
 AUTHENTIK_TOKEN = os.getenv("AUTHENTIK_TOKEN", "")
-# Browser-facing workstation address (IP or hostname), from docker/.env via
-# compose.loadout.yml (#51).
-WORKSTATION_HOST = os.getenv("WORKSTATION_HOST", "10.10.10.2")
+# `reason` of the {"available": false} answers when there is no token.
+_NO_TOKEN = "AUTHENTIK_TOKEN is not configured (set it under Settings)"
 
 
 def _token() -> str:
@@ -199,7 +200,7 @@ async def get_admin_status():
 async def list_groups():
     """List Authentik groups (the roles that can be assigned to users)."""
     if not _token():
-        return {"groups": [], "note": "AUTHENTIK_TOKEN not configured"}
+        return _unavailable(_NO_TOKEN, groups=[])
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -215,7 +216,7 @@ async def list_groups():
 async def list_users():
     """List users via Authentik API, each with its group names."""
     if not _token():
-        return {"users": [], "note": "AUTHENTIK_TOKEN not configured"}
+        return _unavailable(_NO_TOKEN, users=[], count=0)
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -354,87 +355,147 @@ async def delete_user(user_id: int):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Delete user error: {e}")
 
+# ── Read-only Authentik views: real data, or {"available": false, "reason": ...} ──
+#
+# These used to return hand-written entries (a fake admin@example.com, stub
+# redirect URIs, 2026-06-06 log lines). Now each is read from Authentik, or says
+# why it cannot be (#124). They answer 200 with ``available: false`` rather than
+# an error status: "no token yet" and "Authentik is down" are states the panel
+# shows, not failures of this API.
+
+def _unavailable(reason: str, **empty) -> Dict:
+    return {"available": False, "reason": reason, **empty}
+
+
+def _authentik_problem(resp: httpx.Response, what: str) -> str:
+    if resp.status_code in (401, 403):
+        return f"Authentik rejected the API token reading {what} (HTTP {resp.status_code})"
+    return f"Authentik returned HTTP {resp.status_code} reading {what}"
+
+
+class AuthentikError(Exception):
+    """Authentik answered, but not with data; str(exc) is the reason to show."""
+
+
+async def _fetch_paged(client: httpx.AsyncClient, path: str, params: Optional[Dict] = None) -> List[Dict]:
+    """Every result of a paginated Authentik list endpoint. Raises
+    ``AuthentikError`` (with a reason) on a non-200 answer."""
+    results: List[Dict] = []
+    page = 1
+    for _ in range(_MAX_PAGES):
+        resp = await client.get(f"{AUTHENTIK_URL}{path}", headers=_auth_headers(),
+                                params={**(params or {}), "page": page, "page_size": 100})
+        if resp.status_code != 200:
+            raise AuthentikError(_authentik_problem(resp, path))
+        data = resp.json()
+        results.extend(data.get("results", []))
+        page = (data.get("pagination") or {}).get("next") or 0
+        if not page:
+            break
+    return results
+
+
+def _redirect_uris(raw) -> List[str]:
+    """Authentik stores redirect URIs as newline-separated text (older releases)
+    or a list of {matching_mode, url} (newer ones)."""
+    if isinstance(raw, list):
+        return [str(r.get("url") if isinstance(r, dict) else r) for r in raw if r]
+    return [u.strip() for u in str(raw or "").splitlines() if u.strip()]
+
+
 @router.get("/admin/oauth2-apps")
 async def list_oauth2_apps():
-    """List OAuth2 applications."""
+    """OAuth2 providers configured in Authentik, with the application each serves."""
     if not _token():
-        return {
-            "applications": [
-                {
-                    "name": "Open WebUI",
-                    "client_id": "openwebui",
-                    "enabled": True,
-                    "redirect_uris": f"http://{WORKSTATION_HOST}:3000/auth/callback",
-                },
-                {
-                    "name": "Grafana",
-                    "client_id": "grafana",
-                    "enabled": True,
-                    "redirect_uris": f"http://{WORKSTATION_HOST}:3001/login/generic_oauth",
-                },
-                {
-                    "name": "n8n",
-                    "client_id": "n8n",
-                    "enabled": False,
-                    "redirect_uris": f"http://{WORKSTATION_HOST}:5678/auth/generic/callback",
-                },
-            ],
-            "note": "Stub data - Authentik token not configured",
-        }
-    
+        return _unavailable(_NO_TOKEN,
+                            applications=[], count=0)
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            headers = _auth_headers()
-            resp = await client.get(
-                f"{AUTHENTIK_URL}/api/v3/oauth2/applications/",
-                headers=headers,
-            )
-            
-            if resp.status_code == 200:
-                data = resp.json()
-                return {
-                    "applications": data.get("results", []),
-                    "count": len(data.get("results", [])),
-                }
-            else:
-                raise HTTPException(status_code=502, detail="Failed to fetch OAuth2 apps")
+            providers = await _fetch_paged(client, "/api/v3/providers/oauth2/")
+    except AuthentikError as e:
+        return _unavailable(str(e), applications=[], count=0)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"OAuth2 app listing error: {str(e)}")
+        return _unavailable(f"Authentik is unreachable: {e or type(e).__name__}",
+                            applications=[], count=0)
+
+    apps = [{
+        "name": p.get("assigned_application_name") or p.get("name"),
+        "slug": p.get("assigned_application_slug"),
+        "provider": p.get("name"),
+        "client_id": p.get("client_id"),
+        "redirect_uris": _redirect_uris(p.get("redirect_uris")),
+    } for p in providers]
+    return {"available": True, "applications": apps, "count": len(apps)}
+
 
 @router.get("/admin/security-policies")
 async def get_security_policies():
-    """Get security policies and settings."""
+    """The access policy this API enforces, read from its live configuration.
+
+    Only what loadout-manager itself decides is reported (API-access
+    enforcement, the proxies whose identity header it trusts). Password rules,
+    MFA and session lifetime are Authentik settings and are not read here, so
+    they are not listed rather than invented.
+    """
+    protected_reads = list(access.SENSITIVE_PREFIXES)
     return {
-        "mfa_enabled": False,
-        "password_min_length": 12,
-        "password_require_uppercase": True,
-        "password_require_special": True,
-        "session_timeout_minutes": 1440,
-        "login_attempts_limit": 5,
-        "ip_whitelist_enabled": False,
-        "tls_enforced": False,
-        "network_isolation": True,
+        "available": True,
+        "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)",
+        "policies": {
+            "require_auth": access.require_auth_enabled(),
+            "trusted_proxies": [str(n) for n in access.trusted_proxies()],
+            "identity_header": access.IDENTITY_HEADER,
+            "protected_read_prefixes": protected_reads,
+            "writes_protected": sorted(access.WRITE_METHODS),
+        },
+        "not_reported": "Password rules, MFA and session lifetime are configured in Authentik "
+                        "(Admin interface, Flows and Policies) and are not read by this API.",
     }
+
+
+# Authentik event actions that make up the authentication log.
+AUTH_EVENT_ACTIONS = ("login", "login_failed", "logout", "authorize_application")
+
+
+def _auth_event(event: Dict) -> Dict:
+    ctx = event.get("context") or {}
+    authorized = ctx.get("authorized_application") or {}
+    return {
+        "timestamp": event.get("created"),
+        "user": (event.get("user") or {}).get("username") or ctx.get("username"),
+        "event": event.get("action"),
+        "ip": event.get("client_ip"),
+        "application": authorized.get("name") or event.get("app"),
+    }
+
 
 @router.get("/admin/auth-logs")
 async def get_auth_logs(limit: int = 50):
-    """Get recent authentication events."""
-    return {
-        "logs": [
-            {
-                "timestamp": "2026-06-06T10:30:45Z",
-                "user": "admin",
-                "event": "login_success",
-                "ip": "10.10.10.100",
-                "application": "Open WebUI",
-            },
-            {
-                "timestamp": "2026-06-06T09:15:22Z",
-                "user": "system",
-                "event": "token_refresh",
-                "ip": "127.0.0.1",
-                "application": "Loadout Manager",
-            },
-        ],
-        "total": 342,
-    }
+    """Recent authentication events (login, failed login, logout, application
+    authorisation) from Authentik's event log, newest first. ``total`` is how
+    many such events Authentik holds, not how many are returned."""
+    if not _token():
+        return _unavailable(_NO_TOKEN,
+                            logs=[], total=0)
+    limit = max(1, min(limit, 200))
+
+    async def fetch(client, action):
+        resp = await client.get(f"{AUTHENTIK_URL}/api/v3/events/events/", headers=_auth_headers(),
+                                params={"action": action, "ordering": "-created", "page_size": limit})
+        if resp.status_code != 200:
+            raise AuthentikError(_authentik_problem(resp, "events"))
+        data = resp.json()
+        return data.get("results", []), (data.get("pagination") or {}).get("count", 0)
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            pages = await asyncio.gather(*(fetch(client, a) for a in AUTH_EVENT_ACTIONS))
+    except AuthentikError as e:
+        return _unavailable(str(e), logs=[], total=0)
+    except Exception as e:
+        return _unavailable(f"Authentik is unreachable: {e or type(e).__name__}", logs=[], total=0)
+
+    events = sorted((e for results, _ in pages for e in results),
+                    key=lambda e: e.get("created") or "", reverse=True)[:limit]
+    return {"available": True, "logs": [_auth_event(e) for e in events],
+            "total": sum(count for _, count in pages)}
