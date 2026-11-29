@@ -10,7 +10,7 @@
 # Steps:
 #   1. Base OS hardening + packages (including nodejs, npm)
 #   2. Blacklist nouveau + NVIDIA driver install  → REBOOT
-#   3. [post-reboot] Persistence mode + systemd unit
+#   3. [post-reboot] Persistence mode (nvidia-persistenced)
 #   4. [post-reboot] CUDA toolkit
 #   5. [post-reboot] Docker + NVIDIA Container Toolkit
 #   6. [post-reboot] NCCL config + Docker daemon.json
@@ -161,26 +161,11 @@ for i in 0 1 2 3; do
   ok "GPU$i NVLink: $LINKS active links"
 done
 
-# Enable persistence mode
-sudo nvidia-smi -pm 1
-ok "Persistence mode enabled"
-
-# Systemd unit for persistence across reboots
-sudo tee /etc/systemd/system/nvidia-persistence.service > /dev/null <<'EOF'
-[Unit]
-Description=NVIDIA Persistence Mode
-After=multi-user.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/nvidia-smi -pm 1
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo systemctl enable --now nvidia-persistence.service
-ok "nvidia-persistence.service enabled"
+# Persistence mode via the distro nvidia-persistenced.service plus a drop-in
+# forcing --persistence-mode (see scripts/enable-gpu-persistence.sh). Replaces
+# the old custom nvidia-persistence.service, which did not run at boot.
+bash "$REPO_ROOT/scripts/enable-gpu-persistence.sh" --apply
+ok "Persistence mode enabled (nvidia-persistenced.service)"
 
 # ── Step 4: CUDA toolkit ───────────────────────────────────────────────────────
 step "Step 4/8 — CUDA toolkit"
