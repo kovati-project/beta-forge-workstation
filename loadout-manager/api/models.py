@@ -292,20 +292,57 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     return {"status": "registered", "name": name, "path": str(src)}
 
 
-@router.get("/models/vllm/models")
-async def list_vllm_models(endpoint: str = "vllm-pair-a") -> Dict:
-    """List models from vLLM endpoint."""
-    try:
-        url = VLLM_URLS.get(endpoint)
-        if not url:
-            raise HTTPException(status_code=400, detail=f"Unknown endpoint: {endpoint}")
+def _running_vllm_endpoints() -> List[str]:
+    """vLLM services of the active profile, from the loadout state's running_services.
 
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{url}/v1/models")
-            data = response.json()
-            return data
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    VLLM_URLS (config.py) is the service -> internal URL map. The state lives in
+    main.py, which imports this module, so it is read lazily.
+    """
+    try:
+        from main import state
+    except ImportError:
+        from ..main import state
+    return [s for s in state.get("running_services") or [] if s in VLLM_URLS]
+
+
+async def _fetch_vllm_models(name: str) -> Dict:
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        response = await client.get(f"{VLLM_URLS[name]}/v1/models")
+        response.raise_for_status()
+        return response.json()
+
+
+@router.get("/models/vllm/models")
+async def list_vllm_models(endpoint: Optional[str] = None) -> Dict:
+    """List models served by vLLM.
+
+    With ``endpoint`` (a VLLM_URLS key) only that service is queried. Without it,
+    every vLLM service in the active profile is queried and the results merged.
+    503 (with a reason) when nothing is reachable.
+    """
+    if endpoint is not None:
+        if endpoint not in VLLM_URLS:
+            raise HTTPException(status_code=400, detail=f"Unknown endpoint: {endpoint}")
+        targets = [endpoint]
+    else:
+        targets = _running_vllm_endpoints()
+        if not targets:
+            raise HTTPException(
+                status_code=503,
+                detail="No vLLM service is running in the active profile")
+
+    models: List[Dict] = []
+    errors: Dict[str, str] = {}
+    for name in targets:
+        try:
+            data = await _fetch_vllm_models(name)
+            models.extend({**m, "endpoint": name} for m in data.get("data", []))
+        except Exception as e:
+            errors[name] = f"{type(e).__name__}: {e}"
+    if len(errors) == len(targets):
+        reason = "; ".join(f"{n}: {e}" for n, e in errors.items())
+        raise HTTPException(status_code=503, detail=f"No vLLM endpoint reachable ({reason})")
+    return {"object": "list", "data": models, "errors": errors}
 
 
 def _scan_vllm_local() -> Dict:

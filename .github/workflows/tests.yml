@@ -37,6 +37,7 @@ jobs:
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
+      - run: bash scripts/tests/test-update-system-model-remove.sh
       # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
       # service on top of the running loadout.
       - run: bash scripts/tests/test-gpu-safe-start.sh
