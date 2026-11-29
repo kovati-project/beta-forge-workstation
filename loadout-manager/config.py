@@ -24,6 +24,8 @@ SERVICE_MAP = {
     "vllm-embed": "vllm-embed",
     "vllm-huihui": "vllm-huihui",
     "vllm-huihui-coder": "vllm-huihui-coder",
+    "vllm-huihui-fp8": "vllm-huihui-fp8",
+    "vllm-huihui-coder-fp8": "vllm-huihui-coder-fp8",
     "open-webui": "open-webui",
     "axolotl": "axolotl",
     "kohya": "kohya",
@@ -51,8 +53,12 @@ PORT_MAP = {
     "vllm-pair-b": 8001,
     "vllm-4gpu": 8002,
     "vllm-embed": 8003,
-    "vllm-huihui": 8004,
-    "vllm-huihui-coder": 8005,
+    # bf16 Huihui (loadouts inference-huihui-*-4gpu) sits on 8014/8015 so it can
+    # never collide with the FP8 pair, which owns 8004/8005 (FR-16, #130).
+    "vllm-huihui": 8014,
+    "vllm-huihui-coder": 8015,
+    "vllm-huihui-fp8": 8004,
+    "vllm-huihui-coder-fp8": 8005,
     "open-webui": 3000,
     "axolotl": None,
     "kohya": 7860,
@@ -80,6 +86,8 @@ COMPOSE_FILES = {
     "vllm-embed":  "compose.inference.yml",
     "vllm-huihui": "compose.inference.yml",
     "vllm-huihui-coder": "compose.inference.yml",
+    "vllm-huihui-fp8": "compose.inference.yml",
+    "vllm-huihui-coder-fp8": "compose.inference.yml",
     "open-webui":  "compose.webui.yml",
     "axolotl":     "compose.training.yml",
     "kohya":       "compose.training.yml",
@@ -113,6 +121,8 @@ SERVICE_PROFILES = {
     "vllm-pair-b": "pair-b",
     "vllm-huihui": "huihui",
     "vllm-huihui-coder": "huihui",
+    "vllm-huihui-fp8": "huihui-fp8",
+    "vllm-huihui-coder-fp8": "huihui-fp8",
     "axolotl":     "training",
     "unsloth":     "training",
     "jupyterlab":  "notebook",
@@ -124,8 +134,10 @@ GPU_ASSIGNMENT = {
     "vllm-pair-b": [1, 2],
     "vllm-4gpu": [0, 1, 2, 3],
     "vllm-embed": [1],
-    "vllm-huihui": [0, 3],
-    "vllm-huihui-coder": [1, 2],
+    "vllm-huihui": [0, 1, 2, 3],
+    "vllm-huihui-coder": [0, 1, 2, 3],
+    "vllm-huihui-fp8": [1, 2],
+    "vllm-huihui-coder-fp8": [0, 3],
     "axolotl": [0, 1, 2, 3],
     "kohya": [1, 2],
     "comfyui": [0],
@@ -245,6 +257,8 @@ VLLM_4GPU_URL = os.getenv("VLLM_4GPU_URL", "http://vllm-4gpu:8000")
 VLLM_EMBED_URL = os.getenv("VLLM_EMBED_URL", "http://vllm-embed:8000")
 VLLM_HUIHUI_URL = os.getenv("VLLM_HUIHUI_URL", "http://vllm-huihui:8000")
 VLLM_HUIHUI_CODER_URL = os.getenv("VLLM_HUIHUI_CODER_URL", "http://vllm-huihui-coder:8000")
+VLLM_HUIHUI_FP8_URL = os.getenv("VLLM_HUIHUI_FP8_URL", "http://vllm-huihui-fp8:8000")
+VLLM_HUIHUI_CODER_FP8_URL = os.getenv("VLLM_HUIHUI_CODER_FP8_URL", "http://vllm-huihui-coder-fp8:8000")
 VLLM_URLS = {
     "vllm-pair-a": VLLM_PAIR_A_URL,
     "vllm-pair-b": VLLM_PAIR_B_URL,
@@ -252,6 +266,8 @@ VLLM_URLS = {
     "vllm-embed": VLLM_EMBED_URL,
     "vllm-huihui": VLLM_HUIHUI_URL,
     "vllm-huihui-coder": VLLM_HUIHUI_CODER_URL,
+    "vllm-huihui-fp8": VLLM_HUIHUI_FP8_URL,
+    "vllm-huihui-coder-fp8": VLLM_HUIHUI_CODER_FP8_URL,
 }
 # Authentik is on its own ai-auth network, so it is reached through its
 # published port on the host (compose maps host.docker.internal to the host).

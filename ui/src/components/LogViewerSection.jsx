@@ -22,6 +22,8 @@ export function LogViewerSection() {
     'vllm-pair-b',
     'vllm-huihui',
     'vllm-huihui-coder',
+    'vllm-huihui-fp8',
+    'vllm-huihui-coder-fp8',
     'whisper-stt',
     'piper-tts',
   ];
