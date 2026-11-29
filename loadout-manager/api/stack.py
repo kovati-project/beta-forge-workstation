@@ -132,6 +132,36 @@ def _sse(text: str) -> str:
     return f"data: {text}\n\n"
 
 
+# Edge services are applied after everything else. SELF_CUTTING ones also break
+# the connection the update stream is delivered on, so they go last and detached.
+APPLY_LAST = ("authentik", "caddy")
+SELF_CUTTING = {"caddy"}
+_DETACHED: set = set()   # strong refs so detached apply tasks are not garbage collected
+
+
+def _apply_rank(name: str) -> int:
+    return 1 + APPLY_LAST.index(name) if name in APPLY_LAST else 0
+
+
+async def _apply_service(name: str, compose_file: str):
+    """Recreate one service if its image changed (only if it is running).
+    Returns (stream lines, error text or None)."""
+    svc = SERVICE_MAP.get(name, name)
+    rc, out = await secrets_api._run(
+        secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
+    if rc != 0:
+        return ([f"ERROR: {name}: could not check whether it is running: {out[-300:]}"],
+                f"{name}: could not check whether it is running")
+    if not out:
+        return [], None  # stopped: left stopped, it starts on the new image
+    rc, out = await secrets_api._run(
+        secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", svc])
+    if rc != 0:
+        return ([f"ERROR: {name}: up -d failed (exit {rc}): {out[-300:]}"],
+                f"{name}: up failed (exit {rc})")
+    return [f"✓ {name} is up to date"], None
+
+
 @router.post("/stack/update")
 async def update_all_services():
     """Pull the latest images, then apply them (SSE stream).
@@ -140,7 +170,8 @@ async def update_all_services():
        --env-file and --project-directory the rest of the API uses.
     2. For each service that is RUNNING and is not a GPU/profile service,
        `up -d --no-deps <service>`: compose recreates it only if its image
-       changed. Stopped services are left stopped. GPU and profile services are
+       changed. Authentik and then Caddy are applied last, Caddy detached from
+       the client connection, because recreating Caddy drops this stream. Stopped services are left stopped. GPU and profile services are
        skipped with a message: the loadout brings them up, so activate the
        current loadout again to move them onto the new images.
 
@@ -178,25 +209,31 @@ async def update_all_services():
                            "current loadout again to run them on the new images): "
                            + ", ".join(sorted(skipped)))
 
-            for name, compose_file in sorted(COMPOSE_FILES.items(), key=lambda kv: (kv[1], kv[0])):
-                if compose_file not in pulled or _is_gpu_service(name):
-                    continue
-                svc = SERVICE_MAP.get(name, name)
-                rc, out = await secrets_api._run(
-                    secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
-                if rc != 0:
-                    errors.append(f"{name}: could not check whether it is running")
-                    yield _sse(f"ERROR: {name}: could not check whether it is running: {out[-300:]}")
-                    continue
-                if not out:
-                    continue  # stopped: left stopped, it starts on the new image
-                rc, out = await secrets_api._run(
-                    secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", svc])
-                if rc != 0:
-                    errors.append(f"{name}: up failed (exit {rc})")
-                    yield _sse(f"ERROR: {name}: up -d failed (exit {rc}): {out[-300:]}")
+            todo = [(n, f) for n, f in COMPOSE_FILES.items() if f in pulled and not _is_gpu_service(n)]
+            todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
+            for name, compose_file in todo:
+                if name in SELF_CUTTING:
+                    # Recreating Caddy drops the very connection this stream
+                    # travels over (the UI reaches the API through Caddy). Run it
+                    # detached and shielded so a dropped client cannot cancel the
+                    # apply half way, and say so before it happens.
+                    yield _sse(f"Applying {name} last: this connection may drop while it restarts; "
+                               f"the update continues on the server.")
+                    task = asyncio.ensure_future(_apply_service(name, compose_file))
+                    _DETACHED.add(task)
+                    task.add_done_callback(_DETACHED.discard)
+                    try:
+                        msgs, err = await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        logger.warning("client went away while %s was being applied; "
+                                       "the apply continues detached", name)
+                        raise
                 else:
-                    yield _sse(f"✓ {name} is up to date")
+                    msgs, err = await _apply_service(name, compose_file)
+                for m in msgs:
+                    yield _sse(m)
+                if err:
+                    errors.append(err)
         except Exception as e:
             logger.exception("stack update failed")
             errors.append(str(e))

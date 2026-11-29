@@ -71,10 +71,10 @@ def test_delete_refuses_top_level_data_dirs(api, data):
 
 
 def test_delete_symlink_removes_link_not_target(api, data):
-    os.symlink(data / "datasets" / "text", data / "models" / "vllm" / "current")
-    r = api.client.delete("/api/storage/file", params={"path": "models/vllm/current"})
+    os.symlink(data / "datasets" / "text", data / "datasets" / "current")
+    r = api.client.delete("/api/storage/file", params={"path": "datasets/current"})
     assert r.status_code == 200
-    assert not (data / "models" / "vllm" / "current").is_symlink()
+    assert not (data / "datasets" / "current").is_symlink()
     assert (data / "datasets" / "text" / "a.jsonl").exists()
 
 

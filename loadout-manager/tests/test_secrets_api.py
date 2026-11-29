@@ -148,6 +148,20 @@ def test_running_consumers_are_recreated_not_restarted(seeded):
     assert up[up.index("-f") + 1].endswith("compose.storage.yml")
 
 
+def test_mcp_auth_token_rotation_recreates_its_servers_and_clients(seeded):
+    """#138, #164: the four servers and Open WebUI are recreated; loadout-manager is not (it
+    re-reads docker/.env per probe, and recreating it would kill this request)."""
+    seeded.env_file.write_text(seeded.env_file.read_text() + "MCP_AUTH_TOKEN=mcp-old-token-0123456789\n")
+    _running(seeded, "mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui")
+    body = seeded.client.post("/api/secrets/MCP_AUTH_TOKEN/rotate").json()
+    assert body["status"] == "rotated"
+    assert body["affects"] == ["mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui"]
+    assert TOKEN.fullmatch(_env(seeded)["MCP_AUTH_TOKEN"])
+    recreated = [up[-1] for up in seeded.exec.find("up")]
+    assert recreated == ["mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui"]
+    assert "loadout-manager" not in recreated
+
+
 def test_stopped_consumers_are_not_started(seeded):
     r = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
     assert r.json()["services"] == [{"service": "minio", "status": "not running"}]
