@@ -34,7 +34,7 @@ export function ActiveLoadoutBanner() {
         if (!response.ok) {
           alert('Failed to stop services');
         }
-      } catch (error) {
+      } catch {
         alert('Error stopping services');
       }
     }
