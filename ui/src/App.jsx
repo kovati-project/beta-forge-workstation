@@ -31,7 +31,7 @@ export function App() {
                 <Route path="/training" element={<Training />} />
                 <Route path="/resources" element={<Resources />} />
                 <Route path="/expose" element={<Expose />} />
-                <Route path="/monitor" element={<Monitor />} />
+                <Route path="/monitor/:tab?" element={<Monitor />} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="/voice" element={<Voice />} />
                 <Route path="/admin" element={<Admin />} />

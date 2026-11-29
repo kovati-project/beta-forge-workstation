@@ -76,6 +76,18 @@ container_running() {
     grep -Fxq -- "$1" <<< "$names"
 }
 
+# output_has <pattern> <command...>: does the command succeed AND print a line
+# matching the (basic) regex? Same capture-then-grep as container_running, for
+# long-output commands (`docker compose config`, `docker inspect`, `docker exec
+# ... env`): `cmd | grep -q pat` under pipefail fails when grep exits on the first
+# match and cmd then dies of SIGPIPE / EPIPE (curl: exit 23) before it finishes.
+output_has() {
+    local pattern=$1 out
+    shift
+    out=$("$@") || return 1
+    grep -q -- "$pattern" <<< "$out"
+}
+
 # container_exists <name>: does a container (running or not) have this name?
 container_exists() {
     docker inspect "$1" &>/dev/null

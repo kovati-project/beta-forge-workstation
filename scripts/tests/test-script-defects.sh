@@ -373,6 +373,43 @@ run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "missing init.sql: renders a regular file"             bash -c '[ -f "$0" ] && [ ! -d "$0" ]' "$REPO/configs/postgres/init.sql"
 fresh_init_repo
 
+# ══ docker output piped into grep -q / head under pipefail ════════════════════
+# `docker ... | grep -q pat` under `set -o pipefail` fails when grep exits on the
+# first match and docker then dies of SIGPIPE before it has written everything:
+# a running container "is not running", a service "is not defined". Scripts use
+# container_running / output_has (scripts/lib/loadout-state.sh), which capture
+# the output first.
+echo "pipefail: capture-then-grep"
+# Each case runs in a subshell with pipefail on and the real helper sourced.
+oh()  ( set -o pipefail; source "$REAL_ROOT/scripts/lib/loadout-state.sh"; output_has "$@" )
+not() { ! "$@"; }
+check "output_has: match in very long output (no SIGPIPE)"   oh '^1$' seq 1 400000
+check "output_has: no match is false"                        not oh nomatch seq 1 10
+check "output_has: a failing command is false even if it printed a match" \
+    not oh x bash -c 'echo x; exit 3'
+check "output_has: a pattern starting with - is not an option" oh -x echo "a -x b"
+check "output_has: basic regex like grep -q"                 oh 'n8n.*data' echo "n8n-data"
+
+# Lint: no `docker ... | grep -q*` / `| head` in a script that enables pipefail,
+# nor in scripts/lib (sourced by them). Comments are ignored.
+pipefail_docker_pipes() { # <file>...: offending "file:line:text"
+    local f
+    for f in "$@"; do
+        grep -qE 'set .*pipefail' "$f" 2>/dev/null || [[ "$f" == */scripts/lib/* ]] || continue
+        grep -nE '^[^#]*\bdocker[[:space:]][^#]*\|[[:space:]]*(grep[[:space:]]+-[A-Za-z]*q|head)\b' "$f" | sed "s|^|$f:|"
+    done || true
+}
+empty() { [ -z "$("$@")" ]; }
+LINT_FILES=$(find "$REAL_ROOT/scripts" "$REAL_ROOT/configs" -name '*.sh' -not -path '*/tests/*' | sort)
+# shellcheck disable=SC2086
+check "no docker|grep -q / docker|head in pipefail scripts" empty pipefail_docker_pipes $LINT_FILES
+printf '#!/bin/bash\nset -euo pipefail\nif docker ps | grep -q x; then :; fi\n' > "$WORK/lint-bad.sh"
+printf '#!/bin/bash\nset -e\nif docker ps | grep -q x; then :; fi\n' > "$WORK/lint-nopipefail.sh"
+printf '#!/bin/bash\nset -euo pipefail\n# docker ps | grep -q x\nif container_running x; then :; fi\n' > "$WORK/lint-ok.sh"
+check "lint: flags docker|grep -q under pipefail"            not empty pipefail_docker_pipes "$WORK/lint-bad.sh"
+check "lint: ignores a script without pipefail"              empty pipefail_docker_pipes "$WORK/lint-nopipefail.sh"
+check "lint: ignores comments and the helper"                empty pipefail_docker_pipes "$WORK/lint-ok.sh"
+
 # ══ systemd ExecStop ══════════════════════════════════════════════════════════
 echo "systemd units"
 # check_unit <file>: one single-project `down --profile '*'` per compose file.

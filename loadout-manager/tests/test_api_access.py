@@ -241,6 +241,7 @@ def test_is_protected_policy(access):
     assert p("GET", "/api/secrets/x") and p("HEAD", "/api/config")
     assert p("GET", "/api/traces") and p("HEAD", "/api/traces")
     assert not p("GET", "/api/metrics/gpu")
+    assert p("GET", "/api/metrics/gpu/history") and p("HEAD", "/api/metrics/system/history")
     assert not p("POST", "/api/alerts/webhook")
     assert not p("GET", "/metrics")
     assert not p("OPTIONS", "/stop")

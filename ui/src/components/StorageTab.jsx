@@ -29,7 +29,7 @@ function PartitionCard({ partition }) {
         <span className="partition-card__fs">{partition.fstype}</span>
       </div>
       <div className="partition-card__bar">
-        <VBar value={partition.percent} label={`${partition.percent}%`} variant={color} />
+        <VBar pct={partition.percent} variant={color} />
       </div>
       <div className="partition-card__stats">
         <span><span className="stat-label">Total</span> {partition.total_human}</span>

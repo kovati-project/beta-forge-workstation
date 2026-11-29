@@ -3,6 +3,7 @@
 # Validate Phase 04: Image Inference Stack
 # Run on the workstation after deploy-phase04.sh and at least one model download.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -28,24 +29,24 @@ echo "=== Phase 04 Validation ==="
 echo ""
 
 # Core services
-check "ComfyUI container running"      "docker ps --filter name=comfyui --filter status=running | grep -q comfyui"
+check "ComfyUI container running"      "container_running comfyui"
 check "ComfyUI API responding"         "curl -sf http://localhost:8188/system_stats"
-check "Rembg container running"        "docker ps --filter name=rembg --filter status=running | grep -q rembg"
+check "Rembg container running"        "container_running rembg"
 check "Rembg API responding"           "curl -sf http://localhost:8190/ 2>/dev/null || true"
-check "Upscale model present (ComfyUI)" "ls /data/models/comfyui/upscale_models/ 2>/dev/null | grep -q '.'"
+check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/upscale_models/"
 
 # Models
 echo ""
-check "At least one ComfyUI checkpoint exists"  "ls /data/models/comfyui/checkpoints/ 2>/dev/null | grep -q '.'"
+check "At least one ComfyUI checkpoint exists"  "output_has '.' ls /data/models/comfyui/checkpoints/"
 check "ComfyUI Manager installed"               "docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager"
 
 # GPU assignment
 echo ""
-check "ComfyUI assigned to GPU0"  "docker inspect comfyui | grep -q '\"0\"'"
+check "ComfyUI assigned to GPU0"  "output_has '\"0\"' docker inspect comfyui"
 
 # InvokeAI should NOT be running
 echo ""
-check "InvokeAI NOT running (correct — profiled)" "! docker ps --filter name=invokeai --filter status=running | grep -q invokeai"
+check "InvokeAI NOT running (correct — profiled)" "! container_running invokeai"
 
 # Manual checks
 echo ""
