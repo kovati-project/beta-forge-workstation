@@ -1,0 +1,115 @@
+"""
+GET /api/version and the release-version consistency check (docs/releasing.md).
+
+VERSION at the repository root is the single source of truth. The API reads it
+from disk; ui/package.json, its lockfile and the newest CHANGELOG.md entry must
+agree with it, so a release cannot be tagged half-bumped. Release workflow:
+.github/workflows/release.yml.
+
+App modules are imported inside the tests (via the ``lm`` fixture), not at
+module level, like the other test files.
+"""
+
+import json
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def _file_version() -> str:
+    return (REPO / "VERSION").read_text().strip()
+
+
+# ── the endpoint ─────────────────────────────────────────────────────────────
+
+def test_version_reports_the_version_file(lm, monkeypatch):
+    monkeypatch.delenv("KOVATI_BUILD", raising=False)
+    monkeypatch.delenv("GIT_SHA", raising=False)
+    r = lm.client.get("/api/version")
+    assert r.status_code == 200
+    assert r.json() == {"version": _file_version(), "build": "unknown", "commit": "unknown"}
+
+
+def test_version_reports_build_and_commit_from_the_environment(lm, monkeypatch):
+    monkeypatch.setenv("KOVATI_BUILD", "build-42")
+    monkeypatch.setenv("GIT_SHA", "abc1234")
+    body = lm.client.get("/api/version").json()
+    assert body["build"] == "build-42"
+    assert body["commit"] == "abc1234"
+
+
+def test_empty_build_variables_are_unknown_not_blank(lm, monkeypatch):
+    # compose passes KOVATI_BUILD=${KOVATI_BUILD:-}: unset on the host arrives empty.
+    monkeypatch.setenv("KOVATI_BUILD", "")
+    monkeypatch.setenv("GIT_SHA", "  ")
+    body = lm.client.get("/api/version").json()
+    assert body["build"] == "unknown"
+    assert body["commit"] == "unknown"
+
+
+def test_a_missing_version_file_is_unknown_not_an_error(lm, monkeypatch, tmp_path):
+    from api import version as version_api
+    monkeypatch.setattr(version_api, "VERSION_FILE", tmp_path / "VERSION")
+    assert lm.client.get("/api/version").json()["version"] == "unknown"
+    # a directory where compose found no file to mount
+    (tmp_path / "VERSION").mkdir()
+    assert lm.client.get("/api/version").json()["version"] == "unknown"
+
+
+def test_version_is_trimmed(lm, monkeypatch, tmp_path):
+    from api import version as version_api
+    f = tmp_path / "VERSION"
+    f.write_text("  9.8.7\n\n")
+    monkeypatch.setattr(version_api, "VERSION_FILE", f)
+    assert lm.client.get("/api/version").json()["version"] == "9.8.7"
+
+
+def test_the_app_reports_the_same_version(main_module):
+    assert main_module.app.version == _file_version()
+
+
+def test_version_is_readable_without_a_key_when_enforcement_is_on(lm, monkeypatch):
+    # The UI sidebar fetches it on every page load; it is not a sensitive path.
+    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
+    assert lm.client.get("/api/secrets").status_code == 401   # enforcement really is on
+    assert lm.client.get("/api/version").status_code == 200
+
+
+def test_compose_gives_the_container_the_version_file():
+    # The image build context is loadout-manager/ (it cannot COPY ../VERSION) and
+    # /app is bind-mounted from the checkout, so VERSION is mounted at /VERSION:
+    # api/version.py is /app/api/version.py there, and parents[2] is "/".
+    compose = (REPO / "docker" / "compose.loadout.yml").read_text()
+    assert "context: ../loadout-manager" in compose
+    assert "- ../loadout-manager:/app:ro" in compose
+    assert "- ../VERSION:/VERSION:ro" in compose
+    assert "- KOVATI_BUILD=${KOVATI_BUILD:-}" in compose
+    assert "- GIT_SHA=${GIT_SHA:-}" in compose
+
+
+# ── VERSION, package.json, lockfile and CHANGELOG agree ───────────────────────
+
+def test_version_file_is_plain_semver():
+    assert SEMVER.match(_file_version()), "VERSION must be X.Y.Z on one line"
+    assert (REPO / "VERSION").read_text() == _file_version() + "\n"
+
+
+def test_ui_package_and_lockfile_match_version():
+    v = _file_version()
+    pkg = json.loads((REPO / "ui" / "package.json").read_text())
+    lock = json.loads((REPO / "ui" / "package-lock.json").read_text())
+    assert pkg["version"] == v
+    assert lock["version"] == v
+    assert lock["packages"][""]["version"] == v
+
+
+def test_top_changelog_entry_is_the_version():
+    text = (REPO / "CHANGELOG.md").read_text()
+    # first released heading; "## [Unreleased]" may sit above it
+    entries = re.findall(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}\s*$", text, re.M)
+    assert entries, "CHANGELOG.md has no '## [X.Y.Z] - YYYY-MM-DD' entry"
+    assert entries[0] == _file_version(), (
+        f"top CHANGELOG entry is {entries[0]}, VERSION is {_file_version()}")
+    assert len(entries) == len(set(entries)), "duplicate CHANGELOG version"

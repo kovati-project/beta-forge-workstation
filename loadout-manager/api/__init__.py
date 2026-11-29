@@ -1,7 +1,7 @@
 """API routers for Kovati OS."""
 
 from fastapi import APIRouter
-from . import services, metrics, training, storage, models, auth, secrets, network, stack, backup, activity, traces, vectors, mcp, keys, setup, voice, admin, operations, alerts, notify, config
+from . import services, metrics, training, storage, models, auth, secrets, network, stack, backup, activity, traces, vectors, mcp, keys, setup, voice, admin, operations, alerts, notify, config, version
 
 def create_router():
     """Create and configure the main API router."""
@@ -29,6 +29,7 @@ def create_router():
     router.include_router(alerts.router, prefix="/api", tags=["alerts"])
     router.include_router(notify.router, prefix="/api", tags=["alerts"])
     router.include_router(config.router, prefix="/api", tags=["config"])
+    router.include_router(version.router, prefix="/api", tags=["version"])
 
     return router
 

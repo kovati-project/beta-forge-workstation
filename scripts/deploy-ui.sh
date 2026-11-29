@@ -138,7 +138,9 @@ if $BUILD_DOCKER; then
 
   # compose.loadout.yml joins the external ai-workstation network
   docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
-  docker compose -f "$COMPOSE_FILE" up -d "$SERVICE_NAME"
+  # GET /api/version reports this commit (compose.loadout.yml passes it through).
+  GIT_SHA="${GIT_SHA:-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || true)}" \
+    docker compose -f "$COMPOSE_FILE" up -d "$SERVICE_NAME"
   ok "Container started"
 
   # ── Step 6: Health check ─────────────────────────────────────────────────
