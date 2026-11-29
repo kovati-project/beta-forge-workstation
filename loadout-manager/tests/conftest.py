@@ -338,7 +338,7 @@ def lm(main_module, monkeypatch, tmp_path):
     monkeypatch.setattr(main.custom_loadouts, "CUSTOM_PATH", tmp_path / "custom-profiles.yaml")
     monkeypatch.setattr(main.assistant_api, "CONFIG_PATH", tmp_path / "assistant.json")
     monkeypatch.setattr(main, "schedule", [])
-    main.state.update(active_profile=None, switching=False,
+    main.state.update(active_profile=None, switching=False, rotating=False,
                       last_switched=None, running_services=[], last_error=None)
     main._ws_clients.clear()
 
@@ -465,6 +465,8 @@ def api(lm, monkeypatch, tmp_path):
     for mod in (secrets, setup):
         monkeypatch.setattr(mod, "ENV_FILE", env_file)
     monkeypatch.setattr(setup, "SETUP_COMPLETE_FLAG", tmp_path / "data" / ".kovati-setup-complete")
+    monkeypatch.setattr(setup, "SETUP_RESET_FLAG",
+                        tmp_path / "data" / "loadout-manager" / ".kovati-setup-reset")
 
     data = tmp_path / "data"
     backups = data / "backups"

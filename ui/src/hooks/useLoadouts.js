@@ -29,7 +29,7 @@ export function useLoadouts() {
       } else {
         setError('Failed to load profiles');
       }
-    } catch (err) {
+    } catch {
       setError('Failed to load profiles');
     }
   }, []);

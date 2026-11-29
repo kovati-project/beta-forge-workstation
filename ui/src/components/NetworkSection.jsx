@@ -9,6 +9,7 @@ export function NetworkSection({ isAppliance }) {
   const [editingIP, setEditingIP] = useState(false);
   const [tempIP, setTempIP] = useState('');
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   useEffect(() => {
     const loadNetwork = async () => {
@@ -27,10 +28,12 @@ export function NetworkSection({ isAppliance }) {
 
   const handleSaveIP = async () => {
     try {
-      await updateJumpboxIP(tempIP);
-      setNetwork((prev) => ({ ...prev, jumpbox_ip: tempIP }));
+      const result = await updateJumpboxIP(tempIP);
+      setNetwork((prev) => ({ ...prev, jumpbox_ip: result?.jumpbox_ip || tempIP }));
       setEditingIP(false);
       setError(null);
+      // The server says when a saved value changed nothing at runtime.
+      setNotice(result?.applied === false ? result.note : null);
     } catch (err) {
       setError(`Failed to update jumpbox IP: ${err.message}`);
     }
@@ -54,6 +57,7 @@ export function NetworkSection({ isAppliance }) {
   return (
     <div className="network-section">
       {error && <div className="error-banner">{error}</div>}
+      {notice && <div className="info-banner">{notice}</div>}
 
       <div className="config-item">
         <span className="label">Jumpbox IP</span>

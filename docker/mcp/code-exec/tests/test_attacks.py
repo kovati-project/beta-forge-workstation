@@ -4,9 +4,15 @@ Attack tests for mcp-code-exec (issue #99), run against the built image.
 CI (.github/workflows/mcp-code-exec.yml) starts the container with the
 compose security settings and runs this file. Locally:
 
-    MCP_BIND=127.0.0.1 docker compose -f docker/compose.agentic.yml \
+    # compose.agentic.yml does not publish the port; add a loopback-only override
+    printf 'services:\n  mcp-code-exec:\n    ports: ["127.0.0.1:3102:3102"]\n' > ports.yml
+    export MCP_AUTH_TOKEN=$(openssl rand -hex 32)
+    docker compose -f docker/compose.agentic.yml -f ports.yml \
         --profile code-exec up -d --build mcp-code-exec
     MCP_CODE_EXEC_URL=http://localhost:3102/mcp pytest -v docker/mcp/code-exec/tests
+
+MCP_AUTH_TOKEN (the container's token) is sent as the bearer token. test_auth.py
+needs no container; every other test here talks to one.
 
 Every call has a client-side deadline, so a wedged server fails the test
 instead of hanging the job.
@@ -26,10 +32,12 @@ from mcp.client.streamable_http import streamablehttp_client
 URL = os.getenv("MCP_CODE_EXEC_URL", "http://localhost:3102/mcp")
 CONTAINER = os.getenv("MCP_CODE_EXEC_CONTAINER", "mcp-code-exec")
 CALL_DEADLINE = 60
+AUTH_TOKEN = os.getenv("MCP_AUTH_TOKEN", "")
+HEADERS = {"Authorization": f"Bearer {AUTH_TOKEN}"} if AUTH_TOKEN else {}
 
 
 async def _call(code: str, timeout: int = 10) -> dict:
-    async with streamablehttp_client(URL) as (r, w, _):
+    async with streamablehttp_client(URL, headers=HEADERS) as (r, w, _):
         async with ClientSession(r, w) as s:
             await s.initialize()
             res = await s.call_tool("run_python", {"code": textwrap.dedent(code), "timeout_seconds": timeout})
@@ -70,6 +78,40 @@ PROCS = """
             res.append({'pid': int(p), 'name': st['Name'].strip(), 'uid': int(st['Uid'].split()[0])})
         return res
 """
+
+
+# ── #138: shared-secret auth, against the real container ────────────────────
+
+INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+
+
+def _post(auth):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(URL, data=json.dumps(INIT).encode(), method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        **({"Authorization": auth} if auth is not None else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+@pytest.mark.parametrize("auth", [None, "", "Bearer", "Bearer wrong-token-wrong-token", "Basic dXNlcjpwYXNz"])
+def test_container_rejects_missing_or_wrong_token(auth):
+    assert _post(auth) == 401
+
+
+def test_container_accepts_the_token():
+    assert AUTH_TOKEN, "set MCP_AUTH_TOKEN to the container's token"
+    assert _post(f"Bearer {AUTH_TOKEN}") == 200
+
+
+def test_snippet_cannot_see_the_token():
+    out = run_json("import os, json; print(json.dumps(sorted(k for k in os.environ if 'MCP' in k or 'TOKEN' in k)))")
+    assert out == []
 
 
 # ── baseline guarantees ──────────────────────────────────────────────────────

@@ -155,6 +155,9 @@ STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/st
 state = {
     "active_profile": None,
     "switching": False,
+    # True while a platform-secret rotation (api/secrets.py) holds the switch
+    # slot. Not persisted; see _claim_switch().
+    "rotating": False,
     "last_switched": None,
     "running_services": [],
     # Why the last switch or stop did not complete, or None. Not persisted:
@@ -197,6 +200,7 @@ def load_state() -> None:
         # when the process died is not in flight now, and persisting True would
         # wedge every subsequent activate/stop behind the 409 guard.
         state["switching"] = False
+        state["rotating"] = False
         logger.info(f"Restored state: active_profile={state['active_profile']}")
     except Exception as e:
         logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
@@ -210,10 +214,18 @@ def reconcile_state() -> None:
 
     A stack started by hand with docker compose (or one that kept running
     while loadout-manager was replaced) otherwise shows as "no active
-    profile" while its GPUs are fully in use, and the incompatibility gate
-    cannot see it. Only an exact match against exactly one profile is
-    adopted; a recorded profile is never overridden. Read-only towards
-    docker: nothing is started or stopped.
+    profile" while its GPUs are fully in use, and both gates misread it: the
+    incompatibility gate cannot see it, and the VRAM gate counts its memory as
+    unmanaged, so every GPU profile is refused as "Insufficient VRAM".
+
+    A profile is a candidate when all of its services are running. Other
+    managed services may run next to it (comfyui, rembg and label-studio run
+    beside vllm-4gpu on Adapress), so an exact match is too strict. The
+    candidate is adopted when its services include every other candidate's
+    (inference-4gpu over inference-4gpu-large, which is vllm-4gpu alone); two
+    candidates that don't nest are ambiguous and nothing is adopted. A
+    recorded profile is never overridden. Read-only towards docker: nothing
+    is started or stopped.
     """
     if state["active_profile"] or state["switching"]:
         return
@@ -230,13 +242,15 @@ def reconcile_state() -> None:
     live = set(out.stdout.split()) & managed
     if not live:
         return
-    matches = [n for n, p in profiles.items()
-               if p.get("services") and set(p["services"]) == live]
-    if len(matches) != 1:
+    candidates = {n: set(p["services"]) for n, p in profiles.items()
+                  if p.get("services") and set(p["services"]) <= live}
+    widest = [n for n, s in candidates.items()
+              if all(o <= s for o in candidates.values())]
+    if len(widest) != 1:
         logger.info(f"reconcile: running {sorted(live)} match "
-                    f"{matches or 'no profile'}; not adopting")
+                    f"{sorted(candidates) or 'no profile'}; not adopting")
         return
-    name = matches[0]
+    name = widest[0]
     state["active_profile"] = name
     state["running_services"] = list(profiles[name]["services"])
     save_state()
@@ -267,6 +281,8 @@ SERVICE_TYPES = {
     "vllm-embed": "inference",
     "vllm-huihui": "inference",
     "vllm-huihui-coder": "inference",
+    "vllm-huihui-fp8": "inference",
+    "vllm-huihui-coder-fp8": "inference",
     "axolotl": "training",
     "kohya": "training",
     "unsloth": "training",
@@ -412,11 +428,33 @@ def _claim_switch() -> bool:
     """Atomically take the single switch slot. Callers must not await between
     checking and claiming, so the flag is raised the moment a request is
     accepted rather than when its background task happens to start; a second
-    request arriving meanwhile then sees it and is refused."""
-    if state["switching"]:
+    request arriving meanwhile then sees it and is refused.
+
+    A secret rotation recreates containers too, so it is mutually exclusive
+    with a switch: it takes the same slot via _claim_rotation() and this
+    refuses while it is held."""
+    if state["switching"] or state["rotating"]:
         return False
     state["switching"] = True
     return True
+
+
+def _claim_rotation() -> bool:
+    """Atomically take the slot for a secret rotation (no await between the
+    check and the claim). Refused while a switch/stop or another rotation runs."""
+    if state["switching"] or state["rotating"]:
+        return False
+    state["rotating"] = True
+    return True
+
+
+def _release_rotation() -> None:
+    state["rotating"] = False
+
+
+def _busy_detail() -> str:
+    return ("A secret rotation is in progress" if state["rotating"]
+            else "Profile switch already in progress")
 
 
 # ── Activation gates ─────────────────────────────────────────────────────────
@@ -608,6 +646,7 @@ async def do_switch(profile_name: str):
     """Background task: switch to new profile. The caller has already claimed
     the switch slot with _claim_switch(); this releases it when done."""
     state["switching"] = True
+    state["last_error"] = None  # a new switch starts clean; failures re-set it
     await broadcast_state()
     try:
         try:
@@ -823,8 +862,8 @@ async def _claim_activation(profile_name: str) -> None:
     
     if profile_name not in profiles:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
-    if state["switching"]:
-        raise HTTPException(409, "Profile switch already in progress")
+    if state["switching"] or state["rotating"]:
+        raise HTTPException(409, _busy_detail())
     
     # Incompatibility and VRAM gates (shared with the scheduler). idle
     # (requirement 0) needs no telemetry, so it stays reachable with NVML down.
@@ -837,7 +876,7 @@ async def _claim_activation(profile_name: str) -> None:
         raise HTTPException(409, reason)
 
     if not _claim_switch():
-        raise HTTPException(409, "Profile switch already in progress")
+        raise HTTPException(409, _busy_detail())
 
 
 @app.post("/activate/{profile_name}")
@@ -854,7 +893,7 @@ async def _stop_all_managed() -> List[str]:
     # Hold the switch slot while stopping so an activation cannot start its
     # `up` underneath our `down`.
     if not _claim_switch():
-        raise HTTPException(409, "Profile switch in progress")
+        raise HTTPException(409, _busy_detail().replace("already ", ""))
     try:
         failures = await stop_all_services()
         if failures:
@@ -1156,29 +1195,6 @@ def prometheus_metrics():
     """Prometheus scrape endpoint (text exposition format)."""
     return PlainTextResponse(render_metrics(), media_type=_METRICS_CONTENT_TYPE)
 
-# ── Static Files (React Build) ───────────────────────────────────────────────
-
-STATIC_DIR = Path(__file__).parent / "static"
-if (STATIC_DIR / "index.html").exists():
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
-    logger.info(f"Serving React UI from {STATIC_DIR}")
-else:
-    # React build not present — serve a minimal redirect page
-    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
-
-    @app.get("/", response_class=HTMLResponse)
-    def ui_fallback():
-        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
-<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
-align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
-h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
-</style></head><body>
-<h1>⚡ Kovati OS</h1>
-<p>React UI not built yet.</p>
-<p>On the workstation, run:</p>
-<code>bash scripts/deploy-ui.sh</code>
-</body></html>"""
-
 # ── Scheduler ────────────────────────────────────────────────────────────────
 # Time-based profile switching: run training overnight, drop back to inference
 # in the morning, without anyone being at the keyboard.
@@ -1189,6 +1205,20 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
 schedule: List[Dict] = []
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
+# Strong references to in-flight switch tasks: the event loop only keeps weak
+# ones, so an unreferenced task can be garbage-collected mid-switch.
+_switch_tasks: set = set()
+
+
+def _record_result(entry: Dict, status: str, reason: str = None) -> None:
+    """Remember what happened the last time `entry` came due, so a refused
+    run is visible in GET /schedule instead of looking like it fired.
+    Policy: a refused entry is marked failed, not retried; it runs again at
+    its next scheduled time."""
+    entry["last_status"] = status          # "fired" | "failed"
+    entry["last_error"] = reason
+    entry["last_run"] = time.time()
+    save_schedule()
 
 
 def load_schedule() -> None:
@@ -1245,19 +1275,25 @@ async def scheduler_loop() -> None:
                 profiles = load_profiles()
                 if profile not in profiles:
                     logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
+                    _record_result(entry, "failed", f"unknown profile '{profile}'")
                     continue
                 # Same gates as POST /activate; no await between this and the claim.
                 telemetry = await _read_gpu_telemetry()
                 reason = validate_activation(profile, profiles, telemetry)
                 if reason:
                     logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
+                    _record_result(entry, "failed", f"refused: {reason}")
                     continue
                 if not _claim_switch():
                     logger.warning(f"Schedule {entry['id']}: switch already in "
                                    f"progress, skipping {profile}")
+                    _record_result(entry, "failed", "refused: switch already in progress")
                     continue
                 logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                asyncio.create_task(do_switch(profile))
+                _record_result(entry, "fired")
+                task = asyncio.create_task(do_switch(profile))
+                _switch_tasks.add(task)
+                task.add_done_callback(_switch_tasks.discard)
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -1319,6 +1355,33 @@ async def _start_scheduler():
     _scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Scheduler started")
 
+
+# ── Static Files (React Build) ───────────────────────────────────────────────
+# Must stay the LAST route registration: a mount at "/" swallows every route
+# registered after it (404/405). Add new routes above this block.
+
+# LOADOUT_STATIC_DIR lets tests point at a scratch directory instead of the
+# (gitignored) real build in ./static.
+STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
+if (STATIC_DIR / "index.html").exists():
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    logger.info(f"Serving React UI from {STATIC_DIR}")
+else:
+    # React build not present — serve a minimal redirect page
+    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
+
+    @app.get("/", response_class=HTMLResponse)
+    def ui_fallback():
+        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
+<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
+align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
+h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
+</style></head><body>
+<h1>⚡ Kovati OS</h1>
+<p>React UI not built yet.</p>
+<p>On the workstation, run:</p>
+<code>bash scripts/deploy-ui.sh</code>
+</body></html>"""
 
 # ── Startup ──────────────────────────────────────────────────────────────────
 

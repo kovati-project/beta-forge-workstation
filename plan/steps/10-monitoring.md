@@ -176,13 +176,13 @@ datasources:
 
 | Metric | Description | Alert Threshold |
 |--------|-------------|-----------------|
-| `DCGM_FI_DEV_FB_FREE` | Free framebuffer (VRAM) MB | < 2000 MB |
+| `DCGM_FI_DEV_FB_FREE` | Free framebuffer (VRAM) MiB | < 1024 MiB (`GPUVRAMCritical`; no warning tier, vLLM preallocates the card) |
 | `DCGM_FI_DEV_FB_USED` | Used VRAM MB | > 22000 MB (per GPU) |
 | `DCGM_FI_DEV_GPU_UTIL` | GPU utilization % | — |
 | `DCGM_FI_DEV_SM_CLOCK` | SM clock frequency MHz | — |
 | `DCGM_FI_DEV_MEM_CLOCK` | Memory clock MHz | — |
 | `DCGM_FI_DEV_GPU_TEMP` | GPU temperature °C | > 83°C |
-| `DCGM_FI_DEV_POWER_USAGE` | Power draw watts | > 220W (A5500 TDP) |
+| `DCGM_FI_DEV_POWER_USAGE` | Power draw watts | — (sits at the 230 W cap under load; not alerted) |
 | `DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL` | NVLink bandwidth GB/s | — |
 | `DCGM_FI_DEV_PCIE_TX_THROUGHPUT` | PCIe TX throughput | — |
 | `DCGM_FI_DEV_PCIE_RX_THROUGHPUT` | PCIe RX throughput | — |
