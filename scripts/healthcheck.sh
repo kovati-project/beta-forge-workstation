@@ -306,8 +306,8 @@ else
 fi
 # Unauthenticated / redirects to the login page (302)
 check_optional "Label Studio" label-studio "http://localhost:8081" "200|302"
-# Unauthenticated / redirects to /lab or the login page (302)
-check_optional "JupyterLab" jupyterlab "http://localhost:8888" "200|302"
+# base_url=/jupyter (compose.training.yml): / is a 404; the login page is a 200
+check_optional "JupyterLab" jupyterlab "http://localhost:8888/jupyter/login" "200|302"
 
 # 8. Agentic services
 echo ""

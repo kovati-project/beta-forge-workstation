@@ -35,7 +35,7 @@ echo ""
 check "Label Studio container running" "docker ps --filter name=label-studio --filter status=running | grep -q label-studio"
 check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
 check "JupyterLab container running" "docker ps --filter name=jupyterlab --filter status=running | grep -q jupyterlab"
-check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/"
+check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
 
 # Compose validation
 echo ""

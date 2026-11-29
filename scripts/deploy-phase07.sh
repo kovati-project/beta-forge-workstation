@@ -90,8 +90,8 @@ else
 fi
 
 if (( START_JUPYTER )) || [[ "$JUPYTER_NOTE" == already* ]]; then
-    if curl -sf http://localhost:8888 &>/dev/null; then
-        echo "  ✓ JupyterLab running at http://${WORKSTATION_HOST}:8888"
+    if curl -sf http://localhost:8888/jupyter/login &>/dev/null; then
+        echo "  ✓ JupyterLab running at http://${WORKSTATION_HOST}:8888/jupyter/"
     else
         echo "  ⚠  JupyterLab not responding yet — check: docker logs jupyterlab"
     fi

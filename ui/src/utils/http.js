@@ -10,6 +10,12 @@
 // (imported first in main.jsx) and adds the header to same-origin writes.
 // Safe methods and cross-origin requests are passed through untouched, so the
 // header is never leaked to other hosts.
+//
+// The same module makes root-absolute API paths (the /api tree, /status) work when the
+// UI is served under a sub-path such as https://ai.local/loadout/: fetch() and
+// EventSource get the mount point (utils/basePath.js) put in front of them.
+
+import { BASE_PATH, withBase } from './basePath.js';
 
 export const CSRF_HEADER = 'X-Requested-With';
 export const CSRF_VALUE = 'kovati-ui';
@@ -35,7 +41,28 @@ export function withCsrfHeader(originalFetch, base = window.location.href) {
   };
 }
 
+// A root-absolute path passed to fetch() gets the mount point put in front of it
+// behind a sub-path. Only string inputs are rewritten: a URL or Request is
+// already absolute.
+export function withBasePath(originalFetch, basePath = BASE_PATH) {
+  return function baseFetch(input, init) {
+    return originalFetch(typeof input === 'string' ? withBase(input, basePath) : input, init);
+  };
+}
+
+// The same for the URL given to new EventSource().
+export function withBasePathEventSource(OriginalEventSource, basePath = BASE_PATH) {
+  return class BasePathEventSource extends OriginalEventSource {
+    constructor(url, init) {
+      super(typeof url === 'string' ? withBase(url, basePath) : url, init);
+    }
+  };
+}
+
 if (typeof window !== 'undefined' && !window.fetch.__kovatiCsrf) {
-  window.fetch = withCsrfHeader(window.fetch.bind(window));
+  window.fetch = withCsrfHeader(withBasePath(window.fetch.bind(window)));
   window.fetch.__kovatiCsrf = true;
+  if (typeof window.EventSource === 'function') {
+    window.EventSource = withBasePathEventSource(window.EventSource);
+  }
 }

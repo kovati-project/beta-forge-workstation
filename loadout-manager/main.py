@@ -38,8 +38,14 @@ app = FastAPI(title="Loadout Manager", version="1.0.0")
 # LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI
 # is served same-origin, so browsers rarely need CORS at all; this just stops a
 # hostile page from reading responses or passing a preflight for a write.
-# Computed at import: changing WORKSTATION_HOST / LOADOUT_ALLOWED_ORIGINS needs
-# a restart for CORS (the write-side origin check in api/access.py re-reads them).
+# Computed ONCE, at import: after changing WORKSTATION_HOST or
+# LOADOUT_ALLOWED_ORIGINS (docker/.env or the Settings page), restart
+# loadout-manager for the CORS response headers to follow. The write-side origin
+# check (api/access.py check_csrf / origin_allowed) re-reads both on every
+# request, so a new origin is accepted for writes at once, but a cross-origin
+# page would still not be able to *read* responses until the restart. Rebuilding
+# the CORS middleware per request was not worth it: same-origin use needs no
+# CORS at all and the list changes about never.
 app.add_middleware(CORSMiddleware,
     allow_origins=api_access.allowed_origins(),
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -60,12 +66,14 @@ async def auth_middleware(request: Request, call_next):
 
     appliance_mode = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
     
-    # Allow health checks and setup endpoints without auth. The Alertmanager
+    # Allow health checks and the setup status probe without auth. The Alertmanager
     # webhook is called container-to-container, never through Authentik, so it
     # carries no forward-auth headers; it can only append to the alert history.
     # /metrics is the Prometheus scrape target, likewise container-to-container
     # (prometheus -> loadout-manager:8800 over ai-workstation) and read-only.
-    if (request.url.path.startswith("/health") or request.url.path.startswith("/api/setup")
+    # Of the setup routes only the read-only status check is exempt (the UI asks
+    # it before anyone has signed in); setup writes are admin-gated (#161).
+    if (request.url.path.startswith("/health") or request.url.path.rstrip("/") == "/api/setup/status"
             or request.url.path in ("/api/alerts/webhook", "/metrics", api_access.BOOTSTRAP_PATH)):
         response = await call_next(request)
         return response

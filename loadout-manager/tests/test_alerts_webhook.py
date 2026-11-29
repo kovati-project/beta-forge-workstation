@@ -187,3 +187,124 @@ def test_loadout_manager_shares_a_network_with_alertmanager():
 
     assert "ai-workstation" in nets("compose.loadout.yml", "loadout-manager") \
         & nets("compose.monitoring.yml", "alertmanager")
+
+
+# ── shared secret (#161) ─────────────────────────────────────────────────────
+
+TOKEN = "wh-0123456789abcdef0123456789abcdef"
+
+
+@pytest.fixture
+def secured(alerts, monkeypatch, tmp_path):
+    from api import access
+    monkeypatch.setattr(access, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("ALERTMANAGER_WEBHOOK_TOKEN", TOKEN)
+    return alerts
+
+
+def _post(alerts, headers=None, payload=None):
+    return alerts.client.post("/api/alerts/webhook", headers=headers or {},
+                              json=payload or _payload("firing", [_alert("firing")]))
+
+
+def test_webhook_open_while_no_token_is_configured(alerts, monkeypatch, tmp_path):
+    from api import access
+    monkeypatch.setattr(access, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.delenv("ALERTMANAGER_WEBHOOK_TOKEN", raising=False)
+    assert _post(alerts).status_code == 200
+    # an Authorization header is simply ignored then (Alertmanager sends an empty Bearer)
+    assert _post(alerts, {"Authorization": "Bearer "}).status_code == 200
+
+
+def test_webhook_accepts_the_bearer_token(secured):
+    r = _post(secured, {"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 200 and r.json()["recorded"] == 1
+    assert _post(secured, {"Authorization": f"bearer {TOKEN}"}).status_code == 200
+
+
+@pytest.mark.parametrize("headers", [
+    {},
+    {"Authorization": "Bearer wrong"},
+    {"Authorization": "Bearer "},
+    {"Authorization": f"Bearer {TOKEN}x"},
+    {"Authorization": f"Bearer {TOKEN[:-1]}"},
+    {"Authorization": TOKEN},                       # no scheme
+    {"Authorization": f"Basic {TOKEN}"},
+    {"X-API-Key": TOKEN},                           # only the Authorization header counts
+    {"Authorization": "Bearer nk_not-the-webhook-token"},
+])
+def test_webhook_rejects_missing_or_wrong_token(secured, headers):
+    r = _post(secured, headers)
+    assert r.status_code == 401, headers
+    assert r.headers["www-authenticate"] == "Bearer"
+    assert _history(secured) == []
+    assert len(secured.activity.activity_log) == 0
+
+
+def test_webhook_checks_the_token_before_parsing_the_body(secured):
+    r = secured.client.post("/api/alerts/webhook", json={"nonsense": True})
+    assert r.status_code == 401        # not 422: validation errors are not shown to strangers
+
+
+def test_webhook_token_is_read_from_env_file_per_request(alerts, monkeypatch, tmp_path):
+    from api import access
+    monkeypatch.setattr(access, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.delenv("ALERTMANAGER_WEBHOOK_TOKEN", raising=False)
+    access.ENV_FILE.write_text(f"ALERTMANAGER_WEBHOOK_TOKEN={TOKEN}\n")
+    assert _post(alerts).status_code == 401
+    assert _post(alerts, {"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+    access.ENV_FILE.write_text("ALERTMANAGER_WEBHOOK_TOKEN=rotated\n")      # rotation: no restart
+    assert _post(alerts, {"Authorization": f"Bearer {TOKEN}"}).status_code == 401
+    assert _post(alerts, {"Authorization": "Bearer rotated"}).status_code == 200
+
+
+def test_webhook_token_applies_with_enforcement_on_and_in_appliance_mode(secured, monkeypatch):
+    for name, value in (("LOADOUT_REQUIRE_AUTH", "true"), ("KOVATI_OS_MODE", "appliance")):
+        monkeypatch.setenv(name, value)
+        assert _post(secured).status_code == 401, name
+        assert _post(secured, {"Authorization": f"Bearer {TOKEN}"}).status_code == 200, name
+        monkeypatch.delenv(name)
+
+
+def test_webhook_token_is_not_an_api_credential(secured, monkeypatch):
+    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
+    r = secured.client.get("/api/keys", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 401
+
+
+def test_startup_warns_while_the_webhook_is_open(alerts, monkeypatch, tmp_path, caplog):
+    import logging
+    from api import access
+    monkeypatch.setattr(access, "ENV_FILE", tmp_path / ".env")
+    caplog.set_level(logging.WARNING, logger="api.access")
+    monkeypatch.delenv("ALERTMANAGER_WEBHOOK_TOKEN", raising=False)
+    access.log_startup_posture()
+    assert "ALERTMANAGER_WEBHOOK_TOKEN is not set" in caplog.text
+    caplog.clear()
+    monkeypatch.setenv("ALERTMANAGER_WEBHOOK_TOKEN", TOKEN)
+    access.log_startup_posture()
+    assert "ALERTMANAGER_WEBHOOK_TOKEN" not in caplog.text
+    assert TOKEN not in caplog.text
+
+
+def test_alertmanager_sends_the_token_from_the_file_compose_writes():
+    """alertmanager.yml reads the secret from a file; the compose entrypoint writes
+    the env var to that same file before starting Alertmanager."""
+    cfg = yaml.safe_load((REPO / "configs/prometheus/alertmanager.yml").read_text())
+    paths = set()
+    for rcv in cfg["receivers"]:
+        for hook in rcv.get("webhook_configs", []):
+            auth = hook["http_config"]["authorization"]
+            assert auth["type"] == "Bearer"
+            assert "credentials" not in auth, "the secret must not be in the repo"
+            paths.add(auth["credentials_file"])
+    assert len(paths) == 1
+    [path] = paths
+
+    svc = yaml.safe_load((REPO / "docker/compose.monitoring.yml").read_text())["services"]["alertmanager"]
+    assert svc["entrypoint"] == ["/bin/sh", "-c"]
+    script = "\n".join(svc["command"])
+    assert f"> {path}" in script and "$$ALERTMANAGER_WEBHOOK_TOKEN" in script
+    assert script.index(f"> {path}") < script.index("exec /bin/alertmanager")
+    assert "--config.file=/etc/alertmanager/alertmanager.yml" in script
+    assert "ALERTMANAGER_WEBHOOK_TOKEN=${ALERTMANAGER_WEBHOOK_TOKEN:-}" in svc["environment"]

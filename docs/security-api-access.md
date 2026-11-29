@@ -52,16 +52,27 @@ Credentials, either one:
 
 * an API key: `Authorization: Bearer nk_...` or `X-API-Key: nk_...`
 * the Authentik identity header `X-Authentik-Username`, **only** when the socket
-  peer is in `LOADOUT_TRUSTED_PROXIES` (default `172.16.0.0/12`, the Docker
-  bridge range Caddy is on). `X-Authentik-Groups` is trusted under the same
-  rule. From any other source both headers are ignored, in every mode,
+  peer is in `LOADOUT_TRUSTED_PROXIES`. The default is exactly Caddy's fixed
+  address on the `ai-loadout` network (`172.29.250.254/32`, see
+  [Trusted proxy](#trusted-proxy)). `X-Authentik-Groups` is trusted under the
+  same rule. From any other source both headers are ignored, in every mode,
   including appliance mode (`KOVATI_OS_MODE=appliance`, which used to accept
   the header from anyone when enforcement was off).
 
 ### Roles
 
 These need the admin role on top of authentication: `/api/admin/*`,
-`/api/secrets*`, `/api/keys*`, `/api/config*` and `DELETE /api/storage/file`.
+`/api/secrets*`, `/api/keys*`, `/api/config*`, `DELETE /api/storage/file`, and
+(#161) the routes that change the host or destroy data:
+
+* every write under `/api/setup/` (the wizard writes `docker/.env` and provisions;
+  `GET /api/setup/status` stays open, the UI asks it before anyone signs in),
+* `POST /api/stack/update` and `POST /api/stack/rollback/*`,
+* `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`.
+
+(`POST /api/backup/run` and the read-only backup/stack/setup GETs stay ordinary.)
+In appliance mode the setup writes are gated too: `main.py` used to skip
+authentication for every `/api/setup` path there.
 
 * An API key is an operator credential and counts as admin.
 * An Authentik user is admin when `X-Authentik-Groups` (group names joined with
@@ -72,8 +83,7 @@ These need the admin role on top of authentication: `/api/admin/*`,
 
 `/api/keys*` and `/api/config*` are in the admin set because a non-admin who
 could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
-otherwise escalate. Not yet role-gated, and worth a follow-up: `/api/backup`
-restore/delete, `/api/stack/update|rollback`, `/api/setup/*`.
+otherwise escalate.
 
 API key `scope` (the UI's API Keys page sends one) is stored and listed but
 **not enforced**: every valid key has the same access.
@@ -128,11 +138,56 @@ enforcement on, carry a key or trusted-proxy identity. Browsers cannot set
 headers on a WebSocket, so a browser client works through Caddy only. The UI
 does not use `/ws` today.
 
-Known limit: the default trusted range `172.16.0.0/12` also contains the bridge
-gateway that Docker's userland proxy uses for connections to `localhost:8800`
-on the host, so a local host process can present `X-Authentik-Username`.
-Narrow `LOADOUT_TRUSTED_PROXIES` to Caddy's exact address or the ai-loadout
-subnet to close that.
+### Trusted proxy
+
+Caddy is the only thing that may vouch for an Authentik identity. It reaches
+loadout-manager over the `ai-loadout` network, and the default trusted set is
+exactly its address there, `172.29.250.254/32`:
+
+* `docker/compose.loadout.yml` pins the network's subnet (`LOADOUT_NET_SUBNET`,
+  default `172.29.250.0/24`);
+* `docker/compose.caddy.yml` gives Caddy a fixed address on it
+  (`CADDY_LOADOUT_IP`, default `172.29.250.254`);
+* `api/access.py` trusts `CADDY_LOADOUT_IP`/32 unless `LOADOUT_TRUSTED_PROXIES`
+  is set explicitly. A malformed list trusts nobody.
+
+This replaced `172.16.0.0/12`, which contains the bridge gateway (`.1`).
+Docker's userland proxy presents the gateway as the source of every connection to
+the published port, so any process on the host could send
+`X-Authentik-Username` / `-Groups` to `localhost:8800` and be treated as a
+signed-in admin. Verified with a throwaway network: a connection from Caddy's
+address arrives from `172.29.250.254`, one from a host process to the published
+port arrives from `172.29.250.1`.
+
+Why a fixed address and not resolving `caddy` at request time: a lookup on every
+authenticated request needs a cache, and the cache needs invalidating when Caddy is
+recreated; the answer can also be a different address from the one the connection
+comes from, because a container on two networks is reached over whichever one Docker
+resolves first. A pinned address has no moving parts and fails closed. The cost is
+the one-time network recreate below, and the address must be outside the range
+Docker hands out automatically (it counts up from `.2`), hence `.254`.
+
+If Caddy ever reaches loadout-manager from another address (say, it is moved off
+`ai-loadout`), requests arrive untrusted and get 401: set `CADDY_LOADOUT_IP` or
+`LOADOUT_TRUSTED_PROXIES` to match.
+
+**One-time on an existing host.** Docker cannot change a network's subnet in
+place, and `docker compose up` on the new file would stop loadout-manager and then
+fail to remove the network while Caddy is attached (checked with Compose 5.8).
+`scripts/deploy-phase06.sh`, `deploy-ui.sh` and `start-all.sh` therefore refuse to
+run (before stopping anything) while `ai-loadout` still has the old subnet. Recreate it:
+
+```bash
+docker stop caddy
+docker compose -f docker/compose.loadout.yml down
+docker network rm ai-loadout 2>/dev/null || true
+docker compose -f docker/compose.loadout.yml up -d
+docker compose -f docker/compose.caddy.yml up -d     # recreated with the fixed address
+docker logs loadout-manager 2>&1 | grep 'trusted proxies'   # ... 172.29.250.254/32
+```
+
+If `172.29.250.0/24` is taken (`docker network ls`; `docker network inspect`), set
+`LOADOUT_NET_SUBNET` and `CADDY_LOADOUT_IP` in `docker/.env` first.
 
 ## CSRF (FR-03)
 
@@ -158,24 +213,64 @@ works when the box is browsed at its LAN IP even if that is not
 `WORKSTATION_HOST`; a DNS-rebinding page has a hostname origin and never
 matches.
 
-The check runs whether or not `LOADOUT_REQUIRE_AUTH` is on. CORS origins are
-computed at startup (a change to `WORKSTATION_HOST` / `LOADOUT_ALLOWED_ORIGINS`
-needs a restart for CORS; the write check re-reads them per request).
+The check runs whether or not `LOADOUT_REQUIRE_AUTH` is on.
+
+**When a change takes effect.** The CORS response headers are built once, when
+loadout-manager starts: after changing `WORKSTATION_HOST` or
+`LOADOUT_ALLOWED_ORIGINS` (docker/.env or the Settings page), restart
+loadout-manager for CORS to follow. The write check above re-reads both on every
+request, so a new origin can make writes at once; only a cross-origin page *reading*
+responses waits for the restart. Rebuilding the CORS middleware per request was not
+worth the code: the UI is same-origin and needs no CORS, and the list almost never
+changes. (The Settings page description says so too.)
 
 The UI sends the header from `ui/src/utils/http.js`, which wraps `window.fetch`
 once (imported first in `main.jsx`) and adds `X-Requested-With: kovati-ui` to
-same-origin writes. The Vite dev server proxy presents `Origin:
+same-origin writes. The same wrapper puts the mount point in front of API paths
+when the UI is served under `https://ai.local/loadout/` (see
+[caddy-subpaths](runbooks/caddy-subpaths.md)). The Vite dev server proxy presents `Origin:
 http://localhost:8800` to the backend (`ui/vite.config.js`).
 
 FastAPI's `/docs` "Try it out" does not send the header, so writes from it get
 403 when run from a browser; use curl or a key header there.
+
+## Alertmanager webhook
+
+`POST /api/alerts/webhook` cannot present an API key (Alertmanager has no way to
+get one) and used to be open to the whole LAN, so anyone could fill the alert
+history and activity feed with fake alerts. It now takes a shared secret:
+
+* `ALERTMANAGER_WEBHOOK_TOKEN` in `docker/.env` (generated by
+  `scripts/init-secrets.sh`, listed in `config.MANAGED_SECRETS`, rotatable from the
+  Secrets page, which recreates alertmanager).
+* `configs/prometheus/alertmanager.yml` sends it as `Authorization: Bearer ...`
+  (`http_config.authorization.credentials_file: /tmp/webhook-token`). Alertmanager
+  cannot read environment variables in its config, so the compose entrypoint writes
+  the variable to that file (mode 600) before starting it. No secret is in the repo.
+* loadout-manager compares in constant time and reads `docker/.env` per request, so
+  rotation needs no loadout restart. The check runs before the body is parsed.
+* Independent of `LOADOUT_REQUIRE_AUTH`; the token is not an API key and opens nothing else.
+
+**Not set yet = still open.** A host whose `docker/.env` predates the setting keeps
+working (alerts are not dropped on upgrade) and loadout-manager logs a warning at
+startup. Add the token and recreate alertmanager:
+
+```bash
+bash scripts/init-secrets.sh --ensure-webhook-token     # adds it only if missing; prints nothing secret
+docker compose -f docker/compose.monitoring.yml up -d alertmanager
+```
+
+`scripts/deploy-phase10.sh` runs the first command for you.
 
 ## Settings
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `LOADOUT_REQUIRE_AUTH` | `false` | enforce authentication |
-| `LOADOUT_TRUSTED_PROXIES` | `172.16.0.0/12` | CIDRs whose `X-Authentik-*` headers are believed |
+| `LOADOUT_TRUSTED_PROXIES` | Caddy's `CADDY_LOADOUT_IP`/32 | CIDRs whose `X-Authentik-*` headers are believed (explicit list replaces the default) |
+| `CADDY_LOADOUT_IP` | `172.29.250.254` | Caddy's fixed address on `ai-loadout` (also `docker/compose.caddy.yml`) |
+| `LOADOUT_NET_SUBNET` | `172.29.250.0/24` | pinned `ai-loadout` subnet (`docker/compose.loadout.yml`) |
+| `ALERTMANAGER_WEBHOOK_TOKEN` | empty (open) | bearer secret Alertmanager must send to `/api/alerts/webhook` |
 | `LOADOUT_ADMIN_GROUP` | `authentik Admins` | Authentik group with admin rights |
 | `LOADOUT_ALLOWED_ORIGINS` | empty | extra browser origins for writes and CORS |
 | `WORKSTATION_HOST` | `10.10.10.2` | also added to the allowed origins |
