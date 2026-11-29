@@ -5,6 +5,7 @@ import './LLMTracesSection.css';
 
 export function LLMTracesSection() {
   const [traces, setTraces] = useState([]);
+  const [unavailable, setUnavailable] = useState(null);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState(null);
   const [revealedId, setRevealedId] = useState(null);
@@ -21,6 +22,7 @@ export function LLMTracesSection() {
     setLoading(true);
     const data = await getTraces(filters);
     setTraces(data.traces || []);
+    setUnavailable(data.available === false ? data.reason || 'Langfuse is unavailable' : null);
     setLoading(false);
   };
 
@@ -64,6 +66,8 @@ export function LLMTracesSection() {
 
       {loading ? (
         <div className="loading">Loading traces...</div>
+      ) : unavailable ? (
+        <div className="empty">Traces unavailable: {unavailable}</div>
       ) : traces.length === 0 ? (
         <div className="empty">No traces found</div>
       ) : (

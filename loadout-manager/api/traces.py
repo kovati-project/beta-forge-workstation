@@ -17,6 +17,16 @@ LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 
 _TIMEOUT = 10.0
 
+_KEYS_HELP = (
+    "set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY in docker/.env "
+    "(Langfuse UI: project settings -> API keys), then recreate loadout-manager"
+)
+
+
+def _unavailable(reason: str) -> Dict:
+    """Body for 'Langfuse cannot be queried'. HTTP 200 so the UI can show the reason."""
+    return {"available": False, "reason": reason, "traces": [], "count": 0, "total": None}
+
 
 def _langfuse_auth():
     """Return httpx auth tuple if credentials are set, else None."""
@@ -40,6 +50,10 @@ async def get_traces(
     Get LLM traces from Langfuse with server-side filtering.
     All filter params are pushed to the Langfuse API directly — not post-filtered.
     """
+    auth = _langfuse_auth()
+    if auth is None:
+        return _unavailable(f"Langfuse API keys are not configured: {_KEYS_HELP}")
+
     params: Dict = {"limit": limit, "page": page}
 
     if model:
@@ -54,10 +68,10 @@ async def get_traces(
             resp = await client.get(
                 f"{LANGFUSE_URL}/api/public/traces",
                 params=params,
-                auth=_langfuse_auth(),
+                auth=auth,
             )
             if resp.status_code == 401:
-                raise HTTPException(status_code=503, detail="Langfuse credentials invalid — set LANGFUSE_PUBLIC_KEY / SECRET_KEY")
+                return _unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
             if resp.status_code != 200:
                 raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
 
@@ -73,6 +87,7 @@ async def get_traces(
                 traces = [t for t in traces if t.get("status", "").lower() == status.lower()]
 
             return {
+                "available": True,
                 "traces": traces,
                 "count": len(traces),
                 "total": data.get("meta", {}).get("totalItems"),
@@ -83,5 +98,8 @@ async def get_traces(
             }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Langfuse unavailable: {e}")
+    except httpx.HTTPError as e:
+        return _unavailable(
+            f"Langfuse is unreachable at {LANGFUSE_URL} ({type(e).__name__}: {e}); "
+            "check that the langfuse container is running"
+        )

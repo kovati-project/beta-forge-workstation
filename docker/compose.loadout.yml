@@ -57,6 +57,13 @@ services:
       # because this container was only on ai-loadout; with #82 it is also on
       # ai-workstation (where compose.voice.yml runs), so it reaches the voice
       # services by container name and container port, like #87 does for Qdrant etc.
+      # api/traces.py. In-network address (container name, internal port), NOT
+      # ${LANGFUSE_URL}: in docker/.env that is the browser-facing URL (NEXTAUTH_URL).
+      # Keys: Langfuse UI -> project settings -> API keys (see docker/.env.example).
+      # Unset keys make GET /api/traces answer {"available": false, "reason": ...}.
+      - LANGFUSE_URL=http://langfuse:3000
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       - WHISPER_URL=http://whisper:8000
       - PIPER_URL=http://piper-openai:8000
       # MCP servers (compose.agentic.yml) are on the ai-workstation network;
