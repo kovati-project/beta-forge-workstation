@@ -163,12 +163,28 @@ function VllmModelsSection({ refreshKey, dl }) {
   const handleRestart = async (slot) => {
     const svc = SLOT_TO_SERVICE[slot];
     setRestarting(slot);
+    // A refused stop/start (409 gate, 5xx) must not look like success: show the
+    // backend's detail.
+    const call = async (action) => {
+      const res = await fetch(`/api/services/${svc}/${action}`, { method: 'POST' });
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body.detail) {
+            detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+          }
+        } catch { /* non-JSON body */ }
+        throw new Error(`${action} failed: ${detail}`);
+      }
+    };
     try {
-      await fetch(`/api/services/${svc}/stop`, { method: 'POST' });
+      await call('stop');
       await new Promise(r => setTimeout(r, 1000));
-      await fetch(`/api/services/${svc}/start`, { method: 'POST' });
+      await call('start');
     } catch (e) {
       console.error('Restart failed:', e);
+      alert(`Restart failed: ${e.message}`);
     } finally {
       setRestarting(null);
     }
