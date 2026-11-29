@@ -16,13 +16,15 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def _make_run(api, run_id, files=("open-webui.tar.gz", "postgres-dump.sql.gz"),
-              failed=None, manifest=True):
+              failed=None, manifest=True, skipped=None):
     run = api.backups / run_id
     run.mkdir()
     for name in files:
         (run / name).write_bytes(b"x" * 1024)
     if manifest:
         text = "# Backup Manifest\nMode: all\n\n## Files\n"
+        if skipped:   # backup.sh writes this section before FAILED
+            text += "\n## Skipped (not a failure)\n" + "\n".join(f"SKIPPED {s}" for s in skipped) + "\n"
         if failed:
             text += "\n## FAILED\n" + "\n".join(failed) + "\n"
         text += "\n## Restore Instructions\n# ...\n"
@@ -63,6 +65,29 @@ def test_history_lists_runs_on_disk_newest_first(api):
     assert by_id["20261001-020000"]["files"] == 2
     assert by_id["20261001-020000"]["date"] == "2026-10-01 02:00"
     assert all(b["restorable"] is False for b in backups)
+
+
+def test_history_lists_what_a_run_skipped(api):
+    _make_run(api, "20261001-020000")
+    _make_run(api, "20261002-020000", skipped=["qdrant: volume not found",
+                                               "docker-env: /repo/docker/.env not present"])
+    _make_run(api, "20261003-020000", skipped=["minio: container minio not running"],
+              failed=["open-webui"])
+
+    by_id = {b["id"]: b for b in api.client.get("/api/backup/history").json()["backups"]}
+    assert by_id["20261001-020000"]["skipped"] == []
+    # Skips are not failures: status stays "success", and `failed` stays empty.
+    assert by_id["20261002-020000"]["status"] == "success"
+    assert by_id["20261002-020000"]["failed"] == []
+    assert by_id["20261002-020000"]["skipped"] == ["qdrant: volume not found",
+                                                   "docker-env: /repo/docker/.env not present"]
+    # Both sections in one manifest are told apart.
+    assert by_id["20261003-020000"]["status"] == "fail"
+    assert by_id["20261003-020000"]["failed"] == ["open-webui"]
+    assert by_id["20261003-020000"]["skipped"] == ["minio: container minio not running"]
+
+    last = api.client.get("/api/backup/config").json()["last_backup"]
+    assert last["status"] == "fail" and last["skipped"] == ["minio: container minio not running"]
 
 
 def test_history_honours_n(api):

@@ -93,6 +93,7 @@ export function DatasetsTab() {
       await loadDatasets();
     } catch (error) {
       console.error('Delete failed:', error);
+      alert(`Delete failed: ${error.message}`);
     }
   };
 

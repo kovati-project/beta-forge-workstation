@@ -202,7 +202,7 @@ Additional services:
 [Unit]
 Description=KOVATI OS First Boot Setup
 After=kovati-os.service
-ConditionPathExists=!/data/.kovati-setup-complete
+ConditionPathExists=!/data/loadout-manager/.kovati-setup-complete
 
 [Service]
 Type=oneshot
@@ -239,7 +239,7 @@ Or via `POST /api/network {mode: "appliance"}` — requires admin role.
 - Re-run wizard: hidden
 
 **First-boot wizard:**
-- After completion, wizard is permanently locked (cannot be re-run without `rm /data/.kovati-setup-complete` on the server)
+- After completion, wizard is permanently locked (cannot be re-run without `rm /data/loadout-manager/.kovati-setup-complete` on the server)
 - All wizard steps are pre-configured from a deployment manifest (`/etc/kovati-os/appliance-config.json`)
 
 **Auth:**

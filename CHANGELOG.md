@@ -10,9 +10,22 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Changed
+
+- UI: a loadout switch that stopped whisper-stt for its VRAM now shows a notice on the Dashboard's active-loadout card and the Loadout page (`/status` `whisper`: stopped, restarted, or left stopped, with GPU and amount). A switch that stops whisper and then fails or aborts now reports `left_stopped` ("the switch failed, so whisper was not restarted") instead of staying at `stopped`.
+- UI: the Monitor page has an "Alert Channels" panel: which email/webhook channels are configured (settings only, no secrets), the last delivery result, and a "Send test" button. Read-only; the channels stay configured in `docker/.env`.
+- UI: a backup run that skipped items (a source not present, a database container not running) is shown as "completed with N skipped" with the list, not as plain success, on the Backups page and the Resources storage tab. `/api/backup/history` runs carry a new `skipped` list and `/api/backup/config` `last_backup` gains `skipped` and `failed`; `status` is unchanged.
+- UI: the setup wizard's network step shows the server's error (for example a 400 for a bad jumpbox IP) instead of staying silently on the form. Deleting a dataset file or vector collection and re-embedding show the server's `detail` instead of a fixed message.
+
 ### Fixed
 
+- The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. From this version on the flag survives recreates. The old path is still read and copied to the new one if it is found, but on the first update the old flag is already gone with the old container, so the host-derived status applies (all generated secrets in `docker/.env` plus a persisted profile); a host that finished the wizard but never activated a profile may see the wizard once. A wizard reset removes both paths. `GET /api/setup/status` `flag_path` shows the new path.
+
 - `backup.sh`: a core Docker volume (`open-webui-data`, `label-studio-data`, `postgres-data`, `qdrant-data`) that does not exist at all now fails the run (FAILED in the manifest, exit 1, retention skipped) instead of being SKIPPED. Dify, Prometheus and Grafana volumes stay optional. A host that does not run Label Studio will see this failure; create the volume or tell us to make it optional.
+
+### Documentation
+
+- Docs refreshed after the 0.2.0 sweep: the troubleshooting runbook, README and `scripts/README.md` use profile-aware commands for GPU services (`/activate`, `--profile '*' down`) and no longer mention Ollama (except in the architecture diagram `docs/kovati-architecture.drawio`, still to be redrawn); `docs/security/access-model.md` records the MCP bearer token and the loopback OpenHands port; `docs/runbooks/caddy-subpaths.md` says OpenHands needs a recreate.
 
 ## [0.2.0] - 2026-11-29
 

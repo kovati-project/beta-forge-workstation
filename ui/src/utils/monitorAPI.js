@@ -1,4 +1,5 @@
 // Monitor API utilities
+import { errorDetail } from './apiErrors.js';
 
 export async function getGPUMetrics() {
   try {
@@ -85,4 +86,32 @@ export async function getAlertHistory() {
     console.error('Failed to fetch alert history:', error);
     return { alerts: [] };
   }
+}
+
+// GET /api/alerts/channels: which off-box alert channels are configured (settings
+// only, never a secret) and how the last delivery went. Resolves to
+// {available: true, ...body} or {available: false, reason}.
+export async function getAlertChannels() {
+  try {
+    const response = await fetch('/api/alerts/channels');
+    if (response.ok) return { available: true, ...(await response.json()) };
+    return {
+      available: false,
+      reason: await errorDetail(response, `Alert channels request failed (HTTP ${response.status})`),
+    };
+  } catch (error) {
+    console.error('Failed to fetch alert channels:', error);
+    return { available: false, reason: 'Alert channels request failed' };
+  }
+}
+
+// POST /api/alerts/channels/test: one test notification to every enabled channel.
+// Resolves to {channel: {ok, at, error}}; throws the server's message otherwise
+// (409 when no channel is configured, 403 without the right role).
+export async function sendAlertTest() {
+  const response = await fetch('/api/alerts/channels/test', { method: 'POST' });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Test notification failed (HTTP ${response.status})`));
+  }
+  return (await response.json()).results || {};
 }
