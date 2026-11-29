@@ -12,6 +12,7 @@ const initialState = {
   lastError: null,           // string | null — /status last_error (failed switch/stop)
   gpus: [],                  // GPU status array from /status
   gpuTelemetry: null,        // { available, error } from /status; null until first poll
+  whisper: null,             // what the last switch did to whisper-stt (see utils/whisperNotice.js); null = left alone
   switchTarget: null,        // { name, since, confirmed } for a switch this UI started
   services: {},              // { [name]: { status, port, gpus, uptime, cpu, mem } }
   alertCount: 0,             // int — drives Monitor badge
@@ -38,6 +39,7 @@ export function appReducer(state, action) {
       const runningServices = pick('running_services', 'runningServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
       const lastError = pick('last_error', 'lastError');
+      const whisper = p.whisper;
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
 
       // Track a switch this UI started: once /status reports it, it is
@@ -62,6 +64,8 @@ export function appReducer(state, action) {
         lastError: lastError !== undefined ? lastError : state.lastError,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
+        // null is authoritative here too: the next switch clears it.
+        whisper: whisper !== undefined ? whisper : state.whisper,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,
       };
     }

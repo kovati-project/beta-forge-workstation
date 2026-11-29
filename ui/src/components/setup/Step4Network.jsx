@@ -10,15 +10,18 @@ export default function Step4Network({ onComplete, onData }) {
   const [enableCaddy, setEnableCaddy] = useState(true);
   const [pubkey, setPubkey] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
 
   const handleSetup = async () => {
     setLoading(true);
+    setError(null);
     try {
       const data = await setupAPI.setupNetwork(jumpboxIp, enableCaddy);
       setPubkey(data.wireguard_pubkey);
       onData(data);
     } catch (err) {
       console.error('Network setup failed:', err);
+      setError(err.message || 'Network setup failed');
     } finally {
       setLoading(false);
     }
@@ -85,6 +88,8 @@ export default function Step4Network({ onComplete, onData }) {
             Enable (recommended for external access)
           </label>
         </div>
+
+        {error && <div className="step-error" role="alert">{error}</div>}
 
         <div className="step-actions">
           <button

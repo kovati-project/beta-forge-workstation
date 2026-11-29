@@ -130,3 +130,8 @@
   color: var(--red, #ff5c5c);
   word-break: break-word;
 }
+
+/* The column's gap already spaces it. */
+.loadout-banner .whisper-notice {
+  margin-bottom: 0;
+}
