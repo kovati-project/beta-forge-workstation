@@ -29,7 +29,10 @@ export function Tools() {
         );
 
         if (!response.ok) {
-          throw new Error(`Failed to ${action} service`);
+          // GPU services are refused (409) outside the active loadout; the
+          // API's detail says which loadout to activate.
+          const body = await response.json().catch(() => ({}));
+          throw new Error(body.detail || `Failed to ${action} service`);
         }
 
         // Trigger a services poll to refresh

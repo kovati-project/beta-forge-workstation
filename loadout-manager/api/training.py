@@ -1,116 +1,62 @@
-"""Training workflow API endpoints."""
+"""Training API endpoints.
 
-import asyncio
-from dataclasses import dataclass
-from typing import Dict, Optional
-from fastapi import APIRouter, BackgroundTasks, HTTPException
-from pydantic import BaseModel
+This API does not run or track training jobs. start, stop and export used to
+flip an in-memory flag and report success while nothing ran (#124); they now
+answer 501 with what to do instead. Training happens in the training
+containers (compose.training.yml), which a training loadout starts.
+"""
+
+from typing import Dict
+from fastapi import APIRouter, HTTPException
 
 try:
     from config import TrainingEngine
 except ImportError:
     from ..config import TrainingEngine
 
+from . import runtime
+
 router = APIRouter()
 
-# Current training session
-current_training = None
+TRAINING_LOADOUTS = "training-lora-text (Axolotl), training-lora-image (Kohya), training-unsloth (Unsloth)"
+NOT_IMPLEMENTED = ("This API does not run training jobs. Activate a training loadout "
+                   f"({TRAINING_LOADOUTS}) with POST /activate/<loadout> and run the job "
+                   "inside its container")
 
 
-class LoRAConfig(BaseModel):
-    rank: int = 64
-    alpha: int = 128
-    lr: str = "2e-5"
-    epochs: int = 3
-    micro_batch: int = 2
-    grad_accum: int = 4
-
-
-class TrainingConfig(BaseModel):
-    engine: str  # "axolotl" | "kohya"
-    model: str
-    dataset_path: str
-    lora_config: LoRAConfig
-
-
-async def _launch_training(config: TrainingConfig):
-    """Launch training container in background."""
-    global current_training
-    
-    try:
-        current_training = {
-            "engine": config.engine,
-            "model": config.model,
-            "status": "running",
-            "step": 0,
-            "loss": 0.0,
-        }
-    except Exception as e:
-        current_training = {
-            "error": str(e),
-            "status": "failed",
-        }
+def _not_implemented(action: str) -> HTTPException:
+    return HTTPException(status_code=501, detail=f"Cannot {action} from the API. {NOT_IMPLEMENTED}.")
 
 
 @router.post("/training/start")
-async def start_training(config: TrainingConfig, background_tasks: BackgroundTasks) -> Dict:
-    """Start a new training job."""
-    global current_training
-    
-    if current_training and current_training.get("status") == "running":
-        raise HTTPException(status_code=409, detail="Training already running")
-    
-    # Validate config
-    if config.engine not in [e.value for e in TrainingEngine]:
-        raise HTTPException(status_code=400, detail=f"Invalid engine: {config.engine}")
-    
-    background_tasks.add_task(_launch_training, config)
-    
-    return {
-        "status": "starting",
-        "engine": config.engine,
-        "model": config.model,
-    }
+async def start_training() -> Dict:
+    """Not implemented: no job is launched."""
+    raise _not_implemented("start a training job")
 
 
 @router.get("/training/status")
 async def get_training_status() -> Dict:
-    """Get current training job status."""
-    if not current_training:
-        return {"status": "idle", "active": False}
-    
-    return {
-        "status": current_training.get("status", "unknown"),
-        "active": current_training.get("status") == "running",
-        "engine": current_training.get("engine"),
-        "model": current_training.get("model"),
-        "step": current_training.get("step", 0),
-        "loss": current_training.get("loss", 0.0),
-    }
+    """Training status is not tracked: this API starts no jobs, so it cannot say
+    whether one is running. What it can report is the state of the training
+    containers (a running container is not necessarily a running job)."""
+    base = {"available": False, "status": "unknown", "active": None,
+            "reason": "Training jobs are not tracked by this API; see containers for what Docker reports"}
+    try:
+        states = await runtime.container_states()
+    except runtime.DockerUnavailable as e:
+        return {**base, "containers": {}, "reason": f"{base['reason']} (Docker: {e})"}
+    containers = {e.value: runtime.NOT_DEPLOYED if e.value not in states else states[e.value]["status"]
+                  for e in TrainingEngine}
+    return {**base, "containers": containers}
 
 
 @router.post("/training/stop")
-async def stop_training(background_tasks: BackgroundTasks) -> Dict:
-    """Stop current training job."""
-    global current_training
-    
-    if not current_training or current_training.get("status") != "running":
-        raise HTTPException(status_code=400, detail="No training running")
-    
-    async def _stop():
-        global current_training
-        current_training["status"] = "stopped"
-    
-    background_tasks.add_task(_stop)
-    
-    return {"status": "stopping"}
+async def stop_training() -> Dict:
+    """Not implemented: no job is stopped."""
+    raise _not_implemented("stop a training job")
 
 
 @router.post("/training/export")
-async def export_checkpoint(run_name: str) -> Dict:
-    """Export training checkpoint."""
-    return {
-        "status": "exporting",
-        "run_name": run_name,
-        "destination": f"/data/models/checkpoints/{run_name}/",
-    }
+async def export_checkpoint() -> Dict:
+    """Not implemented: nothing is exported."""
+    raise _not_implemented("export a checkpoint")

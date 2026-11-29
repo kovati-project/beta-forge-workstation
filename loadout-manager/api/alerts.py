@@ -27,6 +27,7 @@ import httpx
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from . import notify
 from .activity import log_event
 
 logger = logging.getLogger(__name__)
@@ -265,4 +266,9 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     """Alertmanager webhook receiver (payload version 4)."""
     if payload.version != "4":
         logger.warning("Alertmanager webhook payload version %s (expected 4)", payload.version)
-    return {"status": "ok", "recorded": record_webhook(payload)}
+    recorded = record_webhook(payload)
+    # Off-box channels (email / webhook, api/notify.py): off unless configured,
+    # and never able to fail this call, so Alertmanager does not retry a
+    # notification that was already recorded.
+    notify.schedule(payload.model_dump())
+    return {"status": "ok", "recorded": recorded}

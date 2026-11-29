@@ -5,30 +5,40 @@ HTTP at ``http://<host>:<port>/mcp``. A probe is a real MCP handshake:
 ``initialize`` (which returns the session id), ``notifications/initialized``,
 then optionally ``tools/list``, then the session is closed with DELETE.
 
-loadout-manager runs on its own Docker network, so it reaches the servers
-through their published ports on the host (``MCP_HOST``, set to
-``host.docker.internal`` in compose.loadout.yml).
+loadout-manager is also on the ai-workstation network, so it reaches each
+server by container name (``MCP_HOST=mcp-{name}`` in compose.loadout.yml, where
+``{name}`` is the server's API name). None of the four is published on the
+host, and every one requires ``Authorization: Bearer $MCP_AUTH_TOKEN``
+(#138, #164). The token is read from docker/.env on every probe,
+so rotating it (POST /api/secrets/MCP_AUTH_TOKEN/rotate) needs no restart.
+Outside Docker, MCP_HOST is a plain host name (default ``localhost``).
 """
 
 import asyncio
 import json
 import os
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException
 
+from .envfile import read_env
+
 router = APIRouter()
 
 # MCP servers running via compose.agentic.yml
+# "auth": the server requires the MCP_AUTH_TOKEN bearer token (all four, #138, #164).
 MCP_SERVERS = {
-    "filesystem": {"port": 3100, "description": "Read-only access to /data (documents, datasets, outputs, notebooks)"},
-    "browser":    {"port": 3101, "description": "Playwright headless Chromium browser automation"},
-    "code-exec":  {"port": 3102, "description": "Sandboxed Python execution (no network, stdlib only)"},
-    "fetch":      {"port": 3103, "description": "HTTP fetch / web retrieval as markdown"},
+    "filesystem": {"port": 3100, "auth": True,  "description": "Read-only access to /data (documents, datasets, outputs, notebooks)"},
+    "browser":    {"port": 3101, "auth": True,  "description": "Playwright headless Chromium browser automation"},
+    "code-exec":  {"port": 3102, "auth": True,  "description": "Sandboxed Python execution (no network, stdlib only)"},
+    "fetch":      {"port": 3103, "auth": True,  "description": "HTTP fetch / web retrieval as markdown"},
 }
 
 MCP_HOST = os.getenv("MCP_HOST", "localhost")
+# docker/.env, bind-mounted at /compose/.env (docker/compose.loadout.yml)
+ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
 MCP_PATH = "/mcp"
 PROTOCOL_VERSION = "2025-03-26"
 _JSONRPC_TIMEOUT = 5.0
@@ -48,8 +58,17 @@ def _canonical(name: str) -> Optional[str]:
     return None
 
 
-def _server_url(port: int) -> str:
-    return f"http://{MCP_HOST}:{port}{MCP_PATH}"
+def _server_url(name: str, port: int) -> str:
+    return f"http://{MCP_HOST.replace('{name}', name)}:{port}{MCP_PATH}"
+
+
+def _auth_token() -> str:
+    """MCP_AUTH_TOKEN from docker/.env (fresh after a rotation), else the environment."""
+    try:
+        value = read_env(ENV_FILE).get("MCP_AUTH_TOKEN")
+    except OSError:
+        value = None
+    return (value or os.getenv("MCP_AUTH_TOKEN", "")).strip()
 
 
 def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
@@ -78,14 +97,17 @@ def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
 class MCPSession:
     """Minimal streamable-HTTP MCP client: enough to initialize and list tools."""
 
-    def __init__(self, client: httpx.AsyncClient, url: str):
+    def __init__(self, client: httpx.AsyncClient, url: str, token: str = ""):
         self.client = client
         self.url = url
+        self.token = token
         self.session_id: Optional[str] = None
         self._next_id = 0
 
     def _headers(self) -> Dict[str, str]:
         headers = dict(_HEADERS)
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
         return headers
@@ -94,6 +116,9 @@ class MCPSession:
         self._next_id += 1
         payload = {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params or {}}
         resp = await self.client.post(self.url, json=payload, headers=self._headers())
+        if resp.status_code == 401:
+            raise MCPError("HTTP 401: the server rejected MCP_AUTH_TOKEN (missing from docker/.env, "
+                           "or the server was not recreated after it changed)")
         if resp.status_code != 200:
             raise MCPError(f"HTTP {resp.status_code} on {method}")
         if method == "initialize":
@@ -123,14 +148,16 @@ class MCPSession:
 
 async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
     """Probe a single MCP server with a real MCP handshake."""
+    url = _server_url(name, port)
     result: Dict[str, Any] = {
-        "name": name, "port": port, "url": _server_url(port),
+        "name": name, "port": port, "url": url,
         "status": "down", "capabilities": [], "error": None,
     }
+    token = _auth_token() if MCP_SERVERS[name]["auth"] else ""
 
     try:
         async with httpx.AsyncClient(timeout=_JSONRPC_TIMEOUT) as client:
-            session = MCPSession(client, _server_url(port))
+            session = MCPSession(client, url, token)
             try:
                 init = await session.initialize()
                 result["status"] = "up"

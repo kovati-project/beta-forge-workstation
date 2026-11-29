@@ -22,7 +22,7 @@ profiles:
     # vLLM --gpu-memory-utilization 0.92 on 2 x 24 GB; vllm-embed on GPU1 is
     # small and outside the exclusive pair.
     vram_required_gb: 44
-    incompatible_with: [inference-huihui-4gpu, inference-4gpu, inference-4gpu-large,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-4gpu, inference-4gpu-large,
                         dual-stack, training-lora-text, training-lora-image, training-unsloth]
 
   inference-pair-b:
@@ -36,7 +36,7 @@ profiles:
     exclusive_gpus: ["1", "2"]
     # vLLM --gpu-memory-utilization 0.92 on 2 x 24 GB.
     vram_required_gb: 44
-    incompatible_with: [inference-huihui-4gpu, inference-4gpu, inference-4gpu-large, dual-stack,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-4gpu, inference-4gpu-large, dual-stack,
                         image-studio, training-lora-text, training-lora-image]
 
   # Default. Qwen3.8-27B for VS Code Copilot Chat, Continue.dev, OpenHands,
@@ -53,31 +53,71 @@ profiles:
       vllm-embed: ["1"]
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 88
-    incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-pair-b, 
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b, 
                         inference-4gpu-large, dual-stack, image-studio,
                         training-lora-text, training-lora-image, training-unsloth]
 
-  # Both huihui-ai Qwen3.8-27B finetunes at once, one per NVLink pair, plus
-  # embeddings. Ports 8004 / 8005; served names are fixed (no slot symlinks).
-  # vllm-huihui 0.92 on GPU0+GPU3; vllm-huihui-coder 0.84 + vllm-embed 0.08
-  # on GPU1, so ~22 GB per 24 GB card.
+  # huihui-ai Qwen3.8-27B finetunes, one per loadout, each on all four GPUs in
+  # bf16 with vllm-4gpu's TP=2 x PP=2 layout (FP8 on load cannot run on these
+  # A5500s; see compose.inference.yml). Base on port 8014, Coder390 on 8015 (8004/8005
+  # belong to the FP8 loadout, which shares these GPUs);
+  # served names are fixed (no slot symlinks). 0.82 per card plus vllm-embed
+  # 0.08 on GPU1, as inference-4gpu.
   inference-huihui-4gpu:
-    description: "Huihui Qwen3.8-27B + Coder390 on both NVLink pairs, plus embeddings"
+    description: "Huihui Qwen3.8-27B abliterated (bf16) on all 4 GPUs, plus embeddings"
     compose_files:
       - compose.inference.yml
     services:
       - vllm-huihui
+      - vllm-embed
+    gpu_assignment:
+      vllm-huihui: ["0", "1", "2", "3"]
+      vllm-embed: ["1"]
+    exclusive_gpus: ["0", "1", "2", "3"]
+    vram_required_gb: 88
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
+                        inference-4gpu, inference-4gpu-large, dual-stack, image-studio,
+                        training-lora-text, training-lora-image, training-unsloth]
+
+  inference-huihui-coder-4gpu:
+    description: "Huihui Qwen3.8-27B Coder390 abliterated (bf16) on all 4 GPUs, plus embeddings"
+    compose_files:
+      - compose.inference.yml
+    services:
       - vllm-huihui-coder
       - vllm-embed
     gpu_assignment:
-      vllm-huihui: ["0", "3"]
-      vllm-huihui-coder: ["1", "2"]
+      vllm-huihui-coder: ["0", "1", "2", "3"]
+      vllm-embed: ["1"]
+    exclusive_gpus: ["0", "1", "2", "3"]
+    vram_required_gb: 88
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-pair-a, inference-pair-b,
+                        inference-4gpu, inference-4gpu-large, dual-stack, image-studio,
+                        training-lora-text, training-lora-image, training-unsloth]
+
+  # Both huihui-ai finetunes at once, as pre-quantized block FP8 copies (made by
+  # scripts/convert-fp8-block.sh; see docs/runbooks/fp8-block-conversion.md),
+  # one per NVLink pair. Host ports 8004 (base) and 8005 (Coder390) are the ones
+  # clients use; the bf16 loadouts moved to 8014/8015 so the two can never collide
+  # on a port (FR-16, #130). Coder390 on pair A
+  # (0.92, 131k context); base on pair B at 0.84 beside vllm-embed (98k context).
+  inference-huihui-fp8-dual:
+    description: "Huihui Qwen3.8-27B + Coder390 abliterated (FP8), one per NVLink pair, plus embeddings"
+    compose_files:
+      - compose.inference.yml
+    services:
+      - vllm-huihui-coder-fp8
+      - vllm-huihui-fp8
+      - vllm-embed
+    gpu_assignment:
+      vllm-huihui-coder-fp8: ["0", "3"]
+      vllm-huihui-fp8: ["1", "2"]
       vllm-embed: ["1"]
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 90
-    incompatible_with: [inference-pair-a, inference-pair-b, inference-4gpu,
-                        inference-4gpu-large, dual-stack, image-studio,
-                        training-lora-text, training-lora-image, training-unsloth]
+    incompatible_with: [inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a,
+                        inference-pair-b, inference-4gpu, inference-4gpu-large, dual-stack,
+                        image-studio, training-lora-text, training-lora-image, training-unsloth]
 
   dual-stack:
     description: "Two simultaneous models — pair A + pair B"
@@ -91,7 +131,7 @@ profiles:
       vllm-pair-b: ["1", "2"]
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 96
-    incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-pair-b,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
                         inference-4gpu, inference-4gpu-large, image-studio,
                         training-lora-text, training-lora-image, training-unsloth]
 
@@ -111,7 +151,7 @@ profiles:
       vllm-pair-b: ["1", "2"]
     exclusive_gpus: ["0", "1", "2"]
     vram_required_gb: 72
-    incompatible_with: [inference-huihui-4gpu, inference-pair-b, inference-4gpu, inference-4gpu-large,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-b, inference-4gpu, inference-4gpu-large,
                         dual-stack, training-lora-text, training-lora-image]
 
   # ── TRAINING PROFILES ────────────────────────────────────────────────────
@@ -127,7 +167,7 @@ profiles:
       kohya: ["1", "2"]
     exclusive_gpus: ["1", "2"]
     vram_required_gb: 48
-    incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-pair-b, inference-4gpu, inference-4gpu-large,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b, inference-4gpu, inference-4gpu-large,
                         dual-stack, image-studio, training-lora-text, training-unsloth]
 
   training-lora-text:
@@ -140,7 +180,7 @@ profiles:
       axolotl: ["0", "1", "2", "3"]
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 90
-    incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-pair-b,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
                         inference-4gpu, inference-4gpu-large, dual-stack, image-studio,
                         training-lora-image, training-unsloth]
 
@@ -154,11 +194,18 @@ profiles:
       unsloth: ["0", "3"]
     exclusive_gpus: ["0", "3"]
     vram_required_gb: 48
-    incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-4gpu, 
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-4gpu, 
                         inference-4gpu-large, dual-stack, training-lora-text, training-lora-image]
 
+  # `environment` is handed to `docker compose pull/up` for this profile only
+  # (see PROFILE_ENV_ALLOWLIST in main.py: the keys below, single digit 1-8) and
+  # feeds ${VLLM_TENSOR_PARALLEL_SIZE:-2} / ${VLLM_PIPELINE_PARALLEL_SIZE:-2}
+  # in compose.inference.yml. The compose defaults are also 2 x 2, so today
+  # this container is configured the same as inference-4gpu's vllm-4gpu: the
+  # env makes the profile's TP/PP explicit and changeable without touching
+  # compose, it does not by itself change what runs.
   inference-4gpu-large:
-    description: "Pipeline-parallel 130B+ models (all GPUs, TP=2 PP=2)"
+    description: "Same vllm-4gpu container and GPUs as inference-4gpu, with its own TP/PP env (currently 2x2); slot for 130B+ models, no embedder"
     compose_files:
       - compose.inference.yml
     services:
@@ -167,7 +214,7 @@ profiles:
       vllm-4gpu: ["0", "1", "2", "3"]
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 96
-    incompatible_with: [inference-huihui-4gpu, inference-pair-a, inference-pair-b,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
                         inference-4gpu, dual-stack, image-studio, training-lora-text, 
                         training-lora-image, training-unsloth]
     environment:

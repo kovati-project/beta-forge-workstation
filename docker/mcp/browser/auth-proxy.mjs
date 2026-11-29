@@ -1,0 +1,147 @@
+/*
+ * Authenticating reverse proxy in front of Playwright MCP (issue #164).
+ *
+ * Playwright MCP has no auth option, so this is the container's entry point:
+ * it starts Playwright MCP bound to 127.0.0.1 on an internal port (the proxy
+ * appends `--host 127.0.0.1 --port <upstream>` last, so a command line cannot
+ * override it) and listens on the public port. Every request must carry
+ * `Authorization: Bearer $MCP_AUTH_TOKEN`; anything else gets 401 before a
+ * byte reaches Playwright, which is not reachable from the Docker network.
+ *
+ *   node auth-proxy.mjs [--listen-port 3101] [--upstream-port 3102] -- <command> [args...]
+ *
+ * Fails closed: exits at startup if the token is unset or shorter than 16
+ * characters, and exits when Playwright does (the restart policy brings both
+ * back). The token is removed from the environment before the child is spawned.
+ *
+ * This is the Node twin of docker/mcp/common/bearer_auth.py (the browser image
+ * has node and no python): same rules, same 401 response. The tests in tests/
+ * run the same accept/reject cases as the python ones. Stdlib only.
+ */
+
+import { spawn } from 'node:child_process';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+
+const MIN_TOKEN_LENGTH = 16;
+const BODY = '{"error":"unauthorized"}';
+const WS = /^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g;
+
+function die(message) {
+  console.error(`mcp-browser auth proxy: ${message}`);
+  process.exit(1);
+}
+
+function parseArgs(argv) {
+  const opts = { listenPort: 3101, upstreamPort: 3102, command: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') {
+      opts.command = argv.slice(i + 1);
+      break;
+    }
+    const [flag, inline] = arg.split(/=(.*)/s);
+    const value = inline ?? argv[++i];
+    const port = Number(value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) die(`bad value for ${flag}: ${value}`);
+    if (flag === '--listen-port') opts.listenPort = port;
+    else if (flag === '--upstream-port') opts.upstreamPort = port;
+    else die(`unknown option ${flag}`);
+  }
+  if (opts.command.length === 0) die('no command given after --');
+  if (opts.listenPort === opts.upstreamPort) die('listen and upstream ports must differ');
+  return opts;
+}
+
+const digest = (value) => createHash('sha256').update(value).digest();
+
+/** Same rules as bearer_auth.BearerAuthMiddleware._authorized. */
+export function makeAuthorizer(token) {
+  const expected = digest(token);
+  return (header) => {
+    if (typeof header !== 'string') return false;
+    const space = header.indexOf(' ');
+    const scheme = space < 0 ? header : header.slice(0, space);
+    const credential = space < 0 ? '' : header.slice(space + 1);
+    if (scheme.toLowerCase() !== 'bearer') return false;
+    // Hash first: timingSafeEqual sees equal-length inputs, so neither the
+    // content nor the length of the real token is observable.
+    return timingSafeEqual(digest(credential.replace(WS, '')), expected);
+  };
+}
+
+/** The configured token, removed from `env`. Exits if it is missing or too short. */
+export function tokenFromEnv(env) {
+  const value = (env.MCP_AUTH_TOKEN ?? '').trim();
+  delete env.MCP_AUTH_TOKEN;
+  if (value.length < MIN_TOKEN_LENGTH) {
+    die(`MCP_AUTH_TOKEN is unset or shorter than ${MIN_TOKEN_LENGTH} characters; refusing to start ` +
+        'an unauthenticated MCP server (run scripts/init-secrets.sh)');
+  }
+  return value;
+}
+
+export function createProxy(authorized, upstreamPort) {
+  const server = http.createServer((req, res) => {
+    if (!authorized(req.headers.authorization)) {
+      req.resume();
+      res.writeHead(401, {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(BODY),
+        'www-authenticate': 'Bearer realm="mcp"',
+        connection: 'close',
+      });
+      res.end(BODY);
+      return;
+    }
+
+    // The upstream never sees the credential. Host is forwarded as received, so
+    // Playwright's own --allowed-hosts check (DNS rebinding) still applies.
+    const headers = { ...req.headers };
+    delete headers.authorization;
+    const upstream = http.request(
+      { host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers, agent: false },
+      (up) => {
+        res.writeHead(up.statusCode, up.statusMessage, up.headers);
+        up.pipe(res);
+        up.on('error', () => res.destroy());
+      });
+    upstream.on('error', () => {
+      if (res.headersSent) {
+        res.destroy();
+      } else {
+        const body = '{"error":"upstream unavailable"}';
+        res.writeHead(502, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+        res.end(body);
+      }
+    });
+    // A client that goes away (an SSE stream, mostly) takes its upstream request with it.
+    res.on('close', () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  // No protocol upgrades: nothing may tunnel past the auth check.
+  server.on('upgrade', (req, socket) => socket.destroy());
+  server.on('clientError', (err, socket) => socket.destroy());
+  server.requestTimeout = 0;   // SSE responses and slow tool calls are long-lived
+  return server;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const token = tokenFromEnv(process.env);
+  const [cmd, ...args] = opts.command;
+  // Appended last on purpose: the loopback bind cannot be overridden from compose.
+  const child = spawn(cmd, [...args, '--host', '127.0.0.1', '--port', String(opts.upstreamPort)],
+                      { stdio: 'inherit', env: process.env });
+  child.on('error', (err) => die(`cannot start ${cmd}: ${err.message}`));
+  child.on('exit', (code, signal) => {
+    console.error(`mcp-browser auth proxy: ${cmd} exited (${signal ?? code}), stopping`);
+    process.exit(code || 1);
+  });
+  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => child.kill(sig));
+
+  createProxy(makeAuthorizer(token), opts.upstreamPort).listen(opts.listenPort, '0.0.0.0');
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();

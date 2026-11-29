@@ -150,19 +150,15 @@ services:
     ports:
       - "9093:9093"
     volumes:
-      - ../configs/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - ../configs/prometheus/alertmanager-start.sh:/usr/local/bin/alertmanager-start.sh:ro
+      # The directory, read-only, not the single file: loadout-manager replaces
+      # alertmanager.yml by rename (PATCH /api/operations/alert-routing), and a
+      # single-file bind mount keeps showing the old inode after a rename.
+      # --config.file below still names the file; prometheus.yml and alerts.yml
+      # in the same directory are visible but unused here.
+      - ../configs/prometheus:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
-    environment:
-      # Optional external channel (ntfy, or any endpoint that accepts a POSTed
-      # webhook). Unset = log-only. A secret: for ntfy the topic name is the
-      # password. alertmanager-start.sh turns it into the receiver; see
-      # docs/runbooks/alert-notifications.md.
-      - ALERTMANAGER_EXTERNAL_WEBHOOK_URL=${ALERTMANAGER_EXTERNAL_WEBHOOK_URL:-}
-    # The script renders /tmp/alertmanager.yml from the mounted config, then
-    # execs alertmanager with the flags below (it adds --config.file itself).
-    entrypoint: ["/bin/sh", "/usr/local/bin/alertmanager-start.sh"]
     command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
       - '--storage.path=/alertmanager'
       - '--web.listen-address=:9093'
     healthcheck:

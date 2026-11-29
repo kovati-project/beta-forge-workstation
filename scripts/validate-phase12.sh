@@ -156,8 +156,8 @@ echo ""
 echo "[ ] Whisper model loading:"
 echo "    docker logs whisper | tail -20 (should see 'Model loaded')"
 echo ""
-echo "[ ] GPU0 VRAM usage:"
-echo "    nvidia-smi (large-v3 int8_float16 adds ~1.6-2.5GB on GPU0 while loaded)"
+echo "[ ] Whisper GPU VRAM usage (WHISPER_GPU, default GPU 2):"
+echo "    nvidia-smi (large-v3 int8_float16 adds ~1.6-2.5GB on that GPU while loaded)"
 echo ""
 echo "[ ] Whisper API detailed check:"
 echo "    curl -s http://localhost:9099/api/ps | jq   (loaded model; /v1/models lists HF Hub, not this)"
@@ -192,7 +192,7 @@ echo ""
 
 # ========== GPU MEMORY CHECK ==========
 echo ""
-echo "GPU memory allocation (target: GPU0 6GB for Whisper):"
+echo "GPU memory allocation (Whisper: ~2 GB on WHISPER_GPU, default GPU 2, only while its model is loaded):"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader 2>/dev/null || echo "  (nvidia-smi not available)"
 
 # ========== RESULT ==========

@@ -90,24 +90,9 @@ nvidia-smi topo -m
 Keeps the GPU initialized between workloads — eliminates cold-start latency and prevents driver state loss between container restarts.
 
 ```bash
-sudo nvidia-smi -pm 1
-
-# Make persistent across reboots
-cat <<EOF | sudo tee /etc/systemd/system/nvidia-persistence.service
-[Unit]
-Description=NVIDIA Persistence Mode
-After=multi-user.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/nvidia-smi -pm 1
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo systemctl enable --now nvidia-persistence.service
+# nvidia-persistenced with a drop-in forcing --persistence-mode (idempotent)
+bash scripts/enable-gpu-persistence.sh          # dry run
+bash scripts/enable-gpu-persistence.sh --apply
 ```
 
 ---

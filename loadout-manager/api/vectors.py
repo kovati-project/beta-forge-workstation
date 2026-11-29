@@ -1,5 +1,6 @@
 """Vector database API endpoints."""
 
+import re
 from typing import Dict, List
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -10,6 +11,9 @@ except ImportError:
     from ..config import QDRANT_URL
 
 router = APIRouter()
+
+# The collection name is interpolated into a Qdrant URL path; allow only safe names.
+_COLLECTION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 @router.get("/vectors/collections")
@@ -27,6 +31,8 @@ async def list_collections() -> Dict:
 @router.post("/vectors/search")
 async def search_vectors(collection: str, query: List[float], limit: int = 10) -> Dict:
     """Search vectors in a collection."""
+    if not _COLLECTION_RE.fullmatch(collection):
+        raise HTTPException(status_code=400, detail="invalid collection name")
     try:
         async with httpx.AsyncClient() as client:
             response = await client.post(
