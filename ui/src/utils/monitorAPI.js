@@ -72,16 +72,22 @@ export async function getTraces(params = {}) {
   }
 }
 
+// The last `lines` log lines of a service: {lines: [...]} (GET .../logs answers
+// {"logs": [...]}), plus {error} when the server refused (a container that does not
+// exist, a bad n) so the caller can say why instead of showing an empty panel.
 export async function getInitialLogs(serviceName, lines = 200) {
   try {
     const response = await fetch(
-      `/api/services/${serviceName}/logs?n=${lines}`
+      `/api/services/${encodeURIComponent(serviceName)}/logs?n=${lines}`
     );
-    if (response.ok) return await response.json();
-    return { lines: [] };
+    if (response.ok) {
+      const data = await response.json();
+      return { lines: Array.isArray(data.logs) ? data.logs : [] };
+    }
+    return { lines: [], error: await errorDetail(response, `Failed to load logs (HTTP ${response.status})`) };
   } catch (error) {
     console.error('Failed to fetch logs:', error);
-    return { lines: [] };
+    return { lines: [], error: 'Failed to load logs' };
   }
 }
 

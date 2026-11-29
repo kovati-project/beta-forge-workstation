@@ -138,10 +138,19 @@
   color: var(--text3);
 }
 
-:global(.grep-highlight) {
+.grep-highlight {
   background-color: rgba(255, 179, 71, 0.3);
   border-radius: 2px;
   padding: 0 2px;
+}
+
+.log-error {
+  background-color: var(--red-dim);
+  border: 1px solid var(--red);
+  border-radius: 2px;
+  color: var(--red);
+  font-size: 8px;
+  padding: 4px 8px;
 }
 
 .no-logs {
