@@ -202,16 +202,37 @@ async def generate_secrets() -> Dict:
         raise HTTPException(status_code=500, detail=f"Secret generation failed: {e}")
 
 
-# Unchanged by the completion flag's move: it used to be derived from the flag's
-# directory, so it is pinned here. NOTE it is not under a path compose persists
-# either; see the PR notes.
-WIREGUARD_DIR = DATA_DIR / "wireguard"
+# Under /data/loadout-manager, the one data path compose.loadout.yml persists
+# (/data itself is not mounted): a key stored beside it was lost whenever the
+# container was recreated, and the wizard then generated a new one, which
+# breaks a tunnel already configured on the jumpbox with the old public key.
+WIREGUARD_DIR = DATA_DIR / "loadout-manager" / "wireguard"
+# Where earlier versions kept the key. Still read, and copied to WIREGUARD_DIR
+# when found, so a key that is still there is not lost by updating.
+LEGACY_WIREGUARD_DIR = DATA_DIR / "wireguard"
 
 
 def _wg_key_file() -> Path:
     """The WireGuard private key lives under DATA_DIR, never in docker/.env,
     which several containers read."""
     return WIREGUARD_DIR / "private.key"
+
+
+def _legacy_wg_key_file() -> Path:
+    return LEGACY_WIREGUARD_DIR / "private.key"
+
+
+def _write_private_key(key_file: Path, privkey: str) -> None:
+    """Create ``key_file`` (0600, in a 0700 directory); never overwrites."""
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(key_file.parent, 0o700)
+    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(privkey + "\n")
+    except OSError:
+        key_file.unlink(missing_ok=True)   # no half-written key to be read later
+        raise
 
 
 def _run_wg(args: List[str], stdin: str = None) -> str:
@@ -229,17 +250,28 @@ def _run_wg(args: List[str], stdin: str = None) -> str:
 
 def _wireguard_keypair() -> tuple:
     """Reuse the stored key if there is one (a re-run must not break a tunnel
-    that is already configured on the jumpbox); otherwise create it 0600."""
+    that is already configured on the jumpbox); otherwise create it 0600.
+
+    A key found only at the old location is copied to the persisted one (the
+    old copy is left alone). If that copy fails the old key is still used and
+    the failure is logged: the wizard must not break over it.
+    """
     key_file = _wg_key_file()
     if key_file.exists():
         privkey = key_file.read_text().strip()
     else:
-        privkey = _run_wg(["genkey"])
-        key_file.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(key_file.parent, 0o700)
-        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(privkey + "\n")
+        try:
+            privkey = _legacy_wg_key_file().read_text().strip()
+        except OSError:
+            privkey = ""
+        if privkey:
+            try:
+                _write_private_key(key_file, privkey)
+            except OSError as e:
+                logger.warning("Could not copy the WireGuard key to %s: %s", key_file, e)
+        else:
+            privkey = _run_wg(["genkey"])
+            _write_private_key(key_file, privkey)
     return privkey, _run_wg(["pubkey"], stdin=privkey)
 
 

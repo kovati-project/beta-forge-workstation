@@ -485,7 +485,8 @@ def api(lm, monkeypatch, tmp_path):
     monkeypatch.setattr(setup, "SETUP_COMPLETE_FLAG",
                         tmp_path / "data" / "loadout-manager" / ".kovati-setup-complete")
     monkeypatch.setattr(setup, "LEGACY_SETUP_COMPLETE_FLAG", tmp_path / "data" / ".kovati-setup-complete")
-    monkeypatch.setattr(setup, "WIREGUARD_DIR", tmp_path / "data" / "wireguard")
+    monkeypatch.setattr(setup, "WIREGUARD_DIR", tmp_path / "data" / "loadout-manager" / "wireguard")
+    monkeypatch.setattr(setup, "LEGACY_WIREGUARD_DIR", tmp_path / "data" / "wireguard")
     monkeypatch.setattr(setup, "SETUP_RESET_FLAG",
                         tmp_path / "data" / "loadout-manager" / ".kovati-setup-reset")
 

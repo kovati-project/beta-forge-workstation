@@ -208,9 +208,20 @@ def test_unwritable_persisted_dir_does_not_break_the_old_flag_fallback(api, monk
     assert r["complete"] is True and r["source"] == "flag"
 
 
-def test_wireguard_key_did_not_move_with_the_flag(api):
-    assert api.setup._wg_key_file() == api.setup.WIREGUARD_DIR / "private.key"
-    assert api.setup.WIREGUARD_DIR != api.setup.SETUP_COMPLETE_FLAG.parent / "wireguard"
+def test_wireguard_key_default_is_on_a_path_compose_persists():
+    """#230: the key must survive a container recreate, like the flag. The
+    default is read from the source (the fixtures patch the module value)."""
+    src = (REPO / "loadout-manager" / "api" / "setup.py").read_text()
+    m = re.search(r'^WIREGUARD_DIR = DATA_DIR((?: / "[^"]+")+)$', src, re.M)
+    assert m, "WIREGUARD_DIR default not found"
+    default = Path("/data").joinpath(*re.findall(r'"([^"]+)"', m.group(1)))
+
+    compose = yaml.safe_load((REPO / "docker" / "compose.loadout.yml").read_text())
+    mounts = []
+    for v in compose["services"]["loadout-manager"]["volumes"]:
+        target = v["target"] if isinstance(v, dict) else v.split(":")[1]
+        mounts.append(Path(target))
+    assert any(mt in default.parents for mt in mounts), (default, mounts)
 
 
 @pytest.mark.parametrize("hardware, expected", [
@@ -396,6 +407,68 @@ def test_network_keeps_the_private_key_out_of_env_at_0600_and_reuses_it(api):
     assert len(genkeys()) == 1
     api.client.post("/api/setup/network", json={})
     assert len(genkeys()) == 1, "a re-run must not rotate the tunnel key"
+
+
+def _genkeys(api):
+    return [c for c in api.docker.calls if c.cmd[:2] == ["wg", "genkey"]]
+
+
+def test_network_migrates_a_key_from_the_old_location(api):
+    import stat
+    legacy = api.setup._legacy_wg_key_file()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("old-key-material\n")
+    _reply(api, "wg", stdout="pub\n")
+    assert api.client.post("/api/setup/network", json={}).status_code == 200
+    key = api.setup._wg_key_file()
+    assert key.parent != legacy.parent
+    assert key.read_text().strip() == "old-key-material"
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert stat.S_IMODE(key.parent.stat().st_mode) == 0o700
+    assert not _genkeys(api), "the existing key must be reused, not replaced"
+    assert legacy.read_text().strip() == "old-key-material", "the old copy is left in place"
+
+
+def test_network_prefers_the_persisted_key_over_the_old_one(api):
+    for f, text in ((api.setup._wg_key_file(), "new\n"), (api.setup._legacy_wg_key_file(), "old\n")):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    _reply(api, "wg", stdout="pub\n")
+    assert api.client.post("/api/setup/network", json={}).status_code == 200
+    assert api.setup._wg_key_file().read_text().strip() == "new"
+    assert not _genkeys(api)
+
+
+def test_network_generates_the_key_under_the_persisted_directory(api):
+    _reply(api, "wg", stdout="fresh\n")
+    assert api.client.post("/api/setup/network", json={}).status_code == 200
+    key = api.setup._wg_key_file()
+    assert key.read_text().strip() == "fresh"
+    assert key.parent == api.setup.SETUP_COMPLETE_FLAG.parent / "wireguard"
+    assert not api.setup._legacy_wg_key_file().exists()
+
+
+def test_network_uses_the_old_key_when_it_cannot_be_copied(api, monkeypatch):
+    legacy = api.setup._legacy_wg_key_file()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("old-key-material\n")
+    # a plain file where the persisted directory should be: mkdir fails
+    api.setup._wg_key_file().parent.parent.mkdir(parents=True, exist_ok=True)
+    api.setup._wg_key_file().parent.write_text("not a directory")
+    _reply(api, "wg", stdout="pub\n")
+    r = api.client.post("/api/setup/network", json={})
+    assert r.status_code == 200, r.text
+    assert not _genkeys(api)
+
+
+def test_network_ignores_an_empty_old_key_file(api):
+    legacy = api.setup._legacy_wg_key_file()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("")
+    _reply(api, "wg", stdout="fresh\n")
+    assert api.client.post("/api/setup/network", json={}).status_code == 200
+    assert len(_genkeys(api)) == 1
+    assert api.setup._wg_key_file().read_text().strip() == "fresh"
 
 
 # ── provision / validate ────────────────────────────────────────────────────
