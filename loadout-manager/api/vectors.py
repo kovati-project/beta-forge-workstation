@@ -1,7 +1,9 @@
 """Vector database API endpoints."""
 
+import asyncio
 import re
 from typing import Dict, List
+from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, HTTPException
 
@@ -16,14 +18,58 @@ router = APIRouter()
 _COLLECTION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def _vector_size(vectors):
+    """The vector dimension from a collection's `config.params.vectors`, or None.
+
+    Qdrant reports either one unnamed config ({size, distance}) or a mapping of
+    named configs ({"text": {size, distance}, ...}). With several named vectors of
+    different sizes there is no single dimension, so that is unknown too.
+    """
+    if not isinstance(vectors, dict):
+        return None
+    if "size" in vectors:
+        size = vectors["size"]
+        return size if isinstance(size, int) else None
+    sizes = {v.get("size") for v in vectors.values() if isinstance(v, dict)}
+    only = next(iter(sizes)) if len(sizes) == 1 else None
+    return only if isinstance(only, int) else None
+
+
+async def _collection_summary(client: httpx.AsyncClient, name: str) -> Dict:
+    """{name, count, dimension} for one collection; count/dimension are None when
+    Qdrant's collection info cannot be read (the list itself still worked)."""
+    summary = {"name": name, "count": None, "dimension": None}
+    if not name.strip("."):  # "." / ".." would be resolved out of the URL path
+        return summary
+    try:
+        response = await client.get(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
+        response.raise_for_status()
+        info = response.json().get("result") or {}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return summary
+    count = info.get("points_count")
+    summary["count"] = count if isinstance(count, int) else None
+    params = (info.get("config") or {}).get("params") or {}
+    summary["dimension"] = _vector_size(params.get("vectors"))
+    return summary
+
+
 @router.get("/vectors/collections")
 async def list_collections() -> Dict:
-    """List all Qdrant collections."""
+    """List the Qdrant collections as {"collections": [{name, count, dimension}]}.
+
+    count (points) and dimension (vector size) come from each collection's info and
+    are null when that cannot be read. Disk size is not in Qdrant's collection info,
+    so it is not reported.
+    """
     try:
         async with httpx.AsyncClient() as client:
             response = await client.get(f"{QDRANT_URL}/collections")
             response.raise_for_status()
-            return response.json()
+            listed = (response.json().get("result") or {}).get("collections") or []
+            names = [c["name"] for c in listed if isinstance(c, dict) and isinstance(c.get("name"), str)]
+            return {"collections": list(await asyncio.gather(
+                *(_collection_summary(client, name) for name in names)))}
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Qdrant unavailable: {e}")
 

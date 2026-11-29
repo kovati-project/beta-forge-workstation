@@ -433,7 +433,14 @@ export const storageDetail = (type, name) => ({
   meta: { object_count: 1 },
 });
 
-export const vectorCollections = () => ({ result: { collections: [{ name: 'docs' }, { name: 'code' }] }, status: 'ok', time: 0.001 });
+// api/vectors.py normalises Qdrant's answer: count (points) and dimension (vector size)
+// are null when the collection's info could not be read.
+export const vectorCollections = () => ({
+  collections: [
+    { name: 'docs', count: 18234, dimension: 768 },
+    { name: 'code', count: null, dimension: null },
+  ],
+});
 
 // api/backup.py: MANIFEST-derived runs; the second one ran with skips.
 export const backupHistory = () => ({

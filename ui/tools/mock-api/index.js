@@ -116,7 +116,7 @@ const ROUTES = [
   ['GET', '/api/storage/list', () => ({ files: [{ name: 'train.jsonl', size: 1288490188, is_dir: false, modified: 1763632800 }], path: '/data/datasets/text/formatted' }),
     () => ({ files: [], path: '/data/datasets/text/formatted' })],
   ['GET', '/api/storage/preview', (r) => ({ path: r.query.get('path'), lines: ['{"text": "hello"}'], total_lines: 1 })],
-  ['GET', '/api/vectors/collections', () => d.vectorCollections(), () => ({ result: { collections: [] }, status: 'ok', time: 0.001 })],
+  ['GET', '/api/vectors/collections', () => d.vectorCollections(), () => ({ collections: [] })],
 
   // backups (api/backup.py) and the Operations alias
   ['GET', '/api/backup/config', () => d.backupConfig(), () => d.backupConfigNoTimer()],
