@@ -40,14 +40,17 @@ class RotationError(Exception):
     pass
 
 
-async def _run(argv: List[str], stdin: Optional[str] = None) -> Tuple[int, str]:
-    """Run a command, return (exit code, combined output). Never raises."""
+async def _run(argv: List[str], stdin: Optional[str] = None,
+               env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+    """Run a command, return (exit code, combined output). Never raises.
+    ``env`` replaces the process environment when given (None inherits)."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            env=env,
         )
     except OSError as e:
         return 127, str(e)
@@ -92,7 +95,8 @@ async def _recreate_if_running(compose_file: str, service: str,
         return {"service": service, "status": "error", "detail": out[-500:]}
     if not out:
         return {"service": service, "status": "not running"}
-    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service])
+    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service],
+                         env=active_profile_env())
     if rc != 0:
         logger.error("recreate %s failed: %s", service, out[-500:])
         return {"service": service, "status": "error", "detail": out[-500:]}
@@ -172,6 +176,17 @@ def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
 def _main():
     import main  # late: main imports this package
     return main
+
+
+def active_profile_env() -> Optional[Dict[str, str]]:
+    """The active loadout profile's compose environment (see
+    main.active_profile_compose_env), so a recreate keeps its TP/PP settings.
+    None when there is nothing to apply."""
+    try:
+        return _main().active_profile_compose_env()
+    except Exception as e:
+        logger.warning("Could not resolve the active profile's environment: %s", e)
+        return None
 
 
 def _claim_rotation():

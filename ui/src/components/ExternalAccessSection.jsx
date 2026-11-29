@@ -5,7 +5,7 @@ import './ExternalAccessSection.css';
 
 export function ExternalAccessSection() {
   const [routes, setRoutes] = useState([]);
-  const [caddyStatus, setCaddyStatus] = useState('running');
+  const [caddyStatus, setCaddyStatus] = useState('unknown');
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(null);
   const [warnings, setWarnings] = useState({});
@@ -18,7 +18,7 @@ export function ExternalAccessSection() {
     setLoading(true);
     const data = await getNetworkRoutes();
     setRoutes(data.routes || []);
-    setCaddyStatus(data.caddy_status || 'running');
+    setCaddyStatus(data.caddy_status || 'unknown');  // never assume it is running
     setLoading(false);
   };
 
@@ -55,7 +55,7 @@ export function ExternalAccessSection() {
       <div className="caddy-status">
         <span>Caddy reverse proxy:</span>
         <div className="status-indicator">
-          <DotStatus status={caddyStatus} />
+          <DotStatus status={caddyStatus === 'running' ? 'green' : caddyStatus === 'unknown' ? 'gray' : 'red'} />
           <span>{caddyStatus}</span>
         </div>
       </div>

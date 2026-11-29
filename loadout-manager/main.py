@@ -124,6 +124,83 @@ def _compose(compose_file: str) -> List[str]:
     return secrets_api._compose(compose_file.split("/")[-1])
 
 
+# Profile `environment:` keys that reach `docker compose`, each with the
+# pattern its whole value must match. They are interpolated into compose
+# files (compose.inference.yml puts them inside vllm-4gpu's `command`), so an
+# unchecked value could add vLLM flags and an unchecked key could override any
+# ${VAR} the stacks read, secrets included. Add a key here only together with
+# the ${KEY:-default} it feeds in a compose file.
+PROFILE_ENV_ALLOWLIST = {
+    "VLLM_TENSOR_PARALLEL_SIZE": re.compile(r"[1-8]"),
+    "VLLM_PIPELINE_PARALLEL_SIZE": re.compile(r"[1-8]"),
+}
+
+
+def validate_profile_env(profile_name: str, raw) -> Dict[str, str]:
+    """A profile's `environment:` mapping, checked and normalised to str values.
+
+    Raises ValueError for anything but a mapping of allowlisted keys to values
+    that match that key's pattern. Absent or empty means no overrides.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Profile '{profile_name}': environment must be a mapping, "
+                         f"got {type(raw).__name__}")
+    env: Dict[str, str] = {}
+    for key, value in raw.items():
+        pattern = PROFILE_ENV_ALLOWLIST.get(key) if isinstance(key, str) else None
+        if pattern is None:
+            raise ValueError(f"Profile '{profile_name}': environment key {str(key)[:60]!r} is "
+                             f"not allowed (allowed: {', '.join(sorted(PROFILE_ENV_ALLOWLIST))})")
+        # bool is an int subclass; `true` must not become "True".
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError(f"Profile '{profile_name}': {key} must be a string or integer, "
+                             f"got {type(value).__name__}")
+        text = str(value)
+        if not pattern.fullmatch(text):
+            raise ValueError(f"Profile '{profile_name}': {key}={text[:40]!r} does not match "
+                             f"{pattern.pattern}")
+        env[key] = text
+    return env
+
+
+def _profile_compose_env(profile_name: str, profile: Dict) -> Optional[Dict[str, str]]:
+    """Process environment for this profile's `docker compose` calls, or None.
+
+    None (subprocess inherits as-is) when the profile sets nothing, so those
+    profiles run exactly as before. Otherwise the manager's own environment
+    plus the validated overrides. Process env outranks --env-file in compose
+    interpolation, so the profile wins over docker/.env.
+    """
+    overrides = validate_profile_env(profile_name, profile.get("environment"))
+    if not overrides:
+        return None
+    logger.info(f"Profile '{profile_name}' compose environment: {overrides}")
+    return {**os.environ, **overrides}
+
+
+def active_profile_compose_env() -> Optional[Dict[str, str]]:
+    """The running profile's compose environment, for every compose call that
+    can (re)create one of its containers outside do_switch: a single-service
+    start (api/services.py), a secret rotation's force-recreate (api/secrets.py)
+    and a stack image update (api/stack.py). Without it those would bring
+    vllm-4gpu up with the compose defaults instead of the profile's TP/PP.
+
+    None when no profile is active or it sets nothing. An invalid or unreadable
+    profile also yields None (logged): a bad profiles.yaml must not break an
+    unrelated recreate, and do_switch refuses such a profile anyway."""
+    name = state["active_profile"]
+    if not name:
+        return None
+    try:
+        profile = load_profiles().get(name)
+        return _profile_compose_env(name, profile) if isinstance(profile, dict) else None
+    except Exception as e:
+        logger.warning(f"Not applying profile environment for '{name}': {e}")
+        return None
+
+
 def _start_plan(profile_name: str, profile: Dict) -> List[tuple]:
     """[(compose_file, [services])] for a profile: one `up` per compose file.
 
@@ -266,7 +343,19 @@ def reconcile_state() -> None:
 def load_builtin_profiles() -> Dict:
     """The built-in loadouts in profiles.yaml (read-only, shipped with the repo)."""
     with open(CONFIG_PATH) as f:
-        return yaml.safe_load(f)["profiles"]
+        profiles = yaml.safe_load(f)["profiles"]
+    # Normalise each profile's `environment:` (unquoted 4 -> "4").
+    #
+    # One bad profile must not take every other profile (and the startup
+    # reconcile) down with it. It is logged, left as written, and refused when
+    # someone tries to activate it (validate_activation, and do_switch again).
+    for name, profile in profiles.items():
+        if isinstance(profile, dict) and "environment" in profile:
+            try:
+                profile["environment"] = validate_profile_env(name, profile["environment"])
+            except ValueError as e:
+                logger.error(f"Invalid profile environment, '{name}' cannot be activated: {e}")
+    return profiles
 
 
 def load_profiles() -> Dict:
@@ -593,6 +682,10 @@ def validate_activation(profile_name: str, profiles: Dict,
     event loop while the gate itself (which looks at ``state``) still runs with
     no await between it and the claim. Without ``telemetry`` it is read here,
     synchronously, which is only appropriate from a worker thread or a test."""
+    try:
+        validate_profile_env(profile_name, profiles[profile_name].get("environment"))
+    except ValueError as e:
+        return f"Profile '{profile_name}' has an invalid environment and cannot be activated: {e}"
     reason = _check_incompatibility(profile_name, profiles)
     if reason:
         return reason
@@ -668,6 +761,9 @@ async def do_switch(profile_name: str):
 
         try:
             plan = _start_plan(profile_name, profile)
+            # Validated again here: this is where the values reach compose,
+            # and `profile` need not have come through load_profiles().
+            compose_env = _profile_compose_env(profile_name, profile)
         except Exception as e:
             raise _SwitchAborted(f"Cannot plan '{profile_name}': {type(e).__name__}: {e}")
 
@@ -681,7 +777,8 @@ async def do_switch(profile_name: str):
                 pulled = await _run_blocking(
                     _compose(cf) + ["pull", "--policy", "missing", "--ignore-buildable",
                                     "--quiet"] + svcs,
-                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S)
+                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S,
+                    env=compose_env)
                 if pulled.returncode != 0:
                     logger.warning(f"Pre-pull for {cf} failed (exit {pulled.returncode}): "
                                    f"{(pulled.stderr or '').strip()[:200]}")
@@ -723,7 +820,8 @@ async def do_switch(profile_name: str):
                     # separate projects now, and teardown already emptied them.
                     result = await _run_blocking(
                         _compose(cf) + ["up", "-d"] + svcs,
-                        capture_output=True, text=True, timeout=UP_TIMEOUT_S)
+                        capture_output=True, text=True, timeout=UP_TIMEOUT_S,
+                        env=compose_env)
                     if result.returncode != 0:
                         raise RuntimeError(f"Docker compose failed for {cf}: "
                                            f"{(result.stderr or '').strip()[:500]}")
