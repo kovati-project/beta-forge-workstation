@@ -1,7 +1,7 @@
 """
 FR-11 (#126): /api/services/{name}/start|stop must respect the loadout gates and
 find containers by exact name.
-FR-12 (#127): DELETE /api/storage/file may only touch datasets/outputs/checkpoints
+FR-12 (#127): DELETE /api/storage/file may only touch datasets/outputs
 and never a directory a running container has mounted.
 
 Nothing here talks to Docker: the services module gets a fake client whose
@@ -488,7 +488,7 @@ def delete(api, path):
 
 
 @pytest.mark.parametrize("path", ["datasets/text/a.jsonl", "outputs/comfyui/o.png",
-                                  "checkpoints/axolotl/ck.bin", "datasets/images"])
+                                  "datasets/images"])
 def test_allowlisted_roots_are_deletable(api, data, path):
     assert delete(api, path).status_code == 200
     assert not (data.root / path).exists()
@@ -500,7 +500,7 @@ def test_absolute_path_form_used_by_the_ui_works(api, data):
 
 @pytest.mark.parametrize("path", [
     "models/vllm/qwen", "models/vllm/qwen/model.safetensors", "models/vllm",
-    "models/hf-cache", "models", "loadout-manager/api_keys.json",
+    "models/hf-cache", "models", "checkpoints/axolotl/ck.bin", "checkpoints/axolotl", "loadout-manager/api_keys.json",
     "loadout-manager/state.json", "loadout-manager", "backups/run1/dump.sql", "backups/run1",
     "nonexistent/thing"])
 def test_everything_outside_the_allowlist_is_refused(api, data, path):

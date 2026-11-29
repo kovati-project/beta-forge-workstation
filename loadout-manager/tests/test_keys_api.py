@@ -162,3 +162,64 @@ def test_overlapping_operations_do_not_lose_updates(lm, keys, monkeypatch, other
         assert "fresh" in stored
     else:
         assert "victim" not in stored
+
+
+# ── verify_api_key: throttled, non-fatal last_used writes (#136) ─────────────
+
+def _stored_key(lm, keys):
+    return _generate(lm, "svc").json()["key"]
+
+
+def test_verify_throttles_last_used_writes(lm, keys, monkeypatch):
+    key = _stored_key(lm, keys)
+    saves = []
+    real_save = keys._save_keys
+    monkeypatch.setattr(keys, "_save_keys", lambda s: (saves.append(1), real_save(s)))
+    monkeypatch.setattr(keys, "TOUCH_INTERVAL_SECONDS", 3600.0)
+    for _ in range(5):
+        assert keys.verify_api_key(key) == "svc"
+    assert len(saves) == 1
+    assert json.loads(keys.path.read_text())["svc"]["last_used"] is not None
+
+
+def test_verify_writes_again_after_the_interval(lm, keys, monkeypatch):
+    key = _stored_key(lm, keys)
+    monkeypatch.setattr(keys, "TOUCH_INTERVAL_SECONDS", 0.0)
+    saves = []
+    real_save = keys._save_keys
+    monkeypatch.setattr(keys, "_save_keys", lambda s: (saves.append(1), real_save(s)))
+    keys.verify_api_key(key)
+    keys.verify_api_key(key)
+    assert len(saves) == 2
+
+
+def test_verify_survives_an_unwritable_store(lm, keys, monkeypatch):
+    key = _stored_key(lm, keys)
+
+    def readonly(store):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(keys, "_save_keys", readonly)
+    assert keys.verify_api_key(key) == "svc"
+    assert keys.verify_api_key("nk_wrong") is None
+
+
+def test_unwritable_store_is_not_retried_on_every_request(lm, keys, monkeypatch):
+    key = _stored_key(lm, keys)
+    attempts = []
+
+    def readonly(store):
+        attempts.append(1)
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(keys, "_save_keys", readonly)
+    monkeypatch.setattr(keys, "TOUCH_INTERVAL_SECONDS", 3600.0)
+    for _ in range(4):
+        assert keys.verify_api_key(key) == "svc"
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("raw,expected", [("30", 30.0), ("abc", 60.0), ("", 60.0), ("-5", 0.0)])
+def test_malformed_touch_interval_does_not_crash_import(keys, monkeypatch, raw, expected):
+    monkeypatch.setenv("API_KEYS_TOUCH_INTERVAL", raw)
+    assert keys._touch_interval() == expected
