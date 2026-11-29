@@ -6,8 +6,24 @@ import {
   runBackupNow,
   deleteBackup,
 } from '../utils/settingsAPI';
+import { backupState } from '../utils/backupStatus';
 import { Unavailable } from './Unavailable';
 import './BackupsSection.css';
+
+function BackupStatus({ backup, short = false }) {
+  const st = backupState(backup);
+  const cls = st.kind === 'success' ? 'status-ok' : st.kind === 'skipped' ? 'status-warn' : 'status-fail';
+  const label = short && st.kind === 'success' ? 'ok' : st.label;
+  return <span className={cls} title={st.title}>{st.icon} {label}</span>;
+}
+
+function SkippedList({ items }) {
+  return (
+    <ul className="skipped-list">
+      {items.map((item) => <li key={item}>{item}</li>)}
+    </ul>
+  );
+}
 
 export function BackupsSection({ isAppliance }) {
   const [config, setConfig] = useState(null);
@@ -115,17 +131,19 @@ export function BackupsSection({ isAppliance }) {
             {config.last_backup ? (
               <>
                 {config.last_backup.date} · {config.last_backup.size} ·{' '}
-                {config.last_backup.status === 'success' ? (
-                  <span className="status-ok">✓ success</span>
-                ) : (
-                  <span className="status-fail">✗ {config.last_backup.status}</span>
-                )}
+                <BackupStatus backup={config.last_backup} />
               </>
             ) : (
               'Never'
             )}
           </span>
         </div>
+        {config.last_backup?.skipped?.length > 0 && (
+          <div className="config-row">
+            <span className="label">Skipped:</span>
+            <SkippedList items={config.last_backup.skipped} />
+          </div>
+        )}
 
         <div className="config-row">
           <span className="label">Schedule:</span>
@@ -210,14 +228,12 @@ export function BackupsSection({ isAppliance }) {
               </tr>
             ) : (
               history.map((backup) => (
-                <tr key={backup.id} className={backup.status === 'fail' ? 'fail' : ''}>
+                <tr key={backup.id} className={backupState(backup).kind === 'fail' ? 'fail' : ''}>
                   <td className="date">{backup.date}</td>
                   <td className="size">{backup.size}</td>
-                  <td
-                    className={`status status-${backup.status}`}
-                    title={backup.failed?.length ? `Failed: ${backup.failed.join(', ')}` : undefined}
-                  >
-                    {backup.status === 'success' ? '✓ ok' : `✗ ${backup.status}`}
+                  <td className={`status status-${backupState(backup).kind}`}>
+                    <BackupStatus backup={backup} short />
+                    {backup.skipped?.length > 0 && <SkippedList items={backup.skipped} />}
                   </td>
                   <td className="actions">
                     <button

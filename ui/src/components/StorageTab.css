@@ -263,6 +263,7 @@
 
 .success { color: var(--green); }
 .failed  { color: var(--red); }
+.skipped { color: var(--amber); }
 
 .loading {
   text-align: center;

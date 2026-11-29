@@ -1,0 +1,28 @@
+/* Whisper notice (what a switch did to whisper-stt) */
+
+.whisper-notice {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  font-size: 11px;
+  word-break: break-word;
+}
+
+.whisper-notice-info {
+  background-color: var(--cyan-dim);
+  border-color: var(--cyan);
+  color: var(--text);
+}
+
+.whisper-notice-warn {
+  background-color: var(--amber-dim);
+  border-color: var(--amber);
+  color: var(--text);
+}
+
+.whisper-notice-detail {
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--text3);
+}
