@@ -195,6 +195,11 @@ curl -X POST http://localhost:8800/activate/inference-pair-a
 curl http://localhost:8800/status
 ```
 
+The API controls Docker on the host. Turn on `LOADOUT_REQUIRE_AUTH=true` and
+create an API key (then add `-H "X-API-Key: nk_..."` to the writes above); see
+[docs/security-api-access.md](docs/security-api-access.md) for the lockout-safe
+steps, roles and CSRF rules.
+
 | Profile | GPUs | Use case |
 |---|---|---|
 | `inference-4gpu` | all | **Default.** Qwen3.8-27B (coding + chat) + embeddings |

@@ -156,7 +156,7 @@ done
 
 # 6. Activate default inference profile
 log_step "Activating default inference profile (Qwen3.8-27B on vLLM, all 4 GPUs)..."
-curl -sX POST http://localhost:8800/activate/inference-4gpu || {
+curl -sX POST ${LOADOUT_API_KEY:+-H "X-API-Key: $LOADOUT_API_KEY"} http://localhost:8800/activate/inference-4gpu || {
     log_error "Failed to activate default profile"
 }
 sleep 8  # vLLM keeps loading in the background; clients retry until it is up
