@@ -181,6 +181,18 @@ MANAGED_SECRETS = {
         "db_roles": [], "recreate": [("compose.storage.yml", "langfuse")], "rotate": None},
     "WEBUI_SECRET_KEY": {
         "db_roles": [], "recreate": [("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_AUTH_TOKEN": {
+        # Bearer token for the four MCP servers (#138, #164). loadout-manager
+        # reads it from the mounted docker/.env on every probe, so it is not a
+        # consumer here (recreating the container that runs this API would
+        # also kill the rotation request). Clients configured by hand, such as
+        # an Open WebUI External Tools connection, must be updated by hand.
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-fetch"),
+                     ("compose.agentic.yml", "mcp-code-exec"),
+                     ("compose.agentic.yml", "mcp-filesystem"),
+                     ("compose.agentic.yml", "mcp-browser"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
     "AUTHENTIK_SECRET_KEY": {
         "db_roles": [], "recreate": [],
         "rotate": "Authentik must keep the secret key it was installed with."},

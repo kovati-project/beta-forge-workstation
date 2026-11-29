@@ -164,8 +164,9 @@ independent of vLLM.
 
 Not started on purpose: `langfuse` (has been failing for 5 weeks, a separate issue),
 `dify-web`, the MCP servers (#93 fixes them; start them with
-`dcp ai-agentic compose.agentic.yml up -d --no-deps mcp-fetch mcp-filesystem mcp-browser`
-when wanted), and `kohya`.
+`dcp ai-agentic compose.agentic.yml up -d --build --no-deps mcp-fetch mcp-filesystem mcp-browser`
+when wanted; all four MCP servers need `MCP_AUTH_TOKEN` in `docker/.env` first,
+`bash scripts/init-secrets.sh --ensure-mcp-token`, #138, #164; none is published on the host), and `kohya`.
 
 ## 7. Loadout manager (UI build + image)
 

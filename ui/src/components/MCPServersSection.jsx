@@ -4,6 +4,10 @@ import { DotStatus } from './DotStatus';
 import { Btn } from './Btn';
 import './MCPServersSection.css';
 
+// None of the four is published on the host (#138, #164): they are reachable by
+// container name on the ai-workstation network, with `Authorization: Bearer
+// <MCP_AUTH_TOKEN>` from docker/.env. The token itself is never put in the UI
+// or in exported files.
 const MCP_SERVERS = [
   {
     name: 'mcp-filesystem',
@@ -49,13 +53,13 @@ export function MCPServersSection() {
     setLoading(false);
   };
 
-  const getConnectionString = (server) => {
-    const host = window.location.hostname;
-    return JSON.stringify({
-      type: 'streamable_http',
-      url: `http://${host}:${server.port}/mcp`,
-    });
-  };
+  const getServerEntry = (server) => ({
+    type: 'streamable_http',
+    url: `http://${server.name}:${server.port}/mcp`,
+    headers: { Authorization: 'Bearer <MCP_AUTH_TOKEN from docker/.env>' },
+  });
+
+  const getConnectionString = (server) => JSON.stringify(getServerEntry(server));
 
   const handleCopyConnection = async (server) => {
     try {
@@ -121,11 +125,7 @@ export function MCPServersSection() {
     MCP_SERVERS.forEach((server) => {
       const svc = services[server.name];
       if (svc?.status === 'running') {
-        const host = window.location.hostname;
-        config.mcpServers[`kovati-${server.name.split('-').slice(1).join('-')}`] = {
-          type: 'streamable_http',
-          url: `http://${host}:${server.port}/mcp`,
-        };
+        config.mcpServers[`kovati-${server.name.split('-').slice(1).join('-')}`] = getServerEntry(server);
       }
     });
 
