@@ -39,6 +39,7 @@ jobs:
   backup-restore-cycle:
     name: backup -> restore cycle (real docker, scratch volumes)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       # Real daemon; creates and removes only brc-test-* volumes (#59).

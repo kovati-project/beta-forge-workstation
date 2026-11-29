@@ -21,7 +21,8 @@
 #                        are archived, each as <volume-name>.tar.gz; no compose
 #                        volume lookup, service dirs, Postgres dumps, configs,
 #                        MinIO sync or old-run pruning. Needs mode 'volumes'.
-#                        Used by scripts/tests/test-backup-restore-cycle.sh.
+#                        Used by scripts/tests/test-backup-restore-cycle.sh, which
+#                        must also set BACKUP_TEST_HOOK=brc-test (else exit 2).
 
 set -Eeuo pipefail
 
@@ -76,6 +77,12 @@ case "$BACKUP_MODE" in
         exit 2
         ;;
 esac
+# A partial backup that exits 0 is dangerous if the variable leaks into the
+# timer's environment, so the hook only works together with an explicit marker.
+if [ -n "${BACKUP_ONLY_VOLUMES:-}" ] && [ "${BACKUP_TEST_HOOK:-}" != "brc-test" ]; then
+    log_error "BACKUP_ONLY_VOLUMES is a test-only hook and also needs BACKUP_TEST_HOOK=brc-test; refusing to run a partial backup"
+    exit 2
+fi
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ] && [ "$BACKUP_MODE" != "volumes" ]; then
     log_error "BACKUP_ONLY_VOLUMES needs mode 'volumes', got '$BACKUP_MODE'"
     exit 2

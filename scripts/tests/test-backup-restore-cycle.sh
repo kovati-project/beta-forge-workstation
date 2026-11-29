@@ -9,6 +9,13 @@
 #    with <volume-name> swapped for a second throwaway volume
 # 4. diffs content and metadata of both volumes
 #
+# Scope: this proves that tar-volume archives and the MANIFEST restore commands
+# round-trip content and metadata. It deliberately bypasses (BACKUP_ONLY_VOLUMES)
+# compose-name volume resolution, service directories and their tar excludes,
+# the Postgres dumps and the MinIO sync, so it says nothing about those and no
+# database dump is restored here; they are covered by the stubbed
+# scripts/tests/test-backup.sh only.
+#
 # Only resources this script creates (brc-test-<random> volumes, one mktemp dir)
 # are ever touched; everything is removed by an EXIT trap. Needs docker + alpine.
 # Usage: bash scripts/tests/test-backup-restore-cycle.sh
@@ -90,7 +97,8 @@ BACKUP_LOG="$WORK/backup.log"
 # DATA_ROOT points at our empty temp dir as a second guard: nothing outside it
 # can be a source even if BACKUP_ONLY_VOLUMES were ignored.
 if ! DATA_ROOT="$WORK/data" BACKUP_ROOT="$WORK/backups" BACKUP_MIN_FREE_GB=0 \
-     BACKUP_ONLY_VOLUMES="$SRC_VOL" bash "$BACKUP_SH" volumes >"$BACKUP_LOG" 2>&1; then
+     BACKUP_TEST_HOOK=brc-test BACKUP_ONLY_VOLUMES="$SRC_VOL" \
+     bash "$BACKUP_SH" volumes >"$BACKUP_LOG" 2>&1; then
     cat "$BACKUP_LOG" >&2
     die "backup.sh failed"
 fi
@@ -120,13 +128,16 @@ done
 CREATED_VOLS+=("$DST_VOL")   # registered before the manifest step creates it
 (
     # The steps mount "$(pwd)" as /source, so they run from the run directory.
-    cd "$RUN_DIR"
+    # This subshell is on the left of `||`, so errexit is OFF inside it: every
+    # command that can fail is checked explicitly, otherwise a failed restore
+    # step would only surface later as a misleading content diff.
+    cd "$RUN_DIR" || die "cannot cd to $RUN_DIR"
     for step in "${STEPS[@]}"; do
         cmd="${step//<volume-name>/$DST_VOL}"
         cmd="${cmd//<file>/${ARCHIVE%.tar.gz}}"
         case "$cmd" in *"<"*">"*) die "unsubstituted placeholder left in: $cmd" ;; esac
         echo "  \$ $cmd"
-        eval "$cmd"
+        eval "$cmd" || die "MANIFEST restore step failed: $cmd"
     done
 ) || die "MANIFEST restore steps failed"
 
