@@ -429,6 +429,27 @@ def test_network_migrates_a_key_from_the_old_location(api):
     assert legacy.read_text().strip() == "old-key-material", "the old copy is left in place"
 
 
+def test_startup_copies_the_old_key_without_the_wizard(api):
+    legacy = api.setup._legacy_wg_key_file()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("old-key-material\n")
+    assert api.setup.migrate_wireguard_key() is True
+    assert api.setup._wg_key_file().read_text().strip() == "old-key-material"
+    assert api.setup.migrate_wireguard_key() is False      # nothing left to do
+    assert not _genkeys(api)
+
+
+def test_startup_migration_never_raises_or_generates(api):
+    assert api.setup.migrate_wireguard_key() is False       # no key anywhere
+    legacy = api.setup._legacy_wg_key_file()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("old\n")
+    api.setup._wg_key_file().parent.parent.mkdir(parents=True, exist_ok=True)
+    api.setup._wg_key_file().parent.write_text("not a directory")
+    assert api.setup.migrate_wireguard_key() is False       # unwritable: logged, not raised
+    assert not _genkeys(api) and not api.setup._wg_key_file().exists()
+
+
 def test_network_prefers_the_persisted_key_over_the_old_one(api):
     for f, text in ((api.setup._wg_key_file(), "new\n"), (api.setup._legacy_wg_key_file(), "old\n")):
         f.parent.mkdir(parents=True, exist_ok=True)

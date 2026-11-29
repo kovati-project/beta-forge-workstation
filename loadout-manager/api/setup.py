@@ -248,6 +248,31 @@ def _run_wg(args: List[str], stdin: str = None) -> str:
     return out
 
 
+def migrate_wireguard_key() -> bool:
+    """Copy a key found only at the old location to the persisted one.
+
+    Never raises and never generates or overwrites anything; the old copy is
+    left in place. Returns True if a key was copied. Called at startup too, so
+    a key that is still in the running container is saved before the container
+    is next recreated, not only when somebody next runs the wizard's network step.
+    """
+    key_file = _wg_key_file()
+    try:
+        if key_file.exists():
+            return False
+        privkey = _legacy_wg_key_file().read_text().strip()
+        if not privkey:
+            return False
+        _write_private_key(key_file, privkey)
+        logger.info("Copied the WireGuard key to %s", key_file)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        logger.warning("Could not copy the WireGuard key to %s: %s", key_file, e)
+        return False
+
+
 def _wireguard_keypair() -> tuple:
     """Reuse the stored key if there is one (a re-run must not break a tunnel
     that is already configured on the jumpbox); otherwise create it 0600.
@@ -257,6 +282,7 @@ def _wireguard_keypair() -> tuple:
     the failure is logged: the wizard must not break over it.
     """
     key_file = _wg_key_file()
+    migrate_wireguard_key()
     if key_file.exists():
         privkey = key_file.read_text().strip()
     else:
@@ -264,12 +290,7 @@ def _wireguard_keypair() -> tuple:
             privkey = _legacy_wg_key_file().read_text().strip()
         except OSError:
             privkey = ""
-        if privkey:
-            try:
-                _write_private_key(key_file, privkey)
-            except OSError as e:
-                logger.warning("Could not copy the WireGuard key to %s: %s", key_file, e)
-        else:
+        if not privkey:
             privkey = _run_wg(["genkey"])
             _write_private_key(key_file, privkey)
     return privkey, _run_wg(["pubkey"], stdin=privkey)
