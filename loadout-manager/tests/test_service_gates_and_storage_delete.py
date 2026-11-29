@@ -19,12 +19,15 @@ import yaml
 # ── fakes ────────────────────────────────────────────────────────────────────
 
 class FakeContainer:
-    def __init__(self, name, status="running", mounts=(), cid=None):
+    def __init__(self, name, status="running", mounts=(), cid=None, ro_mounts=()):
         self.name = name
         self.id = cid or (name.lstrip("/").encode().hex() + "0" * 64)[:64]
         self.status = status
-        self.attrs = {"Mounts": [{"Type": "bind", "Source": str(s), "Destination": "/x"}
-                                 for s in mounts],
+        # Engine API mount entries carry RW (false for ":ro").
+        self.attrs = {"Mounts": [{"Type": "bind", "Source": str(s), "Destination": "/x", "RW": True}
+                                 for s in mounts]
+                                + [{"Type": "bind", "Source": str(s), "Destination": "/x", "RW": False}
+                                   for s in ro_mounts],
                       "State": {"StartedAt": "2026-01-01T00:00:00Z"},
                       # #165: images are reported by the reference the container started with
                       "Config": {"Image": f"img/{name.lstrip('/')}:1"}}
@@ -119,7 +122,7 @@ def test_start_vllm_huihui_does_not_touch_the_coder(lm, svc):
 
 
 def test_stop_vllm_huihui_coder_does_not_touch_the_base(lm, svc):
-    lm.make_active("inference-huihui-4gpu")
+    lm.make_active("inference-huihui-coder-4gpu")
     base = FakeContainer("vllm-huihui")
     coder = FakeContainer("vllm-huihui-coder")
     svc.install(base, coder)
@@ -247,12 +250,130 @@ def test_gpu_stop_outside_the_active_profile_is_refused(lm, svc):
     assert c.stopped == 0
 
 
-def test_gpu_service_without_a_profile_entry_is_refused_via_compose(lm, svc):
-    """whisper is in no profile; its compose service reserves GPU 0."""
+# whisper-stt is in no profile; loadout-manager controls it directly: stop is
+# always allowed, start needs room for its footprint on its GPU (config
+# GPU_ASSIGNMENT["whisper-stt"], services.VRAM_GATED_SERVICES).
+
+def _whisper_gpu():
+    import config
+    return config.GPU_ASSIGNMENT["whisper-stt"][0]
+
+
+def _free(lm, gpu, free_gb):
+    levels = [24.0] * 4
+    levels[gpu] = free_gb
+    lm.set_free(levels)
+
+
+def test_whisper_stop_is_allowed_with_no_active_profile(lm, svc):
+    c = FakeContainer("whisper")
+    svc.install(c)
+    assert stop(svc.api, "whisper-stt").status_code == 200
+    assert c.stopped == 1
+    assert lm.state["switching"] is False
+
+
+def test_whisper_stop_is_allowed_whatever_the_loadout_and_vram(lm, svc):
+    lm.make_active("inference-4gpu")
+    _free(lm, _whisper_gpu(), 0.1)
+    c = FakeContainer("whisper")
+    svc.install(c)
+    assert stop(svc.api, "whisper-stt").status_code == 200
+    assert c.stopped == 1
+
+
+def test_whisper_stop_is_allowed_while_a_switch_runs(lm, svc):
+    lm.state["switching"] = True
+    c = FakeContainer("whisper")
+    svc.install(c)
+    assert stop(svc.api, "whisper-stt").status_code == 200
+    assert lm.state["switching"] is True            # not released by a call that never held it
+
+
+@pytest.mark.parametrize("active", [None, "inference-pair-a", "inference-4gpu"])
+def test_whisper_start_is_allowed_when_its_gpu_has_room(lm, svc, active):
+    if active:
+        lm.make_active(active)
+    _free(lm, _whisper_gpu(), 3.5)                  # what 0.82 vLLM leaves
+    c = FakeContainer("whisper", "exited")
+    svc.install(c)
+    r = start(svc.api, "whisper-stt")
+    assert r.status_code == 200, r.text
+    assert c.started == 1
+    assert lm.state["switching"] is False
+    assert lm.state["active_profile"] == active
+
+
+def test_whisper_start_is_refused_when_its_gpu_is_full(lm, svc):
+    _free(lm, _whisper_gpu(), 1.0)
+    c = FakeContainer("whisper", "exited")
+    svc.install(c)
+    r = start(svc.api, "whisper-stt")
+    assert r.status_code == 409, r.text
+    assert f"GPU{_whisper_gpu()}" in r.json()["detail"]
+    assert "/activate" in r.json()["detail"]
+    assert c.started == 0
+    assert lm.state["switching"] is False
+
+
+def test_whisper_start_only_looks_at_its_own_gpu(lm, svc):
+    gpu = _whisper_gpu()
+    lm.set_free([0.0 if i != gpu else 10.0 for i in range(4)])
+    c = FakeContainer("whisper", "exited")
+    svc.install(c)
+    assert start(svc.api, "whisper-stt").status_code == 200
+
+
+def test_whisper_start_fails_closed_without_telemetry(lm, svc):
+    lm.telemetry_down()
+    c = FakeContainer("whisper", "exited")
+    svc.install(c)
+    r = start(svc.api, "whisper-stt")
+    assert r.status_code == 409 and "telemetry" in r.json()["detail"]
+    assert c.started == 0
+    assert lm.state["switching"] is False
+
+
+def test_whisper_start_is_refused_while_a_switch_runs(lm, svc):
+    lm.state["switching"] = True
     c = FakeContainer("whisper", "exited")
     svc.install(c)
     assert start(svc.api, "whisper-stt").status_code == 409
     assert c.started == 0
+    assert lm.state["switching"] is True
+
+
+def test_whisper_start_of_a_running_container_is_not_refused_for_its_own_vram(lm, svc):
+    _free(lm, _whisper_gpu(), 0.5)                  # whisper itself holds the rest
+    c = FakeContainer("whisper", "running")
+    svc.install(c)
+    assert start(svc.api, "whisper-stt").status_code == 200
+    assert lm.state["switching"] is False
+
+
+def test_whisper_start_holds_the_switch_slot_and_releases_it_on_failure(lm, svc):
+    seen = []
+    c = FakeContainer("whisper", "exited")
+    real_start = c.start
+    c.start = lambda: (seen.append(lm.state["switching"]), real_start())[1]
+    svc.install(c)
+    assert start(svc.api, "whisper-stt").status_code == 200
+    assert seen == [True] and lm.state["switching"] is False
+
+    c2 = FakeContainer("whisper", "exited")
+    c2.fail_start = RuntimeError("boom")
+    svc.install(c2)
+    assert start(svc.api, "whisper-stt").status_code == 500
+    assert lm.state["switching"] is False
+
+
+def test_whisper_footprint_is_overridable_and_validated(monkeypatch, svc):
+    assert svc.mod._env_gb("WHISPER_VRAM_GB_TEST", 2.0) == 2.0
+    monkeypatch.setenv("WHISPER_VRAM_GB_TEST", "4.5")
+    assert svc.mod._env_gb("WHISPER_VRAM_GB_TEST", 2.0) == 4.5
+    for bad in ("abc", "0", "-1"):
+        monkeypatch.setenv("WHISPER_VRAM_GB_TEST", bad)
+        assert svc.mod._env_gb("WHISPER_VRAM_GB_TEST", 2.0) == 2.0
 
 
 def test_restart_of_an_active_profile_member_is_allowed(lm, svc):
@@ -476,6 +597,28 @@ def test_this_container_and_host_wide_mounts_do_not_block(api, data):
            FakeContainer("cadvisor", mounts=["/"]),
            FakeContainer("node-exporter", mounts=["/proc", "/"]))
     assert delete(api, "datasets/text/a.jsonl").status_code == 200
+
+
+def test_read_only_mounts_do_not_block(api, data):
+    """mcp-filesystem mounts /data/datasets and /data/outputs :ro."""
+    mounts(data, FakeContainer("mcp-filesystem",
+                               ro_mounts=[data.root / "datasets", data.root / "outputs"]))
+    assert delete(api, "datasets/text/a.jsonl").status_code == 200
+
+
+def test_read_only_mount_does_not_hide_a_writable_one(api, data):
+    mounts(data,
+           FakeContainer("mcp-filesystem", ro_mounts=[data.root / "datasets"]),
+           FakeContainer("axolotl", mounts=[data.root / "datasets/text"]))
+    r = delete(api, "datasets/text/a.jsonl")
+    assert r.status_code == 409 and "axolotl" in r.json()["detail"]
+
+
+def test_mount_without_rw_flag_counts_as_writable(api, data):
+    c = FakeContainer("axolotl")
+    c.attrs["Mounts"] = [{"Type": "bind", "Source": str(data.root / "datasets/text"), "Destination": "/x"}]
+    mounts(data, c)
+    assert delete(api, "datasets/text/a.jsonl").status_code == 409
 
 
 def test_whole_datasets_mount_blocks_while_it_runs(api, data):
