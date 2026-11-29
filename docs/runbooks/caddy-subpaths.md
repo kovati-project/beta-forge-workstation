@@ -199,7 +199,9 @@ simply do not work until steps 1 and 2.
    `n8n`, `dify-web`, `dify-api` (`compose.agentic.yml`), `jupyterlab` and `label-studio`
    (`compose.training.yml`), `minio` and `langfuse` (`compose.storage.yml`). Recreating
    `jupyterlab` stops running notebook kernels. Label Studio keeps its data (named volume);
-   `openhands` needs no recreate (nothing in its config changed). The third round (Langfuse
+   `openhands` (`compose.codegen.yml`) does need a recreate: its port is now bound to
+   `127.0.0.1:3003` (#192), which only takes effect when the container is recreated. Afterwards
+   check from another machine that `:3003` is refused. The third round (Langfuse
    `/api/public`, n8n's `/rest/sentry.js`) is Caddy-only, plus one thing for Label Studio: it
    now starts from a pinned image tag, so **before** recreating it compare with what runs
    today: `docker inspect --format '{{.Config.Image}} {{.Image}}' label-studio`, then
