@@ -44,8 +44,7 @@ export const adminAPI = {
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Create user: ${res.status}`);
+      throw new Error(await errorDetail(res, `Create user: ${res.status}`));
     }
     return res.json();
   },
@@ -57,8 +56,7 @@ export const adminAPI = {
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Update user: ${res.status}`);
+      throw new Error(await errorDetail(res, `Update user: ${res.status}`));
     }
     return res.json();
   },
@@ -66,8 +64,7 @@ export const adminAPI = {
   async deleteUser(userId) {
     const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Delete user: ${res.status}`);
+      throw new Error(await errorDetail(res, `Delete user: ${res.status}`));
     }
     return res.json();
   },
@@ -100,8 +97,7 @@ export const adminAPI = {
   async generateKey(name) {
     const res = await fetch(`/api/keys/generate?name=${encodeURIComponent(name)}`, { method: 'POST' });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Generate key: ${res.status}`);
+      throw new Error(await errorDetail(res, `Generate key: ${res.status}`));
     }
     return res.json();
   },
@@ -109,8 +105,7 @@ export const adminAPI = {
   async deleteKey(name) {
     const res = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Delete key: ${res.status}`);
+      throw new Error(await errorDetail(res, `Delete key: ${res.status}`));
     }
     return res.json();
   },

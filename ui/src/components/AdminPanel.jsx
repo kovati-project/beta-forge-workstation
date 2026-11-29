@@ -4,6 +4,7 @@
 
 import { useState, useEffect } from 'react';
 import { adminAPI } from '../utils/adminAPI';
+import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
 import './AdminPanel.css';
 
@@ -19,13 +20,6 @@ const AUTHENTIK_STATES = {
 
 // Every section loads on its own: one that fails (a 401 with enforcement on, Authentik
 // down, no token) shows "unavailable: <reason>" and leaves the others alone.
-const settle = (promise) => promise.then(
-  (value) => ({ value }),
-  (err) => ({ reason: err.message || String(err) })
-);
-// Why a settled section has no data: its request failed, or the API said available: false.
-const reasonOf = (result) => result.reason
-  ?? (result.value?.available === false ? (result.value.reason || 'unavailable') : null);
 
 /** Checkbox list of Authentik groups; `selected` and onChange use group names. */
 function GroupPicker({ groups, groupsReason, selected, onChange }) {
