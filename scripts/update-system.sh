@@ -128,10 +128,14 @@ cmd_driver() {
     curl -sX POST http://localhost:8800/stop || log_warn "Loadout Manager not reachable"
     sleep 5
     
-    # Stop inference services
+    # Stop inference and training services. --profile '*' reaches the services
+    # behind profiles (vLLM, Kohya ...), which a plain `down` leaves running.
+    # Failures are shown; the driver install carries on (the reboot ends them).
     log_step "Stopping inference services..."
-    docker compose -f ./docker/compose.inference.yml down || true
-    docker compose -f ./docker/compose.training.yml down 2>/dev/null || true
+    for stack in inference training; do
+        docker compose -f "./docker/compose.$stack.yml" --profile '*' down \
+            || log_warn "compose.$stack.yml: down failed (see above); GPU services may still be running"
+    done
     sleep 3
     
     # Update driver
@@ -182,8 +186,11 @@ cmd_images() {
         fi
     done
     
-    log_step "Images pulled. To apply updates, restart services:"
-    echo "  docker compose -f docker/compose.inference.yml up -d --force-recreate"
+    log_step "Images pulled. Running containers keep their old image until recreated:"
+    echo "  GPU services (vLLM, training, studio): re-activate the loadout (reloads its models)"
+    echo "    curl -X POST http://localhost:8800/activate/<active-profile>"
+    echo "  Other stacks: docker compose -f docker/compose.<stack>.yml up -d <service>"
+    echo "  (a bare \`up -d\` on compose.inference.yml starts nothing: its services are profiled)"
     
     # Cleanup old images
     log_step "Cleaning up old images..."

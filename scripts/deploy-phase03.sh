@@ -101,16 +101,38 @@ done
 if [[ ${#to_start[@]} -gt 0 ]]; then
     docker compose -f "$REPO_ROOT/docker/compose.inference.yml" up -d "${to_start[@]}"
 fi
+# Fail the deploy when a model never loads (#134): a "complete" Phase 03 with
+# nothing serving made Phase 05 and every later phase fail in confusing ways.
+# Timeouts (seconds) can be shortened, e.g. PHASE03_MODEL_TIMEOUT=60 on a retry.
+MODEL_TIMEOUT="${PHASE03_MODEL_TIMEOUT:-900}"
+EMBED_TIMEOUT="${PHASE03_EMBED_TIMEOUT:-300}"
+# wait_for_models <port> <seconds> <interval>: 0 once /v1/models answers.
+wait_for_models() {
+    local port="$1" limit="$2" step="$3" waited=0
+    until curl -sf --max-time 5 "http://localhost:$port/v1/models" &>/dev/null; do
+        (( waited >= limit )) && return 1
+        sleep "$step"
+        waited=$(( waited + step ))
+    done
+}
 echo "  Waiting for model load (first start also compiles CUDA graphs; 3–10 min)..."
-if timeout 900 bash -c 'until curl -sf http://localhost:8002/v1/models &>/dev/null; do sleep 10; done'; then
+LOAD_FAILED=0
+if wait_for_models 8002 "$MODEL_TIMEOUT" 10; then
     echo "  ✓ vllm-4gpu ready on :8002"
 else
-    echo "  ⚠  Not ready after 15 min — check: docker logs -f vllm-4gpu"
+    echo "  ✗ vllm-4gpu is not serving after ${MODEL_TIMEOUT}s. Check: docker logs -f vllm-4gpu" >&2
+    LOAD_FAILED=1
 fi
-if timeout 300 bash -c 'until curl -sf http://localhost:8003/v1/models &>/dev/null; do sleep 5; done'; then
+if wait_for_models 8003 "$EMBED_TIMEOUT" 5; then
     echo "  ✓ vllm-embed ready on :8003"
 else
-    echo "  ⚠  vllm-embed not ready — check: docker logs -f vllm-embed"
+    echo "  ✗ vllm-embed is not serving after ${EMBED_TIMEOUT}s. Check: docker logs -f vllm-embed" >&2
+    LOAD_FAILED=1
+fi
+if (( LOAD_FAILED )); then
+    echo "" >&2
+    echo "=== Phase 03 FAILED: a model did not load (the containers are left running) ===" >&2
+    exit 1
 fi
 
 echo ""

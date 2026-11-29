@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Shared helper: retire a stale N8N_ENCRYPTION_KEY line in docker/.env WITHOUT
+# deleting n8n's own key file (#134).
+#
+# n8n keeps the key that encrypts every stored credential in
+# /data/n8n/config ({"encryptionKey": "..."}). docker/.env no longer carries
+# the key (compose.agentic.yml does not pass it), so a leftover line there is
+# only noise. start-all.sh and update.sh used to drop that line and then
+# `rm -f /data/n8n/config`, which throws away the only copy of the key that
+# the credentials in the n8n database were encrypted with.
+#
+# This function never touches the config file. It only removes the .env line,
+# and only when the config file holds a key (so the key is not lost):
+#   config key present, same as the env value  -> line removed
+#   config key present, different from the env -> line removed, loudly: n8n
+#       itself refuses a mismatch, and the config file is what it created
+#       first, so it is the one the credentials use. The old value is kept in
+#       the .env backup.
+#   config missing, unreadable or without a key -> line KEPT: the env value
+#       may be the only copy of the key.
+# Whenever the line is removed, docker/.env is first copied to
+# docker/.env.bak-<timestamp> (mode 600).
+#
+# Env: N8N_CONFIG_FILE (default /data/n8n/config)
+# Usage: source "$REPO_ROOT/scripts/lib/n8n-key.sh"
+#        n8n_retire_env_key "$REPO_ROOT/docker/.env"
+# Prints notices on stdout/stderr; always returns 0 (never aborts the caller).
+
+n8n_retire_env_key() {
+    local env_file="$1" cfg="${N8N_CONFIG_FILE:-/data/n8n/config}"
+    local env_key cfg_key backup
+
+    grep -q "^N8N_ENCRYPTION_KEY=" "$env_file" 2>/dev/null || return 0
+
+    env_key=$(grep "^N8N_ENCRYPTION_KEY=" "$env_file" | tail -n1 | cut -d= -f2-)
+    env_key="${env_key%$'\r'}"; env_key="${env_key#\"}"; env_key="${env_key%\"}"
+
+    cfg_key=""
+    if [[ -r "$cfg" ]]; then
+        cfg_key=$(sed -n 's/.*"encryptionKey"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | head -n1)
+    fi
+
+    if [[ -z "$cfg_key" ]]; then
+        echo "[!] N8N_ENCRYPTION_KEY is in $env_file but $cfg is missing, unreadable or has no key." >&2
+        echo "    Keeping the .env line (it may be the only copy of the key) and NOT touching $cfg." >&2
+        return 0
+    fi
+
+    backup="$env_file.bak-$(date +%Y%m%d-%H%M%S)"
+    if ! ( umask 077; cp -p "$env_file" "$backup" && chmod 600 "$backup" ) 2>/dev/null; then
+        echo "[!] Could not back up $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
+        return 0
+    fi
+    sed -i '/^N8N_ENCRYPTION_KEY=/d' "$env_file"
+
+    if [[ "$cfg_key" == "$env_key" ]]; then
+        echo "Removed N8N_ENCRYPTION_KEY from $env_file (n8n keeps the same key in $cfg; backup: $backup)"
+    else
+        echo "[!] Removed N8N_ENCRYPTION_KEY from $env_file, but it DIFFERS from the key in $cfg." >&2
+        echo "    n8n keeps using the key in $cfg (untouched). The old value is in $backup." >&2
+        echo "    If saved credentials fail to decrypt, they were made with the old value." >&2
+    fi
+    return 0
+}
