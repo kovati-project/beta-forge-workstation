@@ -13,7 +13,8 @@
 #                         repo-root paths, pull errors surfaced (#169); every
 #                         docker/compose.*.yml is in the "all" list (#181)
 #   update-system.sh      check: a failing `pull --dry-run` is shown and exits
-#                         non-zero (#181)
+#                         non-zero (#181); every stack is dry-run, profiles on,
+#                         and one failing stack does not stop the rest (#188)
 #   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
 #
@@ -576,13 +577,18 @@ echo "update-system.sh check"
 run_in "$WORK/elsewhere" '' update-system.sh check
 check "check: exits 0 when the dry-run pull works"           rc_is 0
 check "check: does not report a failure"                     bash -c '! grep -Eqi "check failed|incomplete" "$0" "$1"' "$WORK/out" "$WORK/err"
-check "check: dry-runs the inference file by absolute path"  log_has "compose -f $REPO/docker/compose.inference.yml pull --dry-run"
+for f in $COMPOSE_FILES; do
+    check "check: dry-runs $f by absolute path, profiles on" log_has "compose -f $REPO/docker/$f --profile \\* pull --dry-run"
+done
+check "check: the inference file is no longer the only one"  bash -c '[ "$(grep -c "pull --dry-run" "$0")" -gt 1 ]' "$STUB_DOCKER_LOG"
 check "check: no stderr redirect hides a compose error"      bash -c '! grep -E "pull --dry-run.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
 
 run_in "$WORK/elsewhere" '' update-system.sh check STUB_FAIL_PULL="compose.inference.yml"
 check "check: a failing pull exits non-zero"                 rc_nonzero
 check "check: shows the compose error"                       err_has 'stub: pull failed for compose.inference.yml'
 check "check: says the image check failed"                   err_has 'Image update check failed for docker/compose.inference.yml'
+check "check: the other stacks were still checked"           log_has "compose -f $REPO/docker/compose.voice.yml --profile \\* pull --dry-run"
+check "check: only the failing stack is reported"            bash -c '[ "$(grep -c "Image update check failed" "$0")" = 1 ]' "$WORK/err"
 check "check: says the check is incomplete"                  err_has 'Update check incomplete'
 check "check: no longer calls a hard failure a network blip" bash -c '! grep -q "requires network" "$0" "$1"' "$WORK/out" "$WORK/err"
 check "check: the other sections still ran"                  out_has 'Python Packages'

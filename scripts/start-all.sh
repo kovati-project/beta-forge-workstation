@@ -257,7 +257,15 @@ fi
 start_service "Web UI (Open WebUI, SearXNG)" "compose.webui.yml" || exit 1
 log_step "Starting agentic services (n8n, MCP servers)..."
 # --force-recreate on n8n ensures the volume binding change (named→bind) takes effect
-$COMPOSE -f "$BASE/compose.agentic.yml" up -d --force-recreate n8n mcp-filesystem mcp-fetch mcp-browser || echo "Agentic services failed (optional)"
+# A failure here is reported and makes the final exit non-zero (#188), but the
+# remaining stacks are still started: n8n and the MCP servers are not a
+# prerequisite of the web UI, codegen or voice.
+if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d --force-recreate n8n mcp-filesystem mcp-fetch mcp-browser; then
+    log_error "Agentic services (n8n, MCP servers) failed to start; continuing with the other stacks"
+    log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
+    AGENTIC_FAILED=1
+    START_FAILED=1
+fi
 log_step "Starting code generation services (OpenHands)..."
 $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
 sleep 3
@@ -297,6 +305,7 @@ fi
 echo ""
 log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
+    [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
     log_error "Startup finished with errors (see above)."
     exit 1
 fi

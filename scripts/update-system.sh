@@ -21,6 +21,22 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 
+# Every compose stack, in start order. Shared by `images` and `check`.
+COMPOSE_FILES=(
+    "docker/compose.storage.yml"
+    "docker/compose.monitoring.yml"
+    "docker/compose.auth.yml"
+    "docker/compose.caddy.yml"
+    "docker/compose.loadout.yml"
+    "docker/compose.inference.yml"
+    "docker/compose.training.yml"
+    "docker/compose.studio.yml"
+    "docker/compose.webui.yml"
+    "docker/compose.agentic.yml"
+    "docker/compose.codegen.yml"
+    "docker/compose.voice.yml"
+)
+
 # Show usage
 show_usage() {
     cat <<EOF
@@ -38,7 +54,7 @@ ${YELLOW}Commands:${NC}
                          --all-profiles pulls every image, GPU ones included.
   model-add <REPO> [NAME]  Download a Hugging Face model for vLLM
   model-remove <NAME>      Remove a vLLM model directory
-  check                  Check for available updates
+  check                  Check for available updates (driver, and images of every stack)
   help                   Show this message
 
 ${YELLOW}Examples:${NC}
@@ -86,16 +102,28 @@ cmd_check() {
     
     # Pull latest manifests without pulling the images. A compose/registry error
     # is shown (not hidden) and makes the command exit non-zero (#181).
-    local compose_file="docker/compose.inference.yml" pull_out
-    if pull_out=$(docker compose -f "$REPO_ROOT/$compose_file" pull --dry-run 2>&1); then
-        grep -E "^Pulling|Image|already|up to date" <<< "$pull_out" \
-            || echo "  (no image status reported for $compose_file)"
-    else
-        log_error "Image update check failed for $compose_file (docker compose pull --dry-run):"
-        sed 's/^/  /' <<< "$pull_out" >&2
-        log_error "Is the Docker daemon running and the registry reachable?"
-        failed=1
-    fi
+    # Every stack is checked (#188). Their GPU services sit behind compose
+    # profiles, so each file is run with --profile '*': a plain dry-run of
+    # compose.inference.yml covered nothing. A dry run only reads manifests, so
+    # the GPU images are not downloaded. One failing stack does not stop the rest.
+    local compose_file pull_out
+    for compose_file in "${COMPOSE_FILES[@]}"; do
+        if [ ! -f "$REPO_ROOT/$compose_file" ]; then
+            log_warn "  $compose_file not found, skipping"
+            continue
+        fi
+        echo "  $compose_file"
+        # --ignore-buildable: locally built images (minio) have nothing to pull
+        if pull_out=$(docker compose -f "$REPO_ROOT/$compose_file" --profile '*' pull --dry-run --ignore-buildable 2>&1); then
+            grep -E "^Pulling|Image|already|up to date" <<< "$pull_out" \
+                || echo "  (no image status reported for $compose_file)"
+        else
+            log_error "Image update check failed for $compose_file (docker compose pull --dry-run):"
+            sed 's/^/  /' <<< "$pull_out" >&2
+            log_error "Is the Docker daemon running and the registry reachable?"
+            failed=1
+        fi
+    done
     
     # Python packages
     echo ""
@@ -240,20 +268,7 @@ cmd_images() {
     # Determine which compose files to update
     local files=()
     if [ -z "$target" ] || [ "$target" = "all" ]; then
-        files=(
-            "docker/compose.storage.yml"
-            "docker/compose.monitoring.yml"
-            "docker/compose.auth.yml"
-            "docker/compose.caddy.yml"
-            "docker/compose.loadout.yml"
-            "docker/compose.inference.yml"
-            "docker/compose.training.yml"
-            "docker/compose.studio.yml"
-            "docker/compose.webui.yml"
-            "docker/compose.agentic.yml"
-            "docker/compose.codegen.yml"
-            "docker/compose.voice.yml"
-        )
+        files=("${COMPOSE_FILES[@]}")
     else
         files=("docker/$target")
     fi

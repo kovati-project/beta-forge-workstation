@@ -37,7 +37,10 @@ check() { # check <description> <command...>
 # ── a throwaway repo with copies of the real scripts and compose files ────────
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/data/models/vllm/qwen3.8-27b-fp8"
-cp "$REAL_ROOT"/scripts/update.sh "$REAL_ROOT"/scripts/start-all.sh "$REAL_ROOT"/scripts/deploy-phase07.sh "$REPO/scripts/"
+cp "$REAL_ROOT"/scripts/update.sh "$REAL_ROOT"/scripts/start-all.sh "$REAL_ROOT"/scripts/deploy-phase07.sh "$REAL_ROOT"/scripts/deploy-phase05.sh "$REPO/scripts/"
+# deploy-phase05 uses an existing SearXNG settings file as is (no template here).
+mkdir -p "$REPO/configs/searxng"
+echo "server: {}" > "$REPO/configs/searxng/settings.yml"
 # The real init-secrets.sh, run only as `--ensure-mcp-token` against the temp
 # repo's docker/.env (REPO_ROOT comes from its own location, so it cannot reach
 # the host's secrets).
@@ -163,20 +166,25 @@ case "$url" in
     [ -n "$want_code" ] && printf '%s' "$code" ;;
   *:8002/v1/models|*:8003/v1/models)
     port=${url##*:}; port=${port%%/*}
-    [[ " ${STUB_MODELS_FAIL:-} " == *" $port "* ]] && exit 22 ;;
+    [[ " ${STUB_MODELS_FAIL:-} " == *" $port "* ]] && exit 22
+    # what deploy-phase05.sh greps for
+    echo '{"data":[{"id":"qwen3.8-27b"},{"id":"nomic-embed-text"}]}' ;;
   *) : ;;
 esac
 exit 0
 EOF
 
-# git stub: HEAD moves on the second rev-parse; diff lists STUB_CHANGED.
+# git stub: HEAD moves on the second rev-parse (STUB_NO_PULL=1: it does not, as
+# after a manual `git pull`); diff lists STUB_CHANGED; STUB_CATFILE_FAIL=1 makes
+# `cat-file -e` fail (a recorded commit that is gone).
 cat > "$STUB/git" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   rev-parse)
     if [ "$2" = "--short" ]; then echo "${3:0:7}"; exit 0; fi
     n=$(cat "$STUB_GIT_N" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_GIT_N"
-    [ "$n" = 0 ] && echo aaaaaaa1111 || echo bbbbbbb2222 ;;
+    if [ -n "${STUB_NO_PULL:-}" ] || [ "$n" != 0 ]; then echo bbbbbbb2222; else echo aaaaaaa1111; fi ;;
+  cat-file) [ -z "${STUB_CATFILE_FAIL:-}" ] ;;
   diff) for f in ${STUB_CHANGED:-}; do echo "$f"; done ;;
   log) echo "bbbbbbb stub commit" ;;
   *) exit 0 ;;
@@ -200,12 +208,17 @@ export STUB_TOKEN_LOG="$WORK/token.log" STUB_ENV_FILE="$REPO/docker/.env"
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
 # The scripts only ever touch n8n's key file through this path (never the host's).
 export N8N_CONFIG_FILE="$WORK/n8n-config"
+# update.sh's record of the last applied commit (#188); run() clears it unless
+# KEEP_STATE is set, so a test starts from "never ran" by default.
+export UPDATE_STATE_FILE="$WORK/last-applied-commit"
+KEEP_STATE=
 RC=0
 # run <script> [VAR=value ...]: run the copied script with a clean log set.
 run() {
     local script=$1
     shift
     : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; rm -f "$STUB_GIT_N"
+    [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE"
     RC=0
     env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/$script" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
 }
@@ -324,6 +337,47 @@ stacks_saw_token() { [ -s "$STUB_TOKEN_LOG" ] && ! grep -q '^token:0' "$STUB_TOK
 env_unchanged() { cmp -s "$REPO/docker/.env" "$WORK/env.before"; }
 touched_stack() { positional up | grep -Eq "^$1\|" || positional pull | grep -Eq "^$1\|"; }
 export -f touched_stack
+
+# ── update.sh retries a failed run (#188) ─────────────────────────────────────
+# The recorded commit is the last one applied without a failure. After a failed
+# run (and a manual `git pull`, which makes BEFORE == AFTER) the next run still
+# applies the changes; once it succeeds, the one after that has nothing to do.
+echo "update.sh retry after a failed run"
+state_is() { [ "$(cat "$UPDATE_STATE_FILE" 2>/dev/null)" = "$1" ]; }
+no_compose_calls() { ! [ -s "$STUB_COMPOSE_LOG" ]; }
+export -f no_compose_calls
+run update.sh STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.webui.yml"
+check "failed run: exits non-zero"                         rc_nonzero
+check "failed run: not recorded as applied (start recorded)" state_is aaaaaaa1111
+check "failed run: says it will be retried"                out_has 'retries these changes'
+KEEP_STATE=1
+run update.sh STUB_NO_PULL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.webui.yml"
+check "retry that fails again: still non-zero"             rc_nonzero
+check "retry that fails again: still tried the stack"      up_names '^compose.webui.yml\|'
+check "retry that fails again: the old record is kept"     state_is aaaaaaa1111
+run update.sh STUB_NO_PULL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "after a manual pull: not 'Already up to date'"      bash -c '! grep -q "Already up to date" "$WORK/out"'
+check "after a manual pull: the failed stack is retried"   up_names '^compose.webui.yml\|'
+check "after a manual pull: says the last run did not finish" out_has 'did not finish cleanly'
+check "retry succeeded: exits 0"                           rc_is 0
+check "retry succeeded: HEAD is recorded as applied"       state_is bbbbbbb2222
+run update.sh STUB_NO_PULL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "recorded: now 'Already up to date'"                 out_has 'Already up to date'
+check "recorded: no compose call at all"                   no_compose_calls
+check "recorded: exits 0"                                  rc_is 0
+# A normal pull-and-apply records HEAD; a vanished record is ignored.
+KEEP_STATE=
+run update.sh STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "success: HEAD is recorded as applied"               state_is bbbbbbb2222
+printf 'deadbeef\n' > "$UPDATE_STATE_FILE"
+KEEP_STATE=1
+run update.sh STUB_NO_PULL=1 STUB_CATFILE_FAIL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "record not in the repo: warned and ignored"         out_has 'not in this repository'
+check "record not in the repo: nothing to do"              no_compose_calls
+KEEP_STATE=
+run update.sh STUB_NO_PULL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "no record and no new commits: nothing to do"        no_compose_calls
+check "no record and no new commits: records HEAD"         state_is bbbbbbb2222
 
 echo "update.sh MCP_AUTH_TOKEN"
 CHANGED_MCP="docker/compose.agentic.yml docker/compose.webui.yml docker/compose.storage.yml"
@@ -489,6 +543,38 @@ check "token cannot be generated: no stack is touched"     bash -c '! [ -s "$STU
 seed_env
 
 # ── deploy-phase03.sh ─────────────────────────────────────────────────────────
+echo "start-all.sh agentic failure (#188)"
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.agentic.yml"
+check "agentic up fails: final exit is non-zero"           rc_nonzero
+check "agentic up fails: reported on stderr"               err_has 'Agentic services .* failed to start'
+check "agentic up fails: says the stack is not running"    err_has 'agentic stack .* is NOT running'
+check "agentic up fails: the web UI stack was started"     up_names '^compose.webui.yml\|'
+check "agentic up fails: codegen was still started"        up_names '^compose.codegen.yml\|'
+check "agentic up fails: voice was still started"          up_names '^compose.voice.yml\|.*piper'
+check "agentic up fails: the run still completed"          out_has 'Startup Complete'
+run start-all.sh STUB_STATUS_JSON="$NONE"
+check "agentic up works: exits 0"                          rc_is 0
+
+echo "deploy-phase05.sh MCP_AUTH_TOKEN (#188)"
+mcp_env 'FOO=1\n'
+run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
+check "no token in docker/.env: deploy exits 0"            rc_is 0
+check "no token: one is generated"                         token_generated
+check "no token: the other keys are untouched"             grep -q '^FOO=1$' "$REPO/docker/.env"
+check "no token: open-webui's stack is brought up"         up_names '^compose.webui.yml\|'
+check "no token: it was there when the stack came up"      stacks_saw_token
+seed_env
+run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
+check "token present: it is not rotated"                   token_kept
+check "token present: exits 0"                             rc_is 0
+rm -f "$REPO/docker/.env"
+run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
+check "no docker/.env: exits non-zero"                     rc_nonzero
+check "no docker/.env: the error names MCP_AUTH_TOKEN"     err_has 'MCP_AUTH_TOKEN is missing'
+check "no docker/.env: open-webui is not started"          bash -c '! touched_stack compose.webui.yml'
+seed_env
+
 echo "deploy-phase03.sh"
 run deploy-phase03.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
     STUB_RUNNING="vllm-huihui vllm-huihui-coder vllm-embed"
