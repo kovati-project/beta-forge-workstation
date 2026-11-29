@@ -3,6 +3,8 @@
  * Wrapper for system operations and maintenance endpoints
  */
 
+import { withBase } from './basePath.js';
+
 export const operationsAPI = {
   async getHealth() {
     const res = await fetch('/api/operations/health');
@@ -57,7 +59,7 @@ export const operationsAPI = {
   },
 
   async getLogs(service = null, limit = 50) {
-    const url = new URL('/api/operations/logs', window.location.origin);
+    const url = new URL(withBase('/api/operations/logs'), window.location.origin);
     if (service) url.searchParams.set('service', service);
     url.searchParams.set('limit', limit);
 

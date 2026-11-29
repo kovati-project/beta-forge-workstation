@@ -4,6 +4,7 @@
 
 import { useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
+import { withBase } from '../../utils/basePath';
 
 export default function Step7Handoff({ profile }) {
   useEffect(() => {
@@ -60,7 +61,7 @@ export default function Step7Handoff({ profile }) {
           <button 
             className="btn-primary btn-large"
             onClick={() => {
-              window.location.href = '/#/dashboard';
+              window.location.href = withBase('/#/dashboard');
             }}
           >
             Go to Dashboard →
