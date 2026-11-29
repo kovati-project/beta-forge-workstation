@@ -70,6 +70,7 @@ These need the admin role on top of authentication: `/api/admin/*`,
   `GET /api/setup/status` stays open, the UI asks it before anyone signs in),
 * `POST /api/stack/update` and `POST /api/stack/rollback/*`,
 * `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`,
+* `DELETE /api/vectors/collections/{name}` (drops a Qdrant collection and its points),
 * `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
   today, gated before they are wired to Authentik),
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (backend
@@ -91,6 +92,34 @@ authentication for every `/api/setup` path there.
 `/api/keys*` and `/api/config*` are in the admin set because a non-admin who
 could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
 otherwise escalate.
+
+### Assistant backend URL (`/api/assistant/test`, `PUT /api/assistant/config`)
+
+`POST /api/assistant/test` sends one `GET <base_url>/models` from inside the
+loadout-manager container and returns the status or the error text. With
+enforcement on it is admin-only (above). With enforcement off, which is the
+default, anyone who can reach the API can call it, exactly as they can `PUT` the
+backend URL and then chat. So the URL is restricted the same way on both routes,
+and a URL the test refuses cannot be saved either:
+
+* only `http` and `https`;
+* link-local addresses (`169.254.0.0/16`, `fe80::/10`, which is where cloud
+  instance-metadata services live), the metadata addresses `169.254.169.254`,
+  `fd00:ec2::254` and `100.100.100.200`, the names `metadata.google.internal`,
+  `metadata` and `instance-data`, and multicast/broadcast are refused (422). The
+  check covers literals in any form the OS accepts (`2852039166`, `0xa9fea9fe`,
+  IPv4-mapped IPv6) and names that resolve to such an address;
+* loopback, private (RFC 1918), shared (`100.64.0.0/10`) and public addresses
+  stay allowed: a model server is normally on this machine (`localhost`,
+  `host.docker.internal`, a managed container) or the LAN;
+* redirects are not followed;
+* the stored API key is only sent to the stored URL (#140).
+
+What this does not do: it is not an allowlist, so with enforcement off the probe
+can still tell whether a LAN host/port answers (open vs refused vs timeout).
+Turn enforcement on (`LOADOUT_REQUIRE_AUTH=true`) to limit the route to admins.
+The check resolves the name once before the request; a DNS record that changes
+between the check and the request is not covered.
 
 ### API key scopes
 

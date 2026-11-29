@@ -492,8 +492,6 @@ export const authUsers = () => ({
 });
 export const authUsersNoToken = () => ({ available: false, reason: 'AUTHENTIK_TOKEN is not configured (set it under Settings)', users: [] });
 
-export const platformSetup = () => ({ completed: true });
-
 // ── admin (api/admin.py) ────────────────────────────────────────────────────
 
 export const adminStatus = () => ({ authentik: 'ready', url: 'https://auth.ai.local', token_configured: true });

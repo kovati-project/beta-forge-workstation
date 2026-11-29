@@ -173,9 +173,23 @@ def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
     return seen
 
 
+# The loadout manager's entry-point module (profiles, state, the switch/rotation
+# slot). main.py binds itself here when it is imported, so this package does not
+# import it by name: the module may be `main` or `__main__`, and an `import main`
+# from here could load a second copy with its own state.
+_host = None
+
+
+def bind_host(host) -> None:
+    global _host
+    _host = host
+
+
 def _main():
-    import main  # late: main imports this package
-    return main
+    if _host is None:
+        raise RuntimeError("the loadout manager has not bound itself to api.secrets "
+                           "(main.py calls secrets.bind_host at import)")
+    return _host
 
 
 def active_profile_env() -> Optional[Dict[str, str]]:

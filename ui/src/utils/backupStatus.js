@@ -38,3 +38,35 @@ export function backupState(backup) {
     title: failed.length > 0 ? `Failed: ${failed.join(', ')}` : undefined,
   };
 }
+
+// What the Operations panel says when "Start Backup" finishes. The run's stream
+// ends "Backup complete" whenever backup.sh exited 0, skips included, so the
+// message is built from the run the API describes afterwards (`run`: an item of
+// GET /api/backup/history, or null when that could not be read).
+//
+// { tone: 'ok' | 'warn' | 'fail', text, items } - `items` are the skipped or failed lines.
+export function backupResultNotice(run) {
+  const seeManifest = 'See Backups for the run and its MANIFEST.txt.';
+  if (!run) {
+    return {
+      tone: 'warn',
+      text: `Backup finished, but the run could not be read to check for skipped items. ${seeManifest}`,
+      items: [],
+    };
+  }
+  const st = backupState(run);
+  const failed = Array.isArray(run.failed) ? run.failed : [];
+  const skipped = Array.isArray(run.skipped) ? run.skipped : [];
+  if (st.kind === 'success') return { tone: 'ok', text: `Backup complete. ${seeManifest}`, items: [] };
+  if (st.kind === 'skipped') {
+    return {
+      tone: 'warn',
+      text: `Backup completed with ${skipped.length} skipped (not backed up):`,
+      items: skipped,
+    };
+  }
+  if (st.kind === 'incomplete') {
+    return { tone: 'warn', text: `Backup finished, but its run has no manifest yet. ${seeManifest}`, items: [] };
+  }
+  return { tone: 'fail', text: 'Backup finished with failures:', items: failed };
+}

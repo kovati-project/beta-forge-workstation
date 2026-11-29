@@ -253,6 +253,7 @@ ADMIN_ONLY = [
     ("DELETE", "/api/auth/users/1"),
     ("POST", "/api/secrets/rotate-all"), ("POST", "/api/secrets/FOO/rotate"),
     ("DELETE", "/api/storage/file?path=/data/x"),
+    ("DELETE", "/api/vectors/collections/x"),
     ("GET", "/api/keys"), ("POST", "/api/keys/generate?name=x"), ("DELETE", "/api/keys/x"),
     ("GET", "/api/config"), ("PATCH", "/api/config/LOADOUT_REQUIRE_AUTH"),
     # custom loadouts and the loadout assistant (#140): writes are admin; chat's tools
