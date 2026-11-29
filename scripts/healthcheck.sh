@@ -99,8 +99,10 @@ vllm_port() {
         vllm-pair-b)       echo 8001 ;;
         vllm-4gpu)         echo 8002 ;;
         vllm-embed)        echo 8003 ;;
-        vllm-huihui)       echo 8004 ;;
-        vllm-huihui-coder) echo 8005 ;;
+        vllm-huihui-fp8)       echo 8004 ;;
+        vllm-huihui-coder-fp8) echo 8005 ;;
+        vllm-huihui)           echo 8014 ;;   # bf16; 8004/8005 belong to the FP8 loadout
+        vllm-huihui-coder)     echo 8015 ;;
         *) # unknown vllm-* service: ask docker for its published port
            docker port "$1" 8000/tcp 2>/dev/null | head -n1 | sed 's/.*://' ;;
     esac
@@ -232,7 +234,8 @@ echo ""
 echo -e "${BLUE}Authentication & Gateway:${NC}"
 # Unauthenticated IdP redirects / to its login/flow page (302), which is correct behaviour
 check_service "Authentik" "http://localhost:9080" "200|302"
-check_command "Authentik PostgreSQL" "docker inspect -f '{{.State.Running}}' authentik-postgres 2>/dev/null | grep -q true"
+# A running container is not a serving database: ask Postgres itself.
+check_command "Authentik PostgreSQL (pg_isready)" "docker exec authentik-postgres pg_isready"
 check_command "Authentik Redis" "docker inspect -f '{{.State.Running}}' authentik-redis 2>/dev/null | grep -q true"
 
 # 5. GPU Orchestration
@@ -243,6 +246,8 @@ check_service "Loadout Manager" "http://localhost:8800/health" "200"
 # Ask the loadout manager what should be running. Everything GPU-managed below
 # is derived from this. Unreachable /status is its own failure.
 LOADOUT_STATUS_OK=0
+LOADOUT_LAST_ERROR=""
+LOADOUT_SWITCHING=0
 ACTIVE_PROFILE=""
 RUNNING_SERVICES=""
 auth_args=()
@@ -250,10 +255,26 @@ auth_args=()
 if status_json=$(curl -sf --max-time 10 "${auth_args[@]}" http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
     LOADOUT_STATUS_OK=1
     ACTIVE_PROFILE=$(echo "$status_json" | sed -n 's/.*"active_profile":"\([^"]*\)".*/\1/p')
+    # "last_error":null when the last switch/stop succeeded, else a JSON string.
+    # A failed switch leaves running_services empty AND sets last_error, so this
+    # is what tells "nothing active" from "the switch failed".
+    if echo "$status_json" | grep -Eq '"last_error": ?[^ n]|"last_error": ?n[^u]'; then
+        LOADOUT_LAST_ERROR=$(echo "$status_json" | sed -nE 's/.*"last_error": ?"(([^"\\]|\\.)*)".*/\1/p')
+        LOADOUT_LAST_ERROR=${LOADOUT_LAST_ERROR:-"(see GET :8800/status)"}
+    fi
+    echo "$status_json" | grep -Eq '"switching": ?true' && LOADOUT_SWITCHING=1
     RUNNING_SERVICES=$(echo "$status_json" | grep -o '"running_services":\[[^]]*\]' \
         | sed 's/^[^[]*\[//; s/\]$//' | tr -d '"' | tr ',' ' ')
     echo -e "  ${GREEN}✓${NC} Loadout status (/status)"
     HEALTHY=$(( HEALTHY + 1 ))
+    if [ -n "$LOADOUT_LAST_ERROR" ]; then
+        echo -e "  ${RED}✗${NC} Loadout manager reports a failed switch/stop: $LOADOUT_LAST_ERROR"
+        UNHEALTHY=$(( UNHEALTHY + 1 ))
+    fi
+    if [ "$LOADOUT_SWITCHING" -eq 1 ]; then
+        echo -e "  ${YELLOW}⚠${NC} A loadout switch is in progress; GPU service results may be transient"
+        WARNINGS=$(( WARNINGS + 1 ))
+    fi
 else
     echo -e "  ${RED}✗${NC} Loadout status (/status unreachable; GPU services not checked, always-on services only)"
     UNHEALTHY=$(( UNHEALTHY + 1 ))
@@ -264,6 +285,8 @@ echo ""
 echo -e "${BLUE}Inference Services (loadout: ${ACTIVE_PROFILE:-unknown}):${NC}"
 if [ "$LOADOUT_STATUS_OK" -eq 1 ]; then
     if [ -z "$RUNNING_SERVICES" ]; then
+        # Empty without last_error = nothing active (e.g. after /stop): a warning.
+        # Empty WITH last_error was already counted as a failure above.
         echo -e "  ${YELLOW}⚠${NC} Loadout manager reports no running services (no active loadout)"
         WARNINGS=$(( WARNINGS + 1 ))
     fi
@@ -316,6 +339,12 @@ check_service "n8n" "http://localhost:5678" "200"
 check_optional "OpenHands" openhands "http://localhost:3003" "200"
 # dify-web (3010) is not deployed; dify-api is what n8n and clients use
 check_optional "Dify API" dify-api "http://localhost:5001/health" "200"
+# Dify has its own Postgres (not the storage one); checked when it is deployed
+if container_running dify-db; then
+    check_command "Dify PostgreSQL (pg_isready)" "docker exec dify-db pg_isready"
+else
+    echo -e "  ${YELLOW}◇${NC} Dify PostgreSQL (not running)"
+fi
 check_command "MCP Filesystem Server" "container_running mcp-filesystem"
 check_command "MCP Fetch Server" "container_running mcp-fetch"
 
