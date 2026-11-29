@@ -1,0 +1,16 @@
+.unavailable {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--amber-dim);
+  border: 1px solid var(--amber);
+  border-radius: 6px;
+  color: var(--amber);
+  font-size: 13px;
+}
+
+.unavailable-reason {
+  color: var(--text2);
+  word-break: break-word;
+}

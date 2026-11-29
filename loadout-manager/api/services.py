@@ -3,13 +3,15 @@
 import asyncio
 import logging
 import os
+import threading
 from datetime import datetime
 from typing import Dict, Optional, Set
 from pathlib import Path
 import docker
 import docker.errors
 import yaml
-from fastapi import APIRouter, HTTPException
+from concurrent.futures import ThreadPoolExecutor
+from fastapi import APIRouter, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 
@@ -525,20 +527,104 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     return {"logs": logs.splitlines()}
 
 
+# Each open log stream parks one worker thread in a blocking Docker read for as
+# long as it is open, even on an idle container. On the default executor (about
+# 32 threads, shared by every asyncio.to_thread in the app) a few browser tabs
+# would exhaust it and hang every other threaded call. So streams get their own
+# bounded pool, and a request beyond the cap is refused with 429 instead of
+# queueing behind readers that may never finish.
+MAX_LOG_STREAMS = 16
+_log_stream_pool = ThreadPoolExecutor(max_workers=MAX_LOG_STREAMS,
+                                      thread_name_prefix="log-stream")
+# Streams holding a pool slot. A slot is given back when the stream's last
+# worker thread has actually returned, not when the client goes away: otherwise
+# threads still blocked in a read could outnumber the pool and later streams
+# would wait in its queue. That happens on a pool thread, hence the lock.
+_open_log_streams = 0
+_log_stream_lock = threading.Lock()
+
+
+def _acquire_log_stream() -> bool:
+    global _open_log_streams
+    with _log_stream_lock:
+        if _open_log_streams >= MAX_LOG_STREAMS:
+            return False
+        _open_log_streams += 1
+        return True
+
+
+def _release_log_stream() -> None:
+    global _open_log_streams
+    with _log_stream_lock:
+        _open_log_streams -= 1
+
+
 @router.get("/services/{name}/logs/stream")
-async def stream_logs(name: str):
-    """Stream logs for a service (SSE)."""
+async def stream_logs(name: str, request: Request):
+    """Stream logs for a service (SSE).
+
+    The Docker SDK generator blocks, so each chunk is pulled in a worker thread
+    of a dedicated pool (one in flight per stream, so nothing buffers
+    unboundedly). On client disconnect or cancellation the docker stream is
+    closed, which unblocks and ends the worker thread. At most MAX_LOG_STREAMS
+    streams are open at once; more get 429.
+    """
     from fastapi.responses import StreamingResponse
-    
-    container = _get_container(name)
-    
+
+    if _open_log_streams >= MAX_LOG_STREAMS:
+        raise HTTPException(status_code=429,
+                            detail=f"Too many open log streams (max {MAX_LOG_STREAMS}); close one and retry")
+    container = await asyncio.to_thread(_get_container, name)
+    _end = object()
+
     async def event_generator():
+        # Taken here, not in the handler: if the client is gone before the
+        # response starts this generator never runs and nothing leaks. The check
+        # above is only the early 429; this one is what keeps the pool unfilled.
+        if not _acquire_log_stream():
+            yield f"data: Error: too many open log streams (max {MAX_LOG_STREAMS})\n\n"
+            return
+        stream = None
+        pending = None
+        job = None            # the concurrent future of the thread call in flight
         try:
-            for line in container.logs(stream=True, follow=True, timestamps=True):
+            job = _log_stream_pool.submit(
+                lambda: container.logs(stream=True, follow=True, timestamps=True))
+            stream = await asyncio.wrap_future(job)
+            job = None
+            it = iter(stream)
+            while True:
+                job = _log_stream_pool.submit(next, it, _end)
+                pending = asyncio.wrap_future(job)
+                while True:
+                    done, _ = await asyncio.wait({pending}, timeout=1.0)
+                    if done:
+                        break
+                    if await request.is_disconnected():
+                        return
+                line = pending.result()
+                job = None
+                if line is _end:
+                    return
                 decoded = line.decode('utf-8', errors='ignore').strip()
                 if decoded:
                     yield f"data: {decoded}\n\n"
         except Exception as e:
             yield f"data: Error: {e}\n\n"
-    
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                try:
+                    close()
+                except Exception:
+                    logger.debug("closing log stream failed", exc_info=True)
+            if pending is not None:
+                pending.cancel()     # nobody awaits it now; keeps the loop quiet
+            if job is not None and not job.done():
+                # A thread is still in a blocking read (closing the stream above
+                # unblocks it). The slot stays taken until it has returned.
+                job.add_done_callback(lambda _f: _release_log_stream())
+            else:
+                _release_log_stream()
+
     return StreamingResponse(event_generator(), media_type="text/event-stream")

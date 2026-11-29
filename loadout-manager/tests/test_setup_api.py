@@ -295,6 +295,18 @@ def test_network_rejects_a_non_ip_and_writes_nothing(api, bad):
     assert not [c for c in api.docker.calls if c.cmd and c.cmd[0] == "wg"]
 
 
+def test_network_without_a_jumpbox_ip_saves_none_and_invents_none(api):
+    api.env_file.write_text(ENV_SAMPLE)
+    _reply(api, "wg", stdout="wg-key-material\n")
+    for body in ({"enable_caddy": True}, {"jumpbox_ip": ""}, {"jumpbox_ip": "  "}):
+        r = api.client.post("/api/setup/network", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["jumpbox_ip"] is None
+        assert "JUMPBOX_IP" not in _env(api)
+        assert "10.0.0.1" not in api.env_file.read_text()
+        assert _env(api)["CADDY_ENABLED"] == "true"
+
+
 def test_network_does_not_invent_a_lan_ip(api):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
