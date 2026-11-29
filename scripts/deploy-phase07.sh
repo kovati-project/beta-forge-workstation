@@ -9,6 +9,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
+# shellcheck source=lib/jupyter-token.sh
+source "$REPO_ROOT/scripts/lib/jupyter-token.sh"
 
 echo "=== Phase 07: Training Pipeline Deploy ==="
 echo ""
@@ -27,6 +29,10 @@ bash "$REPO_ROOT/scripts/setup-storage-phase07.sh"
 
 # ── 3. Verify training compose file ───────────────────────────────────────────
 echo "[3/4] Verifying docker compose file..."
+# compose.training.yml has no JUPYTER_TOKEN default: jupyterlab refuses to start without
+# one. If it cannot be added, jupyterlab is skipped below (Label Studio is not affected).
+JUPYTER_TOKEN_OK=1
+ensure_jupyter_token || JUPYTER_TOKEN_OK=0
 if [[ ! -f "$REPO_ROOT/docker/compose.training.yml" ]]; then
     echo "  ✗ docker/compose.training.yml not found"
     exit 1
@@ -64,6 +70,11 @@ elif [[ -n "$LOADOUT_ACTIVE_PROFILE" && "$LOADOUT_ACTIVE_PROFILE" != "idle" ]]; 
         START_JUPYTER=0
         JUPYTER_NOTE="not started: loadout '$LOADOUT_ACTIVE_PROFILE' holds GPU0"
     fi
+fi
+
+if (( START_JUPYTER && ! JUPYTER_TOKEN_OK )); then
+    START_JUPYTER=0
+    JUPYTER_NOTE="blocked: JUPYTER_TOKEN is not set in docker/.env (see the error above); jupyterlab would refuse to start"
 fi
 
 remove_orphan label-studio ai-training

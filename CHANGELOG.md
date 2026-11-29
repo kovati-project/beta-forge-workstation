@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Security
+
+- JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
+
 ### Added
 
 - UI tests: `npm run test:ui` (Vitest, Testing Library, jsdom; no browser) renders every page, the Monitor tabs and the setup wizard against a shared mock of the loadout-manager API (`ui/tools/mock-api`, shaped after the backend routes) with data, with `{"available": false}` / empty answers, and with failing requests (network, 401, 500), and checks the interactions listed in `ui/README.md`. It runs in the `ui` CI job. `npm run screenshots` (opt-in, needs an installed Chrome) writes a PNG of every page at 1440 and 900 px from the same mock.
@@ -36,9 +40,17 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - `GET /api/services/{name}/logs/stream` takes an optional `tail` (0 to 20000, else 400; 0 = new lines only). Without it the whole container log is still replayed first, as before. The service card now backfills 100 lines and follows with `tail=100`, dropping the overlap by timestamp, instead of appending the entire log after the backfill; the training log view asks for `tail=200`, the most it ever keeps.
 - `POST /api/stack/update` now recreates `authentik-worker` right after `authentik` (same image), so the server and worker no longer run different versions after an update. If the server's apply fails the worker is left alone. Rolling back `authentik` rolls the worker back with it; the worker cannot be rolled back on its own (409). `authentik-postgres` holds a database and is still never recreated by the update; the update now says when its pulled image is newer than the running one, with the command to apply it by hand.
 
+- `backup.sh`: a core Docker volume (`open-webui-data`, `label-studio-data`, `postgres-data`, `qdrant-data`) that does not exist now fails the run (FAILED in the manifest, exit 1, retention skipped) instead of being SKIPPED, when its service is deployed (a container named `open-webui`, `label-studio`, `postgres` or `qdrant` exists, in any state, or docker cannot say). When no such container was ever created, the source stays SKIPPED with the reason "service not deployed". Dify, Prometheus and Grafana volumes stay optional.
+- Langfuse gets its `SALT` from `LANGFUSE_SALT` in `docker/.env` (#197). `langfuse/langfuse:2` needs one and compose never passed it. `compose.storage.yml` now passes it with no default, and only the `langfuse` service refuses to start (exit 1, message in `docker logs langfuse`) while it is empty; the rest of the storage stack and the compose file are unaffected. `init-secrets.sh` generates it on a fresh install and `bash scripts/init-secrets.sh --ensure-langfuse-salt` adds it to an older `docker/.env`, never replacing an existing value. `start-all.sh`, `update.sh` and `deploy-phase09.sh` run that step.
+
 ### Documentation
 
 - Docs refreshed after the 0.2.0 sweep: the troubleshooting runbook, README and `scripts/README.md` use profile-aware commands for GPU services (`/activate`, `--profile '*' down`) and no longer mention Ollama (except in the architecture diagram `docs/kovati-architecture.drawio`, still to be redrawn); `docs/security/access-model.md` records the MCP bearer token and the loopback OpenHands port; `docs/runbooks/caddy-subpaths.md` says OpenHands needs a recreate.
+
+### Upgrade notes
+
+- **JUPYTER_TOKEN.** No step is needed before pulling. After the update, a host whose `docker/.env` has no `JUPYTER_TOKEN` (or has `changeme`) gets a JupyterLab that exits at start until a token is set: `update.sh` and `start-all.sh` add a missing one, or run `bash scripts/init-secrets.sh --ensure-jupyter-token`; a literal `changeme` is never replaced automatically, edit it by hand. A running `jupyterlab` keeps its old token until it is recreated (a loadout switch does that). Because of its restart policy docker retries a refused start with growing delays until the token exists.
+- **LANGFUSE_SALT.** No step is needed before pulling. `update.sh` and `start-all.sh` add a missing salt to `docker/.env`; by hand, run `bash scripts/init-secrets.sh --ensure-langfuse-salt`, then `docker compose -f docker/compose.storage.yml up -d --force-recreate langfuse`. Until a salt exists Langfuse exits at start (docker retries it with growing delays); nothing else in the storage stack is affected. **Existing Langfuse API keys keep working.** In Langfuse 2.95.11 (the image `langfuse/langfuse:2` resolves to) the salt only feeds a cache-like fast hash of the secret key (`sha256(secret + sha256(SALT))`); every key also stores a salt-independent bcrypt hash, and a request whose fast hash is not found is checked against the bcrypt hash and the fast hash is rewritten with the current salt. So a new salt costs one slower (bcrypt) request per key, not a broken key; not verified for older 2.x images. If your running container does have a SALT from somewhere outside this repo (`docker exec langfuse sh -c 'test -n "$SALT" && echo set'`), copy its value into `docker/.env` as `LANGFUSE_SALT` first to keep the fast hashes valid. `docker/.env` is part of the backup, so the salt is backed up too.
 
 ## [0.2.0] - 2026-11-29
 
