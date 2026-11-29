@@ -155,6 +155,11 @@ fi
 log_step "Authentik is ready"
 
 # 4. Loadout Manager (GPU orchestrator)
+# ai-loadout has a pinned subnet now (#161): an old-subnet network needs a one-time
+# recreate, and `compose up` would otherwise stop loadout-manager and fail to replace it.
+# shellcheck source=lib/loadout-network.sh
+source "$REPO_ROOT/scripts/lib/loadout-network.sh"
+check_loadout_network || { log_error "ai-loadout network needs a one-time recreate (see above)"; exit 1; }
 log_step "Starting Loadout Manager (GPU orchestrator)..."
 $COMPOSE -f "$BASE/compose.loadout.yml" up -d || {
     log_error "Failed to start Loadout Manager"

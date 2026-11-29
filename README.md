@@ -258,11 +258,14 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
-Clients reach the proxied services through Caddy by name. Add both names to the
-client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`):
+Clients reach the proxied services through Caddy by name. Add the names to the
+client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`).
+`webui.ai.local` (Open WebUI) and `dify.ai.local` (Dify) cannot live under a path
+prefix and need the Authentik step in
+[docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
 
 ```text
-<workstation-ip>  ai.local auth.ai.local
+<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local
 ```
 
 ---

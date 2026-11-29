@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import SetupWizard from '../components/setup/SetupWizard';
 import { setupAPI } from '../utils/setupAPI';
+import { withBase } from '../utils/basePath';
 
 export function Setup() {
   const [isComplete, setIsComplete] = useState(null);
@@ -14,7 +15,7 @@ export function Setup() {
         // If already complete, redirect to dashboard
         if (status.complete) {
           setTimeout(() => {
-            window.location.href = '/#/dashboard';
+            window.location.href = withBase('/#/dashboard');
           }, 1000);
         }
       } catch (err) {

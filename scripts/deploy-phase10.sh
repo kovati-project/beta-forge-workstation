@@ -47,6 +47,11 @@ mkdir -p configs/grafana/provisioning/dashboards
 echo "✓ Directories created"
 echo ""
 
+# Alertmanager authenticates to loadout-manager's webhook with this secret (#161).
+# Adds it to docker/.env on a host that predates it; a no-op otherwise.
+bash "$REPO_ROOT/scripts/init-secrets.sh" --ensure-webhook-token \
+    || echo "WARNING: ALERTMANAGER_WEBHOOK_TOKEN not set; the alert webhook stays unauthenticated"
+
 # Start services
 echo "Starting monitoring stack..."
 for _c in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do

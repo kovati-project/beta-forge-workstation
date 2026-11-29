@@ -14,10 +14,11 @@ Two independent layers, both implemented here and applied by main.py:
      * a valid API key (``Authorization: Bearer nk_...`` or ``X-API-Key: nk_...``),
        checked with keys.verify_api_key (which also records last_used), or
      * the Authentik forward-auth identity header (X-Authentik-Username) AND come
-       from a trusted proxy address (LOADOUT_TRUSTED_PROXIES). Caddy sets that
-       header only after Authentik has authenticated the user; from any other
-       source it is trivially forged, so it, and X-Authentik-Groups, are ignored
-       there.
+       from a trusted proxy address (LOADOUT_TRUSTED_PROXIES; by default exactly
+       Caddy's pinned address on ai-loadout, see DEFAULT_CADDY_IP). Caddy sets
+       that header only after Authentik has authenticated the user; from any
+       other source it is trivially forged, so it, and X-Authentik-Groups, are
+       ignored there.
 
    Policy is default-deny: everything is protected except the explicit allowlists
    below (health/status/telemetry reads the dashboard polls, the built UI files,
@@ -39,6 +40,7 @@ default for LOADOUT_REQUIRE_AUTH is still off (see docs/security-api-access.md
 for why); startup logs a loud warning while it is.
 """
 
+import hmac
 import ipaddress
 import logging
 import os
@@ -62,12 +64,22 @@ TRUSTED_PROXIES_SETTING = "LOADOUT_TRUSTED_PROXIES"
 ADMIN_GROUP_SETTING = "LOADOUT_ADMIN_GROUP"
 ALLOWED_ORIGINS_SETTING = "LOADOUT_ALLOWED_ORIGINS"
 WORKSTATION_HOST_SETTING = "WORKSTATION_HOST"
+CADDY_IP_SETTING = "CADDY_LOADOUT_IP"
+WEBHOOK_TOKEN_SETTING = "ALERTMANAGER_WEBHOOK_TOKEN"
 ALLOWED_HOSTS_SETTING = "LOADOUT_ALLOWED_HOSTS"
 
-# Caddy and loadout-manager share the ai-loadout bridge network
-# (docker/compose.caddy.yml, docker/compose.loadout.yml). Its subnet comes from
-# Docker's default address pool, 172.16.0.0/12, unless the operator pins one.
-DEFAULT_TRUSTED_PROXIES = "172.16.0.0/12"
+# Caddy is the only front end that may vouch for an Authentik identity, and it
+# reaches this service over the ai-loadout bridge. docker/compose.loadout.yml
+# pins that network's subnet (172.29.250.0/24, LOADOUT_NET_SUBNET) and
+# docker/compose.caddy.yml gives Caddy a fixed address on it (CADDY_LOADOUT_IP),
+# so the trusted set is exactly one /32. The default used to be Docker's whole
+# private pool (172.16.0.0/12), which includes the bridge *gateway*: connections
+# to the published port (localhost:8800) arrive from it through Docker's
+# userland proxy, so any local process could present X-Authentik-Username.
+# The gateway (172.29.250.1) is deliberately not in this set.
+# tests/test_trusted_proxy_default.py keeps these defaults equal to the compose files.
+DEFAULT_CADDY_IP = "172.29.250.254"
+DEFAULT_TRUSTED_PROXIES = f"{DEFAULT_CADDY_IP}/32"
 
 # Authentik's built-in administrators group.
 DEFAULT_ADMIN_GROUP = "authentik Admins"
@@ -109,13 +121,23 @@ STATIC_DIR: Optional[Path] = None
 # key (keys count as admin) or flip LOADOUT_REQUIRE_AUTH would escalate.
 ADMIN_PREFIXES = ("/api/admin", "/api/secrets", "/api/keys", "/api/config")
 ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
-# Admin for any state-changing method (GETs stay ordinary: the UI lists loadouts
-# and reads the assistant's settings for every signed-in user):
+# Admin for any state-changing method (GET stays ordinary: /api/setup/status is
+# read before login, and the UI lists backups, images, loadouts and the assistant's
+# settings for everyone):
+#   /api/setup/*             wizard: writes docker/.env, provisions, resets the flag
+#   /api/stack/update        pulls every image in the stack
+#   /api/stack/rollback/*    swaps a service's image
+#   /api/backup/restore/*    restores a backup
+#   /api/auth/users/*       promote, demote, delete a user (placeholders today; gated
+#                            before they are wired to Authentik, #161)
 #   /loadouts                create, edit, delete custom loadouts (what the GPU stack runs)
 #   /api/assistant           backend URL and key (PUT config), probing arbitrary URLs
 #                            (test), and chat, whose tools edit loadouts without a
 #                            confirmation step, so it must not be a way around /loadouts
-ADMIN_WRITE_PREFIXES = ("/loadouts", "/api/assistant")
+ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
+                        "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant")
+# DELETE /api/backup/{id} removes a backup run (as root, via a helper container).
+ADMIN_DELETE_PREFIXES = ("/api/backup",)
 
 # CSRF: no browser sends these, so requests without them are not browser traffic.
 CSRF_HEADER = "x-requested-with"
@@ -154,9 +176,24 @@ def auth_enforced() -> bool:
     return require_auth_enabled() or appliance_mode()
 
 
+def _default_trusted_proxies() -> str:
+    """Caddy's pinned address (CADDY_LOADOUT_IP) as a /32, else the built-in default."""
+    ip = _setting(CADDY_IP_SETTING, DEFAULT_CADDY_IP)
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        logger.warning("Ignoring invalid %s: %r", CADDY_IP_SETTING, ip)
+        return DEFAULT_TRUSTED_PROXIES
+    return f"{addr}/{addr.max_prefixlen}"
+
+
 def trusted_proxies() -> List[Network]:
+    """Networks whose X-Authentik-* headers are believed.
+
+    LOADOUT_TRUSTED_PROXIES when set (comma-separated CIDRs), otherwise Caddy's
+    own address. An empty or invalid result trusts nobody (fail closed)."""
     nets = []
-    for part in _setting(TRUSTED_PROXIES_SETTING, DEFAULT_TRUSTED_PROXIES).split(","):
+    for part in _setting(TRUSTED_PROXIES_SETTING, _default_trusted_proxies()).split(","):
         part = part.strip()
         if not part:
             continue
@@ -217,6 +254,8 @@ def requires_admin(method: str, path: str) -> bool:
     if method == "POST" and norm == BOOTSTRAP_PATH:
         return False
     if method in WRITE_METHODS and any(_under(norm, p) for p in ADMIN_WRITE_PREFIXES):
+        return True
+    if method == "DELETE" and any(_under(norm, p) for p in ADMIN_DELETE_PREFIXES):
         return True
     return any(_under(norm, p) for p in ADMIN_PREFIXES)
 
@@ -364,6 +403,31 @@ def check_csrf(request: HTTPConnection) -> Optional[JSONResponse]:
         return JSONResponse(status_code=403, content={
             "detail": "Missing X-Requested-With header (required on browser writes)."})
     return None
+
+
+# ── Alertmanager webhook secret ──────────────────────────────────────────────
+
+def webhook_token() -> str:
+    """The shared secret Alertmanager must present, or "" while none is set."""
+    return _setting(WEBHOOK_TOKEN_SETTING, "")
+
+
+def webhook_authorized(request: HTTPConnection) -> bool:
+    """Whether a POST to the Alertmanager webhook carries the shared secret.
+
+    Alertmanager sends ``Authorization: Bearer <token>`` (http_config in
+    configs/prometheus/alertmanager.yml). With no token configured the webhook
+    stays open, as before, so an upgrade cannot silently drop alerts on a host
+    whose docker/.env predates the setting; startup logs a warning then.
+    Independent of LOADOUT_REQUIRE_AUTH: the webhook cannot present an API key."""
+    expected = webhook_token()
+    if not expected:
+        return True
+    auth = request.headers.get("authorization", "")
+    scheme, _, presented = auth.partition(" ")
+    if scheme.lower() != "bearer":
+        return False
+    return hmac.compare_digest(presented.strip().encode(), expected.encode())
 
 
 # ── Authentication ───────────────────────────────────────────────────────────
@@ -515,6 +579,14 @@ def check_websocket(websocket: HTTPConnection) -> Optional[str]:
 
 # ── Startup posture ──────────────────────────────────────────────────────────
 
+def _warn_webhook_open() -> None:
+    if not webhook_token():
+        logger.warning(
+            "%s is not set: POST /api/alerts/webhook accepts unauthenticated alerts from "
+            "anything that can reach :8800. Generate one with `bash scripts/init-secrets.sh "
+            "--ensure-webhook-token`, then recreate alertmanager.", WEBHOOK_TOKEN_SETTING)
+
+
 def log_startup_posture() -> None:
     """Say, loudly, whether the API is protected. Called once at startup."""
     if auth_enforced():
@@ -527,6 +599,7 @@ def log_startup_posture() -> None:
                     "appliance mode" if appliance_mode() else f"{REQUIRE_AUTH_SETTING}=true",
                     admin_group(), ", ".join(str(net) for net in trusted_proxies()) or "none",
                     n if n >= 0 else "?")
+        _warn_webhook_open()
         if n == 0:
             logger.warning(
                 "No API keys exist yet. Sign in through https://ai.local/loadout/ (Authentik), "
@@ -534,6 +607,7 @@ def log_startup_posture() -> None:
                 "docker exec loadout-manager curl -sX POST "
                 "'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'")
         return
+    _warn_webhook_open()
     banner = "!" * 78
     for line in (
         banner,

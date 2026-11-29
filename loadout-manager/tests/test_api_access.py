@@ -14,7 +14,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-CADDY_IP = "172.18.0.5"        # inside the default 172.16.0.0/12
+CADDY_IP = "172.29.250.254"    # Caddy's pinned address, the default trusted proxy
 LAN_IP = "192.168.1.50"        # a browser or script hitting :8800 directly
 
 
@@ -24,7 +24,8 @@ def access(lm, monkeypatch, tmp_path):
     from api import keys as keys_mod
     monkeypatch.setattr(keys_mod, "KEYS_FILE", str(tmp_path / "api_keys.json"))
     monkeypatch.setattr(access_mod, "ENV_FILE", tmp_path / ".env")
-    for var in ("LOADOUT_REQUIRE_AUTH", "LOADOUT_TRUSTED_PROXIES", "KOVATI_OS_MODE"):
+    for var in ("LOADOUT_REQUIRE_AUTH", "LOADOUT_TRUSTED_PROXIES", "KOVATI_OS_MODE",
+                "CADDY_LOADOUT_IP", "ALERTMANAGER_WEBHOOK_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     access_mod.keys_path = tmp_path / "api_keys.json"
     return access_mod

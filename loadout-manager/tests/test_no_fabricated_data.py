@@ -851,7 +851,8 @@ def test_security_policies_report_the_live_configuration(ak, monkeypatch):
     body = ak.client.get("/api/admin/security-policies").json()
     assert body["available"] is True
     assert body["policies"]["require_auth"] is False
-    assert body["policies"]["trusted_proxies"] == ["172.16.0.0/12"]
+    from api import access
+    assert body["policies"]["trusted_proxies"] == [f"{access.DEFAULT_CADDY_IP}/32"]
     # default-deny: the report lists what is OPEN, not what is protected
     open_routes = body["policies"]["open_without_credentials"]
     assert "/status" in open_routes and "/api/auth/users" not in open_routes

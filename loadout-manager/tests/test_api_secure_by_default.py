@@ -238,6 +238,16 @@ def test_untrusted_source_cannot_use_groups_with_a_key(lm, enforce):
 ADMIN_ONLY = [
     ("GET", "/api/admin/status"), ("GET", "/api/admin/users"), ("POST", "/api/admin/users"),
     ("DELETE", "/api/admin/users/1"), ("GET", "/api/secrets"),
+    # #161: destructive or host-changing routes that used to be open to any signed-in user
+    ("POST", "/api/backup/restore/20260101-000000"), ("DELETE", "/api/backup/20260101-000000"),
+    ("POST", "/api/stack/update"), ("POST", "/api/stack/rollback/vllm"),
+    ("POST", "/api/setup/probe"), ("POST", "/api/setup/recommend"),
+    ("POST", "/api/setup/generate-secrets"), ("POST", "/api/setup/network"),
+    ("POST", "/api/setup/provision"), ("POST", "/api/setup/validate"),
+    ("POST", "/api/setup/complete"), ("DELETE", "/api/setup/completion-flag"),
+    # user management (placeholders today): gated before they are wired to Authentik
+    ("POST", "/api/auth/users/1/promote"), ("POST", "/api/auth/users/1/demote"),
+    ("DELETE", "/api/auth/users/1"),
     ("POST", "/api/secrets/rotate-all"), ("POST", "/api/secrets/FOO/rotate"),
     ("DELETE", "/api/storage/file?path=/data/x"),
     ("GET", "/api/keys"), ("POST", "/api/keys/generate?name=x"), ("DELETE", "/api/keys/x"),
@@ -269,6 +279,43 @@ def test_api_key_counts_as_admin(lm, enforce, method, path):
     raw = _make_key(enforce)
     r = _client(lm, LAN_IP).request(method, path, headers={"X-API-Key": raw})
     assert r.status_code not in (401, 403), (method, path, r.status_code)
+
+
+def test_setup_status_stays_open_and_other_backup_stack_routes_stay_ordinary(lm, enforce):
+    # The UI reads /api/setup/status before anyone has signed in.
+    assert _client(lm, LAN_IP).get("/api/setup/status").status_code == 200
+    c = _client(lm, CADDY_IP)
+    for method, path in [("GET", "/api/backup/history"), ("GET", "/api/backup/config"),
+                         ("GET", "/api/stack/images"), ("POST", "/api/backup/run")]:
+        assert c.request(method, path, headers=ALICE).status_code != 403, (method, path)
+
+
+@pytest.mark.parametrize("method,path,expected", [
+    ("POST", "/api/setup/probe", True), ("DELETE", "/api/setup/completion-flag", True),
+    ("GET", "/api/setup/status", False), ("GET", "/api/setup/anything", False),
+    ("POST", "/api/stack/update", True), ("POST", "/api/stack/update/", True),
+    ("POST", "/api/stack/rollback/x", True), ("GET", "/api/stack/images", False),
+    ("POST", "/api/backup/restore/x", True), ("DELETE", "/api/backup/x", True),
+    ("DELETE", "/api/backup/x/", True),
+    ("POST", "/api/backup/run", False), ("GET", "/api/backup/history", False),
+    ("PATCH", "/api/backup/config", False),
+    ("POST", "/api/auth/users/1/promote", True), ("POST", "/api/auth/users/1/demote", True),
+    ("DELETE", "/api/auth/users/1", True), ("GET", "/api/auth/users", False),
+    ("GET", "/api/auth/status", False),
+    # prefixes match whole path segments only
+    ("POST", "/api/setupx", False), ("POST", "/api/stack/updates", False),
+])
+def test_requires_admin_policy(access, method, path, expected):
+    assert access.requires_admin(method, path) is expected
+
+
+def test_appliance_mode_gates_setup_writes_too(lm, access, monkeypatch):
+    # main.py used to skip auth for every /api/setup path in appliance mode.
+    monkeypatch.setenv("KOVATI_OS_MODE", "appliance")
+    assert _client(lm, LAN_IP).get("/api/setup/status").status_code == 200
+    assert _client(lm, LAN_IP).post("/api/setup/probe", headers=ADMIN).status_code == 401
+    assert _client(lm, CADDY_IP).post("/api/setup/probe", headers=ALICE).status_code == 403
+    assert _client(lm, CADDY_IP).post("/api/setup/probe", headers=ADMIN).status_code not in (401, 403)
 
 
 def test_non_admin_keeps_ordinary_access(lm, enforce):
@@ -330,7 +377,8 @@ def test_startup_warns_loudly_when_enforcement_is_off(access, caplog):
     assert "SECURITY WARNING" in text and "LOADOUT_REQUIRE_AUTH" in text and "docker.sock" in text
 
 
-def test_startup_is_quiet_about_security_when_enforced_with_keys(enforce, caplog):
+def test_startup_is_quiet_about_security_when_enforced_with_keys(enforce, caplog, monkeypatch):
+    monkeypatch.setenv("ALERTMANAGER_WEBHOOK_TOKEN", "t" * 32)
     _make_key(enforce)
     caplog.set_level(logging.INFO, logger="api.access")
     enforce.log_startup_posture()

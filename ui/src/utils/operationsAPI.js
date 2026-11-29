@@ -3,6 +3,7 @@
  * Wrapper for system operations and maintenance endpoints
  */
 
+import { withBase } from './basePath.js';
 import { errorDetail } from './apiErrors';
 import { readSSE } from './sse';
 
@@ -69,7 +70,7 @@ export const operationsAPI = {
   },
 
   async getLogs(service = null, limit = 50) {
-    const url = new URL('/api/operations/logs', window.location.origin);
+    const url = new URL(withBase('/api/operations/logs'), window.location.origin);
     if (service) url.searchParams.set('service', service);
     url.searchParams.set('limit', limit);
 

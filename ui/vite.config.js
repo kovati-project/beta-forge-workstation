@@ -8,6 +8,10 @@ const BACKEND = 'http://localhost:8800';
 const proxy = { target: BACKEND, headers: { Origin: BACKEND } };
 
 export default defineConfig({
+  // Relative asset URLs: the same build works at http://<host>:8800/ and behind
+  // Caddy at https://ai.local/loadout/ (the prefix is stripped before it reaches
+  // the backend). API paths get the prefix at runtime: src/utils/basePath.js.
+  base: './',
   plugins: [react()],
   server: {
     proxy: {
