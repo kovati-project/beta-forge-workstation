@@ -104,8 +104,10 @@ api     8000   tcp  mgmt  vLLM pair A
 api     8001   tcp  mgmt  vLLM pair B
 api     8002   tcp  mgmt  vLLM 4-GPU (Qwen3.8-27B: Copilot, Continue)
 api     8003   tcp  mgmt  vLLM embeddings
-api     8004   tcp  mgmt  vLLM Huihui (Continue, Copilot)
-api     8005   tcp  mgmt  vLLM Huihui Coder (Continue, Copilot)
+api     8004   tcp  mgmt  vLLM Huihui FP8 (Continue, Copilot)
+api     8005   tcp  mgmt  vLLM Huihui Coder FP8 (Continue, Copilot)
+api     8014   tcp  mgmt  vLLM Huihui bf16 (inference-huihui-4gpu)
+api     8015   tcp  mgmt  vLLM Huihui Coder bf16 (inference-huihui-coder-4gpu)
 api     9099   tcp  mgmt  Whisper STT
 api     5000   tcp  mgmt  Piper TTS
 api     8190   tcp  mgmt  Rembg
@@ -202,8 +204,10 @@ Modes:
                            allow rules present (needs a CIDR), and every port
                            published in docker/compose.*.yml classified against
                            PORT_TABLE (unknown / internal-only / also fronted by
-                           Caddy). Exit 1 on findings. Uses `sudo -n ufw` when
-                           not root. The CIDR is optional here.
+                           Caddy). Exit 1 on findings, 3 when nothing was found
+                           but some state could not be read (no root / sudo -n
+                           for ufw, after.rules, iptables): that is NOT a pass.
+                           Uses `sudo -n` when not root. The CIDR is optional.
   --help, -h               this text
 
 Options:
@@ -223,7 +227,8 @@ Options:
                            are connected from is not inside any management CIDR
                            (new SSH sessions from there WILL be blocked)
 
-Exit codes: 0 ok, 1 refused/failed, 2 usage error.
+Exit codes: 0 ok, 1 refused/failed (--check: findings), 2 usage error,
+            3 --check could not read some state (unverified).
 
 Examples:
   scripts/setup-ufw.sh --allow-from 192.168.1.0/24                  # dry run
@@ -273,6 +278,20 @@ ufw_ro() {
     else
         sudo -n ufw "$@"
     fi
+}
+
+# Read-only access to a root-only file / command: direct when possible, else
+# non-interactive sudo. Fails (status 1) when neither works.
+ro_cat() {
+    if [[ -r $1 ]]; then cat -- "$1"
+    elif ! is_root && command -v sudo >/dev/null 2>&1; then sudo -n cat -- "$1" 2>/dev/null
+    else return 1; fi
+}
+ro_iptables() {
+    command -v iptables >/dev/null 2>&1 || return 1
+    if is_root; then iptables "$@" 2>/dev/null
+    elif command -v sudo >/dev/null 2>&1; then sudo -n iptables "$@" 2>/dev/null
+    else return 1; fi
 }
 
 # ---------------------------------------------------------------------------
@@ -892,8 +911,8 @@ internal_specs() {
 }
 
 cmd_check() {
-    local hard=0 soft=0 i c p a key f line svc spec bind host cont proto n
-    local in_table is_internal fronted
+    local hard=0 soft=0 unknown=0 i c p a key f line svc spec bind host cont proto n
+    local in_table is_internal fronted ti rules_verified=0 present tag note after_rules
     local -a parts=() internal=()
     local -A seen=()
 
@@ -909,6 +928,7 @@ cmd_check() {
         say "FINDING: ufw is not installed"; hard=$(( hard + 1 ))
     elif (( ! UFW_READABLE )); then
         say "UNKNOWN: cannot read 'ufw status' (needs root or passwordless sudo); rule checks skipped"
+        unknown=$(( unknown + 1 ))
     else
         if (( UFW_ACTIVE )); then
             say "ok: ufw is active"
@@ -920,6 +940,7 @@ cmd_check() {
         if grep -q 'allow (outgoing)' <<<"$UFW_RAW"; then say "ok: default outgoing = allow"
         else say "FINDING: default outgoing is not allow"; hard=$(( hard + 1 )); fi
         if (( ${#MGMT_CIDRS[@]} )); then
+            rules_verified=1
             for c in "${MGMT_CIDRS[@]}"; do
                 a=$(ufw_addr "$c")
                 for i in "${!TBL_PORT[@]}"; do
@@ -938,15 +959,29 @@ cmd_check() {
             say "note: no CIDR given (--allow-from / UFW_MGMT_CIDRS); per-port allow rules not verified"
         fi
     fi
-    if [[ -r $UFW_ETC_DIR/after.rules ]]; then
-        if grep -qxF -- "$DOCKER_BEGIN" "$UFW_ETC_DIR/after.rules"; then
+    # after.rules is root-only: read it through `sudo -n cat` when not root
+    if after_rules=$(ro_cat "$UFW_ETC_DIR/after.rules"); then
+        if grep -qxF -- "$DOCKER_BEGIN" <<<"$after_rules"; then
             say "ok: DOCKER-USER block present in after.rules"
+            # The file alone proves nothing: the chain must be loaded in the kernel
+            if live_chain=$(ro_iptables -S DOCKER-USER); then
+                if grep -Eq -- "-j ${DOCKER_CHAIN}\$" <<<"$live_chain"; then
+                    say "ok: live DOCKER-USER chain jumps to $DOCKER_CHAIN"
+                else
+                    say "FINDING: DOCKER-USER block is in after.rules but NOT loaded (no jump to $DOCKER_CHAIN in 'iptables -S DOCKER-USER'): ufw reload / restart docker, then re-check"
+                    hard=$(( hard + 1 ))
+                fi
+            else
+                say "UNKNOWN: live DOCKER-USER chain not readable (needs root or passwordless sudo for iptables); block not verified as loaded"
+                unknown=$(( unknown + 1 ))
+            fi
         else
             say "FINDING: no DOCKER-USER block: Docker-published ports bypass UFW (setup-ufw.sh --docker-user)"
             hard=$(( hard + 1 ))
         fi
     else
-        say "UNKNOWN: $UFW_ETC_DIR/after.rules not readable; DOCKER-USER block not verified"
+        say "UNKNOWN: $UFW_ETC_DIR/after.rules not readable (needs root or passwordless sudo); DOCKER-USER block not verified"
+        unknown=$(( unknown + 1 ))
     fi
 
     say ""
@@ -957,6 +992,7 @@ cmd_check() {
         while IFS= read -r line; do
             [[ -n $line ]] || continue
             svc=${line%%|*}; spec=${line#*|}
+            line=$spec
             spec=$(sed -E 's/\$\{[A-Za-z_0-9]+:-([^}]*)\}/\1/g' <<<"$spec")
             proto=tcp
             [[ $spec == */udp ]] && proto=udp
@@ -965,9 +1001,15 @@ cmd_check() {
             case ${#parts[@]} in
                 3) bind=${parts[0]}; host=${parts[1]}; cont=${parts[2]} ;;
                 2) bind=0.0.0.0;     host=${parts[0]}; cont=${parts[1]} ;;
-                *) continue ;;
+                *) bind="" ;;
             esac
-            [[ $host =~ ^[0-9]+$ ]] || continue
+            # Anything this audit cannot classify (IPv6 binds, ranges, long
+            # form, a variable without a default) must not vanish silently
+            if [[ -z $bind ]] || ! [[ $host =~ ^[0-9]+$ ]]; then
+                printf '  UNPARSED %-8s %-18s %s: cannot classify "%s" (IPv6 bind, range, long form or unexpanded variable); review by hand\n' "?" "$svc" "$n" "$line"
+                hard=$(( hard + 1 ))
+                continue
+            fi
             [[ -n ${seen[$host/$proto]:-} ]] && continue
             seen[$host/$proto]=1
             if [[ $bind == 127.* ]]; then
@@ -975,9 +1017,9 @@ cmd_check() {
             elif [[ $bind != 0.0.0.0 ]]; then
                 printf '  ok       %-8s %-18s %s: bound to %s only\n' "$host/$proto" "$svc" "$n" "$bind"; continue
             fi
-            in_table=0; is_internal=0; fronted=0
+            in_table=0; is_internal=0; fronted=0; ti=""
             for i in "${!TBL_PORT[@]}"; do
-                if [[ ${TBL_PROTO[$i]} == "$proto" ]] && port_in_spec "$host" "${TBL_PORT[$i]}"; then in_table=1; fi
+                if [[ ${TBL_PROTO[$i]} == "$proto" ]] && port_in_spec "$host" "${TBL_PORT[$i]}"; then in_table=1; ti=$i; fi
             done
             for p in ${internal[@]+"${internal[@]}"}; do
                 if port_in_spec "$host" "$p"; then is_internal=1; fi
@@ -993,14 +1035,31 @@ cmd_check() {
                 printf '  EXPOSED  %-8s %-18s %s: Caddy fronts %s:%s, direct port also open (bypasses forward-auth)\n' "$host/$proto" "$svc" "$n" "$svc" "$cont"
                 soft=$(( soft + 1 ))
             else
-                printf '  ok       %-8s %-18s %s: allowed from management CIDRs only\n' "$host/$proto" "$svc" "$n"
+                # "ok" only when the live ufw state was read and the allow rule(s)
+                # exist; the table alone says what the script WOULD configure
+                tag=unverified; note="in PORT_TABLE; live allow rule NOT verified (ufw state unreadable or no CIDR given)"
+                if (( rules_verified )); then
+                    present=1
+                    for c in "${MGMT_CIDRS[@]}"; do
+                        rule_present "${TBL_PORT[$ti]}/${TBL_PROTO[$ti]} ALLOW $(ufw_addr "$c")" || present=0
+                    done
+                    if [[ ${TBL_SCOPE[$ti]} == any ]]; then present=1; fi
+                    if (( present )); then tag=ok; note="allow rule present for the management CIDRs only"
+                    else tag=note; note="in PORT_TABLE but the live allow rule is MISSING (counted above)"; fi
+                fi
+                printf '  %-8s %-8s %-18s %s: %s\n' "$tag" "$host/$proto" "$svc" "$n" "$note"
             fi
         done < <(compose_ports "$f")
     done
 
     say ""
-    say "Summary: $hard finding(s), $soft known-exposure item(s) (access-model debt, see docs/security/access-model.md)"
-    (( hard == 0 ))
+    say "Summary: $hard finding(s), $soft known-exposure item(s) (access-model debt, see docs/security/access-model.md), $unknown unverified check(s)"
+    if (( hard > 0 )); then return 1; fi
+    if (( unknown > 0 )); then
+        say "RESULT: UNVERIFIED - no finding, but $unknown check(s) could not read their state. Re-run as root or with passwordless sudo; this is not a pass."
+        return 3
+    fi
+    return 0
 }
 
 # ---------------------------------------------------------------------------

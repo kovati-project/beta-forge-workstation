@@ -28,12 +28,14 @@ LAN client -> workstation:<published port> -> service     (no gate)
 - Ph01 (`ai.local` DNS / reverse-proxy layer) was skipped, and Caddy forward-auth
   (Ph13, #50) does not yet cover everything. Clients therefore connect to each
   service directly on its published host port.
-- Every `ports:` entry in `docker/compose.*.yml` binds `0.0.0.0`, so every
-  published port is reachable from anything that can route to the host, unless
+- Every `ports:` entry in `docker/compose.*.yml` currently binds `0.0.0.0` (the
+  MCP servers used to bind a specific address but are no longer published; a
+  loopback or single-address bind would show up as `ok` in `--check`). A
+  `0.0.0.0` port is reachable from anything that can route to the host, unless
   a firewall rule stops it. With UFW off, nothing does.
 - Many of those services have no authentication of their own:
   loadout-manager `:8800` (holds the Docker socket), Qdrant `:6333/6334`,
-  vLLM `:8000-8005` (no `--api-key`), Prometheus `:9091`, Alertmanager `:9093`,
+  vLLM `:8000-8005` and `:8014-8015` (no `--api-key`), Prometheus `:9091`, Alertmanager `:9093`,
   MinIO, exporters, and the MCP servers.
 - Caddy fronts a subset (see `configs/caddy/Caddyfile.security`). For those
   services the direct port is a bypass of forward-auth, which is why the
@@ -88,17 +90,27 @@ Use both eventually: the firewall is the safety net, the bind is the control.
 |---|---|
 | `scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user` | dry run, prints the exact commands |
 | `sudo scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user --apply` | apply (SSH rules first, then ports, defaults deny in / allow out, DOCKER-USER block, enable); idempotent |
-| `scripts/setup-ufw.sh --check [--allow-from CIDR]` | read-only audit; exit 1 on findings |
+| `scripts/setup-ufw.sh --check [--allow-from CIDR]` | read-only audit; exit 0 clean, 1 on findings, 3 when state could not be read (never a pass) |
 
 There is deliberately no default CIDR: a wrong guess locks you out or leaves the
 host open. This host is on `192.168.1.0/24` (TASK-070).
 
 `--check` verifies that UFW is active, the default policies are deny incoming /
-allow outgoing, the DOCKER-USER block is present, and (with a CIDR) every
-`PORT_TABLE` rule exists. It then reads every `ports:` entry from
-`docker/compose.*.yml` and reports each as:
+allow outgoing, the DOCKER-USER block is present in `after.rules` AND loaded
+(`iptables -S DOCKER-USER` jumps to `ufw-mgmt-docker`), and (with a CIDR) every
+`PORT_TABLE` rule exists. It reads root-only state with `sudo -n` when not
+root. If that state cannot be read (no root, no passwordless sudo) the item is
+reported `UNKNOWN`, the run ends with `RESULT: UNVERIFIED` and exit code 3:
+a cron or CI run as an ordinary user is never reported green. It then reads
+every `ports:` entry from `docker/compose.*.yml` and reports each as:
 
-- `ok`: loopback or single-interface bind, or an allowed table port.
+- `ok`: loopback or single-interface bind, or a table port whose allow rule
+  was read from live `ufw status`. Without readable state or a CIDR the tag is
+  `unverified` instead (the table only says what the script would configure);
+  a table port whose live rule is missing is tagged `note` (counted above).
+- `UNPARSED`: an entry the audit cannot classify (IPv6 bind, port range,
+  long form, variable without default). Counts toward a non-zero exit; review
+  it by hand.
 - `FINDING`: published but missing from `PORT_TABLE`. Applying would block it
   from the LAN. Add it to the table or stop publishing it. Counts toward a
   non-zero exit.
@@ -107,8 +119,9 @@ allow outgoing, the DOCKER-USER block is present, and (with a CIDR) every
   `Caddyfile.security` reverse-proxies (`reverse_proxy <service>:<container
   port>`) and that is also open directly. Does not change the exit code.
 
-The vLLM Huihui backends `:8004` and `:8005` are in the table because Continue
-and Copilot talk to them directly and Caddy does not proxy them. If a Caddy site
+The vLLM Huihui backends are in the table because Continue and Copilot talk
+to them directly and Caddy does not proxy them: `:8004`/`:8005` (FP8 loadout)
+and `:8014`/`:8015` (bf16 loadouts). If a Caddy site
 is ever added for them, `--check` will start flagging the direct ports.
 
 Tests: `bash scripts/tests/test-setup-ufw.sh` (stubs `ufw`, `sudo`, `id`, `ss`).
