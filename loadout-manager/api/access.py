@@ -47,7 +47,8 @@ DEFAULT_TRUSTED_PROXIES = "172.16.0.0/12"
 IDENTITY_HEADER = "X-Authentik-Username"
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-SENSITIVE_PREFIXES = ("/api/secrets", "/api/keys", "/api/admin", "/api/backup", "/api/config")
+SENSITIVE_PREFIXES = ("/api/secrets", "/api/keys", "/api/admin", "/api/backup", "/api/config",
+                      "/api/auth/users", "/api/operations/logs")
 # Unattended callers that cannot present a key. Matched exactly.
 OPEN_PATHS = {"/health", "/metrics", "/api/alerts/webhook"}
 

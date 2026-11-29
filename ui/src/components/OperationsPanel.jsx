@@ -4,15 +4,19 @@
 
 import { useState, useEffect } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
+import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
 
 export function OperationsPanel() {
   const [tab, setTab] = useState('health');
   const [health, setHealth] = useState(null);
   const [services, setServices] = useState([]);
+  const [servicesReason, setServicesReason] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
   const [runbook, setRunbook] = useState([]);
   const [logs, setLogs] = useState([]);
+  const [logsReason, setLogsReason] = useState(null);
+  const [logService, setLogService] = useState('loadout-manager');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
@@ -31,9 +35,11 @@ export function OperationsPanel() {
 
         setHealth(healthData);
         setServices(serviceData.services || []);
+        setServicesReason(serviceData.available === false ? serviceData.reason : null);
         setDiagnostics(diagnosticsData);
         setRunbook(runbookData.runbook || []);
         setLogs(logsData.logs || []);
+        setLogsReason(logsData.available === false ? logsData.reason : null);
         setLoading(false);
       } catch (err) {
         setError(err.message);
@@ -82,6 +88,18 @@ export function OperationsPanel() {
     }
   };
 
+  const handleLogService = async (service) => {
+    setLogService(service);
+    try {
+      const data = await operationsAPI.getLogs(service);
+      setLogs(data.logs || []);
+      setLogsReason(data.available === false ? data.reason : null);
+    } catch (err) {
+      setLogs([]);
+      setLogsReason(err.message);
+    }
+  };
+
   const renderHealth = () => (
     <div className="ops-section">
       <h2>System Health</h2>
@@ -120,30 +138,42 @@ export function OperationsPanel() {
     </div>
   );
 
+  // Docker's own words for a container (running, exited, restarting, ...), or
+  // not_deployed when compose defines the service but it was never created.
+  const statusLabel = (svc) => {
+    if (svc.status === 'not_deployed') return '○ Not deployed';
+    if (svc.status === 'running') {
+      return svc.health && svc.health !== 'healthy' ? `● Running (${svc.health})` : '● Running';
+    }
+    return `● ${svc.status}`;
+  };
+
   const renderServices = () => (
     <div className="ops-section">
       <h2>Services Status</h2>
-      
-      <div className="services-grid">
-        {services.map((svc) => (
-          <div key={svc.name} className="service-card">
-            <div className="service-header">
-              <h3>{svc.name}</h3>
-              <span className={`service-status ${svc.status}`}>
-                {svc.status === 'running' ? '● Running' : '● Stopped'}
-              </span>
+
+      {servicesReason ? (
+        <Unavailable what="service status" reason={servicesReason} />
+      ) : (
+        <div className="services-grid">
+          {services.map((svc) => (
+            <div key={svc.container} className="service-card">
+              <div className="service-header">
+                <h3>{svc.name}</h3>
+                <span className={`service-status ${svc.status}`}>{statusLabel(svc)}</span>
+              </div>
+              <p className="service-port">{svc.port ? `:${svc.port}` : 'no published port'}</p>
+              <button
+                className="btn-restart"
+                onClick={() => handleRestartService(svc.name)}
+                disabled={svc.status !== 'running' || actionInProgress === `restart-${svc.name}`}
+              >
+                {actionInProgress === `restart-${svc.name}` ? 'Restarting...' : 'Restart'}
+              </button>
             </div>
-            <p className="service-port">:{svc.port}</p>
-            <button
-              className="btn-restart"
-              onClick={() => handleRestartService(svc.name)}
-              disabled={actionInProgress === `restart-${svc.name}`}
-            >
-              {actionInProgress === `restart-${svc.name}` ? 'Restarting...' : 'Restart'}
-            </button>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 
@@ -161,7 +191,9 @@ export function OperationsPanel() {
             {diagnostics.diagnostics.map((check, idx) => (
               <div key={idx} className={`diagnostic-item ${check.status}`}>
                 <div className="diagnostic-check">
-                  <span className="check-icon">{check.status === 'pass' ? '✓' : '✗'}</span>
+                  <span className="check-icon">
+                    {check.status === 'pass' ? '✓' : check.status === 'unknown' ? '?' : '✗'}
+                  </span>
                   <span className="check-name">{check.check}</span>
                 </div>
                 <p className="check-detail">{check.detail}</p>
@@ -242,10 +274,22 @@ export function OperationsPanel() {
 
   const renderLogs = () => (
     <div className="ops-section">
-      <h2>Operation Logs</h2>
-      
-      {logs.length === 0 ? (
-        <p className="empty">No logs available.</p>
+      <h2>Service Logs</h2>
+
+      <label>
+        Service{' '}
+        <select value={logService} onChange={(e) => handleLogService(e.target.value)}>
+          {[...new Set(['loadout-manager', ...services.filter((x) => x.status !== 'not_deployed')
+            .map((x) => x.container)])].map((name) => (
+            <option key={name} value={name}>{name}</option>
+          ))}
+        </select>
+      </label>
+
+      {logsReason ? (
+        <Unavailable what={`logs of ${logService}`} reason={logsReason} />
+      ) : logs.length === 0 ? (
+        <p className="empty">{logService} has written no log lines.</p>
       ) : (
         <div className="logs-table">
           <div className="table-header">
@@ -253,9 +297,9 @@ export function OperationsPanel() {
             <span className="col-level">Level</span>
             <span className="col-message">Message</span>
           </div>
-          {logs.slice(0, 20).map((log, idx) => (
+          {logs.slice(0, 50).map((log, idx) => (
             <div key={idx} className={`table-row ${log.level.toLowerCase()}`}>
-              <span className="col-time">{new Date(log.timestamp).toLocaleString()}</span>
+              <span className="col-time">{log.timestamp ? new Date(log.timestamp).toLocaleString() : '—'}</span>
               <span className="col-level">{log.level}</span>
               <span className="col-message">{log.message}</span>
             </div>
@@ -288,7 +332,7 @@ export function OperationsPanel() {
           Health
         </button>
         <button className={`tab ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
-          Services ({services.filter(s => s.status === 'running').length}/{services.length})
+          Services ({servicesReason ? '?' : `${services.filter(s => s.status === 'running').length}/${services.length}`})
         </button>
         <button className={`tab ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')}>
           Diagnostics

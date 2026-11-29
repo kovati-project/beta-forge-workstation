@@ -196,8 +196,20 @@
   color: var(--cyan);
 }
 
-.service-status.stopped {
+.service-status.stopped,
+.service-status.exited,
+.service-status.dead {
   color: var(--red);
+}
+
+.service-status.not_deployed,
+.service-status.created {
+  color: var(--text3);
+}
+
+.service-status.restarting,
+.service-status.paused {
+  color: var(--amber);
 }
 
 .service-port {
@@ -243,6 +255,20 @@
   background: rgba(0, 217, 255, 0.05);
   border-color: var(--cyan);
   color: var(--cyan);
+}
+
+.diagnostics-summary.unknown {
+  background: var(--amber-dim);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.diagnostic-item.unknown {
+  border-left: 3px solid var(--amber);
+}
+
+.diagnostic-item.unknown .check-icon {
+  color: var(--amber);
 }
 
 .diagnostics-summary.fail {

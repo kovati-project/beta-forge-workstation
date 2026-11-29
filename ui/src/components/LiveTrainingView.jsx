@@ -73,6 +73,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
       onStop?.();
     } catch (error) {
       console.error('Failed to stop training:', error);
+      setExportError(`Stop failed: ${error.message}`);
     } finally {
       setStopping(false);
     }
@@ -85,7 +86,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
       const result = await exportCheckpoint(config?.run_name || 'training-export');
       alert(`Checkpoint exported to: ${result.path || '/data/checkpoints/'}`);
     } catch (error) {
-      setExportError(error.message);
+      setExportError(`Export failed: ${error.message}`);
     } finally {
       setExporting(false);
     }
@@ -189,7 +190,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
 
       {exportError && (
         <div className="export-error">
-          ⚠ Export failed: {exportError}
+          ⚠ {exportError}
         </div>
       )}
     </div>
