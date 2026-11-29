@@ -25,7 +25,9 @@ class FakeContainer:
         self.status = status
         self.attrs = {"Mounts": [{"Type": "bind", "Source": str(s), "Destination": "/x"}
                                  for s in mounts],
-                      "State": {"StartedAt": "2026-01-01T00:00:00Z"}}
+                      "State": {"StartedAt": "2026-01-01T00:00:00Z"},
+                      # #165: images are reported by the reference the container started with
+                      "Config": {"Image": f"img/{name.lstrip('/')}:1"}}
         self.image = SimpleNamespace(tags=[f"img/{name.lstrip('/')}:1"], id="sha256:" + "a" * 64)
         self.started = 0
         self.stopped = 0
