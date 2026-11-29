@@ -173,13 +173,28 @@ services:
       - NVIDIA_VISIBLE_DEVICES=0
       - JUPYTER_ENABLE_LAB=yes
       # No default: a well-known token on a notebook server is code execution on the
-      # host's data. Compose evaluates this for the WHOLE file (label-studio too), so a
-      # docker/.env without it fails every `compose -f compose.training.yml` command with
-      # the message below. Fix: bash scripts/init-secrets.sh --ensure-jupyter-token
-      - JUPYTER_TOKEN=${JUPYTER_TOKEN:?JUPYTER_TOKEN is not set in docker/.env, run bash scripts/init-secrets.sh --ensure-jupyter-token}
+      # host's data. The interpolation stays non-fatal on purpose (compose evaluates it for
+      # the WHOLE file, and every loadout stop/switch runs `down` over this file), so the
+      # check lives in this service's command below: it refuses to start without a token.
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN:-}
       # Served behind Caddy at https://ai.local/jupyter/ (Caddy keeps the prefix). The
       # direct port moves to http://<host>:8888/jupyter/ with it: `/` is a 404 now.
       - NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter
+    # Refuse to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or
+    # the old default "changeme"; only this service is affected. Fix: bash scripts/init-secrets.sh
+    # --ensure-jupyter-token, then start it again. The restart policy above makes docker retry
+    # with growing delays until then. The image's entrypoint (tini) is unchanged; `exec` hands
+    # over to the image's own start script, which is its default command.
+    command:
+      - bash
+      - -c
+      - |
+        if [ -z "$$JUPYTER_TOKEN" ] || [ "$$JUPYTER_TOKEN" = changeme ]; then
+          echo "ERROR: JUPYTER_TOKEN is empty or the default 'changeme' in docker/.env; refusing to start JupyterLab." >&2
+          echo "Run: bash scripts/init-secrets.sh --ensure-jupyter-token  (an existing 'changeme' must be replaced by hand)" >&2
+          exit 1
+        fi
+        exec "$$(command -v start-notebook.py || command -v start-notebook.sh)"
     deploy:
       resources:
         reservations:

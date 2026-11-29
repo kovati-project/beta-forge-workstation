@@ -679,11 +679,10 @@ check "update: token present: not rotated"                 jt_kept
 check "update: token present: label-studio is applied"     up_names '^compose.training.yml\|.*label-studio'
 seed_env
 run update.sh STUB_CHANGED="docker/compose.training.yml docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
-check "update: cannot ensure: exits non-zero"              rc_nonzero
-check "update: cannot ensure: names JUPYTER_TOKEN"         err_has 'JUPYTER_TOKEN could not be ensured'
-check "update: cannot ensure: training stack not touched"  bash -c '! touched_stack compose.training.yml'
+check "update: cannot ensure: still exits 0 (only jupyterlab is affected)" rc_is 0
+check "update: cannot ensure: warns that JupyterLab will refuse to start" out_has 'JUPYTER_TOKEN could not be ensured.*refuse to start'
+check "update: cannot ensure: the training stack is still applied" up_names '^compose.training.yml\|.*label-studio'
 check "update: cannot ensure: other stacks still update"   up_names '^compose.storage.yml\|'
-check "update: cannot ensure: says it was skipped"         out_has 'compose.training.yml: skipped'
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "start-all: no token: one is generated"              jt_generated
@@ -693,7 +692,7 @@ run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "start-all: token present: not rotated"              jt_kept
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_OPENSSL_FAIL=1
-check "start-all: cannot ensure: label-studio skipped"     bash -c '! touched_stack compose.training.yml'
+check "start-all: cannot ensure: label-studio still starts" up_names '^compose.training.yml\|.*label-studio'
 check "start-all: cannot ensure: says why"                 err_has 'JUPYTER_TOKEN is missing from .*docker/.env and could not be added'
 check "start-all: cannot ensure: the rest still starts"    up_names '^compose.storage.yml\|'
 seed_env
@@ -702,8 +701,11 @@ check "phase07: no token: one is generated"                jt_generated
 check "phase07: no token: exits 0"                         rc_is 0
 seed_env
 run deploy-phase07.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_OPENSSL_FAIL=1
-check "phase07: cannot ensure: exits non-zero"             rc_nonzero
-check "phase07: cannot ensure: nothing is started"         bash -c '! touched_stack compose.training.yml'
+check "phase07: cannot ensure: exits 0, label-studio still starts" bash -c '[ "$RC" = 0 ] && up_names "^compose.training.yml\|.*label-studio"'
+check "phase07: cannot ensure: jupyterlab is not started"  bash -c '! jupyter_named'
+check "phase07: cannot ensure: says why"                   out_has 'blocked: JUPYTER_TOKEN is not set'
+run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed" PHASE07_FORCE_JUPYTERLAB=1 STUB_OPENSSL_FAIL=1
+check "phase07: cannot ensure: PHASE07_FORCE_JUPYTERLAB does not override it" bash -c '! jupyter_named'
 seed_env
 
 # ── container_running under pipefail ──────────────────────────────────────────

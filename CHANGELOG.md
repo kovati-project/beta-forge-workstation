@@ -12,7 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Security
 
-- JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: `compose.training.yml` now requires it (`${JUPYTER_TOKEN:?...}`). `init-secrets.sh` already generated it on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value. `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step first.
+- JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
 
 ### Added
 
@@ -40,7 +40,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Upgrade notes
 
-- **JUPYTER_TOKEN.** Compose evaluates the requirement for the whole file, so with no token in `docker/.env` every `docker compose -f docker/compose.training.yml ...` command (including `config`, `ps` and `down`, and label-studio) fails with a message naming the fix. Before pulling this change on a host whose `docker/.env` has no `JUPYTER_TOKEN`, run `bash scripts/init-secrets.sh --ensure-jupyter-token`. A token that is literally `changeme` is left alone but flagged; replace it by hand. A running `jupyterlab` keeps its old token until it is recreated (a loadout switch does that).
+- **JUPYTER_TOKEN.** No step is needed before pulling. After the update, a host whose `docker/.env` has no `JUPYTER_TOKEN` (or has `changeme`) gets a JupyterLab that exits at start until a token is set: `update.sh` and `start-all.sh` add a missing one, or run `bash scripts/init-secrets.sh --ensure-jupyter-token`; a literal `changeme` is never replaced automatically, edit it by hand. A running `jupyterlab` keeps its old token until it is recreated (a loadout switch does that). Because of its restart policy docker retries a refused start with growing delays until the token exists.
 
 ## [0.2.0] - 2026-11-29
 

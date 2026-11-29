@@ -167,13 +167,11 @@ if ! ensure_mcp_token; then
 fi
 
 # ── 4c. Pre-flight: JUPYTER_TOKEN ────────────────────────────────────────────
-# compose.training.yml has no default for it: without one every compose command on
-# that file fails (label-studio too). Added when missing, never rotated. If that is
-# not possible the training stack is skipped below and the run exits non-zero.
-JUPYTER_TOKEN_OK=true
+# compose.training.yml has no default for it: the jupyterlab service refuses to start
+# without one. Added when missing, never rotated. This script never starts jupyterlab
+# (GPU service, a loadout owns it), so a failure only warns.
 if ! ensure_jupyter_token; then
-    JUPYTER_TOKEN_OK=false
-    fail "JUPYTER_TOKEN could not be ensured; compose.training.yml is not applied (run: bash scripts/init-secrets.sh --ensure-jupyter-token)"
+    warn "JUPYTER_TOKEN could not be ensured: JupyterLab will refuse to start until it is set (run: bash scripts/init-secrets.sh --ensure-jupyter-token)"
 fi
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
@@ -222,11 +220,6 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         fi
         if ! $MCP_TOKEN_OK && [[ "$compose_file" == compose.agentic.yml || "$compose_file" == compose.webui.yml ]]; then
             warn "$compose_file: skipped, MCP_AUTH_TOKEN is not set (see the error above)"
-            continue
-        fi
-
-        if ! $JUPYTER_TOKEN_OK && [[ "$compose_file" == compose.training.yml ]]; then
-            warn "$compose_file: skipped, JUPYTER_TOKEN is not set (see the error above)"
             continue
         fi
 
