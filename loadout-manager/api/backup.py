@@ -35,6 +35,8 @@ HELPER_IMAGE = os.getenv("BACKUP_HELPER_IMAGE", "loadout-manager:latest")
 HELPER_NAME = "loadout-backup"
 
 RUN_ID = re.compile(r"^\d{8}-\d{6}$")
+# "## Skipped (not a failure)" in MANIFEST.txt: one "SKIPPED <name>: <reason>" per line.
+_SKIPPED_SECTION = re.compile(r"^## Skipped[^\n]*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # scripts/install-backup-timer.sh installs this systemd unit pair on the host.
 TIMER_UNIT = "ai-workstation-backup.timer"
@@ -59,6 +61,7 @@ def _describe(run: Path) -> Dict:
     files = [f for f in run.iterdir() if f.is_file()]
     manifest = run / "MANIFEST.txt"
     failed: List[str] = []
+    skipped: List[str] = []
     if not manifest.exists():
         status = "incomplete"  # still running, or the script died before the end
     else:
@@ -67,6 +70,13 @@ def _describe(run: Path) -> Dict:
             failed = [l.strip() for l in text.split("## FAILED", 1)[1].split("##", 1)[0]
                       .splitlines() if l.strip()]
         status = "fail" if failed else "success"
+        # Sources backup.sh left out on purpose (not present, container down, ...).
+        # Not a failure, so `status` stays "success"; this is what lets a caller
+        # tell "everything was backed up" from "backed up, minus these".
+        m = _SKIPPED_SECTION.search(text)
+        if m:
+            skipped = [re.sub(r"^SKIPPED\s+", "", l.strip()) for l in m.group(1).splitlines()
+                       if l.strip()]
     size = sum(f.stat().st_size for f in files)
     return {
         "id": run.name,
@@ -76,6 +86,7 @@ def _describe(run: Path) -> Dict:
         "files": len([f for f in files if f.name != "MANIFEST.txt"]),
         "status": status,
         "failed": failed,
+        "skipped": skipped,
         "path": str(run),
         "restorable": False,
     }
@@ -154,7 +165,8 @@ async def get_backup_config() -> Dict:
         **await _timer_state(),
         "schedule_editable": False,
         "destination": str(BACKUP_ROOT),
-        "last_backup": ({"date": last["date"], "size": last["size"], "status": last["status"]}
+        "last_backup": ({"date": last["date"], "size": last["size"], "status": last["status"],
+                         "failed": last["failed"], "skipped": last["skipped"]}
                         if last else None),
     }
 

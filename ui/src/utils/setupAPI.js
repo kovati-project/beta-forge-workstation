@@ -2,6 +2,8 @@
  * Setup Wizard API - First-boot configuration
  */
 
+import { errorDetail } from './apiErrors.js';
+
 export const setupAPI = {
   async probeHardware() {
     const res = await fetch('/api/setup/probe', { method: 'POST' });
@@ -28,6 +30,8 @@ export const setupAPI = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...(jumpboxIp?.trim() ? { jumpbox_ip: jumpboxIp.trim() } : {}), enable_caddy: enableCaddy }),
     });
+    // A 400 (a bad jumpbox IP, say) answers {detail}: say what the server said.
+    if (!res.ok) throw new Error(await errorDetail(res, `Network setup failed (HTTP ${res.status})`));
     return res.json();
   },
 
