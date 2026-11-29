@@ -58,7 +58,7 @@ compatibility. Tags are `vX.Y.Z`, annotated, on a commit that is already on
 
 ## Which version does a host run?
 
-- `curl -s http://localhost:8800/api/version` returns
+- `curl -s http://localhost:8800/api/version` (add `-H "Authorization: Bearer $LOADOUT_API_KEY"` when `LOADOUT_REQUIRE_AUTH` is on; the route is not on the open allowlist) returns
   `{"version": "0.2.0", "build": "unknown", "commit": "<sha>"}`. The UI shows the
   version under the product name in the sidebar (hover for the commit).
   `commit` is the checkout `scripts/deploy-ui.sh` recorded when it last recreated

@@ -14,6 +14,8 @@ import json
 import re
 from pathlib import Path
 
+from test_api_access import LAN_IP, _client, _make_key, access, enforce  # noqa: F401
+
 REPO = Path(__file__).resolve().parents[2]
 SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
 
@@ -70,11 +72,14 @@ def test_the_app_reports_the_same_version(main_module):
     assert main_module.app.version == _file_version()
 
 
-def test_version_is_readable_without_a_key_when_enforcement_is_on(lm, monkeypatch):
-    # The UI sidebar fetches it on every page load; it is not a sensitive path.
-    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
-    assert lm.client.get("/api/secrets").status_code == 401   # enforcement really is on
-    assert lm.client.get("/api/version").status_code == 200
+def test_version_needs_a_credential_when_enforcement_is_on(lm, enforce, access):
+    # Default-deny (api/access.py): the version is not on the open allowlist, so a
+    # script on the LAN needs a key; the UI sidebar fetches it signed in.
+    assert _client(lm, LAN_IP).get("/api/version").status_code == 401
+    key = _make_key(access)
+    r = _client(lm, LAN_IP).get("/api/version", headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 200
+    assert r.json()["version"] == _file_version()
 
 
 def test_compose_gives_the_container_the_version_file():
