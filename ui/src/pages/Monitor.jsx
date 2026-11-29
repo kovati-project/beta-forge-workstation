@@ -8,6 +8,7 @@ import { LLMTracesSection } from '../components/LLMTracesSection';
 import { ContainerHealthSection } from '../components/ContainerHealthSection';
 import { LogViewerSection } from '../components/LogViewerSection';
 import { AlertHistorySection } from '../components/AlertHistorySection';
+import { AlertChannelsSection } from '../components/AlertChannelsSection';
 import { getAlerts } from '../utils/monitorAPI';
 import './Monitor.css';
 
@@ -105,6 +106,15 @@ export function Monitor() {
             onToggle={() => toggle('alerts')}
           >
             <AlertHistorySection />
+          </Panel>
+
+          <Panel
+            title="Alert Channels"
+            icon="📣"
+            expanded={openSections.has('channels')}
+            onToggle={() => toggle('channels')}
+          >
+            <AlertChannelsSection />
           </Panel>
         </div>
       </div>

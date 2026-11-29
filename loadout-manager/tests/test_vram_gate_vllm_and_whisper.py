@@ -336,6 +336,37 @@ def test_a_whisper_that_cannot_be_stopped_aborts_the_switch_before_up(lm, whispe
     assert "whisper" in lm.state["last_error"] and "docker said no" in lm.state["last_error"]
 
 
+def test_a_switch_that_fails_after_stopping_whisper_says_it_was_not_restarted(lm, whisper):
+    """`up` fails after whisper was stopped: only the success path restarts it, so
+    the report must not stay "stopped for this switch" beside the last_error."""
+    w = whisper()
+    lm.make_active("inference-pair-a")
+    lm.set_free(1)
+    set_free_after_down(lm, [24, 24, 22.0, 24])
+    lm.docker.fail("up", stderr="port already allocated")
+    assert lm.activate("image-studio").status_code == 200
+    assert lm.state["active_profile"] is None
+    assert "failed" in lm.state["last_error"]
+    assert w.verbs == ["stop"]                       # never restarted
+    info = lm.state["whisper"]
+    assert info["action"] == "left_stopped"
+    assert "switch failed" in info["message"] and "not restarted" in info["message"]
+    assert lm.client.get("/status").json()["whisper"]["action"] == "left_stopped"
+    assert lm.ws.events[-1]["whisper"]["action"] == "left_stopped"
+
+
+def test_failed_switch_report_only_touches_a_stopped_whisper(lm):
+    """The abort/failure handlers call this for every failed switch: it must leave
+    "no report" and an already-final report alone."""
+    lm.state["whisper"] = None
+    lm.main._whisper_left_by_failed_switch("image-studio")
+    assert lm.state["whisper"] is None
+    done = {"action": "restarted", "gpu": 2, "held_gb": 2.0, "source": "estimated", "message": "m"}
+    lm.state["whisper"] = dict(done)
+    lm.main._whisper_left_by_failed_switch("image-studio")
+    assert lm.state["whisper"] == done
+
+
 def test_a_missing_whisper_container_is_not_an_error(lm, whisper):
     w = whisper()
     w.stop_error = HTTPException(status_code=404, detail="Container 'whisper' not found")
