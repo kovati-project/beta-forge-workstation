@@ -77,6 +77,11 @@ services:
       - AUDIO_TTS_MODEL=piper
       - AUDIO_TTS_VOICE=${PIPER_VOICE:-en_US-lessac-high}
 
+      # Bearer token for the four MCP servers (compose.agentic.yml), read by
+      # configs/open-webui/mcp-pipe.py. Natively added MCP connections
+      # (Admin Settings -> External Tools) need it pasted in as Bearer auth.
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+
       # Features
       - ENABLE_CODE_EXECUTION=true
       - ENABLE_COMMUNITY_SHARING=false

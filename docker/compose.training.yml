@@ -35,6 +35,8 @@ services:
             - driver: nvidia
               device_ids: ['1', '2']
               capabilities: [gpu]
+    profiles:
+      - kohya
 
   # ── Axolotl: text model fine-tuning ───────────────────────────────────────
   # Batch service (restart: no). Set AXOLOTL_CONFIG to choose which config
@@ -161,6 +163,8 @@ services:
             - driver: nvidia
               device_ids: ['0']
               capabilities: [gpu]
+    profiles:
+      - notebook
 
 volumes:
   label-studio-data:

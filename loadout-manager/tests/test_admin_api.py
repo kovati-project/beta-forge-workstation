@@ -152,7 +152,9 @@ def test_list_groups_without_token(ak, monkeypatch):
     monkeypatch.setattr(ak.admin, "AUTHENTIK_TOKEN", "")
     r = ak.client.get("/api/admin/groups")
     assert r.status_code == 200
-    assert r.json()["groups"] == []
+    body = r.json()
+    assert body["groups"] == [] and body["available"] is False
+    assert "AUTHENTIK_TOKEN" in body["reason"] and "note" not in body
     assert ak.fake.calls == []
 
 
@@ -162,6 +164,23 @@ def test_list_groups_authentik_error_is_502(ak):
 
 
 # ── users carry their groups ─────────────────────────────────────────────────
+
+def test_list_users_without_token_is_unavailable_not_an_empty_list(ak, monkeypatch):
+    monkeypatch.setattr(ak.admin, "AUTHENTIK_TOKEN", "")
+    r = ak.client.get("/api/admin/users")
+    assert r.status_code == 200
+    body = r.json()
+    # The same shape as oauth2-apps and auth-logs; `note` is gone.
+    assert body["available"] is False and "AUTHENTIK_TOKEN" in body["reason"]
+    assert body["users"] == [] and body["count"] == 0 and "note" not in body
+    assert ak.fake.calls == []
+
+
+def test_list_users_with_token_is_available(ak):
+    ak.fake.add_user("alice")
+    body = ak.client.get("/api/admin/users").json()
+    assert body.get("available", True) is True and len(body["users"]) == 1
+
 
 def test_list_users_includes_group_names(ak):
     ak.fake.add_user("alice", [DEV_PK, ADMIN_PK])

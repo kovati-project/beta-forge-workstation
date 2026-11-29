@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { getStorageBuckets, getStoragePreview, deleteStorageFile } from '../utils/resourcesAPI';
-import { Btn } from './Btn';
 import './DatasetsTab.css';
 
 export function DatasetsTab() {

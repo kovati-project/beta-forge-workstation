@@ -2,6 +2,13 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 14 — Operations Runbook: Start All Services
 # Starts AI workstation services in correct dependency order
+#
+# GPU services are NOT started directly. The loadout-manager owns them, so this
+# script re-activates the loadout that was active when the box went down (from
+# the manager's /status, or its state.json), and starts nothing on the GPUs if
+# there is none (#123). If that loadout is already running it is left alone, and
+# if it is only partly running just the stopped containers are started.
+#
 # Usage: bash scripts/start-all.sh
 
 set -e
@@ -20,6 +27,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="$(dirname "$SCRIPT_DIR")/docker"
 export REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
+source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -32,15 +41,11 @@ log_step "Pre-flight: ensuring storage directories exist..."
 bash "$SCRIPT_DIR/setup-storage-phase07.sh" 2>&1 | grep -E "(Creating|✓|Error)" || true
 
 # ── Pre-flight: n8n encryption key cleanup ───────────────────────────────────
-# N8N_ENCRYPTION_KEY is no longer managed via docker/.env — n8n self-manages
-# its key in /data/n8n/config. If a stale env var is present, remove it to
-# prevent the "mismatching encryption keys" crash loop.
-if grep -q "^N8N_ENCRYPTION_KEY=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
-    log_step "Removing stale N8N_ENCRYPTION_KEY from docker/.env..."
-    sed -i '/^N8N_ENCRYPTION_KEY=/d' "$REPO_ROOT/docker/.env"
-    rm -f /data/n8n/config
-    log_step "  → n8n will reinitialize with a self-managed key on next start"
-fi
+# N8N_ENCRYPTION_KEY is no longer managed via docker/.env: n8n keeps its key in
+# /data/n8n/config. A leftover line in docker/.env is dropped, but only when
+# that file holds a key, and the file itself is never deleted (#134): it is the
+# only copy of the key the stored credentials were encrypted with.
+n8n_retire_env_key "$REPO_ROOT/docker/.env"
 
 # ── Pre-flight: ghcr.io login for auth-gated images (e.g. kohya-ss) ─────────
 if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
@@ -54,7 +59,8 @@ fi
 
 # ── Pre-flight: remove containers whose images changed ───────────────────────
 # docker compose up -d won't recreate a container whose image tag changed if
-# the old container is still present. Force-remove known-changed containers.
+# the old container is still present. Force-remove known-changed containers
+# (never a running GPU one, see below).
 for cname in kohya langfuse n8n; do
     old_image=$(docker inspect "$cname" --format '{{.Config.Image}}' 2>/dev/null || true)
     case "$cname" in
@@ -63,6 +69,13 @@ for cname in kohya langfuse n8n; do
         n8n)     expected="n8nio/n8n" ;;
     esac
     if [[ -n "$old_image" && "$old_image" != *"$expected"* ]]; then
+        # kohya is a GPU training container: `rm -f` on a running one kills the
+        # training run. Only a stopped one is removed (#134); a running one
+        # keeps its old image until its loadout is switched or re-activated.
+        if [[ "$cname" == kohya ]] && container_running "$cname"; then
+            log_step "$cname is running with an older image ($old_image); leaving it. It picks up the new image at its next loadout activation."
+            continue
+        fi
         log_step "Removing stale $cname container (image: $old_image)..."
         docker rm -f "$cname" 2>/dev/null || true
     fi
@@ -154,22 +167,80 @@ for i in {1..30}; do
     sleep 1
 done
 
-# 6. Activate default inference profile
-log_step "Activating default inference profile (Qwen3.8-27B on vLLM, all 4 GPUs)..."
-curl -sX POST http://localhost:8800/activate/inference-4gpu || {
-    log_error "Failed to activate default profile"
-}
-sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+# 6. Restore the persisted GPU loadout (never force a default one)
+# The manager restored active_profile from /data/loadout-manager/state.json when
+# it started; /status reports it. Fall back to the file if the API is unreadable.
+# Only GPU stacks are involved: no compose.inference/training/studio `up` here.
+GPU_NOTE=""
+if ! loadout_read_state; then
+    GPU_NOTE="loadout state unreadable (no /status, no $LOADOUT_STATE_FILE)"
+    log_step "No GPU loadout restored: $GPU_NOTE. Nothing started on the GPUs."
+elif [ "$LOADOUT_SWITCHING" = "true" ]; then
+    GPU_NOTE="a loadout switch is already in progress"
+    log_step "Loadout manager is mid-switch; leaving the GPUs alone."
+elif [ -z "$LOADOUT_ACTIVE_PROFILE" ]; then
+    GPU_NOTE="no active loadout recorded (source: $LOADOUT_SOURCE)"
+    log_step "No active loadout recorded; nothing started on the GPUs."
+    log_step "  Pick one in the UI (http://${WORKSTATION_HOST}:8800) or: curl -X POST $LOADOUT_API/activate/<profile>"
+elif [ "$LOADOUT_ACTIVE_PROFILE" = "idle" ]; then
+    GPU_NOTE="active loadout is 'idle'"
+    log_step "Active loadout is 'idle'; nothing started on the GPUs."
+else
+    up_svcs="" down_svcs=""
+    for svc in $LOADOUT_RUNNING_SERVICES; do
+        if container_running "$svc"; then up_svcs="$up_svcs $svc"; else down_svcs="$down_svcs $svc"; fi
+    done
+    if [ -z "$up_svcs" ]; then
+        # Nothing of the loadout is up (the normal case at boot): have the
+        # manager bring the whole profile up.
+        log_step "Activating persisted loadout '$LOADOUT_ACTIVE_PROFILE' (source: $LOADOUT_SOURCE)..."
+        if loadout_activate "$LOADOUT_ACTIVE_PROFILE"; then
+            GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' activating (models keep loading in the background)"
+            sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+        else
+            log_error "Failed to activate '$LOADOUT_ACTIVE_PROFILE'; GPUs left idle"
+            GPU_NOTE="activating '$LOADOUT_ACTIVE_PROFILE' FAILED"
+            START_FAILED=1
+        fi
+    elif [ -z "$down_svcs" ]; then
+        GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' already running, left as is"
+        log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is already running ($LOADOUT_RUNNING_SERVICES); not restarting it."
+    else
+        # Partly up (for example vllm-embed exited and the model is healthy).
+        # Re-activating would take down every managed stack and reload the
+        # healthy model (minutes of downtime). Start only the stopped
+        # containers, with the config they were created with, like the Docker
+        # restart policy would. A service with no container at all needs the
+        # manager to create it, which is a whole-profile activation: that is
+        # left to the operator.
+        log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is partly running (up:$up_svcs; down:$down_svcs); starting only the stopped containers."
+        missing="" started=""
+        for svc in $down_svcs; do
+            if ! container_exists "$svc"; then
+                missing="$missing $svc"
+            elif docker start "$svc" >/dev/null; then
+                started="$started $svc"
+            else
+                log_error "docker start $svc failed"
+                missing="$missing $svc"
+            fi
+        done
+        if [ -n "$missing" ]; then
+            log_error "Could not start:$missing (no container, or it failed to start). The healthy part of '$LOADOUT_ACTIVE_PROFILE' was left running."
+            log_error "  To re-create the whole loadout (reloads every model): curl -X POST $LOADOUT_API/activate/$LOADOUT_ACTIVE_PROFILE"
+            GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' PARTLY running; not started:$missing"
+            START_FAILED=1
+        else
+            GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' was partly running; restarted$started, left the rest as is"
+        fi
+    fi
+fi
 
-# 7. Start inference services (default stack: vllm-4gpu + vllm-embed)
-start_service "Inference services (vLLM Qwen3.8-27B + embeddings)" "compose.inference.yml" || exit 1
-sleep 5
-
-# 8. Start training services (if available)
+# 7. Training support services that do not use a GPU. Kohya, JupyterLab and the
+# trainers sit behind compose profiles and run only inside a training loadout.
 if [ -f "$BASE/compose.training.yml" ]; then
-    log_step "Starting training services (Kohya, Label Studio, JupyterLab)..."
-    $COMPOSE -f "$BASE/compose.training.yml" up -d --force-recreate kohya || true
-    $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio jupyterlab || true
+    log_step "Starting Label Studio (CPU)..."
+    $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio || log_error "Label Studio failed to start (optional)"
     sleep 3
 fi
 
@@ -183,9 +254,18 @@ $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services 
 sleep 3
 
 # 10. Start voice services
+# Piper is CPU. Whisper shares GPU0 with the vLLM loadout (it fits next to the
+# 4gpu loadout and not necessarily beside others), so it is only brought back if
+# its container already exists; start-all never creates it.
 if [ -f "$BASE/compose.voice.yml" ]; then
-    log_step "Starting voice services (Whisper, Piper)..."
-    $COMPOSE -f "$BASE/compose.voice.yml" up -d
+    voice_services="piper piper-openai"
+    if docker ps -a --format '{{.Names}}' | grep -qx whisper; then
+        voice_services="whisper $voice_services"
+    else
+        log_step "Whisper has no container yet; not creating it here (GPU0 is shared with the loadout)."
+    fi
+    log_step "Starting voice services ($voice_services)..."
+    $COMPOSE -f "$BASE/compose.voice.yml" up -d $voice_services || log_error "Voice services failed to start"
     sleep 2
 fi
 
@@ -206,4 +286,9 @@ elif [ -f "$HOME/ai-workstation/scripts/healthcheck.sh" ]; then
 fi
 
 echo ""
+log_step "GPU loadout: ${GPU_NOTE}"
+if [ "${START_FAILED:-0}" = "1" ]; then
+    log_error "Startup finished with errors (see above)."
+    exit 1
+fi
 log_step "Startup complete. Services may still be initializing — wait 30s before heavy use."
