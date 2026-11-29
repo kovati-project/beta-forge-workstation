@@ -36,46 +36,33 @@ export const PAGES = [
     normal: [/Resources/, /Models/, /Datasets/, /Checkpoints/, /qwen3\.8-27b/, /huihui-qwen3-coder/],
     unavailable: [/No models yet/],
     failed: [/Unavailable: /],
-    gaps: {
-      failed: 'the vLLM models table says "No models yet" when /api/models/vllm/local fails (the helper returns an empty list)',
-    },
   },
   {
     id: 'Resources (storage)', route: '/resources?tab=storage', title: 'Resources',
-    normal: [/Backup History/, /completed with 2 skipped/, /nvme0n1p2/, /MinIO/],
-    unavailable: [/No MinIO collections found|No backups/],
-    failed: [/Unavailable: /],
-    gaps: {
-      failed: 'the Storage tab renders nothing for a failed /api/storage/summary: no message, no partitions',
-    },
+    normal: [/Backup History/, /completed with 2 skipped/, /nvme0n1p2/, /MinIO/, /\*-\*-\* 06:00:00/, /systemd ai-workstation-backup\.timer/],
+    unavailable: [/No MinIO collections found|No backups/, /Schedule:Unknown/],
+    failed: [/Unavailable: storage summary/, /Unavailable: backup history/, /Schedule:Unavailable: /],
   },
   {
     id: 'Resources (datasets)', route: '/resources?tab=datasets', title: 'Resources',
-    normal: [/Datasets/],
-    unavailable: [/Datasets/],
-    failed: [/Unavailable: /],
-    // The tab asks for GET /api/storage/buckets/training; the backend only has
-    // GET /api/storage/buckets (a list of MinIO buckets).
-    unmocked: ['GET /api/storage/buckets/training'],
-    gaps: { failed: 'it asks for an endpoint the backend does not have and shows an empty tab instead of an error' },
+    // The backend has no route that lists datasets (UI-1: only GET /api/storage/buckets,
+    // the MinIO bucket list), so the tab says so in every situation and asks for nothing.
+    normal: [/Datasets/, /Unavailable: dataset listing/, /Listing datasets is not available yet/],
+    unavailable: [/Listing datasets is not available yet/],
+    failed: [/Listing datasets is not available yet/],
   },
   {
     id: 'Resources (checkpoints)', route: '/resources?tab=checkpoints', title: 'Resources',
-    normal: [/Checkpoints/],
-    unavailable: [/No checkpoints available/],
-    failed: [/Unavailable: /],
-    unmocked: ['GET /api/storage/buckets/checkpoints'],
-    gaps: { failed: 'it asks for an endpoint the backend does not have; "No checkpoints available" is always what it says' },
+    // Same as the datasets tab: no backend route lists checkpoints yet (UI-1).
+    normal: [/Checkpoints/, /Unavailable: checkpoint listing/, /Listing checkpoints is not available yet/],
+    unavailable: [/Listing checkpoints is not available yet/],
+    failed: [/Listing checkpoints is not available yet/],
   },
   {
     id: 'Resources (vectors)', route: '/resources?tab=vectors', title: 'Resources',
-    normal: [/docs/, /code/],
+    normal: [/docs/, /18,234/, /768/, /code/],
     unavailable: [/No vector collections/],
-    failed: [/Unavailable: /],
-    gaps: {
-      normal: 'getVectorCollections returns Qdrant\'s {result: {collections}}; the tab reads data.collections, so a working Qdrant looks empty',
-      failed: 'a failed /api/vectors/collections is shown as "No vector collections"',
-    },
+    failed: [/Unavailable: vector collections/],
   },
   {
     id: 'Expose', route: '/expose', title: 'Expose',

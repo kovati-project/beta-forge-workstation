@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
 import { getVectorCollections, deleteVectorCollection, reEmbedCollection } from '../utils/resourcesAPI';
+import { Unavailable } from './Unavailable';
 import './VectorsTab.css';
 
 export function VectorsTab() {
   const [collections, setCollections] = useState([]);
+  const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [reEmbedding, setReEmbedding] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
@@ -15,8 +17,14 @@ export function VectorsTab() {
 
   const loadCollections = async () => {
     setLoading(true);
-    const data = await getVectorCollections();
-    setCollections(data.collections || []);
+    try {
+      const data = await getVectorCollections();
+      setCollections(data.collections || []);
+      setLoadError(null);
+    } catch (error) {
+      setCollections([]);
+      setLoadError(error.message);
+    }
     setLoading(false);
   };
 
@@ -56,6 +64,8 @@ export function VectorsTab() {
     <div className="vectors-tab">
       {loading ? (
         <div className="loading">Loading collections...</div>
+      ) : loadError ? (
+        <Unavailable what="vector collections" reason={loadError} />
       ) : collections.length === 0 ? (
         <div className="empty">No vector collections</div>
       ) : (
@@ -63,9 +73,8 @@ export function VectorsTab() {
           <thead>
             <tr>
               <th>Collection</th>
-              <th>Vectors</th>
+              <th>Points</th>
               <th>Dimension</th>
-              <th>Disk Size</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -73,9 +82,8 @@ export function VectorsTab() {
             {collections.map((coll) => (
               <tr key={coll.name}>
                 <td className="collection-name">{coll.name}</td>
-                <td>{(coll.count || 0).toLocaleString()}</td>
-                <td>{coll.dimension}</td>
-                <td>{coll.size}</td>
+                <td>{coll.count == null ? '—' : coll.count.toLocaleString()}</td>
+                <td>{coll.dimension ?? '—'}</td>
                 <td className="actions">
                   <button
                     className="action-btn"

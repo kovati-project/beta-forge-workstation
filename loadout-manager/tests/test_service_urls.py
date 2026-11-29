@@ -88,19 +88,72 @@ def _mock_client(monkeypatch, module, handler):
 
 
 def test_vector_collections_are_fetched_from_qdrant(lm, monkeypatch):
+    """The list is Qdrant's /collections plus each collection's own info, normalised
+    to the {name, count, dimension} rows the Vectors tab shows."""
     from api import vectors
     seen = []
+    infos = {
+        "docs": {"points_count": 18234, "config": {"params": {"vectors": {"size": 768, "distance": "Cosine"}}}},
+        # named vectors of one size: that size
+        "code": {"points_count": 7, "config": {"params": {"vectors": {"a": {"size": 384}, "b": {"size": 384}}}}},
+        # named vectors of different sizes: no single dimension
+        "mixed": {"points_count": 0, "config": {"params": {"vectors": {"a": {"size": 384}, "b": {"size": 768}}}}},
+        # sparse only: no dense vectors config at all
+        "sparse": {"points_count": 3, "config": {"params": {}}},
+    }
 
     def handler(request):
         seen.append(str(request.url))
-        return httpx.Response(200, json={"result": {"collections": [{"name": "docs"}]},
-                                         "status": "ok"})
+        path = request.url.path
+        if path == "/collections":
+            return httpx.Response(200, json={"result": {"collections": [{"name": n} for n in [*infos, "broken", "gone"]]},
+                                             "status": "ok"})
+        name = path.rsplit("/", 1)[-1]
+        if name == "broken":
+            return httpx.Response(500, text="boom")
+        if name == "gone":
+            return httpx.Response(200, json={"result": None})
+        return httpx.Response(200, json={"result": infos[name], "status": "ok"})
 
     _mock_client(monkeypatch, vectors, handler)
     resp = lm.client.get("/api/vectors/collections")
     assert resp.status_code == 200, resp.text
-    assert resp.json()["result"]["collections"] == [{"name": "docs"}]
-    assert seen == [f"{vectors.QDRANT_URL}/collections"]
+    assert resp.json() == {"collections": [
+        {"name": "docs", "count": 18234, "dimension": 768},
+        {"name": "code", "count": 7, "dimension": 384},
+        {"name": "mixed", "count": 0, "dimension": None},
+        {"name": "sparse", "count": 3, "dimension": None},
+        # the list worked but the collection's info did not: unknown, not 0
+        {"name": "broken", "count": None, "dimension": None},
+        {"name": "gone", "count": None, "dimension": None},
+    ]}
+    assert seen[0] == f"{vectors.QDRANT_URL}/collections"
+    assert sorted(seen[1:]) == sorted(f"{vectors.QDRANT_URL}/collections/{n}" for n in [*infos, "broken", "gone"])
+
+
+def test_vector_collections_empty_qdrant_is_an_empty_list(lm, monkeypatch):
+    from api import vectors
+    _mock_client(monkeypatch, vectors, lambda request: httpx.Response(200, json={"result": {"collections": []}, "status": "ok"}))
+    resp = lm.client.get("/api/vectors/collections")
+    assert resp.status_code == 200
+    assert resp.json() == {"collections": []}
+
+
+def test_vector_collection_names_are_quoted_and_dot_names_are_not_requested(lm, monkeypatch):
+    from api import vectors
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.raw_path.decode())
+        if request.url.path == "/collections":
+            return httpx.Response(200, json={"result": {"collections": [{"name": "my.docs"}, {"name": ".."}, {"name": "a b/c"}]}})
+        return httpx.Response(200, json={"result": {"points_count": 1}})
+
+    _mock_client(monkeypatch, vectors, handler)
+    rows = lm.client.get("/api/vectors/collections").json()["collections"]
+    assert [r["name"] for r in rows] == ["my.docs", "..", "a b/c"]
+    assert [r["count"] for r in rows] == [1, None, 1]
+    assert seen[1:] == ["/collections/my.docs", "/collections/a%20b%2Fc"]
 
 
 def test_vector_collections_report_qdrant_errors(lm, monkeypatch):

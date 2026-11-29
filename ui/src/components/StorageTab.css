@@ -186,7 +186,7 @@
 
 .backup-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   font-size: 9px;
 }
@@ -198,26 +198,15 @@
 }
 
 .backup-row .value {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   color: var(--text);
 }
 
-.schedule-input {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 4px 6px;
-  font-size: 9px;
-  color: var(--text);
+.schedule-spec {
   font-family: monospace;
-  width: 160px;
 }
 
-.schedule-input:focus {
-  outline: none;
-  border-color: var(--cyan);
+.schedule-note {
+  color: var(--text3);
 }
 
 .backups-table {
