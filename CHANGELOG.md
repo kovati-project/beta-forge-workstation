@@ -12,7 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
-- The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. The old path is still honoured and copied to the new one the first time setup status is read, and a wizard reset removes both. `GET /api/setup/status` `flag_path` shows the new path.
+- The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. From this version on the flag survives recreates. The old path is still read and copied to the new one if it is found, but on the first update the old flag is already gone with the old container, so the host-derived status applies (all generated secrets in `docker/.env` plus a persisted profile); a host that finished the wizard but never activated a profile may see the wizard once. A wizard reset removes both paths. `GET /api/setup/status` `flag_path` shows the new path.
 
 ## [0.2.0] - 2026-11-29
 
