@@ -309,7 +309,10 @@ def _langfuse_matcher():
     path = re.search(r"^\t\tpath_regexp (\S+)$", body, re.M).group(1)
     hdr = re.search(r'^\t\theader_regexp Authorization "([^"]+)"$', body, re.M)
     assert hdr, "the bypass must look at the Authorization header (quoted: it contains a space)"
-    assert set(re.findall(r"^\t\t(\w+)", body, re.M)) == {"path_regexp", "header_regexp"}  # both, ANDed
+    # all ANDed. The expression is the raw-URI (orig_uri) guard against path confusion; it is
+    # exercised against a real Caddy in test_caddy_langfuse_routes.py, not re-implemented here.
+    assert set(re.findall(r"^\t\t(\w+)", body, re.M)) == {"path_regexp", "header_regexp", "expression"}
+    assert "{http.request.orig_uri}" in body
     return _go_re(path), _go_re(hdr.group(1))
 
 

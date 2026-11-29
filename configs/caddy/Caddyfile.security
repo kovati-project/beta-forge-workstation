@@ -340,6 +340,9 @@ openhands.ai.local {
 # `Authorization: Bearer <public key>`, which Langfuse accepts with a reduced scope for
 # browser-side score submission.
 #
+# The exemption also needs the request as sent (orig_uri) to be a plain path, see the matcher
+# below; loadout-manager/tests/test_caddy_langfuse_routes.py runs this block.
+#
 # Only routes under /api/public are matched, and Langfuse's own routes there all check the
 # keys except /api/public/health and /api/public/ready (no data). forward_auth is inside
 # each handle, not above them, for the reason given at dify.ai.local.
@@ -349,6 +352,11 @@ langfuse.ai.local {
 	@langfuse_public_api {
 		path_regexp ^/api/public(/|$)
 		header_regexp Authorization "^Basic [A-Za-z0-9+/]+=*$"
+		# the request as sent (before Caddy cleans the path) must be a plain /api/public
+		# path: no dot segment (also behind an encoded slash), %2e, %5c, %00, %25, `;`,
+		# backslash or `//`. %2f stays legal: SDKs encode a prompt name like "team/greeting"
+		# that way and Next.js keeps it inside one segment.
+		expression `{http.request.orig_uri}.matches(r"^/api/public(/[A-Za-z0-9_.~%-]+)*/?([?].*)?$") && !{http.request.orig_uri}.matches(r"(?i)^[^?]*(%2e|%5c|%00|%25)") && !{http.request.orig_uri}.matches(r"(?i)^[^?]*(/|%2f)[.]{1,2}(/|%2f|[?]|$)")`
 	}
 	handle @langfuse_public_api {
 		# not from Authentik on this route: nothing downstream may take a client's word for it

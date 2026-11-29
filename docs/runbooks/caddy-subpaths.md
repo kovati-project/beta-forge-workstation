@@ -83,10 +83,16 @@ reads such as traces, prompts, scores and datasets. SDKs call it with the projec
 HTTP Basic auth, `Authorization: Basic base64(<public key>:<secret key>)`, and have no
 Authentik session, so an SDK outside the stack could not use `langfuse.ai.local` (clients
 inside the stack use `langfuse:3000` directly and never hit this). Same arrangement as Dify's
-`/v1`: a request skips forward auth when **both** hold:
+`/v1`: a request skips forward auth when **all three** hold:
 
 * the path is `/api/public` or under `/api/public/` (case-sensitive; Caddy cleans `..` and
-  `%2e` first, so `/api/public/../auth/session` is not `/api/public`), and
+  `%2e` first, so `/api/public/../auth/session` is not `/api/public`),
+* the request as the client sent it (`{http.request.orig_uri}`, before cleaning) is a plain
+  path: no `.`/`..` segment (also behind an encoded slash), no `%2e`, `%5c`, `%00` or `%25`
+  escape, no backslash, `;` or `//`. `%2f` stays allowed on purpose: SDKs send a prompt named
+  `team/greeting` as `/api/public/v2/prompts/team%2Fgreeting`, and Next.js keeps it inside one
+  segment. Anything else goes through forward auth. Tested against a real Caddy in
+  `loadout-manager/tests/test_caddy_langfuse_routes.py` (CI job `caddy / routes`), and
 * it carries `Authorization: Basic <base64>`. The shape is the one Langfuse itself parses
   (v2: the value must start with `Basic ` with one space, case-sensitive, then base64), no
   looser: `basic ...`, two blanks, a tab, `Basic` with nothing after it, or a body that is not
