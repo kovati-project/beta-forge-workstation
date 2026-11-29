@@ -36,6 +36,14 @@ jobs:
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-verify-drivers.sh
 
+  backup-restore-cycle:
+    name: backup -> restore cycle (real docker, scratch volumes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Real daemon; creates and removes only brc-test-* volumes (#59).
+      - run: bash scripts/tests/test-backup-restore-cycle.sh
+
   promtool:
     name: prometheus alert rules (promtool)
     runs-on: ubuntu-latest

@@ -1,0 +1,174 @@
+#!/bin/bash
+# End-to-end backup -> restore cycle against a REAL local docker daemon (#59).
+#
+# 1. creates a throwaway volume with marker data (nested dirs, symlinks, odd
+#    permissions, a filename with spaces)
+# 2. runs scripts/backup.sh on just that volume (BACKUP_ONLY_VOLUMES) into a
+#    temp dir
+# 3. executes the restore steps printed in that run's MANIFEST.txt, literally,
+#    with <volume-name> swapped for a second throwaway volume
+# 4. diffs content and metadata of both volumes
+#
+# Only resources this script creates (brc-test-<random> volumes, one mktemp dir)
+# are ever touched; everything is removed by an EXIT trap. Needs docker + alpine.
+# Usage: bash scripts/tests/test-backup-restore-cycle.sh
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BACKUP_SH="$SCRIPT_DIR/../backup.sh"
+IMAGE=alpine
+
+command -v docker >/dev/null || { echo "ERROR: docker not installed" >&2; exit 2; }
+docker info >/dev/null 2>&1 || { echo "ERROR: docker daemon not reachable" >&2; exit 2; }
+
+RAND="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+SRC_VOL="brc-test-src-$RAND"
+DST_VOL="brc-test-dst-$RAND"
+WORK=""
+CREATED_VOLS=()
+FAIL=0
+
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    local v
+    # Safety: only ever remove names this run generated
+    for v in ${CREATED_VOLS[@]+"${CREATED_VOLS[@]}"}; do
+        case "$v" in
+            "$SRC_VOL"|"$DST_VOL") docker volume rm -f "$v" >/dev/null 2>&1 || echo "WARN: could not remove $v" >&2 ;;
+            *) echo "REFUSING to remove unexpected volume: $v" >&2 ;;
+        esac
+    done
+    if [ -n "$WORK" ] && [ -f "$WORK/.brc-test-owned" ]; then
+        # archives are chowned to us by backup.sh, so plain rm works
+        rm -rf -- "$WORK"
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+fail() { echo "FAIL: $*" >&2; FAIL=1; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+# Refuse to run if either name already exists (never adopt a pre-existing volume)
+for v in "$SRC_VOL" "$DST_VOL"; do
+    if docker volume inspect "$v" >/dev/null 2>&1; then
+        die "volume $v already exists; refusing to touch it"
+    fi
+done
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/brc-test.XXXXXX")"
+touch "$WORK/.brc-test-owned"
+mkdir "$WORK/backups"
+
+echo "== 1. create source volume $SRC_VOL"
+CREATED_VOLS+=("$SRC_VOL")
+docker volume create "$SRC_VOL" >/dev/null
+docker run --rm -v "$SRC_VOL":/v "$IMAGE" sh -ec '
+    cd /v
+    mkdir -p a/b/c empty-dir "dir with spaces" locked
+    echo "top marker"        > marker.txt
+    echo "nested marker"     > a/b/c/deep.txt
+    echo "spaces in name"    > "dir with spaces/file with  spaces.txt"
+    echo "exec"              > run.sh;      chmod 755 run.sh
+    echo "private"           > secret.key;  chmod 600 secret.key
+    echo "odd"               > odd.txt;     chmod 640 odd.txt
+    echo "readonly"          > locked/ro.txt; chmod 444 locked/ro.txt
+    chmod 1777 a/b; chmod 700 locked; chmod 750 empty-dir
+    chown 1234:5678 odd.txt; chown 99:99 a/b/c
+    ln -s marker.txt link-rel
+    ln -s /etc/passwd link-abs
+    ln -s nowhere dangling
+    head -c 100000 /dev/urandom > blob.bin
+    touch -d "2020-01-02 03:04:05" marker.txt a/b/c/deep.txt blob.bin
+'
+
+echo "== 2. run backup.sh on only $SRC_VOL"
+BACKUP_LOG="$WORK/backup.log"
+# DATA_ROOT points at our empty temp dir as a second guard: nothing outside it
+# can be a source even if BACKUP_ONLY_VOLUMES were ignored.
+if ! DATA_ROOT="$WORK/data" BACKUP_ROOT="$WORK/backups" BACKUP_MIN_FREE_GB=0 \
+     BACKUP_ONLY_VOLUMES="$SRC_VOL" bash "$BACKUP_SH" volumes >"$BACKUP_LOG" 2>&1; then
+    cat "$BACKUP_LOG" >&2
+    die "backup.sh failed"
+fi
+[ "$(find "$WORK/backups" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1 ] || die "expected exactly one run directory"
+RUN_DIR="$(find "$WORK/backups" -mindepth 1 -maxdepth 1 -type d)"
+ARCHIVE="$SRC_VOL.tar.gz"
+[ -f "$RUN_DIR/$ARCHIVE" ] || { ls -l "$RUN_DIR" >&2; die "archive $ARCHIVE missing"; }
+[ "$(find "$RUN_DIR" -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1 ] || die "backup contained more than the one scratch volume"
+if grep -q '^## FAILED' "$RUN_DIR/MANIFEST.txt"; then die "MANIFEST reports failures"; fi
+
+echo "== 3. restore using the MANIFEST steps into $DST_VOL"
+# The commands of the "restore a volume" block: the non-comment lines after the
+# "To restore a volume" comment, up to the next blank line.
+mapfile -t STEPS < <(awk '
+    /^# To restore a volume/ {on=1; next}
+    on && /^#/ {next}
+    on && NF==0 {exit}
+    on {print}
+' "$RUN_DIR/MANIFEST.txt")
+[ "${#STEPS[@]}" -eq 2 ] || { printf '%s\n' ${STEPS[@]+"${STEPS[@]}"} >&2; die "expected 2 restore commands in MANIFEST, got ${#STEPS[@]}"; }
+for step in "${STEPS[@]}"; do
+    case "$step" in
+        "docker volume create "*|"docker run "*) ;;
+        *) die "unexpected MANIFEST restore command: $step" ;;
+    esac
+done
+CREATED_VOLS+=("$DST_VOL")   # registered before the manifest step creates it
+(
+    # The steps mount "$(pwd)" as /source, so they run from the run directory.
+    cd "$RUN_DIR"
+    for step in "${STEPS[@]}"; do
+        cmd="${step//<volume-name>/$DST_VOL}"
+        cmd="${cmd//<file>/${ARCHIVE%.tar.gz}}"
+        case "$cmd" in *"<"*">"*) die "unsubstituted placeholder left in: $cmd" ;; esac
+        echo "  \$ $cmd"
+        eval "$cmd"
+    done
+) || die "MANIFEST restore steps failed"
+
+echo "== 4. compare $SRC_VOL and $DST_VOL"
+# One listing per volume: type, mode, uid:gid, size, mtime, link target, sha256
+# of regular files. Same image for both volumes. mtime is compared for regular
+# files only: the restore runs busybox tar (alpine), which does not reset a
+# directory's mtime after extracting its children, and symlink mtimes are not
+# restored. Neither affects data.
+SNAP_SH='
+cd /v
+find . -exec sh -c '"'"'
+    for p; do
+        t=$(stat -c %F "$p")
+        case "$t" in
+            "symbolic link") printf "%s|%s|%s|%s|->%s\n" "$p" "$t" "$(stat -c %a:%u:%g "$p")" "-" "$(readlink "$p")" ;;
+            "regular"*file) printf "%s|%s|%s|%s|%s\n" "$p" "$t" "$(stat -c %a:%u:%g:%s "$p")" "$(stat -c %Y "$p")" "$(sha256sum < "$p")" ;;
+            *) printf "%s|%s|%s|%s|\n" "$p" "$t" "$(stat -c %a:%u:%g "$p")" "-" ;;
+        esac
+    done'"'"' sh {} +
+'
+snapshot() { docker run --rm -v "$1":/v:ro "$IMAGE" sh -ec "$SNAP_SH" | LC_ALL=C sort; }
+snapshot "$SRC_VOL" > "$WORK/src.snap"
+snapshot "$DST_VOL" > "$WORK/dst.snap"
+n=$(wc -l < "$WORK/src.snap")
+echo "  $n entries in source"
+[ "$n" -ge 15 ] || die "source snapshot suspiciously small ($n entries)"
+if diff -u "$WORK/src.snap" "$WORK/dst.snap"; then
+    echo "  content and metadata identical"
+else
+    fail "restored volume differs from source (see diff above)"
+fi
+# Spot-check the interesting cases so a broken snapshot cannot pass vacuously
+grep -q '^\./dir with spaces/file with  spaces.txt|' "$WORK/dst.snap" || fail "file with spaces missing after restore"
+grep -q '^\./link-rel|symbolic link|.*->marker.txt$' "$WORK/dst.snap" || fail "relative symlink not restored"
+grep -q '^\./link-abs|symbolic link|.*->/etc/passwd$' "$WORK/dst.snap" || fail "absolute symlink not restored"
+grep -q '^\./dangling|symbolic link|.*->nowhere$' "$WORK/dst.snap" || fail "dangling symlink not restored"
+grep -q '^\./odd.txt|regular[a-z ]*file|640:1234:5678:' "$WORK/dst.snap" || fail "mode/ownership of odd.txt not restored"
+grep -q '^\./a/b|directory|1777:' "$WORK/dst.snap" || fail "sticky directory mode not restored"
+
+if [ "$FAIL" -ne 0 ]; then
+    echo "RESULT: FAIL" >&2
+    exit 1
+fi
+echo "RESULT: PASS (backup -> MANIFEST restore -> identical)"
