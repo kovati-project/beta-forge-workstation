@@ -12,16 +12,19 @@ calls it when LOADOUT_REQUIRE_AUTH is on (#102).
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Dict, Optional
 from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # /data/loadout-manager is the volume compose.loadout.yml persists; the old
 # default (/data/config) was inside the container and lost on every recreate.
@@ -40,6 +43,22 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 # It is a plain Lock, so _load_keys/_save_keys must never take it themselves:
 # callers do, once, around the whole read-modify-write.
 _STORE_LOCK = threading.Lock()
+
+# verify_api_key records last_used at most once per key per this many seconds,
+# so a busy client does not rewrite the whole store on every request. The
+# throttle is in memory (a restart just allows one more write), keyed by key
+# (store path, hash) so a deleted-and-recreated name is not suppressed.
+def _touch_interval() -> float:
+    raw = os.getenv("API_KEYS_TOUCH_INTERVAL", "60")
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning("Ignoring invalid API_KEYS_TOUCH_INTERVAL=%r; using 60", raw)
+        return 60.0
+
+
+TOUCH_INTERVAL_SECONDS = _touch_interval()
+_LAST_TOUCH: Dict[tuple, float] = {}
 
 
 def _hash(key: str) -> str:
@@ -66,7 +85,10 @@ def _load_keys() -> Dict:
             meta.setdefault("prefix", raw[:DISPLAY_PREFIX_LEN])
             upgraded = True
     if upgraded:
-        _save_keys(store)
+        try:
+            _save_keys(store)
+        except OSError as e:     # the in-memory upgrade still verifies; retry next read
+            logger.warning("Could not persist API key store upgrade: %s", e)
     return store
 
 
@@ -95,7 +117,8 @@ def _now_iso() -> str:
 
 
 def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
-    """Name of the key matching ``presented``, or None. Updates last_used."""
+    """Name of the key matching ``presented``, or None. Updates last_used,
+    throttled, and never fails because the store cannot be written."""
     if not presented or not presented.startswith(KEY_PREFIX):
         return None
     digest = _hash(presented)
@@ -104,8 +127,18 @@ def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
         for name, meta in store.items():
             if hmac.compare_digest(meta.get("hash", ""), digest):
                 if touch:
-                    meta["last_used"] = _now_iso()
-                    _save_keys(store)
+                    now = time.monotonic()
+                    slot = (KEYS_FILE, digest)
+                    last = _LAST_TOUCH.get(slot)
+                    if last is None or now - last >= TOUCH_INTERVAL_SECONDS:
+                        meta["last_used"] = _now_iso()
+                        try:
+                            _save_keys(store)
+                            _LAST_TOUCH[slot] = now
+                        except OSError as e:     # a valid key must not 500 on a read-only volume
+                            # Throttle the retry (and the warning) like a success.
+                            _LAST_TOUCH[slot] = now
+                            logger.warning("Could not record last_used for API key %r: %s", name, e)
                 return name
     return None
 

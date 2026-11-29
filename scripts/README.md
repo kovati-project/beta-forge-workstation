@@ -37,6 +37,8 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
+| `convert-fp8-block.sh` | workstation | convert a BF16 model to block FP8 that loads on the A5500s (CPU only); see [docs/runbooks/fp8-block-conversion.md](../docs/runbooks/fp8-block-conversion.md) |
+| `stage-hf-upload.sh` | workstation | build a Hugging Face upload folder for a converted model (hard links, card, license); see the same runbook |
 
 ### deploy-all.sh flags
 

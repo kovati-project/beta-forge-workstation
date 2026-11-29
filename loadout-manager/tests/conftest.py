@@ -333,7 +333,7 @@ def lm(main_module, monkeypatch, tmp_path):
 
     monkeypatch.delenv("KOVATI_OS_MODE", raising=False)
     monkeypatch.setattr(main, "STATE_PATH", tmp_path / "state.json")
-    main.state.update(active_profile=None, switching=False,
+    main.state.update(active_profile=None, switching=False, rotating=False,
                       last_switched=None, running_services=[], last_error=None)
     main._ws_clients.clear()
 
@@ -460,6 +460,8 @@ def api(lm, monkeypatch, tmp_path):
     for mod in (secrets, setup):
         monkeypatch.setattr(mod, "ENV_FILE", env_file)
     monkeypatch.setattr(setup, "SETUP_COMPLETE_FLAG", tmp_path / "data" / ".kovati-setup-complete")
+    monkeypatch.setattr(setup, "SETUP_RESET_FLAG",
+                        tmp_path / "data" / "loadout-manager" / ".kovati-setup-reset")
 
     data = tmp_path / "data"
     backups = data / "backups"

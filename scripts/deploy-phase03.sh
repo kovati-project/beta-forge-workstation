@@ -25,7 +25,7 @@ fi
 # loadout, and `restart: unless-stopped` turns that into a crash loop. Switch
 # loadouts through the manager instead (it stops the old one first):
 #   curl -X POST http://localhost:8800/activate/inference-4gpu
-OTHER_GPU_CONTAINERS="vllm-pair-a vllm-pair-b vllm-huihui vllm-huihui-coder kohya axolotl unsloth comfyui invokeai"
+OTHER_GPU_CONTAINERS="vllm-pair-a vllm-pair-b vllm-huihui vllm-huihui-coder vllm-huihui-fp8 vllm-huihui-coder-fp8 kohya axolotl unsloth comfyui invokeai"
 busy=""
 for c in $OTHER_GPU_CONTAINERS; do
     container_running "$c" && busy="$busy $c"
@@ -93,6 +93,14 @@ to_start=()
 for c in vllm-4gpu vllm-embed; do
     if container_running "$c"; then
         echo "  $c is already running; leaving it as is"
+        # Never recreate it here (a restart reloads the model: minutes of
+        # downtime), but do not stay silent when it no longer matches the repo.
+        if compose_config_drifted "$c" "$REPO_ROOT/docker/compose.inference.yml" "$c"; then
+            echo "  WARNING: $c was created from an older compose config than the one in this repo" >&2
+            echo "           (service definition or .env changed) and is still running that old config." >&2
+            echo "           To apply it at a quiet moment (recreates it and reloads the model):" >&2
+            echo "             docker compose -f docker/compose.inference.yml up -d $c" >&2
+        fi
     else
         remove_orphan "$c" ai-inference
         to_start+=("$c")
