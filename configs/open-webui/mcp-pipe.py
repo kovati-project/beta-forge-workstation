@@ -7,14 +7,19 @@ Usage: Select this pipe in chat to enable agent access to filesystem, fetch, cod
 Preferred alternative: Open WebUI (0.6.31+) connects to MCP servers natively.
 Admin Settings → External Tools → Add Server → type "MCP (Streamable HTTP)",
 URL from MCP_ENDPOINTS below. This pipe remains for scripted / pipe-based use.
+For fetch and code_exec, set Auth to "Bearer" there and paste MCP_AUTH_TOKEN
+from docker/.env as the key (rotating the token means updating it there too).
 
 All four servers (docker/compose.agentic.yml) speak MCP streamable HTTP at
-``/mcp``: every exchange starts with ``initialize``, which returns an
+``/mcp``: fetch and code_exec (not published on the host, #138) require
+``Authorization: Bearer $MCP_AUTH_TOKEN``, which compose.webui.yml passes into
+this container; every exchange starts with ``initialize``, which returns an
 ``Mcp-Session-Id`` header that later requests must echo. Replies are either
 JSON or a short SSE stream, depending on the server.
 """
 
 import json
+import os
 from typing import Generator, Optional
 
 import requests
@@ -27,20 +32,27 @@ MCP_ENDPOINTS = {
     "browser":    "http://mcp-browser:3101/mcp",
 }
 
+# Servers that require the shared bearer token (#138); the token is never sent
+# to the others.
+AUTH_SERVERS = {"fetch", "code_exec"}
+
 PROTOCOL_VERSION = "2025-03-26"
 
 
 class MCPClient:
     """Minimal synchronous streamable-HTTP MCP client (one session)."""
 
-    def __init__(self, url: str, timeout: int):
+    def __init__(self, url: str, timeout: int, token: str = ""):
         self.url = url
         self.timeout = timeout
+        self.token = token
         self.session_id: Optional[str] = None
         self._id = 0
 
     def _headers(self) -> dict:
         h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        if self.token:
+            h["Authorization"] = f"Bearer {self.token}"
         if self.session_id:
             h["Mcp-Session-Id"] = self.session_id
         return h
@@ -57,6 +69,8 @@ class MCPClient:
         self._id += 1
         payload = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params or {}}
         resp = requests.post(self.url, json=payload, headers=self._headers(), timeout=self.timeout)
+        if resp.status_code == 401:
+            raise RuntimeError("HTTP 401: MCP_AUTH_TOKEN missing or wrong (docker/.env)")
         resp.raise_for_status()
         if method == "initialize":
             self.session_id = resp.headers.get("mcp-session-id")
@@ -104,10 +118,14 @@ class Pipe:
             raise ValueError(f"Unknown MCP server: {server}")
         return endpoint
 
+    def _client(self, server: str) -> MCPClient:
+        token = os.environ.get("MCP_AUTH_TOKEN", "").strip() if server in AUTH_SERVERS else ""
+        return MCPClient(self._endpoint(server), self.valves.timeout_seconds, token)
+
     def list_mcp_tools(self, server: str) -> dict:
         """List the tools an MCP server offers."""
         try:
-            with MCPClient(self._endpoint(server), self.valves.timeout_seconds) as client:
+            with self._client(server) as client:
                 return client.request("tools/list")
         except requests.Timeout:
             return {"error": f"MCP server '{server}' timeout after {self.valves.timeout_seconds}s"}
@@ -117,7 +135,7 @@ class Pipe:
     def call_mcp_tool(self, server: str, tool: str, params: dict) -> dict:
         """Call a tool on an MCP server (streamable HTTP, JSON-RPC tools/call)."""
         try:
-            with MCPClient(self._endpoint(server), self.valves.timeout_seconds) as client:
+            with self._client(server) as client:
                 return client.request("tools/call", {"name": tool, "arguments": params})
         except requests.Timeout:
             return {"error": f"MCP server '{server}' timeout after {self.valves.timeout_seconds}s"}

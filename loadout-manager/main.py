@@ -211,10 +211,18 @@ def reconcile_state() -> None:
 
     A stack started by hand with docker compose (or one that kept running
     while loadout-manager was replaced) otherwise shows as "no active
-    profile" while its GPUs are fully in use, and the incompatibility gate
-    cannot see it. Only an exact match against exactly one profile is
-    adopted; a recorded profile is never overridden. Read-only towards
-    docker: nothing is started or stopped.
+    profile" while its GPUs are fully in use, and both gates misread it: the
+    incompatibility gate cannot see it, and the VRAM gate counts its memory as
+    unmanaged, so every GPU profile is refused as "Insufficient VRAM".
+
+    A profile is a candidate when all of its services are running. Other
+    managed services may run next to it (comfyui, rembg and label-studio run
+    beside vllm-4gpu on Adapress), so an exact match is too strict. The
+    candidate is adopted when its services include every other candidate's
+    (inference-4gpu over inference-4gpu-large, which is vllm-4gpu alone); two
+    candidates that don't nest are ambiguous and nothing is adopted. A
+    recorded profile is never overridden. Read-only towards docker: nothing
+    is started or stopped.
     """
     if state["active_profile"] or state["switching"]:
         return
@@ -231,13 +239,15 @@ def reconcile_state() -> None:
     live = set(out.stdout.split()) & managed
     if not live:
         return
-    matches = [n for n, p in profiles.items()
-               if p.get("services") and set(p["services"]) == live]
-    if len(matches) != 1:
+    candidates = {n: set(p["services"]) for n, p in profiles.items()
+                  if p.get("services") and set(p["services"]) <= live}
+    widest = [n for n, s in candidates.items()
+              if all(o <= s for o in candidates.values())]
+    if len(widest) != 1:
         logger.info(f"reconcile: running {sorted(live)} match "
-                    f"{matches or 'no profile'}; not adopting")
+                    f"{sorted(candidates) or 'no profile'}; not adopting")
         return
-    name = matches[0]
+    name = widest[0]
     state["active_profile"] = name
     state["running_services"] = list(profiles[name]["services"])
     save_state()
@@ -261,6 +271,8 @@ SERVICE_TYPES = {
     "vllm-embed": "inference",
     "vllm-huihui": "inference",
     "vllm-huihui-coder": "inference",
+    "vllm-huihui-fp8": "inference",
+    "vllm-huihui-coder-fp8": "inference",
     "axolotl": "training",
     "kohya": "training",
     "unsloth": "training",
