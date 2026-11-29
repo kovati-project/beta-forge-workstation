@@ -38,7 +38,8 @@ def _mock_qdrant(monkeypatch, handler):
     return vectors
 
 
-@pytest.mark.parametrize("name", ["../admin", "a/b", "a?x=1", "a" * 65, "sp ace", "%2e%2e", ""])
+@pytest.mark.parametrize("name", ["../admin", "a/b", "a?x=1", "a" * 65, "sp ace", "%2e%2e", "",
+                                  ".", "..", "...", "a/../b", "a#b", "a%2fb", "a\\b", "a\nb"])
 def test_vector_search_rejects_bad_collection_names(lm, monkeypatch, name):
     seen = []
     _mock_qdrant(monkeypatch, lambda request: seen.append(request) or httpx.Response(200, json={}))
@@ -54,6 +55,17 @@ def test_vector_search_accepts_a_normal_collection_name(lm, monkeypatch):
     resp = lm.client.post("/api/vectors/search", params={"collection": "docs_v1-a"}, json=[0.1, 0.2])
     assert resp.status_code == 200
     assert seen == [f"{vectors.QDRANT_URL}/collections/docs_v1-a/points/search"]
+
+
+@pytest.mark.parametrize("name", ["a.b", "my.docs", "v1.2.3", ".hidden", "a..b", "docs_v1-a.x"])
+def test_vector_search_accepts_dotted_collection_names(lm, monkeypatch, name):
+    """#221: Qdrant allows dots in collection names."""
+    seen = []
+    vectors = _mock_qdrant(monkeypatch, lambda request: seen.append(str(request.url))
+                           or httpx.Response(200, json={"result": []}))
+    resp = lm.client.post("/api/vectors/search", params={"collection": name}, json=[0.1, 0.2])
+    assert resp.status_code == 200
+    assert seen == [f"{vectors.QDRANT_URL}/collections/{name}/points/search"]
 
 
 # ── secrets ─────────────────────────────────────────────────────────────────
