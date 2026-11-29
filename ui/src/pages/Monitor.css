@@ -24,21 +24,48 @@
   letter-spacing: 0.3px;
 }
 
-.sections-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  align-items: start;
+.monitor-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
 }
 
-.sections-col {
+.monitor-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text3);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.monitor-tab:hover {
+  color: var(--text2);
+}
+
+.monitor-tab.active {
+  color: var(--cyan);
+  border-bottom-color: var(--cyan);
+}
+
+.monitor-tab-badge {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background-color: var(--amber-dim);
+  color: var(--amber);
+  font-size: 9px;
+  text-align: center;
+}
+
+.monitor-overview,
+.monitor-stack {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-@media (max-width: 1100px) {
-  .sections-grid {
-    grid-template-columns: 1fr;
-  }
 }

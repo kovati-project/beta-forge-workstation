@@ -6,49 +6,51 @@ export function HelpMonitor() {
       <div className="help-section-header">
         <h2 className="help-section-title">Monitor</h2>
         <p className="help-section-subtitle">
-          The Monitor page is the observability hub. It provides real-time GPU telemetry, system metrics, container health, a live log viewer, LLM traces, and an alert history — organized into six collapsible panels.
+          The Monitor page is the observability hub. It provides live GPU and host status, GPU and host usage history, container health, a live log viewer, LLM traces, and an alert history — organized into four tabs.
         </p>
       </div>
 
-      <Panel title="GPU Telemetry">
+      <Panel title="Tabs">
         <div className="help-body">
-          <p>Per-GPU metrics updated in real time:</p>
+          <p>The page has four tabs. The tab is part of the address, so <strong>#/monitor/logs</strong> links straight to the log viewer.</p>
           <ul>
-            <li><strong>Temperature</strong> — GPU core temp in °C. Normal operating range: 60–80°C under load. Above 85°C is a warning sign.</li>
-            <li><strong>Power draw</strong> — watts consumed. A5500 TDP is 230W.</li>
-            <li><strong>VRAM usage</strong> — used vs. 24 GB total. Red when above 90%.</li>
-            <li><strong>SM clock</strong> — GPU shader clock speed (MHz)</li>
-            <li><strong>Memory clock</strong> — memory bus speed (MHz)</li>
-            <li><strong>NVLink bandwidth</strong> — data transferred between bridged GPU pairs (GB/s)</li>
+            <li><strong>Overview</strong> — graphs and live status only (below)</li>
+            <li><strong>Alerts</strong> — active alerts in full, and the alert history</li>
+            <li><strong>Logs</strong> — the log viewer, full width</li>
+            <li><strong>Traces</strong> — LLM traces, full width</li>
           </ul>
-          <p>Historical line charts show trends over the last few minutes, helping you spot thermal or VRAM spikes.</p>
+          <p>The Monitor entry in the sidebar shows how many alerts are firing. On the Overview a single line gives the same count and links to the Alerts tab.</p>
         </div>
       </Panel>
 
-      <Panel title="System Metrics">
+      <Panel title="Overview: Hotspots">
         <div className="help-body">
-          <p>Host-level performance counters:</p>
+          <p>What is hot right now, from live readings:</p>
           <ul>
-            <li><strong>CPU</strong> — per-core utilization breakdown across the 16-core Threadripper Pro 5955WX</li>
-            <li><strong>RAM</strong> — used / free of 512 GB system memory</li>
-            <li><strong>Disk I/O</strong> — read and write throughput in MB/s</li>
-            <li><strong>Network I/O</strong> — bytes in / out per second across all interfaces</li>
+            <li><strong>GPUs</strong> — temperature, power, utilization and VRAM per GPU against their limits. Temperature turns amber above 83°C and red above 90°C (the same limits as the GPUHighTemperature and GPUCriticalTemperature alerts). Power is drawn against the 230 W limit of the A5500. VRAM turns red under 1 GB free.</li>
+            <li><strong>CPU cores</strong> — one cell per core, darker red for busier cores</li>
+            <li><strong>Top containers</strong> — the five containers using the most memory, and the five using the most CPU (percent of one core, from cAdvisor). A dash means the value could not be read.</li>
           </ul>
         </div>
       </Panel>
 
-      <Panel title="Container Health">
+      <Panel title="Overview: Resource history">
         <div className="help-body">
-          <p>Shows Docker container health states for all managed services:</p>
+          <p>Line graphs of GPU utilization, VRAM used, temperature and power for every GPU, and host CPU, RAM and storage. Dashed lines mark the alert thresholds (and the 230 W power limit). Move the pointer over a graph to read the values at that time.</p>
           <ul>
-            <li><strong>Health state</strong> — healthy, unhealthy, or starting (based on Docker HEALTHCHECK)</li>
-            <li><strong>Restart count</strong> — how many times the container has auto-restarted since last deploy</li>
-            <li><strong>Uptime</strong> — time since the container last started</li>
-            <li><strong>Resource limits vs. actual</strong> — CPU and memory usage compared to container limits</li>
+            <li><strong>Time range</strong> — 1h, 4h, 8h, 12h or 24h. One selector drives every graph, and your choice is remembered in this browser.</li>
+            <li><strong>Where it comes from</strong> — Prometheus, not the browser tab. History therefore covers times when this page was closed and survives a restart of the Loadout Manager. Each point is the average (utilization, power) or the peak (VRAM, temperature, RAM, storage) of its time step, so short spikes still show on the longer ranges.</li>
+            <li><strong>Gaps</strong> — where Prometheus has no samples the line is broken; it is never filled in.</li>
           </ul>
           <div className="help-warn">
-            <strong>Action needed:</strong> A container with a high restart count (5+) indicates a crash loop. Check the Log Viewer for that container to find the root cause.
+            <strong>Unavailable:</strong> if Prometheus cannot be reached, the graphs say so and give the reason. The live Hotspots and Monitors keep working, because they read the GPUs and the host directly.
           </div>
+        </div>
+      </Panel>
+
+      <Panel title="Overview: Monitors">
+        <div className="help-body">
+          <p>Compact status tiles for the live values: one per GPU (utilization, active or idle, VRAM), the host (CPU, RAM, disk), the containers cAdvisor reports, and the number of active alerts. Under the tiles is the container table.</p>
         </div>
       </Panel>
 
@@ -89,15 +91,15 @@ export function HelpMonitor() {
         </div>
       </Panel>
 
-      <Panel title="Alert History">
+      <Panel title="Alerts tab">
         <div className="help-body">
           <p>Displays all active and historical alerts raised by the monitoring system:</p>
           <ul>
-            <li><strong>Active alerts banner</strong> — appears at the top of the page when there are unresolved alerts. Count is also shown on the Monitor nav badge in the sidebar.</li>
+            <li><strong>Active alerts</strong> — listed in full at the top of the tab. The count is also shown on the Monitor nav badge in the sidebar and on the Overview summary line.</li>
             <li><strong>Severity levels</strong> — INFO (blue), WARN (amber), ERROR (red)</li>
             <li><strong>Quick fixes</strong> — some alerts include a suggested action button (e.g., "Restart service")</li>
           </ul>
-          <p>Historical alerts are stored in the table below the banner with timestamps and descriptions. Dismiss an alert after resolving the underlying issue.</p>
+          <p>Historical alerts are stored in the table below the active alerts with timestamps and descriptions. Dismiss an alert after resolving the underlying issue.</p>
         </div>
       </Panel>
     </div>

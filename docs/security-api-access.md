@@ -42,7 +42,8 @@ Everything is protected except:
 * `OPTIONS` (CORS preflight)
 
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
-`/api/stack/images`, `/api/operations/*`, `/api/traces`, `/schedule`, `/docs`,
+`/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
+(the Prometheus-backed Monitor graphs), `/schedule`, `/docs`,
 `/openapi.json` and `/ws` all need credentials. A new route is protected until
 someone adds it to `OPEN_READ_PATHS` in `api/access.py`. The test
 `test_every_route_is_protected_unless_allowlisted` walks the route table to

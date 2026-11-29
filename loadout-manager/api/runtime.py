@@ -133,8 +133,14 @@ def _container_states_sync() -> Dict[str, Dict]:
         states: Dict[str, Dict] = {}
         for c in client.containers.list(all=True):
             state = (getattr(c, "attrs", None) or {}).get("State") or {}
+            attrs = getattr(c, "attrs", None) or {}
+            restarts = attrs.get("RestartCount")
+            oom = state.get("OOMKilled")
             states[c.name] = {"status": c.status,
-                              "health": (state.get("Health") or {}).get("Status")}
+                              "health": (state.get("Health") or {}).get("Status"),
+                              # None when Docker did not say (never guessed as 0 / False)
+                              "restarts": restarts if isinstance(restarts, int) else None,
+                              "oom_killed": oom if isinstance(oom, bool) else None}
         return states
     except DockerUnavailable:
         raise
@@ -148,7 +154,8 @@ def _container_states_sync() -> Dict[str, Dict]:
 
 
 async def container_states() -> Dict[str, Dict]:
-    """{container name: {"status": docker status, "health": str|None}} for every
+    """{container name: {"status": docker status, "health": str|None,
+    "restarts": int|None, "oom_killed": bool|None}} for every
     container on the host. Raises DockerUnavailable."""
     return await asyncio.to_thread(_container_states_sync)
 
