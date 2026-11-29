@@ -29,6 +29,7 @@ export REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
+source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 
 # Verify docker is running
@@ -44,6 +45,13 @@ fi
 # touched, if that is not possible.
 log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."
 ensure_mcp_token || exit 1
+
+# ── Pre-flight: LANGFUSE_SALT (#197) ─────────────────────────────────────────
+# compose.storage.yml requires it (no default), so without one every command on the
+# storage stack fails. Added when missing, never rotated; fail fast if that is not
+# possible, before any stack is touched.
+log_step "Pre-flight: ensuring LANGFUSE_SALT is set..."
+ensure_langfuse_salt || exit 1
 
 # ── Pre-flight: storage directories ──────────────────────────────────────────
 log_step "Pre-flight: ensuring storage directories exist..."

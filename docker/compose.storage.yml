@@ -97,6 +97,11 @@ services:
     environment:
       - DATABASE_URL=postgresql://langfuse:${LANGFUSE_DB_PASSWORD}@postgres:5432/langfuse
       - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET}
+      # Required by langfuse:2 (it refuses to start without it) and used for the fast hash
+      # of API secret keys. No default: compose evaluates this for the WHOLE file, so a
+      # docker/.env without it fails every command on compose.storage.yml with the message
+      # below. Fix with --ensure-langfuse-salt (never rotates an existing value).
+      - SALT=${LANGFUSE_SALT:?LANGFUSE_SALT is not set in docker/.env, run bash scripts/init-secrets.sh --ensure-langfuse-salt}
       # Must be the URL the *browser* uses to reach Langfuse (NextAuth builds
       # sign-in callback URLs from it). Langfuse cannot run under a path prefix
       # (Next.js basePath is compile-time), so Caddy serves it on its own host,

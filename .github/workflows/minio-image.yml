@@ -41,6 +41,8 @@ jobs:
           grep -q "ARG MC_RELEASE=${MC_RELEASE}$" docker/minio/Dockerfile
 
       - name: build image (via compose, as the host does)
+        env:
+          LANGFUSE_SALT: ci-placeholder-not-a-secret   # compose.storage.yml requires it
         run: |
           docker network create ai-workstation
           docker compose -f docker/compose.storage.yml build minio

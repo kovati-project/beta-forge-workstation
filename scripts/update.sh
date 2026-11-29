@@ -38,6 +38,7 @@ REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
+source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
@@ -165,6 +166,16 @@ if ! ensure_mcp_token; then
     fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
 fi
 
+# ── 4c. Pre-flight: LANGFUSE_SALT (#197) ─────────────────────────────────────
+# compose.storage.yml has no default for it: without one every compose command on that
+# file fails. Added when missing, never rotated. If that is not possible the storage
+# stack is skipped below and the run exits non-zero.
+LANGFUSE_SALT_OK=true
+if ! ensure_langfuse_salt; then
+    LANGFUSE_SALT_OK=false
+    fail "LANGFUSE_SALT could not be ensured; compose.storage.yml is not applied (run: bash scripts/init-secrets.sh --ensure-langfuse-salt)"
+fi
+
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
 if $UI_CHANGED || $PYTHON_CHANGED; then
     if $UI_CHANGED && $PYTHON_CHANGED; then
@@ -208,6 +219,10 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
 
         if [[ "$compose_file" == compose.loadout.yml ]]; then
             continue   # handled by deploy-ui.sh above
+        fi
+        if ! $LANGFUSE_SALT_OK && [[ "$compose_file" == compose.storage.yml ]]; then
+            warn "$compose_file: skipped, LANGFUSE_SALT is not set (see the error above)"
+            continue
         fi
         if ! $MCP_TOKEN_OK && [[ "$compose_file" == compose.agentic.yml || "$compose_file" == compose.webui.yml ]]; then
             warn "$compose_file: skipped, MCP_AUTH_TOKEN is not set (see the error above)"

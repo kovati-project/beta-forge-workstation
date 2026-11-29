@@ -10,6 +10,14 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- Langfuse gets its `SALT` from `LANGFUSE_SALT` in `docker/.env` (#197). `langfuse/langfuse:2` refuses to start without it and compose never passed it. `compose.storage.yml` now requires it (no default), `init-secrets.sh` generates it on a fresh install, and `bash scripts/init-secrets.sh --ensure-langfuse-salt` adds it to an older `docker/.env` and never replaces an existing value. `start-all.sh`, `update.sh` and `deploy-phase09.sh` run that step first.
+
+### Upgrade notes
+
+- **LANGFUSE_SALT.** Compose evaluates the requirement for the whole file, so without the variable every `docker compose -f docker/compose.storage.yml ...` command (storage stack: postgres, qdrant, minio, langfuse) fails with a message naming the fix. `update.sh` and `start-all.sh` add it first; to do it by hand before pulling, run `bash scripts/init-secrets.sh --ensure-langfuse-salt`, then `docker compose -f docker/compose.storage.yml up -d --force-recreate langfuse`. **Existing Langfuse API keys keep working.** In Langfuse 2.95.11 (the image `langfuse/langfuse:2` resolves to) the salt only feeds a cache-like fast hash of the secret key (`sha256(secret + sha256(SALT))`); every key also stores a salt-independent bcrypt hash, and a request whose fast hash is not found is checked against the bcrypt hash and the fast hash is rewritten with the current salt. So a new salt costs one slower (bcrypt) request per key, not a broken key; not verified for older 2.x images. If your running container does have a SALT from somewhere outside this repo (`docker exec langfuse sh -c 'test -n "$SALT" && echo set'`), copy its value into `docker/.env` as `LANGFUSE_SALT` first to keep the fast hashes valid. `docker/.env` is part of the backup, so the salt is backed up too.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
