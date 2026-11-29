@@ -4,6 +4,7 @@ import {
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
+import { Unavailable } from './Unavailable';
 import './ModelsTab.css';
 
 const SLOT_LABELS = {
@@ -119,7 +120,8 @@ function DownloadStatus({ dl }) {
 }
 
 function VllmModelsSection({ refreshKey, dl }) {
-  const [vllmData, setVllmData]       = useState({ models: [], slots: {} });
+  const [vllmData, setVllmData]       = useState(null);           // null until the first answer
+  const [vllmError, setVllmError]     = useState(null);
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
@@ -127,12 +129,20 @@ function VllmModelsSection({ refreshKey, dl }) {
   const [dlName, setDlName]           = useState('');
 
   const loadVllm = useCallback(async () => {
-    const data = await getVllmLocalModels();
+    let data;
+    try {
+      data = await getVllmLocalModels();
+    } catch (e) {
+      // Keep what was last shown (if anything); say the refresh failed.
+      setVllmError(e.message);
+      return;
+    }
+    setVllmError(null);
     setVllmData(data);
     // initialise load-target dropdowns to first slot
     setLoadTarget(prev => {
       const next = { ...prev };
-      for (const m of data.models) {
+      for (const m of data.models || []) {
         if (!next[m.name]) next[m.name] = 'pair-a';
       }
       return next;
@@ -195,6 +205,9 @@ function VllmModelsSection({ refreshKey, dl }) {
     <div className="vllm-section">
       <div className="vllm-section-header">vLLM Models</div>
 
+      {vllmError && <Unavailable what="vLLM models" reason={vllmError} />}
+      {!vllmData ? (!vllmError && <div className="loading">Loading models…</div>) : (
+      <>
       {/* Active Slots */}
       <div className="vllm-subsection-label">Active Slots</div>
       <table className="models-table">
@@ -207,7 +220,7 @@ function VllmModelsSection({ refreshKey, dl }) {
         </thead>
         <tbody>
           {Object.entries(SLOT_LABELS).map(([slot, label]) => {
-            const active = vllmData.slots[slot];
+            const active = vllmData.slots?.[slot];
             return (
               <tr key={slot}>
                 <td className="model-name">{label}</td>
@@ -241,7 +254,7 @@ function VllmModelsSection({ refreshKey, dl }) {
           </tr>
         </thead>
         <tbody>
-          {vllmData.models.length === 0 ? (
+          {(vllmData.models || []).length === 0 ? (
             <tr>
               <td colSpan="3" className="empty">
                 No models yet. Download one, or register one from Local Models below.
@@ -280,6 +293,8 @@ function VllmModelsSection({ refreshKey, dl }) {
           )}
         </tbody>
       </table>
+      </>
+      )}
 
       {/* Download by exact repo id */}
       <div className="vllm-subsection-label">Download by repo id</div>

@@ -32,6 +32,9 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- Resources > Vectors showed "No vector collections" for a working Qdrant: `GET /api/vectors/collections` returned Qdrant's raw `{result: {collections: [{name}]}}` while the tab read `collections` with counts. It now returns `{"collections": [{name, count, dimension}]}` (points and vector size from each collection's info, `null` when that cannot be read, shown as a dash; Qdrant has no cheap disk size, so that column is gone).
+- Resources tabs show the error when their request fails (Models, Vectors, Storage summary, backup history) instead of an empty list. Datasets and Checkpoints say "listing is not available yet" (the backend has no route for them, UI-1) and no longer request `/api/storage/buckets/{training,checkpoints}`.
+- Resources > Storage "Backup Management > Schedule" was an editable box prefilled with an invented `0 6 * * *`; it now shows the real schedule from `GET /api/backup/config` (the systemd timer), "Not installed", or "Unknown", read-only.
 - `POST /api/assistant/test` and `PUT /api/assistant/config` refuse backend URLs that point at link-local/cloud-metadata addresses (`169.254.0.0/16`, `fe80::/10`, `169.254.169.254`, `metadata.google.internal`, ...) or multicast, including numeric forms and names that resolve to them, with 422; loopback, LAN and hosted backends still work, and redirects are not followed. See `docs/security-api-access.md` (Refs #221).
 - `/api/vectors/search` accepts Qdrant collection names with dots (`my.docs`); names made only of dots, and anything with `/`, `?`, `#`, `%` or a space, are still refused, and the name is URL-quoted (Refs #221).
 - `api/secrets.py` no longer does `import main`: `main.py` binds itself with `secrets.bind_host` at import, so a second copy of the module (a test, `python main.py`) cannot end up with different state (Refs #221).
