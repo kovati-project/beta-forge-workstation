@@ -10,6 +10,10 @@
 #   bash scripts/init-secrets.sh --render-postgres-init
 #                                                      only render init.sql from
 #                                                      docker/.env (no new secrets)
+#   bash scripts/init-secrets.sh --ensure-mcp-token    only add MCP_AUTH_TOKEN to an existing
+#                                                      docker/.env if it is missing or empty
+#                                                      (hosts set up before #138); changes
+#                                                      nothing else
 #
 # Writes:  docker/.env          (loaded automatically by all compose files)
 #          configs/authentik/.env  (legacy path — Authentik deploy script reads it)
@@ -60,11 +64,13 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"
 FORCE=0
 RENDER_ONLY=0
 RENDER_SEARXNG=0
+ENSURE_MCP_TOKEN=0
 for arg in "$@"; do
     case "$arg" in
         --force)                FORCE=1 ;;
         --render-postgres-init) RENDER_ONLY=1 ;;
         --render-searxng)       RENDER_SEARXNG=1 ;;
+        --ensure-mcp-token)     ENSURE_MCP_TOKEN=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -238,7 +244,39 @@ render_searxng_settings() {
     log "$dst rendered from template (base_url host: ${WORKSTATION_HOST})"
 }
 
+# Add MCP_AUTH_TOKEN (#138) to a docker/.env that predates it. Rewritten in
+# place (not mv/sed -i): docker/.env is bind-mounted into loadout-manager as a
+# single file and a new inode would detach the mount.
+ensure_mcp_token() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    if [[ -n "$(read_env_value "$ENV_FILE" MCP_AUTH_TOKEN)" ]]; then
+        log "MCP_AUTH_TOKEN already set in $ENV_FILE"
+        return 0
+    fi
+    local token content
+    token=$(openssl rand -hex 32)
+    content="$(cat "$ENV_FILE"; printf x)"
+    content="${content%x}"
+    if grep -qE '^MCP_AUTH_TOKEN=' "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|^MCP_AUTH_TOKEN=.*\$|MCP_AUTH_TOKEN=${token}|"; printf x)"
+        content="${content%x}"
+    else
+        [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
+        content+="MCP_AUTH_TOKEN=${token}"$'\n'
+    fi
+    printf '%s' "$content" > "$ENV_FILE"
+    log "MCP_AUTH_TOKEN generated and written to $ENV_FILE"
+    warn "Recreate the consumers so they pick it up: mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
+}
+
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
+if (( ENSURE_MCP_TOKEN )); then
+    ensure_mcp_token
+    exit $?
+fi
 if (( RENDER_SEARXNG )); then
     render_searxng_settings
     exit $?
@@ -352,6 +390,9 @@ WEBUI_SECRET_KEY=$(gen64)
 # its own key in /data/n8n/config on first start. Injecting an env var causes
 # mismatch failures if the var ever changes after first init.
 DIFY_SECRET_KEY=$(gen64)
+# Bearer token for mcp-fetch and mcp-code-exec (#138); sent by loadout-manager
+# and Open WebUI. `--ensure-mcp-token` adds it to an existing docker/.env.
+MCP_AUTH_TOKEN=$(gen64)
 DIFY_DB_PASSWORD=$(gen32)
 GF_ADMIN_PASSWORD=$(gen32)
 MINIO_ROOT_PASSWORD=$(gen32)
@@ -398,6 +439,7 @@ GHCR_TOKEN=${GHCR_TOKEN}
 
 WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
 DIFY_SECRET_KEY=${DIFY_SECRET_KEY}
+MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
 DIFY_DB_PASSWORD=${DIFY_DB_PASSWORD}
 GF_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
 MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}

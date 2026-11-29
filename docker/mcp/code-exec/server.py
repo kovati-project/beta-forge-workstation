@@ -15,8 +15,11 @@ Isolation, outermost first:
 
 * Container (docker/compose.agentic.yml): read-only root filesystem,
   ``cap_drop: [ALL]`` + ``cap_add: [SETUID, SETGID]`` (held by the launcher
-  only), ``no-new-privileges``, memory / CPU / pids limits. The port is
-  published on the docker0 gateway address only (MCP_BIND).
+  only), ``no-new-privileges``, memory / CPU / pids limits. The port is not
+  published: callers reach it by container name on the ai-workstation network,
+  and every request needs ``Authorization: Bearer $MCP_AUTH_TOKEN`` (#138).
+  Never run it with ``seccomp=unconfined``: the filter below leaves clone /
+  clone3 namespace flags to Docker's default seccomp profile.
 * Snippets run as their own uid, so they cannot signal or inspect this server,
   the launcher, or files under /tmp (0700, owned by 10001). Their only
   writable space is /scratch (plus /dev/shm and /dev/mqueue), which is wiped
@@ -41,8 +44,11 @@ import os
 import socket
 import sys
 
+import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+
+from bearer_auth import BearerAuthMiddleware, token_from_env
 
 HOST = os.getenv("MCP_HOST", "0.0.0.0")
 PORT = int(os.getenv("MCP_PORT", "3102"))
@@ -218,8 +224,15 @@ def main() -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
         sys.exit("prctl(PR_SET_DUMPABLE) failed")
+    # Fail closed: no token, no server. Popped so nothing inherits it.
+    try:
+        token = token_from_env(pop=True)
+    except RuntimeError as e:
+        sys.exit(str(e))
     launcher = Launcher(int(os.environ.pop("LAUNCHER_FD")))
-    mcp.run(transport="streamable-http")
+    app = mcp.streamable_http_app()
+    app.add_middleware(BearerAuthMiddleware, token=token)
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info")
 
 
 if __name__ == "__main__":
