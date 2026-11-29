@@ -59,12 +59,14 @@ compatibility. Tags are `vX.Y.Z`, annotated, on a commit that is already on
 ## Which version does a host run?
 
 - `curl -s http://localhost:8800/api/version` (add `-H "Authorization: Bearer $LOADOUT_API_KEY"` when `LOADOUT_REQUIRE_AUTH` is on; the route is not on the open allowlist) returns
-  `{"version": "0.2.0", "build": "unknown", "commit": "<sha>"}`. The UI shows the
-  version under the product name in the sidebar (hover for the commit).
-  `commit` is the checkout `scripts/deploy-ui.sh` recorded when it last recreated
-  the container; `build` is whatever `KOVATI_BUILD` was set to then (unset is
-  `unknown`). To record both by hand:
-  `GIT_SHA=$(git rev-parse --short HEAD) KOVATI_BUILD=0.2.0-1 docker compose -f docker/compose.loadout.yml up -d loadout-manager`.
+  `{"version": "0.2.0", "build": "unknown", "commit": "unknown"}`. The UI shows
+  the version under the product name in the sidebar (hover for build/commit when
+  set). `build` and `commit` are optional: they are `KOVATI_BUILD` and `GIT_SHA`
+  from `docker/.env` (or the shell that runs compose) and stay `unknown` when
+  unset. No script sets them, on purpose: a value that only some commands set
+  would change the container's compose config and recreate loadout-manager on
+  alternating commands. If you want them, put fixed lines in `docker/.env` and
+  recreate; use `git describe --tags` on the checkout for the exact commit.
 - On the host checkout: `cat VERSION` and `git describe --tags` (after
   `git fetch --tags`).
 

@@ -94,6 +94,15 @@ def test_compose_gives_the_container_the_version_file():
     assert "- GIT_SHA=${GIT_SHA:-}" in compose
 
 
+def test_no_script_injects_build_info_into_compose():
+    # A GIT_SHA that only some commands set flips the container's compose config
+    # hash, so compose would recreate loadout-manager (docker socket, switch
+    # state) on alternating commands. Build info is optional docker/.env only.
+    offenders = [str(p.relative_to(REPO)) for p in (REPO / "scripts").rglob("*.sh")
+                 if p.name != "test-release.sh"
+                 and ("GIT_SHA" in p.read_text() or "KOVATI_BUILD" in p.read_text())]
+    assert offenders == []
+
 # ── VERSION, package.json, lockfile and CHANGELOG agree ───────────────────────
 
 def test_version_file_is_plain_semver():

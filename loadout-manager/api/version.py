@@ -8,9 +8,10 @@ code that runs is the checkout, and it mounts ../VERSION at /VERSION. Relative
 to this file the root is parents[2] in both places (the repo checkout, and "/"
 inside the container), so one lookup serves both.
 
-The build and commit are whatever the deploy put in KOVATI_BUILD and GIT_SHA
-(scripts/deploy-ui.sh sets GIT_SHA). Unset or empty means "unknown"; nothing is
-guessed.
+The build and commit are whatever the operator put in KOVATI_BUILD and GIT_SHA
+(optionally in docker/.env; no script sets them, so the compose config stays the
+same between commands and compose never recreates the container because of
+them). Unset or empty means "unknown"; nothing is guessed.
 """
 
 import os

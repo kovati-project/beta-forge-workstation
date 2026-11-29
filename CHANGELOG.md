@@ -80,7 +80,6 @@ recreate or a host step.
 - `healthcheck.sh` follows the active loadout, uses `pg_isready`, treats a failed switch (`last_error`) as a failure, warns on GPUs without persistence mode, and exits non-zero on any failure (#144, #145).
 - `reset-secrets.sh` and `init-secrets.sh` no longer lose keys (`.env` is backed up and unknown keys kept), the systemd unit stops every stack (`TimeoutStopSec` 300), n8n config is no longer deleted on update (#168).
 - `backup.sh` hardening listed under Changed; `BACKUP_ONLY_VOLUMES` exists for the cycle test (#146, #167).
-- `deploy-ui.sh` records the git commit for `GET /api/version`.
 
 ### Monitoring
 
@@ -106,7 +105,7 @@ Run on the host after pulling this release. Nothing here is done by the release 
    6. Add `openhands.ai.local` and `langfuse.ai.local` to the hosts entries of every client and extend the Authentik proxy provider (domain-level cookie `ai.local`) to cover them. Recreate `openhands`, `langfuse` and `label-studio`: `docker compose -f docker/compose.codegen.yml up -d openhands`, and the same for the other two in their compose files. Check from another machine that `:3003` is refused; if it was reachable before, review `/data/openhands` and the running containers.
 4. **Image pins.** For each stateful container, compare what runs with the new default: `docker inspect --format '{{.Config.Image}} {{.Image}}' <container>` and `docker image inspect <id> --format '{{.RepoTags}} {{.RepoDigests}}'`. In particular Grafana, Prometheus, Alertmanager, Qdrant, Dify, Label Studio, SearXNG and InvokeAI. If the running image is newer than the pin, set the matching `*_TAG` in `docker/.env` before pulling (#165).
 5. **Huihui ports.** FP8 services are on 8004/8005; the bf16 Huihui services moved to 8014/8015. Move any client that used the bf16 services by port. Grafana's datasource is deleted and re-provisioned by name, so check the dashboards afterwards (#184).
-6. **Rebuild loadout-manager and the UI.** `bash scripts/deploy-ui.sh`. This recreates the container with the new `/VERSION` mount and sets the build commit; `GET /api/version` shows `unknown` until then (#193 and the rest of the manager changes).
+6. **Rebuild loadout-manager and the UI.** `bash scripts/deploy-ui.sh`. This recreates the container with the new `/VERSION` mount; `GET /api/version` shows `unknown` until then (#193 and the rest of the manager changes).
 7. **Monitoring.** Recreate Prometheus to load the new rules and scrape jobs (`docker compose -f docker/compose.monitoring.yml up -d prometheus`). Check the filesystem panels after the node-exporter change (#141).
 8. **Optional alert channels.** Add the `ALERT_*` settings you want to `docker/.env` (webhook and/or email; all off by default), then `docker compose -f docker/compose.loadout.yml up -d loadout-manager` and `POST /api/alerts/channels/test`. Alertmanager does not need a recreate (#189, `docs/runbooks/alert-notifications.md`).
 9. **GPU persistence.** `bash scripts/enable-gpu-persistence.sh` (dry run), then `--apply`, reboot, and check `nvidia-smi -q | grep 'Persistence Mode'` on all four GPUs (#145).
