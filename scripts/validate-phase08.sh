@@ -23,16 +23,38 @@ warn() {
     ((WARN++))
 }
 
+INIT_BODY='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"validate-phase08","version":"1"}}}'
+
 # MCP streamable-HTTP handshake: POST initialize to /mcp, expect a serverInfo.
-# mcp_init PORT [ADDR]. fetch and code-exec are published on the docker0
-# address only (MCP_BIND), and accept the host.docker.internal Host header.
 mcp_init() {
-    local addr="${2:-localhost}"
-    curl -sf -m 10 -X POST "http://$addr:$1/mcp"         -H "Host: $([ "$addr" = localhost ] && echo localhost || echo host.docker.internal):$1" \
+    curl -sf -m 10 -X POST "http://localhost:$1/mcp" \
         -H 'Content-Type: application/json' \
         -H 'Accept: application/json, text/event-stream' \
-        -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"validate-phase08","version":"1"}}}' \
+        -d "$INIT_BODY" \
         | grep -q '"serverInfo"'
+}
+
+# fetch and code-exec are not published on the host and need the bearer token
+# (#138), so this runs inside the container: python is there and MCP_AUTH_TOKEN
+# is in its environment, so the token never shows up in this script's arguments
+# or output. mcp_auth_init CONTAINER PORT: initialize with the token must
+# succeed and without it must be refused with 401.
+mcp_auth_init() {
+    docker exec -i "$1" python3 - "$2" "$INIT_BODY" <<'PY'
+import http.client, os, sys
+port, body = int(sys.argv[1]), sys.argv[2]
+def post(token):
+    h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if token:
+        h["Authorization"] = "Bearer " + token
+    c = http.client.HTTPConnection("localhost", port, timeout=10)
+    c.request("POST", "/mcp", body, h)
+    r = c.getresponse()
+    return r.status, r.read().decode()
+ok, text = post(os.environ["MCP_AUTH_TOKEN"])
+denied, _ = post("")
+sys.exit(0 if ok == 200 and '"serverInfo"' in text and denied == 401 else 1)
+PY
 }
 
 echo "=== Phase 08 Validation ==="
@@ -42,10 +64,10 @@ echo ""
 check "n8n container running" "docker ps --filter name=n8n --filter status=running | grep -q n8n"
 check "n8n HTTP responding" "curl -sf http://localhost:5678/"
 check "MCP filesystem answers initialize on :3100/mcp" "mcp_init 3100"
-check "MCP fetch answers initialize on :3103/mcp" "mcp_init 3103 ${MCP_BIND:-172.17.0.1}"
+check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
 check "MCP browser answers initialize on :3101/mcp" "mcp_init 3101"
 if docker ps --format '{{.Names}}' | grep -qx mcp-code-exec; then
-    check "MCP code-exec answers initialize on :3102/mcp" "mcp_init 3102 ${MCP_BIND:-172.17.0.1}"
+    check "MCP code-exec: initialize with the token works, without it 401 (3102, not published)" "mcp_auth_init mcp-code-exec 3102"
 else
     echo "  - MCP code-exec disabled (compose profile code-exec), not checked"
 fi

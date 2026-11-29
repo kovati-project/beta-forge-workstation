@@ -82,7 +82,6 @@ export function ExternalAccessSection() {
                 </tr>
               ) : (
                 routes.map((route) => {
-                  const warning = warnings[route.service];
                   return (
                     <tr key={route.service}>
                       <td className="service-name">{route.service}</td>

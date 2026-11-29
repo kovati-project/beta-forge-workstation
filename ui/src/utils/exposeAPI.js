@@ -22,11 +22,15 @@ export async function getAPIKeys() {
   }
 }
 
-// Backend: POST /api/keys/generate?name= returns { name, key, created }. It takes
-// no scope, so none is sent; `scope` is accepted only to keep callers unchanged.
-export async function createAPIKey(name) {
+// Backend: POST /api/keys/generate?name=&scope= returns { name, key, created }
+// (plus `scope` once the access layer records it). The scope is a query
+// parameter; a backend that predates scope support ignores it. The list
+// endpoint (GET /api/keys) reports each key's `scope` when it has one.
+export async function createAPIKey(name, scope) {
   try {
-    const response = await fetch(`/api/keys/generate?name=${encodeURIComponent(name)}`, {
+    const params = new URLSearchParams({ name });
+    if (scope) params.set('scope', scope);
+    const response = await fetch(`/api/keys/generate?${params}`, {
       method: 'POST',
     });
     if (response.ok) return await response.json();

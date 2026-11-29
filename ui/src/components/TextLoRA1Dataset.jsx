@@ -37,18 +37,29 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
     const path = filePath(file);
     setSelected(path);
     setError(null);
-    
-    // Fetch preview
+    // Drop the previous file's preview so a failed request can't leave stale
+    // lines on screen next to the newly selected row.
+    setPreview([]);
+
     try {
       const response = await fetch(
         `/api/storage/preview?path=${encodeURIComponent(path)}&n=3`
       );
-      if (response.ok) {
-        const data = await response.json();
-        setPreview(data.lines || []);
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+          const body = await response.json();
+          if (body && body.detail) detail = body.detail;
+        } catch {
+          // non-JSON error body; keep the status text
+        }
+        setError(`Failed to load preview: ${detail}`);
+        return;
       }
+      const data = await response.json();
+      setPreview(data.lines || []);
     } catch (err) {
-      setError('Failed to load preview');
+      setError(`Failed to load preview: ${err.message}`);
     }
   };
 
