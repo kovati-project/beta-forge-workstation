@@ -94,7 +94,12 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
         working-directory: ui
-      - run: npm test
+      # Pure helpers (node --test).
+      - run: npm run test:node
+        working-directory: ui
+      # Page smoke tests and interactions: Vitest + jsdom against the mock API, no
+      # browser. Known gaps run as it.fails (see ui/tests/ui/pages.js).
+      - run: npm run test:ui
         working-directory: ui
       # Fails on errors only; warnings are tracked, not blocking.
       - run: npm run lint

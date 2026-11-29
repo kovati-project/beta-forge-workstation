@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createReplayFilter, lastLogTimestamp, logTimestamp } from '../src/utils/logTail.js';
+import { compileGrep, createReplayFilter, lastLogTimestamp, logTimestamp, splitMatches } from '../src/utils/logTail.js';
 
 const L = (s, text = 'x') => `2026-11-29T10:00:${s}.123456789Z ${text}`;
 
@@ -48,4 +48,25 @@ test('a line without a comparable timestamp is shown and ends the filtering', ()
   assert.equal(replayed(L('01')), false);
   const other = createReplayFilter([L('05')]);
   assert.equal(other('2026-11-29T10:00:01.123Z short fraction'), false);   // other width
+});
+
+test('the grep filter is a regex when valid and literal text when it is not', () => {
+  assert.equal(compileGrep(''), null);
+  assert.ok('step 7 ERROR'.search(compileGrep('error|warn')) >= 0);
+  // "(" alone is not a regular expression: it must not throw, and matches itself
+  const literal = compileGrep('foo(');
+  assert.ok('call foo( now'.search(literal) >= 0);
+  assert.equal('call foo now'.search(literal), -1);
+  assert.ok('a [b'.search(compileGrep('[b')) >= 0);
+});
+
+test('matches are split out for highlighting, with the text untouched', () => {
+  assert.deepEqual(splitMatches('a <b> a', compileGrep('a')), [
+    { text: 'a', match: true }, { text: ' <b> ', match: false }, { text: 'a', match: true },
+  ]);
+  assert.deepEqual(splitMatches('<img src=x onerror=alert(1)>', null), [
+    { text: '<img src=x onerror=alert(1)>', match: false },
+  ]);
+  // an empty match (a*) must not loop forever
+  assert.ok(splitMatches('bbb', compileGrep('a*')).length >= 1);
 });
