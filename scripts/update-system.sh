@@ -16,6 +16,11 @@ log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 
 COMMAND="${1:-help}"
 
+# Paths come from the repo root, not the caller's cwd (#169).
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"
+
 # Show usage
 show_usage() {
     cat <<EOF
@@ -26,7 +31,10 @@ ${YELLOW}Usage:${NC}
 
 ${YELLOW}Commands:${NC}
   driver [VERSION]       Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum)
-  images [SERVICE]       Update Docker images (all or specific service)
+  images [--all-profiles] [FILE]
+                         Pull images for the active loadout's services plus the
+                         non-GPU defaults (all stacks, or one compose FILE).
+                         --all-profiles pulls every image, GPU ones included.
   model-add <REPO> [NAME]  Download a Hugging Face model for vLLM
   model-remove <NAME> [--force]  Remove a vLLM model directory (refuses if in use)
   check                  Check for available updates
@@ -35,6 +43,7 @@ ${YELLOW}Commands:${NC}
 ${YELLOW}Examples:${NC}
   bash scripts/update-system.sh driver latest
   bash scripts/update-system.sh images
+  bash scripts/update-system.sh images --all-profiles
   bash scripts/update-system.sh images compose.inference.yml
   bash scripts/update-system.sh model-add Qwen/Qwen3.8-27B-FP8 qwen3.8-27b-fp8
   bash scripts/update-system.sh check
@@ -74,14 +83,14 @@ cmd_check() {
     log_step "Checking for image updates (this may take a minute)..."
     
     # Pull latest manifests without pulling the images
-    docker compose -f ./docker/compose.inference.yml pull --dry-run 2>/dev/null | grep -E "^Pulling|Image|already|up to date" || {
+    docker compose -f "$REPO_ROOT/docker/compose.inference.yml" pull --dry-run 2>/dev/null | grep -E "^Pulling|Image|already|up to date" || {
         log_warn "Could not check image updates (requires network)"
     }
     
     # Python packages
     echo ""
     echo -e "${BLUE}Python Packages:${NC}"
-    if [ -f "requirements.txt" ]; then
+    if [ -f "$REPO_ROOT/requirements.txt" ]; then
         log_step "Checking pip packages..."
         pip list --outdated 2>/dev/null | head -10 || echo "  (pip not available or no updates)"
     fi
@@ -118,7 +127,7 @@ cmd_driver() {
     
     # Backup first
     log_step "Creating backup before driver update..."
-    bash ./scripts/backup.sh volumes &>/dev/null || {
+    bash "$REPO_ROOT/scripts/backup.sh" volumes &>/dev/null || {
         log_error "Backup failed (aborting)"
         return 1
     }
@@ -133,7 +142,7 @@ cmd_driver() {
     # Failures are shown; the driver install carries on (the reboot ends them).
     log_step "Stopping inference services..."
     for stack in inference training; do
-        docker compose -f "./docker/compose.$stack.yml" --profile '*' down \
+        docker compose -f "$REPO_ROOT/docker/compose.$stack.yml" --profile '*' down \
             || log_warn "compose.$stack.yml: down failed (see above); GPU services may still be running"
     done
     sleep 3
@@ -153,39 +162,96 @@ cmd_driver() {
     sudo reboot
 }
 
-# Update Docker images
+# Update Docker images.
+# GPU services sit behind compose profiles (#156), so a plain `pull` skips them.
+# Default: pull the non-GPU services of each file (no profile) plus the services
+# the active loadout is running (from the loadout-manager, by name; naming a
+# profiled service enables its profile). --all-profiles pulls everything.
 cmd_images() {
-    local service="${1:-all}"
-    
+    local all_profiles=0 target="" arg
+    for arg in "$@"; do
+        case "$arg" in
+            --all-profiles) all_profiles=1 ;;
+            -*) log_error "Unknown option for images: $arg"; return 1 ;;
+            "") ;;
+            *) target="$arg" ;;
+        esac
+    done
+
     echo -e "${BLUE}=== Docker Image Update ===${NC}"
-    
+
     # Determine which compose files to update
     local files=()
-    if [ "$service" = "all" ]; then
+    if [ -z "$target" ] || [ "$target" = "all" ]; then
         files=(
             "docker/compose.storage.yml"
             "docker/compose.monitoring.yml"
             "docker/compose.auth.yml"
+            "docker/compose.caddy.yml"
             "docker/compose.loadout.yml"
             "docker/compose.inference.yml"
             "docker/compose.training.yml"
+            "docker/compose.studio.yml"
             "docker/compose.webui.yml"
             "docker/compose.agentic.yml"
             "docker/compose.voice.yml"
         )
     else
-        files=("docker/$service")
+        files=("docker/$target")
     fi
-    
+
+    local active=""
+    if [ "$all_profiles" = 1 ]; then
+        log_step "--all-profiles: pulling every service, GPU images included"
+    elif loadout_read_state; then
+        active="$LOADOUT_RUNNING_SERVICES"
+        log_step "Active loadout: ${LOADOUT_ACTIVE_PROFILE:-none} (from $LOADOUT_SOURCE); services: ${active:-none}"
+        if [ "$LOADOUT_SWITCHING" = "true" ]; then
+            log_warn "Loadout Manager is mid-switch; the service list may be incomplete"
+        fi
+    else
+        log_warn "Cannot read the active loadout (manager down, no state file): pulling non-GPU services only"
+        log_warn "Use --all-profiles to pull the GPU images as well"
+    fi
+
     # Pull latest images
     log_step "Pulling latest images..."
+    local failed=()
+    local file path defaults all_names svcs svc
     for file in "${files[@]}"; do
-        if [ -f "$file" ]; then
-            log_step "  Updating from $file..."
-            docker compose -f "$file" pull || log_warn "Pull failed for $file (continuing)"
+        path="$REPO_ROOT/$file"
+        if [ ! -f "$path" ]; then
+            log_warn "  $file not found, skipping"
+            continue
         fi
+        if [ "$all_profiles" = 1 ]; then
+            log_step "  Updating all services from $file..."
+            docker compose -f "$path" --profile '*' pull || failed+=("$file")
+            continue
+        fi
+        if ! defaults=$(docker compose -f "$path" config --services); then
+            log_error "  $file: could not list services"
+            failed+=("$file")
+            continue
+        fi
+        all_names=$(docker compose -f "$path" --profile '*' config --services) || all_names=""
+        svcs=()
+        for svc in $defaults; do svcs+=("$svc"); done
+        for svc in $active; do
+            case " ${svcs[*]-} " in *" $svc "*) continue ;; esac
+            case $'\n'"$all_names"$'\n' in *$'\n'"$svc"$'\n'*) svcs+=("$svc") ;; esac
+        done
+        if [ ${#svcs[@]} -eq 0 ]; then
+            log_step "  $file: nothing to pull (only inactive GPU services)"
+            continue
+        fi
+        log_step "  Updating from $file: ${svcs[*]}"
+        docker compose -f "$path" pull "${svcs[@]}" || failed+=("$file")
     done
-    
+    if [ ${#failed[@]} -gt 0 ]; then
+        log_error "Pull failed for: ${failed[*]}"
+    fi
+
     log_step "Images pulled. Running containers keep their old image until recreated:"
     echo "  GPU services (vLLM, training, studio): re-activate the loadout (reloads its models)"
     echo "    curl -X POST http://localhost:8800/activate/<active-profile>"
@@ -195,6 +261,7 @@ cmd_images() {
     # Cleanup old images
     log_step "Cleaning up old images..."
     docker image prune -f
+    [ ${#failed[@]} -eq 0 ] || return 1
 }
 
 # Add a vLLM model: download a Hugging Face repo into /data/models/vllm/<name>.
@@ -350,7 +417,7 @@ case "$COMMAND" in
         cmd_driver "$2"
         ;;
     images)
-        cmd_images "$2"
+        cmd_images "${@:2}"
         ;;
     model-add)
         cmd_model_add "$2" "$3"

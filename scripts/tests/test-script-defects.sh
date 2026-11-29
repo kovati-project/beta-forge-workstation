@@ -9,6 +9,9 @@
 #   n8n key cleanup       never deletes /data/n8n/config
 #   deploy-phase13.sh     works from any cwd
 #   update-system.sh      activate advice; `down --profile '*'` with errors shown
+#   update-system.sh      images: active loadout + non-GPU defaults, --all-profiles,
+#                         repo-root paths, pull errors surfaced (#169)
+#   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
 #
 # (start-all.sh, update.sh, deploy-phase03.sh and deploy-phase07.sh are covered
@@ -87,6 +90,25 @@ case "$1" in
       case "$a" in down|up|pull|config) verb=$a ;; esac
       prev=$a
     done
+    if [ "$verb" = config ]; then
+      # `config --services`: services of the file; those behind `profiles:` only
+      # when --profile '*' was given.
+      star=0; prev=""
+      for a in "$@"; do [ "$prev" = "--profile" ] && [ "$a" = "*" ] && star=1; prev=$a; done
+      f=""; prev=""
+      for a in "$@"; do [ "$prev" = "-f" ] && f=$a; prev=$a; done
+      awk -v star=$star '
+        function flush() { if (name != "" && (star || !prof)) print name; name="" }
+        /^services:/ {ins=1; next}
+        /^[a-z]/ {flush(); ins=0}
+        ins && /^  [a-z0-9-]+:[ ]*$/ {flush(); name=$1; sub(/:$/,"",name); prof=0; next}
+        ins && /^    profiles:/ {prof=1}
+        END {flush()}' "$f"
+      exit 0
+    fi
+    if [ "$verb" = pull ] && [[ " ${STUB_FAIL_PULL:-} " == *" $file "* ]]; then
+      echo "stub: pull failed for $file" >&2; exit 1
+    fi
     if [ "$verb" = down ] && [[ " ${STUB_FAIL_DOWN:-} " == *" $file "* ]]; then
       echo "stub: compose down failed for $file" >&2; exit 1
     fi ;;
@@ -95,12 +117,30 @@ case "$1" in
       [ -n "${STUB_VOLUMES_FAIL:-}" ] && { echo "stub: cannot reach the docker daemon" >&2; exit 1; }
       for v in ${STUB_VOLUMES:-}; do echo "$v"; done
     fi ;;
-  inspect) exit 1 ;;
+  inspect)
+    # STUB_ORPHANS="name:project:running ..." (running = true|false)
+    name="" fmt=""
+    for a in "${@:2}"; do case "$a" in --format|-*) ;; *Labels*|*State.Running*|*Config.Image*) ;; *) name=$a ;; esac; done
+    for a in "$@"; do case "$a" in *Labels*) fmt=project ;; *State.Running*) fmt=running ;; *Config.Image*) fmt=image ;; esac; done
+    for o in ${STUB_ORPHANS:-}; do
+      IFS=: read -r n pr ru <<< "$o"
+      if [ "$n" = "$name" ]; then
+        case "$fmt" in project) echo "$pr" ;; running) echo "$ru" ;; image) echo "stub/image:1" ;; esac
+        exit 0
+      fi
+    done
+    exit 1 ;;
   *) exit 0 ;;
 esac
 EOF
 # curl: every probe succeeds. sudo: logged, never run. systemctl, sleep: no-ops.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/curl"
+cat > "$STUB/curl" <<'CURLEOF'
+#!/usr/bin/env bash
+# STUB_STATUS=<json> is served for GET /status; STUB_CURL_FAIL=1 makes curl fail.
+[ -n "${STUB_CURL_FAIL:-}" ] && exit 7
+[ -n "${STUB_STATUS:-}" ] && printf '%s' "$STUB_STATUS"
+exit 0
+CURLEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
@@ -362,14 +402,91 @@ check "images: no longer advises a bare up -d --force-recreate" bash -c '! grep 
 # `driver`: needs a "yes", a backup script, apt (via sudo stub).
 driver_run() { run_in "$REPO" 'yes\n' update-system.sh driver 590 "$@"; }
 driver_run
-check "driver: stops inference with --profile '*'"           log_has 'compose -f \./docker/compose.inference.yml --profile \* down'
-check "driver: stops training with --profile '*'"            log_has 'compose -f \./docker/compose.training.yml --profile \* down'
+check "driver: stops inference with --profile '*'"           log_has "compose -f $REPO/docker/compose.inference.yml --profile \\* down"
+check "driver: stops training with --profile '*'"            log_has "compose -f $REPO/docker/compose.training.yml --profile \\* down"
 check "driver: installs the driver"                          log_has 'sudo apt install -y nvidia-driver-590'
 check "driver: no stderr redirect hides a compose error"     bash -c '! grep -E "compose.*down.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
 driver_run STUB_FAIL_DOWN="compose.inference.yml"
 check "driver: a failed down shows the compose error"        err_has 'stub: compose down failed for compose.inference.yml'
 check "driver: a failed down warns that GPU services may run" out_has 'GPU services may still be running'
 check "driver: training is still stopped after that failure" log_has 'compose.training.yml --profile \* down'
+
+# ══ update-system.sh images (#169) ════════════════════════════════════════════
+echo "update-system.sh images"
+NOSTATE="LOADOUT_STATE_FILE=$WORK/no-such-state.json"
+STATUS_4GPU='{"active_profile": "4gpu", "switching": false, "running_services": ["vllm-4gpu", "vllm-embed"]}'
+pulled() { log_has "compose -f $REPO/docker/$1 pull $2( |\$)"; }
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images: exits 0 from another cwd"                     rc_is 0
+check "images: names the active loadout"                     out_has 'Active loadout: 4gpu \(from api\)'
+check "images: pulls the active vllm-4gpu and vllm-embed by name" pulled compose.inference.yml 'vllm-4gpu vllm-embed'
+check "images: does not pull other GPU services"             bash -c '! grep -Eq "pull.*(vllm-pair|huihui|kohya|comfyui)" "$0"' "$STUB_DOCKER_LOG"
+check "images: pulls the non-GPU label-studio by name"       pulled compose.training.yml 'label-studio'
+check "images: pulls rembg from the studio file"             pulled compose.studio.yml 'rembg'
+check "images: includes the caddy file"                      log_has "compose -f $REPO/docker/compose.caddy.yml pull"
+check "images: no bare pull (every pull names services)"     bash -c '! grep -Eq "pull( --dry-run)?$" "$0"' "$STUB_DOCKER_LOG"
+check "images: paths are absolute (no ./docker)"             bash -c '! grep -q -- "-f \./docker" "$0"' "$STUB_DOCKER_LOG"
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS='{"active_profile": "kohya", "switching": false, "running_services": ["kohya"]}'
+check "images: another loadout pulls its own GPU service"    pulled compose.training.yml 'label-studio kohya'
+check "images: ...and not vllm-4gpu"                         bash -c '! grep -q "pull.*vllm-4gpu" "$0"' "$STUB_DOCKER_LOG"
+
+echo '{"active_profile": "4gpu", "switching": false, "running_services": ["vllm-embed"]}' > "$WORK/state.json"
+run_in "$WORK/elsewhere" '' update-system.sh images LOADOUT_STATE_FILE="$WORK/state.json" STUB_CURL_FAIL=1
+check "images: falls back to the state file"                 pulled compose.inference.yml 'vllm-embed'
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_CURL_FAIL=1
+check "images: loadout unreadable still exits 0"             rc_is 0
+check "images: loadout unreadable warns and suggests --all-profiles" out_has 'Use --all-profiles'
+check "images: loadout unreadable pulls no GPU service"      bash -c '! grep -Eq "pull.*(vllm|kohya|comfyui)" "$0"' "$STUB_DOCKER_LOG"
+check "images: loadout unreadable still pulls non-GPU ones"  pulled compose.studio.yml 'rembg'
+
+run_in "$WORK/elsewhere" '' update-system.sh images --all-profiles $NOSTATE STUB_CURL_FAIL=1
+check "--all-profiles: exits 0"                              rc_is 0
+for f in $COMPOSE_FILES; do
+    case "$f" in compose.codegen.yml) continue ;; esac
+    check "--all-profiles: pulls $f with --profile '*'"      log_has "compose -f $REPO/docker/$f --profile \\* pull"
+done
+
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images FILE: pulls only that file"                    bash -c '[ "$(grep -c " pull" "$0")" = 1 ] && grep -q "compose.webui.yml" "$0"' "$STUB_DOCKER_LOG"
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS="$STATUS_4GPU" STUB_FAIL_PULL="compose.studio.yml"
+check "images: a failed pull exits non-zero"                 rc_nonzero
+check "images: shows the compose error"                      err_has 'stub: pull failed for compose.studio.yml'
+check "images: names the failed file"                        err_has 'Pull failed for: docker/compose.studio.yml'
+check "images: the other files are still pulled"             pulled compose.webui.yml '[a-z-]+'
+
+run_in "$WORK/elsewhere" '' update-system.sh images --bogus
+check "images: unknown option is rejected"                   rc_nonzero
+
+# ══ remove_orphan (#169) ══════════════════════════════════════════════════════
+echo "remove_orphan"
+orphan() { # orphan <container> <project> [VAR=value]: run remove_orphan in a subshell
+    local c=$1 p=$2
+    shift 2
+    : > "$STUB_DOCKER_LOG"
+    RC=0
+    env PATH="$STUB:$PATH" "$@" bash -c 'source "$0/scripts/lib/container-helpers.sh"; remove_orphan "$1" "$2"' "$REPO" "$c" "$p" \
+        > "$WORK/out" 2> "$WORK/err" || RC=$?
+}
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:other-project:true"
+check "running orphan: refused (non-zero)"                   rc_nonzero
+check "running orphan: not removed"                          bash -c '! grep -q "docker rm" "$0"' "$STUB_DOCKER_LOG"
+check "running orphan: says what it is"                      err_has 'REFUSING to remove running container vllm-4gpu'
+check "running orphan: names its project"                    err_has 'compose project: other-project'
+check "running orphan: names its image"                      err_has 'image: +stub/image:1'
+check "running orphan: tells how to remove it by hand"       err_has 'docker rm -f vllm-4gpu'
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:other-project:true" REMOVE_ORPHAN_FORCE=1
+check "running orphan + REMOVE_ORPHAN_FORCE=1: removed"      log_has 'docker rm -f vllm-4gpu'
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:other-project:false"
+check "stopped orphan: removed as before"                    log_has 'docker rm -f vllm-4gpu'
+check "stopped orphan: exits 0"                              rc_is 0
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:ai-inference:true"
+check "running container in the right project: left alone"   bash -c '! grep -q "docker rm" "$0"' "$STUB_DOCKER_LOG"
+check "running container in the right project: exits 0"      rc_is 0
+orphan vllm-4gpu ai-inference STUB_ORPHANS=""
+check "no such container: nothing to do"                     rc_is 0
 
 # ══ runbook ═══════════════════════════════════════════════════════════════════
 echo "runbook deploy-integration-2026-11.md"
