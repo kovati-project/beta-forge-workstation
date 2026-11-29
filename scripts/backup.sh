@@ -9,9 +9,12 @@
 #                 volume is ambiguous; skips are listed in the summary and the
 #                 manifest, and are never a failure). A CORE data volume
 #                 (open-webui-data, label-studio-data, postgres-data,
-#                 qdrant-data) that does not exist at all is a failure, not a
-#                 skip: a renamed or deleted volume must not make the nightly
-#                 run look green with that data missing.
+#                 qdrant-data) that does not exist is a failure when its
+#                 service is deployed (a container of that name exists, in any
+#                 state): a renamed or deleted volume must not make the nightly
+#                 run look green with that data missing. If the service was
+#                 never created on this host, there is nothing to back up and
+#                 the source is SKIPPED, with that reason.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -311,30 +314,55 @@ tar_in_container() {
     finish_archive "$file" "$name"
 }
 
+# Does a container with exactly this name exist, in any state? The list is
+# captured first (not `docker ps | grep -q`, which can die of SIGPIPE under
+# pipefail). Returns 0 yes, 1 no, 2 when docker cannot say.
+container_exists_any() {
+    local names
+    names=$(docker ps -a --format '{{.Names}}') || return 2
+    grep -Fxq -- "$1" <<< "$names"
+}
+
 # Function to backup Docker volume. The optional third argument "optional"
 # marks data that may legitimately not exist or can be regenerated (metrics,
 # dashboards, Dify, which is not always deployed). Such a source is SKIPPED when
 # no volume matches at all, or when several leftover volumes match and none is
-# mounted. For everything else ("core") both states are a FAILURE: the volume is
-# gone (renamed, removed, never created) or the live one cannot be identified
-# (typically after a `docker compose down` with a duplicate left from an older
-# project name), so the run must not report success for a backup that is missing
-# e.g. the vector DB.
+# mounted. For everything else ("core") both states are a FAILURE: the live
+# volume cannot be identified (typically after a `docker compose down` with a
+# duplicate left from an older project name), or it is gone (renamed, removed),
+# so the run must not report success for a backup that is missing e.g. the
+# vector DB. The gone case is only a failure when the service is deployed: the
+# fourth argument is the container that owns the volume, and when no container
+# of that name exists (in any state) nothing was ever created for it, so the
+# source is SKIPPED with that reason. If docker cannot say, it is a failure.
 backup_volume() {
     local vol=$1
     local name=$2
     local kind=${3:-core}
-    local resolved rc=0
+    local owner=${4:-}
+    local resolved rc=0 deployed=0
 
     resolved=$(resolve_volume "$vol") || rc=$?
     if [ "$rc" -eq 1 ]; then
         if [ "$kind" = "optional" ]; then
             log_warn "Volume not found: $vol (skipping)"
             SKIPPED+=("SKIPPED $name: volume not found")
-        else
-            log_error "Core volume not found: $vol, so $name is NOT backed up. Was it renamed or removed? Check: docker volume ls | grep $vol"
-            FAILED+=("$name")
+            return 0
         fi
+        if [ -n "$owner" ]; then
+            container_exists_any "$owner" || deployed=$?
+            if [ "$deployed" -eq 1 ]; then
+                log_warn "Volume not found: $vol, and no container '$owner' exists: $name was never deployed on this host (skipping)"
+                SKIPPED+=("SKIPPED $name: volume not found and container $owner never created (service not deployed)")
+                return 0
+            fi
+        fi
+        if [ "$deployed" -eq 2 ]; then
+            log_error "Core volume not found: $vol, and docker could not say whether '$owner' is deployed, so $name is treated as NOT backed up."
+        else
+            log_error "Core volume not found: $vol, but its service is deployed${owner:+ (container $owner exists)}, so $name is NOT backed up. Was the volume renamed or removed? Check: docker volume ls | grep $vol"
+        fi
+        FAILED+=("$name")
         return 0
     elif [ "$rc" -eq 3 ]; then
         if [ "$kind" = "optional" ]; then
@@ -441,8 +469,8 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         done
     else
         # Application data. Volumes without the "optional" marker are core: absent = FAILED.
-        backup_volume "open-webui-data" "open-webui"
-        backup_volume "label-studio-data" "label-studio"
+        backup_volume "open-webui-data" "open-webui" core open-webui
+        backup_volume "label-studio-data" "label-studio" core label-studio
         # Bind mounts, not Docker volumes (docker/compose.agentic.yml, compose.auth.yml)
         backup_service_dir "$DATA_ROOT/n8n" "n8n"
         backup_service_dir "$DATA_ROOT/authentik" "authentik"
@@ -465,7 +493,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # of alpine (1.37): "./name" excludes only the top-level directory.
         backup_service_dir "$DATA_ROOT/minio" "minio" --exclude=./backups --exclude=./models
         # Shared Postgres (Langfuse, Dify): volume copy plus logical dump
-        backup_volume "postgres-data" "postgres"
+        backup_volume "postgres-data" "postgres" core postgres
         # Dify's own database and file storage (absent when Dify is not deployed).
         # Like the other Postgres instances, the data directory copy is backed up
         # next to a logical dump: a tar of a live data directory is not guaranteed
@@ -481,7 +509,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         backup_volume "grafana-data" "grafana" optional
 
         # Vector DB (high value, slow to repopulate)
-        backup_volume "qdrant-data" "qdrant"
+        backup_volume "qdrant-data" "qdrant" core qdrant
     fi
 
     echo ""
