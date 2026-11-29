@@ -37,6 +37,17 @@ export const SERVICE_GROUPS = [
   },
 ];
 
+// Where the dashboard's "open" button goes. Apps behind Caddy use the Caddy URL: a path
+// on https://ai.local (grafana, prometheus, n8n, jupyter, minio, label-studio) or the
+// app's own hostname when it cannot run under a prefix (webui, dify, openhands, langfuse).
+// Those are the only addresses that sit behind the single Authentik login, and several of
+// the direct ports now redirect to them or have no usable page (see
+// docs/runbooks/caddy-subpaths.md). They are fixed names, not {host}: the browser has to
+// reach Caddy by a name the Caddy certificate covers. Everything Caddy does not serve keeps
+// {host}:port (the registry holds one URL per service, so there is no fallback to a port
+// for the apps below: use <host>:<port> by hand if Caddy is down).
+// tests/serviceRegistry.test.mjs and loadout-manager/tests/test_caddyfile_routes.py keep
+// this table and configs/caddy/Caddyfile.security in step.
 export const SERVICE_URLS = {
   'vllm-pair-a': 'http://{host}:8000',
   'vllm-pair-b': 'http://{host}:8001',
@@ -53,22 +64,22 @@ export const SERVICE_URLS = {
   'axolotl': 'http://{host}:6006',
   'unsloth': 'http://{host}:8889',
   'label-studio': 'https://ai.local/label-studio/',   // HOST has a prefix; the direct port's pages link to it
-  'jupyterlab': 'http://{host}:8888/jupyter/',   // base_url=/jupyter (served under it, / is a 404)
-  'n8n': 'http://{host}:5678',
-  'dify': 'http://{host}:80',
+  'jupyterlab': 'https://ai.local/jupyter/',          // base_url=/jupyter (direct: :8888/jupyter/)
+  'n8n': 'https://ai.local/n8n/',                     // N8N_PATH=/n8n/ (direct: :5678)
+  'dify': 'https://dify.ai.local/',                   // cannot run under a prefix; own Caddy host
   'openhands': 'https://openhands.ai.local/',         // cannot run under a prefix; own Caddy host
   'whisper-stt': 'http://{host}:9099',
   'piper-tts': 'http://{host}:5000',
-  'open-webui': 'http://{host}:3000',
+  'open-webui': 'https://webui.ai.local/',            // cannot run under a prefix; own Caddy host
   'searxng': 'http://{host}:8888',
-  'minio': 'http://{host}:9000',
-  'minio-console': 'http://{host}:9001',
+  'minio': 'https://ai.local/minio/',                 // the console; :9000 is the S3 API and Caddy does not proxy it
+  'minio-console': 'https://ai.local/minio/',         // MINIO_BROWSER_REDIRECT_URL (direct: :9001)
   'qdrant': 'http://{host}:6333',
   'postgres': 'http://{host}:5432',
   'langfuse': 'https://langfuse.ai.local/',           // NEXTAUTH_URL is that host; own Caddy host
-  'prometheus': 'http://{host}:9091/query',     // external-url has a prefix; the bare / redirects to it
-  'grafana': 'http://{host}:3001',
-  'authentik': 'http://{host}:9080',
+  'prometheus': 'https://ai.local/prometheus/',       // external-url (direct: :9091/query)
+  'grafana': 'https://ai.local/grafana/',             // root_url + serve_from_sub_path (direct: :3001 redirects here)
+  'authentik': 'https://auth.ai.local/',              // login served over TLS (docs/runbooks/authentik-https.md)
 };
 
 export function getServiceUrl(serviceName) {

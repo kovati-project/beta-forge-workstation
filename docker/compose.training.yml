@@ -143,6 +143,15 @@ services:
       # link to ai.local; /health still answers there.
       - LABEL_STUDIO_HOST=https://ai.local/label-studio
       - LABEL_STUDIO_CSRF_TRUSTED_ORIGINS=https://ai.local
+      # The image tag is pinned (LABEL_STUDIO_TAG, default 1.23.2, as in #165): the two paths
+      # Caddy sends back under the prefix are version-specific behaviour.
+      # Phone-home off. By default Label Studio's login pages load Google Analytics
+      # (googletagmanager.com) and its app pages load the vendor's Sentry error reporter
+      # (browser.sentry-cdn.com, *.ingest.sentry.io) and send usage beacons. COLLECT_ANALYTICS
+      # turns off the first and the beacons; Sentry has its own settings, empty here.
+      - COLLECT_ANALYTICS=false
+      - SENTRY_DSN=
+      - FRONTEND_SENTRY_DSN=
 
   # ── JupyterLab: experimentation ───────────────────────────────────────────
   jupyterlab:

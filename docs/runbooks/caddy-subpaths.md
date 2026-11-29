@@ -23,14 +23,14 @@ checked (see "How it was verified").
 | Loadout Manager UI | `/loadout/` | Vite `base: './'`; the fetch/EventSource wrapper in `ui/src/utils/http.js` puts the runtime mount point (`ui/src/utils/basePath.js`) in front of root-absolute API paths | strips `/loadout` | yes: dashboard loads, 0 failed requests, all calls under `/loadout/`; `/ws` handshake works |
 | Grafana | `/grafana/` | `GF_SERVER_ROOT_URL=https://ai.local/grafana/`, `GF_SERVER_SERVE_FROM_SUB_PATH=true` | keeps the prefix (removed the meaningless `X-Script-Name`) | yes: login page, assets, `/api/health` |
 | Prometheus | `/prometheus/` | `--web.external-url=https://ai.local/prometheus/`, `--web.route-prefix=/` | strips | yes: UI and API calls. The bare `/` redirected to `/query` (a 404 on ai.local) before |
-| n8n | `/n8n/` | `N8N_PATH=/n8n/`, `N8N_EDITOR_BASE_URL=https://ai.local/n8n/` | strips (n8n serves `/assets` and `/rest` at its root and writes the prefix into the page; keeping it broke the assets) | yes: editor, `rest/*`, push WebSocket `/n8n/rest/push` stays open. One root-absolute link remains, `/rest/sentry.js`, which 404s (telemetry only) |
+| n8n | `/n8n/` | `N8N_PATH=/n8n/`, `N8N_EDITOR_BASE_URL=https://ai.local/n8n/` | strips (n8n serves `/assets` and `/rest` at its root and writes the prefix into the page; keeping it broke the assets) | yes: editor, `rest/*`, push WebSocket `/n8n/rest/push` stays open. The page template has one URL that ignores `N8N_PATH`, `<script src="/rest/sentry.js">`: see "n8n's `/rest/sentry.js`" below |
 | JupyterLab | `/jupyter/` | `NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter` | keeps the prefix | yes: Lab loads, `/jupyter/api/events/subscribe` WebSocket works |
 | MinIO console | `/minio/` | `MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/` | strips | yes (image built from `docker/minio`): login page and `/minio/api/v1/login` |
 | Open WebUI | **`webui.ai.local`** | cannot be fixed: the frontend is built with root-absolute URLs and has no base-path setting. Own hostname | own site | the site starts and answers (502 with no upstream in the rig); the Open WebUI image itself was **not** run (4 GB), so "no sub-path support" is upstream's documented limitation, not something re-measured here |
 | Dify | **`dify.ai.local`** | cannot be fixed: `NEXT_PUBLIC_BASE_PATH` is a *build-time* setting. Measured: with it set at run time `/dify/signin` 404s and assets stay at `/_next/...`. Own hostname; Caddy sends `/console/api`, `/api`, `/v1`, `/files` to `dify-api:5001` and the rest to `dify-web:3000` (as Dify's own nginx does); `dify-web` gets `CONSOLE_API_URL`/`APP_API_URL`, which its entrypoint turns into the browser API prefixes | own site | Caddy side and the image's entrypoint inspected; the Dify stack was **not** run, so the dify-api env (`CONSOLE_API_URL` ... `FILES_URL`) is unverified |
-| Label Studio (1.23.0, `:latest`) | `/label-studio/` | `LABEL_STUDIO_HOST=https://ai.local/label-studio` (Django `FORCE_SCRIPT_NAME`) and `LABEL_STUDIO_CSRF_TRUSTED_ORIGINS=https://ai.local` (without it the login POST is rejected as cross-origin: Django sees plain http behind the proxy). Two things in Label Studio ignore the prefix and Caddy sends them back under it: the login redirect `/user/login/?next=...` and its fonts (`/static/fonts/*`) | strips (keeping the prefix 404s) | yes, real image: sign-in, deep link while logged out, projects, import, the labeling screen, account and organization pages; no failed request except `/heidi-tips` (tips widget) and `/__lsa/` (its analytics beacon), which are root-absolute in its JS and left alone |
+| Label Studio (image `1.23.2`) | `/label-studio/` | `LABEL_STUDIO_HOST=https://ai.local/label-studio` (Django `FORCE_SCRIPT_NAME`) and `LABEL_STUDIO_CSRF_TRUSTED_ORIGINS=https://ai.local` (without it the login POST is rejected as cross-origin: Django sees plain http behind the proxy). Two things in Label Studio ignore the prefix and Caddy sends them back under it: the login redirect `/user/login/?next=...` and its fonts (`/static/fonts/*`) | strips (keeping the prefix 404s) | yes, real image: sign-in, deep link while logged out, projects, import, the labeling screen, account and organization pages; no failed request except `/heidi-tips` (tips widget, root-absolute in its JS, left alone). Re-run on the pinned tag with its phone-home settings off in the third round (see "How it was verified") |
 | OpenHands (0.59) | **`openhands.ai.local`** | cannot be fixed: the SPA is built with root-absolute assets (`/assets/...`) and a router basename of `/`, and the server has no root-path setting. Own hostname | own site | yes, real image: the app loads and `/settings` renders with its API calls on the new host. The only 4xx is `/api/settings`, which OpenHands answers 404 until settings are saved. A conversation (the `/socket.io` WebSocket) was not started: no sandbox runtime in the rig |
-| Langfuse (`langfuse:2`) | **`langfuse.ai.local`** | cannot be fixed: Next.js `basePath` is compile-time. Measured: with `NEXT_PUBLIC_BASE_PATH=/langfuse` at run time, `/langfuse/` only 308s to `/langfuse`, `/langfuse/api/public/health` and `/langfuse/auth/sign-in` 404, and assets stay at `/_next/...`. Own hostname, with `NEXTAUTH_URL` (`LANGFUSE_URL`) defaulting to `https://langfuse.ai.local` | own site | yes, real image with postgres: sign-up page, `POST /api/auth/signup`, NextAuth credentials sign-in and session over `https://langfuse.ai.local` |
+| Langfuse (`langfuse:2`) | **`langfuse.ai.local`** | cannot be fixed: Next.js `basePath` is compile-time. Measured: with `NEXT_PUBLIC_BASE_PATH=/langfuse` at run time, `/langfuse/` only 308s to `/langfuse`, `/langfuse/api/public/health` and `/langfuse/auth/sign-in` 404, and assets stay at `/_next/...`. Own hostname, with `NEXTAUTH_URL` (`LANGFUSE_URL`) defaulting to `https://langfuse.ai.local` | own site | yes, real image with postgres: sign-up page, `POST /api/auth/signup`, NextAuth credentials sign-in and session over `https://langfuse.ai.local`; SDK-shaped calls to `/api/public/*` with keys and no session (see "Langfuse's `/api/public` API") |
 
 Also fixed for every `/x/*` route: a bare `/x` now redirects to `/x/` (permanent).
 `/webui/...`, `/dify/...`, `/openhands/...` and `/langfuse/...` redirect to the new
@@ -76,9 +76,59 @@ console (`/console/api`), the web-app API (`/api`), `/files` and the Dify web UI
 console and web app also send Bearer tokens (their JWTs), which is why the exemption is
 tied to the `/v1` path and does not look at the header alone.
 
-Not exempt, on purpose: **Langfuse's** SDK ingestion (`/api/public/*`, Basic auth with its
-own keys) is still behind forward auth on `langfuse.ai.local`. Clients inside the stack
-use `langfuse:3000` directly. An SDK outside it would need the same kind of exemption.
+### Langfuse's `/api/public` API on `langfuse.ai.local`
+
+`/api/public/*` is Langfuse's public API: SDK ingestion (`POST /api/public/ingestion`), and
+reads such as traces, prompts, scores and datasets. SDKs call it with the project's keys as
+HTTP Basic auth, `Authorization: Basic base64(<public key>:<secret key>)`, and have no
+Authentik session, so an SDK outside the stack could not use `langfuse.ai.local` (clients
+inside the stack use `langfuse:3000` directly and never hit this). Same arrangement as Dify's
+`/v1`: a request skips forward auth when **all three** hold:
+
+* the path is `/api/public` or under `/api/public/` (case-sensitive; Caddy cleans `..` and
+  `%2e` first, so `/api/public/../auth/session` is not `/api/public`),
+* the request as the client sent it (`{http.request.orig_uri}`, before cleaning) is a plain
+  path: no `.`/`..` segment (also behind an encoded slash), no `%2e`, `%5c`, `%00` or `%25`
+  escape, no backslash, `;` or `//`. `%2f` stays allowed on purpose: SDKs send a prompt named
+  `team/greeting` as `/api/public/v2/prompts/team%2Fgreeting`, and Next.js keeps it inside one
+  segment. Anything else goes through forward auth. Tested against a real Caddy in
+  `loadout-manager/tests/test_caddy_langfuse_routes.py` (CI job `caddy / routes`), and
+* it carries `Authorization: Basic <base64>`. The shape is the one Langfuse itself parses
+  (v2: the value must start with `Basic ` with one space, case-sensitive, then base64), no
+  looser: `basic ...`, two blanks, a tab, `Basic` with nothing after it, or a body that is not
+  base64 stay behind Authentik, and Langfuse would have refused them anyway.
+
+Why that is safe: Langfuse checks the keys on every route under `/api/public/` that returns
+data (read from the v2 image's `src/features/public-api/server/apiAuth.ts`: a hash of the
+secret key is looked up and the public key must match; a made-up pair gets `401` from
+Langfuse; verified against a real Langfuse behind this Caddyfile on nine routes). The two
+routes that need no keys, `/api/public/health` and `/api/public/ready`, return a status and
+the version only. The exempt route deletes any client-supplied `X-Authentik-*` header.
+Everything else stays behind Authentik: the web UI, `/api/auth/*` (NextAuth), `/api/trpc/*`
+(the UI's own data calls, which use the session cookie, not keys), `/api/admin/*`, and
+`/api/public/*` with no `Basic` header.
+
+Limits, on purpose: the exemption does **not** cover `Authorization: Bearer <public key>`,
+which Langfuse accepts with a reduced (scores-only) scope and its browser-side SDK uses; that
+traffic still gets the Authentik login. It also relies on Langfuse v2's behaviour: if Langfuse
+is ever upgraded, check that a route under `/api/public/` still refuses a request without
+valid keys (the "Check it" block does that). The exempt route is reachable by anyone who can
+reach `langfuse.ai.local`; the only thing between them and the API is the key check in
+Langfuse, and Caddy adds no rate limit of its own.
+
+### n8n's `/rest/sentry.js`
+
+n8n's editor page template contains `<script src="/rest/sentry.js">`: root-absolute, built
+from the REST endpoint name without `N8N_PATH`, so on `https://ai.local/n8n/` the browser asked
+`https://ai.local/rest/sentry.js`, which Caddy answered with 404 (seen with real n8n 1.68.0 in
+headless Chrome). n8n serves that file itself, at its own root, and it sets
+`window.sentry = {dsn, environment, release, ...}` from `N8N_FRONTEND_SENTRY_DSN` (empty here).
+The editor's Sentry plugin returns early when `window.sentry.dsn` is falsy, and a missing
+script gives the same result, so nothing the user can see was broken: one failed request and
+one console error per page load, and a DSN, had somebody set `N8N_FRONTEND_SENTRY_DSN`, would
+never have reached the browser. Caddy now proxies exactly that path (`handle /rest/sentry.js`,
+forward auth, no prefix strip) to n8n. It is not `/rest/*`: n8n's REST API stays under
+`/n8n/rest/`, behind the same forward auth, and `https://ai.local/rest/settings` is still 404.
 
 Things that moved as a side effect:
 
@@ -95,8 +145,16 @@ Things that moved as a side effect:
   so they never took effect.
 * **Label Studio's direct port** (`:8081`): `/health` and the `/` redirect still answer (the
   health check passes), but its pages link to `https://ai.local/label-studio/`, so use
-  that URL. The dashboard's Label Studio, OpenHands and Langfuse links point at the
-  Caddy URLs.
+  that URL.
+* **Dashboard links** (`ui/src/utils/serviceRegistry.js`): every app Caddy serves opens at its
+  Caddy address, not at a direct port: `https://ai.local/{grafana,prometheus,n8n,jupyter,minio,label-studio}/`
+  and `https://{webui,dify,openhands,langfuse,auth}.ai.local/`. The registry holds one URL per
+  service, so there is no direct-port fallback behind the buttons; the ports themselves
+  still answer where they did (Grafana's and Label Studio's pages redirect to the Caddy
+  URL). The links need the hosts entries in "One-time host steps". Services Caddy does not
+  serve (vLLM, ComfyUI, InvokeAI, Qdrant, ...) keep `http://<host>:<port>`.
+  `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against the
+  Caddyfile's sites and `/x/*` routes.
 * **Langfuse's direct port** (`:3002`): sign-in there redirects to
   `https://langfuse.ai.local` (`NEXTAUTH_URL`). To use the port without Caddy, set
   `LANGFUSE_URL=http://<host>:3002` in `docker/.env`. Existing Langfuse browser sessions
@@ -141,7 +199,14 @@ simply do not work until steps 1 and 2.
    `n8n`, `dify-web`, `dify-api` (`compose.agentic.yml`), `jupyterlab` and `label-studio`
    (`compose.training.yml`), `minio` and `langfuse` (`compose.storage.yml`). Recreating
    `jupyterlab` stops running notebook kernels. Label Studio keeps its data (named volume);
-   `openhands` needs no recreate (nothing in its config changed).
+   `openhands` needs no recreate (nothing in its config changed). The third round (Langfuse
+   `/api/public`, n8n's `/rest/sentry.js`) is Caddy-only, plus one thing for Label Studio: it
+   now starts from a pinned image tag, so **before** recreating it compare with what runs
+   today: `docker inspect --format '{{.Config.Image}} {{.Image}}' label-studio`, then
+   `docker image inspect <image id> --format '{{.RepoTags}} {{.RepoDigests}}'`. The pin is
+   `1.23.2` (digest `sha256:afcc516a...`, built 2026-09-29). If the host runs something newer,
+   set `LABEL_STUDIO_TAG` in `docker/.env`; if older, the recreate is an upgrade, so back up
+   first (`/api/backup/run`). Rebuild the UI (`scripts/deploy-ui.sh`) for the dashboard links.
 
 5. **The `ai-loadout` network recreate**, see
    [security-api-access.md](../security-api-access.md#trusted-proxy) (needed before the UI at
@@ -176,6 +241,22 @@ curl -sk -o /dev/null -w '%{http_code}\n' https://dify.ai.local/console/api/setu
      -H 'Authorization: Bearer app-...'                                            # 302: console still gated
 ```
 
+Langfuse's API from outside the stack, no Authentik session (keys from the project's
+*Settings > API Keys*):
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' https://langfuse.ai.local/api/public/projects \
+     -u 'pk-lf-...:sk-lf-...'                                    # 200 from Langfuse (valid keys)
+curl -sk -o /dev/null -w '%{http_code}\n' https://langfuse.ai.local/api/public/projects \
+     -u 'pk-lf-...:nope'                                         # 401 from Langfuse (bad secret)
+curl -sk -o /dev/null -w '%{http_code}\n' https://langfuse.ai.local/api/public/projects   # 302 to auth.ai.local (no keys)
+curl -sk -o /dev/null -w '%{http_code}\n' https://langfuse.ai.local/api/auth/session \
+     -u 'pk-lf-...:sk-lf-...'                                    # 302: the UI's own endpoints stay gated
+```
+
+n8n's script, with a session (`302` without one): `curl -sk -b <session cookie> https://ai.local/rest/sentry.js`
+returns `window.sentry={"dsn":"",...}`, and `https://ai.local/rest/settings` is `404`.
+
 ## How it was verified
 
 Throwaway rig on a dev machine (nothing on the host): the real `Caddyfile.security`,
@@ -189,7 +270,22 @@ the same Caddyfile with Label Studio 1.23.0, OpenHands 0.59 and Langfuse 2 (with
 as real containers, and a stub for every other upstream (one that echoes the path and
 headers it received, plus a stub Authentik that approves only requests carrying a session
 cookie) to curl each route: where it goes, what path the upstream sees, who gets the
-302 to the login. The rig is not in the repo; `test_caddyfile_routes.py` pins
+302 to the login. The third round (Langfuse `/api/public`, n8n's `/rest/sentry.js`, Label
+Studio's pin and phone-home settings) ran the same Caddyfile twice, once in front of stubs
+(125 curl assertions: every exempt and non-exempt shape of header and path, traversal and
+encoded variants, forged `X-Authentik-*` headers, the old routes unchanged) and once in front of
+the real apps, with their settings taken from `docker compose config`: n8n 1.68.0, Label
+Studio 1.23.2, Langfuse 2.95 with postgres and a project created at start-up. On the real
+Langfuse: ingestion with valid keys returns `207` with one success and the trace reads back
+with the same keys; a wrong secret, unknown keys and a Basic value with no colon get Langfuse's
+own `401`; bogus keys get `401` on projects, models, scores, prompts, media, datasets, sessions,
+users and observations; `Bearer <public key>` and no header get the Authentik `302`. On real
+n8n in Chrome the editor's failed requests went from `404 /rest/sentry.js` plus n8n's own
+`401 /n8n/rest/login` (no owner set up yet) to the `401` alone, and `window.sentry` went from
+undefined to the object. On real Label Studio in Chrome (sign-in, projects, account and
+organization pages) the hosts contacted went from `ai.local` plus `www.googletagmanager.com`
+(login page) and `browser.sentry-cdn.com` plus `o227124.ingest.sentry.io` (app pages) to
+`ai.local` only. The rig is not in the repo; `test_caddyfile_routes.py` pins
 the parts that can regress silently (prefix strip/keep versus each app's setting).
 
 ## Limits
@@ -199,6 +295,15 @@ the parts that can regress silently (prefix strip/keep versus each app's setting
 * `/v1` needs the `Authorization: Bearer` header to skip forward auth (see above). A client
   that sends its key some other way (query string, custom header) is sent to the Authentik
   login. Dify does not take keys any other way.
-* Langfuse's SDK ingestion API is still behind forward auth on `langfuse.ai.local` (see above).
-* Label Studio phones home to Google Analytics from its own pages (`COLLECT_ANALYTICS`);
-  unrelated to this change, not touched.
+* Langfuse's `Bearer <public key>` calls (browser-side scores) still go through the Authentik
+  login (see "Langfuse's `/api/public` API").
+* Label Studio phones home by default: Google Analytics on its login and sign-up pages
+  (`COLLECT_ANALYTICS`) and the vendor's Sentry reporters on its app pages (`SENTRY_DSN`,
+  `FRONTEND_SENTRY_DSN`). `docker/compose.training.yml` turns all three off (the Sentry pair
+  with empty values); removing those lines turns them back on.
+* Label Studio is pinned to a tag (`LABEL_STUDIO_TAG`, `1.23.2`). An earlier version of this
+  runbook said "1.23.0": that is the Python package version, which `label-studio version`
+  still prints inside the `1.23.2` image (the `1.23.0` tag is a different, older image, built
+  2026-03-13). The root-absolute paths Caddy has to send back under the prefix
+  (`/user/login/`, `/static/fonts/*`) are behaviour of the image tested; re-check them after
+  changing the tag. Left alone: `/heidi-tips` (404) and a console-only 404 for `/sw.js`.
