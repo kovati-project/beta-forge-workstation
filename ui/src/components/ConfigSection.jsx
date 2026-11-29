@@ -108,7 +108,7 @@ export function ConfigSection({ isAppliance }) {
                 const wasSaved = saved === entry.key;
 
                 return (
-                  <tr key={entry.key} className={isEditing ? 'config-row editing' : 'config-row'}>
+                  <tr key={entry.key} className={isEditing ? 'config-entry editing' : 'config-entry'}>
                     <td className="config-key">{entry.key}</td>
                     <td className="config-desc">{entry.description}</td>
                     <td className="config-value">

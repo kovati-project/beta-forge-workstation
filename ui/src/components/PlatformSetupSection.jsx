@@ -1,11 +1,48 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { getPlatformSetup } from '../utils/settingsAPI';
+import { setupAPI, clearWizardState } from '../utils/setupAPI';
 import { Unavailable } from './Unavailable';
 import './PlatformSetupSection.css';
 
+// What the confirmation says. Checked against api/setup.py: DELETE /api/setup/completion-flag
+// removes the completion marker (and the older copy of it) and writes a "reset" marker, nothing
+// else. What the wizard does once it is open is described too, because that is where the risk is.
+const RERUN_WIZARD_CONFIRMATION = [
+  'Re-open the first-boot wizard?',
+  '',
+  'This only deletes the setup completion marker so the wizard shows again. It does not delete or change any secret, configuration file, data or running service.',
+  '',
+  'The wizard itself, if you go through it:',
+  '- Secrets: only generates secrets that are missing; existing ones are kept.',
+  '- Network: writes CADDY_ENABLED (on by default), the jumpbox IP if you enter one, and the WireGuard public key to docker/.env; the existing WireGuard key is reused.',
+  '- Provision: pulls the images of every stack.',
+  '',
+  'Until it is finished (or you leave it), this page reports the wizard as pending. Needs the admin role when API enforcement is on.',
+].join('\n');
+
 export function PlatformSetupSection({ isAppliance }) {
+  const navigate = useNavigate();
   const [setup, setSetup] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState(null);
+
+  const handleRerun = async () => {
+    if (!window.confirm(RERUN_WIZARD_CONFIRMATION)) return;
+    setResetting(true);
+    setResetError(null);
+    try {
+      await setupAPI.deleteCompletionFlag();
+      // Start at step 1: a step or data left in this tab by an earlier run would resume it.
+      clearWizardState();
+      navigate('/setup');
+    } catch (error) {
+      console.error('Failed to reset the setup wizard:', error);
+      setResetError(error.message);
+      setResetting(false);
+    }
+  };
 
   useEffect(() => {
     const loadSetup = async () => {
@@ -55,10 +92,11 @@ export function PlatformSetupSection({ isAppliance }) {
       </div>
 
       {!isAppliance && setup.completed && (
-        <button className="rerun-wizard-btn">
-          Re-run First-Boot Wizard
+        <button className="rerun-wizard-btn" onClick={handleRerun} disabled={resetting}>
+          {resetting ? 'Re-opening…' : 'Re-run First-Boot Wizard'}
         </button>
       )}
+      {resetError && <Unavailable what="wizard reset" reason={resetError} />}
     </div>
   );
 }

@@ -61,7 +61,8 @@
   font-family: 'JetBrains Mono', monospace;
 }
 
-.status {
+/* .status is also a table cell class (Settings > Backups history): scoped so that cell is not made a flex box */
+.network-section .status {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -156,4 +157,19 @@
   background-color: rgba(255, 179, 71, 0.1);
   color: var(--amber);
   border-color: var(--amber);
+}
+
+/* The .config-item rules of the setup wizard (margin-bottom) and the image LoRA form (flex column) also
+   match here: keep the label on the left and the value on the right. */
+.network-section .config-item {
+  flex-direction: row;
+  gap: 12px;
+  margin-bottom: 0;
+}
+
+/* the note under the interface list (a generic .muted rule from the admin page made it 0.85rem) */
+.network-section .value .muted {
+  margin: 2px 0 0;
+  font-size: 8px;
+  color: var(--text3);
 }

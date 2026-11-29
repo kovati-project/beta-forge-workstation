@@ -101,3 +101,8 @@
 .rerun-wizard-btn:hover {
   background-color: rgba(255, 179, 71, 0.2);
 }
+
+.rerun-wizard-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

@@ -3,7 +3,7 @@
  */
 
 import { useEffect } from 'react';
-import { setupAPI } from '../../utils/setupAPI';
+import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
 
 export default function Step7Handoff({ profile }) {
@@ -11,6 +11,8 @@ export default function Step7Handoff({ profile }) {
     const complete = async () => {
       try {
         await setupAPI.markComplete();
+        // Done: forget the step and the generated secrets held for resuming.
+        clearWizardState();
       } catch (err) {
         console.error('Failed to mark setup complete:', err);
       }

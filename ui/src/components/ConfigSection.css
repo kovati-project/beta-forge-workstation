@@ -52,6 +52,19 @@
   border-bottom: 1px solid var(--border);
 }
 
+/* same column widths in every category's table; the Action header sits over the right-aligned buttons */
+.config-table {
+  table-layout: fixed;
+}
+
+.config-table th:nth-child(1) { width: 22%; }
+.config-table th:nth-child(2) { width: 30%; }
+.config-table th:nth-child(3) { width: 32%; }
+.config-table th:last-child {
+  width: 16%;
+  text-align: right;
+}
+
 .config-table th {
   padding: 8px;
   text-align: left;

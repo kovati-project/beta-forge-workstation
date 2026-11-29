@@ -8,17 +8,14 @@
   gap: 1.5rem;
 }
 
-.admin-header {
-  padding: 1.5rem;
-  background: var(--surface);
-  border-radius: 8px;
-  border: 1px solid var(--border);
-}
-
+/* The page title looks like the other pages' header (see .page-header in pages/*.css), not a 2rem card. */
 .admin-header h1 {
   margin: 0;
-  color: var(--cyan);
-  font-size: 2rem;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
 }
 
 .error-banner {
@@ -487,14 +484,6 @@
 @media (max-width: 768px) {
   .admin-container {
     padding: 1rem;
-  }
-
-  .admin-header {
-    padding: 1rem;
-  }
-
-  .admin-header h1 {
-    font-size: 1.5rem;
   }
 
   .admin-tabs {
