@@ -359,6 +359,12 @@ check "same key in the file: .env line is removed"           bash -c '! grep -q 
 check "same key in the file: config file is untouched"       cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
 check "same key in the file: .env is backed up first"        bash -c 'grep -q N8N_ENCRYPTION_KEY "$0".bak-*' "$N8N_ENVF"
 check "same key in the file: the backup is mode 600"         bash -c '[ "$(stat -c %a "$0".bak-* 2>/dev/null || stat -f %Lp "$0".bak-*)" = 600 ]' "$N8N_ENVF"
+# docker/.env is a single-file bind mount in loadout-manager: same inode afterwards.
+rm -f "$N8N_ENVF"* "$N8N_CFG"; printf '{"encryptionKey":"abc123"}' > "$N8N_CFG"
+printf 'A=1\nN8N_ENCRYPTION_KEY=abc123\n' > "$N8N_ENVF"; chmod 640 "$N8N_ENVF"
+INO_BEFORE=$(stat -c %i "$N8N_ENVF")
+( N8N_CONFIG_FILE="$N8N_CFG"; source "$REAL_ROOT/scripts/lib/n8n-key.sh"; n8n_retire_env_key "$N8N_ENVF" ) > /dev/null 2>&1
+check "the .env keeps its inode and mode (bind mount)"       bash -c '[ "$(stat -c %i "$0")" = "$1" ] && [ "$(stat -c %a "$0")" = 640 ] && ! grep -q N8N_ENCRYPTION_KEY "$0"' "$N8N_ENVF" "$INO_BEFORE"
 
 n8n_case $'{\n  "encryptionKey": "filekey"\n}\n' $'N8N_ENCRYPTION_KEY="envkey"\n'
 check "different key: config file is untouched"              cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"

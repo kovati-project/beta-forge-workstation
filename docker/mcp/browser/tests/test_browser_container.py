@@ -1,0 +1,114 @@
+"""
+mcp-browser container checks (issue #164). Need the built, running container, so
+they are skipped unless MCP_BROWSER_URL is set (the CI workflow sets it up, see
+.github/workflows/mcp-code-exec.yml; run it locally the same way):
+
+  MCP_BROWSER_URL   http://127.0.0.1:3101/mcp  (a loopback port published for the test)
+  MCP_AUTH_TOKEN    the token the container was started with
+  MCP_BROWSER_CONTAINER   container name, default mcp-browser
+
+Covers what the stub-based tests cannot: the real Playwright MCP behind the
+proxy works with the token, and Playwright's own port is not reachable except
+from inside the container.
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+import urllib.error
+import urllib.request
+
+import pytest
+
+URL = os.environ.get("MCP_BROWSER_URL")
+TOKEN = os.environ.get("MCP_AUTH_TOKEN", "")
+CONTAINER = os.environ.get("MCP_BROWSER_CONTAINER", "mcp-browser")
+pytestmark = pytest.mark.skipif(not URL, reason="MCP_BROWSER_URL not set (needs the running container)")
+
+INIT = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}).encode()
+
+
+def _status(method, auth):
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if auth is not None:
+        headers["Authorization"] = auth
+    req = urllib.request.Request(URL, data=INIT if method == "POST" else None, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+@pytest.mark.parametrize("method", ["POST", "GET", "DELETE"])
+@pytest.mark.parametrize("auth", [None, "", "Bearer", "Bearer wrong-token-wrong-token", "Bearer " + TOKEN[:-1],
+                                  "Bearer " + TOKEN + "x", "Basic " + TOKEN, TOKEN])
+def test_requests_without_the_right_token_get_401(method, auth):
+    assert _status(method, auth) == 401
+
+
+def test_the_token_opens_a_working_browser_session():
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(URL, headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                tools = {t.name for t in (await s.list_tools()).tools}
+                nav = await s.call_tool("browser_navigate", {"url": "data:text/html,<title>kovati-164</title><h1>hello</h1>"})
+                return tools, "\n".join(getattr(c, "text", "") for c in nav.content), nav.isError
+
+    tools, text, is_error = asyncio.run(asyncio.wait_for(go(), 120))
+    assert "browser_navigate" in tools
+    assert not is_error, text
+    assert "kovati-164" in text                    # the real Chromium loaded the page
+
+
+def test_without_the_token_the_mcp_client_cannot_connect():
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(URL) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+
+    with pytest.raises(BaseException):
+        asyncio.run(asyncio.wait_for(go(), 30))
+
+
+# Run inside the container (the image has node, no python): can Playwright's own
+# port (3102) be reached on the container's network address, and on loopback?
+_PROBE = """
+const net = require('node:net'), os = require('node:os');
+const ips = Object.values(os.networkInterfaces()).flat().filter(i => !i.internal && i.family === 'IPv4').map(i => i.address);
+const open = (host) => new Promise(res => {
+  const s = net.connect({host, port: 3102, timeout: 3000}, () => { s.destroy(); res(true); });
+  s.on('error', () => res(false)); s.on('timeout', () => { s.destroy(); res(false); });
+});
+(async () => console.log(JSON.stringify({
+  ips, loopback: await open('127.0.0.1'),
+  network: await Promise.all(ips.map(open)),
+})))();
+"""
+
+
+def test_playwright_listens_on_loopback_only():
+    out = subprocess.run(["docker", "exec", "-i", CONTAINER, "node", "-"], input=_PROBE,
+                         capture_output=True, text=True, timeout=60, check=True).stdout
+    seen = json.loads(out)
+    assert seen["ips"], "no network interface found, the check proves nothing"
+    assert seen["loopback"] is True            # Playwright is there...
+    assert seen["network"] and not any(seen["network"])   # ...but not on the Docker network address
+
+
+def test_playwright_host_check_still_applies_behind_the_proxy():
+    req = urllib.request.Request(URL, data=INIT, method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        "Authorization": f"Bearer {TOKEN}", "Host": "evil.example:3101"})
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(req, timeout=30)
+    assert err.value.code == 403

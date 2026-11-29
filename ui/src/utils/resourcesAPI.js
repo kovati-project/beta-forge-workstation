@@ -1,4 +1,5 @@
 // Resources API utilities
+import { errorDetail } from './apiErrors';
 
 export async function loadLoRA(path, baseModel) {
   try {
@@ -8,7 +9,7 @@ export async function loadLoRA(path, baseModel) {
       body: JSON.stringify({ path, base_model: baseModel }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to load LoRA');
+    throw new Error(await errorDetail(response, 'Failed to load LoRA'));
   } catch (error) {
     console.error('Failed to load LoRA:', error);
     throw error;

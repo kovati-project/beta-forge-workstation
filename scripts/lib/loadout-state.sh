@@ -66,8 +66,30 @@ loadout_read_state() {
 }
 
 # container_running <name>: is a container with exactly this name running?
+# The list is captured first: `docker ps | grep -q` under pipefail reports
+# failure when grep exits on the first match and docker then dies of SIGPIPE,
+# which made a running container look stopped (and, in start-all.sh, a running
+# kohya look removable). -F: container names are not regexes.
 container_running() {
-    docker ps --format '{{.Names}}' | grep -qx -- "$1"
+    local names
+    names=$(docker ps --format '{{.Names}}') || return 1
+    grep -Fxq -- "$1" <<< "$names"
+}
+
+# container_exists <name>: does a container (running or not) have this name?
+container_exists() {
+    docker inspect "$1" &>/dev/null
+}
+
+# compose_config_drifted <container> <compose-file> <service>: 0 only when the
+# running container's compose config hash is known, the file's current hash for
+# the service is known, and they differ (the file or the environment changed
+# since the container was created). Unknown on either side returns 1.
+compose_config_drifted() {
+    local running want
+    running=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$1" 2>/dev/null) || return 1
+    want=$(docker compose -f "$2" config --hash "$3" 2>/dev/null | awk -v s="$3" '$1 == s { print $2; exit }') || return 1
+    [[ -n "$running" && -n "$want" && "$running" != "$want" ]]
 }
 
 # loadout_activate <profile>: POST /activate/<profile>. The manager answers 409
