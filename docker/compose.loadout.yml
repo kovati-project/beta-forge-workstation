@@ -26,6 +26,13 @@ services:
         bind:
           create_host_path: false
       - ../loadout-manager:/app:ro
+      # Alertmanager routing (PATCH /api/operations/alert-routing, api/operations.py).
+      # Read-write on this one directory only, not on configs/. A directory, not
+      # the single file: the API replaces the file by rename so a reader never sees
+      # a half-written config, and a rename cannot cross a single-file bind mount.
+      # compose.monitoring.yml mounts the same directory into Alertmanager for the
+      # same reason (a file mount would keep pointing at the old inode).
+      - ../configs/prometheus:/configs/prometheus
       # Models tab: scan /data/models and /data/checkpoints for models already on
       # disk (read-only); /data/models/vllm stays writable for downloads/slots.
       - /data/models:/data/models:ro
