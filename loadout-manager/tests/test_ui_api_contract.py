@@ -28,6 +28,7 @@ EXPAND = {
 # UI calls with no backend route today (UI-1). Remove an entry when the
 # endpoint is added; strict xfail fails the run until you do.
 MISSING = {
+    "/api/platform/setup":       "no /api/platform router",
     # The three below are the unbuilt part of the Resources panel (plan/UI/Steps/06-resources-panel.md)
     # and each needs a product decision, not just a route:
     #  - buckets/{bucket}: the Datasets/Checkpoints tabs want {raw, formatted, images} and

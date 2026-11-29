@@ -20,21 +20,16 @@ export function PlatformSetupSection({ isAppliance }) {
   }
 
   if (!setup) {
-    return <div className="platform-section empty">Platform setup status could not be read</div>;
+    return <div className="platform-section empty">No platform setup data</div>;
   }
-
-  const secrets = setup.secrets_generated;
 
   return (
     <div className="platform-section">
       <div className="wizard-status">
         <span className="label">First-boot wizard:</span>
-        {setup.complete ? (
+        {setup.completed ? (
           <span className="completed">
-            ✓ Completed
-            {setup.completed_date
-              ? ` ${setup.completed_date}`
-              : setup.source === 'derived' ? ' (host configured by scripts)' : ''}
+            ✓ Completed {setup.completed_date}
           </span>
         ) : (
           <span className="pending">○ Pending setup</span>
@@ -43,23 +38,38 @@ export function PlatformSetupSection({ isAppliance }) {
 
       <div className="setup-details">
         <div className="detail-row">
-          <span className="label">Active loadout:</span>
+          <span className="label">Hardware detected:</span>
+          <span className="value">{setup.hardware || '—'}</span>
+        </div>
+
+        <div className="detail-row">
+          <span className="label">Profile assigned:</span>
           <span className="value">{setup.profile || '—'}</span>
         </div>
 
         <div className="detail-row">
           <span className="label">Secrets:</span>
-          {secrets === null || secrets === undefined ? (
-            <span className="value">—</span>
-          ) : (
-            <span className={`status ${secrets ? 'ok' : 'pending'}`}>
-              {secrets ? '✓' : '○'} generated
-            </span>
-          )}
+          <span className={`status ${setup.secrets_generated ? 'ok' : 'pending'}`}>
+            {setup.secrets_generated ? '✓' : '○'} generated
+          </span>
+        </div>
+
+        <div className="detail-row">
+          <span className="label">Network:</span>
+          <span className={`status ${setup.network_configured ? 'ok' : 'pending'}`}>
+            {setup.network_configured ? '✓' : '○'} configured
+          </span>
+        </div>
+
+        <div className="detail-row">
+          <span className="label">Stack:</span>
+          <span className={`status ${setup.stack_provisioned ? 'ok' : 'pending'}`}>
+            {setup.stack_provisioned ? '✓' : '○'} provisioned
+          </span>
         </div>
       </div>
 
-      {!isAppliance && setup.complete && (
+      {!isAppliance && setup.completed && (
         <button className="rerun-wizard-btn">
           Re-run First-Boot Wizard
         </button>
