@@ -11,7 +11,7 @@ export function HelpExpose() {
   ];
 
   const mcpServers = [
-    { name: 'mcp-filesystem', port: '3100', desc: 'Read and write files in the /data/ directory tree on the workstation.' },
+    { name: 'mcp-filesystem', port: '3100', desc: 'Read-only access to the documents, datasets, outputs and notebooks folders under /data/ on the workstation.' },
     { name: 'mcp-browser', port: '3101', desc: 'Headless browser control via Playwright. Enables web scraping and automation.' },
     { name: 'mcp-code-exec', port: '3102', desc: 'Sandboxed Python and shell execution environment.' },
     { name: 'mcp-fetch', port: '3103', desc: 'HTTP fetch and web scraping tool.' },
@@ -58,6 +58,7 @@ export function HelpExpose() {
       <Panel title="MCP Servers">
         <div className="help-body">
           <p>Model Context Protocol (MCP) servers extend AI agents with tool capabilities — file access, web browsing, code execution, and HTTP fetching.</p>
+          <p>The MCP servers are not published on the host. Clients on the Docker network reach them as <span className="help-code">http://&lt;server&gt;:&lt;port&gt;/mcp</span> and must send <span className="help-code">Authorization: Bearer &lt;MCP_AUTH_TOKEN&gt;</span> (the value is in <span className="help-code">docker/.env</span>; the exported config has a placeholder, never the real token).</p>
           <table className="help-table" style={{marginTop: 8}}>
             <thead>
               <tr>

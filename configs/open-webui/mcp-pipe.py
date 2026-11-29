@@ -7,11 +7,10 @@ Usage: Select this pipe in chat to enable agent access to filesystem, fetch, cod
 Preferred alternative: Open WebUI (0.6.31+) connects to MCP servers natively.
 Admin Settings → External Tools → Add Server → type "MCP (Streamable HTTP)",
 URL from MCP_ENDPOINTS below. This pipe remains for scripted / pipe-based use.
-For fetch and code_exec, set Auth to "Bearer" there and paste MCP_AUTH_TOKEN
-from docker/.env as the key (rotating the token means updating it there too).
+Set Auth to "Bearer" there and paste MCP_AUTH_TOKEN from docker/.env as the key (rotating the token means updating it there too).
 
 All four servers (docker/compose.agentic.yml) speak MCP streamable HTTP at
-``/mcp``: fetch and code_exec (not published on the host, #138) require
+``/mcp``. None is published on the host (#138, #164) and all require
 ``Authorization: Bearer $MCP_AUTH_TOKEN``, which compose.webui.yml passes into
 this container; every exchange starts with ``initialize``, which returns an
 ``Mcp-Session-Id`` header that later requests must echo. Replies are either
@@ -32,9 +31,9 @@ MCP_ENDPOINTS = {
     "browser":    "http://mcp-browser:3101/mcp",
 }
 
-# Servers that require the shared bearer token (#138); the token is never sent
-# to the others.
-AUTH_SERVERS = {"fetch", "code_exec"}
+# Servers that require the shared bearer token (#138, #164): all of them. Kept as
+# a set so a future unauthenticated server would not be sent the token.
+AUTH_SERVERS = {"filesystem", "fetch", "code_exec", "browser"}
 
 PROTOCOL_VERSION = "2025-03-26"
 
