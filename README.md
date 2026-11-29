@@ -176,7 +176,7 @@ that model family; check them before pointing `large` elsewhere.
 bash scripts/update-system.sh driver latest
 ```
 
-This stops GPU services, upgrades the driver, and reboots. After reboot: `bash scripts/start-all.sh`.
+This stops GPU services, upgrades the driver, and reboots. It aborts before installing anything if the GPU services cannot be confirmed stopped (a refused or failed `/stop`, a failed `compose down`, or a process still on a GPU); add `--force` to install anyway. If the loadout manager enforces auth, set `LOADOUT_API_KEY` (environment or `docker/.env`). After reboot: `bash scripts/start-all.sh`.
 
 ### Check for available updates
 
