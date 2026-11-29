@@ -10,18 +10,45 @@
 # and the check fails if one of them starts resolving again so the list cannot
 # go stale.
 #
-# Images with no tag, :latest, :main or a latest-*/*-latest tag fail (#135);
-# built images such as loadout-manager:latest are exempt.
+# Images with no tag, :latest, :main, a latest-*/*-latest tag or another floating
+# channel name (master, develop, dev, nightly, edge, stable, ...) fail (#135);
+# built images such as loadout-manager:latest are exempt, and so is anything
+# pinned by digest (@sha256:...).
 #
-# Usage: bash scripts/tests/check-compose-images.sh
-# Exit:  0 all resolve (or known broken), 1 a new unresolvable image or a stale
-#        KNOWN_BROKEN entry
+# Pre-release tags (-rc, -alpha, -beta, -pre, -preview, -dev, -nightly,
+# -snapshot, -canary, -edge, -unstable, 1.2rc1) and bare dated build tags
+# (20261129, 2026-11-29, nightly-20261129) fail too: a stateful service should
+# not float onto an unfinished build. An intentional one is listed in
+# ALLOW_PRERELEASE under its image name WITHOUT the tag, with the reason, so a
+# version bump of the same image needs no edit. The check fails if an entry no
+# longer matches anything, so the list cannot go stale. A dated tag that also
+# carries a version or a commit (2026.11.28-d96f0ec9b, 2026.10.28-auth) is a
+# pin, not a rolling tag, and passes.
+#
+# Usage: bash scripts/tests/check-compose-images.sh [--tags-only]
+#        --tags-only: only the tag policy above (no registry access, fast)
+#        COMPOSE_DIR=<dir>  read docker/compose.*.yml from there (the offline test)
+# Exit:  0 all resolve (or known broken), 1 a new unresolvable image, a bad tag
+#        or a stale KNOWN_BROKEN / ALLOW_PRERELEASE entry
 
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPOSE_DIR="${COMPOSE_DIR:-$REPO_ROOT/docker}"
+
+TAGS_ONLY=0
+case "${1:-}" in
+    "")          ;;
+    --tags-only) TAGS_ONLY=1 ;;
+    *)           echo "usage: bash $0 [--tags-only]" >&2; exit 2 ;;
+esac
 
 declare -A KNOWN_BROKEN=(
+)
+
+# image name (no tag) -> why a pre-release or dated tag is intentional
+declare -A ALLOW_PRERELEASE=(
+    ["unsloth/unsloth"]="Unsloth Studio is only versioned as exact v0.1.N-beta releases (#95); pinned, not floating"
 )
 
 # One "<built> <image>" line per service; built=1 when the service also has a
@@ -35,24 +62,73 @@ list_images() {
         /^    build:/ { built = 1 }
         /^    image:/ { img = $0; sub(/^    image:[ \t]*/, "", img) }
         END           { flush() }
-    ' "$REPO_ROOT"/docker/compose.*.yml \
+    ' "$COMPOSE_DIR"/compose.*.yml \
         | sed -E 's/["'"'"']//g; s/\s+#.*$//' \
         | sed -E 's/\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}/\1/g'
 }
 mapfile -t BUILT < <(list_images | awk '$1 == 1 { print $2 }' | sort -u)
 mapfile -t IMAGES < <(list_images | awk '$1 == 0 { print $2 }' | sort -u)
 
-fail=0
-# Mutable tags (none, :latest, :main, latest-*, *-latest) float under a stateful
-# service and get pulled by `update-system.sh images` (#135)
-for img in "${IMAGES[@]}"; do
+# classify_tag <image>: prints "mutable", "prerelease" or "dated", or nothing when
+# the tag is a pin. A digest pin is immutable whatever the tag says.
+classify_tag() {
+    local img=$1 name tag
+    [[ "$img" == *@sha256:* ]] && return 0
     name="${img##*/}"
     tag="${name#*:}"
-    if [ "$tag" = "$name" ] || [[ "$tag" == main || "$tag" == latest || "$tag" == latest-* || "$tag" == *-latest ]]; then
-        echo "FAIL    $img (mutable tag; pin a released version, see docker/.env.example)"
-        fail=1
+    if [ "$tag" = "$name" ]; then echo mutable; return 0; fi
+    tag="${tag,,}"
+    case "$tag" in
+        latest|main|master|develop|dev|nightly|edge|stable|rolling|canary|unstable|next|head|trunk|latest-*|*-latest)
+            echo mutable; return 0 ;;
+    esac
+    local pre='(rc|alpha|beta|pre|preview|dev|nightly|snapshot|canary|edge|unstable)'
+    local date='([0-9]{8}|[0-9]{4}[-.][0-9]{2}[-.][0-9]{2})'
+    if [[ "$tag" =~ (^|[-_.])${pre}[0-9]*([-_.]|$) ]] || [[ "$tag" =~ [0-9](rc|alpha|beta)[0-9]*([-_.]|$) ]]; then
+        echo prerelease; return 0
     fi
+    if [[ "$tag" =~ ^v?${date}$ ]] || [[ "$tag" =~ ^(main|master|dev|develop|nightly|edge|stable)[-_]${date}$ ]]; then
+        echo dated; return 0
+    fi
+}
+
+# image_repo <image>: the image name without its tag or digest (registry port safe)
+image_repo() {
+    local img=${1%%@*} name
+    name="${img##*/}"
+    if [[ "$img" == */* ]]; then echo "${img%/*}/${name%%:*}"; else echo "${name%%:*}"; fi
+}
+
+fail=0
+declare -A ALLOW_USED=()
+# Mutable tags (none, :latest, :main, latest-*, *-latest, floating channels) float
+# under a stateful service and get pulled by `update-system.sh images` (#135).
+# Pre-release and dated build tags are the same risk in a politer form.
+for img in "${IMAGES[@]}"; do
+    case "$(classify_tag "$img")" in
+        mutable)
+            echo "FAIL    $img (mutable tag; pin a released version, see docker/.env.example)"
+            fail=1 ;;
+        prerelease|dated)
+            kind=$(classify_tag "$img")
+            repo=$(image_repo "$img")
+            if [ -n "${ALLOW_PRERELEASE[$repo]:-}" ]; then
+                ALLOW_USED[$repo]=1
+                echo "allow   $img ($kind tag, allowed: ${ALLOW_PRERELEASE[$repo]})"
+            else
+                echo "FAIL    $img ($kind tag; pin a stable release, or list $repo in ALLOW_PRERELEASE with the reason)"
+                fail=1
+            fi ;;
+    esac
 done
+for repo in "${!ALLOW_PRERELEASE[@]}"; do
+    [ -n "${ALLOW_USED[$repo]:-}" ] \
+        || { echo "STALE   $repo is in ALLOW_PRERELEASE but no compose file uses it with a pre-release or dated tag"; fail=1; }
+done
+if [ "$TAGS_ONLY" = 1 ]; then
+    [ "$fail" = 0 ] && echo "All compose image tags are pinned." || echo "Compose image tag problems found."
+    exit $fail
+fi
 for img in "${BUILT[@]}"; do echo "skip    $img (built locally)"; done
 for img in "${IMAGES[@]}"; do
     if [[ "$img" == *'$'* ]]; then echo "FAIL    $img (unresolved variable)"; fail=1; continue; fi

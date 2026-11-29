@@ -70,10 +70,7 @@ export function AlertHistorySection() {
                 <tr key={idx}>
                   <td className="alert-name">{alert.name}</td>
                   <td>
-                    <Tag
-                      label={alert.severity?.toUpperCase()}
-                      variant={color}
-                    />
+                    <Tag variant={color}>{alert.severity?.toUpperCase()}</Tag>
                   </td>
                   <td className="timestamp">{alert.fired_at}</td>
                   <td className="duration">
