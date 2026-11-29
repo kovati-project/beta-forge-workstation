@@ -4,7 +4,7 @@ services:
 
   # ── faster-whisper: STT with OpenAI-compatible API ────────────────────────
   whisper:
-    image: fedirz/faster-whisper-server:latest-cuda
+    image: fedirz/faster-whisper-server:${FASTER_WHISPER_TAG:-0.6.0-rc.3-cuda}
     container_name: whisper
     restart: unless-stopped
     security_opt:
@@ -58,7 +58,7 @@ services:
   # linuxserver/piper only speaks the Wyoming protocol on 10200. It is reachable
   # on the ai-workstation network as piper:10200; HTTP clients use piper-openai.
   piper:
-    image: ghcr.io/linuxserver/piper:latest
+    image: ghcr.io/linuxserver/piper:${PIPER_TAG:-2.5.4-ls141}
     container_name: piper
     restart: unless-stopped
     security_opt:

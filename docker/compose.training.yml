@@ -41,7 +41,7 @@ services:
   # file under /workspace/configs to train with. Defaults to qlora_4gpu.yml.
   # Launched via: docker compose --profile training up axolotl
   axolotl:
-    image: winglian/axolotl:main-latest
+    image: winglian/axolotl:${AXOLOTL_TAG:-main-20251113}
     container_name: axolotl
     restart: no
     security_opt:
@@ -117,7 +117,7 @@ services:
 
   # ── Label Studio: training data annotation ────────────────────────────────
   label-studio:
-    image: heartexlabs/label-studio:latest
+    image: heartexlabs/label-studio:${LABEL_STUDIO_TAG:-1.23.2}
     container_name: label-studio
     restart: unless-stopped
     security_opt:

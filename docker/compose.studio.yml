@@ -6,7 +6,7 @@ services:
   # Primary image engine. GPU0 only. API-accessible for Open WebUI integration.
   # Custom nodes persist in a named volume so container updates don't wipe them.
   comfyui:
-    image: ghcr.io/ai-dock/comfyui:latest-cuda
+    image: ghcr.io/ai-dock/comfyui:${COMFYUI_TAG:-v2-cuda-12.1.1-base-22.04-v0.2.7}
     container_name: comfyui
     restart: unless-stopped
     security_opt:
@@ -40,7 +40,7 @@ services:
   # Gated behind "studio" profile — not started by default.
   # Do NOT run simultaneously with ComfyUI on GPU0.
   invokeai:
-    image: ghcr.io/invoke-ai/invokeai:latest
+    image: ghcr.io/invoke-ai/invokeai:${INVOKEAI_TAG:-6.14.4-cuda}
     container_name: invokeai
     restart: unless-stopped
     security_opt:
@@ -74,7 +74,7 @@ services:
 
   # ── Rembg: background removal (CPU) ────────────────────────────────────────
   rembg:
-    image: danielgatis/rembg:latest
+    image: danielgatis/rembg:${REMBG_TAG:-2.0.88}
     container_name: rembg
     restart: unless-stopped
     security_opt:
