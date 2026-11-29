@@ -38,6 +38,9 @@ def _concrete(path):
     "/api/traces", "/api/models/local", "/api/mcp/servers", "/api/vectors/collections",
     "/api/voice/status", "/api/alerts/history", "/api/admin/users",
     "/schedule", "/docs", "/openapi.json", "/ws", "/does-not-exist",
+    # Prometheus-backed history is read only by the Monitor page: not in the open set
+    "/api/metrics/gpu/history", "/api/metrics/gpu/history?range=24h",
+    "/api/metrics/system/history",
 ])
 def test_default_deny_reads(lm, enforce, path):
     r = _client(lm, LAN_IP).get(path)

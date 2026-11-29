@@ -1,0 +1,119 @@
+import { Link } from 'react-router-dom';
+import { tabPath } from '../utils/historyChart';
+import { ContainerHealthSection } from './ContainerHealthSection';
+import './MonitorTiles.css';
+
+const GPU_IDS = [0, 1, 2, 3];
+
+function Tile({ title, tone = 'neutral', children }) {
+  return (
+    <div className={`mt-tile mt-tile-${tone}`}>
+      <div className="mt-tile-title">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function gpuTiles(gpu) {
+  if (!gpu) return [<Tile key="gpu" title="GPUs"><div className="mt-sub">Loading...</div></Tile>];
+  const reachable = GPU_IDS.some((i) => gpu[`GPU${i}`]);
+  if (gpu.available === false || !reachable) {
+    return [
+      <Tile key="gpu" title="GPUs" tone="warn">
+        <div className="mt-big">unavailable</div>
+        <div className="mt-sub">{reachable ? gpu.error || 'NVML could not be read' : 'Could not reach /api/metrics/gpu'}</div>
+      </Tile>,
+    ];
+  }
+  return GPU_IDS.map((i) => {
+    const g = gpu[`GPU${i}`];
+    if (!g || g.vram_used_gb === null || g.vram_used_gb === undefined) {
+      return (
+        <Tile key={i} title={`GPU ${i}`} tone="warn">
+          <div className="mt-big">no reading</div>
+        </Tile>
+      );
+    }
+    return (
+      <Tile key={i} title={`GPU ${i}`} tone={g.active ? 'active' : 'neutral'}>
+        <div className="mt-big">{g.utilization}%</div>
+        <div className="mt-sub">{g.active ? 'active' : 'idle'} · {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GB</div>
+      </Tile>
+    );
+  });
+}
+
+function systemTile(system) {
+  if (!system) return <Tile key="sys" title="Host"><div className="mt-sub">Loading...</div></Tile>;
+  if (system.cpu_load_pct === undefined && system.ram_used_gb === undefined) {
+    return (
+      <Tile key="sys" title="Host" tone="warn">
+        <div className="mt-big">unavailable</div>
+        <div className="mt-sub">Could not reach /api/metrics/system</div>
+      </Tile>
+    );
+  }
+  return (
+    <Tile key="sys" title="Host">
+      <div className="mt-big">{system.cpu_load_pct ?? '—'}% CPU</div>
+      <div className="mt-sub">
+        RAM {system.ram_used_gb} / {system.ram_total_gb} GB · disk {system.storage_used_pct}%
+      </div>
+    </Tile>
+  );
+}
+
+function containerTile(containers) {
+  if (!containers) return <Tile key="ctr" title="Containers"><div className="mt-sub">Loading...</div></Tile>;
+  if (containers.available === false) {
+    return (
+      <Tile key="ctr" title="Containers" tone="warn">
+        <div className="mt-big">unavailable</div>
+        <div className="mt-sub">{containers.reason || 'Could not reach /api/metrics/containers'}</div>
+      </Tile>
+    );
+  }
+  const rows = containers.containers || [];
+  const totalGb = rows.reduce((sum, c) => sum + (c.memory_mb || 0), 0) / 1024;
+  return (
+    <Tile key="ctr" title="Containers" tone={rows.length ? 'neutral' : 'warn'}>
+      <div className="mt-big">{rows.length || 'none reported'}</div>
+      <div className="mt-sub">{rows.length ? `${totalGb.toFixed(1)} GB memory in use` : 'is cAdvisor running?'}</div>
+    </Tile>
+  );
+}
+
+function alertTile(alerts) {
+  const link = <Link to={tabPath('alerts')} className="mt-link">View alerts</Link>;
+  if (!alerts || alerts.available === false) {
+    return (
+      <Tile key="alerts" title="Alerts" tone="warn">
+        <div className="mt-big">unknown</div>
+        <div className="mt-sub">alert status could not be read · {link}</div>
+      </Tile>
+    );
+  }
+  const n = alerts.active.length;
+  return (
+    <Tile key="alerts" title="Alerts" tone={n ? 'warn' : 'neutral'}>
+      <div className="mt-big">{n}</div>
+      <div className="mt-sub">active · {link}</div>
+    </Tile>
+  );
+}
+
+export function MonitorTiles({ gpu, system, containers, alerts }) {
+  return (
+    <div className="mt">
+      <div className="mt-tiles">
+        {gpuTiles(gpu)}
+        {systemTile(system)}
+        {containerTile(containers)}
+        {alertTile(alerts)}
+      </div>
+      <div className="mt-health">
+        <ContainerHealthSection containers={containers} />
+      </div>
+    </div>
+  );
+}
