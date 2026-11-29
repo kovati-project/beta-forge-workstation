@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { getInitialLogs } from '../utils/monitorAPI';
-import { compileGrep, createReplayFilter, splitMatches } from '../utils/logTail';
+import { compileGrep, createReplayFilter, reconnectDelay, splitMatches } from '../utils/logTail';
 import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
 
@@ -18,7 +18,14 @@ const SERVICES = [
   'piper-tts',
 ];
 
-const MAX_LINES = 200;
+const BACKFILL_LINES = 200; // loaded first; the stream replays (and de-duplicates) the same tail
+const MAX_LINES = 500; // kept in the panel
+
+const STATUS_TEXT = {
+  connecting: 'connecting...',
+  live: 'live',
+  reconnecting: 'disconnected, reconnecting...',
+};
 
 // Parse log level from line
 const getLogLevel = (line) => {
@@ -38,6 +45,7 @@ export function LogViewerSection() {
   const [grepFilter, setGrepFilter] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState('connecting');
 
   const logContainerRef = useRef(null);
 
@@ -51,35 +59,62 @@ export function LogViewerSection() {
   }, [logLines, logLevel, grep]);
 
   // Load the last lines (GET .../logs answers {logs: [...]}), then follow the SSE
-  // stream (plain lines, each in `data:`). The stream replays the same number of
-  // lines, so the ones already shown are dropped by timestamp.
+  // stream (plain lines, each in `data:`). Each stream request replays the last
+  // BACKFILL_LINES lines, so the ones already shown are dropped by timestamp.
+  // EventSource would reconnect by itself and replay that tail every time; instead
+  // an error closes it and a new one is opened after a back-off (2s, 4s ... 30s),
+  // filtered against what is on screen, so a reconnect never repeats lines (lines
+  // older than the replayed tail that were written during a long outage are lost).
   useEffect(() => {
     let cancelled = false;
     let source = null;
+    let timer = null;
+    let attempt = 0;
+    let shown = []; // what is on screen, for the replay filter
+
+    const connect = () => {
+      if (cancelled) return;
+      const isReplay = createReplayFilter(shown);
+      const es = new EventSource(`/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${BACKFILL_LINES}`);
+      source = es;
+      es.onopen = () => {
+        attempt = 0;
+        if (!cancelled) setStatus('live');
+      };
+      es.onmessage = (event) => {
+        if (cancelled || isReplay(event.data)) return;
+        shown = [...shown, event.data].slice(-MAX_LINES);
+        setLogLines((prev) => [...prev, event.data].slice(-MAX_LINES));
+      };
+      es.onerror = () => {
+        es.close();
+        source = null;
+        if (cancelled) return;
+        setStatus('reconnecting');
+        timer = setTimeout(connect, reconnectDelay(attempt));
+        attempt += 1;
+      };
+    };
 
     const load = async () => {
       setLoading(true);
       setLoadError(null);
-      const data = await getInitialLogs(serviceName, MAX_LINES);
+      setStatus('connecting');
+      const data = await getInitialLogs(serviceName, BACKFILL_LINES);
       if (cancelled) return;
       const lines = data.logs || [];
-      setLogLines(lines);
+      shown = lines.slice(-MAX_LINES);
+      setLogLines(shown);
       setLoadError(data.error || null);
       setLoading(false);
       if (data.error) return; // nothing to follow
-
-      const isReplay = createReplayFilter(lines);
-      source = new EventSource(`/api/services/${serviceName}/logs/stream?tail=${MAX_LINES}`);
-      source.onmessage = (event) => {
-        if (cancelled || isReplay(event.data)) return;
-        setLogLines((prev) => [...prev, event.data].slice(-MAX_LINES));
-      };
-      source.onerror = () => source.close();
+      connect();
     };
 
     load();
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
       if (source) source.close();
     };
   }, [serviceName]);
@@ -182,6 +217,9 @@ export function LogViewerSection() {
 
       <div className="log-footer">
         Showing {filteredLines.length} of {logLines.length} lines
+        {!loadError && (
+          <span className={`log-status ${status}`}> · {STATUS_TEXT[status]}</span>
+        )}
       </div>
     </div>
   );

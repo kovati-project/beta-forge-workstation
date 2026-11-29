@@ -138,7 +138,7 @@
   color: var(--text3);
 }
 
-:global(.grep-highlight) {
+.grep-highlight {
   background-color: rgba(255, 179, 71, 0.3);
   border-radius: 2px;
   padding: 0 2px;
@@ -155,4 +155,8 @@
   color: var(--text3);
   text-align: right;
   padding: 0 4px;
+}
+
+.log-status.reconnecting {
+  color: var(--amber);
 }
