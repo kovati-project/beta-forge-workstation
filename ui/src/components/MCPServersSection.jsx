@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { getServices, testMCP, toggleMCPService } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
 import { Btn } from './Btn';
+import { Unavailable } from './Unavailable';
 import './MCPServersSection.css';
 
 // None of the four is published on the host (#138, #164): they are reachable by
@@ -33,6 +34,7 @@ const MCP_SERVERS = [
 
 export function MCPServersSection() {
   const [services, setServices] = useState({});
+  const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [testResults, setTestResults] = useState({});
   const [copied, setCopied] = useState(null);
@@ -44,12 +46,9 @@ export function MCPServersSection() {
 
   const loadServices = async () => {
     setLoading(true);
-    const data = await getServices();
-    const serviceMap = {};
-    data.forEach((svc) => {
-      serviceMap[svc.name] = svc;
-    });
-    setServices(serviceMap);
+    const result = await getServices();
+    setServices(result.services);
+    setError(result.error);
     setLoading(false);
   };
 
@@ -151,6 +150,8 @@ export function MCPServersSection() {
 
       {loading ? (
         <div className="loading">Loading MCP servers...</div>
+      ) : error ? (
+        <Unavailable what="MCP server status" reason={error} />
       ) : (
         <div className="mcp-cards">
           {MCP_SERVERS.map((server) => {

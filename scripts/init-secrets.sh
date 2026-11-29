@@ -15,10 +15,19 @@
 #                                                      to an existing docker/.env if it is
 #                                                      missing or empty (nothing else is
 #                                                      touched); then recreate alertmanager
+#   bash scripts/init-secrets.sh --ensure-langfuse-salt
+#                                                      only add LANGFUSE_SALT (Langfuse's SALT)
+#                                                      to an existing docker/.env if it is
+#                                                      missing or empty; never rotates one
 #   bash scripts/init-secrets.sh --ensure-mcp-token    only add MCP_AUTH_TOKEN to an existing
 #                                                      docker/.env if it is missing or empty
 #                                                      (hosts set up before #138); changes
 #                                                      nothing else
+#   bash scripts/init-secrets.sh --ensure-jupyter-token
+#                                                      only add JUPYTER_TOKEN to an existing
+#                                                      docker/.env if it is missing or empty
+#                                                      (compose.training.yml no longer has a
+#                                                      default); changes nothing else
 #
 # Writes:  docker/.env          (loaded automatically by all compose files)
 #          configs/authentik/.env  (legacy path — Authentik deploy script reads it)
@@ -70,14 +79,18 @@ FORCE=0
 RENDER_ONLY=0
 RENDER_SEARXNG=0
 ENSURE_WEBHOOK=0
+ENSURE_LANGFUSE_SALT=0
 ENSURE_MCP_TOKEN=0
+ENSURE_JUPYTER_TOKEN=0
 for arg in "$@"; do
     case "$arg" in
         --force)                FORCE=1 ;;
         --render-postgres-init) RENDER_ONLY=1 ;;
         --render-searxng)       RENDER_SEARXNG=1 ;;
         --ensure-webhook-token) ENSURE_WEBHOOK=1 ;;
+        --ensure-langfuse-salt) ENSURE_LANGFUSE_SALT=1 ;;
         --ensure-mcp-token)     ENSURE_MCP_TOKEN=1 ;;
+        --ensure-jupyter-token) ENSURE_JUPYTER_TOKEN=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -283,6 +296,39 @@ ensure_webhook_token() {
     warn "loadout-manager reads docker/.env per request: no restart needed."
 }
 
+# Add LANGFUSE_SALT (#197) to a docker/.env that has none; compose.storage.yml passes
+# it to Langfuse as SALT, which langfuse:2 requires. Langfuse uses it only for the
+# "fast" hash of API secret keys (sha256 of key + salt); every key also has a
+# salt-independent bcrypt hash, so a new salt does not invalidate existing keys (the
+# next request per key re-hashes it, see the CHANGELOG upgrade note). Rewritten in
+# place like ensure_mcp_token; an existing value is NEVER replaced: it is what the
+# fast hashes of the stored keys were made with. The value is not printed.
+ensure_langfuse_salt() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    if [[ -n "$(read_env_value "$ENV_FILE" LANGFUSE_SALT)" ]]; then
+        log "LANGFUSE_SALT already set in $ENV_FILE"
+        return 0
+    fi
+    local salt content
+    salt=$(openssl rand -hex 32) || return 1
+    [[ -n "$salt" ]] || return 1
+    content="$(cat "$ENV_FILE"; printf x)"
+    content="${content%x}"
+    if grep -qE '^LANGFUSE_SALT=' "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|^LANGFUSE_SALT=.*\$|LANGFUSE_SALT=${salt}|"; printf x)"
+        content="${content%x}"
+    else
+        [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
+        content+="LANGFUSE_SALT=${salt}"$'\n'
+    fi
+    printf '%s' "$content" > "$ENV_FILE"
+    log "LANGFUSE_SALT generated and written to $ENV_FILE"
+    warn "Recreate langfuse to use it: docker compose -f docker/compose.storage.yml up -d --force-recreate langfuse"
+}
+
 # Add MCP_AUTH_TOKEN (#138) to a docker/.env that predates it. Rewritten in
 # place (not mv/sed -i): docker/.env is bind-mounted into loadout-manager as a
 # single file and a new inode would detach the mount.
@@ -311,13 +357,55 @@ ensure_mcp_token() {
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
 
+# Add JUPYTER_TOKEN to a docker/.env that has none. compose.training.yml used to
+# fall back to the token "changeme"; it now refuses to render without one, so a
+# host that relied on the fallback needs a real token. Same rules as
+# ensure_mcp_token: rewritten in place (docker/.env is bind-mounted into
+# loadout-manager), an existing value is never rotated, the value is not printed.
+ensure_jupyter_token() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    local current
+    current="$(read_env_value "$ENV_FILE" JUPYTER_TOKEN)"
+    if [[ -n "$current" ]]; then
+        log "JUPYTER_TOKEN already set in $ENV_FILE"
+        [[ "$current" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
+        return 0
+    fi
+    local token content
+    token=$(openssl rand -hex 16) || return 1
+    [[ -n "$token" ]] || return 1
+    content="$(cat "$ENV_FILE"; printf x)"
+    content="${content%x}"
+    if grep -qE '^JUPYTER_TOKEN=' "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|^JUPYTER_TOKEN=.*\$|JUPYTER_TOKEN=${token}|"; printf x)"
+        content="${content%x}"
+    else
+        [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
+        content+="JUPYTER_TOKEN=${token}"$'\n'
+    fi
+    printf '%s' "$content" > "$ENV_FILE"
+    log "JUPYTER_TOKEN generated and written to $ENV_FILE"
+    warn "The JupyterLab login token changed; recreate jupyterlab to use it (a loadout switch does that)."
+}
+
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
 if (( ENSURE_WEBHOOK )); then
     ensure_webhook_token
     exit $?
 fi
+if (( ENSURE_LANGFUSE_SALT )); then
+    ensure_langfuse_salt
+    exit $?
+fi
 if (( ENSURE_MCP_TOKEN )); then
     ensure_mcp_token
+    exit $?
+fi
+if (( ENSURE_JUPYTER_TOKEN )); then
+    ensure_jupyter_token
     exit $?
 fi
 if (( RENDER_SEARXNG )); then
@@ -390,7 +478,7 @@ fi
 # (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, VLLM_TAG, ...) would be lost with it.
 # Keep this list in step with the heredoc that writes docker/.env (the test in
 # scripts/tests/test-script-defects.sh fails on a key written twice).
-GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY DIFY_SECRET_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
+GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY DIFY_SECRET_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
 PRESERVED_LINES=""
 OLD_GHCR_USER=""
 OLD_GHCR_TOKEN=""
@@ -447,6 +535,9 @@ LANGFUSE_DB_PASSWORD=$(gen32)
 # n8n role in the shared postgres, kept in docker/.env so it is recoverable.
 N8N_DB_PASSWORD=$(gen32)
 LANGFUSE_NEXTAUTH_SECRET=$(gen64)
+# Langfuse SALT (API-key fast hash). Fresh installs only; an existing install keeps its
+# value through `--ensure-langfuse-salt`, which never rotates.
+LANGFUSE_SALT=$(gen64)
 LABEL_STUDIO_PASSWORD=$(gen32)
 JUPYTER_TOKEN=$(gen32)
 UNSLOTH_STUDIO_PASSWORD=$(gen32)
@@ -493,6 +584,7 @@ POSTGRES_ADMIN_PASSWORD=${POSTGRES_ADMIN_PASSWORD}
 LANGFUSE_DB_PASSWORD=${LANGFUSE_DB_PASSWORD}
 N8N_DB_PASSWORD=${N8N_DB_PASSWORD}
 LANGFUSE_NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET}
+LANGFUSE_SALT=${LANGFUSE_SALT}
 LABEL_STUDIO_PASSWORD=${LABEL_STUDIO_PASSWORD}
 JUPYTER_TOKEN=${JUPYTER_TOKEN}
 UNSLOTH_STUDIO_PASSWORD=${UNSLOTH_STUDIO_PASSWORD}

@@ -4,10 +4,17 @@
 
 import { errorDetail } from './apiErrors.js';
 
+// A non-2xx answer ({detail} from FastAPI) is an error, not data: the wizard
+// steps read fields such as `cpu.model` straight off the result.
+async function json(res, label) {
+  if (!res.ok) throw new Error(await errorDetail(res, `${label} failed (HTTP ${res.status})`));
+  return res.json();
+}
+
 export const setupAPI = {
   async probeHardware() {
     const res = await fetch('/api/setup/probe', { method: 'POST' });
-    return res.json();
+    return json(res, 'Hardware probe');
   },
 
   async recommendProfile(hardware) {
@@ -16,12 +23,12 @@ export const setupAPI = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(hardware),
     });
-    return res.json();
+    return json(res, 'Profile recommendation');
   },
 
   async generateSecrets() {
     const res = await fetch('/api/setup/generate-secrets', { method: 'POST' });
-    return res.json();
+    return json(res, 'Secret generation');
   },
 
   async setupNetwork(jumpboxIp, enableCaddy) {
@@ -45,16 +52,16 @@ export const setupAPI = {
 
   async markComplete() {
     const res = await fetch('/api/setup/complete', { method: 'POST' });
-    return res.json();
+    return json(res, 'Completing setup');
   },
 
   async getStatus() {
     const res = await fetch('/api/setup/status');
-    return res.json();
+    return json(res, 'Setup status');
   },
 
   async deleteCompletionFlag() {
     const res = await fetch('/api/setup/completion-flag', { method: 'DELETE' });
-    return res.json();
+    return json(res, 'Resetting setup');
   },
 };

@@ -64,17 +64,21 @@ export function AuthSection({ isAppliance }) {
 
   return (
     <div className="auth-section">
-      <div className="auth-status">
-        <span className="label">Authentik SSO</span>
-        <span className="status">
-          <DotStatus status={authStatus?.running ? 'green' : 'red'} />
-          {authStatus?.running ? 'running' : 'stopped'} :
-          {authStatus?.port || '9080'}
-          <a href="http://localhost:9080" target="_blank" rel="noopener noreferrer" className="open-link">
-            Open ↗
-          </a>
-        </span>
-      </div>
+      {authStatus?.unavailable ? (
+        <Unavailable what="Authentik status" reason={authStatus.unavailable} />
+      ) : (
+        <div className="auth-status">
+          <span className="label">Authentik SSO</span>
+          <span className="status">
+            <DotStatus status={authStatus?.running ? 'green' : 'red'} />
+            {authStatus?.running ? 'running' : 'stopped'} :
+            {authStatus?.port || '9080'}
+            <a href="http://localhost:9080" target="_blank" rel="noopener noreferrer" className="open-link">
+              Open ↗
+            </a>
+          </span>
+        </div>
+      )}
 
       {authStatus?.forward_auth && (
         <div className="forward-auth">

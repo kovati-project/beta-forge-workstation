@@ -32,4 +32,9 @@ export default [
     files: ["vite.config.js", "eslint.config.js"],
     languageOptions: { globals: globals.node },
   },
+  {
+    // Node scripts and the tests (jsdom: both a DOM and Node's process/Buffer).
+    files: ["tools/**/*.{js,mjs}", "tests/ui/**/*.{js,jsx}"],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
 ];
