@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- `POST /api/stack/update` now recreates `authentik-worker` right after `authentik` (same image), so the server and worker no longer run different versions after an update. If the server's apply fails the worker is left alone. Rolling back `authentik` rolls the worker back with it; the worker cannot be rolled back on its own (409). `authentik-postgres` holds a database and is still never recreated by the update; the update now says when its pulled image is newer than the running one, with the command to apply it by hand.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
