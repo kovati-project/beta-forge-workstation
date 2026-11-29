@@ -1,24 +1,29 @@
 // Expose API utilities
 
+// GET /api/services answers {name: {status, port, ...}}. Resolves to
+// { services, error }: `error` says why `services` is empty when it could not be read.
 export async function getServices() {
   try {
     const response = await fetch('/api/services');
-    if (response.ok) return await response.json();
-    return [];
+    if (response.ok) return { services: await response.json(), error: null };
+    return { services: {}, error: `GET /api/services: HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to fetch services:', error);
-    return [];
+    return { services: {}, error: error.message || 'could not reach the API' };
   }
 }
 
+// GET /api/keys answers {keys: [...], count}. Resolves to that, or
+// { keys: [], error } when it could not be read.
 export async function getAPIKeys() {
   try {
     const response = await fetch('/api/keys');
     if (response.ok) return await response.json();
-    return [];
+    const body = await response.json().catch(() => null);
+    return { keys: [], error: body?.detail || `GET /api/keys: HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to fetch API keys:', error);
-    return [];
+    return { keys: [], error: error.message || 'could not reach the API' };
   }
 }
 

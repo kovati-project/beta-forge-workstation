@@ -61,14 +61,15 @@ export async function updateJumpboxIP(jumpboxIP) {
   }
 }
 
+// {running, port, ...}, or {unavailable: reason} when it cannot be read (not "stopped").
 export async function getAuthStatus() {
   try {
     const response = await fetch('/api/auth/status');
     if (response.ok) return await response.json();
-    return { running: false };
+    return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
     console.error('Failed to fetch auth status:', error);
-    return { running: false };
+    return { unavailable: error.message };
   }
 }
 
@@ -127,14 +128,15 @@ export async function deleteUser(userId) {
   }
 }
 
+// {images: [...]}, or {images: [], error} when they could not be read.
 export async function getStackImages() {
   try {
     const response = await fetch('/api/stack/images');
     if (response.ok) return await response.json();
-    return { images: [] };
+    return { images: [], error: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
     console.error('Failed to fetch stack images:', error);
-    return { images: [] };
+    return { images: [], error: error.message };
   }
 }
 
@@ -228,25 +230,32 @@ export async function deleteBackup(backupId) {
   }
 }
 
+// GET /api/setup/status answers {complete, source, flag_path}. Resolves to
+// {completed, source, flag_path}, or {unavailable: reason} when it cannot be read:
+// the caller shows the reason instead of a made-up "pending".
 export async function getPlatformSetup() {
   try {
-    const response = await fetch('/api/platform/setup');
-    if (response.ok) return await response.json();
-    return { completed: false };
+    const response = await fetch('/api/setup/status');
+    if (response.ok) {
+      const body = await response.json();
+      return { completed: Boolean(body.complete), source: body.source, flag_path: body.flag_path };
+    }
+    return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
     console.error('Failed to fetch platform setup:', error);
-    return { completed: false };
+    return { unavailable: error.message };
   }
 }
 
+// {config: [...]}, or {config: [], error} when the settings could not be read.
 export async function getConfig() {
   try {
     const response = await fetch('/api/config');
     if (response.ok) return await response.json();
-    return { config: [] };
+    return { config: [], error: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
     console.error('Failed to fetch config:', error);
-    return { config: [] };
+    return { config: [], error: error.message };
   }
 }
 
