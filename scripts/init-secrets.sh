@@ -15,6 +15,10 @@
 #                                                      to an existing docker/.env if it is
 #                                                      missing or empty (nothing else is
 #                                                      touched); then recreate alertmanager
+#   bash scripts/init-secrets.sh --ensure-mcp-token    only add MCP_AUTH_TOKEN to an existing
+#                                                      docker/.env if it is missing or empty
+#                                                      (hosts set up before #138); changes
+#                                                      nothing else
 #
 # Writes:  docker/.env          (loaded automatically by all compose files)
 #          configs/authentik/.env  (legacy path — Authentik deploy script reads it)
@@ -23,6 +27,13 @@
 #          configs/searxng/settings.yml  (rendered from settings.yml.template; not a compose env var)
 #   bash scripts/init-secrets.sh --render-searxng     only re-render settings.yml (keeps its
 #                                                      key; picks up WORKSTATION_HOST)
+#
+# Re-running over an existing docker/.env (answer "y" at the prompt):
+#   - the old file is first copied to docker/.env.bak-<timestamp> (mode 600,
+#     gitignored); it is the only record of the old generated secrets
+#   - keys this script does not generate (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN,
+#     VLLM_TAG, LOADOUT_API_KEY, anything you added) are carried over unchanged
+#   - a blank GitHub username/PAT keeps the old GHCR_USER / GHCR_TOKEN
 #
 # configs/postgres/init.sql is NEVER committed. The tracked source of truth is
 # configs/postgres/init.sql.template, which holds @..._DB_PASSWORD@ placeholders.
@@ -59,12 +70,14 @@ FORCE=0
 RENDER_ONLY=0
 RENDER_SEARXNG=0
 ENSURE_WEBHOOK=0
+ENSURE_MCP_TOKEN=0
 for arg in "$@"; do
     case "$arg" in
         --force)                FORCE=1 ;;
         --render-postgres-init) RENDER_ONLY=1 ;;
         --render-searxng)       RENDER_SEARXNG=1 ;;
         --ensure-webhook-token) ENSURE_WEBHOOK=1 ;;
+        --ensure-mcp-token)     ENSURE_MCP_TOKEN=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -104,6 +117,14 @@ read_env_value() {
 
 render_postgres_init() {
     local mode="${INIT_SQL_MODE:-600}"
+
+    # Docker makes a root-owned directory when it bind-mounts a path that does
+    # not exist. mv would then drop the rendered file INSIDE it and report success.
+    if [[ -d "$PG_INIT_OUT" ]]; then
+        err "$PG_INIT_OUT is a directory (Docker created it for a bind mount of a missing file)."
+        err "  fix: sudo rmdir $PG_INIT_OUT   (only removes an empty one), then run this again"
+        return 1
+    fi
 
     if [[ ! -f "$PG_INIT_TEMPLATE" ]]; then
         if [[ -f "$PG_INIT_OUT" ]]; then
@@ -207,6 +228,11 @@ render_searxng_settings() {
         warn "$tpl not found - skipping SearXNG settings"
         return 0
     fi
+    if [[ -d "$dst" ]]; then
+        err "$dst is a directory (Docker created it for a bind mount of a missing file)."
+        err "  fix: sudo rmdir $dst   (only removes an empty one), then run this again"
+        return 1
+    fi
     local secret=""
     if [[ -f "$dst" && $FORCE -eq 0 ]] && ! grep -qE '@SEARXNG_SECRET_KEY@|change-this-to-a-random-32-char-string' "$dst"; then
         secret="$(sed -n 's/^[[:space:]]*secret_key:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$dst" | head -n 1)"
@@ -257,9 +283,41 @@ ensure_webhook_token() {
     warn "loadout-manager reads docker/.env per request: no restart needed."
 }
 
+# Add MCP_AUTH_TOKEN (#138) to a docker/.env that predates it. Rewritten in
+# place (not mv/sed -i): docker/.env is bind-mounted into loadout-manager as a
+# single file and a new inode would detach the mount.
+ensure_mcp_token() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    if [[ -n "$(read_env_value "$ENV_FILE" MCP_AUTH_TOKEN)" ]]; then
+        log "MCP_AUTH_TOKEN already set in $ENV_FILE"
+        return 0
+    fi
+    local token content
+    token=$(openssl rand -hex 32)
+    content="$(cat "$ENV_FILE"; printf x)"
+    content="${content%x}"
+    if grep -qE '^MCP_AUTH_TOKEN=' "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|^MCP_AUTH_TOKEN=.*\$|MCP_AUTH_TOKEN=${token}|"; printf x)"
+        content="${content%x}"
+    else
+        [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
+        content+="MCP_AUTH_TOKEN=${token}"$'\n'
+    fi
+    printf '%s' "$content" > "$ENV_FILE"
+    log "MCP_AUTH_TOKEN generated and written to $ENV_FILE"
+    warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
+}
+
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
 if (( ENSURE_WEBHOOK )); then
     ensure_webhook_token
+    exit $?
+fi
+if (( ENSURE_MCP_TOKEN )); then
+    ensure_mcp_token
     exit $?
 fi
 if (( RENDER_SEARXNG )); then
@@ -276,7 +334,9 @@ collect_entropy() {
     local TARGET=48
     local BAR_W=40
 
-    if ! [ -e /dev/tty ]; then
+    # /dev/tty exists as a node even with no controlling terminal (ssh -T, cron,
+    # CI), where opening it fails; test that it can really be opened.
+    if ! { : > /dev/tty; } 2>/dev/null; then
         openssl rand -hex 32
         return
     fi
@@ -325,10 +385,43 @@ if [[ -f "$ENV_FILE" ]]; then
     [[ "${CONFIRM,,}" != "y" ]] && { echo "Aborted."; exit 0; }
 fi
 
+# ── Back up the existing docker/.env and note the keys to carry over (#134) ───
+# Everything below overwrites docker/.env. Keys this script does not generate
+# (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, VLLM_TAG, ...) would be lost with it.
+# Keep this list in step with the heredoc that writes docker/.env (the test in
+# scripts/tests/test-script-defects.sh fails on a key written twice).
+GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY DIFY_SECRET_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
+PRESERVED_LINES=""
+OLD_GHCR_USER=""
+OLD_GHCR_TOKEN=""
+if [[ -f "$ENV_FILE" ]]; then
+    ENV_BACKUP="$ENV_FILE.bak-$(date +%Y%m%d-%H%M%S)"
+    if ! ( umask 077; cp -p "$ENV_FILE" "$ENV_BACKUP" ); then
+        err "could not back up $ENV_FILE to $ENV_BACKUP - not overwriting it"
+        exit 1
+    fi
+    chmod 600 "$ENV_BACKUP"
+    log "previous $ENV_FILE saved to $ENV_BACKUP"
+    # KEY=VALUE lines for keys not in GENERATED_KEYS; the last definition wins.
+    PRESERVED_LINES=$(awk -F= -v gen="$GENERATED_KEYS" '
+        /^[A-Za-z_][A-Za-z0-9_]*=/ {
+            k = $1
+            if (index(gen, " " k " ")) next
+            if (!(k in val)) order[++n] = k
+            val[k] = $0
+        }
+        END { for (i = 1; i <= n; i++) print val[order[i]] }' "$ENV_FILE")
+    OLD_GHCR_USER=$(read_env_value "$ENV_FILE" GHCR_USER)
+    OLD_GHCR_TOKEN=$(read_env_value "$ENV_FILE" GHCR_TOKEN)
+    if [[ -n "$PRESERVED_LINES" ]]; then
+        log "keeping key(s) this script does not generate: $(printf '%s\n' "$PRESERVED_LINES" | cut -d= -f1 | tr '\n' ' ')"
+    fi
+fi
+
 # ── Collect entropy ───────────────────────────────────────────────────────────
 ENTROPY=$(collect_entropy)
 
-printf '  Generating secrets...\n\n' > /dev/tty 2>/dev/null || true
+{ printf '  Generating secrets...\n\n' > /dev/tty; } 2>/dev/null || true
 
 # ── Generators ───────────────────────────────────────────────────────────────
 gen32()  { printf '%s%s' "$ENTROPY" "$(openssl rand -hex 8)"  | sha256sum | cut -c1-32; }
@@ -340,6 +433,9 @@ WEBUI_SECRET_KEY=$(gen64)
 # its own key in /data/n8n/config on first start. Injecting an env var causes
 # mismatch failures if the var ever changes after first init.
 DIFY_SECRET_KEY=$(gen64)
+# Bearer token for the four MCP servers (#138, #164); sent by loadout-manager
+# and Open WebUI. `--ensure-mcp-token` adds it to an existing docker/.env.
+MCP_AUTH_TOKEN=$(gen64)
 DIFY_DB_PASSWORD=$(gen32)
 GF_ADMIN_PASSWORD=$(gen32)
 # Bearer secret Alertmanager sends to loadout-manager's /api/alerts/webhook (#161)
@@ -371,6 +467,12 @@ echo ""
 read -rp "  GitHub username: " GHCR_USER
 read -rp "  GitHub PAT (read:packages): " GHCR_TOKEN
 echo ""
+# Blank answers keep what the previous docker/.env had.
+if [[ -z "$GHCR_USER" && -z "$GHCR_TOKEN" ]]; then
+    GHCR_USER="$OLD_GHCR_USER"
+    GHCR_TOKEN="$OLD_GHCR_TOKEN"
+    [[ -n "$GHCR_TOKEN" ]] && log "kept the GHCR credentials from the previous docker/.env"
+fi
 
 # ── Write docker/.env ─────────────────────────────────────────────────────────
 cat > "$ENV_FILE" <<EOF
@@ -382,6 +484,7 @@ GHCR_TOKEN=${GHCR_TOKEN}
 
 WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
 DIFY_SECRET_KEY=${DIFY_SECRET_KEY}
+MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
 DIFY_DB_PASSWORD=${DIFY_DB_PASSWORD}
 GF_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
 ALERTMANAGER_WEBHOOK_TOKEN=${ALERTMANAGER_WEBHOOK_TOKEN}
@@ -402,6 +505,12 @@ AUTHENTIK_SECRET_KEY=${AUTHENTIK_SECRET_KEY}
 # kovati.lan. Change it here only (README "Changing the workstation host").
 WORKSTATION_HOST=${WORKSTATION_HOST}
 EOF
+if [[ -n "$PRESERVED_LINES" ]]; then
+    {
+        printf '\n# Kept from the previous docker/.env (not generated by init-secrets.sh)\n'
+        printf '%s\n' "$PRESERVED_LINES"
+    } >> "$ENV_FILE"
+fi
 chmod 600 "$ENV_FILE"
 log "docker/.env written (chmod 600)"
 
@@ -441,6 +550,7 @@ echo ""
 echo "  All secrets also recorded in docker/.env"
 echo ""
 warn "docker/.env is plaintext on disk — keep it out of git and backups."
+[[ -n "${ENV_BACKUP:-}" ]] && warn "$ENV_BACKUP holds the previous secrets - delete it once nothing needs them."
 echo ""
 echo "Next steps:"
 echo "  bash scripts/setup-storage.sh"

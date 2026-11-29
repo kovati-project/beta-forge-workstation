@@ -4,8 +4,30 @@
 #
 # Detects what changed and only rebuilds what's necessary:
 #   UI / Python changed  → rebuild Docker image + restart loadout-manager
-#   Compose files changed → docker compose up -d for affected stacks
+#   Compose files changed → pull + up -d for the NON-GPU services that already
+#                           exist; GPU services are never started or recreated
 #   Scripts changed       → logged (takes effect on next run)
+#
+# Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
+# (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
+# #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
+# and the run exits non-zero.
+#
+# GPU services (vLLM, training, studio, whisper) belong to the loadout-manager.
+# A bare `docker compose up -d` on their stacks would start services on top of
+# the loadout that is serving and evict or OOM it (#123), so this script leaves
+# them alone and tells you how to apply the change. To have it re-activate the
+# current loadout through the API instead (restarts the loadout, models reload):
+#
+#   UPDATE_REACTIVATE_LOADOUT=1 bash scripts/update.sh
+#
+# Exits non-zero if any step failed; the failures are listed at the end.
+#
+# The last commit whose changes were applied without a failure is recorded in
+# scripts/.last-applied-commit (gitignored; override with UPDATE_STATE_FILE).
+# Changes are detected from that commit, not only from what `git pull` just
+# fetched, so a run that failed (or a manual `git pull` after it) is retried by
+# the next run instead of reporting "Already up to date".
 #
 # Usage: bash scripts/update.sh
 
@@ -14,6 +36,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
+source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
+source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -26,6 +51,20 @@ NC='\033[0m'
 log()  { echo -e "${GREEN}[$(date +%H:%M:%S)]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
 err()  { echo -e "${RED}[✗]${NC} $1" >&2; }
+
+# Failures are collected, not fatal: one broken stack must not stop the others
+# from updating. The script exits non-zero at the end if there are any.
+FAILURES=()
+fail() { err "$1"; FAILURES+=("$1"); }
+
+# Compose services that reserve a GPU. update.sh never starts, recreates or
+# pulls these; the loadout-manager owns them. scripts/tests and
+# loadout-manager/tests/test_gpu_compose_gating.py fail if a compose service
+# with an nvidia reservation is missing from this list.
+GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-huihui-coder \
+ vllm-huihui-fp8 vllm-huihui-coder-fp8 \
+ kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
+is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
 
 # ── 1. Pull latest code ───────────────────────────────────────────────────────
 echo ""
@@ -41,18 +80,41 @@ BEFORE=$(git rev-parse HEAD)
 git pull
 AFTER=$(git rev-parse HEAD)
 
-if [[ "$BEFORE" == "$AFTER" ]]; then
+# Last commit applied without failures (#188). Empty when there is none yet or
+# it is no longer in the repository; then only this pull's changes count.
+STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
+APPLIED=""
+if [[ -r "$STATE_FILE" ]]; then
+    APPLIED=$(head -n1 "$STATE_FILE" | tr -d '[:space:]')
+    if [[ -n "$APPLIED" ]] && ! git cat-file -e "${APPLIED}^{commit}" 2>/dev/null; then
+        warn "$STATE_FILE names a commit that is not in this repository; ignoring it"
+        APPLIED=""
+    fi
+fi
+
+if [[ "$BEFORE" == "$AFTER" && ( -z "$APPLIED" || "$APPLIED" == "$AFTER" ) ]]; then
     log "Already up to date ($(git rev-parse --short HEAD))"
+    echo "$AFTER" > "$STATE_FILE" 2>/dev/null || true
     echo ""
     echo "Nothing to do."
     exit 0
 fi
 
-log "Updated: $(git rev-parse --short "$BEFORE")..$(git rev-parse --short "$AFTER")"
+# Changes are taken from the last applied commit when that is older than the
+# one this run started from: the earlier run failed or was cut short.
+FROM="$BEFORE"
+if [[ -n "$APPLIED" && "$APPLIED" != "$AFTER" ]]; then
+    FROM="$APPLIED"
+    if [[ "$APPLIED" != "$BEFORE" ]]; then
+        warn "The last run did not finish cleanly; retrying everything since $(git rev-parse --short "$APPLIED")"
+    fi
+fi
+
+log "Updated: $(git rev-parse --short "$FROM")..$(git rev-parse --short "$AFTER")"
 echo ""
 
 # ── 2. Detect what changed ────────────────────────────────────────────────────
-CHANGED=$(git diff --name-only "$BEFORE" "$AFTER")
+CHANGED=$(git diff --name-only "$FROM" "$AFTER")
 
 UI_CHANGED=false
 PYTHON_CHANGED=false
@@ -87,10 +149,20 @@ if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
 fi
 
 # ── 4. Pre-flight: n8n key cleanup ───────────────────────────────────────────
-if grep -q "^N8N_ENCRYPTION_KEY=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
-    log "Removing stale N8N_ENCRYPTION_KEY from docker/.env..."
-    sed -i '/^N8N_ENCRYPTION_KEY=/d' "$REPO_ROOT/docker/.env"
-    rm -f /data/n8n/config
+# Drops a leftover N8N_ENCRYPTION_KEY line, but never deletes n8n's own key
+# file /data/n8n/config (the only copy of the key its credentials use; #134).
+n8n_retire_env_key "$REPO_ROOT/docker/.env"
+
+# ── 4b. Pre-flight: MCP_AUTH_TOKEN (#174) ────────────────────────────────────
+# The MCP servers (compose.agentic.yml) refuse to start without it and open-webui
+# (compose.webui.yml) sends it, so a docker/.env that predates it gets one added
+# (idempotent; nothing else changes and an existing token is never rotated).
+# If that is not possible, those two stacks are NOT recreated below (they would
+# restart-loop); everything else still updates and the run exits non-zero.
+MCP_TOKEN_OK=true
+if ! ensure_mcp_token; then
+    MCP_TOKEN_OK=false
+    fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
 fi
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────
@@ -103,12 +175,30 @@ if $UI_CHANGED || $PYTHON_CHANGED; then
         log "Python changed — rebuilding container..."
     fi
 
-    bash "$SCRIPT_DIR/deploy-ui.sh"
+    bash "$SCRIPT_DIR/deploy-ui.sh" || fail "UI / loadout-manager rebuild failed (scripts/deploy-ui.sh)"
 elif ! $UI_CHANGED && ! $PYTHON_CHANGED; then
     log "No UI/Python changes"
 fi
 
 # ── 6. Apply changed compose stacks ──────────────────────────────────────────
+# Per changed file: the services in it that already have a container (running
+# or stopped) and are not GPU services get pulled and `up -d` by name. Never a
+# bare `up -d`: that would create every default service in the file, including
+# new ones nobody asked for.
+GPU_STACK_CHANGED=""   # compose files whose GPU services were left alone
+
+# existing_services <compose-file>: services of the file that have a container.
+# Compose errors are shown (not hidden) and make the function fail.
+existing_services() {
+    local full="$1" all existing svc
+    all=$(docker compose -f "$full" --profile '*' config --services) || return 1
+    existing=$(docker ps -a --format '{{.Names}}') || return 1
+    for svc in $all; do
+        # every service in these files sets container_name to its own name
+        if grep -qx -- "$svc" <<< "$existing"; then echo "$svc"; fi
+    done
+}
+
 if [[ -n "$COMPOSE_CHANGED" ]]; then
     log "Compose files changed:$COMPOSE_CHANGED"
 
@@ -116,40 +206,118 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         full="$BASE/$compose_file"
         [[ -f "$full" ]] || continue
 
-        log "Pulling images for $compose_file..."
-        # --ignore-buildable: locally built images (e.g. minio) have nothing to pull
-        docker compose -f "$full" pull --quiet --ignore-buildable || warn "Image pull failed for $compose_file (continuing)"
+        if [[ "$compose_file" == compose.loadout.yml ]]; then
+            continue   # handled by deploy-ui.sh above
+        fi
+        if ! $MCP_TOKEN_OK && [[ "$compose_file" == compose.agentic.yml || "$compose_file" == compose.webui.yml ]]; then
+            warn "$compose_file: skipped, MCP_AUTH_TOKEN is not set (see the error above)"
+            continue
+        fi
 
-        log "Applying $compose_file..."
+        if ! existing=$(existing_services "$full"); then
+            fail "$compose_file: could not list services (docker compose / docker ps failed)"
+            continue
+        fi
+        targets=()
+        skipped_gpu=()
+        for svc in $existing; do
+            if is_gpu_service "$svc"; then skipped_gpu+=("$svc"); else targets+=("$svc"); fi
+        done
+        # Services in the file that were never created, for the notice below.
+        # Only for the notice: a failure here must not abort the run (set -e)
+        # before the failure summary prints.
+        all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ') || all_defined=""
+        new_services=()
+        for svc in $all_defined; do
+            grep -qx -- "$svc" <<< "$existing" || new_services+=("$svc")
+        done
+
+        if [[ ${#skipped_gpu[@]} -gt 0 ]]; then
+            GPU_STACK_CHANGED="$GPU_STACK_CHANGED $compose_file"
+            warn "$compose_file: leaving GPU services alone: ${skipped_gpu[*]}"
+        fi
+        if [[ ${#new_services[@]} -gt 0 ]]; then
+            warn "$compose_file: not created, so not started here: ${new_services[*]}"
+        fi
+        if [[ ${#targets[@]} -eq 0 ]]; then
+            log "$compose_file: no existing non-GPU services to apply"
+            continue
+        fi
+
+        log "Pulling images for $compose_file (${targets[*]})..."
+        # --ignore-buildable: locally built images (e.g. minio) have nothing to pull
+        docker compose -f "$full" pull --quiet --ignore-buildable "${targets[@]}" \
+            || fail "$compose_file: image pull failed (${targets[*]})"
+
+        log "Applying $compose_file (${targets[*]})..."
         case "$compose_file" in
-            compose.loadout.yml)
-                # Handled by deploy-ui.sh above; skip
-                ;;
-            compose.training.yml)
-                # Force-recreate kohya in case image changed
-                docker compose -f "$full" up -d --force-recreate kohya 2>/dev/null || true
-                docker compose -f "$full" up -d 2>/dev/null || warn "$compose_file apply failed (training services are optional)"
-                ;;
             compose.agentic.yml)
-                docker compose -f "$full" up -d --force-recreate n8n 2>/dev/null || warn "$compose_file apply failed"
+                # Force-recreate n8n in case its image changed
+                if [[ " ${targets[*]} " == *" n8n "* ]]; then
+                    docker compose -f "$full" up -d --force-recreate n8n \
+                        || fail "$compose_file: n8n recreate failed"
+                fi
                 ;;
             compose.storage.yml)
                 log "Building MinIO image from source (cached after the first build)..."
-                docker compose -f "$full" build minio || warn "MinIO image build failed"
-                docker compose -f "$full" up -d --force-recreate langfuse 2>/dev/null || warn "$compose_file apply failed"
-                docker compose -f "$full" up -d 2>/dev/null || warn "$compose_file apply failed"
-                ;;
-            *)
-                docker compose -f "$full" up -d 2>/dev/null || warn "$compose_file apply failed (continuing)"
+                docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
+                if [[ " ${targets[*]} " == *" langfuse "* ]]; then
+                    docker compose -f "$full" up -d --force-recreate langfuse \
+                        || fail "$compose_file: langfuse recreate failed"
+                fi
                 ;;
         esac
+        docker compose -f "$full" up -d "${targets[@]}" \
+            || fail "$compose_file: apply failed (${targets[*]})"
     done
+
+    # ── GPU stacks: never `up`. Re-activate through the manager, or say how. ──
+    if [[ -n "$GPU_STACK_CHANGED" ]]; then
+        loadout_read_state || true
+        if [[ "${UPDATE_REACTIVATE_LOADOUT:-}" == "1" ]]; then
+            if [[ -z "$LOADOUT_ACTIVE_PROFILE" ]]; then
+                warn "GPU stack changed but no loadout is active; nothing to re-activate"
+            elif [[ "$LOADOUT_ACTIVE_PROFILE" == "idle" ]]; then
+                log "Active loadout is 'idle'; nothing on the GPUs to re-activate"
+            else
+                warn "Re-activating loadout '$LOADOUT_ACTIVE_PROFILE' through the API (its models reload)..."
+                loadout_activate "$LOADOUT_ACTIVE_PROFILE" \
+                    || fail "re-activating '$LOADOUT_ACTIVE_PROFILE' failed (see above)"
+            fi
+        else
+            warn "GPU stack files changed:$GPU_STACK_CHANGED"
+            warn "  Running GPU services were NOT restarted, so the new config is not live yet."
+            if [[ -n "$LOADOUT_ACTIVE_PROFILE" ]]; then
+                warn "  Active loadout: $LOADOUT_ACTIVE_PROFILE. To apply, in a planned window:"
+                warn "    curl -X POST $LOADOUT_API/activate/$LOADOUT_ACTIVE_PROFILE"
+                warn "  or rerun with UPDATE_REACTIVATE_LOADOUT=1 (no new pull needed)."
+            else
+                warn "  No active loadout recorded; activate one from the UI when you want GPU services."
+            fi
+        fi
+    fi
 else
     log "No compose files changed"
 fi
 
 # ── 7. Summary ────────────────────────────────────────────────────────────────
 echo ""
+if [[ ${#FAILURES[@]} -gt 0 ]]; then
+    echo -e "${RED}╔══════════════════════════════════════╗${NC}"
+    echo -e "${RED}║      Update finished with errors     ║${NC}"
+    echo -e "${RED}╚══════════════════════════════════════╝${NC}"
+    echo ""
+    for f in "${FAILURES[@]}"; do err "$f"; done
+    echo ""
+    # No record yet: remember where this run started, so the next run retries it
+    # instead of reporting "Already up to date" (an existing record is kept).
+    [[ -e "$STATE_FILE" ]] || echo "$FROM" > "$STATE_FILE" 2>/dev/null || true
+    log "Commit: $(git log --oneline -1)"
+    log "Not recorded as applied: run scripts/update.sh again after fixing the above; it retries these changes."
+    exit 1
+fi
+# Everything up to AFTER is applied: the next run starts from here.
+echo "$AFTER" > "$STATE_FILE" || warn "could not write $STATE_FILE; the next run will not know this one succeeded"
 echo -e "${GREEN}╔══════════════════════════════════════╗${NC}"
 echo -e "${GREEN}║           Update complete            ║${NC}"
 echo -e "${GREEN}╚══════════════════════════════════════╝${NC}"

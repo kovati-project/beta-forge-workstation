@@ -25,6 +25,15 @@
 Expect short interruptions while containers are recreated: about a minute for SSO (Authentik), Open WebUI, n8n,
 Dify, Grafana/Prometheus and the dashboard. MinIO and Postgres restart once each.
 
+**Scripted:** `bash scripts/deploy-integration-2026-11.sh` runs steps 1 and 4-9 with the
+guards below (as kasemo; it asks for sudo for steps 1 and 9). `--dry-run` prints the
+commands, and `--from <step>` resumes after a failure.
+
+**Grafana on a pre-e50b012 volume:** step 6c used to crash-loop with `Datasource
+provisioning error: data source not found`, because the volume held a "Prometheus"
+datasource with a generated uid. The provisioning file now deletes and recreates it with
+`uid: prometheus`. Fixed 2026-11-27.
+
 ## 0. Session setup
 
 ```bash
@@ -98,6 +107,35 @@ five months. `invokeai` is behind the `studio` profile, and it shared GPU0 with
 
 ## 6. Bring the stacks up, in this order
 
+### 6.0 Rendered config files (before any `up`)
+
+`configs/postgres/init.sql` and `configs/searxng/settings.yml` are bind-mount sources.
+They hold real passwords or keys, so they are gitignored and rendered on the host from
+their `.template` files; the checkout switch in step 3 does not create them. If one is
+missing when its container is created, Docker makes a root-owned **directory** at that
+path, and the service then fails to start. Render both, and check that each is a regular
+file, before step 6a:
+
+```bash
+for f in configs/postgres/init.sql configs/searxng/settings.yml; do
+    [ -d "$f" ] && echo "STOP: $f is a directory (bind mount of a missing file). Fix: sudo rmdir $f, then render again"
+done
+bash scripts/init-secrets.sh --render-postgres-init   # init.sql from docker/.env; keeps an existing one
+bash scripts/init-secrets.sh --render-searxng         # settings.yml; keeps an existing secret_key
+for f in configs/postgres/init.sql configs/searxng/settings.yml; do
+    [ -f "$f" ] && [ ! -d "$f" ] && echo "ok   $f" || echo "STOP: $f is missing or not a file"
+done
+```
+
+Do not continue past a `STOP`. Never run `scripts/init-secrets.sh` without an argument on
+this host: it regenerates every secret in `docker/.env` and breaks the running services.
+`--render-postgres-init` needs `LANGFUSE_DB_PASSWORD` and `DIFY_DB_PASSWORD` in
+`docker/.env` and does not generate them; if it complains that they are missing, stop and
+sort that out first. Postgres runs `init.sql` only when its data directory is empty, so an
+existing volume ignores it. The file only has to exist. (On a fresh volume, render with
+`INIT_SQL_MODE=644` so the container user can read it.) A render that cannot write
+`configs/searxng/` because the container user owns it prints the `chown` to run.
+
 ```bash
 # a. storage: MinIO is now built from source (5-10 min the first time)
 dcp ai-storage compose.storage.yml build minio
@@ -135,8 +173,9 @@ independent of vLLM.
 
 Not started on purpose: `langfuse` (has been failing for 5 weeks, a separate issue),
 `dify-web`, the MCP servers (#93 fixes them; start them with
-`dcp ai-agentic compose.agentic.yml up -d --no-deps mcp-fetch mcp-filesystem mcp-browser`
-when wanted), and `kohya`.
+`dcp ai-agentic compose.agentic.yml up -d --build --no-deps mcp-fetch mcp-filesystem mcp-browser`
+when wanted; all four MCP servers need `MCP_AUTH_TOKEN` in `docker/.env` first,
+`bash scripts/init-secrets.sh --ensure-mcp-token`, #138, #164; none is published on the host), and `kohya`.
 
 ## 7. Loadout manager (UI build + image)
 
@@ -145,14 +184,19 @@ bash scripts/deploy-ui.sh                 # npm ci, vite build, image build, res
 curl -s localhost:8800/status | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["active_profile"], d["running_services"])'
 ```
 
-Expect `inference-4gpu ['vllm-4gpu', 'vllm-embed']`. The new startup reconcile adopts the
-running stack. It only reads `docker ps`, and nothing is started or stopped.
+Expect `inference-4gpu ['vllm-4gpu', 'vllm-embed']` only if no other profile-managed
+service is running. The startup reconcile adopts a profile only on an exact match, so with
+comfyui, rembg and label-studio up next to vLLM (as on Adapress, 2026-11-27) it logs
+`match no profile; not adopting` and reports `None []`. That is harmless: it only reads
+`docker ps`, and nothing is started or stopped.
 
 ## 8. Verify
 
 ```bash
 bash scripts/predeploy-check.sh                           # exit 0; no MISMATCH; RECREATE only for
-                                                          # the stopped ones (langfuse, mcp-*)
+                                                          # the stopped ones (langfuse, mcp-*) and
+                                                          # loadout-manager (deploy-ui.sh does not
+                                                          # pass the share --project-directory)
 curl -s localhost:8002/v1/models | grep -o '"id":"[^"]*"' # "id":"qwen3.8-27b"
 curl -s localhost:8003/v1/models | grep -o '"id":"[^"]*"' # "id":"nomic-embed-text"
 docker inspect vllm-4gpu --format '{{.State.StartedAt}}'  # unchanged: 2026-11-17T02:12:47Z

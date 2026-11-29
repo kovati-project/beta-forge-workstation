@@ -6,6 +6,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174, #188)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 
@@ -56,6 +57,11 @@ fi
 
 # ── 3. Start services ─────────────────────────────────────────────────────────
 echo "[3/3] Starting Open WebUI and SearXNG..."
+# open-webui sends MCP_AUTH_TOKEN as the bearer token to the MCP servers; a
+# docker/.env that predates #138 has none and would give it an empty one. Adds
+# it when missing, never rotates an existing one (#188).
+export REPO_ROOT
+ensure_mcp_token || exit 1
 remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d

@@ -6,11 +6,15 @@ on:
     paths:
       - "configs/caddy/**"
       - "docker/compose.caddy.yml"
+      - "loadout-manager/tests/caddy_harness.py"
+      - "loadout-manager/tests/test_caddy_*.py"
       - ".github/workflows/caddy.yml"
   pull_request:
     paths:
       - "configs/caddy/**"
       - "docker/compose.caddy.yml"
+      - "loadout-manager/tests/caddy_harness.py"
+      - "loadout-manager/tests/test_caddy_*.py"
       - ".github/workflows/caddy.yml"
 
 permissions:
@@ -29,3 +33,24 @@ jobs:
         run: |
           docker run --rm -v "$PWD/configs/caddy:/work:ro" caddy:2-alpine \
             caddy validate --adapter caddyfile --config /work/Caddyfile.security
+
+  routes:
+    name: caddy (route tests against real Caddy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pytest
+      # The Caddy binary from the same image the compose file runs. The tests start it
+      # on loopback with stand-in upstreams (loadout-manager/tests/caddy_harness.py).
+      - name: extract caddy
+        run: |
+          id=$(docker create caddy:2-alpine)
+          docker cp "$id":/usr/bin/caddy "$RUNNER_TEMP/caddy"
+          docker rm "$id"
+          "$RUNNER_TEMP/caddy" version
+      - name: route tests
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py
+        working-directory: loadout-manager

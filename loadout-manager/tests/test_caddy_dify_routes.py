@@ -1,0 +1,105 @@
+"""
+Dify /v1 forward-auth bypass, against a REAL Caddy (tests/caddy_harness.py runs the
+real dify.ai.local site block with stand-in upstreams and sends raw request lines).
+
+The bypass lets a request with an `Authorization: Bearer ...` header on /v1 reach
+dify-api without an Authentik session (Dify checks the key itself). Anything that
+could make dify-api see a different path than the one matched here (`/v1/../console`,
+encoded dots or slashes, backslashes, `//`) must NOT get the bypass; it falls through
+to forward auth and, with no session, gets 401. Skipped when no caddy binary is
+available (set CADDY_BIN, or have `caddy` on PATH); the `caddy` CI workflow supplies one.
+"""
+
+import pytest
+
+from caddy_harness import CaddySite, Upstream, caddy_binary
+
+pytestmark = pytest.mark.skipif(caddy_binary() is None, reason="no caddy binary (set CADDY_BIN)")
+
+HOST = "dify.ai.local"
+BEARER = {"Authorization": "Bearer app-0123456789"}
+SESSION = {"Cookie": "session=ok"}
+
+
+@pytest.fixture(scope="module")
+def site():
+    api, web = Upstream("dify-api"), Upstream("dify-web")
+    with CaddySite([HOST], {"dify-api": api, "dify-web": web}) as c:
+        c.api, c.web = api, web
+        yield c
+
+
+def _get(site, path, headers=None):
+    site.api.seen.clear()
+    site.web.seen.clear()
+    return site.request(HOST, path, headers)
+
+
+@pytest.mark.parametrize("path", [
+    "/v1", "/v1/", "/v1/chat-messages", "/v1/chat-messages/", "/v1/workflows/run",
+    "/v1/datasets/0a1b2c3d-4e5f-6789-abcd-ef0123456789/documents", "/v1/files/report.v2.pdf",
+    "/v1/chat-messages?user=a&next=../..",
+])
+def test_keyed_service_api_requests_reach_dify_api_without_a_session(site, path):
+    status, body, _ = _get(site, path, BEARER)
+    assert status == 200 and body["upstream"] == "dify-api", (path, status, body)
+    assert body["path"] == path
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/../console/api/setup", "/v1/..", "/v1/x/../../console/api/setup", "/v1/./../console",
+    "/v1//../console/api/setup", "/v1//x", "//v1/x",
+    "/v1/%2e%2e/console/api/setup", "/v1/%2E%2E/console/api/setup", "/v1/.%2e/console",
+    "/v1/%2e./console", "/v1/..%2fconsole/api/setup", "/v1%2f..%2fconsole", "/v1/%2fconsole",
+    "/v1/x%2f..%2f..%2fconsole", "/v1/a/..%5cconsole", "/v1/a\\..\\console", "/v1/%5c..%5cconsole",
+    "/v1/%252e%252e/console", "/v1/a;/../console", "/v1/..;/console", "/v1/x%00/../console",
+    "/V1/chat-messages", "/v1x/y", "/v10",
+])
+def test_traversal_and_encoded_variants_do_not_get_the_bypass(site, path):
+    status, body, _ = _get(site, path, BEARER)
+    assert status == 401, (path, status, body)
+    assert site.api.seen == [] and site.web.seen == [], f"{path} reached an upstream without a session"
+
+
+@pytest.mark.parametrize("path", [
+    "/console/api/setup", "/console/api/workspaces", "/api/passport", "/files/x", "/", "/signin",
+    "/v1/../console", "/console/api/../../v1/x",
+])
+def test_everything_outside_v1_needs_a_session_even_with_a_bearer_header(site, path):
+    status, _, _ = _get(site, path, BEARER)
+    assert status == 401
+    assert site.api.seen == [] and site.web.seen == []
+
+
+@pytest.mark.parametrize("path", ["/v1/chat-messages", "/v1/x", "/v1"])
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic YTpi"}, {"Authorization": "Bearer"},
+                                     {"Authorization": "Bearer   "}])
+def test_v1_without_a_bearer_credential_needs_a_session(site, path, headers):
+    status, _, _ = _get(site, path, headers)
+    assert status == 401 and site.api.seen == []
+
+
+def test_a_signed_in_user_reaches_everything_with_or_without_a_bearer_header(site):
+    for path, upstream in [("/console/api/setup", "dify-api"), ("/v1/../console/api/x", "dify-api"),
+                           ("/v1/chat-messages", "dify-api"), ("/", "dify-web"), ("/signin", "dify-web")]:
+        for extra in ({}, BEARER):
+            status, body, _ = _get(site, path, {**SESSION, **extra})
+            assert status == 200 and body["upstream"] == upstream, (path, extra, status, body)
+
+
+def test_a_client_cannot_pass_itself_off_as_an_authentik_user_on_the_exempt_route(site):
+    forged = {**BEARER, "X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins",
+              "X-Authentik-Email": "root@example.com"}
+    status, body, _ = _get(site, "/v1/chat-messages", forged)
+    assert status == 200
+    seen = site.api.seen[0]["headers"]
+    assert not any(h.startswith("x-authentik-") for h in seen), seen
+    assert seen["authorization"] == BEARER["Authorization"]       # Dify still gets the key
+
+
+def test_forward_auth_identity_is_set_by_caddy_not_the_client_on_gated_routes(site):
+    forged = {**SESSION, "X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins"}
+    status, _, _ = _get(site, "/console/api/x", forged)
+    assert status == 200
+    seen = site.api.seen[0]["headers"]
+    assert seen["x-authentik-username"] == "alice" and seen["x-authentik-groups"] == "staff"

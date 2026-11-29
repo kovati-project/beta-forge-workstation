@@ -31,10 +31,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: syntax check
-        run: for f in scripts/backup.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
+        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
+      - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
+      - run: bash scripts/tests/test-enable-gpu-persistence.sh
+      - run: bash scripts/tests/test-update-system-model-remove.sh
+      # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
+      # service on top of the running loadout.
+      - run: bash scripts/tests/test-gpu-safe-start.sh
+      # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
+      # update-system advice, runbook step 6.
+      - run: bash scripts/tests/test-script-defects.sh
+      # The GPU stacks must still parse, and a bare `up -d` must select no GPU
+      # service (every GPU service sits behind a compose profile).
+      - name: compose files parse; GPU stacks start nothing by default
+        run: |
+          for f in inference training studio; do docker compose -f docker/compose.$f.yml config -q; done
+          test -z "$(docker compose -f docker/compose.inference.yml config --services)"
+          test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
+          test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
+      # Stub ufw / sudo / id / ss on PATH; never touches a real firewall.
+      - run: bash scripts/tests/test-setup-ufw.sh
+
+  backup-restore-cycle:
+    name: backup -> restore cycle (real docker, scratch volumes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # Real daemon; creates and removes only brc-test-* volumes (#59).
+      - run: bash scripts/tests/test-backup-restore-cycle.sh
 
   promtool:
     name: prometheus alert rules (promtool)
@@ -60,6 +88,9 @@ jobs:
       - run: npm ci
         working-directory: ui
       - run: npm test
+        working-directory: ui
+      # Fails on errors only; warnings are tracked, not blocking.
+      - run: npm run lint
         working-directory: ui
       - run: npm run build
         working-directory: ui

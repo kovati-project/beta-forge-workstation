@@ -1,3 +1,4 @@
+/* global URL, Headers -- Node globals; the ESLint config (#148) only defines browser globals for js/jsx */
 // Run with `npm test` (node --test, no extra dependencies).
 //
 // The UI is served at the root of the Loadout Manager (http://host:8800/) and

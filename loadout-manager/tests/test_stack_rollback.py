@@ -1,0 +1,481 @@
+"""
+POST /api/stack/rollback/{service} (#176).
+
+It used to answer "rolling back" and do nothing. /api/stack/update now records the
+image a service ran before it was changed, and rollback tags that image id back
+onto the compose image reference and recreates the service.
+
+docker and docker compose are FakeExec (no real command runs). These prove which
+commands are built, in which order, and that every return code is checked; they
+cannot prove that a live docker accepts them (see the PR for the host check).
+"""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+DOCKER = Path(__file__).resolve().parents[2] / "docker"
+
+OLD = "sha256:" + "a" * 64
+NEW = "sha256:" + "b" * 64
+REF = "grafana/grafana:11.0"
+
+
+@pytest.fixture
+def stack(api, monkeypatch):
+    from api import stack as stack_mod
+    monkeypatch.setattr(stack_mod, "docker_client", object())
+    monkeypatch.setattr(stack_mod, "PREVIOUS_IMAGES_PATH",
+                        str(api.tmp / "data" / "loadout-manager" / "previous.json"))
+    monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
+    monkeypatch.setattr(api.secrets, "HOST_COMPOSE_DIR", "/srv/beta-workstation/docker")
+    api.env_file.write_text("X=1\n")
+    api.stack = stack_mod
+    api.record_path = Path(stack_mod.PREVIOUS_IMAGES_PATH)
+    return api
+
+
+def _key(service="grafana"):
+    """Record key: ``<compose file>:<compose service>`` of an update-managed service."""
+    from api.stack import _compose_service
+    from config import COMPOSE_FILES
+    return f"{COMPOSE_FILES[service]}:{_compose_service(service)}"
+
+
+def _record(api, service="grafana", image_id=OLD, ref=REF, key=None):
+    api.record_path.parent.mkdir(parents=True, exist_ok=True)
+    api.record_path.write_text(json.dumps(
+        {key or _key(service): {"image_id": image_id, "image_ref": ref,
+                                "recorded_at": "2026-11-28T00:00:00"}}))
+
+
+def _labels(api, container="grafana", project="ai-monitoring", service="grafana", rc=0):
+    """What `docker inspect` reports as the compose labels of the container."""
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "com.docker.compose" in " ".join(a),
+                rc=rc, lines=[f"{project}|{service}"])
+
+
+def _runs(api, image_id=OLD, ref=REF):
+    """What `docker inspect` reports as the running container's image id and reference."""
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a),
+                lines=[f"{image_id} {ref}"])
+
+
+def _healthy_rollback(api, **kw):
+    """Everything a successful rollback of grafana needs the fake host to say."""
+    _labels(api)
+    api.exec.on(_is("ps"), lines=["c0ffee"])
+    _runs(api, **kw)
+
+
+def _rollback(api, service="grafana"):
+    return api.client.post(f"/api/stack/rollback/{service}")
+
+
+def _is(*words):
+    return lambda a: all(w in a for w in words)
+
+
+def _post_update(api):
+    r = api.client.post("/api/stack/update")
+    return re.findall(r"^data: (.*)$", r.text, re.M)
+
+
+def _stored(api):
+    return json.loads(api.record_path.read_text())
+
+
+# ── rollback ─────────────────────────────────────────────────────────────────
+
+def test_rollback_tags_the_previous_image_then_recreates_without_pulling(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    r = _rollback(stack)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "rolled back", "service": "grafana",
+                        "compose_file": "compose.monitoring.yml", "compose_service": "grafana",
+                        "image": REF, "image_id": OLD, "verified": True}
+    calls = stack.exec.calls
+    assert ["docker", "image", "inspect", "--format", "{{.Id}}", OLD] in calls
+    assert ["docker", "tag", OLD, REF] in calls
+    (up,) = [c for c in calls if "up" in c]
+    assert up[:3] == ["docker", "compose", "--ansi"]
+    assert up[-5:] == ["up", "-d", "--no-deps", "--force-recreate", "grafana"]
+    assert up[up.index("--project-directory") + 1] == "/srv/beta-workstation/docker"
+    assert up[up.index("-f") + 1].endswith("compose.monitoring.yml")
+    assert not stack.exec.find("pull")
+    assert calls.index(["docker", "tag", OLD, REF]) < calls.index(up)
+
+
+def test_rollback_clears_the_record_it_used(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    _rollback(stack)
+    assert _stored(stack) == {}
+    assert _rollback(stack).status_code == 404   # nothing left to roll back to
+
+
+def test_rollback_accepts_the_container_name(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    assert _rollback(stack, "grafana").status_code == 200
+
+
+def test_unknown_service_is_404(stack):
+    r = _rollback(stack, "no-such-service")
+    assert r.status_code == 404
+    assert stack.exec.calls == []
+
+
+def test_no_recorded_image_is_404_and_runs_nothing(stack):
+    r = _rollback(stack)
+    assert r.status_code == 404
+    assert "No previous image" in r.json()["detail"]
+    assert stack.exec.calls == []
+
+
+@pytest.mark.parametrize("name", ["vllm-4gpu", "vllm-embed", "comfyui", "axolotl"])
+def test_gpu_and_loadout_services_are_refused_with_409(stack, name):
+    _record(stack, service=name)
+    r = _rollback(stack, name)
+    assert r.status_code == 409
+    assert "loadout" in r.json()["detail"]
+    assert stack.exec.calls == []
+
+
+def test_gpu_service_by_device_ids_is_refused(stack, monkeypatch):
+    """The runtime rule (profiles.yaml gpu_assignment / compose device_ids) applies too,
+    not only stack's own list."""
+    _record(stack)
+    monkeypatch.setattr(stack.stack.runtime, "is_gpu_service", lambda entry: True)
+    assert _rollback(stack).status_code == 409
+    assert stack.exec.calls == []
+
+
+def test_loadout_manager_is_not_a_stack_service(stack):
+    """It is not updated by /api/stack/update (it cannot recreate itself), so it has
+    no previous image to go back to."""
+    assert _rollback(stack, "loadout-manager").status_code == 404
+    assert stack.exec.calls == []
+
+
+def test_previous_image_gone_from_the_host_is_409_and_nothing_is_changed(stack):
+    _record(stack)
+    _labels(stack)
+    stack.exec.on(_is("image", "inspect"), rc=1, lines=["Error: No such image"])
+    r = _rollback(stack)
+    assert r.status_code == 409
+    assert "no longer on this host" in r.json()["detail"]
+    assert not stack.exec.find("tag")
+    assert not [c for c in stack.exec.calls if "up" in c]
+    assert _key() in _stored(stack)
+
+
+def test_failed_tag_is_502_and_does_not_recreate(stack):
+    _record(stack)
+    _labels(stack)
+    stack.exec.on(_is("tag"), rc=1, lines=["tag failed"])
+    r = _rollback(stack)
+    assert r.status_code == 502
+    assert "tag failed" in r.json()["detail"]
+    assert not [c for c in stack.exec.calls if "up" in c]
+    assert _key() in _stored(stack)
+
+
+def test_failed_recreate_is_502_keeps_the_record_and_puts_the_tag_back(stack):
+    _record(stack)
+    _labels(stack)
+    # the reference pointed at NEW before the rollback moved it
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == REF, lines=[NEW])
+    stack.exec.on(_is("up"), rc=1, lines=["Error: cannot start"])
+    r = _rollback(stack)
+    assert r.status_code == 502
+    assert "recreating grafana failed" in r.json()["detail"]
+    assert "cannot start" in r.json()["detail"]
+    assert _key() in _stored(stack)
+    tags = stack.exec.find("tag")
+    assert tags == [["docker", "tag", OLD, REF], ["docker", "tag", NEW, REF]]
+    assert "pointed back" in r.json()["detail"]
+
+
+def test_service_not_running_afterwards_is_502(stack):
+    _record(stack)
+    _labels(stack)      # `ps` answers with no container
+    r = _rollback(stack)
+    assert r.status_code == 502
+    assert "not running" in r.json()["detail"]
+    assert _key() in _stored(stack)
+
+
+def test_failed_status_check_is_502(stack):
+    _record(stack)
+    _labels(stack)
+    stack.exec.on(_is("ps"), rc=1, lines=["no such service"])
+    assert _rollback(stack).status_code == 502
+
+
+def test_container_on_a_different_image_is_a_failed_rollback_not_success(stack):
+    """compose resolved the image reference to something else (a pin edited in
+    docker/.env since the update): the container runs the OTHER image. The response
+    must say so, keep the record and put the tag back."""
+    _record(stack)
+    _healthy_rollback(stack, image_id=NEW, ref="grafana/grafana:12.0")
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == REF, lines=[NEW])
+    r = _rollback(stack)
+    assert r.status_code == 502
+    detail = r.json()["detail"]
+    assert "Rollback failed" in detail and "grafana/grafana:12.0" in detail and "pin" in detail
+    assert _key() in _stored(stack)
+    assert ["docker", "tag", NEW, REF] in stack.exec.calls
+
+
+def test_unreadable_running_image_is_not_reported_as_rolled_back(stack):
+    _record(stack)
+    _labels(stack)
+    stack.exec.on(_is("ps"), lines=["c0ffee"])
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a),
+                  rc=1, lines=["no such container"])
+    r = _rollback(stack)
+    assert r.status_code == 502 and "NOT verified" in r.json()["detail"]
+    assert _key() in _stored(stack)
+
+
+def test_digest_pinned_reference_is_refused_before_anything_changes(stack):
+    _record(stack, ref="grafana/grafana@sha256:" + "d" * 64)
+    r = _rollback(stack)
+    assert r.status_code == 409 and "pinned by digest" in r.json()["detail"]
+    assert stack.exec.calls == []
+
+
+def test_unreadable_record_file_is_500_not_404(stack):
+    stack.record_path.parent.mkdir(parents=True)
+    stack.record_path.write_text("{not json")
+    assert _rollback(stack).status_code == 500
+    assert stack.exec.calls == []
+
+
+def test_rollback_and_update_do_not_overlap(stack):
+    _record(stack)
+    stack.stack._stack_lock._locked = True      # an update (or rollback) is running
+    try:
+        r = _rollback(stack)
+        assert r.status_code == 409 and "already running" in r.json()["detail"]
+        assert stack.exec.calls == []
+        assert stack.client.post("/api/stack/update").status_code == 409
+    finally:
+        stack.stack._stack_lock._locked = False
+
+
+def test_update_releases_the_lock_when_it_finishes(stack):
+    _post_update(stack)
+    assert not stack.stack._stack_lock.locked()
+
+
+# ── name collisions: one service name, two compose projects ──────────────────
+
+def test_authentik_postgres_is_never_the_shared_storage_postgres(stack):
+    """`postgres` is the compose service name of BOTH the shared database
+    (compose.storage.yml, container `postgres`) and Authentik's own database
+    (compose.auth.yml, container `authentik-postgres`). Clicking the Authentik row
+    must not re-tag or recreate the shared one."""
+    # a record exists for the shared database only (the update flow manages that one)
+    _record(stack, service="postgres", image_id=OLD, ref="postgres:16")
+    assert _key("postgres") == "compose.storage.yml:postgres"
+    r = _rollback(stack, "authentik-postgres")
+    assert r.status_code == 404
+    assert "authentik-postgres" in r.json()["detail"] and "compose.auth.yml" in r.json()["detail"]
+    assert stack.exec.calls == []          # nothing was tagged, nothing recreated
+    assert _key("postgres") in _stored(stack)
+
+
+def test_authentik_postgres_by_service_name_does_not_reach_the_shared_one(stack):
+    """Even by the ambiguous bare name `postgres` the shared database is only acted on
+    through ITS container (`postgres` is also that container's name)."""
+    _record(stack, service="postgres", image_id=OLD, ref="postgres:16")
+    _labels(stack, project="ai-storage", service="postgres")
+    stack.exec.on(_is("ps"), lines=["c0ffee"])
+    _runs(stack, ref="postgres:16")
+    r = _rollback(stack, "postgres")
+    assert r.status_code == 200
+    (up,) = [c for c in stack.exec.calls if "up" in c]
+    assert up[up.index("-f") + 1].endswith("compose.storage.yml") and up[-1] == "postgres"
+
+
+def test_redis_resolves_to_authentiks_redis_and_its_own_record(stack):
+    _record(stack, service="redis", image_id=OLD, ref="redis:7")
+    _labels(stack, project="ai-auth-stack", service="redis")
+    stack.exec.on(_is("ps"), lines=["c0ffee"])
+    _runs(stack, ref="redis:7")
+    r = _rollback(stack, "authentik-redis")
+    assert r.status_code == 200, r.text
+    (up,) = [c for c in stack.exec.calls if "up" in c]
+    assert up[up.index("-f") + 1].endswith("compose.auth.yml") and up[-1] == "redis"
+    assert r.json()["service"] == "authentik-redis"
+
+
+def test_a_container_that_is_not_the_resolved_compose_service_is_refused(stack):
+    """The container carrying the name belongs to another compose project (for
+    example a hand-run look-alike): refuse before touching anything."""
+    _record(stack, service="postgres", image_id=OLD, ref="postgres:16")
+    _labels(stack, project="ai-auth-stack", service="postgres")   # NOT ai-storage
+    r = _rollback(stack, "postgres")
+    assert r.status_code == 409 and "refusing" in r.json()["detail"]
+    assert not stack.exec.find("tag") and not [c for c in stack.exec.calls if "up" in c]
+
+
+def test_a_container_without_compose_labels_is_refused(stack):
+    _record(stack)
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "com.docker.compose" in " ".join(a),
+                  lines=["|"])
+    assert _rollback(stack).status_code == 409
+    assert not stack.exec.find("tag")
+
+
+# ── recording at update time ─────────────────────────────────────────────────
+
+def _fake_images(api, before=OLD, after=NEW, ref=REF):
+    """`docker inspect <container>` says the container runs `before`; the tag then
+    points at `after` (what the pull fetched)."""
+    api.exec.on(_is("ps"), lines=["c0ffee"])
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"], lines=[f"{before} {ref}"])
+    api.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"], lines=[after])
+
+
+def test_update_records_the_image_a_changed_service_ran_before(stack):
+    _fake_images(stack)
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"
+    rec = _stored(stack)[_key()]
+    assert rec["image_id"] == OLD and rec["image_ref"] == REF and rec["recorded_at"]
+    # read before the service was recreated
+    calls = stack.exec.calls
+    inspect_i = next(i for i, c in enumerate(calls) if c[:2] == ["docker", "inspect"])
+    up_i = next(i for i, c in enumerate(calls) if c[-2:] == ["--no-deps", "grafana"])
+    assert inspect_i < up_i
+
+
+def test_update_that_changed_nothing_keeps_the_older_record(stack):
+    _record(stack, image_id="sha256:" + "c" * 64)
+    _fake_images(stack, before=NEW, after=NEW)
+    _post_update(stack)
+    assert _stored(stack)[_key()]["image_id"] == "sha256:" + "c" * 64
+
+
+def test_update_overwrites_the_record_when_the_image_changed_again(stack):
+    _record(stack, image_id="sha256:" + "c" * 64)
+    _fake_images(stack)
+    _post_update(stack)
+    assert _stored(stack)[_key()]["image_id"] == OLD
+
+
+def test_update_does_not_record_a_failed_up(stack):
+    _fake_images(stack)
+    stack.exec.on(lambda a: "up" in a and a[-1] == "grafana", rc=1, lines=["boom"])
+    lines = _post_update(stack)
+    assert lines[-1].startswith("Update finished with")
+    assert not stack.record_path.exists() or _key() not in _stored(stack)
+
+
+def test_update_says_when_the_previous_image_could_not_be_read(stack):
+    stack.exec.on(_is("ps"), lines=["c0ffee"])
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"], rc=1, lines=["no such container"])
+    lines = _post_update(stack)
+    assert any(l.startswith("Note: grafana: could not read its previous image") for l in lines)
+    assert lines[-1] == "Update complete"      # the update itself is not failed by this
+    assert not stack.record_path.exists()
+
+
+def test_update_then_rollback_round_trip(stack):
+    _fake_images(stack)
+    _post_update(stack)
+    stack.exec.calls.clear()
+    stack.exec.rules.clear()
+    _healthy_rollback(stack)
+    assert _rollback(stack).status_code == 200
+    assert ["docker", "tag", OLD, REF] in stack.exec.calls
+
+
+def test_record_is_written_atomically(stack, monkeypatch):
+    """A failure while writing leaves the old file intact and no temp files behind."""
+    _record(stack)
+    before = stack.record_path.read_text()
+    import os as _os
+    monkeypatch.setattr(stack.stack.os, "replace",
+                        lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        stack.stack._record_previous("langfuse", OLD, "x:1")
+    assert stack.record_path.read_text() == before
+    assert [p.name for p in stack.record_path.parent.iterdir()] == [stack.record_path.name]
+
+
+def test_images_list_reports_the_previous_digest(stack, monkeypatch):
+    from types import SimpleNamespace
+    _record(stack)
+    # #165: the listing reads the started reference from attrs["Config"]["Image"]
+    c = SimpleNamespace(name="grafana", image=SimpleNamespace(id=NEW, tags=[REF]),
+                        attrs={"Config": {"Image": REF}})
+    monkeypatch.setattr(stack.stack, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: [c])))
+    (img,) = stack.client.get("/api/stack/images").json()["images"]
+    assert img["previous_digest"] == OLD
+
+
+def test_every_update_managed_service_is_a_compose_service_of_its_file(stack):
+    """The update flow runs `compose -f <file> ps/up <service>`: that name must be
+    a service key in that file. (SERVICE_MAP maps redis to its container name,
+    authentik-redis, which is not a compose service.)"""
+    import yaml
+    from config import COMPOSE_FILES
+    for name, f in COMPOSE_FILES.items():
+        services = yaml.safe_load((DOCKER / f).read_text())["services"]
+        assert stack.stack._compose_service(name) in services, f"{name} -> {f}"
+
+
+def test_update_applies_authentiks_redis_by_its_compose_service_name(stack):
+    stack.exec.on(lambda a: "ps" in a and a[-1] in ("redis", "authentik-redis"), lines=["c0ffee"])
+    _post_update(stack)
+    ups = [c for c in stack.exec.calls if "up" in c and c[c.index("-f") + 1].endswith("compose.auth.yml")]
+    assert any(c[-1] == "redis" for c in ups) and not any(c[-1] == "authentik-redis" for c in ups)
+
+
+def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
+    """The client drops when Caddy is recreated; the apply continues detached and a
+    rollback must still be refused until it is done."""
+    import asyncio
+    gate = {}
+
+    async def fake_apply(name, compose_file):
+        if name == "caddy":
+            await gate["ev"].wait()
+        return ([f"✓ {name} is up to date"], None)
+
+    async def drive():
+        gate["ev"] = asyncio.Event()
+        monkeypatch.setattr(stack.stack, "_apply_service", fake_apply)
+        resp = await stack.stack.update_all_services()
+        seen = []
+
+        async def consume():
+            async for chunk in resp.body_iterator:
+                seen.append(chunk)
+
+        t = asyncio.ensure_future(consume())
+        for _ in range(300):
+            await asyncio.sleep(0)
+            if any("Applying caddy last" in c for c in seen):
+                break
+        await asyncio.sleep(0)
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+        held_while_detached = stack.stack._stack_lock.locked()
+        gate["ev"].set()
+        await asyncio.sleep(0.05)
+        return held_while_detached, stack.stack._stack_lock.locked()
+
+    during, after = asyncio.run(drive())
+    assert during is True and after is False

@@ -82,7 +82,9 @@ ai.local, localhost {
 	handle /loadout/* {
 		import authentik_forward_auth
 		uri strip_prefix /loadout
-		reverse_proxy loadout-manager:8800
+		# The alias exists on ai-loadout only (docker/compose.loadout.yml), so this
+		# always reaches loadout-manager from Caddy's trusted ai-loadout address.
+		reverse_proxy loadout-manager-caddy:8800
 	}
 
 	# ────── Grafana (Monitoring & Alerting) ────────────────────────
@@ -248,6 +250,12 @@ webui.ai.local {
 # console and web-app APIs also use Bearer tokens, but they live under /console/api and
 # /api, which the exemption does not match.
 #
+# The exemption also needs the request exactly as sent (orig_uri, before Caddy cleans the
+# path) to be a plain /v1 path: no dot segments, %-escapes, backslashes, `;` or `//`. So
+# nothing that dify-api might decode, split or collapse differently from Caddy (a
+# traversal into /console, an encoded slash) can ride the exemption. Dify's service API
+# paths are plain. loadout-manager/tests/test_caddy_dify_routes.py runs this block.
+#
 # forward_auth is inside each handle, not above them: a site-level one runs before any
 # handle (directive order) and would gate the exempt route too.
 dify.ai.local {
@@ -256,6 +264,7 @@ dify.ai.local {
 	@dify_service_api {
 		path_regexp ^/v1(/|$)
 		header_regexp Authorization (?i)^Bearer\s+\S
+		expression `{http.request.orig_uri}.matches(r"^/v1(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)*/?([?].*)?$")`
 	}
 	handle @dify_service_api {
 		# not from Authentik on this route: nothing downstream may take a client's word for it

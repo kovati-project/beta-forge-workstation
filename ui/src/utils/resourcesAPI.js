@@ -1,4 +1,5 @@
 // Resources API utilities
+import { errorDetail } from './apiErrors';
 
 export async function loadLoRA(path, baseModel) {
   try {
@@ -8,7 +9,7 @@ export async function loadLoRA(path, baseModel) {
       body: JSON.stringify({ path, base_model: baseModel }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to load LoRA');
+    throw new Error(await errorDetail(response, 'Failed to load LoRA'));
   } catch (error) {
     console.error('Failed to load LoRA:', error);
     throw error;
@@ -213,7 +214,7 @@ export async function getBackupHistory() {
 export async function runBackupNow() {
   try {
     const response = await fetch('/api/backup/run', { method: 'POST' });
-    if (!response.ok) throw new Error(`Failed to start backup (HTTP ${response.status})`);
+    if (!response.ok) throw new Error(await errorDetail(response, `Failed to start backup (HTTP ${response.status})`));
     // The endpoint streams the script's output (SSE); wait for it to finish.
     const text = await response.text();
     const lines = text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6));

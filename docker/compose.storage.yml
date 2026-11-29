@@ -40,7 +40,7 @@ services:
 
   # ── Qdrant: vector database ────────────────────────────────────────────────
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:${QDRANT_TAG:-v1.20.2}
     container_name: qdrant
     restart: unless-stopped
     security_opt:

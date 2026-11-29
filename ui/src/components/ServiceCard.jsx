@@ -8,12 +8,22 @@ import { ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../data/servicesMock';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
+// "Max" is the backend's cap on `n` (MAX_LOG_LINES in api/services.py);
+// larger values are rejected with 400, not clamped.
+const EXPORT_OPTIONS = [
+  { value: 100, label: '100 lines' },
+  { value: 1000, label: '1000 lines' },
+  { value: 5000, label: '5000 lines' },
+  { value: 20000, label: 'Max (20000)' },
+];
 
 function ServiceCardExpanded({ service, serviceName }) {
   const [logs, setLogs] = useState(null);
   const [logsError, setLogsError] = useState(null);
   const [streaming, setStreaming] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState(null);
+  const [exportLines, setExportLines] = useState(5000);
   const sourceRef = useRef(null);
 
   useEffect(() => {
@@ -28,7 +38,7 @@ function ServiceCardExpanded({ service, serviceName }) {
           const data = await response.json();
           if (!cancelled) setLogs(data.logs || []);
         }
-      } catch (error) {
+      } catch {
         if (!cancelled) setLogsError('Failed to load logs');
       }
 
@@ -74,17 +84,22 @@ function ServiceCardExpanded({ service, serviceName }) {
   // where you need the whole thing somewhere else.
   const handleExport = async () => {
     setExporting(true);
+    setExportError(null);
     try {
-      let lines = logs || [];
-      try {
-        const response = await fetch(`/api/services/${serviceName}/logs?n=5000`);
-        if (response.ok) {
-          const data = await response.json();
-          if (data.logs && data.logs.length) lines = data.logs;
+      const response = await fetch(`/api/services/${serviceName}/logs?n=${exportLines}`);
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+          const body = await response.json();
+          if (body && body.detail) detail = body.detail;
+        } catch {
+          // non-JSON error body; keep the status text
         }
-      } catch (error) {
-        // fall back to whatever is already on screen
+        throw new Error(detail);
       }
+      const data = await response.json();
+      const lines = data.logs || [];
+      if (lines.length === 0) throw new Error('No log lines returned');
 
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       const blob = new Blob([lines.join('\n') + '\n'], {
@@ -98,6 +113,8 @@ function ServiceCardExpanded({ service, serviceName }) {
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
+    } catch (error) {
+      setExportError(`Export failed: ${error.message || error}`);
     } finally {
       setExporting(false);
     }
@@ -135,15 +152,29 @@ function ServiceCardExpanded({ service, serviceName }) {
         <div className="expanded-logs-header">
           Recent logs:
           {streaming && <span className="logs-live">● live</span>}
-          <button
-            className="logs-export"
-            onClick={handleExport}
-            disabled={exporting || !logs || logs.length === 0}
-            title="Download the last 5000 log lines as a .log file"
-          >
-            {exporting ? 'Exporting…' : 'Export'}
-          </button>
+          <span className="logs-export-group">
+            <select
+              className="logs-export-select"
+              value={exportLines}
+              onChange={(e) => setExportLines(Number(e.target.value))}
+              disabled={exporting}
+              aria-label="Number of log lines to export"
+            >
+              {EXPORT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
+            <button
+              className="logs-export"
+              onClick={handleExport}
+              disabled={exporting}
+              title="Download the last N log lines as a .log file"
+            >
+              {exporting ? 'Exporting…' : 'Export'}
+            </button>
+          </span>
         </div>
+        {exportError && <div className="logs-error" role="alert">{exportError}</div>}
         {logsError ? (
           <div className="logs-error">{logsError}</div>
         ) : logs && logs.length > 0 ? (
