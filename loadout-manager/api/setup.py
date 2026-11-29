@@ -240,7 +240,7 @@ async def setup_network(request: Request) -> Dict:
     """Configure network and WireGuard.
 
     Takes a JSON body (what the wizard UI sends) or query parameters:
-    jumpbox_ip, enable_caddy, and optionally lan_ip. Values are validated as
+    enable_caddy, and optionally jumpbox_ip and lan_ip. Values are validated as
     IP addresses before anything is written, so nothing can inject extra lines
     into docker/.env, and only these keys are changed in it.
     """
@@ -254,10 +254,14 @@ async def setup_network(request: Request) -> Dict:
             raise HTTPException(status_code=400, detail="Body must be a JSON object")
         params.update(body)
 
-    jumpbox_ip = _ip_or_400("jumpbox_ip", params.get("jumpbox_ip", "10.0.0.1"))
+    # The jumpbox is optional: with none given nothing is saved (no invented
+    # default address), and the response says jumpbox_ip is null.
+    raw_jumpbox = str(params.get("jumpbox_ip") or "").strip()
+    jumpbox_ip = _ip_or_400("jumpbox_ip", raw_jumpbox) if raw_jumpbox else None
     enable_caddy = _as_bool(params.get("enable_caddy", True))
-    updates = {"JUMPBOX_IP": jumpbox_ip,
-               "CADDY_ENABLED": "true" if enable_caddy else "false"}
+    updates = {"CADDY_ENABLED": "true" if enable_caddy else "false"}
+    if jumpbox_ip:
+        updates["JUMPBOX_IP"] = jumpbox_ip
     if params.get("lan_ip"):
         updates["KOVATI_OS_LAN_IP"] = _ip_or_400("lan_ip", params["lan_ip"])
 

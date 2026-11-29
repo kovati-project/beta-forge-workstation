@@ -11,7 +11,6 @@ import asyncio
 import httpx
 import re
 import shutil
-import subprocess
 import os
 import tempfile
 
@@ -33,49 +32,69 @@ router = APIRouter(tags=["operations"])
 # of the host's data disk (docker/compose.loadout.yml), so it is tried first.
 DATA_PROBE_PATHS = ("/data/models", "/data")
 
+DISK_FULL_PERCENT = 90   # same threshold as the Storage Capacity diagnostic
+
+
+def _read_uptime() -> Optional[int]:
+    """Seconds since boot (the kernel's, shared with the host), None if unreadable."""
+    try:
+        with open("/proc/uptime") as f:
+            return int(float(f.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _read_disk() -> Optional[Dict]:
+    """Capacity of the data disk, None if it cannot be read. Uses statvfs
+    directly, not a `df` subprocess, so it cannot block or hang the event loop."""
+    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+    try:
+        usage = shutil.disk_usage(data_dir)
+    except OSError:
+        return None
+    if not usage.total:
+        return None
+    return {"path": data_dir, "total": usage.total, "used": usage.used}
+
+
 @router.get("/operations/health")
 async def system_health():
-    """Get comprehensive system health status."""
+    """System health, from what can be measured here.
+
+    ``status`` is "healthy" only when the data disk could be read and is under
+    90% full and the Docker daemon answers. It is "degraded" when one of those
+    fails (``reasons`` says which) and "unknown" when the disk could not be
+    read and nothing else is wrong. A figure that cannot be read is null, never
+    0.
+    """
+    uptime_sec, disk = await asyncio.gather(
+        asyncio.to_thread(_read_uptime), asyncio.to_thread(_read_disk))
+
+    reasons: List[str] = []
+    unknown: List[str] = []
     try:
-        # Get system uptime
-        uptime_sec = 0
-        try:
-            with open("/proc/uptime") as f:
-                uptime_sec = int(float(f.read().split()[0]))
-        except:
-            pass
-        
-        # Get disk usage
-        disk_used = disk_total = 0
-        try:
-            result = subprocess.run(
-                ["df", "-B1", "/data"],
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
-            if result.returncode == 0:
-                lines = result.stdout.strip().split("\n")
-                if len(lines) > 1:
-                    parts = lines[1].split()
-                    disk_total = int(parts[1])
-                    disk_used = int(parts[2])
-        except:
-            pass
-        
-        return {
-            "status": "healthy",
-            "timestamp": datetime.utcnow().isoformat(),
-            "uptime_seconds": uptime_sec,
-            "disk_total_gb": round(disk_total / 1e9, 2) if disk_total else 0,
-            "disk_used_gb": round(disk_used / 1e9, 2) if disk_used else 0,
-            "disk_percent": round((disk_used / disk_total * 100), 1) if disk_total else 0,
-        }
-    except Exception as e:
-        return {
-            "status": "error",
-            "error": str(e),
-        }
+        await runtime.docker_version()
+    except runtime.DockerUnavailable as e:
+        reasons.append(f"Docker daemon unavailable: {e}")
+    if disk is None:
+        unknown.append("data disk could not be read")
+        disk_percent = None
+    else:
+        disk_percent = round(disk["used"] / disk["total"] * 100, 1)
+        if disk_percent >= DISK_FULL_PERCENT:
+            reasons.append(f"data disk {disk_percent}% full")
+
+    status = "degraded" if reasons else ("unknown" if unknown else "healthy")
+    return {
+        "status": status,
+        "reasons": reasons + unknown,
+        "timestamp": datetime.utcnow().isoformat(),
+        "uptime_seconds": uptime_sec,
+        "disk_path": disk["path"] if disk else None,
+        "disk_total_gb": round(disk["total"] / 1e9, 2) if disk else None,
+        "disk_used_gb": round(disk["used"] / 1e9, 2) if disk else None,
+        "disk_percent": disk_percent,
+    }
 
 @router.get("/operations/services")
 async def service_status():

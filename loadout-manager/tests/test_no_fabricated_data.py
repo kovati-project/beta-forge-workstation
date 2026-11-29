@@ -228,6 +228,67 @@ def test_storage_check_is_unknown_when_the_path_cannot_be_read(dk, monkeypatch):
     assert checks["Storage Capacity"]["status"] == "unknown"
 
 
+# ── GET /api/operations/health ───────────────────────────────────────────────
+
+def _health(api):
+    return api.client.get("/api/operations/health").json()
+
+
+def _fake_disk(monkeypatch, used, total):
+    import shutil
+    from types import SimpleNamespace
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda path: SimpleNamespace(total=total, used=used, free=total - used))
+
+
+def test_health_is_healthy_only_when_measurements_say_so(dk, monkeypatch):
+    _fake_disk(monkeypatch, used=100 * 10**9, total=1000 * 10**9)
+    body = _health(dk)
+    assert body["status"] == "healthy" and body["reasons"] == []
+    assert body["disk_percent"] == 10.0 and body["disk_total_gb"] == 1000.0
+    assert isinstance(body["uptime_seconds"], int)
+
+
+def test_health_is_degraded_when_docker_is_down(dk, monkeypatch):
+    _fake_disk(monkeypatch, used=100 * 10**9, total=1000 * 10**9)
+    dk.host.error = dk.host.DockerException("no socket")
+    body = _health(dk)
+    assert body["status"] == "degraded"
+    assert any("Docker" in r and "no socket" in r for r in body["reasons"])
+
+
+def test_health_is_degraded_when_the_disk_is_nearly_full(dk, monkeypatch):
+    _fake_disk(monkeypatch, used=950 * 10**9, total=1000 * 10**9)
+    body = _health(dk)
+    assert body["status"] == "degraded" and any("95.0% full" in r for r in body["reasons"])
+
+
+def test_health_unreadable_figures_are_null_not_zero_and_not_healthy(dk, monkeypatch):
+    import builtins
+    import shutil
+
+    def boom(path):
+        raise FileNotFoundError(path)
+    monkeypatch.setattr(shutil, "disk_usage", boom)
+    real_open = builtins.open
+
+    def no_proc(path, *a, **kw):
+        if str(path) == "/proc/uptime":
+            raise OSError("no /proc")
+        return real_open(path, *a, **kw)
+    monkeypatch.setattr(builtins, "open", no_proc)
+    body = _health(dk)
+    assert body["status"] == "unknown"
+    assert body["uptime_seconds"] is None
+    assert body["disk_total_gb"] is None and body["disk_used_gb"] is None and body["disk_percent"] is None
+
+
+def test_health_does_not_shell_out_to_df(dk, monkeypatch):
+    _fake_disk(monkeypatch, used=1, total=10)
+    _health(dk)
+    assert dk.exec.find("df") == []
+
+
 # ── GET /api/operations/runbook ──────────────────────────────────────────────
 
 def _runbook_text(api):
