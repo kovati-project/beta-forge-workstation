@@ -23,16 +23,47 @@ warn() {
     ((WARN++))
 }
 
-# MCP streamable-HTTP handshake: POST initialize to /mcp, expect a serverInfo.
-# mcp_init PORT [ADDR]. fetch and code-exec are published on the docker0
-# address only (MCP_BIND), and accept the host.docker.internal Host header.
-mcp_init() {
-    local addr="${2:-localhost}"
-    curl -sf -m 10 -X POST "http://$addr:$1/mcp"         -H "Host: $([ "$addr" = localhost ] && echo localhost || echo host.docker.internal):$1" \
-        -H 'Content-Type: application/json' \
-        -H 'Accept: application/json, text/event-stream' \
-        -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"validate-phase08","version":"1"}}}' \
-        | grep -q '"serverInfo"'
+INIT_BODY='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"validate-phase08","version":"1"}}}'
+
+# None of the MCP servers is published on the host and all of them need the
+# bearer token (#138, #164), so each check runs inside the container: the token
+# is in its environment, so it never shows up in this script's arguments or
+# output. mcp_auth_init CONTAINER PORT [node]: MCP initialize with the token
+# must succeed and without it must be refused with 401. The images have
+# python3, except mcp-browser (Playwright's image), which has node: pass "node".
+mcp_auth_init() {
+    if [[ "${3:-python}" == node ]]; then
+        docker exec -i "$1" node - "$2" "$INIT_BODY" <<'JS'
+const [port, body] = [Number(process.argv[2]), process.argv[3]];
+const post = async (token) => {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const r = await fetch(`http://localhost:${port}/mcp`, { method: 'POST', headers, body, signal: AbortSignal.timeout(10000) });
+  return [r.status, await r.text()];
+};
+(async () => {
+  const [ok, text] = await post(process.env.MCP_AUTH_TOKEN);
+  const [denied] = await post('');
+  process.exit(ok === 200 && text.includes('"serverInfo"') && denied === 401 ? 0 : 1);
+})().catch(() => process.exit(1));
+JS
+    else
+        docker exec -i "$1" python3 - "$2" "$INIT_BODY" <<'PY'
+import http.client, os, sys
+port, body = int(sys.argv[1]), sys.argv[2]
+def post(token):
+    h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if token:
+        h["Authorization"] = "Bearer " + token
+    c = http.client.HTTPConnection("localhost", port, timeout=10)
+    c.request("POST", "/mcp", body, h)
+    r = c.getresponse()
+    return r.status, r.read().decode()
+ok, text = post(os.environ["MCP_AUTH_TOKEN"])
+denied, _ = post("")
+sys.exit(0 if ok == 200 and '"serverInfo"' in text and denied == 401 else 1)
+PY
+    fi
 }
 
 echo "=== Phase 08 Validation ==="
@@ -41,11 +72,11 @@ echo ""
 # Services running
 check "n8n container running" "docker ps --filter name=n8n --filter status=running | grep -q n8n"
 check "n8n HTTP responding" "curl -sf http://localhost:5678/"
-check "MCP filesystem answers initialize on :3100/mcp" "mcp_init 3100"
-check "MCP fetch answers initialize on :3103/mcp" "mcp_init 3103 ${MCP_BIND:-172.17.0.1}"
-check "MCP browser answers initialize on :3101/mcp" "mcp_init 3101"
+check "MCP filesystem: initialize with the token works, without it 401 (3100, not published)" "mcp_auth_init mcp-filesystem 3100"
+check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
+check "MCP browser: initialize with the token works, without it 401 (3101, not published)" "mcp_auth_init mcp-browser 3101 node"
 if docker ps --format '{{.Names}}' | grep -qx mcp-code-exec; then
-    check "MCP code-exec answers initialize on :3102/mcp" "mcp_init 3102 ${MCP_BIND:-172.17.0.1}"
+    check "MCP code-exec: initialize with the token works, without it 401 (3102, not published)" "mcp_auth_init mcp-code-exec 3102"
 else
     echo "  - MCP code-exec disabled (compose profile code-exec), not checked"
 fi

@@ -124,3 +124,9 @@
     width: 100%;
   }
 }
+
+.loadout-error {
+  font-size: 11px;
+  color: var(--red, #ff5c5c);
+  word-break: break-word;
+}

@@ -16,7 +16,9 @@ RUN apt-get update \
  && useradd --uid 10002 --no-create-home --home-dir /scratch --shell /usr/sbin/nologin sandbox \
  && mkdir -m 0700 /scratch && chown sandbox:sandbox /scratch
 
-COPY launcher.py server.py sandbox.py /opt/code-exec/
+# Build context is docker/mcp (compose.agentic.yml): bearer_auth.py is shared
+# with mcp-fetch. server.py refuses to start without MCP_AUTH_TOKEN (#138).
+COPY code-exec/launcher.py code-exec/server.py code-exec/sandbox.py common/bearer_auth.py /opt/code-exec/
 
 # Starts as root on purpose: the launcher needs CAP_SETUID/CAP_SETGID to start
 # the server and the snippets under their own uids. Compose drops every other

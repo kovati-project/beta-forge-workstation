@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import { Btn } from './Btn';
+import { getStorageList } from '../utils/trainingAPI';
 import './TextLoRA1Dataset.css';
+
+const DATASET_DIR = '/data/training/text/formatted';
+
+// List items carry name/size/is_dir/modified, not a path.
+const filePath = (file) => `${DATASET_DIR}/${file.name}`;
 
 export function TextLoRA1Dataset({ onNext, initialValue }) {
   const [mode, setMode] = useState('browse');
@@ -18,34 +24,42 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
 
   const loadFiles = async () => {
     setLoading(true);
-    try {
-      const response = await fetch('/api/storage/list?path=/data/training/text/formatted');
-      if (response.ok) {
-        const data = await response.json();
-        setFiles(data.files || []);
-      }
-    } catch (err) {
-      setError('Failed to load files');
-    } finally {
-      setLoading(false);
+    setError(null);
+    const { files: list, error: listError } = await getStorageList(DATASET_DIR);
+    if (listError) {
+      setError(`Failed to load files: ${listError}`);
     }
+    setFiles(list.filter((f) => !f.is_dir));
+    setLoading(false);
   };
 
   const handleFileSelect = async (file) => {
-    setSelected(file.path);
+    const path = filePath(file);
+    setSelected(path);
     setError(null);
-    
-    // Fetch preview
+    // Drop the previous file's preview so a failed request can't leave stale
+    // lines on screen next to the newly selected row.
+    setPreview([]);
+
     try {
       const response = await fetch(
-        `/api/storage/preview?path=${encodeURIComponent(file.path)}&n=3`
+        `/api/storage/preview?path=${encodeURIComponent(path)}&n=3`
       );
-      if (response.ok) {
-        const data = await response.json();
-        setPreview(data.lines || []);
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+          const body = await response.json();
+          if (body && body.detail) detail = body.detail;
+        } catch {
+          // non-JSON error body; keep the status text
+        }
+        setError(`Failed to load preview: ${detail}`);
+        return;
       }
+      const data = await response.json();
+      setPreview(data.lines || []);
     } catch (err) {
-      setError('Failed to load preview');
+      setError(`Failed to load preview: ${err.message}`);
     }
   };
 
@@ -130,8 +144,8 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
               <tbody>
                 {files.map((file) => (
                   <tr
-                    key={file.path}
-                    className={`file-row ${selected === file.path ? 'selected' : ''}`}
+                    key={file.name}
+                    className={`file-row ${selected === filePath(file) ? 'selected' : ''}`}
                     onClick={() => handleFileSelect(file)}
                   >
                     <td>{file.name}</td>

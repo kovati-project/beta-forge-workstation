@@ -34,7 +34,6 @@ if not COMPOSE_DIR.exists():
 HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
-_rotation_lock = asyncio.Lock()
 
 
 class RotationError(Exception):
@@ -72,22 +71,28 @@ async def _set_role_password(container: str, user: str, db: str, role: str, valu
         stdin=sql)
 
 
-def _compose(compose_file: str) -> List[str]:
+def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
+    """`docker compose` prefix for one compose file. ``profile`` is for services
+    that sit behind a compose profile (config.SERVICE_PROFILES)."""
     cmd = ["docker", "compose", "--ansi", "never"]
     if HOST_COMPOSE_DIR:
         cmd += ["--project-directory", HOST_COMPOSE_DIR]
-    return cmd + ["--env-file", str(ENV_FILE), "-f", str(COMPOSE_DIR / compose_file)]
+    cmd += ["--env-file", str(ENV_FILE)]
+    if profile:
+        cmd += ["--profile", profile]
+    return cmd + ["-f", str(COMPOSE_DIR / compose_file)]
 
 
-async def _recreate_if_running(compose_file: str, service: str) -> Dict:
+async def _recreate_if_running(compose_file: str, service: str,
+                               profile: Optional[str] = None) -> Dict:
     """Recreate a running consumer so it picks up the new value. A stopped one is
     left stopped; it reads the new value whenever it is next started."""
-    rc, out = await _run(_compose(compose_file) + ["ps", "-q", "--status", "running", service])
+    rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
         return {"service": service, "status": "error", "detail": out[-500:]}
     if not out:
         return {"service": service, "status": "not running"}
-    rc, out = await _run(_compose(compose_file) + ["up", "-d", "--no-deps", "--force-recreate", service])
+    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service])
     if rc != 0:
         logger.error("recreate %s failed: %s", service, out[-500:])
         return {"service": service, "status": "error", "detail": out[-500:]}
@@ -139,6 +144,13 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
         set_env_values(ENV_FILE, {key: new})
     except Exception as e:
         msg = f"writing {ENV_FILE} failed: {e}"
+        try:
+            intact = read_env(ENV_FILE).get(key) == old
+        except Exception:
+            intact = False
+        if not intact:
+            msg += (f"; {ENV_FILE} could not be verified and may be damaged, check "
+                    f"{key} in it before restarting anything")
         for done in changed:
             if old is None or (await _set_role_password(*done, old))[0] != 0:
                 msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
@@ -157,12 +169,27 @@ def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
     return seen
 
 
-def _refuse_while_switching():
-    """A profile switch recreates containers; rotating mid-switch would race it."""
+def _main():
     import main  # late: main imports this package
-    if main.state["switching"]:
+    return main
+
+
+def _claim_rotation():
+    """Take the single switch/rotation slot, or refuse with 409.
+
+    A profile switch and a rotation both recreate containers, so they must not
+    overlap in either direction. The claim is atomic (no await between check and
+    set) and main._claim_switch() refuses while it is held, so a switch arriving
+    mid-rotation is rejected too. A second rotation is also refused rather than
+    queued: a queued one could otherwise start in the middle of a switch.
+    """
+    m = _main()
+    if m.state["switching"]:
         raise HTTPException(status_code=409,
                             detail="a profile switch is in progress; retry when it finishes")
+    if not m._claim_rotation():
+        raise HTTPException(status_code=409,
+                            detail="a secret rotation is already in progress; retry when it finishes")
 
 
 def _require_env_file():
@@ -195,14 +222,15 @@ async def rotate_secret(key: str) -> Dict:
     if spec["rotate"] is not None:
         raise HTTPException(status_code=409, detail=f"{key} cannot be rotated: {spec['rotate']}")
     _require_env_file()
-    _refuse_while_switching()
-
-    async with _rotation_lock:
+    _claim_rotation()
+    try:
         try:
             not_deployed = await _rotate_value(key, read_env(ENV_FILE))
         except RotationError as e:
             raise HTTPException(status_code=502, detail=str(e))
         services = [await _recreate_if_running(f, s) for f, s in _consumers([key])]
+    finally:
+        _main()._release_rotation()
 
     ok = all(s["status"] != "error" for s in services)
     return {
@@ -218,8 +246,8 @@ async def rotate_secret(key: str) -> Dict:
 async def rotate_all_secrets() -> Dict:
     """Rotate every rotatable platform-managed secret present in docker/.env."""
     _require_env_file()
-    _refuse_while_switching()
-    async with _rotation_lock:
+    _claim_rotation()
+    try:
         env = read_env(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
         for key, spec in MANAGED_SECRETS.items():
@@ -236,6 +264,8 @@ async def rotate_all_secrets() -> Dict:
             except RotationError as e:
                 failed.append({"key": key, "detail": str(e)})
         services = [await _recreate_if_running(f, s) for f, s in _consumers(rotated)]
+    finally:
+        _main()._release_rotation()
 
     ok = not failed and all(s["status"] != "error" for s in services)
     return {

@@ -121,6 +121,56 @@ scrape_configs:
           profile_gated: "true"
           gpus: "1"
 
+  - job_name: 'vllm-huihui'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui:8000']    # host port 8014 -> container 8000 (bf16, loadout inference-huihui-4gpu)
+        labels:
+          service: vllm-huihui
+          engine: vllm
+          profile_gated: "true"
+          gpus: "0,1,2,3"
+
+  - job_name: 'vllm-huihui-coder'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui-coder:8000']    # host port 8015 -> container 8000 (bf16, loadout inference-huihui-coder-4gpu)
+        labels:
+          service: vllm-huihui-coder
+          engine: vllm
+          profile_gated: "true"
+          gpus: "0,1,2,3"
+
+  # Block-FP8 copies of the two huihui models, loadout inference-huihui-fp8-dual
+  # (host ports 8004 base / 8005 Coder390; the bf16 services above moved to
+  # 8014/8015). Each runs on one NVLink pair. Scraped by container name on the
+  # compose network; the loadout lists both, so ProfileServiceDown covers them.
+  # Static targets are used instead of docker_sd_configs: Docker SD needs the
+  # docker socket mounted into prometheus, which is root-equivalent on the host.
+  - job_name: 'vllm-huihui-fp8'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui-fp8:8000']
+        labels:
+          service: vllm-huihui-fp8
+          engine: vllm
+          profile_gated: "true"
+          gpus: "1,2"
+
+  - job_name: 'vllm-huihui-coder-fp8'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui-coder-fp8:8000']
+        labels:
+          service: vllm-huihui-coder-fp8
+          engine: vllm
+          profile_gated: "true"
+          gpus: "0,3"
+
   # Not scraped: comfyui, open-webui. Their stock images serve no
   # Prometheus endpoint (/metrics is a 404 or the web UI's HTML; Open WebUI's
   # telemetry is OTLP push), so a job for them could never be UP and only kept
