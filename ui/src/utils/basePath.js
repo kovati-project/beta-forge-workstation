@@ -17,7 +17,7 @@ export function detectBasePath(baseURI) {
   try {
     // "." resolves to the page's directory: "/loadout/" for /loadout/ and /loadout/index.html
     return new URL('.', baseURI).pathname.replace(/\/+$/, '');
-  } catch (_) {
+  } catch {
     return '';
   }
 }

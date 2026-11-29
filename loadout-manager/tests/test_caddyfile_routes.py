@@ -205,19 +205,41 @@ def _bypass_matcher():
     path = re.search(r"^\t\tpath_regexp (\S+)$", body, re.M).group(1)
     hdr = re.search(r"^\t\theader_regexp Authorization (\S+)$", body, re.M)
     assert hdr, "the bypass must look at the Authorization header"
-    assert set(re.findall(r"^\t\t(\w+)", body, re.M)) == {"path_regexp", "header_regexp"}  # both, ANDed
-    return re.compile(path), re.compile(hdr.group(1))
+    # the raw (pre-cleaning) request URI must also pass a strict allowlist: no dot segments,
+    # percent-encoding, backslash, `//` or `;` can reach the exempt route
+    expr = re.search(r"^\t\texpression `\{http\.request\.orig_uri\}\.matches\(r\"([^\"]+)\"\)`$", body, re.M)
+    assert expr, "the bypass must also match the raw request URI (orig_uri), not only the cleaned path"
+    assert set(re.findall(r"^\t\t(\w+)", body, re.M)) == {"path_regexp", "header_regexp", "expression"}  # all ANDed
+    return re.compile(path), re.compile(hdr.group(1)), re.compile(expr.group(1))
 
 
 def _exempt(path, authorization):
-    path_re, auth_re = _bypass_matcher()
-    return bool(path_re.search(path)) and authorization is not None and bool(auth_re.search(authorization))
+    path_re, auth_re, raw_re = _bypass_matcher()
+    return (bool(path_re.search(path.split("?")[0])) and authorization is not None
+            and bool(auth_re.search(authorization)) and bool(raw_re.search(path)))
 
 
 @pytest.mark.parametrize("path", ["/v1", "/v1/", "/v1/chat-messages", "/v1/datasets/abc/documents"])
 @pytest.mark.parametrize("auth", ["Bearer app-abc", "bearer app-abc", "BEARER  app-abc", "Bearer\tapp-abc"])
 def test_dify_keyed_v1_requests_skip_forward_auth(path, auth):
     assert _exempt(path, auth)
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/../console/api/setup", "/v1/%2e%2e/console", "/v1/%2E%2E/console", "/v1/..%2fconsole",
+    "/v1%2f..%2fconsole", "/v1/./../console", "/v1//../console", "/v1/.%2e/console",
+    "/v1/a/..%5cconsole", "/v1/a\\..\\console", "/v1/%252e%252e/x", "/v1/a;/../console",
+    "//v1/x", "/v1//x", "/V1/x", "/v1/%2fconsole", "/v1/x/..", "/v1/..",
+])
+def test_dify_bypass_rejects_traversal_and_encoded_variants(path):
+    # (the real-Caddy behaviour is checked in test_caddy_dify_routes.py)
+    assert not _exempt(path, "Bearer app-abc"), path
+
+
+@pytest.mark.parametrize("path", ["/v1/x/", "/v1/x?next=../..", "/v1/datasets/0a1b2c3d-4e5f-6789-abcd-ef0123456789/documents",
+                                  "/v1/files/report.v2.pdf", "/v1/workflows/run?x=%2e%2e"])
+def test_dify_bypass_still_covers_real_service_api_paths(path):
+    assert _exempt(path, "Bearer app-abc")
 
 
 @pytest.mark.parametrize("path,auth", [

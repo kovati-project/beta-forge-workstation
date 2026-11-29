@@ -64,7 +64,7 @@ def test_incompatible_activation_is_refused_and_starts_nothing(lm, active, targe
     lm.make_active(active)
     r = lm.activate(target)
     assert is_4xx(r), f"{target} was accepted while {active} is active"
-    assert lm.docker.calls == []
+    assert lm.docker.writes == []
     assert lm.state["active_profile"] == active
 
 
@@ -198,6 +198,6 @@ def test_idle_is_reachable_when_the_active_profile_was_removed_from_yaml(lm):
     lm.main.state.update(active_profile="retired-profile",
                          running_services=["old-svc"], switching=False)
     assert lm.activate("training-lora-image").status_code == 409
-    assert lm.docker.calls == []
+    assert lm.docker.writes == []
     assert lm.activate("idle").status_code == 200
     assert lm.state["active_profile"] == "idle"

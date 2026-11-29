@@ -8,28 +8,33 @@ upgraded to hashes the first time they are read.
 verify_api_key() checks a presented key and records its use. api/access.py
 calls it when LOADOUT_REQUIRE_AUTH is on (#102).
 
-A key can carry a ``scope`` label (the UI's API Keys page sends one). It is
-recorded and listed, not enforced: every valid key is an operator credential
-with the same access. POST /keys/bootstrap creates the first key when none
-exist and the caller is on loopback (FR-02), so turning enforcement on never
-requires an existing credential.
+A key carries a ``scope`` (the UI's API Keys page sends one) and the scope is
+enforced by api/access.py: ``admin`` (or no scope, which is what every key
+created before scopes existed has) is a full operator credential; every other
+scope is read-only on the Loadout API, see ACCESS_FOR_SCOPE below.
+POST /keys/bootstrap creates the first key when none exist and the caller is on
+loopback (FR-02), so turning enforcement on never requires an existing
+credential.
 """
 
 import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # /data/loadout-manager is the volume compose.loadout.yml persists; the old
 # default (/data/config) was inside the container and lost on every recreate.
@@ -38,6 +43,37 @@ KEYS_FILE = os.getenv("API_KEYS_FILE", "/data/loadout-manager/api_keys.json")
 KEY_PREFIX = "nk_"
 DISPLAY_PREFIX_LEN = 10          # "nk_" + 7 characters, enough to tell keys apart
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+# ── Scopes ───────────────────────────────────────────────────────────────────
+# What a key may do on the Loadout Manager API (enforced in api/access.py).
+#   admin      full operator access: every route, including /api/keys, /api/secrets,
+#              /api/config. Also what a key with NO scope gets: all keys created
+#              before scopes were enforced have none, so they keep working.
+#   read-only  GET/HEAD on non-admin routes only. Any write, and every admin
+#              route (even a GET, e.g. /api/secrets), is refused with 403.
+# The four inference scopes are the labels the UI's API Keys page offers. They
+# name an inference target, not a management right, so on this API they are
+# read-only: a key handed to an application that talks to a model must not be
+# able to stop the GPU stack, mint keys or delete files. (The model servers
+# themselves do not look at these labels.)
+ACCESS_ADMIN = "admin"
+ACCESS_READ_ONLY = "read-only"
+INFERENCE_SCOPES = ("all-inference", "vllm-4gpu", "vllm-embed", "vllm-pair-a")
+ACCESS_FOR_SCOPE = {
+    ACCESS_ADMIN: ACCESS_ADMIN,
+    ACCESS_READ_ONLY: ACCESS_READ_ONLY,
+    **{scope: ACCESS_READ_ONLY for scope in INFERENCE_SCOPES},
+}
+
+
+def access_for_scope(scope: Optional[str]) -> str:
+    """"admin" or "read-only" for a stored scope label.
+
+    No scope is admin (legacy keys). A label this code does not know, which
+    only a hand-edited store can contain, fails closed to read-only."""
+    if not scope:
+        return ACCESS_ADMIN
+    return ACCESS_FOR_SCOPE.get(scope, ACCESS_READ_ONLY)
 
 # The store is one JSON file that every operation reads, changes and replaces
 # whole. Without mutual exclusion two overlapping operations (a generate and a
@@ -48,6 +84,22 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 # It is a plain Lock, so _load_keys/_save_keys must never take it themselves:
 # callers do, once, around the whole read-modify-write.
 _STORE_LOCK = threading.Lock()
+
+# verify_api_key records last_used at most once per key per this many seconds,
+# so a busy client does not rewrite the whole store on every request. The
+# throttle is in memory (a restart just allows one more write), keyed by key
+# (store path, hash) so a deleted-and-recreated name is not suppressed.
+def _touch_interval() -> float:
+    raw = os.getenv("API_KEYS_TOUCH_INTERVAL", "60")
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning("Ignoring invalid API_KEYS_TOUCH_INTERVAL=%r; using 60", raw)
+        return 60.0
+
+
+TOUCH_INTERVAL_SECONDS = _touch_interval()
+_LAST_TOUCH: Dict[tuple, float] = {}
 
 
 def _hash(key: str) -> str:
@@ -74,8 +126,27 @@ def _load_keys() -> Dict:
             meta.setdefault("prefix", raw[:DISPLAY_PREFIX_LEN])
             upgraded = True
     if upgraded:
-        _save_keys(store)
+        try:
+            _save_keys(store)
+        except OSError as e:     # the in-memory upgrade still verifies; retry next read
+            logger.warning("Could not persist API key store upgrade: %s", e)
     return store
+
+
+def _store_file_unreadable() -> bool:
+    """True when the key file exists with content that _load_keys cannot use.
+
+    _load_keys reads such a file as "no keys"; a missing or empty file is a
+    normal fresh install and is not reported."""
+    try:
+        if os.path.getsize(KEYS_FILE) == 0:
+            return False
+        with open(KEYS_FILE, "r") as f:
+            return not isinstance(json.load(f), dict)
+    except FileNotFoundError:
+        return False
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return True
 
 
 def _save_keys(store: Dict) -> None:
@@ -102,8 +173,10 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
-    """Name of the key matching ``presented``, or None. Updates last_used."""
+def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, str]]:
+    """(name, access) of the key matching ``presented``, or None. Updates last_used.
+
+    ``access`` is "admin" or "read-only" (access_for_scope of the stored scope)."""
     if not presented or not presented.startswith(KEY_PREFIX):
         return None
     digest = _hash(presented)
@@ -112,10 +185,26 @@ def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
         for name, meta in store.items():
             if hmac.compare_digest(meta.get("hash", ""), digest):
                 if touch:
-                    meta["last_used"] = _now_iso()
-                    _save_keys(store)
-                return name
+                    now = time.monotonic()
+                    slot = (KEYS_FILE, digest)
+                    last = _LAST_TOUCH.get(slot)
+                    if last is None or now - last >= TOUCH_INTERVAL_SECONDS:
+                        meta["last_used"] = _now_iso()
+                        try:
+                            _save_keys(store)
+                            _LAST_TOUCH[slot] = now
+                        except OSError as e:     # a valid key must not 500 on a read-only volume
+                            # Throttle the retry (and the warning) like a success.
+                            _LAST_TOUCH[slot] = now
+                            logger.warning("Could not record last_used for API key %r: %s", name, e)
+                return name, access_for_scope(meta.get("scope"))
     return None
+
+
+def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
+    """Name of the key matching ``presented``, or None. Updates last_used."""
+    found = lookup_api_key(presented, touch)
+    return found[0] if found else None
 
 
 @router.get("/keys")
@@ -129,6 +218,7 @@ async def list_api_keys() -> Dict:
             "created": meta.get("created", "unknown"),
             "last_used": meta.get("last_used"),
             "scope": meta.get("scope"),
+            "access": access_for_scope(meta.get("scope")),
             "prefix": meta.get("prefix", "") + "...",
         }
         for name, meta in store.items()
@@ -144,11 +234,14 @@ def _validate_name(name: str) -> None:
 
 
 def _validate_scope(scope: Optional[str]) -> Optional[str]:
+    """None (full access) or one of ACCESS_FOR_SCOPE. Unknown labels are refused:
+    a typo must not silently produce an admin key, or a key that can do nothing."""
     scope = (scope or "").strip() or None
-    if scope is not None and not NAME_RE.match(scope):
+    if scope is not None and scope not in ACCESS_FOR_SCOPE:
         raise HTTPException(
             status_code=400,
-            detail="Key scope must be 1-64 characters: letters, digits, '.', '_' or '-'")
+            detail=f"Unknown key scope {scope!r}. Valid scopes: {', '.join(ACCESS_FOR_SCOPE)}. "
+                   "Leave it out for an admin key.")
     return scope
 
 
@@ -166,12 +259,20 @@ def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = Fal
         if only_if_empty and store:
             raise HTTPException(status_code=409, detail="API keys already exist; "
                                 "bootstrap is only available while there are none")
+        if only_if_empty and _store_file_unreadable():
+            # _load_keys reads a corrupt or unreadable file as "no keys". Writing
+            # over it would destroy keys that may still be recoverable, and would
+            # let bootstrap replace an existing credential store.
+            raise HTTPException(
+                status_code=409, detail=f"{KEYS_FILE} exists but holds no readable keys; "
+                "refusing to overwrite it. Inspect or remove the file on the host, then retry.")
         if name in store:
             raise HTTPException(status_code=409, detail=f"Key name '{name}' already exists")
         store[name] = {"hash": _hash(key), "prefix": key[:DISPLAY_PREFIX_LEN],
                        "created": created, "last_used": None, "scope": scope}
         _save_keys(store)
-    return {"name": name, "key": key, "created": created, "scope": scope}
+    return {"name": name, "key": key, "created": created, "scope": scope,
+            "access": access_for_scope(scope)}
 
 
 def key_count() -> int:

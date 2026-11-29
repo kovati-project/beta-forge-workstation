@@ -43,12 +43,23 @@ loadout, n8n, Jupyter and Dify; `reverse_proxy` upgrades connections by itself.
 
 `/v1` is Dify's service API: programs call it with an app or dataset API key as
 `Authorization: Bearer <key>` and have no Authentik session, so forward auth used to
-lock them out. A request now skips forward auth when **both** hold:
+lock them out. A request now skips forward auth when **all three** hold:
 
 * the path is `/v1` or under `/v1/` (case-sensitive; Caddy cleans `..` and `%2e` first, so
-  `/v1/../console/api/...` is not `/v1`), and
+  `/v1/../console/api/...` is not `/v1`),
+* the request as the client sent it (`{http.request.orig_uri}`, before Caddy's cleaning)
+  is a plain path: every segment made of letters, digits, `_`, `-` and inner dots, no
+  `..`/`.` segment, no `%` escape, no backslash, `;` or `//`. This is the guard against
+  path confusion between Caddy and `dify-api`: a request like `/v1/x%2f..%2fconsole`,
+  `/v1/a/..%5cconsole` or `//v1/x` is not exempt, so it goes through forward auth and gets
+  a login redirect/401 without a session, whatever `dify-api` would have made of it. Dify's
+  service API paths (`/v1/chat-messages`, `/v1/datasets/<uuid>/documents`, ...) never need
+  an escape. The query string is not restricted, and
 * it carries `Authorization: Bearer <something>` (scheme case-insensitive, any blanks
   between, the same shape Dify's own parser accepts).
+
+`loadout-manager/tests/test_caddy_dify_routes.py` runs the real site block under a real Caddy
+(CI job `caddy / routes`) and sends these raw paths.
 
 Why that is safe: `dify-api` validates the key itself (an app key for the app endpoints, a
 dataset key for the dataset/knowledge ones); a made-up or revoked key gets `401` from Dify, so

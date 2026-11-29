@@ -108,3 +108,36 @@ def read_gpu_telemetry() -> Dict:
 
     _log_gpu_telemetry(None)
     return {"available": True, "gpus": gpus, "error": None}
+
+
+def process_vram_gb(gpu_index: int, pid: int) -> Optional[float]:
+    """GiB of VRAM the process `pid` (a HOST pid, e.g. docker's State.Pid) holds
+    on GPU `gpu_index`, from NVML's per-process list; None when it cannot be
+    told: NVML unavailable, the pid is not listed (the driver reports host pids,
+    but a container without pid=host can see a list it cannot match), or the
+    driver does not expose per-process memory. None means "unknown", never 0.
+    Blocking; call from a worker thread."""
+    try:
+        pynvml.nvmlInit()
+    except Exception:
+        return None
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(int(gpu_index))
+        found = []
+        for query in ("nvmlDeviceGetComputeRunningProcesses", "nvmlDeviceGetGraphicsRunningProcesses"):
+            fn = getattr(pynvml, query, None)
+            if fn is None:
+                continue
+            for proc in fn(handle):
+                if getattr(proc, "pid", None) == pid and isinstance(getattr(proc, "usedGpuMemory", None), int):
+                    found.append(proc.usedGpuMemory)
+        if not found:
+            return None
+        return round(max(found) / 1024**3, 2)
+    except Exception:
+        return None
+    finally:
+        try:
+            pynvml.nvmlShutdown()
+        except Exception:
+            pass

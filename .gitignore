@@ -29,6 +29,8 @@ yarn-error.log*
 .env
 configs/postgres/init.sql
 configs/postgres/.init.sql.*
+# Copies of docker/.env made by init-secrets.sh, reset-secrets.sh and the n8n key cleanup
+.env.bak-*
 configs/searxng/settings.yml
 
 # UI build output - built on the host by scripts/deploy-ui.sh (keep the dir via .gitkeep)
@@ -37,3 +39,6 @@ loadout-manager/static/*
 
 # Deploy stamp written by sync-and-deploy.ps1 (removed after each sync)
 scripts/.deployed-commit
+
+# Last commit update.sh applied without failures (retry state)
+scripts/.last-applied-commit

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 // GET /loadouts returns a dict keyed by profile name (no `profiles` wrapper).
 // ProfileGrid/ProfileCard expect an array with `name` on each entry, and read
@@ -19,22 +19,22 @@ export function useLoadouts() {
   const [error, setError] = useState(null);
   const intervalRef = useRef(null);
 
-  useEffect(() => {
-    const pollLoadouts = async () => {
-      try {
-        const response = await fetch('/loadouts');
-        if (response.ok) {
-          const data = await response.json();
-          setProfiles(normalizeLoadouts(data));
-          setError(null);
-        } else {
-          setError('Failed to load profiles');
-        }
-      } catch (err) {
+  const pollLoadouts = useCallback(async () => {
+    try {
+      const response = await fetch('/loadouts');
+      if (response.ok) {
+        const data = await response.json();
+        setProfiles(normalizeLoadouts(data));
+        setError(null);
+      } else {
         setError('Failed to load profiles');
       }
-    };
+    } catch {
+      setError('Failed to load profiles');
+    }
+  }, []);
 
+  useEffect(() => {
     // Initial poll
     pollLoadouts();
 
@@ -46,7 +46,7 @@ export function useLoadouts() {
         clearInterval(intervalRef.current);
       }
     };
-  }, []);
+  }, [pollLoadouts]);
 
-  return { profiles, error };
+  return { profiles, error, refresh: pollLoadouts };
 }

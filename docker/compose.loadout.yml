@@ -26,10 +26,21 @@ services:
         bind:
           create_host_path: false
       - ../loadout-manager:/app:ro
+      # Alertmanager routing (PATCH /api/operations/alert-routing, api/operations.py).
+      # Read-write on this one directory only, not on configs/. A directory, not
+      # the single file: the API replaces the file by rename so a reader never sees
+      # a half-written config, and a rename cannot cross a single-file bind mount.
+      # compose.monitoring.yml mounts the same directory into Alertmanager for the
+      # same reason (a file mount would keep pointing at the old inode).
+      - ../configs/prometheus:/configs/prometheus
       # Models tab: scan /data/models and /data/checkpoints for models already on
       # disk (read-only); /data/models/vllm stays writable for downloads/slots.
       - /data/models:/data/models:ro
       - /data/checkpoints:/data/checkpoints:ro
+      # Datasets tab file manager (DELETE /api/storage/file; allowlist is datasets/
+      # and outputs/ in api/storage.py): read-write. checkpoints stays read-only.
+      - /data/datasets:/data/datasets
+      - /data/outputs:/data/outputs
       - /data/models/vllm:/data/models/vllm
       # persisted active-profile state (LOADOUT_STATE_PATH default); lost on recreate without this
       - /data/loadout-manager:/data/loadout-manager
@@ -44,8 +55,29 @@ services:
       # Alertmanager by container name over ai-workstation (GET /api/alerts);
       # Alertmanager posts back to http://loadout-manager:8800/api/alerts/webhook.
       - ALERTMANAGER_URL=http://alertmanager:9093
-      # browser-facing address shown in API responses (OAuth redirect URIs, runbook)
-      - WORKSTATION_HOST=${WORKSTATION_HOST:-10.10.10.2}
+      # Off-box alert notifications (api/notify.py); every channel is off while its
+      # variables are empty. Secrets come from docker/.env or a *_FILE path.
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+      - ALERT_WEBHOOK_URL_FILE=${ALERT_WEBHOOK_URL_FILE:-}
+      - ALERT_WEBHOOK_BEARER_TOKEN=${ALERT_WEBHOOK_BEARER_TOKEN:-}
+      - ALERT_WEBHOOK_BEARER_TOKEN_FILE=${ALERT_WEBHOOK_BEARER_TOKEN_FILE:-}
+      - ALERT_WEBHOOK_BASIC_USER=${ALERT_WEBHOOK_BASIC_USER:-}
+      - ALERT_WEBHOOK_BASIC_PASSWORD=${ALERT_WEBHOOK_BASIC_PASSWORD:-}
+      - ALERT_WEBHOOK_BASIC_PASSWORD_FILE=${ALERT_WEBHOOK_BASIC_PASSWORD_FILE:-}
+      - ALERT_WEBHOOK_FORMAT=${ALERT_WEBHOOK_FORMAT:-}
+      - ALERT_EMAIL_TO=${ALERT_EMAIL_TO:-}
+      - ALERT_SMTP_HOST=${ALERT_SMTP_HOST:-}
+      - ALERT_SMTP_PORT=${ALERT_SMTP_PORT:-}
+      - ALERT_SMTP_SECURITY=${ALERT_SMTP_SECURITY:-}
+      - ALERT_SMTP_USER=${ALERT_SMTP_USER:-}
+      - ALERT_SMTP_PASSWORD=${ALERT_SMTP_PASSWORD:-}
+      - ALERT_SMTP_PASSWORD_FILE=${ALERT_SMTP_PASSWORD_FILE:-}
+      - ALERT_EMAIL_FROM=${ALERT_EMAIL_FROM:-}
+      - ALERT_NOTIFY_MIN_SEVERITY=${ALERT_NOTIFY_MIN_SEVERITY:-}
+      - ALERT_NOTIFY_RESOLVED=${ALERT_NOTIFY_RESOLVED:-}
+      # browser-facing address shown in the runbook. No default: unset shows a
+      # <WORKSTATION_HOST> placeholder rather than an address nobody chose (#124).
+      - WORKSTATION_HOST=${WORKSTATION_HOST:-}
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       # Admin panel (api/admin.py). Authentik is on the ai-auth network, so it
@@ -53,18 +85,34 @@ services:
       # API token created in Authentik (Directory -> Tokens, intent "API").
       - AUTHENTIK_URL=${AUTHENTIK_URL:-http://host.docker.internal:9080}
       - AUTHENTIK_TOKEN=${AUTHENTIK_TOKEN:-}
+      # Authentik superuser group that POST /api/auth/users/{id}/promote adds
+      # users to (api/auth.py). Authentik's built-in admin group by default.
+      - AUTHENTIK_ADMIN_GROUP=${AUTHENTIK_ADMIN_GROUP:-authentik Admins}
+      # api/traces.py. In-network address (container name, internal port), NOT
+      # ${LANGFUSE_URL}: in docker/.env that is the browser-facing URL (NEXTAUTH_URL).
+      # Keys: Langfuse UI -> project settings -> API keys (see docker/.env.example).
+      # The API re-reads the keys from docker/.env on each request, so saving them
+      # on the Settings page needs no recreate. Unset keys make GET /api/traces
+      # answer {"available": false, "reason": ...}.
+      - LANGFUSE_URL=http://langfuse:3000
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000
       # because this container was only on ai-loadout; with #82 it is also on
       # ai-workstation (where compose.voice.yml runs), so it reaches the voice
       # services by container name and container port, like #87 does for Qdrant etc.
       - WHISPER_URL=http://whisper:8000
+      # GPU the whisper container is pinned to (compose.voice.yml); only used to
+      # report whisper-stt's GPU. Must equal the value compose.voice.yml sees.
+      - WHISPER_GPU=${WHISPER_GPU:-2}
       - PIPER_URL=http://piper-openai:8000
-      # MCP servers (compose.agentic.yml) are on the ai-workstation network;
-      # reach them through their published ports on the host.
-      # Integration note: kept as #93 chose. api/mcp.py builds every server URL
-      # from one MCP_HOST plus a per-server port, so container names (mcp-fetch,
-      # mcp-browser, ...) would need a code change there; no other PR reaches MCP.
-      - MCP_HOST=host.docker.internal
+      # MCP servers (compose.agentic.yml) are on the ai-workstation network, so
+      # they are reached by container name ({name} = filesystem, browser,
+      # code-exec, fetch; api/mcp.py). mcp-fetch and mcp-code-exec are not
+      # published on the host (#138). They also need MCP_AUTH_TOKEN, which
+      # api/mcp.py reads from the mounted docker/.env on each probe, so a
+      # rotation does not require recreating this container.
+      - MCP_HOST=mcp-{name}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     deploy:
@@ -75,10 +123,18 @@ services:
               count: all
               capabilities: [gpu]
     networks:
-      - ai-loadout
+      ai-loadout:
+        # Caddy proxies to this name (configs/caddy/Caddyfile.security), never to
+        # "loadout-manager": that name exists on both networks, and which address
+        # Docker's DNS returns to a container on both is not guaranteed. The
+        # ai-workstation address would not be Caddy's trusted source (api/access.py
+        # trusts only CADDY_LOADOUT_IP), so every forward-auth request would get
+        # 401. An alias registered on ai-loadout only has exactly one address.
+        aliases:
+          - loadout-manager-caddy
       # shared with compose.monitoring.yml so Alertmanager can reach the
       # alert webhook by container name (configs/prometheus/alertmanager.yml)
-      - ai-workstation
+      ai-workstation:
 
 networks:
   ai-loadout:

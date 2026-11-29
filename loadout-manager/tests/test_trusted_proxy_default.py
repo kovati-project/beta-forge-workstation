@@ -127,7 +127,21 @@ def test_every_service_on_ai_loadout_other_than_caddy_is_unpinned():
     """Only Caddy may hold a fixed address there; loadout-manager's is automatic."""
     doc = yaml.safe_load((REPO / "docker" / "compose.loadout.yml").read_text(encoding="utf-8"))
     nets = doc["services"]["loadout-manager"]["networks"]
-    assert nets == ["ai-loadout", "ai-workstation"]
+    assert set(nets) == {"ai-loadout", "ai-workstation"}
+    assert not any(isinstance(v, dict) and "ipv4_address" in v for v in nets.values())
+
+
+def test_caddy_reaches_loadout_manager_only_over_ai_loadout():
+    """loadout-manager is on two networks; Caddy must use a name that exists on
+    ai-loadout alone, or it may arrive from an address the API does not trust
+    and every signed-in user gets 401."""
+    doc = yaml.safe_load((REPO / "docker" / "compose.loadout.yml").read_text(encoding="utf-8"))
+    nets = doc["services"]["loadout-manager"]["networks"]
+    alias = nets["ai-loadout"]["aliases"][0]
+    assert alias != "loadout-manager" and not (nets["ai-workstation"] or {}).get("aliases")
+    caddyfile = (REPO / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
+    assert f"reverse_proxy {alias}:8800" in caddyfile
+    assert not re.search(r"reverse_proxy\s+loadout-manager:", caddyfile)
 
 
 def test_env_example_documents_the_trio():

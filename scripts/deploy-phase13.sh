@@ -10,13 +10,19 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 
+# Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
+# deploy-all.sh, systemd and by hand from anywhere (#134).
+ENV_FILE="$REPO_ROOT/docker/.env"
+AUTH_COMPOSE="$REPO_ROOT/docker/compose.auth.yml"
+CADDY_COMPOSE="$REPO_ROOT/docker/compose.caddy.yml"
+
 echo "=== Phase 13: Security Hardening ==="
 echo ""
 
 # Verify dependencies
 echo "Checking dependencies..."
 
-if [[ ! -f "docker/.env" ]]; then
+if [[ ! -f "$ENV_FILE" ]]; then
     echo "ERROR: docker/.env not found — run init-secrets.sh first"
     exit 1
 fi
@@ -31,7 +37,7 @@ echo "✓ Authentik directories created"
 echo ""
 
 # Verify compose files exist
-if [ ! -f "docker/compose.auth.yml" ]; then
+if [ ! -f "$AUTH_COMPOSE" ]; then
     echo "ERROR: docker/compose.auth.yml not found"
     exit 1
 fi
@@ -43,7 +49,7 @@ echo "Starting Authentik Identity Provider..."
 for _c in authentik authentik-worker authentik-postgres authentik-redis; do
     remove_orphan "$_c" ai-auth-stack
 done
-docker compose -f docker/compose.auth.yml up -d
+docker compose -f "$AUTH_COMPOSE" up -d
 echo "✓ Authentik services starting"
 echo ""
 
@@ -131,23 +137,30 @@ if [ -f "$CADDY_SRC" ]; then
     # Start (or refresh) Caddy. compose.caddy.yml joins the ai-auth network that
     # the Authentik stack above just created. Non-fatal: Authentik is the core of
     # this phase and a 80/443 port clash should not abort the deploy.
-    if [ -f "docker/compose.caddy.yml" ]; then
+    if [ -f "$CADDY_COMPOSE" ]; then
         CADDY_WAS_RUNNING=""
         if docker ps --format '{{.Names}}' | grep -qx "caddy"; then
             CADDY_WAS_RUNNING=1
         fi
-        remove_orphan caddy ai-caddy
-        if docker compose -f docker/compose.caddy.yml up -d; then
-            echo "✓ Caddy started"
-            if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then
-                if docker exec caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
-                    echo "✓ Caddy configuration reloaded"
-                else
-                    echo "⚠ Caddy reload failed — run: docker restart caddy"
+        # Non-fatal like the rest of this step: a running `caddy` from another
+        # compose project is reported (remove_orphan explains it) and left alone,
+        # instead of aborting the phase under `set -e` after Authentik started.
+        if remove_orphan caddy ai-caddy; then
+            if docker compose -f "$CADDY_COMPOSE" up -d; then
+                echo "✓ Caddy started"
+                if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then
+                    if docker exec caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
+                        echo "✓ Caddy configuration reloaded"
+                    else
+                        echo "⚠ Caddy reload failed — run: docker restart caddy"
+                    fi
                 fi
+            else
+                echo "⚠ Caddy failed to start — check: docker logs caddy"
             fi
         else
-            echo "⚠ Caddy failed to start — check: docker logs caddy"
+            echo "⚠ Caddy not (re)started: a running container named caddy belongs to another compose project (see above)."
+            echo "  Stop it yourself and re-run, or REMOVE_ORPHAN_FORCE=1 bash scripts/deploy-phase13.sh to replace it."
         fi
     else
         echo "NOTE: docker/compose.caddy.yml not found — Caddyfile deployed but Caddy not started"

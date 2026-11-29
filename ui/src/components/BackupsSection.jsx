@@ -6,6 +6,7 @@ import {
   runBackupNow,
   deleteBackup,
 } from '../utils/settingsAPI';
+import { Unavailable } from './Unavailable';
 import './BackupsSection.css';
 
 export function BackupsSection({ isAppliance }) {
@@ -24,7 +25,7 @@ export function BackupsSection({ isAppliance }) {
       const hist = await getBackupHistory();
       setConfig(cfg);
       setHistory(hist.backups || []);
-      setTempSchedule(cfg.schedule || '0 6 * * *');
+      setTempSchedule(cfg.schedule || '');
       setLoading(false);
     };
     loadData();
@@ -95,8 +96,12 @@ export function BackupsSection({ isAppliance }) {
     return <div className="backups-section loading">Loading backup config...</div>;
   }
 
-  if (!config) {
-    return <div className="backups-section empty">No backup config</div>;
+  if (!config || config.unavailable) {
+    return (
+      <div className="backups-section">
+        <Unavailable what="backup config" reason={config?.unavailable || 'no data returned'} />
+      </div>
+    );
   }
 
   return (
@@ -142,7 +147,10 @@ export function BackupsSection({ isAppliance }) {
             </div>
           ) : (
             <div className="schedule-view">
-              <code>{config.schedule}</code>
+              <code>{config.schedule || 'unknown'}</code>
+              {config.timer && config.timer !== 'unknown' && (
+                <span className="value"> · timer {config.timer}{config.timer_enabled ? ` (${config.timer_enabled})` : ''}</span>
+              )}
               {config.schedule_source && (
                 <span className="value"> · {config.schedule_source}</span>
               )}

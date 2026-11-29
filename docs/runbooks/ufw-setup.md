@@ -17,6 +17,11 @@
    and tested offline against stubs). Treat the first `--apply` as a change window:
    keep a second SSH session and, if possible, console/BMC access open.
 
+4. **Audit and access model.** `scripts/setup-ufw.sh --check [--allow-from CIDR]`
+   is a read-only report (UFW state, expected rules, every port published in
+   `docker/compose.*.yml`). The current direct-LAN access model and its known
+   debt are in [../security/access-model.md](../security/access-model.md).
+
 ## Prerequisites
 
 - `ufw` installed (`sudo apt install ufw`); the script will not install it.

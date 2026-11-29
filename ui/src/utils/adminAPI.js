@@ -3,22 +3,37 @@
  * Wrapper for Authentik and security management endpoints
  */
 
+import { errorDetail } from './apiErrors';
+
 export const adminAPI = {
+  // GET /api/admin/status answers 200 {authentik: 'ready'} or 503 with
+  // detail {authentik: 'unreachable' | 'not_ready' | 'token_not_configured',
+  // message, url}. The 503 detail is returned (not thrown) so the panel can say
+  // which of the three it is; anything else is an error with the API's message.
   async getStatus() {
     const res = await fetch('/api/admin/status');
-    if (!res.ok) throw new Error(`Status: ${res.status}`);
-    return res.json();
+    if (res.ok) return res.json();
+    const body = await res.json().catch(() => null);
+    const detail = body?.detail;
+    if (res.status === 503 && detail && typeof detail === 'object' && detail.authentik) {
+      return detail;
+    }
+    throw new Error(
+      typeof detail === 'string' ? detail : `Admin status: HTTP ${res.status}`
+    );
   },
 
+  // GET /api/admin/users and /groups answer 200 {available: false, reason, users: []}
+  // when there is no Authentik token; a failure (401 with enforcement on, 502) throws.
   async listUsers() {
     const res = await fetch('/api/admin/users');
-    if (!res.ok) throw new Error(`Users: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Users: HTTP ${res.status}`));
     return res.json();
   },
 
   async listGroups() {
     const res = await fetch('/api/admin/groups');
-    if (!res.ok) throw new Error(`Groups: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Groups: HTTP ${res.status}`));
     return res.json();
   },
 
@@ -29,8 +44,7 @@ export const adminAPI = {
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Create user: ${res.status}`);
+      throw new Error(await errorDetail(res, `Create user: ${res.status}`));
     }
     return res.json();
   },
@@ -42,8 +56,7 @@ export const adminAPI = {
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Update user: ${res.status}`);
+      throw new Error(await errorDetail(res, `Update user: ${res.status}`));
     }
     return res.json();
   },
@@ -51,42 +64,40 @@ export const adminAPI = {
   async deleteUser(userId) {
     const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Delete user: ${res.status}`);
+      throw new Error(await errorDetail(res, `Delete user: ${res.status}`));
     }
     return res.json();
   },
 
   async listOAuth2Apps() {
     const res = await fetch('/api/admin/oauth2-apps');
-    if (!res.ok) throw new Error(`OAuth2 apps: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `OAuth2 apps: ${res.status}`));
     return res.json();
   },
 
   async getSecurityPolicies() {
     const res = await fetch('/api/admin/security-policies');
-    if (!res.ok) throw new Error(`Policies: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Policies: ${res.status}`));
     return res.json();
   },
 
   async getAuthLogs(limit = 50) {
     const res = await fetch(`/api/admin/auth-logs?limit=${limit}`);
-    if (!res.ok) throw new Error(`Logs: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Logs: ${res.status}`));
     return res.json();
   },
 
   // API Key management
   async listKeys() {
     const res = await fetch('/api/keys');
-    if (!res.ok) throw new Error(`Keys: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `API keys: HTTP ${res.status}`));
     return res.json();
   },
 
   async generateKey(name) {
     const res = await fetch(`/api/keys/generate?name=${encodeURIComponent(name)}`, { method: 'POST' });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Generate key: ${res.status}`);
+      throw new Error(await errorDetail(res, `Generate key: ${res.status}`));
     }
     return res.json();
   },
@@ -94,8 +105,7 @@ export const adminAPI = {
   async deleteKey(name) {
     const res = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || `Delete key: ${res.status}`);
+      throw new Error(await errorDetail(res, `Delete key: ${res.status}`));
     }
     return res.json();
   },

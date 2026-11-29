@@ -1,0 +1,636 @@
+#!/usr/bin/env bash
+# Test harness for #134 (FR-21, script defects):
+#   reset-secrets.sh      real project-prefixed volume names; `down` covers
+#                         profiled services (--profile '*') and every stack
+#   init-secrets.sh       backs up docker/.env, keeps non-generated keys, refuses
+#                         to render into a directory
+#   systemd ExecStop      one `down --profile '*'` per stack, in the generated
+#                         unit and in configs/systemd/ai-workstation.service
+#   n8n key cleanup       never deletes /data/n8n/config
+#   deploy-phase13.sh     works from any cwd
+#   update-system.sh      activate advice; `down --profile '*'` with errors shown
+#   update-system.sh      images: active loadout + non-GPU defaults, --all-profiles,
+#                         repo-root paths, pull errors surfaced (#169); every
+#                         docker/compose.*.yml is in the "all" list (#181)
+#   update-system.sh      check: a failing `pull --dry-run` is shown and exits
+#                         non-zero (#181); every stack is dry-run, profiles on,
+#                         and one failing stack does not stop the rest (#188)
+#   remove_orphan         refuses a running container, removes a stopped one (#169)
+#   runbook step 6        renders init.sql and searxng before the first `up`
+#
+# (start-all.sh, update.sh, deploy-phase03.sh and deploy-phase07.sh are covered
+# in test-gpu-safe-start.sh, which has the stubs for them.)
+#
+# Runs copies of the real scripts inside a temporary repo, against stub `docker`,
+# `curl`, `sudo`, `systemctl` and `sleep` on PATH. Nothing touches a Docker
+# daemon, systemd, the loadout-manager, /etc or /data. What it can NOT prove: how
+# the real docker CLI treats `--profile '*'` or what real systemd does with the
+# unit (it only checks the text).
+#
+# Usage: bash scripts/tests/test-script-defects.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL_ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; fi
+}
+
+# ── a throwaway repo with copies of the real scripts, compose files, templates ─
+REPO="$WORK/repo"
+mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/configs/postgres" "$REPO/configs/searxng" \
+    "$REPO/configs/authentik" "$REPO/configs/caddy" "$WORK/elsewhere" "$WORK/systemd"
+cp "$REAL_ROOT"/scripts/{reset-secrets,init-secrets,update-system,deploy-phase13}.sh "$REPO/scripts/"
+cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"
+cp "$REAL_ROOT"/configs/postgres/init.sql.template "$REPO/configs/postgres/"
+cp "$REAL_ROOT"/configs/searxng/settings.yml.template "$REPO/configs/searxng/"
+echo "example.test { respond OK }" > "$REPO/configs/caddy/Caddyfile.security"
+# init-secrets.sh collects entropy from /dev/tty when it can open one. The copy
+# used by most tests has the path pointed at nothing, so a developer running this
+# in a terminal is never asked to type; one test below runs the real file with no
+# controlling terminal instead.
+sed 's#/dev/tty#/nonexistent/tty#g' "$REAL_ROOT/scripts/init-secrets.sh" > "$REPO/scripts/init-secrets-notty.sh"
+# setup-systemd-service.sh writes to /etc and needs root: point it at a temp dir
+# and drop the root check, in a copy.
+sed -e "s#/etc/systemd/system#$WORK/systemd#g" -e 's#"\$EUID" -ne 0#0 -ne 0#' \
+    "$REAL_ROOT/scripts/setup-systemd-service.sh" > "$REPO/scripts/setup-systemd-service.sh"
+for s in start-all.sh healthcheck.sh backup.sh install-backup-timer.sh; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/$s"
+done
+# deploy-phase13 writes under /data and /var/log with sudo (stubbed); keep its
+# own paths out of the real filesystem anyway.
+sed "s#/data/#$WORK/data/#g; s#/var/log/#$WORK/log/#g" "$REAL_ROOT/scripts/deploy-phase13.sh" > "$REPO/scripts/deploy-phase13.sh"
+
+# ── stubs ─────────────────────────────────────────────────────────────────────
+STUB="$WORK/bin"
+mkdir -p "$STUB"
+
+# docker stub. Knobs (env):
+#   STUB_VOLUMES="a b"      volumes that exist (`docker volume ls`)
+#   STUB_VOLUMES_FAIL=1     `docker volume ls` fails
+#   STUB_FAIL_DOWN="f ..."  `docker compose -f <f> ... down` exits 1 for these
+#                           compose file basenames
+#   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
+cat > "$STUB/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_DOCKER_LOG"
+case "$1" in
+  compose)
+    file="" verb=""
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = "-f" ] && file=$(basename "$a")
+      case "$a" in down|up|pull|config) verb=$a ;; esac
+      prev=$a
+    done
+    if [ "$verb" = config ]; then
+      # `config --services`: services of the file; those behind `profiles:` only
+      # when --profile '*' was given.
+      star=0; prev=""
+      for a in "$@"; do [ "$prev" = "--profile" ] && [ "$a" = "*" ] && star=1; prev=$a; done
+      f=""; prev=""
+      for a in "$@"; do [ "$prev" = "-f" ] && f=$a; prev=$a; done
+      awk -v star=$star '
+        function flush() { if (name != "" && (star || !prof)) print name; name="" }
+        /^services:/ {ins=1; next}
+        /^[a-z]/ {flush(); ins=0}
+        ins && /^  [a-z0-9-]+:[ ]*$/ {flush(); name=$1; sub(/:$/,"",name); prof=0; next}
+        ins && /^    profiles:/ {prof=1}
+        END {flush()}' "$f"
+      exit 0
+    fi
+    if [ "$verb" = pull ] && [[ " ${STUB_FAIL_PULL:-} " == *" $file "* ]]; then
+      echo "stub: pull failed for $file" >&2; exit 1
+    fi
+    if [ "$verb" = down ] && [[ " ${STUB_FAIL_DOWN:-} " == *" $file "* ]]; then
+      echo "stub: compose down failed for $file" >&2; exit 1
+    fi ;;
+  volume)
+    if [ "$2" = ls ]; then
+      [ -n "${STUB_VOLUMES_FAIL:-}" ] && { echo "stub: cannot reach the docker daemon" >&2; exit 1; }
+      for v in ${STUB_VOLUMES:-}; do echo "$v"; done
+    fi ;;
+  inspect)
+    # STUB_ORPHANS="name:project:running ..." (running = true|false)
+    name="" fmt=""
+    for a in "${@:2}"; do case "$a" in --format|-*) ;; *Labels*|*State.Running*|*Config.Image*) ;; *) name=$a ;; esac; done
+    for a in "$@"; do case "$a" in *Labels*) fmt=project ;; *State.Running*) fmt=running ;; *Config.Image*) fmt=image ;; esac; done
+    for o in ${STUB_ORPHANS:-}; do
+      IFS=: read -r n pr ru <<< "$o"
+      if [ "$n" = "$name" ]; then
+        case "$fmt" in project) echo "$pr" ;; running) echo "$ru" ;; image) echo "stub/image:1" ;; esac
+        exit 0
+      fi
+    done
+    exit 1 ;;
+  *) exit 0 ;;
+esac
+EOF
+# curl: every probe succeeds. sudo: logged, never run. systemctl, sleep: no-ops.
+cat > "$STUB/curl" <<'CURLEOF'
+#!/usr/bin/env bash
+# STUB_STATUS=<json> is served for GET /status; STUB_CURL_FAIL=1 makes curl fail.
+# POST /stop (driver): logged as "curl POST /stop auth=yes|no"; STUB_STOP_CODE
+# (default 200) is the HTTP code, STUB_STOP_UNREACH=1 = connection refused (exit 7).
+[ -n "${STUB_CURL_FAIL:-}" ] && exit 7
+url="" out="" want_code="" method=GET auth=no
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    -w) want_code=1; shift 2 ;;
+    -X) method=$2; shift 2 ;;
+    -H) case "$2" in "Authorization: Bearer "*) auth=yes ;; esac; shift 2 ;;
+    --max-time) shift 2 ;;
+    http*) url=$1; shift ;;
+    *) shift ;;
+  esac
+done
+case "$url" in
+  */stop)
+    echo "curl $method /stop auth=$auth" >> "$STUB_DOCKER_LOG"
+    [ -n "${STUB_STOP_UNREACH:-}" ] && exit 7
+    code=${STUB_STOP_CODE:-200}
+    [ -n "$out" ] && echo '{"detail":"stub stop answer"}' > "$out"
+    [ -n "$want_code" ] && printf '%s' "$code"
+    exit 0 ;;
+esac
+[ -n "${STUB_STATUS:-}" ] && printf '%s' "$STUB_STATUS"
+exit 0
+CURLEOF
+# nvidia-smi: --query-gpu=driver_version (update-system.sh check) prints 590.00;
+# --query-compute-apps (driver) lists STUB_GPU_APPS (one "pid, name" per ;);
+# STUB_SMI_FAIL=1 = the driver is not answering. Keeps the host's off the tests.
+cat > "$STUB/nvidia-smi" <<'SMIEOF'
+#!/usr/bin/env bash
+[ -n "${STUB_SMI_FAIL:-}" ] && { echo "NVIDIA-SMI has failed" >&2; exit 9; }
+case "$*" in *driver_version*) echo 590.00; exit 0 ;; esac
+[ -n "${STUB_GPU_APPS:-}" ] && echo "$STUB_GPU_APPS" | tr ';' '\n'
+exit 0
+SMIEOF
+printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
+# `update-system.sh check` also asks apt: keep it off the host's.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+chmod +x "$STUB"/*
+
+export STUB_DOCKER_LOG="$WORK/docker.log"
+RC=0
+export RC WORK   # read by the `bash -c` predicates below
+# run_in <cwd> <stdin-text> <script> [VAR=value | script-arg ...]: run a copied
+# script from <cwd>. Words of the form NAME=value go into its environment; the
+# rest are its arguments.
+run_in() {
+    local cwd=$1 input=$2 script=$3 a
+    local -a envs=() args=()
+    shift 3
+    for a in "$@"; do
+        if [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then envs+=("$a"); else args+=("$a"); fi
+    done
+    : > "$STUB_DOCKER_LOG"
+    RC=0
+    (cd "$cwd" && printf '%b' "$input" \
+        | env PATH="$STUB:$PATH" ${envs[@]+"${envs[@]}"} bash "$REPO/scripts/$script" ${args[@]+"${args[@]}"}) \
+        > "$WORK/out" 2> "$WORK/err" || RC=$?
+}
+out_has() { grep -Eq -- "$1" "$WORK/out" "$WORK/err"; }
+err_has() { grep -Eq -- "$1" "$WORK/err"; }
+log_has() { grep -Eq -- "$1" "$STUB_DOCKER_LOG"; }
+rc_is()   { [ "$RC" = "$1" ]; }
+rc_nonzero() { [ "$RC" != 0 ]; }
+
+COMPOSE_FILES=$(cd "$REAL_ROOT/docker" && ls compose.*.yml)
+
+# ══ reset-secrets.sh ══════════════════════════════════════════════════════════
+echo "reset-secrets.sh"
+seed_secret_files() {
+    mkdir -p "$REPO/configs/authentik"
+    printf 'GHCR_TOKEN=ghp_old\nAUTHENTIK_TOKEN=tok-keep-me\nHUGGINGFACE_TOKEN=hf_x\nVLLM_TAG=v0.99\n' > "$REPO/docker/.env"
+    echo "POSTGRES_PASSWORD=x" > "$REPO/configs/authentik/.env"
+    echo "x" > "$REPO/configs/postgres/init.sql"
+    echo "x" > "$REPO/configs/searxng/settings.yml"
+    rm -f "$REPO"/docker/.env.bak-*
+}
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh \
+    STUB_VOLUMES="ai-storage_postgres-data ai-storage_qdrant-data ai-monitoring_grafana-data ai-agentic_dify-db-data unrelated_postgres-data"
+check "exits 0"                                              rc_is 0
+for f in $COMPOSE_FILES; do
+    check "down covers $f with --profile '*'"                log_has "compose -f docker/$f --profile \\* down"
+done
+check "volume advice uses the real project-prefixed names"   out_has 'docker volume rm ai-storage_postgres-data ai-storage_qdrant-data ai-agentic_dify-db-data ai-monitoring_grafana-data'
+check "no bare volume names in the advice"                   bash -c '! grep -Eq "volume rm.* (postgres|qdrant|grafana|prometheus)-data" "$0"' "$WORK/out"
+check "volumes that do not exist are not suggested"          bash -c '! grep -q "prometheus-data\|unrelated" "$0"' "$WORK/out"
+check "docker/.env is removed"                               bash -c '[ ! -e "$0/docker/.env" ]' "$REPO"
+check "docker/.env is backed up first (keeps AUTHENTIK_TOKEN)" bash -c 'grep -q "^AUTHENTIK_TOKEN=tok-keep-me" "$0"/docker/.env.bak-*' "$REPO"
+check "the backup is mode 600"                               bash -c '[ "$(stat -c %a "$0"/docker/.env.bak-* 2>/dev/null || stat -f %Lp "$0"/docker/.env.bak-*)" = 600 ]' "$REPO"
+check "rendered init.sql and settings.yml are removed"       bash -c '[ ! -e "$0/configs/postgres/init.sql" ] && [ ! -e "$0/configs/searxng/settings.yml" ]' "$REPO"
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_VOLUMES=""
+check "no data volumes: says there is nothing to remove"     out_has 'nothing to remove'
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_VOLUMES_FAIL=1
+check "docker volume ls fails: still lists prefixed names"   out_has 'docker volume rm ai-storage_postgres-data'
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_FAIL_DOWN="compose.webui.yml"
+check "a failing down is reported with the compose error"    err_has 'stub: compose down failed for compose.webui.yml'
+check "a failing down names the stack"                       err_has 'could not stop docker/compose.webui.yml'
+check "the other stacks are still stopped"                   log_has 'compose.storage.yml --profile \* down'
+check "the summary lists the stack that did not stop"        out_has 'did not stop cleanly: docker/compose.webui.yml'
+
+seed_secret_files
+run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
+check "answering n stops nothing"                            bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"
+check "answering n keeps docker/.env"                        bash -c '[ -f "$0/docker/.env" ]' "$REPO"
+
+# ══ init-secrets.sh ═══════════════════════════════════════════════════════════
+echo "init-secrets.sh"
+OLD_ENV='# old
+GHCR_USER=octo
+GHCR_TOKEN=ghp_oldtoken
+WEBUI_SECRET_KEY=old-webui-secret
+LANGFUSE_DB_PASSWORD=oldlangfusepassword0123456789
+AUTHENTIK_TOKEN=tok-keep-me
+HUGGINGFACE_TOKEN=hf_keep_me
+VLLM_TAG=v0.99.1
+LOADOUT_API_KEY=first
+LOADOUT_API_KEY=second
+WORKSTATION_HOST=kovati.test
+'
+fresh_init_repo() {
+    rm -rf "$REPO/docker/.env" "$REPO"/docker/.env.bak-* "$REPO/configs/authentik/.env" \
+        "$REPO/configs/postgres/init.sql" "$REPO/configs/searxng/settings.yml" "$REPO/.gitignore"
+    rmdir "$REPO/configs/postgres/init.sql" 2>/dev/null || true
+}
+fresh_init_repo
+printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/old.env"
+# stdin: confirm overwrite, blank GitHub user, blank PAT
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
+check "regenerate over an existing .env: exits 0"            rc_is 0
+check "the old .env is backed up unchanged"                  bash -c 'cmp -s "$0" "$1"/docker/.env.bak-*' "$WORK/old.env" "$REPO"
+check "the backup is mode 600"                               bash -c '[ "$(stat -c %a "$0"/docker/.env.bak-* 2>/dev/null || stat -f %Lp "$0"/docker/.env.bak-*)" = 600 ]' "$REPO"
+check "AUTHENTIK_TOKEN is preserved"                         grep -qx 'AUTHENTIK_TOKEN=tok-keep-me' "$REPO/docker/.env"
+check "HUGGINGFACE_TOKEN is preserved"                       grep -qx 'HUGGINGFACE_TOKEN=hf_keep_me' "$REPO/docker/.env"
+check "VLLM_TAG is preserved"                                grep -qx 'VLLM_TAG=v0.99.1' "$REPO/docker/.env"
+check "a repeated key keeps its last value, once"            bash -c '[ "$(grep -c "^LOADOUT_API_KEY=" "$0")" = 1 ] && grep -qx "LOADOUT_API_KEY=second" "$0"' "$REPO/docker/.env"
+check "generated secrets really are new"                     bash -c '! grep -qx "WEBUI_SECRET_KEY=old-webui-secret" "$0" && ! grep -q "oldlangfusepassword" "$0"' "$REPO/docker/.env"
+check "blank GHCR answers keep the old GHCR credentials"     bash -c 'grep -qx "GHCR_USER=octo" "$0" && grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0"' "$REPO/docker/.env"
+check "WORKSTATION_HOST survives"                            grep -qx 'WORKSTATION_HOST=kovati.test' "$REPO/docker/.env"
+check "no key is written twice (GENERATED_KEYS is in step)"  bash -c '[ -z "$(grep -E "^[A-Za-z_][A-Za-z0-9_]*=" "$0" | cut -d= -f1 | sort | uniq -d)" ]' "$REPO/docker/.env"
+check "the new .env is mode 600"                             bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
+check "init.sql was rendered with the new passwords"         bash -c '! grep -q "@[A-Z0-9_]*_PASSWORD@" "$0"' "$REPO/configs/postgres/init.sql"
+check "the backup name is gitignored"                        grep -q '^\.env\.bak-\*' "$REAL_ROOT/.gitignore"
+check "tells the user where the backup is"                   out_has 'saved to docker/.env.bak-'
+
+fresh_init_repo
+printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/old.env"
+run_in "$WORK/elsewhere" 'y\nnewuser\nnewtoken\n' init-secrets-notty.sh
+check "a new GHCR login replaces the old one"                bash -c 'grep -qx "GHCR_USER=newuser" "$0" && grep -qx "GHCR_TOKEN=newtoken" "$0"' "$REPO/docker/.env"
+
+fresh_init_repo
+printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/old.env"
+run_in "$WORK/elsewhere" 'n\n' init-secrets-notty.sh
+check "answering n: .env is untouched"                       cmp -s "$WORK/old.env" "$REPO/docker/.env"
+check "answering n: no backup is made"                       bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1' "$REPO"
+
+fresh_init_repo
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "first run (no .env): exits 0"                         rc_is 0
+check "first run: no backup, nothing 'kept'"                 bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && ! grep -q "Kept from" "$0/docker/.env"' "$REPO"
+
+# The real file (not the /dev/tty-less copy) must run quietly when there is no
+# controlling terminal (before, every keystroke read printed a /dev/tty error). setsid drops it; without setsid the check is skipped.
+if command -v setsid >/dev/null 2>&1; then
+    fresh_init_repo
+    : > "$STUB_DOCKER_LOG"; RC=0
+    printf '\n\n' | env PATH="$STUB:$PATH" setsid -w bash "$REPO/scripts/init-secrets.sh" > "$WORK/out" 2> "$WORK/err" || RC=$?
+    check "real script without a controlling terminal: exits 0" rc_is 0
+    check "real script without a terminal: wrote docker/.env"   test -s "$REPO/docker/.env"
+    check "real script without a terminal: no /dev/tty errors"  bash -c '! grep -q "/dev/tty" "$0"' "$WORK/err"
+else
+    echo "  skip real script without a controlling terminal (no setsid)"
+fi
+
+# A directory where a rendered file belongs (Docker's bind-mount of a missing file).
+fresh_init_repo
+printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD=cccccccccccccccccccc\n' > "$REPO/docker/.env"
+mkdir "$REPO/configs/postgres/init.sql"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "init.sql is a directory: render fails"                rc_nonzero
+check "init.sql is a directory: says so and how to fix it"   err_has 'is a directory.*|sudo rmdir'
+check "init.sql is a directory: nothing is moved inside it"  bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/postgres/init.sql"
+rmdir "$REPO/configs/postgres/init.sql"
+mkdir "$REPO/configs/searxng/settings.yml"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-searxng
+check "settings.yml is a directory: render fails"            rc_nonzero
+check "settings.yml is a directory: nothing moved inside it" bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/searxng/settings.yml"
+rmdir "$REPO/configs/searxng/settings.yml"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "missing init.sql: renders a regular file"             bash -c '[ -f "$0" ] && [ ! -d "$0" ]' "$REPO/configs/postgres/init.sql"
+fresh_init_repo
+
+# ══ systemd ExecStop ══════════════════════════════════════════════════════════
+echo "systemd units"
+# check_unit <file>: one single-project `down --profile '*'` per compose file.
+unit_stop_lines() { grep '^ExecStop=' "$1"; }
+unit_ok() {
+    local unit=$1 line n_expected got want
+    n_expected=$(echo "$COMPOSE_FILES" | wc -l | tr -d ' ')
+    [ "$(unit_stop_lines "$unit" | wc -l | tr -d ' ')" = "$n_expected" ] || return 1
+    while IFS= read -r line; do
+        [ "$(grep -o ' -f ' <<< "$line" | wc -l | tr -d ' ')" = 1 ] || return 1   # one project per down
+        [[ "$line" == *" --profile '*' down" ]] || return 1
+    done < <(unit_stop_lines "$unit")
+    got=$(unit_stop_lines "$unit" | grep -o 'compose\.[a-z]*\.yml' | sort)
+    want=$(echo "$COMPOSE_FILES" | sort)
+    [ "$got" = "$want" ]
+}
+unit_tolerates_failure() { ! unit_stop_lines "$1" | grep -qv '^ExecStop=-'; }
+unit_no_merge() { ! unit_stop_lines "$1" | grep -E -q ' -f .* -f '; }
+unit_stop_timeout_ok() { local t; t=$(sed -n 's/^TimeoutStopSec=//p' "$1"); [ "${t:-0}" -ge 240 ]; }
+
+check "configs/systemd/ai-workstation.service: one down --profile '*' per stack" unit_ok "$REAL_ROOT/configs/systemd/ai-workstation.service"
+check "configs/systemd/ai-workstation.service: no ExecStop merges projects"      unit_no_merge "$REAL_ROOT/configs/systemd/ai-workstation.service"
+check "configs/systemd/ai-workstation.service: one failure does not skip the rest" unit_tolerates_failure "$REAL_ROOT/configs/systemd/ai-workstation.service"
+check "configs/systemd/ai-workstation.service: TimeoutStopSec fits 12 downs"     unit_stop_timeout_ok "$REAL_ROOT/configs/systemd/ai-workstation.service"
+
+run_in "$WORK/elsewhere" '' setup-systemd-service.sh
+GEN="$WORK/systemd/ai-workstation.service"
+check "setup-systemd-service.sh (stubbed) exits 0"           rc_is 0
+check "generated unit exists"                                test -s "$GEN"
+check "generated unit: one down --profile '*' per stack"     unit_ok "$GEN"
+check "generated unit: no ExecStop merges projects"          unit_no_merge "$GEN"
+check "generated unit: one failure does not skip the rest"   unit_tolerates_failure "$GEN"
+check "generated unit: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$GEN"
+check "generated unit: paths point at the project dir"       grep -q "^ExecStop=-docker compose -f $REPO/docker/compose.storage.yml" "$GEN"
+
+# ══ n8n key cleanup (lib) ═════════════════════════════════════════════════════
+echo "n8n key cleanup"
+N8N_CFG="$WORK/n8n-config"
+N8N_ENVF="$WORK/n8n.env"
+n8n_case() { # n8n_case <config-json-or-empty> <env contents>
+    rm -f "$N8N_ENVF"* "$N8N_CFG"
+    [ -n "$1" ] && printf '%s' "$1" > "$N8N_CFG"
+    printf '%s' "$2" > "$N8N_ENVF"
+    [ -f "$N8N_CFG" ] && cp "$N8N_CFG" "$WORK/n8n-config.orig"
+    ( N8N_CONFIG_FILE="$N8N_CFG"; source "$REAL_ROOT/scripts/lib/n8n-key.sh"; n8n_retire_env_key "$N8N_ENVF" ) \
+        > "$WORK/out" 2> "$WORK/err"
+    RC=$?
+}
+n8n_case '{"encryptionKey":"abc123"}' $'A=1\nN8N_ENCRYPTION_KEY=abc123\nB=2\n'
+check "same key in the file: .env line is removed"           bash -c '! grep -q N8N_ENCRYPTION_KEY "$0" && grep -q "^A=1" "$0" && grep -q "^B=2" "$0"' "$N8N_ENVF"
+check "same key in the file: config file is untouched"       cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
+check "same key in the file: .env is backed up first"        bash -c 'grep -q N8N_ENCRYPTION_KEY "$0".bak-*' "$N8N_ENVF"
+check "same key in the file: the backup is mode 600"         bash -c '[ "$(stat -c %a "$0".bak-* 2>/dev/null || stat -f %Lp "$0".bak-*)" = 600 ]' "$N8N_ENVF"
+# docker/.env is a single-file bind mount in loadout-manager: same inode afterwards.
+rm -f "$N8N_ENVF"* "$N8N_CFG"; printf '{"encryptionKey":"abc123"}' > "$N8N_CFG"
+printf 'A=1\nN8N_ENCRYPTION_KEY=abc123\n' > "$N8N_ENVF"; chmod 640 "$N8N_ENVF"
+INO_BEFORE=$(stat -c %i "$N8N_ENVF")
+( N8N_CONFIG_FILE="$N8N_CFG"; source "$REAL_ROOT/scripts/lib/n8n-key.sh"; n8n_retire_env_key "$N8N_ENVF" ) > /dev/null 2>&1
+check "the .env keeps its inode and mode (bind mount)"       bash -c '[ "$(stat -c %i "$0")" = "$1" ] && [ "$(stat -c %a "$0")" = 640 ] && ! grep -q N8N_ENCRYPTION_KEY "$0"' "$N8N_ENVF" "$INO_BEFORE"
+
+n8n_case $'{\n  "encryptionKey": "filekey"\n}\n' $'N8N_ENCRYPTION_KEY="envkey"\n'
+check "different key: config file is untouched"              cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
+check "different key: warns that it differs"                 err_has 'DIFFERS'
+check "different key: the old value stays in the backup"     bash -c 'grep -q envkey "$0".bak-*' "$N8N_ENVF"
+
+n8n_case '' $'N8N_ENCRYPTION_KEY=only-copy\n'
+check "no config file: the .env line is kept"                grep -q '^N8N_ENCRYPTION_KEY=only-copy' "$N8N_ENVF"
+check "no config file: nothing is created or backed up"      bash -c '[ ! -e "$0" ] && ! ls "$1".bak-* >/dev/null 2>&1' "$N8N_CFG" "$N8N_ENVF"
+check "no config file: says why on stderr"                   err_has 'Keeping the .env line'
+
+n8n_case '{"something":"else"}' $'N8N_ENCRYPTION_KEY=only-copy\n'
+check "config without a key: the .env line is kept"          grep -q '^N8N_ENCRYPTION_KEY=only-copy' "$N8N_ENVF"
+check "config without a key: config is untouched"            cmp -s "$N8N_CFG" "$WORK/n8n-config.orig"
+
+n8n_case '{"encryptionKey":"abc"}' $'A=1\n'
+check "no N8N_ENCRYPTION_KEY in .env: nothing happens"       bash -c '[ "$(cat "$0")" = "A=1" ] && ! ls "$0".bak-* >/dev/null 2>&1' "$N8N_ENVF"
+check "never fails the caller (set -e safe)"                 rc_is 0
+
+# ══ deploy-phase13.sh ═════════════════════════════════════════════════════════
+echo "deploy-phase13.sh"
+printf 'X=1\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh
+check "runs from another cwd: exits 0"                       rc_is 0
+check "finds docker/.env from another cwd"                   out_has 'docker/.env present'
+check "auth stack is started with an absolute compose path"  log_has "compose -f $REPO/docker/compose.auth.yml up -d"
+check "caddy is started with an absolute compose path"       log_has "compose -f $REPO/docker/compose.caddy.yml up -d"
+check "no cwd-relative compose path remains"                 bash -c '! grep -Eq "compose -f docker/" "$0"' "$STUB_DOCKER_LOG"
+# A running caddy from another compose project is reported, not fatal (the step is
+# documented as non-fatal), and is not removed.
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_ORPHANS="caddy:other-project:true"
+check "foreign running caddy: the phase still exits 0"       rc_is 0
+check "foreign running caddy: it is not removed"             bash -c '! grep -q "docker rm" "$STUB_DOCKER_LOG"'
+check "foreign running caddy: the refusal is shown"          err_has 'REFUSING to remove running container caddy'
+check "foreign running caddy: the phase says Caddy was not started" out_has 'Caddy not \(re\)started'
+check "foreign running caddy: caddy is not brought up"       bash -c '! grep -q "compose.caddy.yml up" "$STUB_DOCKER_LOG"'
+check "foreign running caddy: Authentik was already started" log_has 'compose.auth.yml up -d'
+rm -f "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh
+check "missing docker/.env is reported from any cwd"         rc_nonzero
+check "missing docker/.env: says to run init-secrets.sh"     out_has 'init-secrets.sh first'
+
+# ══ update-system.sh ══════════════════════════════════════════════════════════
+echo "update-system.sh"
+run_in "$REPO" '' update-system.sh images compose.webui.yml
+check "images: exits 0"                                      rc_is 0
+check "images: points at /activate for GPU services"         out_has 'activate/<active-profile>'
+check "images: no longer advises a bare up -d --force-recreate" bash -c '! grep -q "up -d --force-recreate" "$0" "$1"' "$WORK/out" "$WORK/err"
+
+# `driver`: needs a "yes", a backup script, apt (via sudo stub).
+driver_run() { run_in "$REPO" 'yes\n' update-system.sh driver 590 "$@"; }
+driver_run
+check "driver: stops inference with --profile '*'"           log_has "compose -f $REPO/docker/compose.inference.yml --profile \\* down"
+check "driver: stops training with --profile '*'"            log_has "compose -f $REPO/docker/compose.training.yml --profile \\* down"
+check "driver: installs the driver"                          log_has 'sudo apt install -y nvidia-driver-590'
+check "driver: no stderr redirect hides a compose error"     bash -c '! grep -E "compose.*down.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
+check "driver: also stops studio and voice (ComfyUI, InvokeAI, whisper)" bash -c 'grep -q "compose.studio.yml --profile \* down" "$0" && grep -q "compose.voice.yml --profile \* down" "$0"' "$STUB_DOCKER_LOG"
+check "driver: stops the loadout manager first"              log_has 'curl POST /stop auth=no'
+check "driver: exits 0 and reboots when everything stopped"  bash -c '[ "$RC" = 0 ] && grep -q "^sudo reboot" "$STUB_DOCKER_LOG"'
+
+# The /stop call carries the API key (env or docker/.env) and a refusal counts.
+driver_run LOADOUT_API_KEY=k-from-env
+check "driver: /stop sends the API key from the environment" log_has 'curl POST /stop auth=yes'
+printf 'FOO=1\nLOADOUT_API_KEY=k-from-dotenv\n' > "$REPO/docker/.env"
+driver_run
+check "driver: /stop sends the API key from docker/.env"     log_has 'curl POST /stop auth=yes'
+check "driver: the key is never printed"                     bash -c '! grep -q "k-from" "$WORK/out" "$WORK/err" "$STUB_DOCKER_LOG"'
+rm -f "$REPO/docker/.env"
+
+driver_run STUB_STOP_CODE=401
+check "driver: /stop 401 aborts before apt"                  bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: /stop 401 is reported with its answer"        err_has 'POST /stop failed \(HTTP 401'
+check "driver: /stop 401 says nothing was installed"         err_has 'nothing was installed'
+check "driver: /stop 401: the compose stacks are still brought down" log_has 'compose.inference.yml --profile \* down'
+driver_run STUB_STOP_CODE=502 --force
+check "driver: --force installs despite a failed /stop"      bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
+check "driver: --force warns about it"                       out_has '--force: installing the driver although'
+driver_run STUB_STOP_UNREACH=1
+check "driver: manager not running is only a warning"        bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+check "driver: ...and says so"                               out_has 'Loadout Manager not reachable'
+
+driver_run STUB_FAIL_DOWN="compose.inference.yml"
+check "driver: a failed down shows the compose error"        err_has 'stub: compose down failed for compose.inference.yml'
+check "driver: a failed down aborts before apt and reboot"   bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: a failed down names the stack"                err_has 'compose.inference.yml: down failed'
+check "driver: training is still stopped after that failure" log_has 'compose.training.yml --profile \* down'
+check "driver: studio and voice too"                         bash -c 'grep -q "compose.studio.yml --profile \* down" "$0" && grep -q "compose.voice.yml --profile \* down" "$0"' "$STUB_DOCKER_LOG"
+driver_run STUB_FAIL_DOWN="compose.studio.yml"
+check "driver: a failed studio down aborts too"              bash -c '[ "$RC" != 0 ] && ! grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+driver_run STUB_FAIL_DOWN="compose.inference.yml" --force
+check "driver: --force installs after a failed down"         bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
+check "driver: --force still shows what did not stop"        err_has 'compose.inference.yml: down failed'
+driver_run --force STUB_FAIL_DOWN="compose.inference.yml"
+check "driver: --force may come before or after the version" bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
+
+driver_run STUB_GPU_APPS='4242, python3;4343, VLLM::EngineCore'
+check "driver: a compute process still on a GPU aborts"      bash -c '[ "$RC" != 0 ] && ! grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+check "driver: ...and is listed"                             err_has 'GPU compute processes still running: 4242, python3'
+driver_run STUB_SMI_FAIL=1
+check "driver: nvidia-smi not answering is a warning, not an abort" bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
+check "driver: ...and says the GPUs were not verified"       out_has 'not verifying that the GPUs are free'
+
+run_in "$REPO" 'yes\n' update-system.sh driver 590 --bogus
+check "driver: unknown option is rejected before anything runs" bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
+run_in "$REPO" 'yes\n' update-system.sh driver 570
+check "driver: versions below 580 are still refused"         bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
+
+# ══ update-system.sh images (#169) ════════════════════════════════════════════
+echo "update-system.sh images"
+NOSTATE="LOADOUT_STATE_FILE=$WORK/no-such-state.json"
+STATUS_4GPU='{"active_profile": "4gpu", "switching": false, "running_services": ["vllm-4gpu", "vllm-embed"]}'
+pulled() { log_has "compose -f $REPO/docker/$1 pull $2( |\$)"; }
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images: exits 0 from another cwd"                     rc_is 0
+check "images: names the active loadout"                     out_has 'Active loadout: 4gpu \(from api\)'
+check "images: pulls the active vllm-4gpu and vllm-embed by name" pulled compose.inference.yml 'vllm-4gpu vllm-embed'
+check "images: does not pull other GPU services"             bash -c '! grep -Eq "pull.*(vllm-pair|huihui|kohya|comfyui)" "$0"' "$STUB_DOCKER_LOG"
+check "images: pulls the non-GPU label-studio by name"       pulled compose.training.yml 'label-studio'
+check "images: pulls rembg from the studio file"             pulled compose.studio.yml 'rembg'
+check "images: includes the caddy file"                      log_has "compose -f $REPO/docker/compose.caddy.yml pull"
+check "images: pulls openhands from the codegen file"        pulled compose.codegen.yml 'openhands'
+# Drift guard: a compose file added to docker/ must land in the "all" list.
+for f in $COMPOSE_FILES; do
+    check "images: the default run pulls from $f"            log_has "compose -f $REPO/docker/$f pull"
+done
+check "images: no bare pull (every pull names services)"     bash -c '! grep -Eq "pull( --dry-run)?$" "$0"' "$STUB_DOCKER_LOG"
+check "images: paths are absolute (no ./docker)"             bash -c '! grep -q -- "-f \./docker" "$0"' "$STUB_DOCKER_LOG"
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS='{"active_profile": "kohya", "switching": false, "running_services": ["kohya"]}'
+check "images: another loadout pulls its own GPU service"    pulled compose.training.yml 'label-studio kohya'
+check "images: ...and not vllm-4gpu"                         bash -c '! grep -q "pull.*vllm-4gpu" "$0"' "$STUB_DOCKER_LOG"
+
+echo '{"active_profile": "4gpu", "switching": false, "running_services": ["vllm-embed"]}' > "$WORK/state.json"
+run_in "$WORK/elsewhere" '' update-system.sh images LOADOUT_STATE_FILE="$WORK/state.json" STUB_CURL_FAIL=1
+check "images: falls back to the state file"                 pulled compose.inference.yml 'vllm-embed'
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_CURL_FAIL=1
+check "images: loadout unreadable still exits 0"             rc_is 0
+check "images: loadout unreadable warns and suggests --all-profiles" out_has 'Use --all-profiles'
+check "images: loadout unreadable pulls no GPU service"      bash -c '! grep -Eq "pull.*(vllm|kohya|comfyui)" "$0"' "$STUB_DOCKER_LOG"
+check "images: loadout unreadable still pulls non-GPU ones"  pulled compose.studio.yml 'rembg'
+
+run_in "$WORK/elsewhere" '' update-system.sh images --all-profiles $NOSTATE STUB_CURL_FAIL=1
+check "--all-profiles: exits 0"                              rc_is 0
+for f in $COMPOSE_FILES; do
+    check "--all-profiles: pulls $f with --profile '*'"      log_has "compose -f $REPO/docker/$f --profile \\* pull"
+done
+
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images FILE: pulls only that file"                    bash -c '[ "$(grep -c " pull" "$0")" = 1 ] && grep -q "compose.webui.yml" "$0"' "$STUB_DOCKER_LOG"
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS="$STATUS_4GPU" STUB_FAIL_PULL="compose.studio.yml"
+check "images: a failed pull exits non-zero"                 rc_nonzero
+check "images: shows the compose error"                      err_has 'stub: pull failed for compose.studio.yml'
+check "images: names the failed file"                        err_has 'Pull failed for: docker/compose.studio.yml'
+check "images: the other files are still pulled"             pulled compose.webui.yml '[a-z-]+'
+
+run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS='{"active_profile": "x", "switching": false, "running_services": ["vllm-4gpu", "ghost-svc"]}'
+check "images: a loadout service in no compose file is reported" out_has "Loadout service 'ghost-svc' is not defined in any compose file"
+check "images: ...and the known one is not"                  bash -c '! grep -q "Loadout service .vllm-4gpu. is not defined" "$WORK/out"'
+check "images: ...but the run still pulls the rest and exits 0" bash -c '[ "$RC" = 0 ] && grep -q "pull.*vllm-4gpu" "$STUB_DOCKER_LOG"'
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS='{"active_profile": "x", "switching": false, "running_services": ["vllm-4gpu"]}'
+check "images FILE: no 'not defined' warning for a service in another file" bash -c '! grep -q "is not defined in any compose file" "$WORK/out"'
+
+run_in "$WORK/elsewhere" '' update-system.sh images --bogus
+check "images: unknown option is rejected"                   rc_nonzero
+
+# ══ update-system.sh check (#181) ═════════════════════════════════════════════
+echo "update-system.sh check"
+run_in "$WORK/elsewhere" '' update-system.sh check
+check "check: exits 0 when the dry-run pull works"           rc_is 0
+check "check: does not report a failure"                     bash -c '! grep -Eqi "check failed|incomplete" "$0" "$1"' "$WORK/out" "$WORK/err"
+for f in $COMPOSE_FILES; do
+    check "check: dry-runs $f by absolute path, profiles on" log_has "compose -f $REPO/docker/$f --profile \\* pull --dry-run"
+done
+check "check: the inference file is no longer the only one"  bash -c '[ "$(grep -c "pull --dry-run" "$0")" -gt 1 ]' "$STUB_DOCKER_LOG"
+check "check: no stderr redirect hides a compose error"      bash -c '! grep -E "pull --dry-run.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
+
+run_in "$WORK/elsewhere" '' update-system.sh check STUB_FAIL_PULL="compose.inference.yml"
+check "check: a failing pull exits non-zero"                 rc_nonzero
+check "check: shows the compose error"                       err_has 'stub: pull failed for compose.inference.yml'
+check "check: says the image check failed"                   err_has 'Image update check failed for docker/compose.inference.yml'
+check "check: the other stacks were still checked"           log_has "compose -f $REPO/docker/compose.voice.yml --profile \\* pull --dry-run"
+check "check: only the failing stack is reported"            bash -c '[ "$(grep -c "Image update check failed" "$0")" = 1 ]' "$WORK/err"
+check "check: says the check is incomplete"                  err_has 'Update check incomplete'
+check "check: no longer calls a hard failure a network blip" bash -c '! grep -q "requires network" "$0" "$1"' "$WORK/out" "$WORK/err"
+check "check: the other sections still ran"                  out_has 'Python Packages'
+
+# ══ remove_orphan (#169) ══════════════════════════════════════════════════════
+echo "remove_orphan"
+orphan() { # orphan <container> <project> [VAR=value]: run remove_orphan in a subshell
+    local c=$1 p=$2
+    shift 2
+    : > "$STUB_DOCKER_LOG"
+    RC=0
+    env PATH="$STUB:$PATH" "$@" bash -c 'source "$0/scripts/lib/container-helpers.sh"; remove_orphan "$1" "$2"' "$REPO" "$c" "$p" \
+        > "$WORK/out" 2> "$WORK/err" || RC=$?
+}
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:other-project:true"
+check "running orphan: refused (non-zero)"                   rc_nonzero
+check "running orphan: not removed"                          bash -c '! grep -q "docker rm" "$0"' "$STUB_DOCKER_LOG"
+check "running orphan: says what it is"                      err_has 'REFUSING to remove running container vllm-4gpu'
+check "running orphan: names its project"                    err_has 'compose project: other-project'
+check "running orphan: names its image"                      err_has 'image: +stub/image:1'
+check "running orphan: tells how to remove it by hand"       err_has 'docker rm -f vllm-4gpu'
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:other-project:true" REMOVE_ORPHAN_FORCE=1
+check "running orphan + REMOVE_ORPHAN_FORCE=1: removed"      log_has 'docker rm -f vllm-4gpu'
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:other-project:false"
+check "stopped orphan: removed as before"                    log_has 'docker rm -f vllm-4gpu'
+check "stopped orphan: exits 0"                              rc_is 0
+orphan vllm-4gpu ai-inference STUB_ORPHANS="vllm-4gpu:ai-inference:true"
+check "running container in the right project: left alone"   bash -c '! grep -q "docker rm" "$0"' "$STUB_DOCKER_LOG"
+check "running container in the right project: exits 0"      rc_is 0
+orphan vllm-4gpu ai-inference STUB_ORPHANS=""
+check "no such container: nothing to do"                     rc_is 0
+
+# ══ runbook ═══════════════════════════════════════════════════════════════════
+echo "runbook deploy-integration-2026-11.md"
+RUNBOOK="$REAL_ROOT/docs/runbooks/deploy-integration-2026-11.md"
+line_of() { grep -n -m1 -- "$1" "$RUNBOOK" | cut -d: -f1; }
+before() { local a b; a=$(line_of "$1"); b=$(line_of "$2"); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
+check "step 6 renders init.sql before storage is brought up"  before 'init-secrets.sh --render-postgres-init' 'up -d --no-deps postgres qdrant minio'
+check "step 6 renders searxng settings before the web UI up"  before 'init-secrets.sh --render-searxng' 'up -d --no-deps searxng open-webui'
+check "step 6 guards against init.sql being a directory"      grep -q 'sudo rmdir' "$RUNBOOK"
+check "step 6 warns against a bare init-secrets.sh run"       grep -q 'Never run `scripts/init-secrets.sh` without an argument' "$RUNBOOK"
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[ "$FAILS" = 0 ]
