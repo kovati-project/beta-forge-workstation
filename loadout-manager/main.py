@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Optional, Dict, List
 import logging
 import os
+import sys
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -36,6 +37,10 @@ from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
 from api.activity import log_event
+
+# api/secrets.py reaches back for the switch/rotation slot and the active profile's
+# environment; hand it this module rather than let it import one by name.
+secrets_api.bind_host(sys.modules[__name__])
 
 app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 
@@ -1491,6 +1496,10 @@ def get_assistant_config():
 @app.put("/api/assistant/config")
 def put_assistant_config(body: Dict):
     try:
+        if isinstance(body.get("base_url"), str):
+            # Same rule as /api/assistant/test: a backend URL must be one the
+            # probe would accept. A plain def, so the DNS lookup is off the loop.
+            assistant_api.check_target(assistant_api.normalize_base_url(body["base_url"]))
         cfg = assistant_api.save_config(body, sorted(_loadout_catalog()))
     except ValueError as e:
         raise HTTPException(422, str(e))
@@ -1515,6 +1524,7 @@ async def test_assistant_backend(body: Optional[Dict] = None):
     if body and body.get("base_url"):
         try:
             url = assistant_api.normalize_base_url(body["base_url"])
+            await assistant_api.acheck_target(url)
         except ValueError as e:
             raise HTTPException(422, str(e))
         key = body.get("api_key")
@@ -1819,6 +1829,16 @@ async def delete_schedule(entry_id: str):
 async def _log_security_posture():
     """Warn loudly when the API is unauthenticated; note bootstrap when it is not."""
     api_access.log_startup_posture()
+
+
+@app.on_event("startup")
+async def _save_wireguard_key():
+    """Copy a WireGuard key from its old, unpersisted path to the persisted one (#230)."""
+    try:
+        from api import setup as setup_api
+        await asyncio.to_thread(setup_api.migrate_wireguard_key)
+    except Exception as e:      # never keep loadout-manager from starting
+        logger.warning("WireGuard key migration skipped: %s", e)
 
 
 @app.on_event("startup")
