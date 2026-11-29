@@ -396,12 +396,14 @@ class FakeExec:
     def __init__(self, real):
         self._real = real
         self.calls = []
+        self.kwargs = []  # kwargs of each call, parallel to calls (e.g. env=)
         self.procs = []   # (argv, FakeProc); FakeProc.input is what went to stdin
         self.rules = []   # callables(argv) -> None | (rc, lines)
 
     async def __call__(self, *argv, **kwargs):
         argv = [str(a) for a in argv]
         self.calls.append(argv)
+        self.kwargs.append(kwargs)
         for rule in self.rules:
             out = rule(argv)
             if out == "passthrough":

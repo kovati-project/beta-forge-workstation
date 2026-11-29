@@ -199,7 +199,7 @@ profiles:
   # env makes the profile's TP/PP explicit and changeable without touching
   # compose, it does not by itself change what runs.
   inference-4gpu-large:
-    description: "Pipeline-parallel 130B+ models (all GPUs, TP=2 PP=2)"
+    description: "Same vllm-4gpu container and GPUs as inference-4gpu, with its own TP/PP env (currently 2x2); slot for 130B+ models, no embedder"
     compose_files:
       - compose.inference.yml
     services:
