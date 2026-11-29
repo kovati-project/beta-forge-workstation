@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Btn } from './Btn';
+import { Unavailable } from './Unavailable';
 import { Tag } from './Tag';
 import { WhisperNotice } from './WhisperNotice';
 import './ActiveLoadoutBanner.css';
@@ -68,6 +69,15 @@ export function ActiveLoadoutBanner() {
   const lastError = state.lastError ? (
     <div className="loadout-error" role="alert">⚠ {state.lastError}</div>
   ) : null;
+
+  // GET /status failed and no profile was ever received: "No active profile" would be a guess.
+  if (!state.activeProfile && state.statusError) {
+    return (
+      <div className="loadout-banner loadout-banner-empty">
+        <Unavailable what="active loadout" reason={`${state.statusError}. Retrying.`} />
+      </div>
+    );
+  }
 
   if (!state.activeProfile) {
     return (
