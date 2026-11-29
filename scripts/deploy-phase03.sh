@@ -25,7 +25,7 @@ fi
 # loadout, and `restart: unless-stopped` turns that into a crash loop. Switch
 # loadouts through the manager instead (it stops the old one first):
 #   curl -X POST http://localhost:8800/activate/inference-4gpu
-OTHER_GPU_CONTAINERS="vllm-pair-a vllm-pair-b vllm-huihui vllm-huihui-coder kohya axolotl unsloth comfyui invokeai"
+OTHER_GPU_CONTAINERS="vllm-pair-a vllm-pair-b vllm-huihui vllm-huihui-coder vllm-huihui-fp8 vllm-huihui-coder-fp8 kohya axolotl unsloth comfyui invokeai"
 busy=""
 for c in $OTHER_GPU_CONTAINERS; do
     container_running "$c" && busy="$busy $c"

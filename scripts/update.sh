@@ -49,6 +49,7 @@ fail() { err "$1"; FAILURES+=("$1"); }
 # loadout-manager/tests/test_gpu_compose_gating.py fail if a compose service
 # with an nvidia reservation is missing from this list.
 GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-huihui-coder \
+ vllm-huihui-fp8 vllm-huihui-coder-fp8 \
  kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
 is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
 
