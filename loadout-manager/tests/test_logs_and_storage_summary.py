@@ -367,3 +367,59 @@ def test_finished_stream_releases_its_slot(api, monkeypatch):
         body = "".join(r.iter_text())
     assert body.count("data: ") == 2
     _wait_streams_drained()
+
+
+# ── ?tail= on the stream: opt-in replay depth ────────────────────────────────
+
+class RecordingContainer(LogContainer):
+    """Records the keyword arguments of the streaming logs() call."""
+
+    def __init__(self):
+        super().__init__()
+        self.stream_kwargs = None
+
+    def logs(self, **kw):
+        if kw.get("stream"):
+            self.stream_kwargs = kw
+            return SlowStream(n=1, delay=0)
+        return super().logs(tail=kw.get("tail", 200))
+
+
+def _stream_with(api, monkeypatch, query=""):
+    from api import services
+    c = RecordingContainer()
+    monkeypatch.setattr(services, "_get_container", lambda name: c)
+    with api.client.stream("GET", f"/api/services/vllm-a/logs/stream{query}") as r:
+        status = r.status_code
+        body = "".join(r.iter_text()) if status == 200 else r.read().decode()
+    _wait_streams_drained()
+    return status, body, c
+
+
+def test_stream_without_tail_passes_no_tail_to_docker(api, monkeypatch):
+    status, body, c = _stream_with(api, monkeypatch)
+    assert status == 200 and "data: " in body
+    assert "tail" not in c.stream_kwargs                     # docker's default: the whole log
+    assert c.stream_kwargs["follow"] is True and c.stream_kwargs["timestamps"] is True
+
+
+@pytest.mark.parametrize("value", [0, 1, 100, 20000])
+def test_stream_tail_is_passed_through(api, monkeypatch, value):
+    status, _, c = _stream_with(api, monkeypatch, f"?tail={value}")
+    assert status == 200
+    assert c.stream_kwargs["tail"] == value and c.stream_kwargs["follow"] is True
+
+
+@pytest.mark.parametrize("value", ["-1", "20001", "999999999"])
+def test_stream_tail_out_of_range_is_400_and_opens_nothing(api, monkeypatch, value):
+    from api import services
+    status, body, c = _stream_with(api, monkeypatch, f"?tail={value}")
+    assert status == 400 and "between 0 and 20000" in body
+    assert c.stream_kwargs is None
+    assert services._open_log_streams == 0
+
+
+def test_stream_tail_must_be_an_integer(api, monkeypatch):
+    status, _, c = _stream_with(api, monkeypatch, "?tail=lots")
+    assert status == 422 and c.stream_kwargs is None
+
