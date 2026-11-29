@@ -4,16 +4,20 @@
 
 import { useState, useEffect } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
+import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
 
 export function OperationsPanel() {
   const [tab, setTab] = useState('health');
   const [health, setHealth] = useState(null);
+  const [healthReason, setHealthReason] = useState(null);
   const [services, setServices] = useState([]);
   const [servicesReason, setServicesReason] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
+  const [diagnosticsReason, setDiagnosticsReason] = useState(null);
   const [runbook, setRunbook] = useState([]);
+  const [runbookReason, setRunbookReason] = useState(null);
   const [logs, setLogs] = useState([]);
   const [logsReason, setLogsReason] = useState(null);
   const [logService, setLogService] = useState('loadout-manager');
@@ -23,29 +27,27 @@ export function OperationsPanel() {
   const [notice, setNotice] = useState(null);
 
   useEffect(() => {
+    // Each section loads on its own: one endpoint failing leaves the others showing.
     const init = async () => {
-      try {
-        setError(null);
-        const [healthData, serviceData, diagnosticsData, runbookData, logsData] = await Promise.all([
-          operationsAPI.getHealth(),
-          operationsAPI.getServices(),
-          operationsAPI.runDiagnostics(),
-          operationsAPI.getRunbook(),
-          operationsAPI.getLogs(),
-        ]);
+      const [he, sv, di, rb, lg] = await Promise.all([
+        settle(operationsAPI.getHealth()),
+        settle(operationsAPI.getServices()),
+        settle(operationsAPI.runDiagnostics()),
+        settle(operationsAPI.getRunbook()),
+        settle(operationsAPI.getLogs()),
+      ]);
 
-        setHealth(healthData);
-        setServices(serviceData.services || []);
-        setServicesReason(serviceData.available === false ? serviceData.reason : null);
-        setDiagnostics(diagnosticsData);
-        setRunbook(runbookData.runbook || []);
-        setLogs(logsData.logs || []);
-        setLogsReason(logsData.available === false ? logsData.reason : null);
-        setLoading(false);
-      } catch (err) {
-        setError(err.message);
-        setLoading(false);
-      }
+      setHealth(he.value ?? null);
+      setHealthReason(he.reason ?? null);
+      setServices(sv.value?.services || []);
+      setServicesReason(reasonOf(sv));
+      setDiagnostics(di.value ?? null);
+      setDiagnosticsReason(di.reason ?? null);
+      setRunbook(rb.value?.runbook || []);
+      setRunbookReason(rb.reason ?? null);
+      setLogs(lg.value?.logs || []);
+      setLogsReason(reasonOf(lg));
+      setLoading(false);
     };
 
     init();
@@ -114,6 +116,7 @@ export function OperationsPanel() {
   const renderHealth = () => (
     <div className="ops-section">
       <h2>System Health</h2>
+      {healthReason && <Unavailable what="system health" reason={healthReason} />}
       
       {health && (
         <div className="health-grid">
@@ -194,6 +197,7 @@ export function OperationsPanel() {
   const renderDiagnostics = () => (
     <div className="ops-section">
       <h2>System Diagnostics</h2>
+      {diagnosticsReason && <Unavailable what="diagnostics" reason={diagnosticsReason} />}
       
       {diagnostics && (
         <>
@@ -222,6 +226,7 @@ export function OperationsPanel() {
   const renderRunbook = () => (
     <div className="ops-section">
       <h2>Operations Runbook</h2>
+      {runbookReason && <Unavailable what="runbook" reason={runbookReason} />}
       
       <div className="runbook-sections">
         {runbook.map((section, idx) => (
