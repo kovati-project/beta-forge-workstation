@@ -85,6 +85,17 @@ def test_list_marks_non_rotatable_secrets(seeded):
     assert by_key["AUTHENTIK_SECRET_KEY"]["note"]
 
 
+def test_langfuse_salt_is_listed_but_never_rotated(seeded):
+    """#197: the salt the stored Langfuse API-key hashes were made with is left alone."""
+    seeded.env_file.write_text(seeded.env_file.read_text() + "LANGFUSE_SALT=salt-keep-me\n")
+    by_key = {s["key"]: s for s in seeded.client.get("/api/secrets").json()["secrets"]}
+    assert by_key["LANGFUSE_SALT"]["rotatable"] is False and by_key["LANGFUSE_SALT"]["note"]
+    before = seeded.env_file.read_text()
+    r = seeded.client.post("/api/secrets/LANGFUSE_SALT/rotate")
+    assert r.status_code >= 400
+    assert seeded.env_file.read_text() == before
+
+
 def test_last_rotated_is_not_fabricated(seeded):
     for s in seeded.client.get("/api/secrets").json()["secrets"]:
         assert s["last_rotated"] is None
@@ -312,8 +323,10 @@ def test_managed_secret_consumers_exist_in_compose():
             doc = yaml.safe_load((REPO / "docker" / compose_file).read_text(encoding="utf-8"))
             assert service in doc["services"], (key, compose_file, service)
             text = str(doc["services"][service])
-            # `${KEY:-}` where an empty value is valid (an upgrade without the key)
-            assert f"${{{key}}}" in text or f"${{{key}:-}}" in text, (key, service)
+            # `${KEY:-}` where an empty value is valid (an upgrade without the key);
+            # `${KEY:?msg}` where it is required (no default: LANGFUSE_SALT, #197)
+            assert (f"${{{key}}}" in text or f"${{{key}:-}}" in text
+                    or f"${{{key}:?" in text), (key, service)
 
 
 def test_deployed_container_points_env_file_at_a_writable_env():
