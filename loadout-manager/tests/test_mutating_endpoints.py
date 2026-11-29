@@ -524,7 +524,10 @@ def test_alertmanager_sees_the_renamed_file():
     am = monitoring["services"]["alertmanager"]
     assert "../configs/prometheus:/etc/alertmanager:ro" in am["volumes"]
     assert not any(isinstance(v, str) and v.endswith("alertmanager.yml") for v in am["volumes"])
-    assert "--config.file=/etc/alertmanager/alertmanager.yml" in am["command"]
+    # #178 wraps the command in a shell snippet (it first writes the webhook token
+    # file), so command is one multi-line string rather than a list of flags.
+    command = am["command"] if isinstance(am["command"], str) else " ".join(am["command"])
+    assert "--config.file=/etc/alertmanager/alertmanager.yml" in command
 
 
 # ── GET /api/admin/status ───────────────────────────────────────────────────
