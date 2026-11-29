@@ -1,6 +1,6 @@
 # Phase 08 — Agentic Workflows & MCP
 
-**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`), MCP fetch (`:3103`)  
+**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`), MCP fetch (`:3103`). The four MCP servers are not published on the host: Docker network only, bearer token `MCP_AUTH_TOKEN`  
 **Optional:** Dify (`:3010`, profile: `dify`)  
 **Compose file:** `docker/compose.agentic.yml`  
 **Scripts:** `setup-phase08.sh`, `deploy-phase08.sh`, `validate-phase08.sh`
@@ -173,11 +173,9 @@ ssh kasemo@10.10.10.2 "docker logs -f n8n"
 # View MCP server logs
 ssh kasemo@10.10.10.2 "docker logs -f mcp-filesystem"
 
-# Test MCP filesystem endpoint
-ssh kasemo@10.10.10.2 "curl -s http://localhost:3100/"
-
-# Test MCP fetch endpoint (not published on the host, needs the bearer token;
-# bash scripts/validate-phase08.sh does this check from inside the container)
+# Test the MCP endpoints. None is published on the host and all need the bearer
+# token (#138, #164); validate-phase08.sh checks 200 with the token and 401
+# without it from inside each container
 ssh kasemo@10.10.10.2 "bash ~/ai-workstation/scripts/validate-phase08.sh"
 
 # Stop all agentic services
