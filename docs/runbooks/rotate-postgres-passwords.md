@@ -278,8 +278,9 @@ thing from the UI. Once Langfuse is healthy, give loadout-manager API keys:
    (`pk-lf-...`) and the secret key (`sk-lf-...`); the secret is shown only once.
 4. Put both in `docker/.env` as `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (see
    `docker/.env.example`). Never paste them into a ticket or chat.
-5. Recreate loadout-manager so it sees them (it reads them at start-up):
-   `docker compose -f docker/compose.loadout.yml up -d --force-recreate loadout-manager`
+5. No restart is needed: loadout-manager re-reads `docker/.env` on every
+   `/api/traces` request, so keys saved here or on the Settings page apply at once.
+   (Recreate it only if you want the keys in its start-up environment too.)
 6. Verify: `curl -s localhost:8800/api/traces | head -c 300`. Expect `"available": true`.
    `"available": false` carries a `reason`: keys not set, keys rejected (401), or
    Langfuse unreachable at `http://langfuse:3000` (container down, or not on the

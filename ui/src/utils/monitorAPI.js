@@ -38,6 +38,9 @@ export async function getTraces(params = {}) {
     const query = new URLSearchParams(params).toString();
     const response = await fetch(`/api/traces?${query}`);
     if (response.ok) return await response.json();
+    if (response.status === 401) {
+      return { traces: [], available: false, reason: 'Sign in required to read traces (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
+    }
     return { traces: [], available: false, reason: `Traces request failed (HTTP ${response.status})` };
   } catch (error) {
     console.error('Failed to fetch traces:', error);
