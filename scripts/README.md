@@ -88,11 +88,15 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | `update.sh` | `git pull`, then apply what changed. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
-| `update-system.sh` | Pull latest images and restart services |
+| `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` to MinIO |
+| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch |
+| `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
+| `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
+| `release.sh` | Release helper: `check`, `bump X.Y.Z`, `notes`, `tag`; local only, see `docs/releasing.md` |
 
 ```bash
 # Common one-liners
@@ -133,7 +137,7 @@ These steps cannot be automated — visit each URL after `deploy-all.sh` complet
 | ------- | --- | ------ |
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `http://<WORKSTATION_HOST>:5678` | Complete first-run owner setup |
-| Langfuse | `http://<WORKSTATION_HOST>:3002` | Create admin account |
+| Langfuse | `https://langfuse.ai.local` | Create admin account (needs the hosts entry, see the main README) |
 | Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
 
 ---
