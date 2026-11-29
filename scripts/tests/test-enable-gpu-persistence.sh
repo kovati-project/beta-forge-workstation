@@ -43,13 +43,17 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/getent"
 printf '#!/usr/bin/env bash\n[ "$1" = "-n" ] && [ "$2" = "true" ] && exit "${STUB_SUDO_RC:-0}"\nexec "$@"\n' > "$STUB/sudo"
 chmod +x "$STUB"/*
 
+# new_env: fresh systemd dir, and a udev dir holding the driver package's rule
+# that starts nvidia-persistenced at boot (copy of the real 71-nvidia.rules line)
 new_env() {
-    rm -rf "$WORK/sd" "$WORK/log" "$WORK/state"
-    mkdir -p "$WORK/sd"
+    rm -rf "$WORK/sd" "$WORK/log" "$WORK/state" "$WORK/udev"
+    mkdir -p "$WORK/sd" "$WORK/udev"
     : > "$WORK/log"
+    echo 'ACTION=="add", DEVPATH=="/bus/pci/drivers/nvidia", TAG+="systemd", ENV{SYSTEMD_WANTS}="nvidia-persistenced.service"' \
+        > "$WORK/udev/71-nvidia.rules"
 }
 run() {
-    OUT=$(PATH="$STUB:$PATH" SYSTEMD_DIR="$WORK/sd" STUB_LOG="$WORK/log" STUB_STATE="$WORK/state" \
+    OUT=$(PATH="$STUB:$PATH" SYSTEMD_DIR="$WORK/sd" UDEV_RULES_DIRS="$WORK/udev" STUB_LOG="$WORK/log" STUB_STATE="$WORK/state" \
         bash "$SCRIPT" "$@" 2>&1)
     RC=$?
 }
@@ -74,7 +78,11 @@ check "drop-in has --persistence-mode" grep -q -- "--persistence-mode" "$DROPIN"
 check "drop-in clears ExecStart first" [ "$(grep -n '^ExecStart=' "$DROPIN" | head -1 | cut -d: -f2)" = "ExecStart=" ]
 check "legacy unit removed" [ ! -e "$WORK/sd/nvidia-persistence.service" ]
 check "disables the legacy unit" grep -q "disable --now nvidia-persistence.service" "$WORK/log"
-check "enables nvidia-persistenced" grep -q "enable nvidia-persistenced.service" "$WORK/log"
+check "does not call the no-op systemctl enable (udev rule starts it)" bash -c '! grep -q "^enable" "$1"' _ "$WORK/log"
+check "drop-in has no [Install] section when udev starts it" bash -c '! grep -q "^\[Install\]" "$1"' _ "$DROPIN"
+check "says the udev rule starts it at boot" grep -q "started by udev rule" <<<"$OUT"
+check "final message names the udev rule, not 'enabled'" grep -q "started at boot by .*71-nvidia.rules" <<<"$OUT"
+check "saved the legacy unit before deleting it" [ -n "$(ls "$WORK"/sd/nvidia-persistence.service.bak-* 2>/dev/null)" ]
 check "restarts nvidia-persistenced" grep -q "restart nvidia-persistenced.service" "$WORK/log"
 check "reports OK" grep -q "^OK: persistence mode Enabled on 4 GPU" <<<"$OUT"
 
@@ -86,7 +94,49 @@ check "exits 0" [ "$RC" -eq 0 ]
 check "drop-in unchanged" [ "$(cat "$DROPIN")" = "$BEFORE" ]
 check "reports drop-in up to date" grep -q "up to date" <<<"$OUT"
 check "does not restart" [ "$(grep -c "^restart" "$WORK/log")" -eq 0 ]
-check "still enables and starts" grep -q "^start nvidia-persistenced.service" "$WORK/log"
+check "starts (no restart needed)" grep -q "^start nvidia-persistenced.service" "$WORK/log"
+check "no backup when nothing is replaced" [ -z "$(ls "$WORK"/sd/nvidia-persistenced.service.d/*.bak-* 2>/dev/null)" ]
+
+echo "enable-gpu-persistence.sh: drop-in current but daemon still the old process -> restart"
+rm -f "$WORK/state"   # GPUs report Disabled again (old daemon still running)
+: > "$WORK/log"
+run --apply
+check "exits 0" [ "$RC" -eq 0 ]
+check "drop-in reported up to date" grep -q "up to date" <<<"$OUT"
+check "restarts the daemon" grep -q "^restart nvidia-persistenced.service" "$WORK/log"
+check "reports OK" grep -q "^OK: persistence mode Enabled" <<<"$OUT"
+
+echo "enable-gpu-persistence.sh: a different existing drop-in is saved before being replaced"
+new_env
+mkdir -p "$(dirname "$DROPIN")"
+echo "# hand edited" > "$DROPIN"
+run --apply
+check "exits 0" [ "$RC" -eq 0 ]
+check "backup holds the old content" bash -c 'grep -q "hand edited" "$1"/*.bak-*' _ "$(dirname "$DROPIN")"
+check "drop-in now ours" grep -q -- "--persistence-mode" "$DROPIN"
+new_env
+mkdir -p "$(dirname "$DROPIN")"
+echo "# hand edited" > "$DROPIN"
+run
+check "dry run says it would save the old drop-in" grep -q "old one saved as" <<<"$OUT"
+check "dry run writes no backup" [ -z "$(ls "$(dirname "$DROPIN")"/*.bak-* 2>/dev/null)" ]
+
+echo "enable-gpu-persistence.sh: an override.conf that sets ExecStart is flagged"
+new_env
+mkdir -p "$(dirname "$DROPIN")"
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/nvidia-persistenced --no-persistence-mode\n' > "$(dirname "$DROPIN")/override.conf"
+run --apply
+check "warns about override.conf" grep -q "override.conf sets ExecStart" <<<"$OUT"
+check "does not warn about our own drop-in" bash -c '! grep -q "10-persistence-mode.conf sets ExecStart" <<<"$1"' _ "$OUT"
+
+echo "enable-gpu-persistence.sh: no udev rule -> [Install] in the drop-in and systemctl enable"
+new_env
+rm -f "$WORK/udev/71-nvidia.rules"
+run --apply
+check "exits 0" [ "$RC" -eq 0 ]
+check "drop-in has [Install] WantedBy" grep -q "^WantedBy=multi-user.target" "$DROPIN"
+check "calls systemctl enable" grep -q "^enable nvidia-persistenced.service" "$WORK/log"
+check "final message says enabled at boot" grep -q "enabled at boot" <<<"$OUT"
 
 echo "enable-gpu-persistence.sh: mode still disabled after apply"
 new_env

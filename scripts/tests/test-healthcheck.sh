@@ -80,7 +80,15 @@ case "$1" in
   *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
 esac
 STUBEOF
-chmod +x "$STUB/curl" "$STUB/docker"
+# nvidia-smi stub. STUB_PERSIST=Disabled makes every GPU report that persistence mode.
+cat > "$STUB/nvidia-smi" <<'STUBEOF'
+#!/usr/bin/env bash
+case "$*" in
+  *persistence_mode*) for i in 0 1 2 3; do echo "${STUB_PERSIST:-Enabled}"; done ;;
+  *) : ;;
+esac
+STUBEOF
+chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi"
 
 # Containers the always-on checks look at.
 ALWAYS_ON="authentik-postgres authentik-redis dcgm-exporter mcp-filesystem mcp-fetch"
@@ -209,6 +217,16 @@ check "dify-db failure is named" said "Dify PostgreSQL"
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
 check "dify-db absent: skipped, exit 0" test "$rc" -eq 0
+
+# 11. GPU persistence mode: a warning (not a failure) when any GPU has it off
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "persistence Enabled: exit 0, no persistence warning" bash -c '[ "$1" -eq 0 ] && ! grep -q "Persistence mode is not Enabled" "$2"' _ "$rc" "$WORK/out"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_PERSIST=Disabled
+rc=$?
+check "persistence Disabled: warns" said "Persistence mode is not Enabled"
+check "persistence Disabled: names the fix" said "enable-gpu-persistence.sh"
+check "persistence Disabled: still exit 0 (warning only)" test "$rc" -eq 0
 
 echo ""
 echo "$PASSES passed, $FAILS failed"
