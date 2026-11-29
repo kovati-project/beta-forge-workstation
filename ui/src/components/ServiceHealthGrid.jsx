@@ -12,6 +12,8 @@ const SERVICE_CATEGORIES = {
   'vllm-embed': 'inference',
   'vllm-huihui': 'inference',
   'vllm-huihui-coder': 'inference',
+  'vllm-huihui-fp8': 'inference',
+  'vllm-huihui-coder-fp8': 'inference',
   'comfyui': 'image',
   'kohya': 'training',
   'axolotl': 'training',

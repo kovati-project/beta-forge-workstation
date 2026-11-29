@@ -84,3 +84,105 @@ def test_env_write_failure_rolls_the_role_back(seeded, monkeypatch):
     assert len(statements) == 2
     assert "'langfuse-db-old'" in statements[-1]          # old password put back
     assert seeded.exec.find("up") == []
+
+
+# ── rotation and switching exclude each other, both ways ────────────────────
+
+def test_switch_is_refused_while_a_rotation_runs(seeded, lm):
+    """The rotation holds the slot for its whole run; a switch/stop/schedule
+    claim made mid-rotation (while docker is being driven) is refused."""
+    seen = {}
+
+    def during_alter(argv):
+        seen["claim"] = lm.main._claim_switch()
+        seen["rotating"] = lm.state["rotating"]
+        seen["activate"] = seeded.client.post("/activate/idle")
+
+    seeded.exec.on(lambda a: "psql" in a, effect=during_alter)
+    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 200
+    assert seen["claim"] is False and seen["rotating"] is True
+    assert seen["activate"].status_code == 409
+    assert "rotation" in seen["activate"].json()["detail"]
+    assert lm.state["rotating"] is False and lm.state["switching"] is False
+
+
+def test_stop_is_refused_while_a_rotation_runs(seeded, lm):
+    seen = {}
+    seeded.exec.on(lambda a: "psql" in a,
+                   effect=lambda a: seen.setdefault("stop", seeded.client.post("/stop")))
+    assert seeded.client.post("/api/secrets/rotate-all").status_code == 200
+    assert seen["stop"].status_code == 409
+
+
+def test_a_second_rotation_is_refused_not_queued(seeded, lm):
+    seen = {}
+    seeded.exec.on(lambda a: "psql" in a,
+                   effect=lambda a: seen.setdefault(
+                       "second", seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")))
+    assert seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate").status_code == 200
+    assert seen["second"].status_code == 409
+    assert "already in progress" in seen["second"].json()["detail"]
+
+
+def test_rotation_releases_the_slot_after_a_failure(seeded, lm):
+    seeded.exec.on(lambda a: "psql" in a, rc=1, lines=["boom"])
+    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502
+    assert lm.state["rotating"] is False
+    assert lm.main._claim_switch() is True
+    lm.state["switching"] = False
+
+
+def test_failed_restore_after_env_write_failure_is_reported(seeded, monkeypatch):
+    """ALTER ROLE back to the old password also fails: the error says so."""
+    def boom(*a, **k):
+        raise OSError("no space left on device")
+    monkeypatch.setattr(seeded.secrets, "set_env_values", boom)
+    calls = {"n": 0}
+
+    def fail_restore(argv):
+        calls["n"] += 1
+    # the forward ALTER succeeds; the restore ALTER fails
+    seeded.exec.rules.insert(0, lambda argv: (1, ["restore refused"])
+                             if "psql" in argv and calls["n"] >= 1 else None)
+    seeded.exec.on(lambda a: "psql" in a, effect=fail_restore)
+    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502
+    assert "could NOT restore" in r.json()["detail"]
+
+
+def test_set_env_values_puts_the_file_back_when_the_write_fails(tmp_path, monkeypatch):
+    from api import envfile
+    path = tmp_path / ".env"
+    path.write_text("A=1\nB=2\n")
+    real_open = open
+    state = {"first": True}
+
+    def flaky_open(p, mode="r", *a, **k):
+        f = real_open(p, mode, *a, **k)
+        if str(p) == str(path) and mode == "r+" and state["first"]:
+            state["first"] = False
+            real_write = f.write
+
+            class W:
+                def __getattr__(self, n):
+                    return getattr(f, n)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *e):
+                    f.close()
+
+                def write(self, data):
+                    real_write(data[:3])          # damaged, then the disk "fills"
+                    raise OSError("no space left on device")
+            return W()
+        return f
+
+    monkeypatch.setattr("builtins.open", flaky_open)
+    with pytest.raises(OSError):
+        envfile.set_env_values(path, {"A": "changed"})
+    monkeypatch.undo()
+    assert path.read_text() == "A=1\nB=2\n"
