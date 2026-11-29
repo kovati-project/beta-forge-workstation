@@ -28,7 +28,7 @@ ${YELLOW}Commands:${NC}
   driver [VERSION]       Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum)
   images [SERVICE]       Update Docker images (all or specific service)
   model-add <REPO> [NAME]  Download a Hugging Face model for vLLM
-  model-remove <NAME>      Remove a vLLM model directory
+  model-remove <NAME> [--force]  Remove a vLLM model directory (refuses if in use)
   check                  Check for available updates
   help                   Show this message
 
@@ -194,7 +194,7 @@ cmd_images() {
 # Serving it means pointing a slot at it (loadout manager Models page, or
 # ln -sfn <name> /data/models/vllm/{current,current-b,large}) and restarting
 # that vLLM service.
-VLLM_MODELS=/data/models/vllm
+VLLM_MODELS="${VLLM_MODELS:-/data/models/vllm}"
 cmd_model_add() {
     local repo="${1:-}"
     local name="${2:-}"
@@ -225,12 +225,76 @@ cmd_model_add() {
     fi
 }
 
-# Remove a vLLM model directory. Refuses while a slot symlink points at it.
+# Collect what is using the model directory $1 (absolute path). Fills:
+#   MODEL_USERS_DEFINITE  a symlink points at it, or a running container mounts/serves it
+#   MODEL_USERS_UNSURE    could not rule it out (docker unreachable, parent-dir mount
+#                         whose command args do not name a model); needs --force
+find_model_users() {
+    local target
+    target=$(readlink -f "$1")
+    MODEL_USERS_DEFINITE=()
+    MODEL_USERS_UNSURE=()
+
+    local link resolved
+    while IFS= read -r link; do
+        resolved=$(readlink -f "$link")
+        if [[ "$resolved" == "$target" || "$resolved" == "$target"/* ]]; then
+            MODEL_USERS_DEFINITE+=("symlink $link -> $(readlink "$link")")
+        fi
+    done < <(find "$VLLM_MODELS" -maxdepth 1 -type l 2>/dev/null)
+
+    local ids
+    if ! command -v docker >/dev/null 2>&1 || ! ids=$(docker ps -q 2>/dev/null); then
+        MODEL_USERS_UNSURE+=("cannot query docker, so running containers are unknown")
+        return 0
+    fi
+    local id line cname mounts args m src dst tok host resolved_arg hit
+    for id in $ids; do
+        if ! line=$(docker inspect --format '{{.Name}}|{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}|{{range .Args}}{{.}} {{end}}' "$id" 2>/dev/null); then
+            MODEL_USERS_UNSURE+=("container $id: docker inspect failed")
+            continue
+        fi
+        IFS='|' read -r cname mounts args <<<"$line"
+        cname=${cname#/}
+        for m in $mounts; do
+            src=$(readlink -m "${m%:*}")
+            dst=${m##*:}
+            if [[ "$src" == "$target" || "$src" == "$target"/* ]]; then
+                MODEL_USERS_DEFINITE+=("container $cname mounts $src")
+            elif [[ "$target" == "$src"/* ]]; then
+                # Parent mount (e.g. /data/models/vllm): the args say which subdir is served.
+                resolved_arg=0 hit=0
+                for tok in $args; do
+                    tok=${tok#--model=}
+                    [[ "$tok" == "$dst"/* ]] || continue
+                    resolved_arg=1
+                    host=$(readlink -m "$src${tok#"$dst"}")
+                    if [[ "$host" == "$target" || "$host" == "$target"/* ]]; then
+                        hit=1
+                        MODEL_USERS_DEFINITE+=("container $cname serves $tok (mount $src:$dst)")
+                    fi
+                done
+                if [ "$resolved_arg" -eq 0 ]; then
+                    MODEL_USERS_UNSURE+=("container $cname mounts parent $src:$dst and its args name no model under it")
+                fi
+            fi
+        done
+    done
+}
+
+# Remove a vLLM model directory. Refuses while a symlink points at it or a running
+# container mounts/serves it. When that cannot be determined, refuses unless --force.
 cmd_model_remove() {
-    local name="${1:-}"
+    local name="" force=0 arg
+    for arg in "$@"; do
+        case "$arg" in
+            --force) force=1 ;;
+            *) [ -z "$name" ] && name="$arg" ;;
+        esac
+    done
 
     if [ -z "$name" ] || [[ "$name" == */* || "$name" == .* ]]; then
-        log_error "Local model name required: bash scripts/update-system.sh model-remove <name>"
+        log_error "Local model name required: bash scripts/update-system.sh model-remove <name> [--force]"
         log_error "Models: $(ls "$VLLM_MODELS" 2>/dev/null | tr '\n' ' ')"
         exit 1
     fi
@@ -238,12 +302,24 @@ cmd_model_remove() {
         log_error "No model directory $VLLM_MODELS/$name"
         exit 1
     fi
-    for slot in current current-b large; do
-        if [ "$(readlink "$VLLM_MODELS/$slot" 2>/dev/null)" = "$name" ]; then
-            log_error "'$name' is active in slot '$slot'; point the slot at another model first"
+
+    find_model_users "$VLLM_MODELS/$name"
+    if [ "${#MODEL_USERS_DEFINITE[@]}" -gt 0 ]; then
+        log_error "'$name' is in use and cannot be removed (--force does not override this):"
+        printf '  - %s\n' "${MODEL_USERS_DEFINITE[@]}" >&2
+        log_error "Repoint the slot / stop the container first"
+        exit 1
+    fi
+    if [ "${#MODEL_USERS_UNSURE[@]}" -gt 0 ]; then
+        if [ "$force" -ne 1 ]; then
+            log_error "Cannot confirm '$name' is unused; refusing:"
+            printf '  - %s\n' "${MODEL_USERS_UNSURE[@]}" >&2
+            log_error "Re-run with --force once you have checked"
             exit 1
         fi
-    done
+        log_warn "--force: proceeding although use of '$name' is unconfirmed:"
+        printf '  - %s\n' "${MODEL_USERS_UNSURE[@]}"
+    fi
 
     echo -e "${BLUE}=== Removing Model: $VLLM_MODELS/$name ===${NC}"
     echo -n "Remove '$name' ($(du -sh "$VLLM_MODELS/$name" 2>/dev/null | cut -f1))? (yes/no): "
@@ -273,7 +349,7 @@ case "$COMMAND" in
         cmd_model_add "$2" "$3"
         ;;
     model-remove)
-        cmd_model_remove "$2"
+        cmd_model_remove "${@:2}"
         ;;
     check)
         cmd_check
