@@ -27,6 +27,7 @@ BASE="$(dirname "$SCRIPT_DIR")/docker"
 export REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
+source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -39,15 +40,11 @@ log_step "Pre-flight: ensuring storage directories exist..."
 bash "$SCRIPT_DIR/setup-storage-phase07.sh" 2>&1 | grep -E "(Creating|✓|Error)" || true
 
 # ── Pre-flight: n8n encryption key cleanup ───────────────────────────────────
-# N8N_ENCRYPTION_KEY is no longer managed via docker/.env — n8n self-manages
-# its key in /data/n8n/config. If a stale env var is present, remove it to
-# prevent the "mismatching encryption keys" crash loop.
-if grep -q "^N8N_ENCRYPTION_KEY=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
-    log_step "Removing stale N8N_ENCRYPTION_KEY from docker/.env..."
-    sed -i '/^N8N_ENCRYPTION_KEY=/d' "$REPO_ROOT/docker/.env"
-    rm -f /data/n8n/config
-    log_step "  → n8n will reinitialize with a self-managed key on next start"
-fi
+# N8N_ENCRYPTION_KEY is no longer managed via docker/.env: n8n keeps its key in
+# /data/n8n/config. A leftover line in docker/.env is dropped, but only when
+# that file holds a key, and the file itself is never deleted (#134): it is the
+# only copy of the key the stored credentials were encrypted with.
+n8n_retire_env_key "$REPO_ROOT/docker/.env"
 
 # ── Pre-flight: ghcr.io login for auth-gated images (e.g. kohya-ss) ─────────
 if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
@@ -61,7 +58,8 @@ fi
 
 # ── Pre-flight: remove containers whose images changed ───────────────────────
 # docker compose up -d won't recreate a container whose image tag changed if
-# the old container is still present. Force-remove known-changed containers.
+# the old container is still present. Force-remove known-changed containers
+# (never a running GPU one, see below).
 for cname in kohya langfuse n8n; do
     old_image=$(docker inspect "$cname" --format '{{.Config.Image}}' 2>/dev/null || true)
     case "$cname" in
@@ -70,6 +68,13 @@ for cname in kohya langfuse n8n; do
         n8n)     expected="n8nio/n8n" ;;
     esac
     if [[ -n "$old_image" && "$old_image" != *"$expected"* ]]; then
+        # kohya is a GPU training container: `rm -f` on a running one kills the
+        # training run. Only a stopped one is removed (#134); a running one
+        # keeps its old image until its loadout is switched or re-activated.
+        if [[ "$cname" == kohya ]] && container_running "$cname"; then
+            log_step "$cname is running with an older image ($old_image); leaving it. It picks up the new image at its next loadout activation."
+            continue
+        fi
         log_step "Removing stale $cname container (image: $old_image)..."
         docker rm -f "$cname" 2>/dev/null || true
     fi

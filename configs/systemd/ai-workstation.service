@@ -16,20 +16,23 @@ RemainAfterExit=yes
 User=kasemo
 WorkingDirectory=/home/kasemo/ai-workstation
 ExecStart=/home/kasemo/ai-workstation/scripts/start-all.sh
-ExecStop=docker compose \
-    -f /home/kasemo/ai-workstation/docker/compose.webui.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.agentic.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.codegen.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.voice.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.training.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.inference.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.loadout.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.auth.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.monitoring.yml \
-    -f /home/kasemo/ai-workstation/docker/compose.storage.yml \
-    down
+# One ExecStop per stack: every compose file is its own project, and a single `down`
+# over all of them stops only ai-storage. --profile '*' also stops the profiled GPU
+# services (vLLM, Kohya, ComfyUI). `-` keeps one failure from skipping the rest.
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.webui.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.agentic.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.codegen.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.voice.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.training.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.studio.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.inference.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.loadout.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.caddy.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.auth.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.monitoring.yml --profile '*' down
+ExecStop=-docker compose -f /home/kasemo/ai-workstation/docker/compose.storage.yml --profile '*' down
 TimeoutStartSec=600
-TimeoutStopSec=120
+TimeoutStopSec=300
 StandardOutput=journal
 StandardError=journal
 

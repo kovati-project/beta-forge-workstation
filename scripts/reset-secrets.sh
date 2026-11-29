@@ -8,8 +8,10 @@
 #   - Services are unstable due to a botched secret injection
 #
 # What it does:
-#   1. Stops all running compose stacks
-#   2. Deletes docker/.env and configs/authentik/.env
+#   1. Stops all compose stacks, including the profiled GPU services (vLLM,
+#      Kohya, ComfyUI ...) and Caddy. The GPU loadout goes down with them.
+#   2. Copies docker/.env to docker/.env.bak-<timestamp>, then deletes it and
+#      configs/authentik/.env
 #   3. Deletes the rendered configs/postgres/init.sql and configs/searxng/settings.yml
 #   4. Leaves /data/ volumes untouched (PostgreSQL data, MinIO objects, etc.)
 
@@ -28,27 +30,39 @@ warn() { echo -e "${YELLOW}[!]${NC} $*"; }
 err()  { echo -e "${RED}[✗]${NC} $*" >&2; }
 
 echo ""
-warn "This will stop all running services and delete docker/.env."
+warn "This will stop ALL services (including the GPU loadout) and delete docker/.env."
 warn "Run init-secrets.sh again afterwards to generate fresh secrets."
 echo ""
 read -rp "Continue? [y/N] " CONFIRM
 [[ "${CONFIRM,,}" != "y" ]] && { echo "Aborted."; exit 0; }
 echo ""
 
-# ── 1. Stop all running compose stacks ───────────────────────────────────────
+# ── 1. Stop all compose stacks ───────────────────────────────────────────────
+# Every stack is its own compose project (the `name:` in each file), so each one
+# gets its own `down`. `--profile '*'` also covers the services behind profiles:
+# without it a plain `down` leaves vllm-4gpu, kohya, comfyui ... running (#134).
+# Errors are shown, not hidden; the remaining stacks are still stopped.
 echo "Stopping services..."
+STOP_FAILED=()
 for f in docker/compose.webui.yml \
           docker/compose.agentic.yml \
           docker/compose.codegen.yml \
           docker/compose.voice.yml \
           docker/compose.training.yml \
+          docker/compose.studio.yml \
           docker/compose.inference.yml \
           docker/compose.loadout.yml \
+          docker/compose.caddy.yml \
           docker/compose.auth.yml \
           docker/compose.monitoring.yml \
           docker/compose.storage.yml; do
     if [[ -f "$f" ]]; then
-        docker compose -f "$f" down 2>/dev/null && log "stopped $f" || true
+        if docker compose -f "$f" --profile '*' down; then
+            log "stopped $f"
+        else
+            err "could not stop $f"
+            STOP_FAILED+=("$f")
+        fi
     fi
 done
 echo ""
@@ -60,8 +74,12 @@ echo ""
 
 echo "Removing docker/.env..."
 if [[ -f docker/.env ]]; then
+    # Keep a copy: besides the generated secrets it holds keys no script can
+    # regenerate (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, GHCR_TOKEN, VLLM_TAG ...).
+    ENV_BACKUP="docker/.env.bak-$(date +%Y%m%d-%H%M%S)"
+    ( umask 077; cp -p docker/.env "$ENV_BACKUP" && chmod 600 "$ENV_BACKUP" )
     rm docker/.env
-    log "docker/.env removed"
+    log "docker/.env removed (copy kept at $ENV_BACKUP - delete it once nothing needs it)"
 else
     warn "docker/.env not found — nothing to remove"
 fi
@@ -89,11 +107,43 @@ log "configs/searxng/settings.yml removed (re-render: bash scripts/init-secrets.
 echo ""
 echo "Reset complete."
 echo ""
+if (( ${#STOP_FAILED[@]} > 0 )); then
+    warn "Some stacks did not stop cleanly: ${STOP_FAILED[*]}"
+    warn "Check them with: docker ps"
+    echo ""
+fi
 echo "Note: /data/ volumes are untouched."
 echo "If Postgres or MinIO already initialised with the old secrets,"
-echo "you may need to wipe their volumes before re-deploying:"
+echo "you may need to wipe their volumes before re-deploying."
+echo "Docker prefixes each volume with its compose project name:"
 echo ""
-echo "  docker volume rm postgres-data qdrant-data grafana-data prometheus-data"
+# <compose file>:<volume> pairs that hold data initialised with a secret
+# (Postgres roles, Dify DB, Grafana admin) plus the vector and metrics stores
+# the original note listed. The prefix is the file's own `name:`.
+VOLUME_SPECS="compose.storage.yml:postgres-data compose.storage.yml:qdrant-data compose.agentic.yml:dify-db-data compose.monitoring.yml:grafana-data compose.monitoring.yml:prometheus-data"
+if existing_volumes=$(docker volume ls --format '{{.Name}}' 2>/dev/null); then
+    vols=""
+    for spec in $VOLUME_SPECS; do
+        file="docker/${spec%%:*}"
+        project=$(sed -n 's/^name:[[:space:]]*//p' "$file" 2>/dev/null | head -n1)
+        [[ -n "$project" ]] || continue
+        name="${project}_${spec#*:}"
+        grep -qx -- "$name" <<< "$existing_volumes" && vols="$vols $name"
+    done
+    if [[ -n "$vols" ]]; then
+        echo "  docker volume rm$vols"
+    else
+        echo "  (none of the data volumes exist - nothing to remove)"
+    fi
+else
+    warn "docker volume ls failed; listing the usual suspects"
+    vols=""
+    for spec in $VOLUME_SPECS; do
+        project=$(sed -n 's/^name:[[:space:]]*//p' "docker/${spec%%:*}" 2>/dev/null | head -n1)
+        [[ -n "$project" ]] && vols="$vols ${project}_${spec#*:}"
+    done
+    echo "  docker volume rm$vols"
+fi
 echo "  sudo rm -rf /data/minio /data/authentik"
 echo ""
 echo "Next steps:"

@@ -98,6 +98,35 @@ five months. `invokeai` is behind the `studio` profile, and it shared GPU0 with
 
 ## 6. Bring the stacks up, in this order
 
+### 6.0 Rendered config files (before any `up`)
+
+`configs/postgres/init.sql` and `configs/searxng/settings.yml` are bind-mount sources.
+They hold real passwords or keys, so they are gitignored and rendered on the host from
+their `.template` files; the checkout switch in step 3 does not create them. If one is
+missing when its container is created, Docker makes a root-owned **directory** at that
+path, and the service then fails to start. Render both, and check that each is a regular
+file, before step 6a:
+
+```bash
+for f in configs/postgres/init.sql configs/searxng/settings.yml; do
+    [ -d "$f" ] && echo "STOP: $f is a directory (bind mount of a missing file). Fix: sudo rmdir $f, then render again"
+done
+bash scripts/init-secrets.sh --render-postgres-init   # init.sql from docker/.env; keeps an existing one
+bash scripts/init-secrets.sh --render-searxng         # settings.yml; keeps an existing secret_key
+for f in configs/postgres/init.sql configs/searxng/settings.yml; do
+    [ -f "$f" ] && [ ! -d "$f" ] && echo "ok   $f" || echo "STOP: $f is missing or not a file"
+done
+```
+
+Do not continue past a `STOP`. Never run `scripts/init-secrets.sh` without an argument on
+this host: it regenerates every secret in `docker/.env` and breaks the running services.
+`--render-postgres-init` needs `LANGFUSE_DB_PASSWORD` and `DIFY_DB_PASSWORD` in
+`docker/.env` and does not generate them; if it complains that they are missing, stop and
+sort that out first. Postgres runs `init.sql` only when its data directory is empty, so an
+existing volume ignores it. The file only has to exist. (On a fresh volume, render with
+`INIT_SQL_MODE=644` so the container user can read it.) A render that cannot write
+`configs/searxng/` because the container user owns it prints the `chown` to run.
+
 ```bash
 # a. storage: MinIO is now built from source (5-10 min the first time)
 dcp ai-storage compose.storage.yml build minio

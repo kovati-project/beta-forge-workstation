@@ -33,7 +33,8 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | Script | Runs on | Purpose |
 | ------ | ------- | ------- |
 | `sync-to-workstation.sh` | dev machine | rsync/scp repo to workstation; chmod +x scripts |
-| `init-secrets.sh` | workstation | generate 16 secrets; patch all compose files and configs |
+| `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...) |
+| `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
 
