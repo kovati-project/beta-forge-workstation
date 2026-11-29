@@ -83,7 +83,11 @@ export function OperationsPanel() {
   };
 
   const handleRestartService = async (service) => {
-    if (!window.confirm(`Restart ${service}?`)) return;
+    const note = service === 'caddy'
+      ? '\n\nThis UI is served through Caddy: the connection will drop while it restarts. '
+        + 'The restart still completes; reload the page afterwards.'
+      : '';
+    if (!window.confirm(`Restart ${service}?${note}`)) return;
     await runAction(
       `restart-${service}`,
       () => operationsAPI.restartService(service),

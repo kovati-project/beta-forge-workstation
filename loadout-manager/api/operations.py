@@ -153,6 +153,7 @@ class RestartRequest(BaseModel):
 # together with the container, so the new one is never created.
 SELF_SERVICE = "loadout-manager"
 _restart_lock = asyncio.Lock()
+_DETACHED: set = set()   # strong refs so detached restart tasks are not garbage collected
 
 
 @router.post("/operations/restart-service")
@@ -207,6 +208,17 @@ async def restart_service(
                             detail=f"{label} has no container on this host (not deployed); "
                                    f"there is nothing to restart")
 
+    # Recreate and verify run as a detached task, awaited through a shield: if the
+    # client goes away mid-request (recreating Caddy drops the very connection the
+    # UI uses) the recreate still finishes instead of being cancelled half way.
+    task = asyncio.ensure_future(_recreate_and_verify(entry, before["status"]))
+    _DETACHED.add(task)
+    task.add_done_callback(_DETACHED.discard)
+    return await asyncio.shield(task)
+
+
+async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
+    label = entry["name"]
     profile = entry["profiles"][0] if entry["profiles"] else None
     argv = secrets_api._compose(entry["compose_file"], profile) \
         + ["up", "-d", "--no-deps", "--force-recreate", label]
@@ -224,7 +236,7 @@ async def restart_service(
                             detail=f"{label} was recreated but is {after}; see its logs "
                                    f"(GET /api/operations/logs?service={label})")
     return {"status": "restarted", "service": label, "container": entry["container"],
-            "previous_status": before["status"], "current_status": after or "unknown"}
+            "previous_status": previous_status, "current_status": after or "unknown"}
 
 
 @router.post("/operations/system-update")
