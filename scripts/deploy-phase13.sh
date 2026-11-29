@@ -9,6 +9,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
 # deploy-all.sh, systemd and by hand from anywhere (#134).
@@ -68,13 +70,13 @@ done
 echo ""
 
 # Verify Authentik database
-if docker ps | grep -q "authentik-postgres"; then
+if container_running authentik-postgres; then
     echo "✓ Authentik PostgreSQL running"
 else
     echo "⚠ Authentik PostgreSQL starting..."
 fi
 
-if docker ps | grep -q "authentik-redis"; then
+if container_running authentik-redis; then
     echo "✓ Authentik Redis running"
 else
     echo "⚠ Authentik Redis starting..."
@@ -139,7 +141,7 @@ if [ -f "$CADDY_SRC" ]; then
     # this phase and a 80/443 port clash should not abort the deploy.
     if [ -f "$CADDY_COMPOSE" ]; then
         CADDY_WAS_RUNNING=""
-        if docker ps --format '{{.Names}}' | grep -qx "caddy"; then
+        if container_running caddy; then
             CADDY_WAS_RUNNING=1
         fi
         # Non-fatal like the rest of this step: a running `caddy` from another

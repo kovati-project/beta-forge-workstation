@@ -2,6 +2,7 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 07: Training Pipeline
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -32,17 +33,17 @@ check "Notebooks directory exists" "[[ -d /data/notebooks ]]"
 
 # Services
 echo ""
-check "Label Studio container running" "docker ps --filter name=label-studio --filter status=running | grep -q label-studio"
+check "Label Studio container running" "container_running label-studio"
 check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
-check "JupyterLab container running" "docker ps --filter name=jupyterlab --filter status=running | grep -q jupyterlab"
+check "JupyterLab container running" "container_running jupyterlab"
 check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
 
 # Compose validation
 echo ""
 check "compose.training.yml is valid" "docker compose -f docker/compose.training.yml config > /dev/null"
-check "Kohya service defined" "docker compose -f docker/compose.training.yml config | grep -q 'kohya'"
-check "Axolotl service defined" "docker compose -f docker/compose.training.yml config | grep -q 'axolotl'"
-check "Label Studio volume mounted" "docker inspect label-studio | grep -q 'label-studio-data'"
+check "Kohya service defined" "output_has 'kohya' docker compose -f docker/compose.training.yml config"
+check "Axolotl service defined" "output_has 'axolotl' docker compose -f docker/compose.training.yml config"
+check "Label Studio volume mounted" "output_has 'label-studio-data' docker inspect label-studio"
 
 # Configs
 echo ""
