@@ -1,0 +1,51 @@
+// Custom loadouts (/loadouts) and the loadout assistant (/api/assistant).
+// Errors throw with the backend's reason: 422s carry {message, errors[]}.
+
+async function call(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = body?.detail;
+    let message = `HTTP ${response.status}`;
+    if (typeof detail === 'string') message = detail;
+    else if (detail?.errors) message = detail.errors.join('\n');
+    const err = new Error(message);
+    err.status = response.status;
+    throw err;
+  }
+  return body;
+}
+
+export const getCatalog = () => call('/loadouts/catalog');
+
+export const createLoadout = (name, spec) =>
+  call('/loadouts', { method: 'POST', body: JSON.stringify({ name, ...spec }) });
+
+export const updateLoadout = (name, spec) =>
+  call(`/loadouts/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(spec) });
+
+export const deleteLoadout = (name) =>
+  call(`/loadouts/${encodeURIComponent(name)}`, { method: 'DELETE' });
+
+export const getAssistantConfig = () => call('/api/assistant/config');
+
+export const saveAssistantConfig = (cfg) =>
+  call('/api/assistant/config', { method: 'PUT', body: JSON.stringify(cfg) });
+
+export const discoverAssistantServers = () => call('/api/assistant/discover');
+
+export const testAssistantBackend = (cfg) =>
+  call('/api/assistant/test', { method: 'POST', body: JSON.stringify(cfg || {}) });
+
+export const assistantChat = (messages) =>
+  call('/api/assistant/chat', { method: 'POST', body: JSON.stringify({ messages }) });
+
+// The assistant only proposes switches/stops; these run or drop one after the user decides.
+export const confirmAssistantAction = (id) =>
+  call('/api/assistant/confirm', { method: 'POST', body: JSON.stringify({ id }) });
+
+export const dismissAssistantAction = (id) =>
+  call('/api/assistant/dismiss', { method: 'POST', body: JSON.stringify({ id }) });
