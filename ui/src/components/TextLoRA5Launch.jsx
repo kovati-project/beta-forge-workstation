@@ -4,7 +4,7 @@ import { startTraining, activateProfile } from '../utils/trainingAPI';
 import { useApp } from '../context/AppContext';
 import './TextLoRA5Launch.css';
 
-export function TextLoRA5Launch({ onNext, onBack, config, onLaunchSuccess }) {
+export function TextLoRA5Launch({ onBack, config, onLaunchSuccess }) {
   const { state } = useApp();
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState(null);

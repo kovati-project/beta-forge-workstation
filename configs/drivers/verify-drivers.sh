@@ -50,7 +50,9 @@ ok "nvidia-smi found"
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- [2] Driver version ---"
-DRIVER_VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
+# sed -n 1p, not head -1: head exits after one line, closing the pipe on a multi-GPU
+# nvidia-smi, which then dies of SIGPIPE (141) and pipefail aborts the script.
+DRIVER_VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sed -n 1p)
 DRIVER_MAJOR=$(echo "$DRIVER_VER" | cut -d'.' -f1)
 info "Detected driver: $DRIVER_VER"
 if [[ "$DRIVER_MAJOR" -ge 580 ]]; then
