@@ -2,7 +2,18 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 14 — Operations Runbook: Health Check Script
 # Verifies all AI workstation services are operational
-# Usage: bash scripts/healthcheck.sh
+# Usage: bash scripts/healthcheck.sh      (exit 0 = no failures, 1 = at least one)
+#
+# The GPU-managed services (vLLM, ComfyUI, Kohya) are derived from the loadout
+# manager's GET :8800/status (running_services), not hard-coded, so the check
+# follows whichever loadout is active. If /status is unreachable that is its
+# own failure and only the always-on services are checked. If the loadout
+# manager enforces API keys, export LOADOUT_API_KEY so /status can be read.
+#
+# HOST STEP (not done by this script or its PR): once this version is deployed,
+# enable the timer so it runs unattended:
+#   sudo systemctl enable --now ai-workstation-healthcheck.timer
+# The timer and service are installed by scripts/setup-systemd-service.sh.
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -57,6 +68,49 @@ check_service() {
         UNHEALTHY=$(( UNHEALTHY + 1 ))
         return 1
     fi
+}
+
+# container_running NAME: exact container name, State.Running == true.
+# (Replaces `docker ps | grep -q name`, which also matched substrings such as
+# "mcp-fetch-old" and any other column of the ps output.)
+container_running() {
+    [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = "true" ]
+}
+
+# check_optional NAME CONTAINER URL [ALLOWED_CODES] [METHOD]
+# Optional service: skipped only when its container is not running. If the
+# container IS running, an unhealthy answer is a failure. (The old pattern
+# "if curl -sf URL; then check" reported a running-but-broken service as
+# "not running", so it could never fail.)
+check_optional() {
+    local name=$1 container=$2
+    shift 2
+    if container_running "$container"; then
+        check_service "$name" "$@"
+    else
+        echo -e "  ${YELLOW}◇${NC} $name (not running)"
+    fi
+}
+
+# vllm_port SERVICE: host port a vLLM service publishes (from docker/compose.inference.yml)
+vllm_port() {
+    case "$1" in
+        vllm-pair-a)       echo 8000 ;;
+        vllm-pair-b)       echo 8001 ;;
+        vllm-4gpu)         echo 8002 ;;
+        vllm-embed)        echo 8003 ;;
+        vllm-huihui)       echo 8004 ;;
+        vllm-huihui-coder) echo 8005 ;;
+        *) # unknown vllm-* service: ask docker for its published port
+           docker port "$1" 8000/tcp 2>/dev/null | head -n1 | sed 's/.*://' ;;
+    esac
+}
+
+# in_running_services NAME: NAME is in the loadout manager's running_services
+in_running_services() {
+    local s
+    for s in $RUNNING_SERVICES; do [ "$s" = "$1" ] && return 0; done
+    return 1
 }
 
 check_command() {
@@ -159,8 +213,9 @@ check_service "MinIO (S3)" "http://localhost:9000/minio/health/live" "200"
 # wrong (TASK-120). Only 200 is accepted: 403 or a redirect would mean something changed.
 check_service "MinIO Console" "http://localhost:9001" "200"
 check_service "Qdrant (Vector DB)" "http://localhost:6333/" "200"
-check_service "PostgreSQL (Primary)" "http://localhost:5432/heartbeat" "000"  # Not HTTP, but we can check container
-check_command "PostgreSQL container" "docker inspect -f '{{.State.Running}}' postgres 2>/dev/null | grep -q true"
+# Postgres speaks no HTTP. The old check expected HTTP 000 from :5432, which is
+# exactly what a dead Postgres returns, so it passed when Postgres was down.
+check_command "PostgreSQL (pg_isready)" "docker exec postgres pg_isready"
 
 # 3. Monitoring services
 echo ""
@@ -170,7 +225,7 @@ check_service "Grafana" "http://localhost:3001/api/health" "200"
 check_service "Node Exporter" "http://localhost:9100/metrics" "200"
 # cAdvisor redirects / to /containers/ (307), so 307 is healthy; 200 kept in case that changes
 check_service "cAdvisor" "http://localhost:8989/" "200|307"
-check_command "DCGM Exporter" "docker ps | grep -q dcgm-exporter"
+check_command "DCGM Exporter" "container_running dcgm-exporter"
 
 # 4. Authentication & Gateway
 echo ""
@@ -185,86 +240,94 @@ echo ""
 echo -e "${BLUE}GPU Orchestration:${NC}"
 check_service "Loadout Manager" "http://localhost:8800/health" "200"
 
+# Ask the loadout manager what should be running. Everything GPU-managed below
+# is derived from this. Unreachable /status is its own failure.
+LOADOUT_STATUS_OK=0
+ACTIVE_PROFILE=""
+RUNNING_SERVICES=""
+auth_args=()
+[ -n "${LOADOUT_API_KEY:-}" ] && auth_args=(-H "X-API-Key: $LOADOUT_API_KEY")
+if status_json=$(curl -sf --max-time 10 "${auth_args[@]}" http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
+    LOADOUT_STATUS_OK=1
+    ACTIVE_PROFILE=$(echo "$status_json" | sed -n 's/.*"active_profile":"\([^"]*\)".*/\1/p')
+    RUNNING_SERVICES=$(echo "$status_json" | grep -o '"running_services":\[[^]]*\]' \
+        | sed 's/^[^[]*\[//; s/\]$//' | tr -d '"' | tr ',' ' ')
+    echo -e "  ${GREEN}✓${NC} Loadout status (/status)"
+    HEALTHY=$(( HEALTHY + 1 ))
+else
+    echo -e "  ${RED}✗${NC} Loadout status (/status unreachable; GPU services not checked, always-on services only)"
+    UNHEALTHY=$(( UNHEALTHY + 1 ))
+fi
+
 # 6. Inference services
 echo ""
-echo -e "${BLUE}Inference Services:${NC}"
-check_service "vLLM Qwen3.8-27B (4-GPU, :8002)" "http://localhost:8002/health" "200"
-check_service "vLLM embeddings (:8003)" "http://localhost:8003/health" "200"
-# Pair A is an opt-in loadout profile now; it shares GPUs with the default stack.
-if curl -sf http://localhost:8000/health &>/dev/null; then
-    check_service "vLLM Pair A (GPU 0+3)" "http://localhost:8000/health" "200"
-else
-    echo -e "  ${YELLOW}◇${NC} vLLM Pair A (profile not active)"
+echo -e "${BLUE}Inference Services (loadout: ${ACTIVE_PROFILE:-unknown}):${NC}"
+if [ "$LOADOUT_STATUS_OK" -eq 1 ]; then
+    if [ -z "$RUNNING_SERVICES" ]; then
+        echo -e "  ${YELLOW}⚠${NC} Loadout manager reports no running services (no active loadout)"
+        WARNINGS=$(( WARNINGS + 1 ))
+    fi
+    for svc in $RUNNING_SERVICES; do
+        case "$svc" in
+            vllm-*)
+                port=$(vllm_port "$svc")
+                if [ -z "$port" ]; then
+                    echo -e "  ${RED}✗${NC} $svc (no published port found)"
+                    UNHEALTHY=$(( UNHEALTHY + 1 ))
+                else
+                    check_service "$svc (:$port)" "http://localhost:$port/health" "200"
+                fi ;;
+        esac
+    done
 fi
-check_service "ComfyUI" "http://localhost:8188/system_stats" "200"
+# vllm-embed is always checked when its container is up, even if /status is
+# unreachable or does not list it (it is not part of every loadout).
+if container_running vllm-embed && ! in_running_services vllm-embed; then
+    check_service "vllm-embed (:8003)" "http://localhost:8003/health" "200"
+fi
+# ComfyUI and Kohya are loadout-managed GPU services too: required only when listed.
+if in_running_services comfyui; then
+    check_service "ComfyUI" "http://localhost:8188/system_stats" "200"
+fi
 check_service "Open WebUI" "http://localhost:3000" "200"
 check_service "SearXNG" "http://localhost:8080" "200"
 
 # 7. Training services (optional)
 echo ""
 echo -e "${BLUE}Training Services:${NC}"
-if curl -sf http://localhost:7860 &>/dev/null; then
-    check_service "Kohya" "http://localhost:7860" "200"
+if [ "$LOADOUT_STATUS_OK" -eq 1 ]; then
+    if in_running_services kohya; then
+        check_service "Kohya" "http://localhost:7860" "200"
+    else
+        echo -e "  ${YELLOW}◇${NC} Kohya (not in active loadout)"
+    fi
 else
-    echo -e "  ${YELLOW}◇${NC} Kohya (not running)"
+    check_optional "Kohya" kohya "http://localhost:7860" "200"
 fi
-
-if curl -sf http://localhost:8081 &>/dev/null; then
-    # Unauthenticated / redirects to the login page (302)
-    check_service "Label Studio" "http://localhost:8081" "200|302"
-else
-    echo -e "  ${YELLOW}◇${NC} Label Studio (not running)"
-fi
-
-if curl -sf http://localhost:8888 &>/dev/null; then
-    # Unauthenticated / redirects to /lab or the login page (302)
-    check_service "JupyterLab" "http://localhost:8888" "200|302"
-else
-    echo -e "  ${YELLOW}◇${NC} JupyterLab (not running)"
-fi
+# Unauthenticated / redirects to the login page (302)
+check_optional "Label Studio" label-studio "http://localhost:8081" "200|302"
+# Unauthenticated / redirects to /lab or the login page (302)
+check_optional "JupyterLab" jupyterlab "http://localhost:8888" "200|302"
 
 # 8. Agentic services
 echo ""
 echo -e "${BLUE}Agentic Services:${NC}"
 check_service "n8n" "http://localhost:5678" "200"
-if curl -sf http://localhost:3003 &>/dev/null; then
-    check_service "OpenHands" "http://localhost:3003" "200"
-else
-    echo -e "  ${YELLOW}◇${NC} OpenHands (not running)"
-fi
-
-if curl -sf http://localhost:3010 &>/dev/null; then
-    check_service "Dify" "http://localhost:3010" "200|307"
-else
-    echo -e "  ${YELLOW}◇${NC} Dify (not running)"
-fi
-
-check_command "MCP Filesystem Server" "docker ps | grep -q 'mcp-filesystem'"
-check_command "MCP Fetch Server" "docker ps | grep -q 'mcp-fetch'"
+check_optional "OpenHands" openhands "http://localhost:3003" "200"
+check_optional "Dify" dify-web "http://localhost:3010" "200|307"
+check_command "MCP Filesystem Server" "container_running mcp-filesystem"
+check_command "MCP Fetch Server" "container_running mcp-fetch"
 
 # 9. Voice services
 echo ""
 echo -e "${BLUE}Voice Services:${NC}"
-if curl -sf http://localhost:9099/health &>/dev/null; then
-    check_service "Whisper (Speech-to-Text)" "http://localhost:9099/health" "200"
-else
-    echo -e "  ${YELLOW}◇${NC} Whisper (not running)"
-fi
-
-if curl -sf http://localhost:5000 &>/dev/null; then
-    check_service "Piper (Text-to-Speech)" "http://localhost:5000/api/synthesize" "200" "POST"
-else
-    echo -e "  ${YELLOW}◇${NC} Piper (not running)"
-fi
+check_optional "Whisper (Speech-to-Text)" whisper "http://localhost:9099/health" "200"
+check_optional "Piper (Text-to-Speech)" piper-openai "http://localhost:5000/api/synthesize" "200" "POST"
 
 # 10. Observability
 echo ""
 echo -e "${BLUE}Observability:${NC}"
-if curl -sf http://localhost:3002 &>/dev/null; then
-    check_service "Langfuse" "http://localhost:3002" "200|307"
-else
-    echo -e "  ${YELLOW}◇${NC} Langfuse (not running)"
-fi
+check_optional "Langfuse" langfuse "http://localhost:3002" "200|307"
 
 # 11. GPU Status
 echo ""
@@ -292,13 +355,11 @@ fi
 # 12. Active Loadout Profile
 echo ""
 echo -e "${BLUE}Active Loadout Profile:${NC}"
-if profile=$(curl -sf http://localhost:8800/status 2>/dev/null); then
-    active=$(echo "$profile" | grep -o '"active_profile":"[^"]*"' | cut -d'"' -f4)
-    running=$(echo "$profile" | grep -o '"running_services":\[[^]]*\]')
-    echo -e "  Profile: ${GREEN}$active${NC}"
-    echo -e "  Services: $running"
+if [ "$LOADOUT_STATUS_OK" -eq 1 ]; then
+    echo -e "  Profile: ${GREEN}${ACTIVE_PROFILE:-none}${NC}"
+    echo -e "  Services: ${RUNNING_SERVICES:-none}"
 else
-    echo -e "  ${RED}(unable to reach Loadout Manager)${NC}"
+    echo -e "  ${RED}(unable to reach Loadout Manager /status)${NC}"
 fi
 
 # 13. Storage and Resource Usage
