@@ -228,14 +228,17 @@ export async function deleteBackup(backupId) {
   }
 }
 
+// GET /api/setup/summary: { complete, source, completed_date, profile, secrets_generated }.
+// Resolves to null when it could not be read: callers must not show "setup pending"
+// for a failed request.
 export async function getPlatformSetup() {
   try {
-    const response = await fetch('/api/platform/setup');
+    const response = await fetch('/api/setup/summary');
     if (response.ok) return await response.json();
-    return { completed: false };
+    return null;
   } catch (error) {
     console.error('Failed to fetch platform setup:', error);
-    return { completed: false };
+    return null;
   }
 }
 

@@ -196,6 +196,48 @@ def test_reset_removes_the_flag_at_both_paths(api, monkeypatch):
     assert r["complete"] is False and r["source"] == "reset"
 
 
+# ── GET /api/setup/summary (Settings > Platform setup) ──────────────────────
+
+def test_summary_on_a_fresh_install(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    r = api.client.get("/api/setup/summary")
+    assert r.status_code == 200
+    assert r.json() == {"complete": False, "source": "none", "completed_date": None,
+                        "profile": None, "secrets_generated": False}
+
+
+def test_summary_after_the_wizard(api, monkeypatch):
+    import datetime
+    _script_configured(api, monkeypatch)
+    api.client.post("/api/setup/complete")
+    r = api.client.get("/api/setup/summary").json()
+    assert r["complete"] is True and r["source"] == "flag"
+    assert r["completed_date"] == datetime.date.today().isoformat()
+    assert r["profile"] == "inference-4gpu" and r["secrets_generated"] is True
+
+
+def test_summary_of_a_script_configured_host_has_no_completion_date(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    r = api.client.get("/api/setup/summary").json()
+    assert r["complete"] is True and r["source"] == "derived" and r["completed_date"] is None
+
+
+def test_summary_secrets_not_generated_without_env_file_and_never_leaks_values(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    api.env_file.unlink(missing_ok=True)
+    assert api.client.get("/api/setup/summary").json()["secrets_generated"] is False
+    _script_configured(api, monkeypatch)
+    text = api.client.get("/api/setup/summary").text
+    assert "v-" not in text
+
+
+def test_summary_needs_credentials_unlike_status(api):
+    from api import access
+    assert "/api/setup/status" in access.OPEN_READ_PATHS
+    assert "/api/setup/summary" not in access.OPEN_READ_PATHS
+    assert access.is_protected("GET", "/api/setup/summary")
+
+
 def test_unwritable_persisted_dir_does_not_break_the_old_flag_fallback(api, monkeypatch):
     monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
     legacy = api.setup.LEGACY_SETUP_COMPLETE_FLAG

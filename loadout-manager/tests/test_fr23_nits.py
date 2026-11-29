@@ -56,6 +56,68 @@ def test_vector_search_accepts_a_normal_collection_name(lm, monkeypatch):
     assert seen == [f"{vectors.QDRANT_URL}/collections/docs_v1-a/points/search"]
 
 
+# ── vector collection delete (UI-1) ─────────────────────────────────────────
+
+def test_delete_collection_calls_qdrant(lm, monkeypatch):
+    seen = []
+    vectors = _mock_qdrant(monkeypatch, lambda request: seen.append((request.method, str(request.url)))
+                           or httpx.Response(200, json={"result": True, "status": "ok"}))
+    resp = lm.client.delete("/api/vectors/collections/docs_v1-a")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "deleted", "collection": "docs_v1-a"}
+    assert seen == [("DELETE", f"{vectors.QDRANT_URL}/collections/docs_v1-a")]
+
+
+@pytest.mark.parametrize("name", ["..", ".", "...", "a b", "a/b", "a%2fb", "a?x", "a#b", "a" * 65])
+def test_delete_collection_rejects_bad_names_without_calling_qdrant(lm, monkeypatch, name):
+    """Called directly: an HTTP client normalises "/collections/.." away before the
+    route sees it, so the route's own check is what is under test."""
+    import asyncio
+    from fastapi import HTTPException
+    seen = []
+    vectors = _mock_qdrant(monkeypatch, lambda request: seen.append(request) or httpx.Response(200, json={"result": True}))
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(vectors.delete_collection(name))
+    assert e.value.status_code == 400
+    assert seen == []
+
+
+@pytest.mark.parametrize("path", ["/api/vectors/collections/..", "/api/vectors/collections/a%2fb",
+                                  "/api/vectors/collections/a b"])
+def test_delete_collection_over_http_never_reaches_qdrant_for_odd_paths(lm, monkeypatch, path):
+    seen = []
+    _mock_qdrant(monkeypatch, lambda request: seen.append(request) or httpx.Response(200, json={"result": True}))
+    assert lm.client.delete(path).status_code != 200
+    assert seen == []
+
+
+def test_delete_collection_that_does_not_exist_is_404(lm, monkeypatch):
+    replies = [httpx.Response(200, json={"result": False, "status": "ok"}),
+               httpx.Response(404, json={"status": {"error": "x"}})]
+    _mock_qdrant(monkeypatch, lambda request: replies.pop(0))
+    assert lm.client.delete("/api/vectors/collections/nope").status_code == 404
+    assert lm.client.delete("/api/vectors/collections/nope").status_code == 404
+
+
+def test_delete_collection_reports_qdrant_failures(lm, monkeypatch):
+    def handler(request):
+        if request.url.path.endswith("/down"):
+            raise httpx.ConnectError("refused")
+        return httpx.Response(500, text="boom")
+    _mock_qdrant(monkeypatch, handler)
+    r = lm.client.delete("/api/vectors/collections/docs")
+    assert r.status_code == 502 and "500" in r.json()["detail"]
+    r = lm.client.delete("/api/vectors/collections/down")
+    assert r.status_code == 503 and "Qdrant unavailable" in r.json()["detail"]
+
+
+def test_delete_collection_is_admin_only_when_enforcement_is_on(lm):
+    from api import access
+    assert access.requires_admin("DELETE", "/api/vectors/collections/docs")
+    assert not access.requires_admin("GET", "/api/vectors/collections")
+    assert not access.requires_admin("POST", "/api/vectors/search")
+
+
 # ── secrets ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("path", ["/api/secrets/MINIO_ROOT_PASSWORD/rotate",

@@ -16,6 +16,8 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Added
 
+- `DELETE /api/vectors/collections/{name}` deletes a Qdrant collection (the Vectors tab's delete button called a route that did not exist). Admin-only when enforcement is on; names are validated like `/api/vectors/search`; 404 when the collection does not exist, 503/502 when Qdrant is unreachable or refuses.
+- `GET /api/setup/summary` (credentials required when enforcement is on, unlike `/api/setup/status`): whether setup is complete, the completion date, the active loadout and whether `docker/.env` has every generated secret (never the values).
 - Monitor: GPU usage history (#198). New `GET /api/metrics/gpu/history?range=1h|4h|8h|12h|24h` and `GET /api/metrics/system/history` read utilisation, VRAM, temperature and power per GPU, and CPU, RAM and storage, from Prometheus (`query_range`, at most 289 points per series), so history exists for times the page was closed and survives a loadout-manager restart. Both need credentials when API enforcement is on, and answer `{"available": false, "reason": ...}` when Prometheus is unreachable or has no data. The graphs are plain SVG with the alert thresholds as reference lines (temperature 83/90 °C, the 230 W power limit). Host check: the PromQL has only been exercised against a stub (see the PR).
 
 ### Changed
@@ -30,6 +32,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- Settings > Platform Setup always said "Pending setup": it called `/api/platform/setup`, which does not exist, and fell back to `completed: false`. It now reads `/api/setup/summary` and shows the wizard status and date, the active loadout and whether secrets are generated; a failed read says so instead of showing "pending". The Hardware, Network and Stack rows are gone: nothing records that data.
 - Monitor: the severity tags in Alert History were empty, and the CPU heatmap and RAM bars read fields the API never returned. The top bar said "Dashboard" on `#/monitor/<tab>`.
 - Storage page: the partition and hardware usage bars always rendered at 0% (they passed `value` to a component that takes `pct`).
 - The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. From this version on the flag survives recreates. The old path is still read and copied to the new one if it is found, but on the first update the old flag is already gone with the old container, so the host-derived status applies (all generated secrets in `docker/.env` plus a persisted profile); a host that finished the wizard but never activated a profile may see the wizard once. A wizard reset removes both paths. `GET /api/setup/status` `flag_path` shows the new path.

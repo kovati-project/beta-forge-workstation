@@ -9,8 +9,9 @@ import subprocess
 import secrets as pysecrets
 import psutil
 import shutil
+from datetime import datetime
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
 from fastapi.responses import StreamingResponse
 import asyncio
@@ -528,6 +529,45 @@ async def get_setup_status() -> Dict:
         "complete": complete,
         "source": source,
         "flag_path": str(SETUP_COMPLETE_FLAG),
+    }
+
+
+def _flag_date() -> Optional[str]:
+    """The day the wizard was completed (the flag file's mtime), or None."""
+    for flag in (SETUP_COMPLETE_FLAG, LEGACY_SETUP_COMPLETE_FLAG):
+        try:
+            return datetime.fromtimestamp(flag.stat().st_mtime).date().isoformat()
+        except OSError:
+            continue
+    return None
+
+
+@router.get("/setup/summary")
+async def get_setup_summary() -> Dict:
+    """What Settings > Platform setup shows, from what the host has on record:
+    whether setup is complete and since when, the active loadout, and whether
+    docker/.env holds every generated secret (never the values).
+
+    Separate from /setup/status, which is readable before sign-in: this one needs
+    credentials when enforcement is on. Nothing else is reported because nothing
+    else is recorded (no hardware snapshot, no "stack provisioned" marker).
+    """
+    complete, source = _setup_state()
+    try:
+        env = read_env(ENV_FILE)
+    except OSError:
+        env = None
+    try:
+        saved = json.loads(STATE_PATH.read_text())
+        profile = saved.get("active_profile") if isinstance(saved, dict) else None
+    except (OSError, ValueError):
+        profile = None
+    return {
+        "complete": complete,
+        "source": source,
+        "completed_date": _flag_date() if source == "flag" else None,
+        "profile": profile or None,
+        "secrets_generated": None if env is None else all(bool(env.get(k)) for k in GENERATED_SECRETS),
     }
 
 
