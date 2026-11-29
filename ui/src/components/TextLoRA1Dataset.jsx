@@ -24,7 +24,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         const data = await response.json();
         setFiles(data.files || []);
       }
-    } catch (err) {
+    } catch {
       setError('Failed to load files');
     } finally {
       setLoading(false);
@@ -44,7 +44,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         const data = await response.json();
         setPreview(data.lines || []);
       }
-    } catch (err) {
+    } catch {
       setError('Failed to load preview');
     }
   };

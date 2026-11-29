@@ -519,9 +519,13 @@ def _is_within(path: Path, root: Path) -> bool:
 
 
 def _running_mount_sources() -> List[tuple]:
-    """(container name, host path) of every bind mount of every running
-    container except this one. These are the directories somebody is reading or
+    """(container name, host path) of every writable bind mount of every
+    running container except this one. These are the directories somebody is
     writing right now: a training run's dataset, a UI's outputs.
+
+    Read-only mounts (``RW`` false in the Engine API) are skipped: mcp-filesystem
+    mounts /data/datasets and /data/outputs ``:ro``, and counting that would make
+    every delete a 409 whenever it runs. A missing ``RW`` is treated as writable.
 
     Docker reports host paths. /data is bind-mounted at the same path here
     (compose.loadout.yml), so they compare directly against DATA_DIR.
@@ -540,6 +544,8 @@ def _running_mount_sources() -> List[tuple]:
             continue
         for m in (c.attrs or {}).get("Mounts") or []:
             if not m.get("Source"):
+                continue
+            if m.get("RW") is False:
                 continue
             src = Path(m["Source"]).resolve()
             # Host-wide mounts (cadvisor and node-exporter mount /) are not

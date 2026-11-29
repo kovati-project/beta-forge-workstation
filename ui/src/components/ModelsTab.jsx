@@ -41,12 +41,6 @@ const FORMAT_LABELS = {
 
 const deriveLocalName = (repoId) => (repoId.includes('/') ? repoId.split('/').pop() : repoId);
 
-function formatBytes(bytes) {
-  if (typeof bytes !== 'number' || !bytes) return '—';
-  const gb = bytes / 1e9;
-  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
-}
-
 function formatDate(iso) {
   if (!iso) return '';
   const d = new Date(iso);
