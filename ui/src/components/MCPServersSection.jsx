@@ -4,6 +4,9 @@ import { DotStatus } from './DotStatus';
 import { Btn } from './Btn';
 import './MCPServersSection.css';
 
+// auth: not published on the host (#138); reachable by container name on the
+// ai-workstation network, with `Authorization: Bearer <MCP_AUTH_TOKEN>` from
+// docker/.env. The token itself is never put in the UI or in exported files.
 const MCP_SERVERS = [
   {
     name: 'mcp-filesystem',
@@ -18,11 +21,13 @@ const MCP_SERVERS = [
   {
     name: 'mcp-code-exec',
     port: 3102,
+    auth: true,
     role: 'Sandboxed Python execution (no network)',
   },
   {
     name: 'mcp-fetch',
     port: 3103,
+    auth: true,
     role: 'HTTP fetch, pages as markdown',
   },
 ];
@@ -49,13 +54,21 @@ export function MCPServersSection() {
     setLoading(false);
   };
 
-  const getConnectionString = (server) => {
-    const host = window.location.hostname;
-    return JSON.stringify({
+  const getServerEntry = (server) => {
+    if (server.auth) {
+      return {
+        type: 'streamable_http',
+        url: `http://${server.name}:${server.port}/mcp`,
+        headers: { Authorization: 'Bearer <MCP_AUTH_TOKEN from docker/.env>' },
+      };
+    }
+    return {
       type: 'streamable_http',
-      url: `http://${host}:${server.port}/mcp`,
-    });
+      url: `http://${window.location.hostname}:${server.port}/mcp`,
+    };
   };
+
+  const getConnectionString = (server) => JSON.stringify(getServerEntry(server));
 
   const handleCopyConnection = async (server) => {
     try {
@@ -121,11 +134,7 @@ export function MCPServersSection() {
     MCP_SERVERS.forEach((server) => {
       const svc = services[server.name];
       if (svc?.status === 'running') {
-        const host = window.location.hostname;
-        config.mcpServers[`kovati-${server.name.split('-').slice(1).join('-')}`] = {
-          type: 'streamable_http',
-          url: `http://${host}:${server.port}/mcp`,
-        };
+        config.mcpServers[`kovati-${server.name.split('-').slice(1).join('-')}`] = getServerEntry(server);
       }
     });
 

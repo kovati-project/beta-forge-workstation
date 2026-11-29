@@ -1,10 +1,9 @@
 import React from 'react';
-import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { VBar } from './VBar';
 import './GpuCard.css';
 
-function GpuCardContent({ gpu, activeProfile, telemetryError, index }) {
+function GpuCardContent({ gpu, telemetryError, index }) {
   // The backend answered but could not read NVML. This is not "loading" (skeleton)
   // and not "idle" (zeros): the hardware state is simply unknown.
   if (!gpu && telemetryError) {
