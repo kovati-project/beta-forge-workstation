@@ -18,6 +18,8 @@ router = APIRouter(tags=["admin"])
 
 AUTHENTIK_URL = os.getenv("AUTHENTIK_URL", "http://host.docker.internal:9080")
 AUTHENTIK_TOKEN = os.getenv("AUTHENTIK_TOKEN", "")
+# `reason` of the {"available": false} answers when there is no token.
+_NO_TOKEN = "AUTHENTIK_TOKEN is not configured (set it under Settings)"
 
 
 def _token() -> str:
@@ -198,7 +200,7 @@ async def get_admin_status():
 async def list_groups():
     """List Authentik groups (the roles that can be assigned to users)."""
     if not _token():
-        return {"groups": [], "note": "AUTHENTIK_TOKEN not configured"}
+        return _unavailable(_NO_TOKEN, groups=[])
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -214,7 +216,7 @@ async def list_groups():
 async def list_users():
     """List users via Authentik API, each with its group names."""
     if not _token():
-        return {"users": [], "note": "AUTHENTIK_TOKEN not configured"}
+        return _unavailable(_NO_TOKEN, users=[], count=0)
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -405,7 +407,7 @@ def _redirect_uris(raw) -> List[str]:
 async def list_oauth2_apps():
     """OAuth2 providers configured in Authentik, with the application each serves."""
     if not _token():
-        return _unavailable("AUTHENTIK_TOKEN is not configured (set it under Settings)",
+        return _unavailable(_NO_TOKEN,
                             applications=[], count=0)
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -476,7 +478,7 @@ async def get_auth_logs(limit: int = 50):
     authorisation) from Authentik's event log, newest first. ``total`` is how
     many such events Authentik holds, not how many are returned."""
     if not _token():
-        return _unavailable("AUTHENTIK_TOKEN is not configured (set it under Settings)",
+        return _unavailable(_NO_TOKEN,
                             logs=[], total=0)
     limit = max(1, min(limit, 200))
 

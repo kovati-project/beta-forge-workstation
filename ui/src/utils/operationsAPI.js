@@ -4,6 +4,18 @@
  */
 
 import { errorDetail } from './apiErrors';
+import { readSSE } from './sse';
+
+// A streamed action (backup, image update) answers 200 once it starts; whether it
+// worked is its last line. Resolves with the lines, rejects with the failure line.
+async function streamedResult(res, label, isSuccess) {
+  if (!res.ok) throw new Error(await errorDetail(res, `${label}: ${res.status}`));
+  const lines = await readSSE(res);
+  const last = lines[lines.length - 1];
+  if (last === undefined) throw new Error(`${label}: the stream ended without a result`);
+  if (!isSuccess(last)) throw new Error(last.replace(/^✗\s*/, ''));
+  return { message: last, lines };
+}
 
 export const operationsAPI = {
   async getHealth() {
@@ -18,32 +30,30 @@ export const operationsAPI = {
     return res.json();
   },
 
-  async triggerBackup(backupType = 'full') {
-    const res = await fetch('/api/operations/backup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ backup_type: backupType }),
-    });
-    if (!res.ok) throw new Error(`Backup: ${res.status}`);
-    return res.json();
+  // scripts/backup.sh via a helper container (the same run as the Backups page).
+  async triggerBackup() {
+    const res = await fetch('/api/operations/backup', { method: 'POST' });
+    return streamedResult(res, 'Backup', (last) => last.startsWith('✓'));
   },
 
+  // `service` is a compose service or container name; the container name is
+  // unambiguous (two compose services are both called "postgres").
   async restartService(service) {
     const res = await fetch('/api/operations/restart-service', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ service }),
     });
-    if (!res.ok) throw new Error(`Restart: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Restart: ${res.status}`));
     return res.json();
   },
 
-  async triggerUpdate() {
-    const res = await fetch('/api/operations/system-update', {
-      method: 'POST',
-    });
-    if (!res.ok) throw new Error(`Update: ${res.status}`);
-    return res.json();
+  // Pull the latest images and recreate the running non-GPU services whose image
+  // changed (POST /api/stack/update). POST /api/operations/system-update is 501:
+  // OS and driver updates are not run from the API.
+  async triggerImageUpdate() {
+    const res = await fetch('/api/stack/update', { method: 'POST' });
+    return streamedResult(res, 'Update', (last) => last === 'Update complete');
   },
 
   async runDiagnostics() {

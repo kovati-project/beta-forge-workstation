@@ -156,6 +156,14 @@ services:
   # prefill 645 -> ~2,900 tok/s (time to first token 18 s -> 4 s), decode
   # 57 -> ~41 tok/s (the pipeline adds a hop per token). Load ~3.5 min.
   # Revert: TP=4, drop --pipeline-parallel-size, CUDA_* and the 8192 line.
+  #
+  # TP / PP come from VLLM_TENSOR_PARALLEL_SIZE / VLLM_PIPELINE_PARALLEL_SIZE
+  # and default to 2 x 2, so a plain `docker compose up` is unchanged. The
+  # loadout manager sets them from a profile's `environment:` (profiles.yaml,
+  # inference-4gpu-large); keys outside its allowlist are rejected there. They
+  # sit in `command`, so only set values the manager has validated. A value in
+  # docker/.env also applies, but the profile's value wins.
+  # CUDA_VISIBLE_DEVICES above still assumes 2 NVLink-pair TP groups.
   vllm-4gpu:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
     container_name: vllm-4gpu
@@ -178,8 +186,8 @@ services:
     command: >
       /models/large
       --served-model-name qwen3.8-27b
-      --tensor-parallel-size 2
-      --pipeline-parallel-size 2
+      --tensor-parallel-size ${VLLM_TENSOR_PARALLEL_SIZE:-2}
+      --pipeline-parallel-size ${VLLM_PIPELINE_PARALLEL_SIZE:-2}
       --max-num-batched-tokens 8192
       --max-model-len 262144
       --gpu-memory-utilization 0.82

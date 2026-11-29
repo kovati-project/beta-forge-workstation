@@ -61,7 +61,10 @@ Credentials, either one:
 ### Roles
 
 These need the admin role on top of authentication: `/api/admin/*`,
-`/api/secrets*`, `/api/keys*`, `/api/config*` and `DELETE /api/storage/file`.
+`/api/secrets*`, `/api/keys*`, `/api/config*` and `DELETE /api/storage/file`, plus
+every write (POST/PUT/PATCH/DELETE) under `/loadouts` (custom loadouts) and
+`/api/assistant` (backend URL and key, probing URLs, and chat, whose tools edit
+loadouts without a confirmation step). Their GETs stay ordinary.
 
 * An API key counts as admin when its scope is `admin` or it has none (see
   "API key scopes" below). Keys with any other scope are read-only.

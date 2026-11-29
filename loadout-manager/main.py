@@ -29,6 +29,9 @@ from api import create_router
 from api import access as api_access
 from api.gpu import read_gpu_telemetry
 from api import secrets as secrets_api
+from api import custom_loadouts
+from api import assistant as assistant_api
+from api.activity import log_event
 
 app = FastAPI(title="Loadout Manager", version="1.0.0")
 
@@ -119,6 +122,83 @@ PULL_TIMEOUT_S = _env_seconds("LOADOUT_PULL_TIMEOUT", 1800)
 def _compose(compose_file: str) -> List[str]:
     """`docker compose ... -f <file>` for one managed stack (basename only)."""
     return secrets_api._compose(compose_file.split("/")[-1])
+
+
+# Profile `environment:` keys that reach `docker compose`, each with the
+# pattern its whole value must match. They are interpolated into compose
+# files (compose.inference.yml puts them inside vllm-4gpu's `command`), so an
+# unchecked value could add vLLM flags and an unchecked key could override any
+# ${VAR} the stacks read, secrets included. Add a key here only together with
+# the ${KEY:-default} it feeds in a compose file.
+PROFILE_ENV_ALLOWLIST = {
+    "VLLM_TENSOR_PARALLEL_SIZE": re.compile(r"[1-8]"),
+    "VLLM_PIPELINE_PARALLEL_SIZE": re.compile(r"[1-8]"),
+}
+
+
+def validate_profile_env(profile_name: str, raw) -> Dict[str, str]:
+    """A profile's `environment:` mapping, checked and normalised to str values.
+
+    Raises ValueError for anything but a mapping of allowlisted keys to values
+    that match that key's pattern. Absent or empty means no overrides.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"Profile '{profile_name}': environment must be a mapping, "
+                         f"got {type(raw).__name__}")
+    env: Dict[str, str] = {}
+    for key, value in raw.items():
+        pattern = PROFILE_ENV_ALLOWLIST.get(key) if isinstance(key, str) else None
+        if pattern is None:
+            raise ValueError(f"Profile '{profile_name}': environment key {str(key)[:60]!r} is "
+                             f"not allowed (allowed: {', '.join(sorted(PROFILE_ENV_ALLOWLIST))})")
+        # bool is an int subclass; `true` must not become "True".
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError(f"Profile '{profile_name}': {key} must be a string or integer, "
+                             f"got {type(value).__name__}")
+        text = str(value)
+        if not pattern.fullmatch(text):
+            raise ValueError(f"Profile '{profile_name}': {key}={text[:40]!r} does not match "
+                             f"{pattern.pattern}")
+        env[key] = text
+    return env
+
+
+def _profile_compose_env(profile_name: str, profile: Dict) -> Optional[Dict[str, str]]:
+    """Process environment for this profile's `docker compose` calls, or None.
+
+    None (subprocess inherits as-is) when the profile sets nothing, so those
+    profiles run exactly as before. Otherwise the manager's own environment
+    plus the validated overrides. Process env outranks --env-file in compose
+    interpolation, so the profile wins over docker/.env.
+    """
+    overrides = validate_profile_env(profile_name, profile.get("environment"))
+    if not overrides:
+        return None
+    logger.info(f"Profile '{profile_name}' compose environment: {overrides}")
+    return {**os.environ, **overrides}
+
+
+def active_profile_compose_env() -> Optional[Dict[str, str]]:
+    """The running profile's compose environment, for every compose call that
+    can (re)create one of its containers outside do_switch: a single-service
+    start (api/services.py), a secret rotation's force-recreate (api/secrets.py)
+    and a stack image update (api/stack.py). Without it those would bring
+    vllm-4gpu up with the compose defaults instead of the profile's TP/PP.
+
+    None when no profile is active or it sets nothing. An invalid or unreadable
+    profile also yields None (logged): a bad profiles.yaml must not break an
+    unrelated recreate, and do_switch refuses such a profile anyway."""
+    name = state["active_profile"]
+    if not name:
+        return None
+    try:
+        profile = load_profiles().get(name)
+        return _profile_compose_env(name, profile) if isinstance(profile, dict) else None
+    except Exception as e:
+        logger.warning(f"Not applying profile environment for '{name}': {e}")
+        return None
 
 
 def _start_plan(profile_name: str, profile: Dict) -> List[tuple]:
@@ -243,6 +323,13 @@ def reconcile_state() -> None:
                   if p.get("services") and set(p["services"]) <= live}
     widest = [n for n, s in candidates.items()
               if all(o <= s for o in candidates.values())]
+    if len(widest) > 1:
+        # A custom loadout with the same services as a built-in is a copy of
+        # it; the running stack is indistinguishable, so prefer the built-in
+        # rather than adopt nothing (which blinds the incompatibility gate).
+        builtin = [n for n in widest if not profiles[n].get("custom")]
+        if len(builtin) == 1:
+            widest = builtin
     if len(widest) != 1:
         logger.info(f"reconcile: running {sorted(live)} match "
                     f"{sorted(candidates) or 'no profile'}; not adopting")
@@ -253,10 +340,29 @@ def reconcile_state() -> None:
     save_state()
     logger.info(f"reconcile: adopted already-running profile {name}")
 
-def load_profiles() -> Dict:
-    """Load and parse profiles.yaml."""
+def load_builtin_profiles() -> Dict:
+    """The built-in loadouts in profiles.yaml (read-only, shipped with the repo)."""
     with open(CONFIG_PATH) as f:
-        return yaml.safe_load(f)["profiles"]
+        profiles = yaml.safe_load(f)["profiles"]
+    # Normalise each profile's `environment:` (unquoted 4 -> "4").
+    #
+    # One bad profile must not take every other profile (and the startup
+    # reconcile) down with it. It is logged, left as written, and refused when
+    # someone tries to activate it (validate_activation, and do_switch again).
+    for name, profile in profiles.items():
+        if isinstance(profile, dict) and "environment" in profile:
+            try:
+                profile["environment"] = validate_profile_env(name, profile["environment"])
+            except ValueError as e:
+                logger.error(f"Invalid profile environment, '{name}' cannot be activated: {e}")
+    return profiles
+
+
+def load_profiles() -> Dict:
+    """Built-in loadouts plus the custom ones (api/custom_loadouts.py). A bad
+    custom file never hides the built-ins."""
+    return custom_loadouts.merge(load_builtin_profiles(), secrets_api.COMPOSE_DIR,
+                                 MANAGED_COMPOSE_FILES)
 
 # ── GPU telemetry ────────────────────────────────────────────────────────────
 # The NVML reader itself lives in api/gpu.py (shared with api/metrics.py); this
@@ -483,8 +589,10 @@ def _check_incompatibility(profile_name: str, profiles: Dict) -> Optional[str]:
     if not (profiles[profile_name].get("services") or []):
         return None
     if active not in profiles:
+        why = custom_loadouts.skipped().get(active)
         return (f"Active profile '{active}' is not defined in profiles.yaml, so "
-                f"compatibility cannot be checked; stop it first")
+                f"compatibility cannot be checked; stop it first"
+                + (f" (custom loadout no longer valid: {why})" if why else ""))
     if _incompatible(active, profile_name, profiles):
         return (f"Profile '{profile_name}' is incompatible with the active "
                 f"profile '{active}'; stop it first")
@@ -574,6 +682,10 @@ def validate_activation(profile_name: str, profiles: Dict,
     event loop while the gate itself (which looks at ``state``) still runs with
     no await between it and the claim. Without ``telemetry`` it is read here,
     synchronously, which is only appropriate from a worker thread or a test."""
+    try:
+        validate_profile_env(profile_name, profiles[profile_name].get("environment"))
+    except ValueError as e:
+        return f"Profile '{profile_name}' has an invalid environment and cannot be activated: {e}"
     reason = _check_incompatibility(profile_name, profiles)
     if reason:
         return reason
@@ -649,6 +761,9 @@ async def do_switch(profile_name: str):
 
         try:
             plan = _start_plan(profile_name, profile)
+            # Validated again here: this is where the values reach compose,
+            # and `profile` need not have come through load_profiles().
+            compose_env = _profile_compose_env(profile_name, profile)
         except Exception as e:
             raise _SwitchAborted(f"Cannot plan '{profile_name}': {type(e).__name__}: {e}")
 
@@ -662,7 +777,8 @@ async def do_switch(profile_name: str):
                 pulled = await _run_blocking(
                     _compose(cf) + ["pull", "--policy", "missing", "--ignore-buildable",
                                     "--quiet"] + svcs,
-                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S)
+                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S,
+                    env=compose_env)
                 if pulled.returncode != 0:
                     logger.warning(f"Pre-pull for {cf} failed (exit {pulled.returncode}): "
                                    f"{(pulled.stderr or '').strip()[:200]}")
@@ -704,7 +820,8 @@ async def do_switch(profile_name: str):
                     # separate projects now, and teardown already emptied them.
                     result = await _run_blocking(
                         _compose(cf) + ["up", "-d"] + svcs,
-                        capture_output=True, text=True, timeout=UP_TIMEOUT_S)
+                        capture_output=True, text=True, timeout=UP_TIMEOUT_S,
+                        env=compose_env)
                     if result.returncode != 0:
                         raise RuntimeError(f"Docker compose failed for {cf}: "
                                            f"{(result.stderr or '').strip()[:500]}")
@@ -826,7 +943,8 @@ def list_loadouts():
             "incompatible_with": p.get("incompatible_with", []),
             "accent": _profile_accent(p),
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
-            "active": name == state["active_profile"]
+            "active": name == state["active_profile"],
+            "custom": bool(p.get("custom")),
         }
         for name, p in profiles.items()
     }
@@ -850,9 +968,10 @@ def get_status():
         "gpu_telemetry": _telemetry_summary(telemetry),
     }
 
-@app.post("/activate/{profile_name}")
-async def activate_profile(profile_name: str, background_tasks: BackgroundTasks):
-    """Activate a profile (background task)."""
+async def _claim_activation(profile_name: str) -> None:
+    """Run the activation gates for profile_name and take the switch slot.
+    Raises HTTPException (404 unknown, 409 refused). The caller must then run
+    do_switch(profile_name), which releases the slot."""
     profiles = load_profiles()
     
     if profile_name not in profiles:
@@ -872,12 +991,19 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
 
     if not _claim_switch():
         raise HTTPException(409, _busy_detail())
+
+
+@app.post("/activate/{profile_name}")
+async def activate_profile(profile_name: str, background_tasks: BackgroundTasks):
+    """Activate a profile (background task)."""
+    await _claim_activation(profile_name)
     background_tasks.add_task(do_switch, profile_name)
     return {"message": f"Switching to '{profile_name}'", "status": "switching"}
 
-@app.post("/stop")
-async def stop_all():
-    """Stop all managed services."""
+
+async def _stop_all_managed() -> List[str]:
+    """Stop every managed stack under the switch slot. Returns the failures
+    (empty = all stopped). Raises HTTPException(409) while a switch runs."""
     # Hold the switch slot while stopping so an activation cannot start its
     # `up` underneath our `down`.
     if not _claim_switch():
@@ -895,9 +1021,274 @@ async def stop_all():
     finally:
         state["switching"] = False
     await broadcast_state()
-    if failures:
+    return failures
+
+
+@app.post("/stop")
+async def stop_all():
+    """Stop all managed services."""
+    if await _stop_all_managed():
         raise HTTPException(502, state["last_error"])
     return {"message": "All services stopped"}
+
+# ── Custom loadouts (GUI editor and assistant) ───────────────────────────────
+# Built-ins stay in profiles.yaml (read-only); see api/custom_loadouts.py.
+
+def _loadout_catalog() -> Dict[str, Dict]:
+    try:
+        return custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+    except Exception as e:
+        raise HTTPException(503, f"Cannot read the managed compose files: {e}")
+
+
+def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict:
+    """Create/update/delete a custom loadout. Raises HTTPException."""
+    builtins = load_builtin_profiles()
+    if name in builtins:
+        raise HTTPException(403, f"'{name}' is a built-in loadout (profiles.yaml) and is "
+                                 f"read-only; create a custom loadout under a new name")
+    if op != "create" and (state["switching"] or name == state["active_profile"]):
+        raise HTTPException(409, f"'{name}' is active or a switch is running; stop it "
+                                 f"before changing it")
+    if op == "delete" and any(e.get("profile") == name for e in schedule):
+        raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
+    if op == "delete":
+        refs = custom_loadouts.referenced_by(name)
+        if refs:
+            raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
+                                     f"update those first, or they would become invalid and disappear")
+    try:
+        profile, warnings = custom_loadouts.write(
+            op, name, spec, builtins, secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+    except custom_loadouts.LoadoutError as e:
+        raise HTTPException(422, {"message": "Invalid loadout", "errors": e.errors})
+    except FileExistsError:
+        raise HTTPException(409, f"A loadout named '{name}' already exists")
+    except KeyError:
+        raise HTTPException(404, f"No custom loadout '{name}'")
+    except Exception as e:
+        logger.error(f"Custom loadout {op} '{name}' failed: {e}")
+        raise HTTPException(500, f"Could not save custom loadouts: {e}")
+    log_event("loadout", f"{actor} {op}d custom loadout '{name}'")
+    logger.info(f"{actor} {op}d custom loadout '{name}'")
+    return {"name": name, "profile": profile, "warnings": warnings}
+
+
+@app.get("/loadouts/catalog")
+def loadout_catalog():
+    """Services a custom loadout can use, with the GPUs each reserves."""
+    catalog = _loadout_catalog()
+    load_profiles()          # refreshes custom_loadouts.skipped()
+    return {
+        "services": {n: {"compose_file": e["compose_file"], "gpus": e["gpus"]}
+                     for n, e in catalog.items()},
+        "gpu_count": custom_loadouts.GPU_COUNT,
+        "card_vram_gb": custom_loadouts.CARD_VRAM_GB,
+        "accents": sorted(custom_loadouts.ACCENTS),
+        # Stored custom loadouts that no longer validate (e.g. a compose service
+        # was renamed). They are left out of /loadouts; this says why.
+        "skipped": custom_loadouts.skipped(),
+    }
+
+
+@app.post("/loadouts", status_code=201)
+def create_loadout(body: Dict):
+    name = body.get("name")
+    spec = {k: v for k, v in body.items() if k != "name"}
+    return _write_loadout("create", name, spec, actor="user")
+
+
+@app.put("/loadouts/{name}")
+def update_loadout(name: str, body: Dict):
+    spec = {k: v for k, v in body.items() if k != "name"}
+    return _write_loadout("update", name, spec, actor="user")
+
+
+@app.delete("/loadouts/{name}")
+def delete_loadout(name: str):
+    return _write_loadout("delete", name, None, actor="user")
+
+
+# ── Loadout assistant ────────────────────────────────────────────────────────
+
+def _http_detail(e: HTTPException) -> str:
+    d = e.detail
+    if isinstance(d, dict):
+        return f"{d.get('message', 'Refused')}: {'; '.join(d.get('errors', []))}"
+    return str(d)
+
+
+class _AssistantOps:
+    """The real operations behind the assistant's tools (api/assistant.py).
+
+    Reads and loadout edits run directly. Activating and stopping only record a
+    proposal; POST /api/assistant/confirm runs it once the user has confirmed."""
+
+    def list_loadouts(self) -> List[Dict]:
+        return [{"name": n, **{k: v for k, v in p.items()
+                               if k in ("description", "services", "exclusive_gpus",
+                                        "vram_required_gb", "incompatible_with",
+                                        "active", "custom")}}
+                for n, p in list_loadouts().items()]
+
+    def status(self) -> Dict:
+        telemetry = get_gpu_telemetry()
+        return {
+            "active_loadout": state["active_profile"],
+            "switching": state["switching"],
+            "last_error": state["last_error"],
+            "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
+                      "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
+            "gpu_telemetry_available": telemetry["available"],
+        }
+
+    def write(self, op: str, name: str, spec: Dict) -> Dict:
+        if not isinstance(name, str):
+            raise assistant_api.ToolRefused("name is required")
+        try:
+            return _write_loadout(op, name, spec, actor="assistant")
+        except HTTPException as e:
+            raise assistant_api.ToolRefused(_http_detail(e))
+
+    @staticmethod
+    def _awaiting(proposal: Dict) -> Dict:
+        return {"status": "awaiting_user_confirmation",
+                "message": "NOT done yet. The user has been asked to confirm in the UI; "
+                           "tell them what will happen and to press Confirm.",
+                "proposal": proposal}
+
+    async def propose_activate(self, name: str) -> Dict:
+        if not isinstance(name, str):
+            raise assistant_api.ToolRefused("name is required")
+        profiles = load_profiles()
+        if name not in profiles:
+            raise assistant_api.ToolRefused(f"No loadout named '{name}'")
+        if state["switching"] or state["rotating"]:
+            raise assistant_api.ToolRefused(_busy_detail())
+        # Same gates as confirming will run; refusing now saves the user a click.
+        reason = validate_activation(name, profiles, await _read_gpu_telemetry())
+        if reason:
+            raise assistant_api.ToolRefused(reason)
+        running = list(state["running_services"])
+        summary = (f"Switch to '{name}'" +
+                   (f"; this stops '{state['active_profile'] or 'the running services'}' "
+                    f"({', '.join(running)})" if running else ""))
+        return self._awaiting(assistant_api.create_proposal("activate", name, summary))
+
+    async def propose_stop(self) -> Dict:
+        running = list(state["running_services"])
+        summary = ("Stop every managed service" +
+                   (f" ({', '.join(running)} running)" if running else ""))
+        return self._awaiting(assistant_api.create_proposal("stop", None, summary))
+
+
+def _assistant_state(cfg: Dict) -> Dict:
+    catalog = _loadout_catalog()
+    me = assistant_api.resolve_self(cfg, catalog)
+    refusal = assistant_api.switch_refusal(me, catalog)
+    return {**assistant_api.public_config(cfg), "self": me,
+            "can_switch": refusal is None, "switch_refusal": refusal,
+            "managed_services": sorted(catalog)}
+
+
+@app.get("/api/assistant/config")
+def get_assistant_config():
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.put("/api/assistant/config")
+def put_assistant_config(body: Dict):
+    try:
+        cfg = assistant_api.save_config(body, sorted(_loadout_catalog()))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    log_event("loadout", f"assistant backend set to {cfg['base_url']}")
+    return _assistant_state(cfg)
+
+
+@app.get("/api/assistant/discover")
+async def discover_assistant_backends():
+    """Local vLLM chat servers that answer /v1/models right now."""
+    return {"servers": await assistant_api.discover_local()}
+
+
+@app.post("/api/assistant/test")
+async def test_assistant_backend(body: Optional[Dict] = None):
+    """List the models of the configured backend, or of body.base_url.
+
+    The stored API key is only ever sent to the stored base_url. A different
+    URL is tried with the key in the request, if any, and otherwise with none:
+    falling back to the stored key would hand it to whatever host was typed."""
+    cfg = assistant_api.load_config()
+    if body and body.get("base_url"):
+        try:
+            url = assistant_api.normalize_base_url(body["base_url"])
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        key = body.get("api_key")
+        if not isinstance(key, str) or not key.strip():
+            key = cfg["api_key"] if url == cfg["base_url"] else ""
+        cfg = {**cfg, "base_url": url, "api_key": key.strip()}
+    try:
+        return {"ok": True, "base_url": cfg["base_url"],
+                "models": await assistant_api.list_models(cfg)}
+    except assistant_api.AssistantUnavailable as e:
+        return {"ok": False, "base_url": cfg["base_url"], "error": str(e)}
+
+
+@app.post("/api/assistant/chat")
+async def assistant_chat(body: Dict):
+    """One user turn: body.messages is the [{role, content}] history, last one
+    from the user. The assistant may call loadout tools; see api/assistant.py.
+    Activate/stop come back as `proposals` for the user to confirm."""
+    cfg = assistant_api.load_config()
+    catalog = _loadout_catalog()
+    try:
+        return await assistant_api.chat(body.get("messages"), cfg, _AssistantOps(),
+                                        catalog, custom_loadouts.GPU_COUNT,
+                                        custom_loadouts.CARD_VRAM_GB)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    except assistant_api.AssistantUnavailable as e:
+        raise HTTPException(502, f"Assistant backend unavailable: {e}")
+
+
+@app.post("/api/assistant/confirm")
+async def assistant_confirm(body: Dict, background_tasks: BackgroundTasks):
+    """Run a switch or stop the assistant proposed, after the user confirmed it
+    in the UI. Single use; the activation/stop gates run again now."""
+    prop = assistant_api.take_proposal(body.get("id"))
+    if prop is None:
+        raise HTTPException(404, "No such pending action; it expired, was already "
+                                 "used or was dismissed. Ask the assistant again.")
+    try:
+        catalog = _loadout_catalog()
+        refusal = assistant_api.switch_refusal(
+            assistant_api.resolve_self(assistant_api.load_config(), catalog), catalog)
+        if refusal:
+            raise HTTPException(409, refusal)
+        if prop["action"] == "activate":
+            await _claim_activation(prop["name"])
+            # From here do_switch owns the slot; nothing below can fail.
+            background_tasks.add_task(do_switch, prop["name"])
+            log_event("loadout", f"user confirmed assistant-proposed switch to '{prop['name']}'")
+            return {"message": f"Switching to '{prop['name']}'", "status": "switching"}
+        failures = await _stop_all_managed()
+        log_event("loadout", "user confirmed assistant-proposed stop of all loadouts")
+        if failures:
+            raise HTTPException(502, state["last_error"])
+        return {"message": "All services stopped", "status": "stopped"}
+    except HTTPException as e:
+        if e.status_code == 409:      # refused before anything ran: retryable
+            assistant_api.restore_proposal(prop)
+        raise
+
+
+@app.post("/api/assistant/dismiss")
+def assistant_dismiss(body: Dict):
+    """Forget a proposal the user declined."""
+    return {"dismissed": assistant_api.take_proposal(body.get("id")) is not None}
+
 
 @app.get("/health")
 def health():

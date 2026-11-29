@@ -107,6 +107,13 @@ STATIC_DIR: Optional[Path] = None
 # key (keys count as admin) or flip LOADOUT_REQUIRE_AUTH would escalate.
 ADMIN_PREFIXES = ("/api/admin", "/api/secrets", "/api/keys", "/api/config")
 ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
+# Admin for any state-changing method (GETs stay ordinary: the UI lists loadouts
+# and reads the assistant's settings for every signed-in user):
+#   /loadouts                create, edit, delete custom loadouts (what the GPU stack runs)
+#   /api/assistant           backend URL and key (PUT config), probing arbitrary URLs
+#                            (test), and chat, whose tools edit loadouts without a
+#                            confirmation step, so it must not be a way around /loadouts
+ADMIN_WRITE_PREFIXES = ("/loadouts", "/api/assistant")
 
 # CSRF: no browser sends these, so requests without them are not browser traffic.
 CSRF_HEADER = "x-requested-with"
@@ -207,6 +214,8 @@ def requires_admin(method: str, path: str) -> bool:
         return True
     if method == "POST" and norm == BOOTSTRAP_PATH:
         return False
+    if method in WRITE_METHODS and any(_under(norm, p) for p in ADMIN_WRITE_PREFIXES):
+        return True
     return any(_under(norm, p) for p in ADMIN_PREFIXES)
 
 
