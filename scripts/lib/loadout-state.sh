@@ -66,8 +66,30 @@ loadout_read_state() {
 }
 
 # container_running <name>: is a container with exactly this name running?
+# The list is captured first: `docker ps | grep -q` under pipefail reports
+# failure when grep exits on the first match and docker then dies of SIGPIPE,
+# which made a running container look stopped (and, in start-all.sh, a running
+# kohya look removable). -F: container names are not regexes.
 container_running() {
-    docker ps --format '{{.Names}}' | grep -qx -- "$1"
+    local names
+    names=$(docker ps --format '{{.Names}}') || return 1
+    grep -Fxq -- "$1" <<< "$names"
+}
+
+# container_exists <name>: does a container (running or not) have this name?
+container_exists() {
+    docker inspect "$1" &>/dev/null
+}
+
+# compose_config_drifted <container> <compose-file> <service>: 0 only when the
+# running container's compose config hash is known, the file's current hash for
+# the service is known, and they differ (the file or the environment changed
+# since the container was created). Unknown on either side returns 1.
+compose_config_drifted() {
+    local running want
+    running=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$1" 2>/dev/null) || return 1
+    want=$(docker compose -f "$2" config --hash "$3" 2>/dev/null | awk -v s="$3" '$1 == s { print $2; exit }') || return 1
+    [[ -n "$running" && -n "$want" && "$running" != "$want" ]]
 }
 
 # loadout_activate <profile>: POST /activate/<profile>. The manager answers 409
@@ -86,6 +108,44 @@ loadout_activate() {
         return 0
     fi
     echo "  POST /activate/$profile failed (HTTP $code): $(cat "$body_file" 2>/dev/null)" >&2
+    rm -f "$body_file"
+    return 1
+}
+
+# loadout_load_api_key: when LOADOUT_API_KEY is not already in the environment,
+# read it from $REPO_ROOT/docker/.env (never printed). No-op when neither has it.
+loadout_load_api_key() {
+    [[ -n "${LOADOUT_API_KEY:-}" ]] && return 0
+    local env_file="${REPO_ROOT:-.}/docker/.env" v
+    [[ -r "$env_file" ]] || return 0
+    v=$(grep -E '^LOADOUT_API_KEY=' "$env_file" | tail -n1 | cut -d= -f2-)
+    v="${v%$'\r'}"; v="${v#\"}"; v="${v%\"}"
+    [[ -n "$v" ]] && LOADOUT_API_KEY="$v"
+    return 0
+}
+
+# loadout_stop: POST /stop (stops every managed GPU service). Returns
+#   0  the manager answered 2xx: stopped
+#   2  the manager cannot be reached at all (connection refused / no such host)
+#   1  anything else (401/403 from auth enforcement, 502 = a service would not
+#      stop, 5xx, timeout); the reason is printed to stderr, never swallowed.
+# Sends LOADOUT_API_KEY as a Bearer token when set.
+loadout_stop() {
+    local code body_file rc=0
+    local -a auth=()
+    [[ -n "${LOADOUT_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $LOADOUT_API_KEY")
+    body_file=$(mktemp)
+    code=$(curl -sS --max-time 180 -o "$body_file" -w '%{http_code}' -X POST \
+        ${auth[@]+"${auth[@]}"} "$LOADOUT_API/stop" 2>/dev/null) || rc=$?
+    if [[ $rc -eq 0 && "$code" == 2* ]]; then
+        rm -f "$body_file"
+        return 0
+    fi
+    if [[ $rc -eq 6 || $rc -eq 7 ]]; then
+        rm -f "$body_file"
+        return 2
+    fi
+    echo "  POST /stop failed (HTTP ${code:-000}, curl exit $rc): $(cat "$body_file" 2>/dev/null)" >&2
     rm -f "$body_file"
     return 1
 }

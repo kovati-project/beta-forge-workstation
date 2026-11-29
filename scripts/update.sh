@@ -56,6 +56,7 @@ fail() { err "$1"; FAILURES+=("$1"); }
 # loadout-manager/tests/test_gpu_compose_gating.py fail if a compose service
 # with an nvidia reservation is missing from this list.
 GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-huihui-coder \
+ vllm-huihui-fp8 vllm-huihui-coder-fp8 \
  kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
 is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
 
@@ -194,7 +195,9 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             if is_gpu_service "$svc"; then skipped_gpu+=("$svc"); else targets+=("$svc"); fi
         done
         # Services in the file that were never created, for the notice below.
-        all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ')
+        # Only for the notice: a failure here must not abort the run (set -e)
+        # before the failure summary prints.
+        all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ') || all_defined=""
         new_services=()
         for svc in $all_defined; do
             grep -qx -- "$svc" <<< "$existing" || new_services+=("$svc")

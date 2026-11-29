@@ -37,6 +37,8 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
+| `convert-fp8-block.sh` | workstation | convert a BF16 model to block FP8 that loads on the A5500s (CPU only); see [docs/runbooks/fp8-block-conversion.md](../docs/runbooks/fp8-block-conversion.md) |
+| `stage-hf-upload.sh` | workstation | build a Hugging Face upload folder for a converted model (hard links, card, license); see the same runbook |
 
 ### deploy-all.sh flags
 
@@ -89,6 +91,7 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | `update-system.sh` | Pull latest images and restart services |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
+| `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` to MinIO |
 
 ```bash

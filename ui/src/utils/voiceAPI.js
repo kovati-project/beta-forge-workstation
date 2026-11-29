@@ -50,26 +50,18 @@ export const voiceAPI = {
    * Record audio from user's microphone
    * Returns Blob when recording stops
    */
-  startRecording() {
-    return new Promise(async (resolve, reject) => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const mediaRecorder = new MediaRecorder(stream);
-        const chunks = [];
+  async startRecording() {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mediaRecorder = new MediaRecorder(stream);
+    const chunks = [];
 
-        mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
-        mediaRecorder.onstop = () => {
-          const blob = new Blob(chunks, { type: 'audio/wav' });
-          stream.getTracks().forEach(track => track.stop());
-          resolve({ blob, stop: () => mediaRecorder.stop() });
-        };
+    mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach(track => track.stop());
+    };
 
-        mediaRecorder.start();
-        resolve({ recorder: mediaRecorder, stop: () => mediaRecorder.stop() });
-      } catch (err) {
-        reject(err);
-      }
-    });
+    mediaRecorder.start();
+    return { recorder: mediaRecorder, stop: () => mediaRecorder.stop() };
   },
 
   /**

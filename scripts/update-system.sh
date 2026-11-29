@@ -30,7 +30,8 @@ ${YELLOW}Usage:${NC}
   bash scripts/update-system.sh <command> [args]
 
 ${YELLOW}Commands:${NC}
-  driver [VERSION]       Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum)
+  driver [VERSION] [--force]  Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum).
+                         Aborts before installing if GPU services cannot be confirmed stopped
   images [--all-profiles] [FILE]
                          Pull images for the active loadout's services plus the
                          non-GPU defaults (all stacks, or one compose FILE).
@@ -107,10 +108,25 @@ cmd_check() {
     [ "$failed" = 0 ] || { log_error "Update check incomplete: see the errors above"; return 1; }
 }
 
-# Update NVIDIA driver
+# Update NVIDIA driver.
+# Usage: driver [VERSION] [--force]
+# The driver is installed and the machine rebooted only after every GPU service
+# is confirmed stopped: the loadout-manager /stop answered 2xx (or is not
+# running at all), `compose down` succeeded for every stack that can hold a GPU
+# (inference, training, studio, voice), and nvidia-smi lists no compute process.
+# Otherwise it aborts before `apt`; --force goes on anyway (the reboot ends the
+# stragglers, but a driver install under a busy GPU can fail or wedge).
 cmd_driver() {
-    local version="${1:-latest}"
-    
+    local version="latest" force=0 arg
+    for arg in "$@"; do
+        case "$arg" in
+            --force) force=1 ;;
+            -*) log_error "Unknown option for driver: $arg"; return 1 ;;
+            "") ;;
+            *) version="$arg" ;;
+        esac
+    done
+
     echo -e "${BLUE}=== NVIDIA Driver Update ===${NC}"
     
     if [ "$version" = "latest" ]; then
@@ -143,20 +159,50 @@ cmd_driver() {
         return 1
     }
     
-    # Stop GPU workloads
+    # Stop GPU workloads. Everything that cannot be confirmed stopped is listed
+    # in $not_stopped and decides whether the driver install goes ahead.
+    local not_stopped=() rc stack
     log_step "Stopping GPU workloads..."
-    curl -sX POST http://localhost:8800/stop || log_warn "Loadout Manager not reachable"
+    loadout_load_api_key
+    rc=0
+    loadout_stop || rc=$?
+    case "$rc" in
+        0) ;;
+        2) log_warn "Loadout Manager not reachable; relying on compose down and the GPU process check" ;;
+        *) not_stopped+=("loadout-manager POST /stop failed (see above)") ;;
+    esac
     sleep 5
     
-    # Stop inference and training services. --profile '*' reaches the services
-    # behind profiles (vLLM, Kohya ...), which a plain `down` leaves running.
-    # Failures are shown; the driver install carries on (the reboot ends them).
-    log_step "Stopping inference services..."
-    for stack in inference training; do
+    # --profile '*' reaches the services behind profiles (vLLM, Kohya, ComfyUI,
+    # whisper ...), which a plain `down` leaves running. Studio and voice hold
+    # GPUs too (ComfyUI, InvokeAI, whisper), not just inference and training.
+    log_step "Stopping GPU stacks..."
+    for stack in inference training studio voice; do
+        [ -f "$REPO_ROOT/docker/compose.$stack.yml" ] || continue
         docker compose -f "$REPO_ROOT/docker/compose.$stack.yml" --profile '*' down \
-            || log_warn "compose.$stack.yml: down failed (see above); GPU services may still be running"
+            || not_stopped+=("compose.$stack.yml: down failed (see above)")
     done
     sleep 3
+
+    # Last check: no process may still hold a GPU. Skipped (with a note) when
+    # nvidia-smi itself cannot answer, e.g. the driver is already broken.
+    local apps
+    if apps=$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null); then
+        [ -z "$apps" ] || not_stopped+=("GPU compute processes still running: $(echo "$apps" | tr '\n' ';')")
+    else
+        log_warn "nvidia-smi cannot be queried; not verifying that the GPUs are free"
+    fi
+
+    if [ ${#not_stopped[@]} -gt 0 ]; then
+        log_error "GPU services could not be confirmed stopped:"
+        printf '  - %s\n' "${not_stopped[@]}" >&2
+        if [ "$force" != 1 ]; then
+            log_error "Aborting before installing the driver; nothing was installed and the machine was not rebooted."
+            log_error "Fix the above and re-run, or re-run with --force to install anyway."
+            return 1
+        fi
+        log_warn "--force: installing the driver although GPU services may still be running"
+    fi
     
     # Update driver
     log_step "Updating NVIDIA driver to version $version..."
@@ -229,7 +275,7 @@ cmd_images() {
     # Pull latest images
     log_step "Pulling latest images..."
     local failed=()
-    local file path defaults all_names svcs svc
+    local file path defaults all_names svcs svc found_active=""
     for file in "${files[@]}"; do
         path="$REPO_ROOT/$file"
         if [ ! -f "$path" ]; then
@@ -250,6 +296,7 @@ cmd_images() {
         svcs=()
         for svc in $defaults; do svcs+=("$svc"); done
         for svc in $active; do
+            case $'\n'"$all_names"$'\n' in *$'\n'"$svc"$'\n'*) found_active="$found_active $svc" ;; esac
             case " ${svcs[*]-} " in *" $svc "*) continue ;; esac
             case $'\n'"$all_names"$'\n' in *$'\n'"$svc"$'\n'*) svcs+=("$svc") ;; esac
         done
@@ -262,6 +309,16 @@ cmd_images() {
     done
     if [ ${#failed[@]} -gt 0 ]; then
         log_error "Pull failed for: ${failed[*]}"
+    fi
+    # A loadout service that no compose file defines was skipped above; say so
+    # (only when every compose file was searched, i.e. not for `images FILE`).
+    if [ "$all_profiles" != 1 ] && { [ -z "$target" ] || [ "$target" = "all" ]; }; then
+        for svc in $active; do
+            case " $found_active " in *" $svc "*) ;; *)
+                log_warn "Loadout service '$svc' is not defined in any compose file: its image was NOT pulled"
+                ;;
+            esac
+        done
     fi
 
     log_step "Images pulled. Running containers keep their old image until recreated:"
@@ -352,7 +409,7 @@ cmd_model_remove() {
 # Route to appropriate command
 case "$COMMAND" in
     driver)
-        cmd_driver "$2"
+        cmd_driver "${@:2}"
         ;;
     images)
         cmd_images "${@:2}"
