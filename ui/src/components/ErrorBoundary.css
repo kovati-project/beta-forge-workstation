@@ -1,0 +1,35 @@
+.error-boundary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px 18px;
+  background: var(--red-dim);
+  border: 1px solid var(--red);
+  border-radius: var(--radius);
+  color: var(--text);
+}
+
+/* The whole app failed: there is no shell to sit inside, so centre it on the page. */
+.error-boundary--app {
+  max-width: 560px;
+  margin: 15vh auto 0;
+}
+
+.error-boundary-title {
+  color: var(--red);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.error-boundary-message {
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.error-boundary-hint {
+  color: var(--text2);
+  font-size: 12px;
+}

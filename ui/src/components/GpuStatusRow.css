@@ -11,3 +11,8 @@
   flex: 1;
   min-width: 180px;
 }
+
+/* A notice above the cards takes the whole row. */
+.gpu-status-row > .unavailable {
+  flex: 1 1 100%;
+}

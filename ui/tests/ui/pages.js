@@ -5,10 +5,7 @@ export const PAGES = [
     id: 'Dashboard', route: '/dashboard', title: 'Dashboard',
     normal: [/GPU 0/, /GPU 3/, /ACTIVITY/i, /inference-4gpu/],
     unavailable: [/Telemetry unavailable/, /No active profile/],
-    failed: [/API unreachable/, /Services unavailable/],
-    gaps: {
-      failed: 'the service grid stays on "Loading services…" when /api/services fails: the context keeps no error for it',
-    },
+    failed: [/API unreachable/, /Unavailable: services/, /Telemetry unavailable/, /Unavailable: active loadout/],
   },
   {
     id: 'Loadout', route: '/loadout', title: 'Loadout',
@@ -19,11 +16,8 @@ export const PAGES = [
   {
     id: 'Tools', route: '/tools', title: 'Tools',
     normal: [/Service Catalog/, /Text Inference/, /vllm-4gpu/, /mcp-filesystem/],
-    unavailable: [/No services in this group/],
-    failed: [/Unavailable: /],
-    gaps: {
-      failed: 'every group says "No services in this group" when /api/services fails; nothing says the list could not be read',
-    },
+    unavailable: [/No services in this group/, /Unavailable: services.*cannot reach Docker/],
+    failed: [/Unavailable: services/, /Services could not be loaded/],
   },
   {
     id: 'Training', route: '/training', title: 'Training',

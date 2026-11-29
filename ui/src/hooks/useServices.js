@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
+import { errorDetail } from '../utils/apiErrors';
 
 export function useServices() {
-  const { setServices } = useApp();
+  const { setServices, setServicesError } = useApp();
   const intervalRef = useRef(null);
 
   useEffect(() => {
@@ -12,16 +13,19 @@ export function useServices() {
         if (response.ok) {
           const data = await response.json();
           setServices({ services: data });
+        } else {
+          setServicesError(await errorDetail(response, `GET /api/services answered HTTP ${response.status}`));
         }
       } catch (error) {
         console.error('Failed to fetch services:', error);
+        setServicesError(error.message || 'GET /api/services failed');
       }
     };
 
     // Initial poll
     pollServices();
 
-    // Set up polling: 10s interval
+    // Set up polling: 10s interval (a failed poll is simply retried on the next one)
     intervalRef.current = setInterval(pollServices, 10000);
 
     return () => {
@@ -29,5 +33,5 @@ export function useServices() {
         clearInterval(intervalRef.current);
       }
     };
-  }, [setServices]);
+  }, [setServices, setServicesError]);
 }

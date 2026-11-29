@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { DotStatus } from './DotStatus';
+import { ServicesNotice } from './ServicesNotice';
 import './ServiceHealthGrid.css';
 
 // Service categories for ordering
@@ -64,8 +65,10 @@ export function ServiceHealthGrid() {
 
   return (
     <div className="service-health-grid">
+      <div className="service-grid-notice"><ServicesNotice /></div>
       {orderedServices.length === 0 ? (
-        <div className="service-grid-empty">Loading services…</div>
+        // Nothing to show: loading, or the notice above says why there is nothing.
+        !state.servicesError && !state.servicesLoaded && <div className="service-grid-empty">Loading services…</div>
       ) : (
         orderedServices.map(([name, service]) => (
           <div
