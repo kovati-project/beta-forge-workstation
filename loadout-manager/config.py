@@ -14,7 +14,6 @@ STATIC_DIR = BASE_DIR / "loadout-manager" / "static"
 
 # Environment
 APPLIANCE_MODE = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
-JUMPBOX_IP = os.getenv("JUMPBOX_IP", "10.0.0.1")
 
 # Service discovery
 SERVICE_MAP = {

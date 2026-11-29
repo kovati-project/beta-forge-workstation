@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react';
 import { getAuthStatus, getAuthUsers, promoteUser, demoteUser, deleteUser } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
+import { Unavailable } from './Unavailable';
 import './AuthSection.css';
 
 export function AuthSection({ isAppliance }) {
   const [authStatus, setAuthStatus] = useState(null);
   const [users, setUsers] = useState([]);
+  const [usersReason, setUsersReason] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -14,6 +16,7 @@ export function AuthSection({ isAppliance }) {
       const usersData = await getAuthUsers();
       setAuthStatus(status);
       setUsers(usersData.users || []);
+      setUsersReason(usersData.available === false ? usersData.reason : null);
       setLoading(false);
     };
     loadAuth();
@@ -25,6 +28,7 @@ export function AuthSection({ isAppliance }) {
       await promoteUser(userId);
       const usersData = await getAuthUsers();
       setUsers(usersData.users || []);
+      setUsersReason(usersData.available === false ? usersData.reason : null);
     } catch (err) {
       alert(`Failed: ${err.message}`);
     }
@@ -36,6 +40,7 @@ export function AuthSection({ isAppliance }) {
       await demoteUser(userId);
       const usersData = await getAuthUsers();
       setUsers(usersData.users || []);
+      setUsersReason(usersData.available === false ? usersData.reason : null);
     } catch (err) {
       alert(`Failed: ${err.message}`);
     }
@@ -47,6 +52,7 @@ export function AuthSection({ isAppliance }) {
       await deleteUser(userId);
       const usersData = await getAuthUsers();
       setUsers(usersData.users || []);
+      setUsersReason(usersData.available === false ? usersData.reason : null);
     } catch (err) {
       alert(`Failed: ${err.message}`);
     }
@@ -61,7 +67,7 @@ export function AuthSection({ isAppliance }) {
       <div className="auth-status">
         <span className="label">Authentik SSO</span>
         <span className="status">
-          <DotStatus active={authStatus?.running} />
+          <DotStatus status={authStatus?.running ? 'green' : 'red'} />
           {authStatus?.running ? 'running' : 'stopped'} :
           {authStatus?.port || '9080'}
           <a href="http://localhost:9080" target="_blank" rel="noopener noreferrer" className="open-link">
@@ -89,6 +95,8 @@ export function AuthSection({ isAppliance }) {
           )}
         </div>
 
+        {usersReason && <Unavailable what="users" reason={usersReason} />}
+
         <table className="users-table">
           <thead>
             <tr>
@@ -103,7 +111,7 @@ export function AuthSection({ isAppliance }) {
             {users.length === 0 ? (
               <tr>
                 <td colSpan="5" className="empty">
-                  No users
+                  {usersReason ? 'Users unavailable' : 'No users'}
                 </td>
               </tr>
             ) : (

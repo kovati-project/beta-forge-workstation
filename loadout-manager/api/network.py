@@ -1,16 +1,19 @@
 """Network configuration API endpoints."""
 
+import asyncio
 import ipaddress
-import subprocess
-from typing import Dict, List, Optional
+import os
+import socket
+from typing import Dict, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 try:
-    from config import JUMPBOX_IP, APPLIANCE_MODE
+    from config import APPLIANCE_MODE
 except ImportError:
-    from ..config import JUMPBOX_IP, APPLIANCE_MODE
+    from ..config import APPLIANCE_MODE
 
+from . import runtime
 from . import secrets as secrets_api  # owns ENV_FILE; _run for subprocesses
 from .envfile import read_env, set_env_values
 
@@ -20,93 +23,98 @@ router = APIRouter()
 CADDYFILE = "/etc/caddy/Caddyfile"
 
 
-def _jumpbox_ip() -> str:
+def _jumpbox_ip() -> Optional[str]:
     """JUMPBOX_IP from docker/.env (where PATCH /network and the setup wizard
-    save it), else the process default. Read per call so a saved value shows
-    without recreating loadout-manager."""
-    return read_env(secrets_api.ENV_FILE).get("JUMPBOX_IP") or JUMPBOX_IP
-
-
-def _get_wireguard_status() -> Dict:
-    """Get WireGuard status."""
+    save it), else the JUMPBOX_IP environment variable. None when neither is
+    set: there is no default address to report. Read per call so a saved value
+    shows without recreating loadout-manager."""
     try:
-        result = subprocess.run(
-            ["wg", "show"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        
-        if result.returncode == 0:
-            # Parse output to count peers
-            peers = len([l for l in result.stdout.split('\n') if l.startswith('  peer:')])
-            return {
-                "connected": True,
-                "peers": peers,
-            }
-    except:
-        pass
-    
+        saved = read_env(secrets_api.ENV_FILE).get("JUMPBOX_IP")
+    except OSError:
+        saved = None
+    return saved or os.getenv("JUMPBOX_IP") or None
+
+
+async def _get_wireguard_status() -> Dict:
+    """WireGuard state from `wg show`: ``connected`` is True when a peer has
+    completed a handshake. Unknown (None) when `wg` cannot be run here, which is
+    the case inside the loadout-manager container."""
+    rc, out = await secrets_api._run(["wg", "show"])
+    if rc == 127:
+        return {"connected": None, "peers": None,
+                "reason": "wg is not available in this container"}
+    if rc != 0:
+        return {"connected": None, "peers": None, "reason": f"wg show failed: {out[-200:]}"}
+    lines = [l.strip() for l in out.splitlines()]
     return {
-        "connected": False,
-        "peers": 0,
+        "connected": any(l.startswith("latest handshake:") for l in lines),
+        "peers": len([l for l in lines if l.startswith("peer:")]),
+        "reason": None,
     }
 
 
-def _get_network_interfaces() -> List[Dict]:
-    """Get network interfaces."""
+# Virtual interfaces that say nothing about the host's network.
+_VIRTUAL_PREFIXES = ("lo", "docker", "br-", "veth")
+
+
+def _get_network_interfaces() -> Dict:
+    """The network interfaces visible to this process, from psutil.
+
+    Inside the loadout-manager container these are the container's own
+    interfaces, not the host's NICs (``scope`` says which)."""
+    scope = "container" if os.path.exists("/.dockerenv") else "host"
     try:
-        result = subprocess.run(
-            ["ip", "addr", "show"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        
-        interfaces = []
-        for line in result.stdout.split('\n'):
-            if line.startswith('2:'):  # eth0
-                interfaces.append({
-                    "name": "eth0",
-                    "ip": "10.0.0.5",
-                    "speed": "10GbE",
-                })
-            elif line.startswith('3:'):  # eth1
-                interfaces.append({
-                    "name": "eth1",
-                    "ip": "192.168.1.100",
-                    "speed": "1GbE",
-                })
-        
-        return interfaces
-    except:
-        return [
-            {"name": "eth0", "ip": "10.0.0.5", "speed": "10GbE"},
-            {"name": "eth1", "ip": "192.168.1.100", "speed": "1GbE"},
-        ]
+        import psutil
+        addrs = psutil.net_if_addrs()
+        stats = psutil.net_if_stats()
+    except Exception as e:
+        return {"available": False, "reason": f"cannot read interfaces: {e or type(e).__name__}",
+                "scope": scope, "items": []}
+    items = []
+    for name in sorted(addrs):
+        if name.startswith(_VIRTUAL_PREFIXES):
+            continue
+        ips = [a.address for a in addrs[name] if a.family == socket.AF_INET]
+        st = stats.get(name)
+        items.append({
+            "name": name,
+            "ip": ips[0] if ips else None,
+            "ips": ips,
+            "is_up": st.isup if st else None,
+            "speed_mbps": (st.speed or None) if st else None,   # psutil reports 0 for unknown
+        })
+    return {"available": True, "scope": scope, "items": items}
+
+
+async def _caddy_state() -> Dict:
+    try:
+        states = await runtime.container_states()
+    except runtime.DockerUnavailable as e:
+        return {"running": None, "status": "unknown", "reason": str(e)}
+    st = states.get("caddy")
+    if st is None:
+        return {"running": False, "status": runtime.NOT_DEPLOYED, "reason": None}
+    return {"running": st["status"] == "running", "status": st["status"], "reason": None}
 
 
 @router.get("/network")
 async def get_network_config() -> Dict:
-    """Get network configuration."""
-    wg_status = _get_wireguard_status()
-    interfaces = _get_network_interfaces()
-    
+    """Network configuration as it is now: JUMPBOX_IP (docker/.env), the Caddy
+    container state from Docker, WireGuard from `wg`, and the interfaces psutil
+    sees. Anything that cannot be determined is null with a reason, not a guess."""
+    wg = await _get_wireguard_status()
+    caddy = await _caddy_state()
+    jumpbox_ip = _jumpbox_ip()
     return {
-        "jumpbox_ip": _jumpbox_ip(),
-        "wireguard_connected": wg_status["connected"],
-        "wireguard_peers": wg_status["peers"],
-        "caddy_running": True,
-        "management_if": {
-            "name": "eth1",
-            "ip": "192.168.1.100",
-            "speed": "1GbE",
-        },
-        "data_if": {
-            "name": "eth0",
-            "ip": "10.0.0.5",
-            "speed": "10GbE",
-        },
+        "jumpbox_ip": jumpbox_ip,
+        "jumpbox_ip_configured": jumpbox_ip is not None,
+        "wireguard_connected": wg["connected"],
+        "wireguard_peers": wg["peers"],
+        "wireguard_reason": wg["reason"],
+        "caddy_running": caddy["running"],
+        "caddy_status": caddy["status"],
+        "caddy_reason": caddy["reason"],
+        "interfaces": await asyncio.to_thread(_get_network_interfaces),
         "mode": "appliance" if APPLIANCE_MODE else "workstation",
     }
 
@@ -155,5 +163,3 @@ async def update_network_config(
         reload_result = "reloaded"
 
     return {"status": "updated", "jumpbox_ip": ip, "persisted": True, "caddy_reload": reload_result}
-
-
