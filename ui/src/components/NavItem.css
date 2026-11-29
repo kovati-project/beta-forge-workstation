@@ -3,3 +3,17 @@
 .sidebar-nav-item {
   text-decoration: none;
 }
+
+/* Persistent active-panel indicator. Hover is a faint neutral tint; active
+   adds a thicker accent bar, accent text and an inner glow so the two never
+   look alike, and it stays put when the mouse is elsewhere. */
+.sidebar-nav-item:hover:not(.active) {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.sidebar-nav-item.active {
+  border-left-width: 4px;
+  padding-left: 8px; /* keeps text aligned with the 2px bar + 10px padding */
+  box-shadow: inset 14px 0 14px -14px var(--cyan);
+  font-weight: 600;
+}

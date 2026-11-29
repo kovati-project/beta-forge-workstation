@@ -1,16 +1,11 @@
-import { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ProfileCard } from './ProfileCard';
 import './ProfileGrid.css';
 
 export function ProfileGrid({ profiles, loading, error }) {
   const { state, startSwitch } = useApp();
-  const [showConfirmation, setShowConfirmation] = useState(false);
-  const [selectedProfile, setSelectedProfile] = useState(null);
 
   const handleActivate = async (profileName) => {
-    setSelectedProfile(profileName);
-    
     // For now, skip confirmation and activate directly
     // In a full implementation, check if confirmation is needed
     await activateProfile(profileName);
@@ -26,7 +21,7 @@ export function ProfileGrid({ profiles, loading, error }) {
         const body = await response.json().catch(() => null);
         alert(`Failed to activate profile${body?.detail ? `: ${body.detail}` : ''}`);
       }
-    } catch (error) {
+    } catch {
       alert('Error activating profile');
     }
   };
@@ -60,6 +55,8 @@ export function ProfileGrid({ profiles, loading, error }) {
     );
   }
 
+  const activeDef = profiles.find((p) => p.name === state.activeProfile);
+
   return (
     <div className="profile-grid">
       {profiles.map((profile) => {
@@ -67,8 +64,9 @@ export function ProfileGrid({ profiles, loading, error }) {
         const isIncompatible =
           !isActive &&
           state.activeProfile &&
-          profile.incompatible_with &&
-          profile.incompatible_with.includes(state.activeProfile);
+          // Symmetric, like the backend's _incompatible(): either side may declare it.
+          (profile.incompatible_with?.includes(state.activeProfile) ||
+            activeDef?.incompatible_with?.includes(profile.name));
 
         return (
           <ProfileCard
