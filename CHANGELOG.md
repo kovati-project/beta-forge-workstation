@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Changed
+
+- UI: a loadout switch that stopped whisper-stt for its VRAM now shows a notice on the Dashboard's active-loadout card and the Loadout page (`/status` `whisper`: stopped, restarted, or left stopped, with GPU and amount).
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
