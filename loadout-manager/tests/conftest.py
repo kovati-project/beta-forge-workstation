@@ -47,6 +47,7 @@ class NvmlConfig:
         self.devices = [{"total_gb": 24.0, "free_gb": 24.0} for _ in range(4)]
         self.init_error = None       # exception instance raised by nvmlInit
         self.memory_error = None     # exception instance raised by GetMemoryInfo
+        self.processes = {}          # gpu index -> [(pid, used_gb)] for per-process queries
 
 
 NVML = NvmlConfig()
@@ -77,6 +78,12 @@ def _build_pynvml_stub() -> types.ModuleType:
         free = int(d["free_gb"] * GIB)
         return SimpleNamespace(total=total, free=free, used=total - free)
 
+    def _procs(handle):
+        return [SimpleNamespace(pid=pid, usedGpuMemory=int(gb * GIB))
+                for pid, gb in NVML.processes.get(handle, [])]
+
+    m.nvmlDeviceGetComputeRunningProcesses = _procs
+    m.nvmlDeviceGetGraphicsRunningProcesses = lambda h: []
     m.nvmlInit = nvmlInit
     m.nvmlShutdown = nvmlShutdown
     m.nvmlDeviceGetCount = nvmlDeviceGetCount
@@ -348,7 +355,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
-                      last_switched=None, running_services=[], last_error=None)
+                      last_switched=None, running_services=[], last_error=None, whisper=None)
     main._ws_clients.clear()
 
     docker = FakeDocker(main)
@@ -367,7 +374,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main._ws_clients.clear()
     NVML.reset()
     main.state.update(active_profile=None, switching=False,
-                      last_switched=None, running_services=[], last_error=None)
+                      last_switched=None, running_services=[], last_error=None, whisper=None)
 
 
 # ── api/* router harness ─────────────────────────────────────────────────────
