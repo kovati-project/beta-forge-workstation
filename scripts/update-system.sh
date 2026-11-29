@@ -227,8 +227,9 @@ cmd_model_add() {
 
 # Collect what is using the model directory $1 (absolute path). Fills:
 #   MODEL_USERS_DEFINITE  a symlink points at it, or a running container mounts/serves it
-#   MODEL_USERS_UNSURE    could not rule it out (docker unreachable, parent-dir mount
-#                         whose command args do not name a model); needs --force
+#   MODEL_USERS_UNSURE    could not rule it out (docker unreachable, or a vLLM server
+#                         that mounts a parent dir and whose args name no model);
+#                         needs --force
 find_model_users() {
     local target
     target=$(readlink -f "$1")
@@ -248,24 +249,31 @@ find_model_users() {
         MODEL_USERS_UNSURE+=("cannot query docker, so running containers are unknown")
         return 0
     fi
-    local id line cname mounts args m src dst tok host resolved_arg hit
+    local id line cname image mounts args m src dst tok host resolved_arg hit is_vllm names_model
     for id in $ids; do
-        if ! line=$(docker inspect --format '{{.Name}}|{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}|{{range .Args}}{{.}} {{end}}' "$id" 2>/dev/null); then
+        if ! line=$(docker inspect --format '{{.Name}}|{{.Config.Image}}|{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}|{{range .Args}}{{.}} {{end}}' "$id" 2>/dev/null); then
             MODEL_USERS_UNSURE+=("container $id: docker inspect failed")
             continue
         fi
-        IFS='|' read -r cname mounts args <<<"$line"
+        IFS='|' read -r cname image mounts args <<<"$line"
         cname=${cname#/}
+        # A vLLM server is what could be serving the model. Other containers
+        # (the loadout-manager mounts all of /data/models, for the Models tab)
+        # only matter when they mount the model itself or name it in their args.
+        is_vllm=0
+        [[ "${cname,,}" == *vllm* || "${image,,}" == *vllm* ]] && is_vllm=1
         for m in $mounts; do
             src=$(readlink -m "${m%:*}")
             dst=${m##*:}
             if [[ "$src" == "$target" || "$src" == "$target"/* ]]; then
                 MODEL_USERS_DEFINITE+=("container $cname mounts $src")
             elif [[ "$target" == "$src"/* ]]; then
-                # Parent mount (e.g. /data/models/vllm): the args say which subdir is served.
-                resolved_arg=0 hit=0
+                # Parent mount (e.g. /data/models, /data/models/vllm): the args
+                # say which subdir is served.
+                resolved_arg=0 hit=0 names_model=0
                 for tok in $args; do
                     tok=${tok#--model=}
+                    [[ "$tok" == --model || "$tok" == */* ]] && names_model=1
                     [[ "$tok" == "$dst"/* ]] || continue
                     resolved_arg=1
                     host=$(readlink -m "$src${tok#"$dst"}")
@@ -274,8 +282,12 @@ find_model_users() {
                         MODEL_USERS_DEFINITE+=("container $cname serves $tok (mount $src:$dst)")
                     fi
                 done
-                if [ "$resolved_arg" -eq 0 ]; then
-                    MODEL_USERS_UNSURE+=("container $cname mounts parent $src:$dst and its args name no model under it")
+                # Only a vLLM server whose args name no model at all leaves it
+                # open that it serves this one (model set by entrypoint or env).
+                # A server whose args name some other model, or a container that
+                # is not a vLLM server, is not using this model.
+                if [ "$is_vllm" -eq 1 ] && [ "$resolved_arg" -eq 0 ] && [ "$names_model" -eq 0 ]; then
+                    MODEL_USERS_UNSURE+=("vLLM container $cname mounts parent $src:$dst and its args name no model, so what it serves is unknown")
                 fi
             fi
         done
