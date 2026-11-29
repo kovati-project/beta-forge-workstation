@@ -7,10 +7,17 @@ upgraded to hashes the first time they are read.
 
 verify_api_key() checks a presented key and records its use. api/access.py
 calls it when LOADOUT_REQUIRE_AUTH is on (#102).
+
+A key can carry a ``scope`` label (the UI's API Keys page sends one). It is
+recorded and listed, not enforced: every valid key is an operator credential
+with the same access. POST /keys/bootstrap creates the first key when none
+exist and the caller is on loopback (FR-02), so turning enforcement on never
+requires an existing credential.
 """
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -19,7 +26,8 @@ import tempfile
 import threading
 from datetime import datetime, timezone
 from typing import Dict, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
 router = APIRouter()
 
@@ -120,6 +128,7 @@ async def list_api_keys() -> Dict:
             "name": name,
             "created": meta.get("created", "unknown"),
             "last_used": meta.get("last_used"),
+            "scope": meta.get("scope"),
             "prefix": meta.get("prefix", "") + "...",
         }
         for name, meta in store.items()
@@ -127,24 +136,95 @@ async def list_api_keys() -> Dict:
     return {"keys": keys, "count": len(keys)}
 
 
-@router.post("/keys/generate")
-async def generate_api_key(name: str) -> Dict:
-    """Generate and persist a new API key. Returns the full key once — store it safely."""
+def _validate_name(name: str) -> None:
     if not NAME_RE.match(name):
         raise HTTPException(
             status_code=400,
             detail="Key name must be 1-64 characters: letters, digits, '.', '_' or '-'")
+
+
+def _validate_scope(scope: Optional[str]) -> Optional[str]:
+    scope = (scope or "").strip() or None
+    if scope is not None and not NAME_RE.match(scope):
+        raise HTTPException(
+            status_code=400,
+            detail="Key scope must be 1-64 characters: letters, digits, '.', '_' or '-'")
+    return scope
+
+
+def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = False) -> Dict:
+    """Generate and persist a key. The raw key is in the result and nowhere else.
+
+    only_if_empty makes the emptiness check and the write one atomic step, so
+    two racing bootstrap calls cannot both succeed."""
+    _validate_name(name)
+    scope = _validate_scope(scope)
     key = f"{KEY_PREFIX}{secrets.token_urlsafe(32)}"
     created = _now_iso()
     with _STORE_LOCK:
         store = _load_keys()
+        if only_if_empty and store:
+            raise HTTPException(status_code=409, detail="API keys already exist; "
+                                "bootstrap is only available while there are none")
         if name in store:
             raise HTTPException(status_code=409, detail=f"Key name '{name}' already exists")
         store[name] = {"hash": _hash(key), "prefix": key[:DISPLAY_PREFIX_LEN],
-                       "created": created, "last_used": None}
+                       "created": created, "last_used": None, "scope": scope}
         _save_keys(store)
+    return {"name": name, "key": key, "created": created, "scope": scope}
 
-    return {"name": name, "key": key, "created": created}
+
+def key_count() -> int:
+    with _STORE_LOCK:       # reading can write: legacy entries are upgraded
+        return len(_load_keys())
+
+
+@router.post("/keys/generate")
+async def generate_api_key(name: str, scope: Optional[str] = None) -> Dict:
+    """Generate and persist a new API key. Returns the full key once — store it safely."""
+    return create_key(name, scope)
+
+
+class KeyRequest(BaseModel):
+    name: str
+    scope: Optional[str] = None
+
+
+@router.post("/keys")
+async def create_api_key(body: KeyRequest) -> Dict:
+    """Same as /keys/generate with a JSON body (what the API Keys page sends)."""
+    return create_key(body.name, body.scope)
+
+
+# Headers a reverse proxy adds. A request carrying any of them has been relayed,
+# so its socket peer (even 127.0.0.1) says nothing about who the real caller is.
+_RELAY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded")
+
+
+def _is_loopback(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@router.post("/keys/bootstrap")
+async def bootstrap_api_key(request: Request, name: str = "bootstrap",
+                            scope: Optional[str] = None) -> Dict:
+    """Create the first API key, so enforcement can be enabled without a lockout.
+
+    Works only while NO keys exist, and only for a caller connecting from
+    loopback inside the container (`docker exec loadout-manager curl ...`) with
+    no proxy relay headers. Anyone who can do that already controls the host
+    (docker.sock), so this grants nothing new; every other path (LAN, Caddy,
+    docker's bridge gateway) gets 403. Once one key exists it returns 409.
+    """
+    if not _is_loopback(request) or any(h in request.headers for h in _RELAY_HEADERS):
+        raise HTTPException(status_code=403, detail="Bootstrap is only available from loopback "
+                            "inside the container, e.g.: docker exec loadout-manager curl -sX POST "
+                            "'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'")
+    return create_key(name, scope, only_if_empty=True)
 
 
 @router.post("/keys/{name}/touch")
