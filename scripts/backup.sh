@@ -15,6 +15,12 @@
 #   DATA_ROOT            service data root           (default /data)
 #   BACKUP_ROOT          destination root            (default $DATA_ROOT/backups)
 #   BACKUP_MIN_FREE_GB   abort if less free space    (default 20, 0 = no check)
+#   BACKUP_ONLY_VOLUMES  space-separated EXACT Docker volume names. When set
+#                        (default: unset = normal behaviour) only these volumes
+#                        are archived, each as <volume-name>.tar.gz; no compose
+#                        volume lookup, service dirs, Postgres dumps, configs,
+#                        MinIO sync or old-run pruning. Needs mode 'volumes'.
+#                        Used by scripts/tests/test-backup-restore-cycle.sh.
 
 set -Eeuo pipefail
 
@@ -69,6 +75,10 @@ case "$BACKUP_MODE" in
         exit 2
         ;;
 esac
+if [ -n "${BACKUP_ONLY_VOLUMES:-}" ] && [ "$BACKUP_MODE" != "volumes" ]; then
+    log_error "BACKUP_ONLY_VOLUMES needs mode 'volumes', got '$BACKUP_MODE'"
+    exit 2
+fi
 if [ "$#" -gt 1 ]; then
     log_error "Too many arguments: $*"
     usage >&2
@@ -144,6 +154,9 @@ write_manifest() {
         echo "# Restore it to <repo>/docker/.env with mode 600. Keep the run directory private."
         echo ""
         echo "## Restore Instructions"
+        echo "# Run every restore command below from inside this backup directory (the one that"
+        echo "# holds MANIFEST.txt): they mount \$(pwd) as /source. <file> is the archive name"
+        echo "# without .tar.gz, as listed under Files."
         echo "# To restore a volume (name is the real Docker volume, see 'docker volume ls'):"
         echo "docker volume create <volume-name>"
         echo "docker run --rm -v <volume-name>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
@@ -383,40 +396,51 @@ backup_postgres() {
 # Backup critical Docker volumes
 if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
     echo -e "${BLUE}Docker Volumes:${NC}"
+    if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
+        # Exact names only: no "<project>_<name>" fallback matching
+        for v in $BACKUP_ONLY_VOLUMES; do
+            if docker volume inspect "$v" &>/dev/null; then
+                tar_in_container "$v" "$v"
+            else
+                log_error "Volume not found: $v"
+                FAILED+=("$v")
+            fi
+        done
+    else
+        # Application data
+        backup_volume "open-webui-data" "open-webui"
+        backup_volume "label-studio-data" "label-studio"
+        # Bind mounts, not Docker volumes (docker/compose.agentic.yml, compose.auth.yml)
+        backup_service_dir "$DATA_ROOT/n8n" "n8n"
+        backup_service_dir "$DATA_ROOT/authentik" "authentik"
+        backup_service_dir "$DATA_ROOT/n8n-files" "n8n-files"
+        # Active-profile state and API keys
+        backup_service_dir "$DATA_ROOT/loadout-manager" "loadout-manager"
+        backup_service_dir "$DATA_ROOT/openhands/state" "openhands-state"
+        # Caddy local CA and certs (compose.caddy.yml)
+        backup_service_dir "$DATA_ROOT/caddy" "caddy"
+        # MinIO object data may be large. The "backups" bucket is skipped: it holds
+        # the MinIO copies of these very runs (mc pipe -> local/backups/<run>/), so
+        # including it would nest every run inside the next one. Both spellings are
+        # given because tar matches the archived path ("./backups") literally.
+        backup_service_dir "$DATA_ROOT/minio" "minio" --exclude=./backups --exclude=backups
+        # Shared Postgres (Langfuse, Dify): volume copy plus logical dump
+        backup_volume "postgres-data" "postgres"
+        # Dify's own database and file storage (absent when Dify is not deployed)
+        backup_volume "dify-db-data" "dify-db"
+        backup_volume "dify-storage" "dify-storage"
+        backup_postgres "postgres" "admin" "postgres-dump"
+        backup_postgres "authentik-postgres" "authentik" "authentik-db-dump"
 
-    # Application data
-    backup_volume "open-webui-data" "open-webui"
-    backup_volume "label-studio-data" "label-studio"
-    # Bind mounts, not Docker volumes (docker/compose.agentic.yml, compose.auth.yml)
-    backup_service_dir "$DATA_ROOT/n8n" "n8n"
-    backup_service_dir "$DATA_ROOT/authentik" "authentik"
-    backup_service_dir "$DATA_ROOT/n8n-files" "n8n-files"
-    # Active-profile state and API keys
-    backup_service_dir "$DATA_ROOT/loadout-manager" "loadout-manager"
-    backup_service_dir "$DATA_ROOT/openhands/state" "openhands-state"
-    # Caddy local CA and certs (compose.caddy.yml)
-    backup_service_dir "$DATA_ROOT/caddy" "caddy"
-    # MinIO object data may be large. The "backups" bucket is skipped: it holds
-    # the MinIO copies of these very runs (mc pipe -> local/backups/<run>/), so
-    # including it would nest every run inside the next one. Both spellings are
-    # given because tar matches the archived path ("./backups") literally.
-    backup_service_dir "$DATA_ROOT/minio" "minio" --exclude=./backups --exclude=backups
-    # Shared Postgres (Langfuse, Dify): volume copy plus logical dump
-    backup_volume "postgres-data" "postgres"
-    # Dify's own database and file storage (absent when Dify is not deployed)
-    backup_volume "dify-db-data" "dify-db"
-    backup_volume "dify-storage" "dify-storage"
-    backup_postgres "postgres" "admin" "postgres-dump"
-    backup_postgres "authentik-postgres" "authentik" "authentik-db-dump"
+        # Observability data (can be regenerated but useful)
+        backup_volume "prometheus-data" "prometheus"
+        backup_volume "grafana-data" "grafana"
 
-    # Observability data (can be regenerated but useful)
-    backup_volume "prometheus-data" "prometheus"
-    backup_volume "grafana-data" "grafana"
+        # Vector DB (high value, slow to repopulate)
+        backup_volume "qdrant-data" "qdrant"
 
-    # Vector DB (high value, slow to repopulate)
-    backup_volume "qdrant-data" "qdrant"
+    fi
 
-    echo ""
 fi
 
 # Backup configurations and training artifacts
@@ -502,7 +526,9 @@ write_manifest
 MINIO_CONTAINER="${MINIO_CONTAINER:-minio}"
 MINIO_SYNCED=0
 echo -e "${BLUE}MinIO Sync:${NC}"
-if ! command -v docker &>/dev/null \
+if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
+    log_warn "BACKUP_ONLY_VOLUMES is set (skipping MinIO sync)"
+elif ! command -v docker &>/dev/null \
    || [ "$(docker inspect -f '{{.State.Running}}' "$MINIO_CONTAINER" 2>/dev/null || true)" != "true" ]; then
     log_warn "MinIO container '$MINIO_CONTAINER' is not running (skipping sync)"
 elif ! docker exec "$MINIO_CONTAINER" mc ls local &>/dev/null; then
@@ -538,7 +564,9 @@ echo ""
 # when this run failed (don't trade good old backups for a bad new one).
 echo -e "${BLUE}Cleanup:${NC}"
 RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
-if [ "${#FAILED[@]}" -eq 0 ]; then
+if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
+    log_warn "BACKUP_ONLY_VOLUMES is set (skipping pruning)"
+elif [ "${#FAILED[@]}" -eq 0 ]; then
     log_step "Removing backups older than 30 days..."
     # -mindepth 1: never BACKUP_ROOT itself; -name: only <YYYYmmdd-HHMMSS> run
     # directories; never this run's directory.
