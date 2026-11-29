@@ -10,7 +10,6 @@ a second copy of main.py while a dummy static/index.html exists.
 import asyncio
 import importlib.util
 import sys
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,24 +18,23 @@ from test_vram_gate import _run_one_scheduler_pass
 
 
 @pytest.fixture
-def ui_client(main_module):
-    static = Path(main_module.__file__).parent / "static"
-    index = static / "index.html"
-    assert not index.exists(), "refusing to clobber a real UI build"
-    created_dir = not static.exists()
-    static.mkdir(exist_ok=True)
-    index.write_text("<html><body>dummy-ui</body></html>")
+def ui_client(main_module, tmp_path, monkeypatch):
+    # A scratch static dir, so a real UI build in loadout-manager/static (a
+    # gitignored artifact present on dev boxes) neither breaks nor is touched
+    # by these tests.
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html><body>dummy-ui</body></html>")
+    monkeypatch.setenv("LOADOUT_STATIC_DIR", str(static))
+    spec = importlib.util.spec_from_file_location("main_with_ui", main_module.__file__)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["main_with_ui"] = mod
     try:
-        spec = importlib.util.spec_from_file_location("main_with_ui", main_module.__file__)
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules["main_with_ui"] = mod
         spec.loader.exec_module(mod)
+        assert mod.STATIC_DIR == static
         yield TestClient(mod.app), mod
     finally:
         sys.modules.pop("main_with_ui", None)
-        index.unlink()
-        if created_dir:
-            static.rmdir()
 
 
 def test_schedule_routes_work_with_ui_build_present(ui_client, monkeypatch, tmp_path):

@@ -1138,7 +1138,9 @@ async def _start_scheduler():
 # Must stay the LAST route registration: a mount at "/" swallows every route
 # registered after it (404/405). Add new routes above this block.
 
-STATIC_DIR = Path(__file__).parent / "static"
+# LOADOUT_STATIC_DIR lets tests point at a scratch directory instead of the
+# (gitignored) real build in ./static.
+STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
 if (STATIC_DIR / "index.html").exists():
     app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
     logger.info(f"Serving React UI from {STATIC_DIR}")
