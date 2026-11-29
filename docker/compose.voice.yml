@@ -53,6 +53,12 @@ services:
       # set WHISPER_GPU to a GPU outside the 0.92 pair (0 or 3 for pair-b),
       # then `docker compose -f compose.voice.yml up -d whisper` and recreate
       # loadout-manager. dual-stack has no such GPU (see docker/.env.example).
+      # The loadout manager does not manage this stack (a switch never stops
+      # whisper). Its VRAM gate does account for it: a switch is refused, naming
+      # whisper, before the running profile is torn down if the target leaves
+      # less than ~2 GB on WHISPER_GPU while whisper is up, and a post-teardown
+      # refusal names it as a possible holder. Stop whisper to proceed:
+      #   docker compose -f docker/compose.voice.yml stop whisper
       - WHISPER__COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8_float16}
       - DEFAULT_LANGUAGE=en
       # beam size and VAD are not server-level settings in this image version;

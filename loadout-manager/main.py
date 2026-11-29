@@ -25,6 +25,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Import API routers
+import config
 from api import create_router
 from api import access as api_access
 from api.gpu import read_gpu_telemetry
@@ -427,6 +428,132 @@ def _vram_reserve_per_gpu() -> float:
 
 VRAM_RESERVE_GB_PER_GPU = _vram_reserve_per_gpu()
 
+# NVML figures reach the gate rounded to 0.1 GiB (api/gpu.py); this much slack
+# keeps a card that vLLM would accept from being refused by the rounding alone.
+VLLM_ROUNDING_SLACK_GB = 0.1
+
+# Containers outside the managed stacks that can sit on a GPU a profile claims.
+# whisper (compose.voice.yml) is not in MANAGED_COMPOSE_FILES, so a switch never
+# stops it. GiB each holds once its model is loaded: large-v3 int8_float16 is
+# ~1.6 GB of weights plus CUDA context and working memory; the model unloads
+# after 300 s idle, so this is the busy figure.
+EXTERNAL_HOLDER_VRAM_GB = {"whisper": 2.0}
+WHISPER_STOP_HINT = "docker compose -f docker/compose.voice.yml stop whisper"
+
+_UTILIZATION_RE = re.compile(r"--gpu-memory-utilization[ =]+(\d*\.?\d+)(?=\s|$)")
+
+
+def _command_utilization(command) -> Optional[float]:
+    """--gpu-memory-utilization in a compose `command` (string or list), or
+    None when it is absent or not a literal number in (0, 1], e.g. a ${VAR}
+    that compose resolves at start."""
+    if isinstance(command, list):
+        command = " ".join(str(c) for c in command)
+    m = _UTILIZATION_RE.search(command) if isinstance(command, str) else None
+    if not m:
+        return None
+    value = float(m.group(1))
+    return value if 0 < value <= 1 else None
+
+
+def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
+    """GPU index -> fraction of the card the profile's vLLM services claim,
+    read from their --gpu-memory-utilization in the compose files. vLLM refuses
+    to start unless that fraction of the card is free (and no more), so this is
+    what the gate has to ask for, not the whole-card figure in
+    vram_required_gb. Services sharing a card add up (vllm-embed's 0.08 next to
+    vllm-huihui-coder's 0.84).
+
+    Only GPUs where every assigned service is a vLLM service with a readable
+    utilization are returned. Anything else (training, ComfyUI, an unreadable
+    compose file, a ${VAR} utilization) is left out and the caller falls back
+    to vram_required_gb. Never raises."""
+    try:
+        assigned = profile.get("gpu_assignment") or {}
+        utilization: Dict[str, Optional[float]] = {}
+        for cf in profile.get("compose_files") or []:
+            doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf.split("/")[-1]).read_text()) or {}
+            for svc, spec in (doc.get("services") or {}).items():
+                if svc in assigned:
+                    utilization[svc] = _command_utilization((spec or {}).get("command"))
+        per_gpu: Dict[int, List[Optional[float]]] = {}
+        for svc, idxs in assigned.items():
+            for idx in idxs or []:
+                per_gpu.setdefault(int(idx), []).append(utilization.get(svc))
+        return {g: sum(us) for g, us in per_gpu.items() if all(u is not None for u in us)}
+    except Exception as e:
+        logger.warning(f"Cannot derive vLLM utilization, using vram_required_gb: {e}")
+        return {}
+
+
+def _gpu_needs(profile: Dict, wanted: List[int], by_index: Dict[int, Dict],
+               required: float) -> Dict[int, tuple]:
+    """Per wanted GPU: (GiB the profile holds there, GiB that must be free).
+
+    vLLM GPUs: utilization x the card's total, less the rounding slack.
+    Others: an even share of vram_required_gb, less the driver reserve (those
+    requirements are whole-card figures; see _check_vram)."""
+    fractions = _vllm_gpu_fractions(profile)
+    share = required / len(wanted)
+    needs = {}
+    for i in wanted:
+        if i in fractions:
+            held = fractions[i] * by_index[i]["vram_total_gb"]
+            needs[i] = (held, max(0.0, held - VLLM_ROUNDING_SLACK_GB))
+        else:
+            needs[i] = (share, share - VRAM_RESERVE_GB_PER_GPU)
+    return needs
+
+
+def _container_running(name: str) -> bool:
+    """Blocking `docker ps`; call from a worker thread. False when docker cannot
+    be asked: the callers use it to add detail to a refusal, never to allow."""
+    try:
+        out = subprocess.run(["docker", "ps", "--filter", f"name=^{name}$",
+                              "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=15)
+    except Exception as e:
+        logger.warning(f"Cannot check whether {name} is running: {e}")
+        return False
+    return out.returncode == 0 and name in out.stdout.split()
+
+
+def _external_vram_holders(profile: Dict, telemetry: Dict) -> Dict[int, List[str]]:
+    """GPU index -> running containers outside the managed stacks that hold VRAM
+    on a GPU the profile claims: whisper on WHISPER_GPU (config.GPU_ASSIGNMENT).
+    Only looked up when whisper could matter: its GPU is one of the profile's
+    and the profile leaves less than whisper's footprint free there. Where it
+    fits beside vLLM (GPU 2 under the 4-GPU profiles) there is no docker call.
+    Blocking; a worker-thread call. Never raises."""
+    try:
+        by_index = {g["index"]: g for g in telemetry["gpus"]}
+        wanted = {int(i) for i in profile.get("exclusive_gpus") or []} or set(by_index)
+        fractions = _vllm_gpu_fractions(profile)
+        holders: Dict[int, List[str]] = {}
+        for gpu in config.GPU_ASSIGNMENT.get("whisper-stt", []):
+            card = by_index.get(gpu)
+            if card is None or gpu not in wanted:
+                continue
+            if gpu in fractions and (card["vram_total_gb"] * (1 - fractions[gpu])
+                                     >= EXTERNAL_HOLDER_VRAM_GB["whisper"]):
+                continue
+            if _container_running("whisper"):
+                holders[gpu] = ["whisper"]
+        return holders
+    except Exception as e:
+        logger.warning(f"Cannot identify external VRAM holders: {e}")
+        return {}
+
+
+def _holder_note(gpus: List[int], holders: Dict[int, List[str]]) -> str:
+    """Refusal detail naming the identifiable holders on `gpus`, or ""."""
+    parts = [f"{name} is running on GPU{i} and may hold ~"
+             f"{EXTERNAL_HOLDER_VRAM_GB.get(name, 0):g}GB of it"
+             for i in gpus for name in holders.get(i, [])]
+    if not parts:
+        return ""
+    return f"; {'; '.join(parts)} (stop it with `{WHISPER_STOP_HINT}`, or move it with WHISPER_GPU)"
+
 
 def _incompatible(a: str, b: str, profiles: Dict) -> bool:
     """Symmetric: either side declaring the other is enough."""
@@ -473,6 +600,17 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
     refused after teardown. With it, the two checks agree: a switch that passes
     the capacity check fails after teardown only if something unmanaged holds
     more than the reserve.
+
+    vLLM GPUs are the exception to those whole-card figures. vLLM starts only
+    if utilization x card is free, so that is the requirement there (0.82 on a
+    24 GB card is 19.7 GB, not the 22 GB an even share of 88 would ask for),
+    and it needs no driver reserve: see _gpu_needs.
+
+    External holders (`telemetry["external_holders"]`, whisper on WHISPER_GPU)
+    are named in a refusal. With a profile running they also decide it up
+    front: teardown will not free whisper's VRAM, so if the target leaves less
+    than whisper's footprint on its GPU the switch is refused before anything is
+    stopped, rather than after. The manager never stops whisper itself.
     """
     raw = profile.get("vram_required_gb")
     try:
@@ -504,24 +642,44 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
 
     # Per GPU, not summed: a tensor-parallel group needs its share on every
     # card, so 24 GB free on GPU0 and 20 on GPU3 is not 44 for vllm-pair-a.
-    # The requirement is split evenly over exclusive_gpus (they are exclusive,
-    # so the profile owns each one whole).
+    # On vLLM GPUs the share is what vLLM itself asks for (its utilization x the
+    # card); elsewhere the requirement is split evenly over exclusive_gpus
+    # (they are exclusive, so the profile owns each one whole).
     gpus = [by_index[i] for i in wanted]
-    share = required / len(gpus)
+    needs = _gpu_needs(profile, wanted, by_index, required)
+    holders = telemetry.get("external_holders") or {}
     if outgoing_running:
-        small = [g["index"] for g in gpus if g["vram_total_gb"] < share]
+        small = [g["index"] for g in gpus if g["vram_total_gb"] < needs[g["index"]][0]]
         if small:
+            share = max(needs[i][0] for i in small)
             return (f"Insufficient VRAM: GPU(s) {small} hold less than the "
                     f"{share:.1f}GB per GPU that '{profile_name}' needs "
                     f"({required:g}GB over GPUs {wanted})")
+        # What teardown will not free. Free memory now says nothing about it,
+        # but whisper being up on a GPU the profile fills to within less than
+        # whisper's footprint does: refuse here, before anything is stopped.
+        for g in gpus:
+            i = g["index"]
+            for name in holders.get(i, []):
+                held = needs[i][0]
+                headroom = g["vram_total_gb"] - held
+                if headroom < EXTERNAL_HOLDER_VRAM_GB.get(name, 0):
+                    return (f"{name} is running on GPU{i}, which '{profile_name}' fills "
+                            f"to {held:.1f} of {g['vram_total_gb']:.1f}GB, leaving "
+                            f"{headroom:.1f}GB; {name} needs about "
+                            f"{EXTERNAL_HOLDER_VRAM_GB[name]:g}GB once its model is loaded. "
+                            f"Nothing was stopped. Stop it (`{WHISPER_STOP_HINT}`) or move "
+                            f"it to a GPU outside {wanted} with WHISPER_GPU, then retry")
         return None
     short = [(g["index"], g["vram_free_gb"]) for g in gpus
-             if g["vram_free_gb"] + VRAM_RESERVE_GB_PER_GPU < share]
+             if g["vram_free_gb"] < needs[g["index"]][1]]
     if short:
-        detail = ", ".join(f"GPU{i} {free:.1f}GB free" for i, free in short)
-        return (f"Insufficient VRAM: {detail} (+{VRAM_RESERVE_GB_PER_GPU:g}GB "
-                f"driver reserve each), {share:.1f}GB per GPU required "
-                f"({required:g}GB over GPUs {wanted})")
+        detail = ", ".join(f"GPU{i} {free:.1f}GB free (needs {needs[i][1]:.1f})"
+                           for i, free in short)
+        return (f"Insufficient VRAM: {detail} for '{profile_name}' "
+                f"(vLLM GPUs: utilization x card; others: {required:g}GB over "
+                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GB driver reserve each)"
+                + _holder_note([i for i, _ in short], holders))
     return None
 
 
@@ -540,15 +698,27 @@ def validate_activation(profile_name: str, profiles: Dict,
     if reason:
         return reason
     if telemetry is None:
-        telemetry = get_gpu_telemetry()
+        telemetry = _gate_telemetry(profiles[profile_name])
     return _check_vram(profile_name, profiles[profile_name], telemetry,
                        outgoing_running=bool(state["running_services"]))
 
 
-async def _read_gpu_telemetry() -> Dict:
-    """get_gpu_telemetry() in a worker thread. NVML init + per-device queries
-    take tens of ms and stall the event loop (/ws, /health) if run on it."""
-    return await asyncio.to_thread(get_gpu_telemetry)
+def _gate_telemetry(profile: Optional[Dict] = None) -> Dict:
+    """get_gpu_telemetry() plus `external_holders` for the activation gates:
+    containers the manager does not own that hold VRAM on the target profile's
+    GPUs (see _external_vram_holders). Blocking."""
+    telemetry = get_gpu_telemetry()
+    telemetry["external_holders"] = (
+        _external_vram_holders(profile, telemetry)
+        if profile is not None and telemetry["available"] else {})
+    return telemetry
+
+
+async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
+    """_gate_telemetry() in a worker thread. NVML init + per-device queries and
+    `docker ps` take tens of ms and stall the event loop (/ws, /health) if run
+    on it. `profile` is the one about to be activated."""
+    return await asyncio.to_thread(_gate_telemetry, profile)
 
 
 async def _run_blocking(*args, **kwargs):
@@ -652,7 +822,7 @@ async def do_switch(profile_name: str):
         # The authoritative VRAM check: the pre-check could not see what the
         # outgoing profile was about to free, and the scheduler path may have
         # waited between checking and switching.
-        reason = _check_vram(profile_name, profile, await _read_gpu_telemetry(),
+        reason = _check_vram(profile_name, profile, await _read_gpu_telemetry(profile),
                              outgoing_running=False)
         if reason:
             raise _SwitchAborted(reason)
@@ -819,7 +989,7 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
     # The NVML read is the only await; the gate runs on its result and claims
     # the slot with no await in between. A second request that got through the
     # `switching` test during that read is still refused by _claim_switch().
-    telemetry = await _read_gpu_telemetry()
+    telemetry = await _read_gpu_telemetry(profiles[profile_name])
     reason = validate_activation(profile_name, profiles, telemetry)
     if reason:
         raise HTTPException(409, reason)
@@ -1025,7 +1195,7 @@ async def scheduler_loop() -> None:
                     logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
                     continue
                 # Same gates as POST /activate; no await between this and the claim.
-                telemetry = await _read_gpu_telemetry()
+                telemetry = await _read_gpu_telemetry(profiles[profile])
                 reason = validate_activation(profile, profiles, telemetry)
                 if reason:
                     logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")

@@ -13,6 +13,11 @@ The free-memory check credits a driver reserve per GPU (an empty card never
 reports all its memory free), so the boundary is
 `required - RESERVE * len(exclusive_gpus)`. The reserve is pinned here so an
 environment override cannot move the boundaries.
+
+That boundary holds for GPUs that do not run vLLM (training, ComfyUI). On vLLM
+GPUs the requirement is what vLLM asks for, utilization x card, so the boundary
+tests below cover the non-vLLM profiles (BOUNDARY) and
+test_vram_gate_vllm_and_whisper.py covers the vLLM ones.
 """
 
 import datetime as _dt
@@ -53,6 +58,14 @@ GATED = [
 ]
 
 
+# Where the gate's boundary is the flat share of vram_required_gb: no GPU of
+# these runs only vLLM services (image-studio is mixed, and its ComfyUI GPU sets
+# the boundary these tests probe).
+BOUNDARY = [(n, r) for n, r in GATED
+            if n in ("image-studio", "training-lora-image", "training-lora-text",
+                     "training-unsloth")]
+
+
 def free_on_own_gpus(h, name, per_profile_total, elsewhere):
     """Spread `per_profile_total` GiB evenly over the profile's exclusive GPUs;
     every other GPU reports `elsewhere` GiB free."""
@@ -67,7 +80,7 @@ def is_4xx(resp):
 
 def assert_nothing_happened(h):
     """Refused activation: no docker call at all, state untouched."""
-    assert h.docker.calls == [], f"unexpected docker calls: {h.docker.calls}"
+    assert h.docker.writes == [], f"unexpected docker calls: {h.docker.writes}"
     assert h.state["switching"] is False
     assert h.state["active_profile"] is None
     assert h.state["running_services"] == []
@@ -83,7 +96,7 @@ def test_insufficient_vram_is_refused_and_starts_nothing(lm):
     assert_nothing_happened(lm)
 
 
-@pytest.mark.parametrize("name,required", GATED)
+@pytest.mark.parametrize("name,required", BOUNDARY)
 def test_just_below_requirement_is_refused(lm, name, required):
     # Other GPUs fully free: their memory must not count towards the requirement.
     # 0.4 below the boundary keeps clear of the 0.1 GB rounding in telemetry.
@@ -93,7 +106,7 @@ def test_just_below_requirement_is_refused(lm, name, required):
     assert_nothing_happened(lm)
 
 
-@pytest.mark.parametrize("name,required", GATED)
+@pytest.mark.parametrize("name,required", BOUNDARY)
 def test_exactly_at_requirement_is_accepted_and_starts(lm, name, required):
     # Boundary: the gate refuses `free + reserve < required`, so free exactly at
     # the threshold must pass, with nothing free on the GPUs the profile does not use.
@@ -124,7 +137,7 @@ def test_refusal_does_not_disturb_a_running_profile(lm):
     lm.set_free(10, total_gb=16.0)
     r = lm.activate("training-unsloth")
     assert r.status_code == 409
-    assert lm.docker.calls == []
+    assert lm.docker.writes == []
     assert lm.state["active_profile"] == "inference-pair-b"
     assert lm.state["running_services"] == ["vllm-pair-b"]
 
@@ -200,23 +213,23 @@ def test_vram_held_by_the_outgoing_profile_does_not_block_the_switch(lm, active,
     assert lm.state["last_error"] is None
 
 
-@pytest.mark.parametrize("name", ["dual-stack", "inference-4gpu-large"])
+@pytest.mark.parametrize("name", ["training-unsloth", "training-lora-image"])
 def test_whole_card_requirements_are_reachable_on_empty_cards(lm, name):
     """
-    dual-stack and inference-4gpu-large require 96 GB on a 4 x 24 GB box (every
-    byte). Empty cards never report all of it free; the driver reserve credit
-    makes them reachable. Free figures are illustrative, NOT measured.
+    These require 48 GB over two 24 GB cards (every byte). Empty cards never
+    report all of it free; the driver reserve credit makes them reachable.
+    Free figures are illustrative, NOT measured.
     """
-    lm.set_free([23.6] * 4)  # 94.4 free + 4 x 0.5 reserve >= 96
+    lm.set_free([23.6] * 4)  # 2 x 23.6 + 2 x 0.5 reserve >= 48
     assert lm.activate(name).status_code == 200
     assert lm.state["active_profile"] == name
 
 
-@pytest.mark.parametrize("name", ["dual-stack", "inference-4gpu-large"])
+@pytest.mark.parametrize("name", ["training-unsloth", "training-lora-image"])
 def test_whole_card_requirements_refuse_more_than_the_reserve_in_use(lm, name):
     lm.set_free([23.4] * 4)  # 0.6 GB/card in use: more than the reserve
     assert lm.activate(name).status_code == 409
-    assert lm.docker.calls == []
+    assert lm.docker.writes == []
 
 
 def test_restart_of_a_96gb_profile_succeeds_with_realistic_free_memory(lm):
@@ -280,7 +293,7 @@ async def test_scheduled_switch_is_subject_to_the_vram_gate(lm, monkeypatch):
     await real_asyncio.gather(*lm.tasks)
 
     # No docker call at all: refused before teardown, not aborted after it.
-    assert lm.docker.calls == [], "scheduler acted on a profile that fails the VRAM gate"
+    assert lm.docker.writes == [], "scheduler acted on a profile that fails the VRAM gate"
     assert lm.state["active_profile"] is None
 
 
@@ -307,7 +320,7 @@ async def _run_one_scheduler_pass(lm, monkeypatch, profile):
 async def test_scheduled_switch_is_subject_to_the_incompatibility_gate(lm, monkeypatch):
     lm.make_active("inference-4gpu")  # declared incompatible with training-lora-text
     await _run_one_scheduler_pass(lm, monkeypatch, "training-lora-text")
-    assert lm.docker.calls == [], "scheduler tore down / started across an incompatible pair"
+    assert lm.docker.writes == [], "scheduler tore down / started across an incompatible pair"
     assert lm.state["active_profile"] == "inference-4gpu"
 
 
@@ -327,14 +340,15 @@ def test_free_memory_is_checked_per_gpu_not_summed(lm):
     lm.set_free([24, 24, 24, 20])
     r = lm.activate("inference-pair-a")
     assert r.status_code == 409
-    assert lm.docker.calls == []
+    assert lm.docker.writes == []
 
 
 def test_capacity_is_checked_per_gpu_while_a_profile_is_running(lm):
     """With a profile running the gate only checks capacity; a 16 GB card cannot
-    take a 22 GB share even if the pair's total looks big enough."""
+    take the 24 GB share of training-unsloth even if the pair's total looks big
+    enough. (Not a vLLM profile: vLLM scales with the card, 0.92 x 16 GB fits.)"""
     lm.make_active("inference-pair-b")
     lm.set_free(1, total_gb=16.0)
-    r = lm.activate("inference-pair-a")
+    r = lm.activate("training-unsloth")
     assert r.status_code == 409
-    assert lm.docker.calls == []
+    assert lm.docker.writes == []

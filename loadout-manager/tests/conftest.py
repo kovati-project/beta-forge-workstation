@@ -205,6 +205,12 @@ class FakeDocker:
         return [c for c in self.calls if c.is_down]
 
     @property
+    def writes(self):
+        """Calls that can change something: all but the read-only `docker ps` the
+        VRAM gate uses to find out whether whisper is up."""
+        return [c for c in self.calls if c.cmd[:2] != ["docker", "ps"]]
+
+    @property
     def pulls(self):
         return [c for c in self.calls if c.cmd[:2] == ["docker", "compose"] and c.verb == "pull"]
 
