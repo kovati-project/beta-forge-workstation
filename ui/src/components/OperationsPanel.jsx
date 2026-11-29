@@ -5,6 +5,7 @@
 import { useState, useEffect } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
+import { backupResultNotice } from '../utils/backupStatus';
 import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
 
@@ -54,13 +55,15 @@ export function OperationsPanel() {
   }, []);
 
   // Run one action; `notice` says what happened, `error` says what went wrong.
+  // successMessage returns a string or { tone: 'ok' | 'warn' | 'fail', text, items }.
   const runAction = async (key, action, successMessage) => {
     setActionInProgress(key);
     setNotice(null);
     setError(null);
     try {
       const result = await action();
-      setNotice(successMessage(result));
+      const msg = successMessage(result);
+      setNotice(typeof msg === 'string' ? { tone: 'ok', text: msg, items: [] } : msg);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -71,7 +74,7 @@ export function OperationsPanel() {
   const handleBackup = () => runAction(
     'backup',
     () => operationsAPI.triggerBackup(),
-    () => 'Backup complete. See Backups for the run and its MANIFEST.txt.'
+    (result) => backupResultNotice(result.run)
   );
 
   const handleImageUpdate = () => {
@@ -361,7 +364,16 @@ export function OperationsPanel() {
       <div className="ops-header">
         <h1>Operations & Maintenance</h1>
         {error && <div className="error-banner">{error}</div>}
-        {notice && <div className="notice-banner">{notice}</div>}
+        {notice && (
+          <div className={`notice-banner${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`}>
+            {notice.text}
+            {notice.items?.length > 0 && (
+              <ul className="notice-list">
+                {notice.items.map((item) => <li key={item}>{item}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="ops-tabs">

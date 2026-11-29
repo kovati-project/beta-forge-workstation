@@ -335,3 +335,38 @@ def test_deployed_container_points_env_file_at_a_writable_env():
                  if isinstance(v, dict) and v["target"] == env["ENV_FILE"])
     assert mount["source"] == "./.env" and not mount.get("read_only")
     assert mount["bind"]["create_host_path"] is False
+
+
+# ── #221: no import of the entry-point module by name ───────────────────────
+
+def test_secrets_api_gets_the_loadout_manager_from_a_hook_not_an_import(api, lm):
+    from api import secrets
+    assert secrets._main() is lm.main
+    src = (REPO / "loadout-manager" / "api" / "secrets.py").read_text()
+    assert not re.search(r"^\s*(import main\b|from main import)", src, re.M)
+
+
+def test_secrets_api_fails_clearly_when_unbound(monkeypatch):
+    from api import secrets
+    monkeypatch.setattr(secrets, "_host", None)
+    with pytest.raises(RuntimeError, match="bind_host"):
+        secrets._main()
+    assert secrets.active_profile_env() is None      # best effort, never raises
+
+
+def test_rotation_uses_the_bound_module_not_a_second_copy(api, lm, monkeypatch):
+    """A fake host with its own slot: the rotation claims and releases there."""
+    from api import secrets
+    events = []
+
+    class Host:
+        state = {"switching": False}
+        _claim_rotation = staticmethod(lambda: events.append("claim") or True)
+        _release_rotation = staticmethod(lambda: events.append("release"))
+        active_profile_compose_env = staticmethod(lambda: None)
+
+    monkeypatch.setattr(secrets, "_host", Host)
+    api.env_file.write_text(ENV_SAMPLE)
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    api.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
+    assert events == ["claim", "release"]
