@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { getTraces } from '../utils/monitorAPI';
-import { Tag } from './Tag';
 import './LLMTracesSection.css';
 
 export function LLMTracesSection() {

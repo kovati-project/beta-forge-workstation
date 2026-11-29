@@ -1,10 +1,10 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import './ResourcesTabs.css';
 
 const TABS = ['models', 'datasets', 'checkpoints', 'vectors', 'storage'];
 
 export function ResourcesTabs({ activeTab, onChange }) {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [, setSearchParams] = useSearchParams();
 
   const handleTabClick = (tab) => {
     setSearchParams({ tab });
