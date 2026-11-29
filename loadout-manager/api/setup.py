@@ -28,7 +28,10 @@ ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
 SETUP_COMPLETE_FLAG = DATA_DIR / ".kovati-setup-complete"
 # Written by DELETE /setup/completion-flag: an explicit "run the wizard again"
 # that stops the status being derived from the host's state (cleared by /complete).
-SETUP_RESET_FLAG = DATA_DIR / ".kovati-setup-reset"
+# Under /data/loadout-manager, the one data path compose.loadout.yml persists:
+# /data itself is not mounted, so a marker beside the completion flag would be
+# lost when the container is recreated and the status would silently flip back.
+SETUP_RESET_FLAG = DATA_DIR / "loadout-manager" / ".kovati-setup-reset"
 # The loadout manager's persisted state (main.py STATE_PATH, same env var).
 STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/state.json"))
 
@@ -442,7 +445,7 @@ async def validate_stack():
 
 
 def _reset_flag() -> Path:
-    return SETUP_COMPLETE_FLAG.parent / SETUP_RESET_FLAG.name
+    return SETUP_RESET_FLAG
 
 
 def _has_profile_state() -> bool:

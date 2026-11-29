@@ -121,6 +121,29 @@ def test_delete_flag_override_forces_the_wizard_on_a_configured_host(api, monkey
     assert api.client.get("/api/setup/status").json()["complete"] is True
 
 
+def test_reset_marker_is_on_a_path_compose_persists():
+    """/data is not mounted in the container, only subpaths. A reset marker that
+    is not under a mounted path is lost on recreate and the status flips back.
+    The default is read from the source: the fixtures patch the module value."""
+    src = (REPO / "loadout-manager" / "api" / "setup.py").read_text()
+    m = re.search(r'^SETUP_RESET_FLAG = DATA_DIR((?: / "[^"]+")+)$', src, re.M)
+    assert m, "SETUP_RESET_FLAG default not found"
+    default = Path("/data").joinpath(*re.findall(r'"([^"]+)"', m.group(1)))
+
+    compose = yaml.safe_load((REPO / "docker" / "compose.loadout.yml").read_text())
+    mounts = []
+    for v in compose["services"]["loadout-manager"]["volumes"]:
+        target = v["target"] if isinstance(v, dict) else v.split(":")[1]
+        mounts.append(Path(target))
+    assert any(mt in default.parents for mt in mounts), (default, mounts)
+
+
+def test_reset_marker_is_written_under_the_persisted_directory(api):
+    api.client.delete("/api/setup/completion-flag")
+    marker = api.setup.SETUP_RESET_FLAG
+    assert marker.exists() and marker.parent.name == "loadout-manager"
+
+
 @pytest.mark.parametrize("hardware, expected", [
     ({"gpus": [{}] * 4, "nvlink_pairs": [[0, 3], [1, 2]], "total_vram_gb": 96}, "inference-4gpu"),
     ({"gpus": [{}] * 4, "nvlink_pairs": [], "total_vram_gb": 96}, "inference-4gpu"),
