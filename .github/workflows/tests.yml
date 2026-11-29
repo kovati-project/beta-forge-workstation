@@ -31,9 +31,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: syntax check
-        run: for f in scripts/backup.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
+        run: for f in scripts/backup.sh scripts/healthcheck.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
+      - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
 
   backup-restore-cycle:
