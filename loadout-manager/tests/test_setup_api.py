@@ -482,6 +482,27 @@ def test_network_uses_the_old_key_when_it_cannot_be_copied(api, monkeypatch):
     assert not _genkeys(api)
 
 
+def test_a_binary_garbage_old_key_neither_raises_nor_blocks_the_wizard(api):
+    legacy = api.setup._legacy_wg_key_file()
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"\xff\xfe\x00\x80garbage\xc3\x28")
+    assert api.setup.migrate_wireguard_key() is False
+    assert not api.setup._wg_key_file().exists()
+    _reply(api, "wg", stdout="fresh\n")
+    r = api.client.post("/api/setup/network", json={})
+    assert r.status_code == 200, r.text
+    assert len(_genkeys(api)) == 1
+    assert api.setup._wg_key_file().read_text().strip() == "fresh"
+
+
+def test_startup_hook_never_raises(api, lm, monkeypatch):
+    import asyncio
+    def boom():
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(api.setup, "migrate_wireguard_key", boom)
+    asyncio.run(lm.main._save_wireguard_key())      # must not raise
+
+
 def test_network_ignores_an_empty_old_key_file(api):
     legacy = api.setup._legacy_wg_key_file()
     legacy.parent.mkdir(parents=True)

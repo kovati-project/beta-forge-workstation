@@ -268,7 +268,7 @@ def migrate_wireguard_key() -> bool:
         return True
     except FileNotFoundError:
         return False
-    except OSError as e:
+    except (OSError, ValueError) as e:      # ValueError: an old key that is not valid text
         logger.warning("Could not copy the WireGuard key to %s: %s", key_file, e)
         return False
 
@@ -288,7 +288,7 @@ def _wireguard_keypair() -> tuple:
     else:
         try:
             privkey = _legacy_wg_key_file().read_text().strip()
-        except OSError:
+        except (OSError, ValueError):       # unreadable or not text: same as no old key
             privkey = ""
         if not privkey:
             privkey = _run_wg(["genkey"])

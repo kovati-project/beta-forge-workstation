@@ -1824,8 +1824,11 @@ async def _log_security_posture():
 @app.on_event("startup")
 async def _save_wireguard_key():
     """Copy a WireGuard key from its old, unpersisted path to the persisted one (#230)."""
-    from api import setup as setup_api
-    await asyncio.to_thread(setup_api.migrate_wireguard_key)
+    try:
+        from api import setup as setup_api
+        await asyncio.to_thread(setup_api.migrate_wireguard_key)
+    except Exception as e:      # never keep loadout-manager from starting
+        logger.warning("WireGuard key migration skipped: %s", e)
 
 
 @app.on_event("startup")
