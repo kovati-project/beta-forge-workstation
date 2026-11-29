@@ -152,6 +152,9 @@ STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/st
 state = {
     "active_profile": None,
     "switching": False,
+    # True while a platform-secret rotation (api/secrets.py) holds the switch
+    # slot. Not persisted; see _claim_switch().
+    "rotating": False,
     "last_switched": None,
     "running_services": [],
     # Why the last switch or stop did not complete, or None. Not persisted:
@@ -194,6 +197,7 @@ def load_state() -> None:
         # when the process died is not in flight now, and persisting True would
         # wedge every subsequent activate/stop behind the 409 guard.
         state["switching"] = False
+        state["rotating"] = False
         logger.info(f"Restored state: active_profile={state['active_profile']}")
     except Exception as e:
         logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
@@ -207,10 +211,18 @@ def reconcile_state() -> None:
 
     A stack started by hand with docker compose (or one that kept running
     while loadout-manager was replaced) otherwise shows as "no active
-    profile" while its GPUs are fully in use, and the incompatibility gate
-    cannot see it. Only an exact match against exactly one profile is
-    adopted; a recorded profile is never overridden. Read-only towards
-    docker: nothing is started or stopped.
+    profile" while its GPUs are fully in use, and both gates misread it: the
+    incompatibility gate cannot see it, and the VRAM gate counts its memory as
+    unmanaged, so every GPU profile is refused as "Insufficient VRAM".
+
+    A profile is a candidate when all of its services are running. Other
+    managed services may run next to it (comfyui, rembg and label-studio run
+    beside vllm-4gpu on Adapress), so an exact match is too strict. The
+    candidate is adopted when its services include every other candidate's
+    (inference-4gpu over inference-4gpu-large, which is vllm-4gpu alone); two
+    candidates that don't nest are ambiguous and nothing is adopted. A
+    recorded profile is never overridden. Read-only towards docker: nothing
+    is started or stopped.
     """
     if state["active_profile"] or state["switching"]:
         return
@@ -227,13 +239,15 @@ def reconcile_state() -> None:
     live = set(out.stdout.split()) & managed
     if not live:
         return
-    matches = [n for n, p in profiles.items()
-               if p.get("services") and set(p["services"]) == live]
-    if len(matches) != 1:
+    candidates = {n: set(p["services"]) for n, p in profiles.items()
+                  if p.get("services") and set(p["services"]) <= live}
+    widest = [n for n, s in candidates.items()
+              if all(o <= s for o in candidates.values())]
+    if len(widest) != 1:
         logger.info(f"reconcile: running {sorted(live)} match "
-                    f"{matches or 'no profile'}; not adopting")
+                    f"{sorted(candidates) or 'no profile'}; not adopting")
         return
-    name = matches[0]
+    name = widest[0]
     state["active_profile"] = name
     state["running_services"] = list(profiles[name]["services"])
     save_state()
@@ -257,6 +271,8 @@ SERVICE_TYPES = {
     "vllm-embed": "inference",
     "vllm-huihui": "inference",
     "vllm-huihui-coder": "inference",
+    "vllm-huihui-fp8": "inference",
+    "vllm-huihui-coder-fp8": "inference",
     "axolotl": "training",
     "kohya": "training",
     "unsloth": "training",
@@ -402,11 +418,33 @@ def _claim_switch() -> bool:
     """Atomically take the single switch slot. Callers must not await between
     checking and claiming, so the flag is raised the moment a request is
     accepted rather than when its background task happens to start; a second
-    request arriving meanwhile then sees it and is refused."""
-    if state["switching"]:
+    request arriving meanwhile then sees it and is refused.
+
+    A secret rotation recreates containers too, so it is mutually exclusive
+    with a switch: it takes the same slot via _claim_rotation() and this
+    refuses while it is held."""
+    if state["switching"] or state["rotating"]:
         return False
     state["switching"] = True
     return True
+
+
+def _claim_rotation() -> bool:
+    """Atomically take the slot for a secret rotation (no await between the
+    check and the claim). Refused while a switch/stop or another rotation runs."""
+    if state["switching"] or state["rotating"]:
+        return False
+    state["rotating"] = True
+    return True
+
+
+def _release_rotation() -> None:
+    state["rotating"] = False
+
+
+def _busy_detail() -> str:
+    return ("A secret rotation is in progress" if state["rotating"]
+            else "Profile switch already in progress")
 
 
 # ── Activation gates ─────────────────────────────────────────────────────────
@@ -812,8 +850,8 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
     
     if profile_name not in profiles:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
-    if state["switching"]:
-        raise HTTPException(409, "Profile switch already in progress")
+    if state["switching"] or state["rotating"]:
+        raise HTTPException(409, _busy_detail())
     
     # Incompatibility and VRAM gates (shared with the scheduler). idle
     # (requirement 0) needs no telemetry, so it stays reachable with NVML down.
@@ -826,7 +864,7 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
         raise HTTPException(409, reason)
 
     if not _claim_switch():
-        raise HTTPException(409, "Profile switch already in progress")
+        raise HTTPException(409, _busy_detail())
     background_tasks.add_task(do_switch, profile_name)
     return {"message": f"Switching to '{profile_name}'", "status": "switching"}
 
@@ -836,7 +874,7 @@ async def stop_all():
     # Hold the switch slot while stopping so an activation cannot start its
     # `up` underneath our `down`.
     if not _claim_switch():
-        raise HTTPException(409, "Profile switch in progress")
+        raise HTTPException(409, _busy_detail().replace("already ", ""))
     try:
         failures = await stop_all_services()
         if failures:
