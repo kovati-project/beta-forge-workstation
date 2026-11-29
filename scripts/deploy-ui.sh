@@ -130,6 +130,12 @@ if $BUILD_DOCKER; then
   step "Restarting container"
   cd "$REPO_ROOT"
 
+  # ai-loadout has a pinned subnet now (#161); compose would stop the container and
+  # then fail to replace an old-subnet network, so check before stopping anything.
+  # shellcheck source=lib/loadout-network.sh
+  source "$REPO_ROOT/scripts/lib/loadout-network.sh"
+  check_loadout_network || fail "ai-loadout network needs a one-time recreate (see above)"
+
   # Bring down existing container (graceful)
   if docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null | grep -q .; then
     docker compose -f "$COMPOSE_FILE" stop "$SERVICE_NAME"

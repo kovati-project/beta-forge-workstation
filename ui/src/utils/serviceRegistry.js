@@ -53,7 +53,7 @@ export const SERVICE_URLS = {
   'axolotl': 'http://{host}:6006',
   'unsloth': 'http://{host}:8889',
   'label-studio': 'http://{host}:8080',
-  'jupyterlab': 'http://{host}:8888',
+  'jupyterlab': 'http://{host}:8888/jupyter/',   // base_url=/jupyter (served under it, / is a 404)
   'n8n': 'http://{host}:5678',
   'dify': 'http://{host}:80',
   'openhands': 'http://{host}:3000',
@@ -66,7 +66,7 @@ export const SERVICE_URLS = {
   'qdrant': 'http://{host}:6333',
   'postgres': 'http://{host}:5432',
   'langfuse': 'http://{host}:3002',
-  'prometheus': 'http://{host}:9091',
+  'prometheus': 'http://{host}:9091/query',     // external-url has a prefix; the bare / redirects to it
   'grafana': 'http://{host}:3001',
   'authentik': 'http://{host}:9080',
 };

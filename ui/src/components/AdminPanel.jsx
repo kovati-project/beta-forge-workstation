@@ -472,7 +472,8 @@ export function AdminPanel() {
     require_auth: 'API access requires credentials',
     trusted_proxies: 'Trusted proxies (identity header)',
     identity_header: 'Identity header',
-    protected_read_prefixes: 'Reads that need credentials',
+    open_without_credentials: 'Routes open without credentials (everything else is protected)',
+    admin_only_prefixes: 'Admin-only route prefixes',
     writes_protected: 'Methods that need credentials',
   };
 

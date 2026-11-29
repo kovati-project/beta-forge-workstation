@@ -132,15 +132,35 @@ services:
               count: all
               capabilities: [gpu]
     networks:
-      - ai-loadout
+      ai-loadout:
+        # Caddy proxies to this name (configs/caddy/Caddyfile.security), never to
+        # "loadout-manager": that name exists on both networks, and which address
+        # Docker's DNS returns to a container on both is not guaranteed. The
+        # ai-workstation address would not be Caddy's trusted source (api/access.py
+        # trusts only CADDY_LOADOUT_IP), so every forward-auth request would get
+        # 401. An alias registered on ai-loadout only has exactly one address.
+        aliases:
+          - loadout-manager-caddy
       # shared with compose.monitoring.yml so Alertmanager can reach the
       # alert webhook by container name (configs/prometheus/alertmanager.yml)
-      - ai-workstation
+      ai-workstation:
 
 networks:
   ai-loadout:
     name: ai-loadout
     driver: bridge
+    # Pinned subnet so Caddy can hold a fixed address on it (compose.caddy.yml,
+    # CADDY_LOADOUT_IP). loadout-manager trusts X-Authentik-* headers only from
+    # that one address (api/access.py), never from the bridge gateway (.1), which
+    # is what Docker's userland proxy presents for localhost:8800.
+    # Caddy sits at the top of the range (.254), clear of Docker's automatic
+    # addresses (loadout-manager's), which count up from .2: a fixed address that
+    # an automatic one had taken would fail Caddy's start with "Address already in
+    # use". Change LOADOUT_NET_SUBNET and CADDY_LOADOUT_IP together (docker/.env.example)
+    # and keep the subnet unique on the host.
+    ipam:
+      config:
+        - subnet: ${LOADOUT_NET_SUBNET:-172.29.250.0/24}
   ai-workstation:
     name: ai-workstation
     external: true

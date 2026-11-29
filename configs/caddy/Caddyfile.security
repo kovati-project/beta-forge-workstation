@@ -36,41 +36,68 @@
 # (curl https://localhost/, openssl s_client -connect localhost:443) complete the
 # handshake with an internal-CA certificate. Add any extra hostname that clients
 # use to reach this box here; Caddy only serves names it has a certificate for.
+#
+# How each app is mounted (FR-13, #50; details and the Authentik step for the two
+# subdomains in docs/runbooks/caddy-subpaths.md). A path prefix only works for an
+# app that can generate its own links under that prefix, so every app below is
+# either configured for its prefix (the setting is named next to it) or has its
+# own hostname:
+#
+#   /loadout/    Loadout Manager UI  relative Vite base + runtime prefix (ui/src/utils/basePath.js)
+#   /grafana/    Grafana             GF_SERVER_ROOT_URL + GF_SERVER_SERVE_FROM_SUB_PATH (prefix kept)
+#   /prometheus/ Prometheus          --web.external-url + --web.route-prefix=/ (prefix stripped)
+#   /n8n/        n8n                 N8N_PATH + N8N_EDITOR_BASE_URL (prefix stripped)
+#   /jupyter/    JupyterLab          --ServerApp.base_url via NOTEBOOK_ARGS (prefix kept)
+#   /minio/      MinIO console       MINIO_BROWSER_REDIRECT_URL (prefix stripped)
+#   webui.ai.local  Open WebUI       cannot run under a prefix (built with root-absolute URLs)
+#   dify.ai.local   Dify             cannot run under a prefix (Next.js basePath is compile-time)
+#   /label-studio/, /openhands/, /langfuse/  NOT fixed: same class of problem, outside FR-13;
+#                                    expect broken assets/links until each gets a hostname.
+#
+# Each `redir /x /x/` makes the bare prefix work (a `handle /x/*` block does not match
+# `/x`, which used to 404). WebSocket upgrades pass through reverse_proxy untouched;
+# do not add `header_up -Upgrade` (it breaks n8n's push channel, Jupyter kernels,
+# the MinIO console and Dify).
 ai.local, localhost {
 	tls internal
 
 	# ────── Root UI ──────────────────────────────────────────────────
 	handle / {
 		# Redirect to Open WebUI
-		redir https://ai.local/webui
+		redir https://webui.ai.local/
 	}
 
-	# ────── Open WebUI (Inference Frontend) ──────────────────────────
-	handle /webui/* {
-		import authentik_forward_auth
-		uri strip_prefix /webui
-		reverse_proxy open-webui:8080
+	# ────── Open WebUI (Inference Frontend) -> webui.ai.local ───────
+	# Moved to its own hostname below. Old /webui links keep working.
+	redir /webui https://webui.ai.local/
+	handle_path /webui/* {
+		redir https://webui.ai.local{uri}
 	}
 
 	# ────── Loadout Manager (GPU Orchestrator) ──────────────────────
+	# The UI uses relative asset URLs and prefixes its API calls at runtime, so it
+	# works here (prefix stripped) and on :8800 (no prefix).
+	redir /loadout /loadout/ permanent
 	handle /loadout/* {
 		import authentik_forward_auth
 		uri strip_prefix /loadout
-		reverse_proxy loadout-manager:8800 {
-			header_up -Upgrade
-		}
+		# The alias exists on ai-loadout only (docker/compose.loadout.yml), so this
+		# always reaches loadout-manager from Caddy's trusted ai-loadout address.
+		reverse_proxy loadout-manager-caddy:8800
 	}
 
 	# ────── Grafana (Monitoring & Alerting) ────────────────────────
+	# GF_SERVER_SERVE_FROM_SUB_PATH=true: Grafana expects the /grafana prefix, so it is NOT stripped.
+	redir /grafana /grafana/ permanent
 	handle /grafana/* {
 		import authentik_forward_auth
-		uri strip_prefix /grafana
-		reverse_proxy grafana:3000 {
-			header_up X-Script-Name /grafana
-		}
+		reverse_proxy grafana:3000
 	}
 
 	# ────── Prometheus (Metrics Database) ──────────────────────────
+	# --web.external-url=https://ai.local/prometheus/ with --web.route-prefix=/:
+	# Prometheus serves at its root and writes links/redirects with the prefix.
+	redir /prometheus /prometheus/ permanent
 	handle /prometheus/* {
 		import authentik_forward_auth
 		uri strip_prefix /prometheus
@@ -78,15 +105,21 @@ ai.local, localhost {
 	}
 
 	# ────── n8n (Workflow Automation) ──────────────────────────────
+	# N8N_PATH=/n8n/ + N8N_EDITOR_BASE_URL (prefix stripped: n8n serves /assets and
+	# /rest at its root and only writes the prefix into the page). The editor's push
+	# channel is a WebSocket. Its one root-absolute link, /rest/sentry.js, 404s
+	# harmlessly (telemetry). Webhook URLs stay on :5678 (WEBHOOK_URL), outside forward
+	# auth, on purpose.
+	redir /n8n /n8n/ permanent
 	handle /n8n/* {
 		import authentik_forward_auth
 		uri strip_prefix /n8n
-		reverse_proxy n8n:5678 {
-			header_up -Upgrade
-		}
+		reverse_proxy n8n:5678
 	}
 
 	# ────── Label Studio (Dataset Annotation) ──────────────────────
+	# Not fixed for sub-paths (outside FR-13): expect broken links under /label-studio/.
+	redir /label-studio /label-studio/ permanent
 	handle /label-studio/* {
 		import authentik_forward_auth
 		uri strip_prefix /label-studio
@@ -94,12 +127,12 @@ ai.local, localhost {
 	}
 
 	# ────── JupyterLab (Code & Analysis) ───────────────────────────
+	# NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter (prefix kept). Kernels and terminals
+	# are WebSockets, so no read/write timeout on the upstream.
+	redir /jupyter /jupyter/ permanent
 	handle /jupyter/* {
 		import authentik_forward_auth
-		uri strip_prefix /jupyter
 		reverse_proxy jupyterlab:8888 {
-			header_up -Upgrade
-			# WebSocket support for Jupyter
 			transport http {
 				dial_timeout 10s
 				read_timeout 0
@@ -109,6 +142,8 @@ ai.local, localhost {
 	}
 
 	# ────── OpenHands (Autonomous Agent) ───────────────────────────
+	# Not fixed for sub-paths (outside FR-13).
+	redir /openhands /openhands/ permanent
 	handle /openhands/* {
 		import authentik_forward_auth
 		uri strip_prefix /openhands
@@ -116,22 +151,24 @@ ai.local, localhost {
 	}
 
 	# ────── Langfuse (LLM Observability) ───────────────────────────
+	# Not fixed for sub-paths (outside FR-13): Next.js basePath is compile-time.
+	redir /langfuse /langfuse/ permanent
 	handle /langfuse/* {
 		import authentik_forward_auth
 		uri strip_prefix /langfuse
 		reverse_proxy langfuse:3000
 	}
 
-	# ────── Dify (No-Code AI Application) ──────────────────────────
-	handle /dify/* {
-		import authentik_forward_auth
-		uri strip_prefix /dify
-		reverse_proxy dify-web:3000 {
-			header_up -Upgrade
-		}
+	# ────── Dify (No-Code AI Application) -> dify.ai.local ─────────
+	redir /dify https://dify.ai.local/
+	handle_path /dify/* {
+		redir https://dify.ai.local{uri}
 	}
 
 	# ────── MinIO Console (S3 Storage UI) ──────────────────────────
+	# MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/ (prefix stripped). The S3
+	# API (:9000) is not proxied here.
+	redir /minio /minio/ permanent
 	handle /minio/* {
 		import authentik_forward_auth
 		uri strip_prefix /minio
@@ -160,6 +197,58 @@ ai.local, localhost {
 	}
 
 	# ────── Logging ────────────────────────────────────────────────────
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# Open WebUI on its own hostname: its frontend is built with root-absolute URLs
+# (/_app/..., /api/..., /ws/socket.io) and has no base-path setting, so it cannot
+# live under /webui/. Same forward auth as every other app.
+#
+# Needs (once, outside this repo): hosts entry for webui.ai.local, and the Authentik
+# proxy provider in "Forward auth (domain level)" mode with cookie domain ai.local,
+# so one login covers ai.local and its subdomains. See docs/runbooks/caddy-subpaths.md.
+webui.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+	# socket.io (/ws/socket.io) upgrades pass through untouched.
+	reverse_proxy open-webui:8080
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# Dify: dify-web is a Next.js app whose basePath is fixed when the image is built
+# (NEXT_PUBLIC_BASE_PATH set at run time is ignored: verified, /dify/signin 404s and
+# assets stay at /_next/...), so it gets its own hostname. The browser talks to the
+# API on the same host: paths as in Dify's own nginx config. dify-web is given
+# CONSOLE_API_URL / APP_API_URL = https://dify.ai.local (docker/compose.agentic.yml).
+# Same Authentik requirements as webui.ai.local. Note that /v1 (the API-key service
+# API) sits behind forward auth too, like everything else.
+dify.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+
+	@dify_api path /console/api /console/api/* /api /api/* /v1 /v1/* /files /files/*
+	handle @dify_api {
+		reverse_proxy dify-api:5001
+	}
+	handle {
+		reverse_proxy dify-web:3000
+	}
+
 	log {
 		format json
 		output file /var/log/caddy/access.log {

@@ -126,7 +126,11 @@ def test_every_proxy_in_the_real_caddyfile_is_a_container_in_compose(dk):
     upstreams = set(re.findall(r"^\s*reverse_proxy\s+([\w.-]+):\d+", text, re.M))
     containers = {s["container"] for s in dk.runtime.compose_catalog()} | \
                  {s["name"] for s in dk.runtime.compose_catalog()}
-    assert upstreams and upstreams <= containers | {"authentik"}, upstreams - containers
+    # loadout-manager-caddy is a network alias of loadout-manager that exists on ai-loadout
+    # only (docker/compose.loadout.yml); see test_trusted_proxy_default.py
+    aliases = {"loadout-manager-caddy"}
+    assert upstreams and upstreams <= containers | aliases | {"authentik"}, upstreams - containers
+    assert "loadout-manager" in containers
 
 
 def test_caddy_not_running_means_no_routes_and_no_exec(dk):

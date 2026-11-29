@@ -1,0 +1,328 @@
+# Loadout Manager API: authentication, roles and CSRF
+
+Covers FR-02 (#120) and FR-03 (#121). Code: `loadout-manager/api/access.py`,
+`api/keys.py`, `main.py`. Tests: `tests/test_api_secure_by_default.py`,
+`tests/test_csrf.py`, `tests/test_api_access.py`.
+
+The Loadout Manager listens on `:8800` and its container holds `docker.sock`, so
+anyone who can call it is effectively root on the host. Treat the API like SSH.
+
+## The two layers
+
+| Layer | Switch | What it stops |
+|---|---|---|
+| Origin / CSRF check | always on | a web page on another site driving the API from your browser |
+| Authentication + roles | `LOADOUT_REQUIRE_AUTH=true` | any other caller without a key or Authentik sign-in |
+
+### Default: still OFF (read this)
+
+`LOADOUT_REQUIRE_AUTH` still defaults to `false`. Startup logs a boxed
+`SECURITY WARNING` while it is off.
+
+Why not flip it: the UI at `http://<host>:8800` sends no credentials. With
+enforcement on, its writes and every non-allowlisted read return 401, so the
+existing host (which people open directly on `:8800`) would lose its UI on the
+next deploy, and a "deny unless a key exists" middle ground has the same effect
+because the UI has nowhere to put a key. Flipping it needs one operator action
+with a known recovery path (below), not a side effect of a code deploy.
+
+Set it to `true` in `docker/.env` (or the Settings page) as soon as you have
+confirmed sign-in works through `https://ai.local/loadout/`.
+
+### What enforcement protects (default-deny)
+
+Everything is protected except:
+
+* `GET`/`HEAD`: `/status`, `/loadouts`, `/health`, `/metrics`, `/api/setup/status`,
+  `/api/auth/status`, `/api/metrics/{gpu,system,containers}`, `/api/services`
+  (list only), `/api/activity`, `/api/training/status`
+* the built UI files (`static/`, only paths that are real files, plus `/`)
+* `POST /api/alerts/webhook` (Alertmanager)
+* `POST /api/keys/bootstrap` (guards itself, see below)
+* `OPTIONS` (CORS preflight)
+
+So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
+`/api/stack/images`, `/api/operations/*`, `/api/traces`, `/schedule`, `/docs`,
+`/openapi.json` and `/ws` all need credentials. A new route is protected until
+someone adds it to `OPEN_READ_PATHS` in `api/access.py`. The test
+`test_every_route_is_protected_unless_allowlisted` walks the route table to
+enforce this.
+
+Credentials, either one:
+
+* an API key: `Authorization: Bearer nk_...` or `X-API-Key: nk_...`
+* the Authentik identity header `X-Authentik-Username`, **only** when the socket
+  peer is in `LOADOUT_TRUSTED_PROXIES`. The default is exactly Caddy's fixed
+  address on the `ai-loadout` network (`172.29.250.254/32`, see
+  [Trusted proxy](#trusted-proxy)). `X-Authentik-Groups` is trusted under the
+  same rule. From any other source both headers are ignored, in every mode,
+  including appliance mode (`KOVATI_OS_MODE=appliance`, which used to accept
+  the header from anyone when enforcement was off).
+
+### Roles
+
+These need the admin role on top of authentication: `/api/admin/*`,
+`/api/secrets*`, `/api/keys*`, `/api/config*`, `DELETE /api/storage/file`, and
+(#161) the routes that change the host or destroy data:
+
+* every write under `/api/setup/` (the wizard writes `docker/.env` and provisions;
+  `GET /api/setup/status` stays open, the UI asks it before anyone signs in),
+* `POST /api/stack/update` and `POST /api/stack/rollback/*`,
+* `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`,
+* `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
+  today, gated before they are wired to Authentik),
+* every write under `/loadouts` (custom loadouts) and `/api/assistant` (backend
+  URL and key, probing URLs, and chat, whose tools edit loadouts without a
+  confirmation step).
+
+(`POST /api/backup/run` and the read-only backup/stack/setup GETs stay ordinary.)
+In appliance mode the setup writes are gated too: `main.py` used to skip
+authentication for every `/api/setup` path there.
+
+* An API key counts as admin when its scope is `admin` or it has none (see
+  "API key scopes" below). Keys with any other scope are read-only.
+* An Authentik user is admin when `X-Authentik-Groups` (group names joined with
+  `|`) contains `LOADOUT_ADMIN_GROUP`, default `authentik Admins`, Authentik's
+  built-in administrators group. Match is exact.
+* Other signed-in users keep everything else (switching profiles, reading
+  storage, ...) and get 403 on the routes above.
+
+`/api/keys*` and `/api/config*` are in the admin set because a non-admin who
+could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
+otherwise escalate.
+
+### API key scopes
+
+A key's `scope` is enforced. Create keys with `POST /api/keys` `{"name", "scope"}`
+(what the UI sends) or `POST /api/keys/generate?name=&scope=`; the response and
+`GET /api/keys` carry `scope` and the effective `access`.
+
+| scope | access | meaning |
+|---|---|---|
+| none / `admin` | `admin` | full operator credential, every route |
+| `read-only` | `read-only` | GET/HEAD on non-admin routes only |
+| `all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a` | `read-only` | the labels the UI's API Keys page offers; they name an inference target, not a management right, so on the Loadout API they read only |
+
+A read-only key gets 403 on any POST/PUT/PATCH/DELETE and on every admin route,
+including admin GETs such as `/api/secrets` and `/api/keys` (so it cannot read
+or mint credentials). It may open `/ws`. Unknown scope labels are refused with
+400 when creating a key (a typo must not become an admin key); a stored label
+the code does not know is treated as read-only.
+
+Keys created before scopes were enforced have no scope and keep full access. The
+scope cannot be changed afterwards: revoke the key and create another. The first
+key from `bootstrap` has no scope (admin) unless `scope=` is given.
+
+Scopes do not restrict anything on the model servers (vLLM, Open WebUI); those
+do not read this key store.
+
+### First key and lockout safety
+
+`POST /api/keys/bootstrap?name=<n>[&scope=<s>]` creates a key only if
+
+1. no keys exist (checked and written atomically), and
+2. the caller connects from loopback inside the container, with no
+   `X-Forwarded-For` / `X-Real-IP` / `Forwarded` header.
+
+```bash
+docker exec loadout-manager curl -sX POST 'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'
+```
+
+It returns the key once. After that it answers 409. Every other source,
+including the LAN, Caddy and Docker's bridge gateway, gets 403.
+
+Why loopback and not a one-time token in the logs: the token would sit in
+`docker logs` (and anything that ships them) until used, and a leaked or
+replayed log line is a credential. Loopback needs no secret at rest, and
+reaching it already requires `docker exec` on the host, which is the same power
+`docker.sock` gives. The relay-header check covers a proxy running in the
+container's network namespace, which would otherwise make everyone look local.
+
+Recommended order to turn enforcement on:
+
+1. Deploy this change (enforcement still off). Check the logs for the warning.
+2. Confirm you can sign in at `https://ai.local/loadout/` and that you are in
+   `LOADOUT_ADMIN_GROUP` (open Settings; Secrets should load).
+3. Create a key: bootstrap command above (or the API Keys page). Store it.
+4. Set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. It is read per request, so
+   no restart is needed; `docker compose ... up -d loadout-manager` is not
+   required.
+5. Check from another machine that `curl -i http://<host>:8800/api/secrets`
+   returns 401 and `-H "X-API-Key: nk_..."` returns 200.
+
+Recovery if you lock yourself out: edit `docker/.env` on the host, set
+`LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key.
+
+Host scripts that call `localhost:8800` (`scripts/start-all.sh`,
+`scripts/update-system.sh`) pass `X-API-Key: $LOADOUT_API_KEY` when that
+variable is set. Without it they get 401 once enforcement is on.
+
+Direct `http://<host>:8800` in a browser: reads on the allowlist and the UI
+files load, but every other page gets 401, because browsers cannot send a key.
+Use `https://ai.local/loadout/`.
+
+`/ws`: the handshake must come from an allowed origin (always) and, with
+enforcement on, carry a key or trusted-proxy identity. Browsers cannot set
+headers on a WebSocket, so a browser client works through Caddy only. The UI
+does not use `/ws` today.
+
+### Trusted proxy
+
+Caddy is the only thing that may vouch for an Authentik identity. It reaches
+loadout-manager over the `ai-loadout` network, and the default trusted set is
+exactly its address there, `172.29.250.254/32`:
+
+* `docker/compose.loadout.yml` pins the network's subnet (`LOADOUT_NET_SUBNET`,
+  default `172.29.250.0/24`);
+* `docker/compose.caddy.yml` gives Caddy a fixed address on it
+  (`CADDY_LOADOUT_IP`, default `172.29.250.254`);
+* `api/access.py` trusts `CADDY_LOADOUT_IP`/32 unless `LOADOUT_TRUSTED_PROXIES`
+  is set explicitly. A malformed list trusts nobody.
+
+This replaced `172.16.0.0/12`, which contains the bridge gateway (`.1`).
+Docker's userland proxy presents the gateway as the source of every connection to
+the published port, so any process on the host could send
+`X-Authentik-Username` / `-Groups` to `localhost:8800` and be treated as a
+signed-in admin. Verified with a throwaway network: a connection from Caddy's
+address arrives from `172.29.250.254`, one from a host process to the published
+port arrives from `172.29.250.1`.
+
+Why a fixed address and not resolving `caddy` at request time: a lookup on every
+authenticated request needs a cache, and the cache needs invalidating when Caddy is
+recreated; the answer can also be a different address from the one the connection
+comes from, because a container on two networks is reached over whichever one Docker
+resolves first. A pinned address has no moving parts and fails closed. The cost is
+the one-time network recreate below, and the address must be outside the range
+Docker hands out automatically (it counts up from `.2`), hence `.254`.
+
+Caddy proxies to the name `loadout-manager-caddy`, a network alias that
+`docker/compose.loadout.yml` registers on `ai-loadout` only. The plain name
+`loadout-manager` exists on both of its networks (`ai-loadout` and
+`ai-workstation`), and which address Docker's DNS returns to Caddy (which is on
+both too) is not guaranteed; the `ai-workstation` one would not be trusted and
+every signed-in user would get 401. The alias has exactly one address.
+`loadout-manager` must therefore be recreated (picking up the alias) before the
+new Caddyfile is deployed or reloaded, or `/loadout/` answers 502 until it is.
+
+If Caddy ever reaches loadout-manager from another address (say, it is moved off
+`ai-loadout`), requests arrive untrusted and get 401: set `CADDY_LOADOUT_IP` or
+`LOADOUT_TRUSTED_PROXIES` to match.
+
+**One-time on an existing host.** Docker cannot change a network's subnet in
+place, and `docker compose up` on the new file would stop loadout-manager and then
+fail to remove the network while Caddy is attached (checked with Compose 5.8).
+`scripts/deploy-phase06.sh`, `deploy-ui.sh` and `start-all.sh` therefore refuse to
+run (before stopping anything) while `ai-loadout` still has the old subnet. Recreate it:
+
+```bash
+docker stop caddy
+docker compose -f docker/compose.loadout.yml down
+docker network rm ai-loadout 2>/dev/null || true
+docker compose -f docker/compose.loadout.yml up -d
+docker compose -f docker/compose.caddy.yml up -d     # recreated with the fixed address
+docker logs loadout-manager 2>&1 | grep 'trusted proxies'   # ... 172.29.250.254/32
+```
+
+If `172.29.250.0/24` is taken (`docker network ls`; `docker network inspect`), set
+`LOADOUT_NET_SUBNET` and `CADDY_LOADOUT_IP` in `docker/.env` first.
+
+## CSRF (FR-03)
+
+CORS now lists explicit origins, never `*` with credentials. A write
+(POST/PUT/PATCH/DELETE) is refused with 403 when:
+
+* it has an `Origin` header that is not allowed, or
+* it looks like browser traffic (has `Origin` or `Cookie`) and carries neither
+  `X-Requested-With` nor an API key header.
+
+A cross-site page cannot send a custom header without a CORS preflight, which
+is denied for foreign origins, and browsers always attach `Origin` to
+cross-site writes, so the `/stop`, `/activate/*`, `/api/keys/generate?name=`
+attacks from the issue no longer work. `curl`, scripts and Alertmanager send
+neither header and keep working. `POST /api/alerts/webhook` is exempt.
+
+Allowed origins: `http`/`https` for `WORKSTATION_HOST`, `ai.local`, `localhost`
+and `127.0.0.1`, on the default port and on `:8800`, plus `LOADOUT_ALLOWED_ORIGINS`
+(comma-separated full origins, `*` ignored). Other ports on those hosts (Open
+WebUI, Grafana, ...) are deliberately not allowed. An origin that is an IP
+literal equal to the request's own `Host` header is also allowed, so the UI
+works when the box is browsed at its LAN IP even if that is not
+`WORKSTATION_HOST`; a DNS-rebinding page has a hostname origin and never
+matches.
+
+The check runs whether or not `LOADOUT_REQUIRE_AUTH` is on.
+
+**When a change takes effect.** The CORS response headers are built once, when
+loadout-manager starts: after changing `WORKSTATION_HOST` or
+`LOADOUT_ALLOWED_ORIGINS` (docker/.env or the Settings page), restart
+loadout-manager for CORS to follow. The write check above re-reads both on every
+request, so a new origin can make writes at once; only a cross-origin page *reading*
+responses waits for the restart. Rebuilding the CORS middleware per request was not
+worth the code: the UI is same-origin and needs no CORS, and the list almost never
+changes. (The Settings page description says so too.)
+
+The UI sends the header from `ui/src/utils/http.js`, which wraps `window.fetch`
+once (imported first in `main.jsx`) and adds `X-Requested-With: kovati-ui` to
+same-origin writes. The same wrapper puts the mount point in front of API paths
+when the UI is served under `https://ai.local/loadout/` (see
+[caddy-subpaths](runbooks/caddy-subpaths.md)). The Vite dev server proxy presents `Origin:
+http://localhost:8800` to the backend (`ui/vite.config.js`).
+
+FastAPI's `/docs` "Try it out" does not send the header, so writes from it get
+403 when run from a browser; use curl or a key header there.
+
+## Alertmanager webhook
+
+`POST /api/alerts/webhook` cannot present an API key (Alertmanager has no way to
+get one) and used to be open to the whole LAN, so anyone could fill the alert
+history and activity feed with fake alerts. It now takes a shared secret:
+
+* `ALERTMANAGER_WEBHOOK_TOKEN` in `docker/.env` (generated by
+  `scripts/init-secrets.sh`, listed in `config.MANAGED_SECRETS`, rotatable from the
+  Secrets page, which recreates alertmanager).
+* `configs/prometheus/alertmanager.yml` sends it as `Authorization: Bearer ...`
+  (`http_config.authorization.credentials_file: /tmp/webhook-token`). Alertmanager
+  cannot read environment variables in its config, so the compose entrypoint writes
+  the variable to that file (mode 600) before starting it. No secret is in the repo.
+* loadout-manager compares in constant time and reads `docker/.env` per request, so
+  rotation needs no loadout restart. The check runs before the body is parsed.
+* Independent of `LOADOUT_REQUIRE_AUTH`; the token is not an API key and opens nothing else.
+
+**Not set yet = still open.** A host whose `docker/.env` predates the setting keeps
+working (alerts are not dropped on upgrade) and loadout-manager logs a warning at
+startup. Add the token and recreate alertmanager:
+
+```bash
+bash scripts/init-secrets.sh --ensure-webhook-token     # adds it only if missing; prints nothing secret
+docker compose -f docker/compose.monitoring.yml up -d alertmanager
+```
+
+`scripts/deploy-phase10.sh` runs the first command for you.
+
+## Host header allowlist (DNS rebinding)
+
+Every request, in every mode, must carry a `Host` header that names this
+machine; otherwise it gets 400. A DNS-rebinding page is served from a hostname
+the attacker's DNS controls, so refusing unknown hostnames stops it reading
+this API (file previews, service logs, network config) from a victim's browser
+on the LAN, which the CSRF check alone does not (reads carry no `Origin`).
+Accepted: IP literals, names without a dot (`localhost`, `loadout-manager`),
+`*.local` (so `ai.local` and the Caddy hosts), `WORKSTATION_HOST`, hosts of
+`LOADOUT_ALLOWED_ORIGINS`, and anything in `LOADOUT_ALLOWED_HOSTS`
+(comma-separated; `*.example.com` matches subdomains). If you reach the box by
+another DNS name (a tailnet name, a corporate domain), add it there or you will
+see `400 Host ... is not allowed`.
+
+## Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOADOUT_REQUIRE_AUTH` | `false` | enforce authentication |
+| `LOADOUT_TRUSTED_PROXIES` | Caddy's `CADDY_LOADOUT_IP`/32 | CIDRs whose `X-Authentik-*` headers are believed (explicit list replaces the default) |
+| `CADDY_LOADOUT_IP` | `172.29.250.254` | Caddy's fixed address on `ai-loadout` (also `docker/compose.caddy.yml`) |
+| `LOADOUT_NET_SUBNET` | `172.29.250.0/24` | pinned `ai-loadout` subnet (`docker/compose.loadout.yml`) |
+| `ALERTMANAGER_WEBHOOK_TOKEN` | empty (open) | bearer secret Alertmanager must send to `/api/alerts/webhook` |
+| `LOADOUT_ADMIN_GROUP` | `authentik Admins` | Authentik group with admin rights |
+| `LOADOUT_ALLOWED_ORIGINS` | empty | extra browser origins for writes and CORS |
+| `LOADOUT_ALLOWED_HOSTS` | empty | extra Host names accepted (DNS-rebinding allowlist) |
+| `WORKSTATION_HOST` | `10.10.10.2` | also added to the allowed origins |
