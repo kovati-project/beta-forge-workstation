@@ -1,0 +1,112 @@
+import { useState, useEffect, useCallback } from 'react';
+import { getAlertChannels, sendAlertTest } from '../utils/monitorAPI';
+import {
+  CHANNEL_LABELS, SEVERITY_LABELS, describeChannel, describeLastResult, canTest,
+} from '../utils/alertChannels';
+import { Btn } from './Btn';
+import { Tag } from './Tag';
+import { Unavailable } from './Unavailable';
+import './AlertChannelsSection.css';
+
+const KIND_TAG = { on: ['green', 'enabled'], off: ['gray', 'off'], error: ['red', 'misconfigured'] };
+
+// Read-only: which off-box alert channels (email, webhook) are configured, and a
+// test button. The settings live in docker/.env.
+export function AlertChannelsSection() {
+  const [data, setData] = useState(null);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null); // { results } | { error }
+
+  const load = useCallback(async () => {
+    setData(await getAlertChannels());
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    getAlertChannels().then((d) => { if (live) setData(d); });
+    return () => { live = false; };
+  }, []);
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      setTestResult({ results: await sendAlertTest() });
+    } catch (err) {
+      setTestResult({ error: err.message });
+    } finally {
+      setTesting(false);
+      load(); // the test updates each channel's last result
+    }
+  };
+
+  if (data === null) {
+    return <div className="loading">Loading alert channels...</div>;
+  }
+  if (!data.available) {
+    return <Unavailable what="alert channels" reason={data.reason} />;
+  }
+
+  const channels = data.channels || {};
+  const testable = canTest(channels);
+
+  return (
+    <div className="alert-channels-section">
+      <p className="alert-channels-note">
+        Alerts are always recorded in Alert History. These channels also forward them off the box.
+        They are configured in <code>docker/.env</code> (<code>ALERT_*</code>) and applied by
+        recreating loadout-manager; see <code>docs/runbooks/alert-notifications.md</code>.
+        This panel is read-only.
+      </p>
+
+      <div className="alert-channels-meta">
+        Sends: {SEVERITY_LABELS[data.min_severity] || data.min_severity}
+        {' · '}resolved notifications {data.send_resolved ? 'on' : 'off'}
+      </div>
+
+      <ul className="alert-channels-list">
+        {Object.keys(CHANNEL_LABELS).map((name) => {
+          const state = channels[name];
+          const desc = describeChannel(state);
+          const last = describeLastResult(state?.last_result);
+          const [variant, tagText] = KIND_TAG[desc.kind];
+          return (
+            <li key={name} className="alert-channel">
+              <div className="alert-channel-head">
+                <span className="alert-channel-name">{CHANNEL_LABELS[name]}</span>
+                <Tag variant={variant}>{tagText}</Tag>
+              </div>
+              <div className={`alert-channel-summary${desc.kind === 'error' ? ' alert-channel-error' : ''}`}>
+                {desc.summary}
+              </div>
+              {last && (
+                <div className={`alert-channel-last ${last.ok ? 'ok' : 'failed'}`}>{last.text}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+
+      <div className="alert-channels-actions">
+        <Btn variant="cyan" size="sm" onClick={handleTest} disabled={testing || !testable}
+             title={testable ? undefined : 'No channel is configured'}>
+          {testing ? 'Sending...' : 'Send test'}
+        </Btn>
+        {!testable && <span className="alert-channels-hint">Nothing to test: no channel is configured.</span>}
+      </div>
+
+      {testResult?.error && (
+        <div className="alert-channels-result failed" role="alert">Test failed: {testResult.error}</div>
+      )}
+      {testResult?.results && (
+        <ul className="alert-channels-result-list" role="status">
+          {Object.entries(testResult.results).map(([name, r]) => (
+            <li key={name} className={r.ok ? 'ok' : 'failed'}>
+              {CHANNEL_LABELS[name] || name}: {r.ok ? 'delivered' : `failed${r.error ? ` (${r.error})` : ''}`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

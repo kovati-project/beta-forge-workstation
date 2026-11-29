@@ -1001,6 +1001,21 @@ async def _restart_whisper_after(profile_name: str, verdict: Dict) -> None:
     logger.info(w["message"])
 
 
+def _whisper_left_by_failed_switch(profile_name: str) -> None:
+    """A switch that stopped whisper-stt and then aborted or failed never reaches
+    _restart_whisper_after: record that whisper is still down, so /status does not
+    keep saying "stopped for this switch" beside a last_error. No-op when the
+    switch did not stop whisper."""
+    w = state["whisper"]
+    if not w or w.get("action") != "stopped":
+        return
+    w.update(action="left_stopped",
+             message=f"Stopped whisper-stt for the switch to '{profile_name}'; the switch "
+                     f"failed, so whisper was not restarted. Start it from Services.")
+    log_event("whisper", w["message"])
+    logger.info(w["message"])
+
+
 class _SwitchAborted(Exception):
     """The switch stopped before anything new was started."""
 
@@ -1130,11 +1145,13 @@ async def do_switch(profile_name: str):
     except _SwitchAborted as e:
         logger.error(f"Profile switch aborted: {e}")
         state["last_error"] = str(e)
+        _whisper_left_by_failed_switch(profile_name)
     except Exception as e:
         logger.error(f"Profile switch failed: {e}")
         state["active_profile"] = None
         state["running_services"] = []
         state["last_error"] = f"Switch to '{profile_name}' failed: {e}"
+        _whisper_left_by_failed_switch(profile_name)
         save_state()
     finally:
         state["switching"] = False
