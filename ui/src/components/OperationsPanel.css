@@ -31,6 +31,16 @@
   font-size: 0.9rem;
 }
 
+.notice-banner {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  background: rgba(0, 217, 120, 0.1);
+  border: 1px solid var(--green, #00d978);
+  border-radius: 4px;
+  color: var(--green, #00d978);
+  font-size: 0.9rem;
+}
+
 /* Tabs */
 .ops-tabs {
   display: flex;

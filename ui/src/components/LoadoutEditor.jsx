@@ -1,0 +1,127 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Btn } from './Btn';
+import { createLoadout, getCatalog, updateLoadout } from '../utils/loadoutAPI';
+import './LoadoutEditor.css';
+
+// Create or edit a custom loadout. GPU assignments are derived server-side
+// from each service's compose entry; this form only shows them.
+export function LoadoutEditor({ profile, onClose, onSaved }) {
+  const editing = Boolean(profile);
+  const [catalog, setCatalog] = useState(null);
+  const [name, setName] = useState(profile?.name || '');
+  const [description, setDescription] = useState(profile?.description || '');
+  const [services, setServices] = useState(profile?.services || []);
+  const [vram, setVram] = useState(profile?.vram_required_gb ?? '');
+  const [accent, setAccent] = useState(profile?.accent || 'cyan');
+  const [error, setError] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    getCatalog().then(setCatalog).catch((e) => setError(e.message));
+  }, []);
+
+  const gpus = useMemo(() => {
+    if (!catalog) return [];
+    const set = new Set(services.flatMap((s) => catalog.services[s]?.gpus || []));
+    return [...set].map(Number).sort();
+  }, [catalog, services]);
+
+  const toggle = (svc) =>
+    setServices((cur) => (cur.includes(svc) ? cur.filter((s) => s !== svc) : [...cur, svc]));
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    const spec = {
+      description,
+      services,
+      vram_required_gb: vram === '' ? null : Number(vram),
+      accent,
+    };
+    try {
+      if (editing) await updateLoadout(profile.name, spec);
+      else await createLoadout(name, spec);
+      onSaved();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const grouped = useMemo(() => {
+    const out = {};
+    Object.entries(catalog?.services || {}).forEach(([svc, e]) => {
+      (out[e.compose_file] = out[e.compose_file] || []).push([svc, e]);
+    });
+    return out;
+  }, [catalog]);
+
+  return (
+    <div className="loadout-editor-backdrop" onClick={onClose}>
+      <div className="loadout-editor" onClick={(e) => e.stopPropagation()}>
+        <div className="loadout-editor-title">
+          {editing ? `Edit ${profile.name}` : 'New custom loadout'}
+        </div>
+
+        <label className="le-field">
+          <span>Name</span>
+          <input value={name} disabled={editing} placeholder="pair-b-comfy"
+                 onChange={(e) => setName(e.target.value.toLowerCase())} />
+        </label>
+        <label className="le-field">
+          <span>Description</span>
+          <input value={description} maxLength={200}
+                 onChange={(e) => setDescription(e.target.value)} />
+        </label>
+
+        <div className="le-field">
+          <span>Services</span>
+          {!catalog && !error && <div className="le-muted">Loading services…</div>}
+          {Object.entries(grouped).map(([file, entries]) => (
+            <div key={file} className="le-group">
+              <div className="le-muted">{file}</div>
+              <div className="le-services">
+                {entries.map(([svc, e]) => (
+                  <label key={svc} className={`le-service ${services.includes(svc) ? 'on' : ''}`}>
+                    <input type="checkbox" checked={services.includes(svc)}
+                           onChange={() => toggle(svc)} />
+                    {svc}
+                    <span className="le-muted">
+                      {e.gpus.length ? ` GPU ${e.gpus.join(',')}` : ' no GPU'}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="le-row">
+          <label className="le-field">
+            <span>VRAM required (GB)</span>
+            <input type="number" min="0" value={vram} onChange={(e) => setVram(e.target.value)} />
+          </label>
+          <label className="le-field">
+            <span>Accent</span>
+            <select value={accent} onChange={(e) => setAccent(e.target.value)}>
+              {(catalog?.accents || ['cyan']).map((a) => <option key={a}>{a}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="le-muted">
+          GPUs used: {gpus.length ? gpus.join(', ') : 'none'} (from compose)
+        </div>
+
+        {error && <pre className="le-error">{error}</pre>}
+
+        <div className="le-actions">
+          <Btn variant="gray" onClick={onClose}>Cancel</Btn>
+          <Btn variant="cyan" onClick={save} disabled={saving || !services.length || !name}>
+            {saving ? 'Saving…' : 'Save'}
+          </Btn>
+        </div>
+      </div>
+    </div>
+  );
+}

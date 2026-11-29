@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: syntax check
-        run: for f in scripts/backup.sh scripts/healthcheck.sh scripts/enable-gpu-persistence.sh scripts/update.sh scripts/start-all.sh scripts/deploy-phase03.sh scripts/lib/*.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
+        run: for f in scripts/backup.sh scripts/healthcheck.sh scripts/enable-gpu-persistence.sh scripts/setup-ufw.sh scripts/update.sh scripts/start-all.sh scripts/deploy-phase03.sh scripts/lib/*.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
@@ -48,6 +48,8 @@ jobs:
           test -z "$(docker compose -f docker/compose.inference.yml config --services)"
           test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
           test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
+      # Stub ufw / sudo / id / ss on PATH; never touches a real firewall.
+      - run: bash scripts/tests/test-setup-ufw.sh
 
   backup-restore-cycle:
     name: backup -> restore cycle (real docker, scratch volumes)
