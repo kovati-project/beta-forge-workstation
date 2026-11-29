@@ -86,7 +86,7 @@ async def auth_middleware(request: Request, call_next):
             denied = api_access.authenticate_request(request)
             if denied is not None:
                 return HTMLResponse(content="Unauthorized", status_code=401)
-        denied = api_access.check_admin(request)
+        denied = api_access.check_permissions(request)
         if denied is not None:
             return denied
 

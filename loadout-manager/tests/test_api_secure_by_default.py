@@ -245,6 +245,9 @@ ADMIN_ONLY = [
     ("POST", "/api/setup/generate-secrets"), ("POST", "/api/setup/network"),
     ("POST", "/api/setup/provision"), ("POST", "/api/setup/validate"),
     ("POST", "/api/setup/complete"), ("DELETE", "/api/setup/completion-flag"),
+    # user management (placeholders today): gated before they are wired to Authentik
+    ("POST", "/api/auth/users/1/promote"), ("POST", "/api/auth/users/1/demote"),
+    ("DELETE", "/api/auth/users/1"),
     ("POST", "/api/secrets/rotate-all"), ("POST", "/api/secrets/FOO/rotate"),
     ("DELETE", "/api/storage/file?path=/data/x"),
     ("GET", "/api/keys"), ("POST", "/api/keys/generate?name=x"), ("DELETE", "/api/keys/x"),
@@ -290,6 +293,9 @@ def test_setup_status_stays_open_and_other_backup_stack_routes_stay_ordinary(lm,
     ("DELETE", "/api/backup/x/", True),
     ("POST", "/api/backup/run", False), ("GET", "/api/backup/history", False),
     ("PATCH", "/api/backup/config", False),
+    ("POST", "/api/auth/users/1/promote", True), ("POST", "/api/auth/users/1/demote", True),
+    ("DELETE", "/api/auth/users/1", True), ("GET", "/api/auth/users", False),
+    ("GET", "/api/auth/status", False),
     # prefixes match whole path segments only
     ("POST", "/api/setupx", False), ("POST", "/api/stack/updates", False),
 ])

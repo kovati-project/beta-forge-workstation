@@ -68,13 +68,16 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * every write under `/api/setup/` (the wizard writes `docker/.env` and provisions;
   `GET /api/setup/status` stays open, the UI asks it before anyone signs in),
 * `POST /api/stack/update` and `POST /api/stack/rollback/*`,
-* `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`.
+* `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`,
+* `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
+  today, gated before they are wired to Authentik).
 
 (`POST /api/backup/run` and the read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
-* An API key is an operator credential and counts as admin.
+* An API key counts as admin when its scope is `admin` or it has none (see
+  "API key scopes" below). Keys with any other scope are read-only.
 * An Authentik user is admin when `X-Authentik-Groups` (group names joined with
   `|`) contains `LOADOUT_ADMIN_GROUP`, default `authentik Admins`, Authentik's
   built-in administrators group. Match is exact.
@@ -85,8 +88,30 @@ authentication for every `/api/setup` path there.
 could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
 otherwise escalate.
 
-API key `scope` (the UI's API Keys page sends one) is stored and listed but
-**not enforced**: every valid key has the same access.
+### API key scopes
+
+A key's `scope` is enforced. Create keys with `POST /api/keys` `{"name", "scope"}`
+(what the UI sends) or `POST /api/keys/generate?name=&scope=`; the response and
+`GET /api/keys` carry `scope` and the effective `access`.
+
+| scope | access | meaning |
+|---|---|---|
+| none / `admin` | `admin` | full operator credential, every route |
+| `read-only` | `read-only` | GET/HEAD on non-admin routes only |
+| `all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a` | `read-only` | the labels the UI's API Keys page offers; they name an inference target, not a management right, so on the Loadout API they read only |
+
+A read-only key gets 403 on any POST/PUT/PATCH/DELETE and on every admin route,
+including admin GETs such as `/api/secrets` and `/api/keys` (so it cannot read
+or mint credentials). It may open `/ws`. Unknown scope labels are refused with
+400 when creating a key (a typo must not become an admin key); a stored label
+the code does not know is treated as read-only.
+
+Keys created before scopes were enforced have no scope and keep full access. The
+scope cannot be changed afterwards: revoke the key and create another. The first
+key from `bootstrap` has no scope (admin) unless `scope=` is given.
+
+Scopes do not restrict anything on the model servers (vLLM, Open WebUI); those
+do not read this key store.
 
 ### First key and lockout safety
 
@@ -166,6 +191,15 @@ comes from, because a container on two networks is reached over whichever one Do
 resolves first. A pinned address has no moving parts and fails closed. The cost is
 the one-time network recreate below, and the address must be outside the range
 Docker hands out automatically (it counts up from `.2`), hence `.254`.
+
+Caddy proxies to the name `loadout-manager-caddy`, a network alias that
+`docker/compose.loadout.yml` registers on `ai-loadout` only. The plain name
+`loadout-manager` exists on both of its networks (`ai-loadout` and
+`ai-workstation`), and which address Docker's DNS returns to Caddy (which is on
+both too) is not guaranteed; the `ai-workstation` one would not be trusted and
+every signed-in user would get 401. The alias has exactly one address.
+`loadout-manager` must therefore be recreated (picking up the alias) before the
+new Caddyfile is deployed or reloaded, or `/loadout/` answers 502 until it is.
 
 If Caddy ever reaches loadout-manager from another address (say, it is moved off
 `ai-loadout`), requests arrive untrusted and get 401: set `CADDY_LOADOUT_IP` or
@@ -262,6 +296,20 @@ docker compose -f docker/compose.monitoring.yml up -d alertmanager
 
 `scripts/deploy-phase10.sh` runs the first command for you.
 
+## Host header allowlist (DNS rebinding)
+
+Every request, in every mode, must carry a `Host` header that names this
+machine; otherwise it gets 400. A DNS-rebinding page is served from a hostname
+the attacker's DNS controls, so refusing unknown hostnames stops it reading
+this API (file previews, service logs, network config) from a victim's browser
+on the LAN, which the CSRF check alone does not (reads carry no `Origin`).
+Accepted: IP literals, names without a dot (`localhost`, `loadout-manager`),
+`*.local` (so `ai.local` and the Caddy hosts), `WORKSTATION_HOST`, hosts of
+`LOADOUT_ALLOWED_ORIGINS`, and anything in `LOADOUT_ALLOWED_HOSTS`
+(comma-separated; `*.example.com` matches subdomains). If you reach the box by
+another DNS name (a tailnet name, a corporate domain), add it there or you will
+see `400 Host ... is not allowed`.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -273,4 +321,5 @@ docker compose -f docker/compose.monitoring.yml up -d alertmanager
 | `ALERTMANAGER_WEBHOOK_TOKEN` | empty (open) | bearer secret Alertmanager must send to `/api/alerts/webhook` |
 | `LOADOUT_ADMIN_GROUP` | `authentik Admins` | Authentik group with admin rights |
 | `LOADOUT_ALLOWED_ORIGINS` | empty | extra browser origins for writes and CORS |
+| `LOADOUT_ALLOWED_HOSTS` | empty | extra Host names accepted (DNS-rebinding allowlist) |
 | `WORKSTATION_HOST` | `10.10.10.2` | also added to the allowed origins |

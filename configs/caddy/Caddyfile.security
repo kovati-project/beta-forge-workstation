@@ -81,7 +81,9 @@ ai.local, localhost {
 	handle /loadout/* {
 		import authentik_forward_auth
 		uri strip_prefix /loadout
-		reverse_proxy loadout-manager:8800
+		# The alias exists on ai-loadout only (docker/compose.loadout.yml), so this
+		# always reaches loadout-manager from Caddy's trusted ai-loadout address.
+		reverse_proxy loadout-manager-caddy:8800
 	}
 
 	# ────── Grafana (Monitoring & Alerting) ────────────────────────

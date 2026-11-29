@@ -75,10 +75,18 @@ services:
               count: all
               capabilities: [gpu]
     networks:
-      - ai-loadout
+      ai-loadout:
+        # Caddy proxies to this name (configs/caddy/Caddyfile.security), never to
+        # "loadout-manager": that name exists on both networks, and which address
+        # Docker's DNS returns to a container on both is not guaranteed. The
+        # ai-workstation address would not be Caddy's trusted source (api/access.py
+        # trusts only CADDY_LOADOUT_IP), so every forward-auth request would get
+        # 401. An alias registered on ai-loadout only has exactly one address.
+        aliases:
+          - loadout-manager-caddy
       # shared with compose.monitoring.yml so Alertmanager can reach the
       # alert webhook by container name (configs/prometheus/alertmanager.yml)
-      - ai-workstation
+      ai-workstation:
 
 networks:
   ai-loadout:
