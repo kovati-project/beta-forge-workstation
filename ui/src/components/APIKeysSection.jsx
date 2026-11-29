@@ -38,7 +38,7 @@ export function APIKeysSection() {
     setCreating(true);
     try {
       const result = await createAPIKey(newKeyName, newKeyScope);
-      setGeneratedToken(result.token);
+      setGeneratedToken(result.key);
       setNewKeyName('');
       setNewKeyScope('all-inference');
       await loadKeys();

@@ -73,16 +73,19 @@ export async function activateProfile(profileName) {
   }
 }
 
+// Always resolves to { files, path, error }; error is null on success.
 export async function getStorageList(path) {
   try {
     const response = await fetch(`/api/storage/list?path=${encodeURIComponent(path)}`);
     if (response.ok) {
-      return await response.json();
+      const data = await response.json();
+      return { files: data.files || [], path: data.path ?? path, error: null };
     }
-    return [];
+    const body = await response.json().catch(() => null);
+    return { files: [], path, error: body?.detail || `HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to list storage:', error);
-    return [];
+    return { files: [], path, error: error.message };
   }
 }
 
