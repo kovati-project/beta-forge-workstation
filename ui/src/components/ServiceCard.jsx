@@ -4,6 +4,7 @@ import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl } from '../utils/serviceRegistry';
+import { createReplayFilter } from '../utils/logTail';
 import { ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../data/servicesMock';
 import './ServiceCard.css';
 
@@ -31,12 +32,17 @@ function ServiceCardExpanded({ service, serviceName }) {
 
     const backfillThenStream = async () => {
       // Backfill the last 100 lines so the panel is populated immediately,
-      // then follow the SSE endpoint for anything written after that.
+      // then follow the SSE endpoint for anything written after that. The
+      // stream replays the same number of lines (tail=100, not the whole
+      // container log) so lines written between the two requests are not lost;
+      // the ones the backfill already showed are dropped by timestamp.
+      let backfilled = [];
       try {
         const response = await fetch(`/api/services/${serviceName}/logs?n=100`);
         if (response.ok) {
           const data = await response.json();
-          if (!cancelled) setLogs(data.logs || []);
+          backfilled = data.logs || [];
+          if (!cancelled) setLogs(backfilled);
         }
       } catch {
         if (!cancelled) setLogsError('Failed to load logs');
@@ -44,7 +50,8 @@ function ServiceCardExpanded({ service, serviceName }) {
 
       if (cancelled) return;
 
-      const source = new EventSource(`/api/services/${serviceName}/logs/stream`);
+      const isReplay = createReplayFilter(backfilled);
+      const source = new EventSource(`/api/services/${serviceName}/logs/stream?tail=100`);
       sourceRef.current = source;
 
       source.onopen = () => {
@@ -52,7 +59,7 @@ function ServiceCardExpanded({ service, serviceName }) {
       };
 
       source.onmessage = (event) => {
-        if (cancelled) return;
+        if (cancelled || isReplay(event.data)) return;
         setLogs((prev) => {
           const next = [...(prev || []), event.data];
           return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;

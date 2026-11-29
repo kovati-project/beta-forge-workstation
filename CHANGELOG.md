@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- `GET /api/services/{name}/logs/stream` takes an optional `tail` (0 to 20000, else 400; 0 = new lines only). Without it the whole container log is still replayed first, as before. The service card now backfills 100 lines and follows with `tail=100`, dropping the overlap by timestamp, instead of appending the entire log after the backfill; the training log view asks for `tail=200`, the most it ever keeps.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
