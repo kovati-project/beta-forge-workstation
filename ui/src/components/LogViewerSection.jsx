@@ -104,7 +104,7 @@ export function LogViewerSection() {
         });
 
         // Apply filters to new lines
-        setFilteredLines((prev) => {
+        setFilteredLines(() => {
           const allFiltered = applyFilters([
             ...logLines.slice(-199),
             ...newLines,
