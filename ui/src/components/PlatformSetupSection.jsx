@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getPlatformSetup } from '../utils/settingsAPI';
-import { setupAPI } from '../utils/setupAPI';
+import { setupAPI, clearWizardState } from '../utils/setupAPI';
 import { Unavailable } from './Unavailable';
 import './PlatformSetupSection.css';
 
@@ -34,6 +34,8 @@ export function PlatformSetupSection({ isAppliance }) {
     setResetError(null);
     try {
       await setupAPI.deleteCompletionFlag();
+      // Start at step 1: a step or data left in this tab by an earlier run would resume it.
+      clearWizardState();
       navigate('/setup');
     } catch (error) {
       console.error('Failed to reset the setup wizard:', error);

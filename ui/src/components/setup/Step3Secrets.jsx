@@ -10,22 +10,27 @@ export default function Step3Secrets({ onComplete, onData }) {
   const [secrets, setSecrets] = useState(null);
   const [checked, setChecked] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [error, setError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const generate = async () => {
+      setLoading(true);
+      setError(null);
       try {
         const data = await setupAPI.generateSecrets();
-        setSecrets(data.secrets);
+        setSecrets(data.secrets || {});
         onData(data);
       } catch (err) {
         console.error('Secret generation failed:', err);
+        setError(err.message || 'Secret generation failed');
       } finally {
         setLoading(false);
       }
     };
 
     generate();
-  }, [onData]);
+  }, [onData, attempt]);
 
   const downloadSecrets = () => {
     const content = Object.entries(secrets)
@@ -46,6 +51,13 @@ export default function Step3Secrets({ onComplete, onData }) {
 
       {loading ? (
         <p>Generating secrets...</p>
+      ) : error ? (
+        <>
+          <div className="step-error" role="alert">Secret generation failed: {error}</div>
+          <div className="step-actions">
+            <button className="btn-primary" onClick={() => setAttempt((n) => n + 1)}>Retry</button>
+          </div>
+        </>
       ) : (
         <>
           <p className="step-description">

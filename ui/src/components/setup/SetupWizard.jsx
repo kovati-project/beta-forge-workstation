@@ -2,7 +2,7 @@
  * First-Boot Wizard Container
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import ProgressBar from './ProgressBar';
 import Step1Hardware from './Step1Hardware';
 import Step2Profile from './Step2Profile';
@@ -24,22 +24,22 @@ const STEPS = [
 ];
 
 export default function SetupWizard() {
-  const [currentStep, setCurrentStep] = useState(0);
+  // Restore state from sessionStorage in the initial state, not in an effect: the effect
+  // rendered step 1 first, which probed the hardware (and stored the result) even when the
+  // wizard resumed on a later step.
+  const [currentStep, setCurrentStep] = useState(() => {
+    const step = parseInt(sessionStorage.getItem('setup_step'), 10);
+    return Number.isInteger(step) && step >= 0 && step < STEPS.length ? step : 0;
+  });
   const [completed, setCompleted] = useState([]);
-  const [stepData, setStepData] = useState({});
-
-  // Restore state from sessionStorage
-  useEffect(() => {
-    const savedStep = sessionStorage.getItem('setup_step');
-    const savedData = sessionStorage.getItem('setup_data');
-    
-    if (savedStep) {
-      setCurrentStep(parseInt(savedStep));
+  const [stepData, setStepData] = useState(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('setup_data'));
+      return saved && typeof saved === 'object' ? saved : {};
+    } catch {
+      return {};
     }
-    if (savedData) {
-      setStepData(JSON.parse(savedData));
-    }
-  }, []);
+  });
 
   const handleStepComplete = () => {
     // Mark step as completed

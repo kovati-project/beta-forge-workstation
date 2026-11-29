@@ -4,6 +4,15 @@
 
 import { errorDetail } from './apiErrors.js';
 
+// The wizard keeps its step and what the steps returned (including the plaintext secrets
+// it generated) in sessionStorage so a reload resumes. Both must be dropped when the
+// wizard is finished and when it is started over, or a re-run restores the last step
+// (step 7 marks the wizard complete again) and the secrets stay in the tab.
+export const WIZARD_STORAGE_KEYS = ['setup_step', 'setup_data'];
+export function clearWizardState() {
+  for (const key of WIZARD_STORAGE_KEYS) sessionStorage.removeItem(key);
+}
+
 // A non-2xx answer ({detail} from FastAPI) is an error, not data: the wizard
 // steps read fields such as `cpu.model` straight off the result.
 async function json(res, label) {
