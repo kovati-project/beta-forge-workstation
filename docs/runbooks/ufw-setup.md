@@ -63,7 +63,7 @@ Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.
 2. Allows the Docker bridge subnets (`172.16.0.0/12`, override with
    `UFW_DOCKER_SUBNETS`, disable with `--no-docker-subnets`) so containers can
    still reach host-published ports through the host IP (Caddy, Prometheus, Open
-   WebUI to Ollama, ...). Without this those paths break under default-deny.
+   WebUI to vLLM, ...). Without this those paths break under default-deny.
 3. Allows each service port in `PORT_TABLE` from the management CIDRs.
 4. `ufw default deny incoming` / `ufw default allow outgoing`.
 5. With `--docker-user`: backs up `/etc/ufw/after.rules` to
@@ -96,7 +96,7 @@ curl --max-time 5 http://<workstation-ip>:3000/   # must time out
 ```
 
 From a machine inside them it must answer. Also check a container-to-host path
-that previously worked (e.g. Open WebUI reaching Ollama) and the Prometheus targets.
+that previously worked (e.g. Open WebUI reaching vLLM) and the Prometheus targets.
 
 ## Rollback
 

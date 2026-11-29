@@ -101,8 +101,9 @@ docker logs open-webui | tail -50
 # behind compose profiles (#156), so a bare `up -d` on compose.inference.yml
 # starts nothing:
 curl -X POST http://localhost:8800/activate/inference-4gpu
-# (with LOADOUT_REQUIRE_AUTH=true add -H "Authorization: Bearer $LOADOUT_API_KEY";
-#  /activate needs an admin-scope key)
+# (with LOADOUT_REQUIRE_AUTH=true add -H "Authorization: Bearer $LOADOUT_API_KEY"
+#  (-H "X-API-Key: ..." works too) to every /activate and /stop call below; the key
+#  must not be read-only, i.e. scope `admin`)
 ```
 
 ---
@@ -205,10 +206,12 @@ for i in range(torch.cuda.device_count()):
 
 **Nuclear option (if NVLink completely broken):**
 ```bash
-# Disable NVLink, use PCIe P2P instead (much slower)
-export NCCL_P2P_LEVEL=PIX  # Instead of NVL
-# Set it in the service's environment in docker/compose.inference.yml (an
-# `export` in your shell does not reach containers), then:
+# Disable NVLink, use PCIe P2P instead (much slower).
+# The compose files already set `NCCL_P2P_LEVEL=NVL` in each GPU service's
+# environment (docker/compose.inference.yml, and docker/compose.training.yml for
+# axolotl and unsloth). Change that existing line from NVL to PIX for the
+# service(s) in the active profile (an `export` in your shell does not reach
+# containers), then re-activate the loadout:
 curl -X POST http://localhost:8800/stop
 curl -X POST http://localhost:8800/activate/<active-profile>
 ```
@@ -763,7 +766,12 @@ cat /tmp/health.txt
 
 # 3. Stop everything (one compose project per file, so one `down` per stack;
 #    --profile '*' includes the profiled GPU services). Stack names are the
-#    compose.<stack>.yml files, the systemd unit stops them all in this order:
+#    compose.<stack>.yml files, the systemd unit stops them all in this order.
+#    THIS IS A FULL OUTAGE: it also stops loadout-manager (8800), Caddy and
+#    Authentik, so every `curl localhost:8800` below fails until it is back.
+#    Bring everything back with `bash scripts/start-all.sh` (it re-activates the
+#    loadout that was active), or just the manager with
+#    `docker compose -f docker/compose.loadout.yml up -d`.
 for stack in webui agentic codegen voice training studio inference loadout caddy auth monitoring storage; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
 done
@@ -773,7 +781,8 @@ docker logs <failing-service> > /tmp/logs.txt
 cat /tmp/logs.txt
 
 # 5. Try to restart just the failing service (a GPU service: re-activate its
-#    loadout instead, curl -X POST http://localhost:8800/activate/<profile>)
+#    loadout instead, curl -X POST http://localhost:8800/activate/<profile>;
+#    start loadout-manager first if step 3 stopped it)
 docker compose -f docker/compose.<tier>.yml up -d <service>
 
 # 6. If that fails, restart the entire tier (GPU tiers: inference, training,

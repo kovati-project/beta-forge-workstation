@@ -207,8 +207,12 @@ curl http://localhost:8800/status
 ```
 
 The API controls Docker on the host. Turn on `LOADOUT_REQUIRE_AUTH=true` and
-create an API key (then add `-H "X-API-Key: nk_..."` to the writes above; `/activate`
-needs a key with scope `admin`, the default UI scope is read-only); see
+create an API key (then add `-H "Authorization: Bearer nk_..."` to the writes above;
+`-H "X-API-Key: nk_..."` is accepted too). `/activate` and `/stop` are ordinary operator
+writes: any signed-in Authentik user may call them, but a read-only-scoped API key (any
+scope other than `admin`, which includes the UI's default selection) gets 403. Use an
+`admin`-scope (or legacy unscoped) key. Admin-only routes are `/loadouts` writes,
+`/api/keys`, `/api/config` and similar. See
 [docs/security-api-access.md](docs/security-api-access.md) for the lockout-safe
 steps, roles and CSRF rules.
 
