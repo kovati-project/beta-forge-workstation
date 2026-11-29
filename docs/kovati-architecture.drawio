@@ -82,7 +82,7 @@
         <mxCell id="50" parent="1" style="swimlane;fontStyle=1;fontSize=10;fillColor=#e1d5e7;strokeColor=#9673a6;strokeWidth=2;startSize=25;rounded=1;" value="VOICE I/O" vertex="1">
           <mxGeometry height="300" width="290" x="1000" y="415" as="geometry" />
         </mxCell>
-        <mxCell id="51" parent="50" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;" value="&lt;b&gt;Whisper&lt;/b&gt;&lt;br&gt;Speech-to-Text (STT)&lt;br&gt;faster-whisper large-v3&lt;br&gt;:9099 · GPU[0]" vertex="1">
+        <mxCell id="51" parent="50" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;" value="&lt;b&gt;Whisper&lt;/b&gt;&lt;br&gt;Speech-to-Text (STT)&lt;br&gt;faster-whisper large-v3&lt;br&gt;:9099 · GPU[2]" vertex="1">
           <mxGeometry height="80" width="260" x="15" y="33" as="geometry" />
         </mxCell>
         <mxCell id="52" parent="50" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=10;" value="&lt;b&gt;Piper&lt;/b&gt;&lt;br&gt;Text-to-Speech (TTS)&lt;br&gt;en_US-lessac-high&lt;br&gt;:5000 · CPU" vertex="1">

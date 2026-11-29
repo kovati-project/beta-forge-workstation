@@ -176,7 +176,7 @@ that model family; check them before pointing `large` elsewhere.
 bash scripts/update-system.sh driver latest
 ```
 
-This stops GPU services, upgrades the driver, and reboots. After reboot: `bash scripts/start-all.sh`.
+This stops GPU services, upgrades the driver, and reboots. It aborts before installing anything if the GPU services cannot be confirmed stopped (a refused or failed `/stop`, a failed `compose down`, or a process still on a GPU); add `--force` to install anyway. If the loadout manager enforces auth, set `LOADOUT_API_KEY` (environment or `docker/.env`). After reboot: `bash scripts/start-all.sh`.
 
 ### Check for available updates
 
@@ -214,7 +214,26 @@ bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMS
 bash scripts/backup.sh configs     # configs only (fast)
 ```
 
-Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically.
+Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
+
+Sources that are not present (for example Dify when it is not deployed) are listed as `SKIPPED`
+in the run's `MANIFEST.txt`; a skip never fails the run. A volume whose name matches several
+leftover volumes with none mounted by a container (typical after `docker compose down` with a
+duplicate from an older project name) is a **failure** for everything except regenerable
+Prometheus and Grafana data: the live volume cannot be identified, so the run is marked FAILED,
+retention is skipped and the log names the volume. Start the stack or remove the stale volume
+and re-run. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
+the `models` bucket (weights are not part of `all`). Dify's database gets a logical dump
+(`dify-db-dump.sql.gz`) next to its volume copy, like the other Postgres instances.
+
+**Backups contain secrets and must be stored accordingly.** `docker/.env` (Authentik secret key,
+database passwords, API keys) is copied to `docker-env` in every run, and the n8n, Authentik
+and database archives hold credentials too. Run directories are created mode 700 and every file
+inside mode 600 (whatever the umask or the mode of `/data/backups`); `docker-env` is not
+uploaded to MinIO, the other archives are. Keep `/data/backups` on a disk only the owner can
+read, encrypt any copy that leaves the host, and do not put a run in a shared location, a
+ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO copies under
+`local/backups/` are pruned with the same 30-day retention as local runs.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
