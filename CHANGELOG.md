@@ -14,15 +14,24 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 - JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: `compose.training.yml` now requires it (`${JUPYTER_TOKEN:?...}`). `init-secrets.sh` already generated it on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value. `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step first.
 
+### Added
+
+- Monitor: GPU usage history (#198). New `GET /api/metrics/gpu/history?range=1h|4h|8h|12h|24h` and `GET /api/metrics/system/history` read utilisation, VRAM, temperature and power per GPU, and CPU, RAM and storage, from Prometheus (`query_range`, at most 289 points per series), so history exists for times the page was closed and survives a loadout-manager restart. Both need credentials when API enforcement is on, and answer `{"available": false, "reason": ...}` when Prometheus is unreachable or has no data. The graphs are plain SVG with the alert thresholds as reference lines (temperature 83/90 °C, the 230 W power limit). Host check: the PromQL has only been exercised against a stub (see the PR).
+
 ### Changed
 
+- Monitor page layout (#198): tabs Overview (Hotspots, Resource history with a 1h/4h/8h/12h/24h selector that is remembered across reloads, and live Monitors tiles), Alerts (active alerts in full plus history), Logs and Traces. The tab is in the URL (`#/monitor/logs`). The active-alerts banner is a one-line summary that links to the Alerts tab.
+- `GET /api/metrics/gpu` no longer returns `vram_history` (the 30-minute in-memory VRAM sparkline, only filled while the page was open); use `/api/metrics/gpu/history`. `GET /api/metrics/system` now also returns `cpu_cores`, the per-core load for the CPU heatmap.
 - UI: a loadout switch that stopped whisper-stt for its VRAM now shows a notice on the Dashboard's active-loadout card and the Loadout page (`/status` `whisper`: stopped, restarted, or left stopped, with GPU and amount). A switch that stops whisper and then fails or aborts now reports `left_stopped` ("the switch failed, so whisper was not restarted") instead of staying at `stopped`.
 - UI: the Monitor page has an "Alert Channels" panel: which email/webhook channels are configured (settings only, no secrets), the last delivery result, and a "Send test" button. Read-only; the channels stay configured in `docker/.env`.
 - UI: a backup run that skipped items (a source not present, a database container not running) is shown as "completed with N skipped" with the list, not as plain success, on the Backups page and the Resources storage tab. `/api/backup/history` runs carry a new `skipped` list and `/api/backup/config` `last_backup` gains `skipped` and `failed`; `status` is unchanged.
 - UI: the setup wizard's network step shows the server's error (for example a 400 for a bad jumpbox IP) instead of staying silently on the form. Deleting a dataset file or vector collection and re-embedding show the server's `detail` instead of a fixed message.
+- `GET /api/metrics/containers` now returns `{"available": true, "containers": [...]}` (or `{"available": false, "reason": ...}` when Prometheus cannot be queried) instead of a bare list. `cpu_percent` comes from cAdvisor, `restarts` and `oom_killed` from Docker, and each is `null` when its source did not answer; they used to be hard-coded `0`, `0` and `false`. The Monitor container table shows a dash for `null`.
 
 ### Fixed
 
+- Monitor: the severity tags in Alert History were empty, and the CPU heatmap and RAM bars read fields the API never returned. The top bar said "Dashboard" on `#/monitor/<tab>`.
+- Storage page: the partition and hardware usage bars always rendered at 0% (they passed `value` to a component that takes `pct`).
 - The setup wizard's completion flag is now `/data/loadout-manager/.kovati-setup-complete`, the directory compose persists (as the reset marker already was in #166). `/data` itself is not mounted, so the old flag at `/data/.kovati-setup-complete` was lost whenever loadout-manager was recreated and the wizard came back. From this version on the flag survives recreates. The old path is still read and copied to the new one if it is found, but on the first update the old flag is already gone with the old container, so the host-derived status applies (all generated secrets in `docker/.env` plus a persisted profile); a host that finished the wizard but never activated a profile may see the wizard once. A wizard reset removes both paths. `GET /api/setup/status` `flag_path` shows the new path.
 
 ### Documentation
