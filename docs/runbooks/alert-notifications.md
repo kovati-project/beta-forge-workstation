@@ -1,89 +1,148 @@
-# Alert notifications (Alertmanager external channel)
+# Alert notifications (email, webhook, API)
 
 By default alerts go nowhere outside the box. Every Alertmanager receiver posts
 to the Loadout Manager webhook (`/api/alerts/webhook`), which records firing and
-resolved alerts in the alert history and activity feed on the Monitor page. The
-receiver is still named `log-only`. Nobody is paged.
+resolved alerts in the alert history and activity feed on the Monitor page.
+Nobody is paged.
 
-This runbook enables an optional second destination: any HTTP endpoint that
-accepts a webhook POST, e.g. [ntfy](https://ntfy.sh) for phone push. The repo
-does not pick a channel or a server; that is your decision (see "Decisions").
+Three ways to get alerts out, all opt-in, none enabled by default:
 
-## Enable
+| Channel | Direction | What it is |
+|---|---|---|
+| Email | push | SMTP mail to one or more addresses |
+| Webhook | push | an HTTP POST to a URL you choose, optionally with a bearer token or basic auth (ntfy, a chat bridge, your own endpoint) |
+| API | pull | `GET /api/alerts` returns the currently firing alerts, authenticated with a workstation API key |
 
-1. Choose the endpoint. For ntfy that is `https://<server>/<topic>`. The topic
-   name is the only access control on a public ntfy server, so use a long random
-   one (`openssl rand -hex 16`) and treat the whole URL as a secret.
-2. Put it in `docker/.env`:
-
-   ```
-   ALERTMANAGER_EXTERNAL_WEBHOOK_URL=https://ntfy.example.org/kovati-3f9c...
-   ```
-
-3. Recreate Alertmanager (a plain `restart` also works; `/-/reload` does not,
-   see "How it works"):
-
-   ```bash
-   docker compose -f docker/compose.monitoring.yml up -d --force-recreate alertmanager
-   docker logs alertmanager 2>&1 | grep alertmanager-start
-   # alertmanager-start: external webhook receiver enabled
-   ```
-
-4. Send a test alert (warning goes out, `info` does not):
-
-   ```bash
-   docker exec alertmanager amtool alert add TestExternal severity=warning component=test \
-     --annotation=summary=test --alertmanager.url=http://127.0.0.1:9093
-   ```
-
-   It is delivered after `group_wait` (30 s). Subscribe to the topic in the ntfy
-   app first.
-
-## Disable
-
-Empty the variable (or remove the line) and recreate Alertmanager. The log says
-`ALERTMANAGER_EXTERNAL_WEBHOOK_URL unset, log-only`.
-
-## What gets sent
-
-- Severity `warning` and `critical`. `info` (GPUPressure) stays in-app only.
-- It is **in addition to** the in-app receivers (`continue: true`), never
-  instead of them, so the Monitor page history is complete either way.
-- Resolved notifications are sent too (`send_resolved: true`).
-- The body is Alertmanager's raw webhook JSON. ntfy shows that JSON as the
-  message text; it works, but it is not pretty. ntfy can template webhook
-  payloads into a title and body (see ntfy's "message templating" docs); append
-  its parameters to the URL in `.env`. That formatting is not set up or tested
-  here.
-- Repeats follow the existing route settings (`repeat_interval` 1 h for critical
-  GPU alerts, 2 h for other critical, 4 h default).
+"API call" was read as both: the authenticated outbound HTTP call is the
+webhook channel with an auth header, and pulling current alerts over the
+workstation's own API is `GET /api/alerts`. If you meant something else (for
+example a specific vendor API), say so; the webhook channel is the place to add
+it.
 
 ## How it works
 
-Alertmanager cannot read environment variables in its config or include a
-receiver conditionally. `configs/prometheus/alertmanager-start.sh` (the
-container entrypoint) therefore:
+Alertmanager keeps deciding grouping, repeats and resolves exactly as in
+`configs/prometheus/alertmanager.yml` and sends each notification to
+loadout-manager. loadout-manager records it, then forwards it to the enabled
+channels (`loadout-manager/api/notify.py`), so there is one notification per
+Alertmanager notification, never instead of the in-app history.
 
-- with a valid `http://` or `https://` URL: writes it to a `0600` file and uses
-  `alertmanager.yml` as-is. The `external` receiver reads the URL from that file
-  (`url_file`), so the secret is never in a committed file or in the process
-  arguments;
-- otherwise (unset, empty, or not an http(s) URL; the last also logs a warning):
-  deletes the lines between `# >>> external-receiver` and `# <<< external-receiver`
-  in `alertmanager.yml`, leaving the log-only configuration.
+Forwarding lives in loadout-manager, not in `alertmanager.yml`, because
+Alertmanager cannot read environment variables, and templating its config at
+container start would conflict with `PATCH /api/operations/alert-routing`
+(which rewrites that file). `alertmanager.yml` stays static and editable.
 
-The rendered copy is `/tmp/alertmanager.yml` inside the container. Edit
-`configs/prometheus/alertmanager.yml` and recreate the container; reloading only
-re-reads the rendered copy.
+Sending runs in the background and cannot fail the Alertmanager webhook call. A
+failed delivery is retried up to 3 times for transient errors (5xx, 429,
+connection problems) and not at all for permanent ones (401, 403, 404,
+rejected SMTP login). The final failure is logged as an `alert_notify` event in
+the Monitor page activity feed, and shown by `GET /api/alerts/channels`.
+Secrets, URLs and server messages are never logged or returned: only the
+exception class and the HTTP/SMTP status code.
 
-## Decisions for the operator
+What is sent: warning and critical alerts (`ALERT_NOTIFY_MIN_SEVERITY`, default
+`warning`; `info` such as GPUPressure stays in-app) and resolved notifications
+(`ALERT_NOTIFY_RESOLVED`, default `true`). Repeats follow the route settings in
+`alertmanager.yml` (`repeat_interval` 1 h critical GPU, 2 h other critical, 4 h
+default).
 
-- Which channel and server (self-hosted ntfy, ntfy.sh, a Slack-compatible
-  bridge). Anything that accepts a JSON POST works through this variable. Slack,
-  email and others need their own receiver block (an example is at the bottom of
-  `alertmanager.yml`).
-- Which severities leave the box. The route in `alertmanager.yml` is
-  `severity =~ "warning|critical"`; narrow it to `critical` for fewer pushes.
-- ntfy authentication if the server needs a login: Alertmanager's webhook
-  `http_config` can carry credentials, but this setup does not wire it; a
-  `https://user:password@host/topic` URL is the untested shortcut.
+## Configure
+
+Put settings in `docker/.env` (never committed; `docker/.env.example` lists every
+variable), then recreate loadout-manager so it sees them:
+
+```bash
+docker compose -f docker/compose.loadout.yml up -d loadout-manager
+```
+
+Any secret can instead be a file: set `<NAME>_FILE` to a path as seen inside the
+container (`/data/loadout-manager/` is mounted from the host) and the file wins
+over `<NAME>`. If a `_FILE` path is set but unreadable, the channel is reported
+as not configured and nothing is sent; it never falls back to sending without
+the credential.
+
+### Webhook
+
+```
+ALERT_WEBHOOK_URL=https://ntfy.example.org/kovati-3f9c...   # a secret
+ALERT_WEBHOOK_BEARER_TOKEN=tk_...                           # optional
+# or
+ALERT_WEBHOOK_BASIC_USER=ops
+ALERT_WEBHOOK_BASIC_PASSWORD=...
+ALERT_WEBHOOK_FORMAT=text                                   # optional: json (default) | text
+```
+
+- `json` posts Alertmanager's webhook JSON (version 4) with only the alerts that
+  passed the filters. Use it for your own endpoint.
+- `text` posts one plain-text line per alert with `Title` and `Priority`
+  headers (5 for critical, 3 for warning), which is what ntfy turns into a
+  proper phone notification.
+- Bearer and basic auth are mutually exclusive; setting both disables the
+  channel with an error. Credentials over plain `http://` are sent but logged
+  as a warning; prefer https.
+- Redirects are not followed.
+
+### Email
+
+```
+ALERT_EMAIL_TO=me@example.org,oncall@example.org
+ALERT_SMTP_HOST=smtp.example.org
+ALERT_SMTP_PORT=587                  # default 587 (starttls) or 465 (ssl)
+ALERT_SMTP_SECURITY=starttls         # starttls (default) | ssl | none
+ALERT_SMTP_USER=alerts@example.org
+ALERT_SMTP_PASSWORD=...              # or ALERT_SMTP_PASSWORD_FILE
+ALERT_EMAIL_FROM=alerts@example.org  # default: the SMTP user
+```
+
+`ALERT_EMAIL_TO` and `ALERT_SMTP_HOST` must both be set. User and password go
+together. Login is refused with `ALERT_SMTP_SECURITY=none`; use starttls or ssl.
+One mail is sent per notification, with the alert names in the subject.
+
+### API (pull)
+
+`GET /api/alerts` returns the currently firing alerts, asked of Alertmanager
+(active, not silenced, not inhibited), falling back to the last alerts the webhook
+recorded if Alertmanager is unreachable. It is protected like the other
+sensitive reads when `LOADOUT_REQUIRE_AUTH=true`:
+
+```bash
+curl -s -H "Authorization: Bearer nk_..." http://<host>:8800/api/alerts
+```
+
+`GET /api/alerts/history` is the 7-day record. Create keys in Settings (API keys)
+or `POST /api/keys/generate`. The Alertmanager webhook itself stays open because
+Alertmanager cannot present a key.
+
+## Check it works
+
+```bash
+# which channels are on, how the last delivery went (no secrets in the answer)
+curl -s -H "Authorization: Bearer nk_..." http://<host>:8800/api/alerts/channels
+# send a test message to every enabled channel (one attempt, result returned)
+curl -s -X POST -H "Authorization: Bearer nk_..." http://<host>:8800/api/alerts/channels/test
+```
+
+The test ignores the severity filter. It returns 409 when nothing is configured.
+Without enforcement (the default) omit the header. To exercise the whole chain
+from Prometheus's side, fire a test alert and wait for `group_wait` (30 s):
+
+```bash
+docker exec alertmanager amtool alert add TestExternal severity=warning component=test \
+  --annotation=summary=test --alertmanager.url=http://127.0.0.1:9093
+```
+
+## Disable
+
+Empty the variables (or delete the lines) and recreate loadout-manager.
+`GET /api/alerts/channels` then reports both channels as disabled.
+
+## Notes and limits
+
+- Forwarding runs inside loadout-manager. While it is down, Alertmanager's
+  webhook calls fail and are retried by Alertmanager, but nothing is sent off the
+  box until it is back. This is not an independent paging path.
+- Delivery is tested here against stubbed SMTP and HTTP, not a real mail server
+  or ntfy. Run the test endpoint once after configuring.
+- Which channel and server to use (self-hosted ntfy, ntfy.sh, a chat bridge,
+  your SMTP relay) is your decision; the repo ships none.
+- Narrow what leaves the box with `ALERT_NOTIFY_MIN_SEVERITY=critical`.

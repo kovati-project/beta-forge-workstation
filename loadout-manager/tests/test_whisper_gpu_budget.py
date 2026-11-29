@@ -89,12 +89,12 @@ def _free_gb(profile, gpu):
     return CARD_GB * (1 - used)
 
 
-@pytest.mark.parametrize("profile", ["inference-4gpu", "inference-huihui-4gpu"])
+@pytest.mark.parametrize("profile", ["inference-4gpu", "inference-huihui-4gpu", "inference-huihui-fp8-dual"])
 def test_default_gpu_has_room_for_whisper_under_the_main_profiles(profile):
     assert _free_gb(profile, DEFAULT) >= WHISPER_GB
 
 
-@pytest.mark.parametrize("profile", ["inference-pair-a", "inference-huihui-4gpu"])
+@pytest.mark.parametrize("profile", ["inference-pair-a", "inference-huihui-fp8-dual"])
 def test_old_default_gpu0_did_not_fit_under_the_0_92_pair(profile):
     # The finding: the card under a 0.92 vLLM leaves ~1.9 GB, less than whisper needs.
     free = _free_gb(profile, "0")

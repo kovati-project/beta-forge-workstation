@@ -89,6 +89,9 @@ def test_off_values(access, monkeypatch, value):
     ("GET", "/api/config"),
     ("GET", "/api/backup/list"),
     ("GET", "/api/admin/anything"),
+    ("GET", "/api/alerts"),
+    ("GET", "/api/alerts/history"),
+    ("GET", "/api/alerts/channels"),
 ])
 def test_on_no_credentials_401(lm, enforce, method, path):
     r = _client(lm, LAN_IP).request(method, path)

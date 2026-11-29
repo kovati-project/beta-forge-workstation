@@ -43,13 +43,14 @@ services:
       # Free VRAM per GPU by profile (24 GB cards):
       #     profile              GPU0   GPU1   GPU2   GPU3
       #     inference-4gpu (.82)  4.3    2.4    4.3    4.3   (GPU1 also has embed)
-      #     inference-huihui-4gpu 1.9    1.9    3.8    1.9
+      #     inference-huihui-4gpu 4.3    2.4    4.3    4.3   (bf16 at .82, like 4gpu)
+      #     inference-huihui-fp8-dual 1.9 1.9    3.8    1.9   (Coder pair A .92, base pair B .84)
       #     inference-pair-a      1.9    free   free   1.9
       #     inference-pair-b      free   1.9    1.9    free
       #     dual-stack            1.9    1.9    1.9    1.9
       #     image-studio          comfy  1.9    1.9    free
-      # GPU 2 is the only card with room for whisper in both the default and
-      # the huihui profile. With pair-b, dual-stack or image-studio running,
+      # GPU 2 is the only card with room for whisper in the default and in
+      # every huihui profile (bf16 and FP8). With pair-b, dual-stack or image-studio running,
       # set WHISPER_GPU to a GPU outside the 0.92 pair (0 or 3 for pair-b),
       # then `docker compose -f compose.voice.yml up -d whisper` and recreate
       # loadout-manager. dual-stack has no such GPU (see docker/.env.example).
