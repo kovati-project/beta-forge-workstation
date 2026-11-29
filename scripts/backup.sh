@@ -4,10 +4,14 @@
 # Backs up critical Docker volumes and configurations
 # Usage: bash scripts/backup.sh [all|volumes|configs|models]
 #
-# Exit codes: 0 = everything requested was backed up (or skipped because the
-#                 source does not exist, or is regenerable data whose volume
-#                 is ambiguous; skips are listed in the summary and the
-#                 manifest, and are never a failure)
+# Exit codes: 0 = everything requested was backed up (or skipped because an
+#                 OPTIONAL source does not exist, or is regenerable data whose
+#                 volume is ambiguous; skips are listed in the summary and the
+#                 manifest, and are never a failure). A CORE data volume
+#                 (open-webui-data, label-studio-data, postgres-data,
+#                 qdrant-data) that does not exist at all is a failure, not a
+#                 skip: a renamed or deleted volume must not make the nightly
+#                 run look green with that data missing.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -308,12 +312,14 @@ tar_in_container() {
 }
 
 # Function to backup Docker volume. The optional third argument "optional"
-# marks regenerable data (metrics, dashboards): when several leftover volumes
-# match and none is mounted, such a source is SKIPPED. For everything else that
-# state is a FAILURE: the live volume cannot be identified (typically after a
-# `docker compose down` with a duplicate left from an older project name), so
-# the run must not report success for a backup that is missing e.g. the
-# vector DB.
+# marks data that may legitimately not exist or can be regenerated (metrics,
+# dashboards, Dify, which is not always deployed). Such a source is SKIPPED when
+# no volume matches at all, or when several leftover volumes match and none is
+# mounted. For everything else ("core") both states are a FAILURE: the volume is
+# gone (renamed, removed, never created) or the live one cannot be identified
+# (typically after a `docker compose down` with a duplicate left from an older
+# project name), so the run must not report success for a backup that is missing
+# e.g. the vector DB.
 backup_volume() {
     local vol=$1
     local name=$2
@@ -322,8 +328,13 @@ backup_volume() {
 
     resolved=$(resolve_volume "$vol") || rc=$?
     if [ "$rc" -eq 1 ]; then
-        log_warn "Volume not found: $vol (skipping)"
-        SKIPPED+=("SKIPPED $name: volume not found")
+        if [ "$kind" = "optional" ]; then
+            log_warn "Volume not found: $vol (skipping)"
+            SKIPPED+=("SKIPPED $name: volume not found")
+        else
+            log_error "Core volume not found: $vol, so $name is NOT backed up. Was it renamed or removed? Check: docker volume ls | grep $vol"
+            FAILED+=("$name")
+        fi
         return 0
     elif [ "$rc" -eq 3 ]; then
         if [ "$kind" = "optional" ]; then
@@ -429,7 +440,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
             fi
         done
     else
-        # Application data
+        # Application data. Volumes without the "optional" marker are core: absent = FAILED.
         backup_volume "open-webui-data" "open-webui"
         backup_volume "label-studio-data" "label-studio"
         # Bind mounts, not Docker volumes (docker/compose.agentic.yml, compose.auth.yml)
@@ -459,8 +470,8 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # Like the other Postgres instances, the data directory copy is backed up
         # next to a logical dump: a tar of a live data directory is not guaranteed
         # to be restorable on its own.
-        backup_volume "dify-db-data" "dify-db"
-        backup_volume "dify-storage" "dify-storage"
+        backup_volume "dify-db-data" "dify-db" optional
+        backup_volume "dify-storage" "dify-storage" optional
         backup_postgres "postgres" "admin" "postgres-dump"
         backup_postgres "dify-db" "dify" "dify-db-dump"
         backup_postgres "authentik-postgres" "authentik" "authentik-db-dump"

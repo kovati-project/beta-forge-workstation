@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- `backup.sh`: a core Docker volume (`open-webui-data`, `label-studio-data`, `postgres-data`, `qdrant-data`) that does not exist at all now fails the run (FAILED in the manifest, exit 1, retention skipped) instead of being SKIPPED. Dify, Prometheus and Grafana volumes stay optional. A host that does not run Label Studio will see this failure; create the volume or tell us to make it optional.
+
 ## [0.2.0] - 2026-11-29
 
 First tagged release. It is the result of the functional review and fix sweep
