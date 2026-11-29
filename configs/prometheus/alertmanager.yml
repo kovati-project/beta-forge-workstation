@@ -1,6 +1,9 @@
 # AlertManager configuration for AI Workstation
 # Receives firing alerts from Prometheus and routes them to receivers.
-# Reload after editing: POST http://localhost:9093/-/reload
+# The container starts through alertmanager-start.sh, which renders this file
+# to /tmp/alertmanager.yml, so edits need `docker compose -f docker/compose.monitoring.yml
+# up -d --force-recreate alertmanager` (or `restart`); /-/reload re-reads only the
+# rendered copy.
 
 global:
   resolve_timeout: 5m
@@ -24,6 +27,19 @@ route:
   repeat_interval: 4h
 
   routes:
+    # Optional external channel: every warning and critical alert is ALSO sent to
+    # the `external` receiver (continue: true, so the routes below still apply and
+    # the in-app history stays complete). info (e.g. GPUPressure) stays in-app.
+    # alertmanager-start.sh deletes everything between the two markers, here and
+    # in `receivers`, unless ALERTMANAGER_EXTERNAL_WEBHOOK_URL is set in
+    # docker/.env, so with it unset behaviour is exactly the log-only default.
+    # >>> external-receiver
+    - matchers:
+        - severity =~ "warning|critical"
+      receiver: external
+      continue: true
+    # <<< external-receiver
+
     # Critical GPU/hardware alerts → high-priority receiver
     - matchers:
         - severity = critical
@@ -45,13 +61,13 @@ route:
 
 # Notification channel
 # ────────────────────
-# Default: the in-app channel. Every receiver posts to the Loadout Manager
+# Default: the in-app channel (log-only). Every receiver posts to the Loadout Manager
 # webhook (loadout-manager:8800, container name on the shared ai-workstation
 # network), which records firing and resolved alerts in the alert history and
 # activity feed shown on the Monitor page. For a single-user box that is the
 # whole notification path: check the dashboard. If you want alerts to reach you
 # off the box, add an external channel to the receivers below (example at the
-# bottom of this file).
+# bottom of this file) or set ALERTMANAGER_EXTERNAL_WEBHOOK_URL (below).
 receivers:
   # Fallback for unmatched alerts
   - name: log-only
@@ -75,19 +91,21 @@ receivers:
     webhook_configs:
       - *in_app
 
-# Example external channel (ntfy push to a phone). Alertmanager does not expand
-# environment variables, so put the topic URL in directly. Add it as a second
-# webhook_configs entry on any receiver above, e.g. critical-gpu:
-#
-#   - name: critical-gpu
-#     webhook_configs:
-#       - *in_app
-#       # Posts the raw Alertmanager JSON to the topic; use ntfy's message
-#       # templating (see its docs) for a readable title/body.
-#       - url: https://ntfy.sh/<your-private-topic>
-#         send_resolved: true
-#
-# Example Slack receiver (incoming-webhook URL pasted in, not ${...}):
+  # Optional external channel, enabled by ALERTMANAGER_EXTERNAL_WEBHOOK_URL in
+  # docker/.env (docs/runbooks/alert-notifications.md). The URL is read from a
+  # file (url_file) that alertmanager-start.sh writes at container start: it is
+  # a secret (an ntfy topic name is the only access control) and Alertmanager
+  # does not expand ${...}. Posts the raw Alertmanager webhook JSON.
+  # >>> external-receiver
+  - name: external
+    webhook_configs:
+      - url_file: /tmp/external-webhook-url
+        send_resolved: true
+  # <<< external-receiver
+
+# Other channels (Slack, email, ...): not wired up. Alertmanager does not expand
+# environment variables, so a Slack incoming-webhook URL would have to be pasted
+# into this file (use api_url_file for a secret). Example:
 #   slack_configs:
 #     - api_url: https://hooks.slack.com/services/XXX/YYY/ZZZ
 #       channel: '#ai-workstation-alerts'

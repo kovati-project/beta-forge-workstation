@@ -35,6 +35,7 @@ jobs:
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-verify-drivers.sh
+      - run: bash scripts/tests/test-alertmanager-start.sh
 
   promtool:
     name: prometheus alert rules (promtool)
@@ -46,6 +47,17 @@ jobs:
           docker run --rm --entrypoint sh -v "$PWD/configs/prometheus:/work:ro" \
             prom/prometheus:v3.15.0 -c \
             'promtool check rules /work/alerts.yml && promtool test rules /work/tests/alerts_test.yml'
+      # alertmanager-start.sh renders alertmanager.yml with or without the optional
+      # external receiver; both renderings must pass the real amtool. The URL file
+      # path is only read when a notification is sent, so no file is needed here.
+      - name: check alertmanager config (amtool, both renderings)
+        run: |
+          mkdir -p "$RUNNER_TEMP/am"
+          sed '/# >>> external-receiver/,/# <<< external-receiver/d' configs/prometheus/alertmanager.yml > "$RUNNER_TEMP/am/log-only.yml"
+          cp configs/prometheus/alertmanager.yml "$RUNNER_TEMP/am/external.yml"
+          docker run --rm --entrypoint sh -v "$RUNNER_TEMP/am:/work:ro" \
+            prom/alertmanager:v0.28.1 -c \
+            'amtool check-config /work/log-only.yml && amtool check-config /work/external.yml'
 
   ui:
     name: ui (vite build)

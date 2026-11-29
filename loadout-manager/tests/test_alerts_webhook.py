@@ -172,7 +172,14 @@ def test_every_receiver_posts_to_the_webhook_with_send_resolved():
     receivers = {r["name"]: r for r in cfg["receivers"]}
     routed = {cfg["route"]["receiver"]} | {r["receiver"] for r in cfg["route"]["routes"]}
     assert routed <= receivers.keys()
-    for name in routed:
+    # The optional external channel (alertmanager-start.sh drops it unless
+    # ALERTMANAGER_EXTERNAL_WEBHOOK_URL is set) is in addition to the in-app
+    # receivers: its route must continue so the alert still reaches one of them.
+    # tests/test_alertmanager_receiver.py covers it.
+    for route in cfg["route"]["routes"]:
+        if route["receiver"] == "external":
+            assert route.get("continue") is True
+    for name in routed - {"external"}:
         hooks = receivers[name].get("webhook_configs", [])
         assert any(h["url"] == "http://loadout-manager:8800/api/alerts/webhook"
                    and h.get("send_resolved") is True for h in hooks), name

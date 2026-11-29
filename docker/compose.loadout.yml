@@ -58,6 +58,9 @@ services:
       # ai-workstation (where compose.voice.yml runs), so it reaches the voice
       # services by container name and container port, like #87 does for Qdrant etc.
       - WHISPER_URL=http://whisper:8000
+      # GPU the whisper container is pinned to (compose.voice.yml); only used to
+      # report whisper-stt's GPU. Must equal the value compose.voice.yml sees.
+      - WHISPER_GPU=${WHISPER_GPU:-2}
       - PIPER_URL=http://piper-openai:8000
       # MCP servers (compose.agentic.yml) are on the ai-workstation network;
       # reach them through their published ports on the host.
