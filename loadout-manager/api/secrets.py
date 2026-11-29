@@ -72,22 +72,28 @@ async def _set_role_password(container: str, user: str, db: str, role: str, valu
         stdin=sql)
 
 
-def _compose(compose_file: str) -> List[str]:
+def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
+    """`docker compose` prefix for one compose file. ``profile`` is for services
+    that sit behind a compose profile (config.SERVICE_PROFILES)."""
     cmd = ["docker", "compose", "--ansi", "never"]
     if HOST_COMPOSE_DIR:
         cmd += ["--project-directory", HOST_COMPOSE_DIR]
-    return cmd + ["--env-file", str(ENV_FILE), "-f", str(COMPOSE_DIR / compose_file)]
+    cmd += ["--env-file", str(ENV_FILE)]
+    if profile:
+        cmd += ["--profile", profile]
+    return cmd + ["-f", str(COMPOSE_DIR / compose_file)]
 
 
-async def _recreate_if_running(compose_file: str, service: str) -> Dict:
+async def _recreate_if_running(compose_file: str, service: str,
+                               profile: Optional[str] = None) -> Dict:
     """Recreate a running consumer so it picks up the new value. A stopped one is
     left stopped; it reads the new value whenever it is next started."""
-    rc, out = await _run(_compose(compose_file) + ["ps", "-q", "--status", "running", service])
+    rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
         return {"service": service, "status": "error", "detail": out[-500:]}
     if not out:
         return {"service": service, "status": "not running"}
-    rc, out = await _run(_compose(compose_file) + ["up", "-d", "--no-deps", "--force-recreate", service])
+    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service])
     if rc != 0:
         logger.error("recreate %s failed: %s", service, out[-500:])
         return {"service": service, "status": "error", "detail": out[-500:]}
