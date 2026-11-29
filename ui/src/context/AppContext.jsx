@@ -9,6 +9,7 @@ const initialState = {
   switching: false,          // bool — drives 1s polling mode
   lastSwitched: null,        // epoch float
   runningServices: [],       // string[]
+  lastError: null,           // string | null — /status last_error (failed switch/stop)
   gpus: [],                  // GPU status array from /status
   gpuTelemetry: null,        // { available, error } from /status; null until first poll
   switchTarget: null,        // { name, since, confirmed } for a switch this UI started
@@ -36,6 +37,7 @@ export function appReducer(state, action) {
       const lastSwitched = pick('last_switched', 'lastSwitched');
       const runningServices = pick('running_services', 'runningServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
+      const lastError = pick('last_error', 'lastError');
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
 
       // Track a switch this UI started: once /status reports it, it is
@@ -57,6 +59,7 @@ export function appReducer(state, action) {
         switching,
         switchTarget,
         lastSwitched: lastSwitched !== undefined ? lastSwitched : state.lastSwitched,
+        lastError: lastError !== undefined ? lastError : state.lastError,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,

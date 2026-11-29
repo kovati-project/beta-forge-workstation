@@ -26,7 +26,9 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
     docker/.env is a single-file bind mount, and a rename would replace the
     inode and detach it from the host file.
     """
-    content = path.read_text() if path.exists() else ""
+    existed = path.exists()
+    original = path.read_text() if existed else ""
+    content = original
     for key, value in values.items():
         pattern = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
         line = f"{key}={value}"
@@ -34,7 +36,20 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
             content = pattern.sub(lambda _m: line, content, count=1)
         else:
             content = (content.rstrip("\n") + "\n" if content else "") + line + "\n"
-    with open(path, "r+" if path.exists() else "w") as f:
-        f.seek(0)
-        f.write(content)
-        f.truncate()
+    try:
+        with open(path, "r+" if existed else "w") as f:
+            f.seek(0)
+            f.write(content)
+            f.truncate()
+    except Exception:
+        # A write that fails part-way (disk full) can leave the file damaged.
+        # Put the original content back, best effort, before reporting failure.
+        if existed:
+            try:
+                with open(path, "r+") as f:
+                    f.seek(0)
+                    f.write(original)
+                    f.truncate()
+            except Exception:
+                pass
+        raise

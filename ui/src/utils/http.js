@@ -26,7 +26,7 @@ export function withCsrfHeader(originalFetch, base = window.location.href) {
     let sameOrigin = false;
     try {
       sameOrigin = new URL(url, base).origin === new URL(base).origin;
-    } catch (_) { /* unparsable URL: leave it alone */ }
+    } catch { /* unparsable URL: leave it alone */ }
     if (!sameOrigin) return originalFetch(input, init);
 
     const headers = new Headers((init && init.headers) || (request && request.headers) || undefined);
