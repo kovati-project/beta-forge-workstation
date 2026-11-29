@@ -1,22 +1,42 @@
-"""Opt-in API access control (#102).
+"""API access control (#102, FR-02, FR-03).
 
-With LOADOUT_REQUIRE_AUTH=true, state-changing and sensitive requests must
-prove who sent them. A request passes when it carries either
+Two independent layers, both implemented here and applied by main.py:
 
-  * a valid API key (``Authorization: Bearer nk_...`` or ``X-API-Key: nk_...``),
-    checked with keys.verify_api_key (which also records last_used), or
-  * the Authentik forward-auth identity header (X-Authentik-Username) AND comes
-    from a trusted proxy address (LOADOUT_TRUSTED_PROXIES). Caddy sets that
-    header only after Authentik has authenticated the user; from any other
-    source it is trivially forged, so it is ignored there.
+1. CSRF / origin check (always on, see check_csrf). Every state-changing request
+   from something that looks like a browser must come from an allowed origin and
+   carry X-Requested-With (the UI sends it; a hostile page cannot add it without
+   a CORS preflight, which the CORS policy denies). curl and scripts send neither
+   Origin nor Cookie and are not affected.
 
-Protected: every POST/PUT/PATCH/DELETE, plus GET/HEAD on the sensitive prefixes
-below. Everything else (/status, /loadouts, /health, the UI, /ws) stays open,
-as do the monitoring endpoints Prometheus and Alertmanager call unattended.
+2. Authentication, when LOADOUT_REQUIRE_AUTH=true (or KOVATI_OS_MODE=appliance).
+   Protected requests must carry either
+
+     * a valid API key (``Authorization: Bearer nk_...`` or ``X-API-Key: nk_...``),
+       checked with keys.verify_api_key (which also records last_used), or
+     * the Authentik forward-auth identity header (X-Authentik-Username) AND come
+       from a trusted proxy address (LOADOUT_TRUSTED_PROXIES). Caddy sets that
+       header only after Authentik has authenticated the user; from any other
+       source it is trivially forged, so it, and X-Authentik-Groups, are ignored
+       there.
+
+   Policy is default-deny: everything is protected except the explicit allowlists
+   below (health/status/telemetry reads the dashboard polls, the built UI files,
+   the Alertmanager webhook, and the first-key bootstrap, which guards itself).
+
+   Some routes also need the admin role (requires_admin): an admin-scoped API
+   key, or an Authentik user in LOADOUT_ADMIN_GROUP. API keys carry a scope
+   (api/keys.py): ``admin`` (also what a key without a scope has) is a full
+   operator credential, every other scope is read-only: such a key gets role
+   "viewer" and is refused on any write and on every admin route (check_permissions).
+
+3. Host header allowlist (always on, see check_host): a DNS-rebinding page is
+   served from a hostname the attacker controls, so refusing unknown hostnames
+   stops it reading this API from a victim's browser.
 
 Settings are read from the process environment first, then from docker/.env
 (ENV_FILE), so the Settings page can toggle them without a recreate. The
-default is off: with the switch off this module changes nothing.
+default for LOADOUT_REQUIRE_AUTH is still off (see docs/security-api-access.md
+for why); startup logs a loud warning while it is.
 """
 
 import ipaddress
@@ -24,12 +44,14 @@ import logging
 import os
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from starlette.requests import HTTPConnection
 
 from .envfile import read_env
-from .keys import KEY_PREFIX, verify_api_key
+from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -37,25 +59,71 @@ ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
 
 REQUIRE_AUTH_SETTING = "LOADOUT_REQUIRE_AUTH"
 TRUSTED_PROXIES_SETTING = "LOADOUT_TRUSTED_PROXIES"
+ADMIN_GROUP_SETTING = "LOADOUT_ADMIN_GROUP"
+ALLOWED_ORIGINS_SETTING = "LOADOUT_ALLOWED_ORIGINS"
+WORKSTATION_HOST_SETTING = "WORKSTATION_HOST"
+ALLOWED_HOSTS_SETTING = "LOADOUT_ALLOWED_HOSTS"
 
 # Caddy and loadout-manager share the ai-loadout bridge network
 # (docker/compose.caddy.yml, docker/compose.loadout.yml). Its subnet comes from
 # Docker's default address pool, 172.16.0.0/12, unless the operator pins one.
 DEFAULT_TRUSTED_PROXIES = "172.16.0.0/12"
 
-# configs/caddy/Caddyfile.security: forward_auth ... copy_headers X-Authentik-Username
+# Authentik's built-in administrators group.
+DEFAULT_ADMIN_GROUP = "authentik Admins"
+
+# configs/caddy/Caddyfile.security:
+#   forward_auth ... copy_headers X-Authentik-Username X-Authentik-Groups ...
 IDENTITY_HEADER = "X-Authentik-Username"
+GROUPS_HEADER = "X-Authentik-Groups"      # group names joined with "|"
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-# /api/traces returns LLM prompts and completions from Langfuse; /api/assistant
-# exposes the assistant's backend settings and probes servers on the LAN.
-# /api/alerts: the active-alert list is also the "API call" way to pull alerts
-# from outside (curl with an API key); /api/alerts/webhook stays open (OPEN_PATHS).
-SENSITIVE_PREFIXES = ("/api/secrets", "/api/keys", "/api/admin", "/api/backup", "/api/config",
-                      "/api/auth/users", "/api/operations/logs", "/api/traces", "/api/assistant",
-                      "/api/alerts")
-# Unattended callers that cannot present a key. Matched exactly.
+READ_METHODS = {"GET", "HEAD"}
+
+# ── Allowlists: everything NOT listed here needs credentials ──────────────────
+# Matched exactly (a trailing slash is ignored). Unattended callers that cannot
+# present a key, any method: Prometheus scrapes /metrics, Docker/uptime checks
+# call /health, Alertmanager posts to its webhook (it can only append to the
+# alert history).
 OPEN_PATHS = {"/health", "/metrics", "/api/alerts/webhook"}
+# Read-only GET/HEAD the dashboard polls or the setup wizard needs before any
+# credential exists. Nothing here returns secrets, file contents or logs.
+# (GET /api/alerts, the active-alert list, is deliberately NOT here: it needs a key
+# or a sign-in, like the rest of the alert API; only the Alertmanager webhook is open.)
+OPEN_READ_PATHS = {
+    "/status", "/loadouts",
+    "/api/setup/status", "/api/auth/status",
+    "/api/metrics/gpu", "/api/metrics/system", "/api/metrics/containers",
+    "/api/services", "/api/activity", "/api/training/status",
+}
+# POST that guards itself (loopback + no keys yet): api/keys.py bootstrap_api_key.
+BOOTSTRAP_PATH = "/api/keys/bootstrap"
+
+# The built React app. main.py sets this when static/index.html exists. A GET is
+# "static" only if it names a file that really is under this directory (or is
+# the root page), so unknown paths and /api/* never fall into the open set.
+STATIC_DIR: Optional[Path] = None
+
+# Needs the admin role (API key, or Authentik group), on top of authentication.
+# /api/keys and /api/config are included because a non-admin who could mint a
+# key (keys count as admin) or flip LOADOUT_REQUIRE_AUTH would escalate.
+ADMIN_PREFIXES = ("/api/admin", "/api/secrets", "/api/keys", "/api/config")
+ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
+# Admin for any state-changing method (GETs stay ordinary: the UI lists loadouts
+# and reads the assistant's settings for every signed-in user):
+#   /loadouts                create, edit, delete custom loadouts (what the GPU stack runs)
+#   /api/assistant           backend URL and key (PUT config), probing arbitrary URLs
+#                            (test), and chat, whose tools edit loadouts without a
+#                            confirmation step, so it must not be a way around /loadouts
+ADMIN_WRITE_PREFIXES = ("/loadouts", "/api/assistant")
+
+# CSRF: no browser sends these, so requests without them are not browser traffic.
+CSRF_HEADER = "x-requested-with"
+CSRF_EXEMPT_PATHS = {"/api/alerts/webhook"}      # Alertmanager, never a browser
+DEFAULT_ORIGIN_HOSTS = ("ai.local", "localhost", "127.0.0.1")
+# Host header names accepted without configuration (see host_allowed).
+DEFAULT_HOST_SUFFIXES = (".local",)
+LOADOUT_PORT = "8800"
 
 _TRUE = {"1", "true", "yes", "on"}
 
@@ -77,6 +145,15 @@ def require_auth_enabled() -> bool:
     return _setting(REQUIRE_AUTH_SETTING, "false").lower() in _TRUE
 
 
+def appliance_mode() -> bool:
+    return os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
+
+
+def auth_enforced() -> bool:
+    """Whether callers must authenticate: the switch, or appliance mode."""
+    return require_auth_enabled() or appliance_mode()
+
+
 def trusted_proxies() -> List[Network]:
     nets = []
     for part in _setting(TRUSTED_PROXIES_SETTING, DEFAULT_TRUSTED_PROXIES).split(","):
@@ -90,17 +167,208 @@ def trusted_proxies() -> List[Network]:
     return nets
 
 
-def is_protected(method: str, path: str) -> bool:
-    """Whether (method, path) needs credentials when enforcement is on."""
-    method = method.upper()
-    if method == "OPTIONS" or path in OPEN_PATHS:
-        return False
-    if method in WRITE_METHODS:
+def admin_group() -> str:
+    return _setting(ADMIN_GROUP_SETTING, DEFAULT_ADMIN_GROUP)
+
+
+# ── Which requests need credentials ──────────────────────────────────────────
+
+def _norm(path: str) -> str:
+    return path.rstrip("/") or "/"
+
+
+def _is_static(path: str) -> bool:
+    if path == "/":
         return True
-    return path.startswith(SENSITIVE_PREFIXES)
+    if STATIC_DIR is None or path.startswith(("/api/", "/ws")):
+        return False
+    try:
+        root = STATIC_DIR.resolve()
+        target = (root / path.lstrip("/")).resolve()
+        return target.is_file() and root in target.parents
+    except (OSError, ValueError):
+        return False
 
 
-def _from_trusted_proxy(request: Request) -> bool:
+def is_protected(method: str, path: str) -> bool:
+    """Whether (method, path) needs credentials when enforcement is on.
+
+    Default-deny: True unless the request matches an allowlist above."""
+    method = method.upper()
+    norm = _norm(path)
+    if method == "OPTIONS" or norm in OPEN_PATHS:
+        return False
+    if method == "POST" and norm == BOOTSTRAP_PATH:
+        return False
+    if method in READ_METHODS and (norm in OPEN_READ_PATHS or _is_static(path)):
+        return False
+    return True
+
+
+def _under(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(prefix + "/")
+
+
+def requires_admin(method: str, path: str) -> bool:
+    method = method.upper()
+    norm = _norm(path)
+    if (method, norm) in ADMIN_ROUTES:
+        return True
+    if method == "POST" and norm == BOOTSTRAP_PATH:
+        return False
+    if method in WRITE_METHODS and any(_under(norm, p) for p in ADMIN_WRITE_PREFIXES):
+        return True
+    return any(_under(norm, p) for p in ADMIN_PREFIXES)
+
+
+# ── Host header allowlist (FR-03, DNS rebinding) ─────────────────────────────
+
+def _hostname_of(value: str) -> str:
+    """Lower-case hostname from a Host header or origin: no port, brackets or trailing dot."""
+    value = value.strip().lower()
+    if "://" in value:
+        value = urlsplit(value).netloc
+    if value.startswith("["):                       # [::1]:8800
+        return value[1:].split("]", 1)[0]
+    if value.count(":") == 1:                       # name:8800, 10.0.0.2:8800
+        value = value.split(":", 1)[0]
+    return value.rstrip(".")
+
+
+def allowed_hosts() -> List[str]:
+    """Host names (and ``*.suffix`` patterns) accepted besides the built-in rules.
+
+    WORKSTATION_HOST, ai.local, localhost, the hosts of LOADOUT_ALLOWED_ORIGINS
+    and LOADOUT_ALLOWED_HOSTS (comma-separated; ``*.example.com`` or
+    ``.example.com`` matches subdomains)."""
+    names = [_setting(WORKSTATION_HOST_SETTING, ""), *DEFAULT_ORIGIN_HOSTS]
+    names += [_hostname_of(o) for o in _setting(ALLOWED_ORIGINS_SETTING, "").split(",") if o.strip()]
+    result = [_hostname_of(n) for n in names if n.strip()]
+    for pattern in _setting(ALLOWED_HOSTS_SETTING, "").split(","):
+        pattern = pattern.strip().lower()
+        if pattern.startswith(("*.", ".")):
+            result.append("*." + pattern.lstrip("*."))
+        elif pattern:
+            result.append(_hostname_of(pattern))
+    return list(dict.fromkeys(n for n in result if n))
+
+
+def host_allowed(host_header: str) -> bool:
+    """Whether a request's Host header names this machine rather than an attacker.
+
+    DNS rebinding needs a hostname the attacker's DNS answers for, so the rule
+    is: an IP literal (the box reached at its LAN address; a rebound page never
+    has one), a name with no dot (``localhost``, the Docker service name
+    ``loadout-manager`` that Prometheus and Caddy use; a public site always has
+    a dot), ``*.local`` (mDNS; cannot be registered in public DNS), or a name
+    the operator listed. No Host header (HTTP/1.0 scripts) is not a browser."""
+    name = _hostname_of(host_header or "")
+    if not name:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    if "." not in name or name.endswith(DEFAULT_HOST_SUFFIXES):
+        return True
+    for allowed in allowed_hosts():
+        if allowed.startswith("*."):
+            if name.endswith(allowed[1:]):
+                return True
+        elif name == allowed:
+            return True
+    return False
+
+
+def check_host(request: HTTPConnection) -> Optional[JSONResponse]:
+    """400 when the Host header is not one of ours. Applies in every mode."""
+    host = request.headers.get("host", "")
+    if host_allowed(host):
+        return None
+    logger.warning("400 %s %s: Host %r not allowed", request.scope.get("method", "GET"),
+                   request.url.path, host)
+    return JSONResponse(status_code=400, content={
+        "detail": f"Host {host!r} is not allowed. Reach this service by IP address, "
+                  f"ai.local or WORKSTATION_HOST, or add the name to {ALLOWED_HOSTS_SETTING}."})
+
+
+# ── Origin / CSRF (FR-03) ────────────────────────────────────────────────────
+
+def allowed_origins() -> List[str]:
+    """Origins allowed to make state-changing browser requests (and CORS).
+
+    http/https for WORKSTATION_HOST, ai.local, localhost and 127.0.0.1, on the
+    default port and on :8800 (the UI served straight from this service), plus
+    anything in LOADOUT_ALLOWED_ORIGINS (e.g. http://localhost:5173 for the Vite
+    dev server). Other ports on those hosts are NOT included: Open WebUI,
+    Grafana and friends run there and must not be able to drive this API."""
+    hosts = [h.strip().lower() for h in
+             (_setting(WORKSTATION_HOST_SETTING, ""),) + DEFAULT_ORIGIN_HOSTS if h.strip()]
+    origins = []
+    for host in dict.fromkeys(hosts):
+        host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        for scheme in ("http", "https"):
+            origins += [f"{scheme}://{host}", f"{scheme}://{host}:{LOADOUT_PORT}"]
+    for extra in _setting(ALLOWED_ORIGINS_SETTING, "").split(","):
+        extra = extra.strip().rstrip("/").lower()
+        if extra and extra != "*":
+            origins.append(extra)
+    return list(dict.fromkeys(origins))
+
+
+def origin_allowed(origin: str, host_header: str = "") -> bool:
+    """Whether an Origin header value may drive this API.
+
+    Besides the configured list, an origin whose host is an IP literal and
+    equals this request's own Host header is the UI served from whatever
+    address the operator typed (the box is reached at its LAN IP, which need
+    not be WORKSTATION_HOST). DNS-rebinding cannot use that: a rebound page
+    has a hostname origin, never an IP literal. "null" (sandboxed frames) and
+    opaque origins never match."""
+    origin = origin.strip().rstrip("/").lower()
+    if origin in allowed_origins():
+        return True
+    parts = urlsplit(origin)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    try:
+        ipaddress.ip_address(parts.hostname)
+    except ValueError:
+        return False
+    return bool(host_header) and parts.netloc == host_header.strip().lower()
+
+
+def check_csrf(request: HTTPConnection) -> Optional[JSONResponse]:
+    """403 for a state-changing request that looks like cross-site browser traffic.
+
+    1. An Origin header (browsers always send one on non-GET) must be allowed.
+    2. Anything browser-like (Origin or Cookie present) must also carry
+       X-Requested-With or an API key header. A cross-site page cannot set
+       either without a CORS preflight, which allowed_origins() denies, so a
+       simple form/fetch POST from another site can no longer reach /stop,
+       /activate/*, /api/keys/generate, ...
+    Requests with neither Origin nor Cookie (curl, scripts, Alertmanager) are
+    not a CSRF vector and pass. Applies whether or not auth is enforced."""
+    method = request.scope.get("method", "GET").upper()
+    if method not in WRITE_METHODS or _norm(request.url.path) in CSRF_EXEMPT_PATHS:
+        return None
+    origin = request.headers.get("origin")
+    if origin is not None and not origin_allowed(origin, request.headers.get("host", "")):
+        logger.warning("403 %s %s: origin %r not allowed", method, request.url.path, origin)
+        return JSONResponse(status_code=403, content={
+            "detail": f"Origin {origin!r} is not allowed. Add it to LOADOUT_ALLOWED_ORIGINS "
+                      "if it is a legitimate front end."})
+    browser_like = origin is not None or "cookie" in request.headers
+    if browser_like and not (request.headers.get(CSRF_HEADER) or _presented_key(request)):
+        return JSONResponse(status_code=403, content={
+            "detail": "Missing X-Requested-With header (required on browser writes)."})
+    return None
+
+
+# ── Authentication ───────────────────────────────────────────────────────────
+
+def _from_trusted_proxy(request: HTTPConnection) -> bool:
     host = request.client.host if request.client else None
     if not host:
         return False
@@ -111,7 +379,9 @@ def _from_trusted_proxy(request: Request) -> bool:
     return any(addr.version == net.version and addr in net for net in trusted_proxies())
 
 
-def _presented_key(request: Request) -> Optional[str]:
+def _presented_key(request: HTTPConnection) -> Optional[str]:
+    # Only Bearer / X-API-Key count: a browser never attaches either on its own,
+    # whereas it does replay Basic credentials and cookies.
     auth = request.headers.get("authorization", "")
     scheme, _, token = auth.partition(" ")
     if scheme.lower() == "bearer" and token.strip():
@@ -120,12 +390,16 @@ def _presented_key(request: Request) -> Optional[str]:
     return key or None
 
 
-def authenticate(request: Request) -> Optional[Tuple[str, str]]:
-    """(method, principal) for a request that proves who sent it, else None."""
+def authenticate(request: HTTPConnection) -> Optional[Tuple[str, str]]:
+    """(method, principal) for a request that proves who sent it, else None.
+
+    Every X-Authentik-* header is only believed when the socket peer is a
+    trusted proxy; from anyone else it is ignored, in every mode."""
     key = _presented_key(request)
     if key and key.startswith(KEY_PREFIX):
-        name = verify_api_key(key)
-        if name:
+        found = lookup_api_key(key)
+        if found:
+            name, request.state.key_access = found
             return "api_key", name
     user = request.headers.get(IDENTITY_HEADER, "").strip()
     if user and _from_trusted_proxy(request):
@@ -133,16 +407,20 @@ def authenticate(request: Request) -> Optional[Tuple[str, str]]:
     return None
 
 
-def check_request(request: Request) -> Optional[JSONResponse]:
-    """None when the request may proceed; a 401 response otherwise."""
-    if not require_auth_enabled() or not is_protected(request.method, request.url.path):
-        return None
-    who = authenticate(request)
-    if who is not None:
-        request.state.auth_method, request.state.user = who
-        return None
-    client = request.client.host if request.client else "?"
-    logger.info("401 %s %s from %s: no valid credentials", request.method, request.url.path, client)
+def role_for(request: HTTPConnection, auth_method: str) -> str:
+    """"admin", "user" or "viewer" for a request authenticate() accepted.
+
+    An API key is admin or, with any other scope, viewer (read-only); a missing
+    scope record means authenticate() did not vouch for it, so least privilege."""
+    if auth_method == "api_key":
+        return "admin" if getattr(request.state, "key_access", None) == ACCESS_ADMIN else "viewer"
+    groups = [g.strip() for g in request.headers.get(GROUPS_HEADER, "").split("|")]
+    if _from_trusted_proxy(request) and admin_group() in groups:
+        return "admin"
+    return "user"
+
+
+def unauthorized() -> JSONResponse:
     return JSONResponse(
         status_code=401,
         content={"detail": "Authentication required: send an API key "
@@ -150,3 +428,121 @@ def check_request(request: Request) -> Optional[JSONResponse]:
                            "or sign in through https://ai.local/loadout/"},
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def authenticate_request(request: Request) -> Optional[JSONResponse]:
+    """Authenticate and record who/role on request.state; a 401 response if not."""
+    who = authenticate(request)
+    if who is None:
+        client = request.client.host if request.client else "?"
+        logger.info("401 %s %s from %s: no valid credentials",
+                    request.method, request.url.path, client)
+        return unauthorized()
+    request.state.auth_method, request.state.user = who
+    request.state.role = role_for(request, who[0])
+    return None
+
+
+def check_admin(request: Request) -> Optional[JSONResponse]:
+    """403 when the route needs the admin role and the caller lacks it.
+
+    Only meaningful after authentication (request.state.role is set); with
+    enforcement off nobody is authenticated and nothing is role-gated."""
+    if not requires_admin(request.method, request.url.path):
+        return None
+    if getattr(request.state, "role", None) == "admin":
+        return None
+    logger.warning("403 %s %s: %s lacks admin (group %r)", request.method, request.url.path,
+                   getattr(request.state, "user", "?"), admin_group())
+    return JSONResponse(status_code=403, content={
+        "detail": f"Admin only: sign in as a member of the '{admin_group()}' group "
+                  "or use an API key with scope 'admin'."})
+
+
+def check_scope(request: Request) -> Optional[JSONResponse]:
+    """403 when a read-only API key attempts a write.
+
+    Only meaningful after authenticate_request set request.state.role."""
+    if getattr(request.state, "role", None) != "viewer" or request.method.upper() in READ_METHODS | {"OPTIONS"}:
+        return None
+    logger.warning("403 %s %s: read-only API key %r", request.method, request.url.path,
+                   getattr(request.state, "user", "?"))
+    return JSONResponse(status_code=403, content={
+        "detail": "This API key is read-only (GET and HEAD only). "
+                  "Use a key with scope 'admin' to change anything."})
+
+
+def check_permissions(request: Request) -> Optional[JSONResponse]:
+    """Role and scope checks for an authenticated request: read-only keys may
+    not write, admin routes need the admin role. 403 response or None."""
+    denied = check_scope(request)
+    if denied is not None:
+        return denied
+    return check_admin(request)
+
+
+def check_request(request: Request) -> Optional[JSONResponse]:
+    """None when the request may proceed; a 400/401/403 response otherwise."""
+    denied = check_csrf(request) or check_host(request)
+    if denied is not None:
+        return denied
+    if not auth_enforced() or not is_protected(request.method, request.url.path):
+        return None
+    denied = authenticate_request(request)
+    if denied is not None:
+        return denied
+    return check_permissions(request)
+
+
+def check_websocket(websocket: HTTPConnection) -> Optional[str]:
+    """Reason to refuse a /ws handshake, or None.
+
+    Browsers do not apply CORS to WebSockets, so the Origin check here is the
+    only thing stopping any web page from reading the event stream
+    (cross-site WebSocket hijacking). With auth enforced the handshake must
+    also authenticate (API key header, or identity from a trusted proxy);
+    browsers cannot set custom headers on a WebSocket, so a browser client
+    needs the Authentik session via Caddy."""
+    if not host_allowed(websocket.headers.get("host", "")):
+        return f"host {websocket.headers.get('host', '')!r} not allowed"
+    origin = websocket.headers.get("origin")
+    if origin is not None and not origin_allowed(origin, websocket.headers.get("host", "")):
+        return f"origin {origin!r} not allowed"
+    if auth_enforced() and is_protected("GET", websocket.url.path) and authenticate(websocket) is None:
+        return "authentication required"
+    return None
+
+
+# ── Startup posture ──────────────────────────────────────────────────────────
+
+def log_startup_posture() -> None:
+    """Say, loudly, whether the API is protected. Called once at startup."""
+    if auth_enforced():
+        try:
+            n = key_count()
+        except OSError as e:
+            n = -1
+            logger.warning("Could not read the API key store: %s", e)
+        logger.info("API auth ENFORCED (%s); admin group %r; trusted proxies %s; %s API key(s)",
+                    "appliance mode" if appliance_mode() else f"{REQUIRE_AUTH_SETTING}=true",
+                    admin_group(), ", ".join(str(net) for net in trusted_proxies()) or "none",
+                    n if n >= 0 else "?")
+        if n == 0:
+            logger.warning(
+                "No API keys exist yet. Sign in through https://ai.local/loadout/ (Authentik), "
+                "or create the first key from inside the container: "
+                "docker exec loadout-manager curl -sX POST "
+                "'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'")
+        return
+    banner = "!" * 78
+    for line in (
+        banner,
+        f"SECURITY WARNING: {REQUIRE_AUTH_SETTING} is OFF. The Loadout Manager API on port 8800",
+        "has NO authentication: anyone who can reach it can read secrets, rotate keys,",
+        "stop/switch the GPU stack and delete files. The container holds docker.sock, so",
+        "this is effectively root on the host. Only run like this on a closed network.",
+        f"To fix: set {REQUIRE_AUTH_SETTING}=true in docker/.env (see docs/security-api-access.md",
+        "for the lockout-safe order of steps).",
+        banner,
+    ):
+        logger.warning(line)

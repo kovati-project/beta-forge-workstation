@@ -852,7 +852,10 @@ def test_security_policies_report_the_live_configuration(ak, monkeypatch):
     assert body["available"] is True
     assert body["policies"]["require_auth"] is False
     assert body["policies"]["trusted_proxies"] == ["172.16.0.0/12"]
-    assert "/api/auth/users" in body["policies"]["protected_read_prefixes"]
+    # default-deny: the report lists what is OPEN, not what is protected
+    open_routes = body["policies"]["open_without_credentials"]
+    assert "/status" in open_routes and "/api/auth/users" not in open_routes
+    assert "/api/secrets" not in open_routes and "/api/secrets" in body["policies"]["admin_only_prefixes"]
     # With enforcement on, the HTTP route itself needs credentials: call the handler.
     import asyncio
     monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
@@ -924,7 +927,10 @@ def test_real_user_and_log_reads_need_credentials_when_enforcement_is_on():
     assert access.is_protected("GET", "/api/operations/logs")
     assert access.is_protected("POST", "/api/auth/users/3/promote")
     assert not access.is_protected("GET", "/api/auth/status")
-    assert not access.is_protected("GET", "/api/operations/services")
+    # Default-deny (FR-02): only the dashboard's polled reads are open; the rest of
+    # /api/operations needs credentials too.
+    assert access.is_protected("GET", "/api/operations/services")
+    assert not access.is_protected("GET", "/api/services")
 
 
 # ── nothing hard-coded is left in the API ────────────────────────────────────

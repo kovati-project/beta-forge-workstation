@@ -40,16 +40,21 @@ app = FastAPI(title="Loadout Manager", version="1.0.0")
 
 # ── Middleware ───────────────────────────────────────────────────────────────
 
-# CORS for local/LAN usage
+# CORS: explicit origins only (WORKSTATION_HOST, ai.local, localhost, plus
+# LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI
+# is served same-origin, so browsers rarely need CORS at all; this just stops a
+# hostile page from reading responses or passing a preflight for a write.
+# Computed at import: changing WORKSTATION_HOST / LOADOUT_ALLOWED_ORIGINS needs
+# a restart for CORS (the write-side origin check in api/access.py re-reads them).
 app.add_middleware(CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=api_access.allowed_origins(),
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Requested-With"],
     allow_credentials=True
 )
 
-# Auth middleware: opt-in API enforcement (LOADOUT_REQUIRE_AUTH, api/access.py)
-# and the older appliance-mode identity check.
+# Auth middleware: CSRF/origin check, opt-in API enforcement
+# (LOADOUT_REQUIRE_AUTH, api/access.py) and the appliance-mode identity check.
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     """Enforce API keys / forward-auth when enabled; validate auth in appliance mode."""
@@ -67,26 +72,21 @@ async def auth_middleware(request: Request, call_next):
     # /metrics is the Prometheus scrape target, likewise container-to-container
     # (prometheus -> loadout-manager:8800 over ai-workstation) and read-only.
     if (request.url.path.startswith("/health") or request.url.path.startswith("/api/setup")
-            or request.url.path in ("/api/alerts/webhook", "/metrics")):
+            or request.url.path in ("/api/alerts/webhook", "/metrics", api_access.BOOTSTRAP_PATH)):
         response = await call_next(request)
         return response
 
     if appliance_mode:
         if getattr(request.state, "auth_method", None) is None:
-            if api_access.require_auth_enabled():
-                # Same trust model as enforcement: a key, or the identity
-                # header only when it arrives from a trusted proxy.
-                who = api_access.authenticate(request)
-                if who is None:
-                    return HTMLResponse(content="Unauthorized", status_code=401)
-                request.state.auth_method, request.state.user = who
-            else:
-                # Check for Authentik forward-auth headers
-                user = request.headers.get("X-Authentik-Username")
-                if not user:
-                    return HTMLResponse(content="Unauthorized", status_code=401)
-                request.state.user = user
-        request.state.role = request.headers.get("X-Authentik-Groups", "user")
+            # Same trust model as enforcement: a key, or the identity header
+            # only when it arrives from a trusted proxy. (This used to accept
+            # X-Authentik-Username from any source when enforcement was off.)
+            denied = api_access.authenticate_request(request)
+            if denied is not None:
+                return HTMLResponse(content="Unauthorized", status_code=401)
+        denied = api_access.check_permissions(request)
+        if denied is not None:
+            return denied
 
     response = await call_next(request)
     return response
@@ -1168,6 +1168,13 @@ async def broadcast_state() -> None:
 @app.websocket("/ws")
 async def ws_events(websocket: WebSocket):
     """Event stream. Sends current state on connect, then on every transition."""
+    # The HTTP middleware never sees WebSocket handshakes: check origin (and,
+    # when enforcing, credentials) here, before accepting.
+    refusal = api_access.check_websocket(websocket)
+    if refusal is not None:
+        logger.warning(f"Refused /ws handshake: {refusal}")
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     _ws_clients.add(websocket)
     try:
@@ -1783,6 +1790,12 @@ async def delete_schedule(entry_id: str):
 
 
 @app.on_event("startup")
+async def _log_security_posture():
+    """Warn loudly when the API is unauthenticated; note bootstrap when it is not."""
+    api_access.log_startup_posture()
+
+
+@app.on_event("startup")
 async def _start_scheduler():
     global _scheduler_task
     await asyncio.to_thread(reconcile_state)
@@ -1799,6 +1812,7 @@ async def _start_scheduler():
 # (gitignored) real build in ./static.
 STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
 if (STATIC_DIR / "index.html").exists():
+    api_access.STATIC_DIR = STATIC_DIR   # these files stay readable without credentials
     app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
     logger.info(f"Serving React UI from {STATIC_DIR}")
 else:
