@@ -22,15 +22,20 @@ export async function getAPIKeys() {
   }
 }
 
+// Backend: POST /api/keys/generate?name=&scope= returns { name, key, created }
+// (plus `scope` once the access layer records it). The scope is a query
+// parameter; a backend that predates scope support ignores it. The list
+// endpoint (GET /api/keys) reports each key's `scope` when it has one.
 export async function createAPIKey(name, scope) {
   try {
-    const response = await fetch('/api/keys', {
+    const params = new URLSearchParams({ name });
+    if (scope) params.set('scope', scope);
+    const response = await fetch(`/api/keys/generate?${params}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, scope }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to create key');
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.detail || 'Failed to create key');
   } catch (error) {
     console.error('Failed to create API key:', error);
     throw error;
@@ -39,7 +44,7 @@ export async function createAPIKey(name, scope) {
 
 export async function revokeAPIKey(name) {
   try {
-    const response = await fetch(`/api/keys/${name}`, { method: 'DELETE' });
+    const response = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (response.ok) return await response.json();
     throw new Error('Failed to revoke key');
   } catch (error) {
@@ -94,7 +99,8 @@ export async function toggleMCPService(name, enabled) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to toggle service');
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.detail || `Failed to ${endpoint} ${name}`);
   } catch (error) {
     console.error('Failed to toggle MCP service:', error);
     throw error;

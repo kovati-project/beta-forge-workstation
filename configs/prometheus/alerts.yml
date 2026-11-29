@@ -56,17 +56,51 @@ groups:
       # out-of-memory guard; real vLLM saturation is vLLMKVCacheHigh
       # (inference_alerts), which watches the cache vLLM manages itself.
 
-      # GPU Power Draw Warning (RTX A5500 TDP is 230W; fires above ~98% of it,
-      # since sustained draw never exceeds the power limit itself)
-      - alert: GPUHighPowerDraw
-        expr: DCGM_FI_DEV_POWER_USAGE > 225
-        for: 5m
+      # No power-draw alert. The RTX A5500 has a 230 W TDP and a power limit
+      # at the same value, so under any real load (vLLM decode, training) a card
+      # sits at ~229 W: a "near TDP" threshold (the old `> 225`) fires on healthy
+      # full load, and a threshold above the cap can never fire. Hitting the cap
+      # is the power limiter doing its job, not a fault, so it is not paged.
+      # Signals that do mean something is wrong: GPUHighTemperature /
+      # GPUCriticalTemperature above (thermal), GPUXidError below (driver-
+      # reported GPU faults), GPUECCDoublebitError and NVLinkErrors (hardware).
+      #
+      # DISABLED -- GPU thermal throttling (clocks cut because of heat)
+      # DCGM_FI_DEV_THERMAL_VIOLATION is commented out in dcgm-exporter's
+      # default-counters.csv, and nothing here mounts a custom counters file, so
+      # it is NOT exported today. To enable: pass a counters CSV with that line
+      # uncommented (DCGM_EXPORTER_COLLECTORS), then enable (the value is
+      # cumulative microseconds spent throttled):
+      # - alert: GPUThermalThrottling
+      #   expr: rate(DCGM_FI_DEV_THERMAL_VIOLATION[5m]) > 0
+      #   for: 5m
+      #   labels:
+      #     severity: warning
+      #     component: gpu
+      #   annotations:
+      #     summary: "GPU {{ $labels.gpu }} thermally throttled"
+      #     description: "GPU {{ $labels.gpu }} has been clock-throttled by temperature for 5 minutes"
+      # DCGM_FI_DEV_POWER_VIOLATION is deliberately NOT a candidate: power
+      # capping at full load is normal for this card (see above).
+
+      # GPU XID error (the driver reported a fault: Xid 79 "fallen off the bus",
+      # 48 double-bit ECC, 74 NVLink, 31/43 application fault, ...).
+      # DCGM_FI_DEV_XID_ERRORS is in the default counters CSV and holds the code
+      # of the LAST XID error (0 = none). It does not clear on its own, so
+      # alerting on `> 0` would stay on until the GPU is reset; instead fire when
+      # the value changes in the last 15 minutes, i.e. a new XID of a different
+      # code. An identical repeat code is not seen by this rule. The exact code
+      # is in the description; look up the meaning in NVIDIA's XID catalog and
+      # `dmesg | grep -i xid` on the host.
+      - alert: GPUXidError
+        expr: changes(DCGM_FI_DEV_XID_ERRORS[15m]) > 0
+        for: 0m
         labels:
           severity: warning
           component: gpu
         annotations:
-          summary: "GPU {{ $labels.gpu }} sustained high power draw"
-          description: "GPU {{ $labels.gpu }} power draw {{ $value }}W is within 5W of the 230W TDP for 5 minutes"
+          summary: "GPU {{ $labels.gpu }} reported an XID error"
+          description: "GPU {{ $labels.gpu }} reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
 
       # GPU ECC Double-Bit Errors (hardware fault)
       # REQUIRES: DCGM_FI_DEV_ECC_DBE_VOL_TOTAL is commented out in

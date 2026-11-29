@@ -6,10 +6,12 @@ Endpoints for diagnostics, backups, service control, and operations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
+import asyncio
 import httpx
 import subprocess
 import os
+import tempfile
 
 try:
     import yaml
@@ -245,20 +247,123 @@ async def get_alert_routing():
         raise HTTPException(status_code=500, detail=f"Failed to read config: {e}")
 
 
+def _validate_alertmanager_config(config: Any) -> List[str]:
+    """Basic Alertmanager schema checks; returns the problems found.
+
+    Not a full validation (Alertmanager's own reload is the final judge, and a
+    rejected reload is rolled back below). It catches what would otherwise be
+    written and only fail later: wrong types, a route with no receiver,
+    duplicate receiver names, and routes that point at a receiver that does not
+    exist.
+    """
+    if not isinstance(config, dict):
+        return ["config must be a YAML mapping"]
+    errors: List[str] = []
+
+    receivers = config.get("receivers")
+    names: List[str] = []
+    if not isinstance(receivers, list) or not receivers:
+        errors.append("receivers must be a non-empty list")
+    else:
+        for i, r in enumerate(receivers):
+            name = r.get("name") if isinstance(r, dict) else None
+            if not isinstance(name, str) or not name:
+                errors.append(f"receivers[{i}] needs a non-empty string name")
+            elif name in names:
+                errors.append(f"duplicate receiver name: {name}")
+            else:
+                names.append(name)
+
+    route = config.get("route")
+    if not isinstance(route, dict):
+        errors.append("route must be a mapping")
+    else:
+        if not isinstance(route.get("receiver"), str) or not route.get("receiver"):
+            errors.append("route.receiver is required")
+        stack = [("route", route)]
+        while stack:
+            path, node = stack.pop()
+            receiver = node.get("receiver")
+            if receiver is not None and (not isinstance(receiver, str) or (names and receiver not in names)):
+                errors.append(f"{path}.receiver {receiver!r} is not a defined receiver")
+            children = node.get("routes")
+            if children is None:
+                continue
+            if not isinstance(children, list):
+                errors.append(f"{path}.routes must be a list")
+                continue
+            for i, child in enumerate(children):
+                if isinstance(child, dict):
+                    stack.append((f"{path}.routes[{i}]", child))
+                else:
+                    errors.append(f"{path}.routes[{i}] must be a mapping")
+
+    inhibit = config.get("inhibit_rules")
+    if inhibit is not None and (not isinstance(inhibit, list)
+                                or not all(isinstance(r, dict) for r in inhibit)):
+        errors.append("inhibit_rules must be a list of mappings")
+    return errors
+
+
+def _write_atomic(path: str, text: str) -> None:
+    """Replace ``path`` with ``text`` so a reader sees the old file or the new
+    one, never a partial write: temp file in the same directory, fsync, rename.
+    Mode and owner of the existing file are kept (the temp file is 0600 root,
+    which Alertmanager could not read)."""
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".alertmanager-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        st = os.stat(path)
+        os.chmod(tmp, st.st_mode & 0o7777)
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except PermissionError:
+            pass  # not root; keep the mode, the owner stays whoever we are
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+_alert_routing_lock = asyncio.Lock()
+
+
 @router.patch("/operations/alert-routing")
 async def update_alert_routing(payload: AlertRoutingUpdate):
     """
-    Patch the AlertManager routing config and trigger a live reload.
+    Patch the AlertManager routing config and reload it.
     Only fields present in the payload are updated; others are preserved.
+
+    The merged config is validated before anything is written, written
+    atomically, and Alertmanager is reloaded. If the reload fails (Alertmanager
+    rejects the config or cannot be reached) the previous file is put back and
+    the call fails with 502, so the response never says "updated" for a config
+    that is not running. Note: rewriting the file drops its comments.
     """
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed")
+    if payload.route is None and payload.receivers is None and payload.inhibit_rules is None:
+        raise HTTPException(status_code=400,
+                            detail="Nothing to update: send route, receivers and/or inhibit_rules")
     if not os.path.exists(ALERTMANAGER_CONFIG):
         raise HTTPException(status_code=404, detail=f"Config not found at {ALERTMANAGER_CONFIG}")
 
-    try:
-        with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = yaml.safe_load(f) or {}
+    async with _alert_routing_lock:
+        try:
+            with open(ALERTMANAGER_CONFIG, "r") as f:
+                original = f.read()
+            config = yaml.safe_load(original) or {}
+        except (OSError, yaml.YAMLError) as e:
+            raise HTTPException(status_code=500, detail=f"Failed to read current config: {e}")
+        if not isinstance(config, dict):
+            raise HTTPException(status_code=500, detail="Current config is not a YAML mapping")
 
         if payload.route is not None:
             config["route"] = payload.route
@@ -267,18 +372,37 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         if payload.inhibit_rules is not None:
             config["inhibit_rules"] = payload.inhibit_rules
 
-        with open(ALERTMANAGER_CONFIG, "w") as f:
-            yaml.dump(config, f, default_flow_style=False, allow_unicode=True)
+        problems = _validate_alertmanager_config(config)
+        if problems:
+            raise HTTPException(status_code=422, detail={"message": "Invalid Alertmanager config; nothing was written",
+                                                         "errors": problems})
+        try:
+            new_text = yaml.safe_dump(config, default_flow_style=False, allow_unicode=True, sort_keys=False)
+        except yaml.YAMLError as e:
+            raise HTTPException(status_code=422, detail=f"Config cannot be serialized as YAML: {e}")
 
-        # Trigger live reload
-        reload_status = None
+        try:
+            _write_atomic(ALERTMANAGER_CONFIG, new_text)
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"Failed to write config: {e}")
+
+        failure = None
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.post(f"{ALERTMANAGER_URL}/-/reload")
-                reload_status = resp.status_code
-        except Exception as reload_err:
-            reload_status = f"reload failed: {reload_err}"
+            if not 200 <= resp.status_code < 300:
+                failure = f"Alertmanager rejected the reload (HTTP {resp.status_code}): {(resp.text or '')[:300]}"
+        except Exception as e:
+            failure = f"Alertmanager could not be reloaded: {e or type(e).__name__}"
 
-        return {"status": "updated", "reload_status": reload_status, "config_path": ALERTMANAGER_CONFIG}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to update config: {e}")
+        if failure:
+            try:
+                _write_atomic(ALERTMANAGER_CONFIG, original)
+                restored = "the previous config was restored"
+            except OSError as e:
+                restored = f"restoring the previous config ALSO failed ({e}); check {ALERTMANAGER_CONFIG}"
+            raise HTTPException(status_code=502, detail=f"{failure}; {restored}")
+
+        return {"status": "updated", "reload_status": resp.status_code, "config_path": ALERTMANAGER_CONFIG}
+
+
