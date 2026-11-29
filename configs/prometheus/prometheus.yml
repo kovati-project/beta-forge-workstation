@@ -121,6 +121,55 @@ scrape_configs:
           profile_gated: "true"
           gpus: "1"
 
+  - job_name: 'vllm-huihui'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui:8000']    # host port 8004 -> container 8000
+        labels:
+          service: vllm-huihui
+          engine: vllm
+          profile_gated: "true"
+          gpus: "0,3"
+
+  - job_name: 'vllm-huihui-coder'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui-coder:8000']    # host port 8005 -> container 8000
+        labels:
+          service: vllm-huihui-coder
+          engine: vllm
+          profile_gated: "true"
+          gpus: "1,2"
+
+  # vllm-huihui-fp8 / vllm-huihui-coder-fp8 run on the host (block-FP8 copies of
+  # the two huihui models) but are not in this repo's compose files yet. They
+  # are scraped by container name so their metrics are not lost; they are
+  # profile_gated so a stopped container never fires ServiceDown, and no
+  # loadout profile lists them, so ProfileServiceDown never fires for them.
+  # Static targets are used instead of docker_sd_configs: Docker SD needs the
+  # docker socket mounted into prometheus, which is root-equivalent on the host.
+  - job_name: 'vllm-huihui-fp8'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui-fp8:8000']
+        labels:
+          service: vllm-huihui-fp8
+          engine: vllm
+          profile_gated: "true"
+
+  - job_name: 'vllm-huihui-coder-fp8'
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    static_configs:
+      - targets: ['vllm-huihui-coder-fp8:8000']
+        labels:
+          service: vllm-huihui-coder-fp8
+          engine: vllm
+          profile_gated: "true"
+
   # Not scraped: comfyui, open-webui. Their stock images serve no
   # Prometheus endpoint (/metrics is a 404 or the web UI's HTML; Open WebUI's
   # telemetry is OTLP push), so a job for them could never be UP and only kept
