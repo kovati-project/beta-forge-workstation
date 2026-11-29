@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { getVectorCollections, deleteVectorCollection, reEmbedCollection } from '../utils/resourcesAPI';
-import { VBar } from './VBar';
 import './VectorsTab.css';
 
 export function VectorsTab() {

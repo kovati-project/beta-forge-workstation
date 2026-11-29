@@ -156,6 +156,64 @@ def test_status_check_failure_is_reported(stack):
     assert lines[-1].startswith("Update finished with 1 error(s)")
 
 
+def test_caddy_and_authentik_are_applied_last_caddy_the_very_last(stack):
+    """Recreating Caddy drops the stream the client is watching, so everything
+    else must already be applied by then."""
+    stack.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
+    r, lines = _post_update(stack)
+    order = [c[-1] for c in _ups(stack)]
+    assert order[-2:] == ["authentik", "caddy"]
+    assert len(order) > 3 and "caddy" not in order[:-1] and "authentik" not in order[:-2]
+    assert lines.index("Applying caddy last: this connection may drop while it restarts; "
+                       "the update continues on the server.") > lines.index("✓ authentik is up to date")
+    assert lines[-1] == "Update complete"
+
+
+def test_caddy_apply_finishes_even_if_the_client_disconnects_mid_apply(stack, monkeypatch):
+    """The client's connection dies when Caddy is recreated: the apply must not be
+    cancelled with it (that could leave Caddy removed and not yet recreated)."""
+    import asyncio
+    finished = []
+
+    async def fake_apply(name, compose_file):
+        if name == "caddy":
+            await gate.wait()
+            finished.append(name)
+        return ([f"✓ {name} is up to date"], None)
+
+    async def drive():
+        nonlocal gate
+        gate = asyncio.Event()
+        monkeypatch.setattr(stack.stack, "_apply_service", fake_apply)
+        resp = await stack.stack.update_all_services()
+        seen = []
+
+        async def consume():
+            async for chunk in resp.body_iterator:
+                seen.append(chunk)
+
+        t = asyncio.ensure_future(consume())
+        for _ in range(200):
+            await asyncio.sleep(0)
+            if any("Applying caddy last" in c for c in seen):
+                break
+        await asyncio.sleep(0)
+        t.cancel()                       # the client went away
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+        assert finished == []            # still applying
+        gate.set()
+        await asyncio.sleep(0.05)
+        return seen
+
+    gate = None
+    seen = asyncio.run(drive())
+    assert any("Applying caddy last" in c for c in seen)
+    assert finished == ["caddy"]
+
+
 def test_update_without_docker_is_503(stack, monkeypatch):
     monkeypatch.setattr(stack.stack, "docker_client", None)
     assert stack.client.post("/api/stack/update").status_code == 503
@@ -265,15 +323,28 @@ def _reloads(api):
     return api.exec.find("exec", "caddy", "reload")
 
 
-def test_jumpbox_ip_is_saved_to_env_and_caddy_reloaded(net):
+def test_jumpbox_ip_is_saved_and_the_response_does_not_claim_an_effect(net):
+    """Nothing reads JUMPBOX_IP (no Caddyfile reference, no compose env), so the
+    response must say it was only saved, and no reload may be run for it."""
     r = net.client.patch("/api/network", json={"jumpbox_ip": " 10.20.0.1 "})
     assert r.status_code == 200
-    assert r.json() == {"status": "updated", "jumpbox_ip": "10.20.0.1",
-                        "persisted": True, "caddy_reload": "reloaded"}
+    body = r.json()
+    assert body["status"] == "saved"
+    assert body["jumpbox_ip"] == "10.20.0.1"
+    assert body["persisted"] is True
+    assert body["applied"] is False
+    assert "nothing was reloaded" in body["note"]
+    assert "caddy_reload" not in body
     assert _env(net) == {"KEEP": "1", "JUMPBOX_IP": "10.20.0.1"}
-    (reload_cmd,) = _reloads(net)
-    assert reload_cmd == ["docker", "exec", "caddy", "caddy", "reload",
-                          "--config", "/etc/caddy/Caddyfile"]
+    assert _reloads(net) == []
+    assert net.exec.calls == []
+
+
+def test_nothing_in_the_stack_consumes_jumpbox_ip():
+    """Guard for the claim above: if a Caddyfile or compose file starts reading
+    JUMPBOX_IP, PATCH /api/network must be changed to apply it and say so."""
+    for f in [*DOCKER.glob("compose*.yml"), *(REPO / "configs" / "caddy").glob("*")]:
+        assert "JUMPBOX_IP" not in f.read_text(), f"{f} now reads JUMPBOX_IP"
 
 
 def test_saved_ip_is_what_get_network_reports(net):
@@ -301,24 +372,6 @@ def test_missing_ip_is_400_not_a_fake_success(net):
         r = net.client.patch("/api/network", **kwargs)
         assert r.status_code == 400
     assert _env(net) == {"KEEP": "1"}
-
-
-def test_failed_caddy_reload_is_a_502_that_says_the_value_was_saved(net):
-    net.exec.on(lambda a: "reload" in a, rc=1, lines=["Error: adapting config: no Caddyfile"])
-    r = net.client.patch("/api/network", json={"jumpbox_ip": "10.20.0.1"})
-    assert r.status_code == 502
-    assert "saved" in r.json()["detail"] and "no Caddyfile" in r.json()["detail"]
-    assert _env(net)["JUMPBOX_IP"] == "10.20.0.1"
-
-
-def test_caddy_not_running_means_no_reload_attempt(net):
-    net.exec.rules.clear()
-    net.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], rc=1, lines=["No such object"])
-    r = net.client.patch("/api/network", json={"jumpbox_ip": "10.20.0.1"})
-    assert r.status_code == 200
-    assert r.json()["caddy_reload"].startswith("skipped")
-    assert _reloads(net) == []
-    assert _env(net)["JUMPBOX_IP"] == "10.20.0.1"
 
 
 def test_env_write_failure_is_500_and_caddy_is_not_reloaded(net):

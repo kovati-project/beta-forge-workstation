@@ -9,7 +9,6 @@ export function AuthSection({ isAppliance }) {
   const [users, setUsers] = useState([]);
   const [usersReason, setUsersReason] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [expandedUser, setExpandedUser] = useState(null);
 
   useEffect(() => {
     const loadAuth = async () => {

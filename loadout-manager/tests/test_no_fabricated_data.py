@@ -129,7 +129,7 @@ def test_service_ports_are_the_published_compose_ports(dk):
     assert by["vllm-4gpu"]["port"] == 8002 and by["vllm-4gpu"]["compose_file"] == "compose.inference.yml"
     assert by["open-webui"]["port"] == 3000
     assert by["langfuse"]["port"] == 3002
-    assert by["mcp-fetch"]["port"] == 3103                  # "${MCP_BIND:-172.17.0.1}:3103:3103"
+    assert by["mcp-fetch"]["port"] is None                  # not published (#138): reached by container name
     assert by["axolotl"]["port"] is None                    # publishes nothing
     assert by["unsloth"]["ports"] == [8501, 8889]
     assert by["vllm-pair-a"]["profiles"] == ["pair-a"]

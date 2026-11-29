@@ -10,8 +10,6 @@ function formatTimestamp(ts) {
   const now = new Date();
   const diff = Math.floor((now - date) / 1000);
   
-  const mins = Math.floor(diff / 60);
-  const hours = Math.floor(diff / 3600);
   const days = Math.floor(diff / 86400);
   
   // Same day, different time
