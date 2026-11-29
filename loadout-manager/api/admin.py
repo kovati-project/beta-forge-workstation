@@ -437,7 +437,9 @@ async def get_security_policies():
     MFA and session lifetime are Authentik settings and are not read here, so
     they are not listed rather than invented.
     """
-    protected_reads = list(access.SENSITIVE_PREFIXES)
+    # #160: everything is protected unless it is listed here, so report the
+    # exceptions (reads that stay open) and what additionally needs the admin role.
+    open_paths = sorted(access.OPEN_PATHS | access.OPEN_READ_PATHS)
     return {
         "available": True,
         "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)",
@@ -445,7 +447,8 @@ async def get_security_policies():
             "require_auth": access.require_auth_enabled(),
             "trusted_proxies": [str(n) for n in access.trusted_proxies()],
             "identity_header": access.IDENTITY_HEADER,
-            "protected_read_prefixes": protected_reads,
+            "open_paths": open_paths,
+            "admin_prefixes": list(access.ADMIN_PREFIXES),
             "writes_protected": sorted(access.WRITE_METHODS),
         },
         "not_reported": "Password rules, MFA and session lifetime are configured in Authentik "

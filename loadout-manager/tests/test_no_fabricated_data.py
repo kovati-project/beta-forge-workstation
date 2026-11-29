@@ -790,8 +790,12 @@ def test_security_policies_report_the_live_configuration(ak, monkeypatch):
     body = ak.client.get("/api/admin/security-policies").json()
     assert body["available"] is True
     assert body["policies"]["require_auth"] is False
-    assert body["policies"]["trusted_proxies"] == ["172.16.0.0/12"]
-    assert "/api/auth/users" in body["policies"]["protected_read_prefixes"]
+    # #178: the default is Caddy's pinned address on ai-loadout, no longer 172.16.0.0/12
+    assert body["policies"]["trusted_proxies"] == ["172.29.250.254/32"]
+    # #160 allowlist model: the report lists what stays open, and what needs admin
+    assert "/api/auth/users" not in body["policies"]["open_paths"]
+    assert "/health" in body["policies"]["open_paths"]
+    assert "/api/secrets" in body["policies"]["admin_prefixes"]
     # With enforcement on, the HTTP route itself needs credentials: call the handler.
     import asyncio
     monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
@@ -863,7 +867,10 @@ def test_real_user_and_log_reads_need_credentials_when_enforcement_is_on():
     assert access.is_protected("GET", "/api/operations/logs")
     assert access.is_protected("POST", "/api/auth/users/3/promote")
     assert not access.is_protected("GET", "/api/auth/status")
-    assert not access.is_protected("GET", "/api/operations/services")
+    # #160 allowlist: only the dashboard polling paths stay open, so the Operations
+    # reads are protected like everything else; /api/services is still open.
+    assert access.is_protected("GET", "/api/operations/services")
+    assert not access.is_protected("GET", "/api/services")
 
 
 # ── nothing hard-coded is left in the API ────────────────────────────────────
