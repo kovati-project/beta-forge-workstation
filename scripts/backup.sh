@@ -5,8 +5,9 @@
 # Usage: bash scripts/backup.sh [all|volumes|configs|models]
 #
 # Exit codes: 0 = everything requested was backed up (or skipped because the
-#                 source does not exist or is not resolvable; skips are listed
-#                 in the summary and the manifest, and are never a failure)
+#                 source does not exist, or is regenerable data whose volume
+#                 is ambiguous; skips are listed in the summary and the
+#                 manifest, and are never a failure)
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -151,7 +152,9 @@ write_manifest() {
         echo "## Secrets"
         echo "# docker-env is a copy of docker/.env (Authentik secret key, DB passwords). It is"
         echo "# mode 600 inside this owner-only (700) run directory and is NOT uploaded to MinIO."
-        echo "# Restore it to <repo>/docker/.env with mode 600. Keep the run directory private."
+        echo "# The other archives (n8n, authentik, databases) also hold credentials. Treat the whole"
+        echo "# run as secret: do not copy it to shared or unencrypted storage."
+        echo "# Restore docker-env to <repo>/docker/.env with mode 600."
         echo ""
         echo "## Restore Instructions"
         echo "# Run every restore command below from inside this backup directory (the one that"
@@ -162,7 +165,7 @@ write_manifest() {
         echo "docker run --rm -v <volume-name>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo ""
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager, openhands-state,"
-        echo "# n8n-files, caddy; stop the containers first; the minio archive excludes the backups bucket):"
+        echo "# n8n-files, caddy; stop the containers first; the minio archive excludes the backups and models buckets):"
         echo "docker run --rm -v /data/<dir>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo ""
         echo "# To restore a PostgreSQL dump into a fresh, running container:"
@@ -297,10 +300,17 @@ tar_in_container() {
     finish_archive "$file" "$name"
 }
 
-# Function to backup Docker volume
+# Function to backup Docker volume. The optional third argument "optional"
+# marks regenerable data (metrics, dashboards): when several leftover volumes
+# match and none is mounted, such a source is SKIPPED. For everything else that
+# state is a FAILURE: the live volume cannot be identified (typically after a
+# `docker compose down` with a duplicate left from an older project name), so
+# the run must not report success for a backup that is missing e.g. the
+# vector DB.
 backup_volume() {
     local vol=$1
     local name=$2
+    local kind=${3:-core}
     local resolved rc=0
 
     resolved=$(resolve_volume "$vol") || rc=$?
@@ -309,8 +319,13 @@ backup_volume() {
         SKIPPED+=("SKIPPED $name: volume not found")
         return 0
     elif [ "$rc" -eq 3 ]; then
-        log_warn "Several stale volumes match $vol and none is in use (skipping $name)"
-        SKIPPED+=("SKIPPED $name: several stale volumes match, none in use")
+        if [ "$kind" = "optional" ]; then
+            log_warn "Several stale volumes match $vol and none is in use (skipping $name; regenerable data)"
+            SKIPPED+=("SKIPPED $name: several stale volumes match, none in use")
+        else
+            log_error "Several volumes match $vol and none is mounted by a container, so the live one cannot be identified ($name NOT backed up). Start the stack, or remove the stale volume(s) (docker volume ls | grep $vol)"
+            FAILED+=("$name")
+        fi
         return 0
     elif [ "$rc" -ne 0 ]; then
         log_error "Volume name is ambiguous: $vol matches several volumes in use"
@@ -419,28 +434,39 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         backup_service_dir "$DATA_ROOT/openhands/state" "openhands-state"
         # Caddy local CA and certs (compose.caddy.yml)
         backup_service_dir "$DATA_ROOT/caddy" "caddy"
-        # MinIO object data may be large. The "backups" bucket is skipped: it holds
-        # the MinIO copies of these very runs (mc pipe -> local/backups/<run>/), so
-        # including it would nest every run inside the next one. Both spellings are
-        # given because tar matches the archived path ("./backups") literally.
-        backup_service_dir "$DATA_ROOT/minio" "minio" --exclude=./backups --exclude=backups
+        # MinIO object data. Two top-level buckets are skipped:
+        #   backups - holds the MinIO copies of these very runs (mc pipe ->
+        #             local/backups/<run>/), so including it would nest every run
+        #             inside the next one;
+        #   models  - model weights, which are never part of 'all' (see 'models'
+        #             mode), and the archive is uploaded back into MinIO on the same
+        #             disk, so including them would roughly double the space needed.
+        # The patterns are anchored ("./name", the path as tar sees it from
+        # `-C /source .`): an unanchored "backups" would also drop any directory of
+        # that name deeper inside another bucket. Verified against the busybox tar
+        # of alpine (1.37): "./name" excludes only the top-level directory.
+        backup_service_dir "$DATA_ROOT/minio" "minio" --exclude=./backups --exclude=./models
         # Shared Postgres (Langfuse, Dify): volume copy plus logical dump
         backup_volume "postgres-data" "postgres"
-        # Dify's own database and file storage (absent when Dify is not deployed)
+        # Dify's own database and file storage (absent when Dify is not deployed).
+        # Like the other Postgres instances, the data directory copy is backed up
+        # next to a logical dump: a tar of a live data directory is not guaranteed
+        # to be restorable on its own.
         backup_volume "dify-db-data" "dify-db"
         backup_volume "dify-storage" "dify-storage"
         backup_postgres "postgres" "admin" "postgres-dump"
+        backup_postgres "dify-db" "dify" "dify-db-dump"
         backup_postgres "authentik-postgres" "authentik" "authentik-db-dump"
 
         # Observability data (can be regenerated but useful)
-        backup_volume "prometheus-data" "prometheus"
-        backup_volume "grafana-data" "grafana"
+        backup_volume "prometheus-data" "prometheus" optional
+        backup_volume "grafana-data" "grafana" optional
 
         # Vector DB (high value, slow to repopulate)
         backup_volume "qdrant-data" "qdrant"
-
     fi
 
+    echo ""
 fi
 
 # Backup configurations and training artifacts

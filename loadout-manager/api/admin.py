@@ -162,22 +162,38 @@ def _group_summary(group: Dict) -> Dict:
 
 @router.get("/admin/status")
 async def get_admin_status():
-    """Check Authentik service availability."""
+    """Check that the admin API is usable: Authentik is live AND we hold a token.
+
+    200 {"authentik": "ready"} only when both hold. Otherwise 503 with
+    detail.authentik saying which part is missing, so "Authentik is down" and
+    "AUTHENTIK_TOKEN is not set" are not confused:
+      "unreachable"          the health endpoint could not be reached
+      "not_ready"            it answered, but not 204
+      "token_not_configured" Authentik is live; there is no API token
+    """
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{AUTHENTIK_URL}/-/health/live/")
-            if resp.status_code == 204:
-                return {
-                    "authentik": "ready",
-                    "url": AUTHENTIK_URL,
-                }
-            else:
-                raise HTTPException(status_code=503, detail="Authentik not ready")
     except Exception as e:
-        return {
-            "authentik": "error",
-            "error": str(e),
-        }
+        raise HTTPException(status_code=503, detail={
+            "authentik": "unreachable",
+            "url": AUTHENTIK_URL,
+            "message": f"Authentik is unreachable: {e or type(e).__name__}",
+        })
+    if resp.status_code != 204:
+        raise HTTPException(status_code=503, detail={
+            "authentik": "not_ready",
+            "url": AUTHENTIK_URL,
+            "message": f"Authentik is not ready (health check returned {resp.status_code})",
+        })
+    if not _token():
+        raise HTTPException(status_code=503, detail={
+            "authentik": "token_not_configured",
+            "url": AUTHENTIK_URL,
+            "message": "Authentik is running but AUTHENTIK_TOKEN is not configured "
+                       "(set it under Settings, or in docker/.env)",
+        })
+    return {"authentik": "ready", "url": AUTHENTIK_URL, "token_configured": True}
 
 @router.get("/admin/groups")
 async def list_groups():

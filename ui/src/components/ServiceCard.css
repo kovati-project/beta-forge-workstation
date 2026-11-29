@@ -200,8 +200,23 @@
   opacity: 0.9;
 }
 
-.logs-export {
+.logs-export-group {
   float: right;
+  display: inline-flex;
+  gap: 4px;
+}
+
+.logs-export-select {
+  padding: 1px 4px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.logs-export {
   padding: 1px 8px;
   font-size: 11px;
   font-family: inherit;
