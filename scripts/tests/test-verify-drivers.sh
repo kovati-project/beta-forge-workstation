@@ -26,6 +26,7 @@ check() {
 STUB="$WORK/bin"
 mkdir -p "$STUB"
 # Knobs: STUB_TOPO=healthy|no-nvlink|fail, STUB_DOWN_LINKS=<n> links down on GPU1,
+# STUB_PERSIST=Enabled|Disabled (all GPUs), STUB_PERSIST_OFF_GPU=<n> one GPU disabled,
 # STUB_DRIVER=<version> (default 595.71.05, the version on the workstation)
 cat > "$STUB/nvidia-smi" <<'EOF'
 #!/usr/bin/env bash
@@ -35,7 +36,9 @@ case "$*" in
   "--query-gpu=name --format=csv,noheader")
     for i in 0 1 2 3; do echo "NVIDIA RTX A5500"; done ;;
   "--query-gpu=persistence_mode --format=csv,noheader")
-    for i in 0 1 2 3; do echo "Enabled"; done ;;
+    for i in 0 1 2 3; do
+      if [ "$i" = "${STUB_PERSIST_OFF_GPU:-x}" ]; then echo "Disabled"; else echo "${STUB_PERSIST:-Enabled}"; fi
+    done ;;
   "nvlink --status -i "*)
     gpu=${!#}
     echo "GPU $gpu: NVIDIA RTX A5500 (UUID: GPU-0000000$gpu)"
@@ -97,6 +100,16 @@ STUB_TOPO=fail run
 check "exits 1 (does not die silently)" [ "$RC" -eq 1 ]
 check "reports the topo failure" grep -q "topo -m failed: Failed to initialize NVML" <<<"$OUT"
 check "still prints the summary" grep -q "ONE OR MORE CHECKS FAILED" <<<"$OUT"
+
+echo "verify-drivers.sh: persistence mode disabled on all GPUs"
+STUB_PERSIST=Disabled run
+check "exits 1" [ "$RC" -eq 1 ]
+check "check [7] points at the fix script" grep -q "enable-gpu-persistence.sh --apply" <<<"$OUT"
+
+echo "verify-drivers.sh: persistence mode disabled on GPU2 only"
+STUB_PERSIST_OFF_GPU=2 run
+check "exits 1 (not just GPU0 is checked)" [ "$RC" -eq 1 ]
+check "check [7] fails" grep -q "Persistence mode not enabled on every GPU" <<<"$OUT"
 
 echo ""
 echo "verify-drivers.sh tests: $PASSES passed, $FAILS failed"

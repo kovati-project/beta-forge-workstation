@@ -195,6 +195,11 @@ curl -X POST http://localhost:8800/activate/inference-pair-a
 curl http://localhost:8800/status
 ```
 
+The API controls Docker on the host. Turn on `LOADOUT_REQUIRE_AUTH=true` and
+create an API key (then add `-H "X-API-Key: nk_..."` to the writes above); see
+[docs/security-api-access.md](docs/security-api-access.md) for the lockout-safe
+steps, roles and CSRF rules.
+
 | Profile | GPUs | Use case |
 |---|---|---|
 | `inference-4gpu` | all | **Default.** Qwen3.8-27B (coding + chat) + embeddings |
@@ -214,7 +219,14 @@ bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMS
 bash scripts/backup.sh configs     # configs only (fast)
 ```
 
-Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically.
+Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
+
+Sources that are not present (for example Dify when it is not deployed) or whose volume name
+matches several stale volumes with none in use are listed as `SKIPPED` in the run's
+`MANIFEST.txt`; a skip never fails the run. `docker/.env` (Authentik secret key, DB passwords) is
+copied to `docker-env` in the run directory with mode 600; the run directory is mode 700 and
+`docker-env` is not uploaded to MinIO. Keep run directories private. MinIO copies under
+`local/backups/` are pruned with the same 30-day retention as local runs.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
@@ -234,11 +246,14 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
-Clients reach the proxied services through Caddy by name. Add both names to the
-client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`):
+Clients reach the proxied services through Caddy by name. Add the names to the
+client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`).
+`webui.ai.local` (Open WebUI) and `dify.ai.local` (Dify) cannot live under a path
+prefix and need the Authentik step in
+[docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
 
 ```text
-<workstation-ip>  ai.local auth.ai.local
+<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local
 ```
 
 ---

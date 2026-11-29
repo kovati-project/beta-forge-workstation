@@ -59,6 +59,14 @@ receivers:
       - &in_app
         url: http://loadout-manager:8800/api/alerts/webhook
         send_resolved: true
+        # Shared secret (ALERTMANAGER_WEBHOOK_TOKEN in docker/.env). Alertmanager
+        # does not expand ${...}, so compose.monitoring.yml writes the value to
+        # this file at container start. The webhook rejects posts without it
+        # once the token is set (api/alerts.py).
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /tmp/webhook-token
 
   # Critical GPU faults (ECC errors, NVLink failures)
   - name: critical-gpu

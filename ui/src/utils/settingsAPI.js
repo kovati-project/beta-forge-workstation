@@ -1,18 +1,10 @@
 // Settings API utilities
+import { errorDetail } from './apiErrors';
 
 export async function getSecrets() {
   const response = await fetch('/api/secrets');
   if (!response.ok) throw new Error(`Failed to fetch secrets: ${response.status}`);
   return response.json();
-}
-
-async function errorDetail(response, fallback) {
-  try {
-    const body = await response.json();
-    return body.detail || fallback;
-  } catch {
-    return fallback;
-  }
 }
 
 export async function rotateSecret(key) {
@@ -41,14 +33,16 @@ export async function rotateAllSecrets() {
   }
 }
 
+// Resolves to the network config, or {unavailable: reason} when it cannot be
+// read: the caller shows the reason instead of blank or default values.
 export async function getNetwork() {
   try {
     const response = await fetch('/api/network');
     if (response.ok) return await response.json();
-    return {};
+    return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
     console.error('Failed to fetch network config:', error);
-    return {};
+    return { unavailable: error.message };
   }
 }
 
@@ -60,7 +54,7 @@ export async function updateJumpboxIP(jumpboxIP) {
       body: JSON.stringify({ jumpbox_ip: jumpboxIP }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to update jumpbox IP');
+    throw new Error(await errorDetail(response, 'Failed to update jumpbox IP'));
   } catch (error) {
     console.error('Failed to update jumpbox IP:', error);
     throw error;
@@ -78,14 +72,19 @@ export async function getAuthStatus() {
   }
 }
 
+// {available: false, reason, users: []} when the users cannot be read.
 export async function getAuthUsers() {
   try {
     const response = await fetch('/api/auth/users');
     if (response.ok) return await response.json();
-    return { users: [] };
+    return {
+      available: false,
+      reason: await errorDetail(response, `HTTP ${response.status}`),
+      users: [],
+    };
   } catch (error) {
     console.error('Failed to fetch auth users:', error);
-    return { users: [] };
+    return { available: false, reason: error.message, users: [] };
   }
 }
 
@@ -95,7 +94,7 @@ export async function promoteUser(userId) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to promote user');
+    throw new Error(await errorDetail(response, 'Failed to promote user'));
   } catch (error) {
     console.error('Failed to promote user:', error);
     throw error;
@@ -108,7 +107,7 @@ export async function demoteUser(userId) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to demote user');
+    throw new Error(await errorDetail(response, 'Failed to demote user'));
   } catch (error) {
     console.error('Failed to demote user:', error);
     throw error;
@@ -121,7 +120,7 @@ export async function deleteUser(userId) {
       method: 'DELETE',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to delete user');
+    throw new Error(await errorDetail(response, 'Failed to delete user'));
   } catch (error) {
     console.error('Failed to delete user:', error);
     throw error;
@@ -145,7 +144,7 @@ export async function updateAllServices() {
       method: 'POST',
     });
     if (response.ok) return response; // Return response for streaming
-    throw new Error('Failed to update services');
+    throw new Error(await errorDetail(response, `Update failed: HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to update services:', error);
     throw error;
@@ -158,21 +157,22 @@ export async function rollbackService(serviceName) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to rollback service');
+    throw new Error(await errorDetail(response, `Rollback failed: HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to rollback service:', error);
     throw error;
   }
 }
 
+// {unavailable: reason} when the config cannot be read; no invented schedule.
 export async function getBackupConfig() {
   try {
     const response = await fetch('/api/backup/config');
     if (response.ok) return await response.json();
-    return { schedule: '0 6 * * *', destination: '/data/backups/' };
+    return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
     console.error('Failed to fetch backup config:', error);
-    return { schedule: '0 6 * * *', destination: '/data/backups/' };
+    return { unavailable: error.message };
   }
 }
 
@@ -184,7 +184,7 @@ export async function updateBackupSchedule(schedule) {
       body: JSON.stringify({ schedule }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to update backup schedule');
+    throw new Error(await errorDetail(response, 'Failed to update backup schedule'));
   } catch (error) {
     console.error('Failed to update backup schedule:', error);
     throw error;

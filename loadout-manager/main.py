@@ -34,16 +34,27 @@ app = FastAPI(title="Loadout Manager", version="1.0.0")
 
 # ── Middleware ───────────────────────────────────────────────────────────────
 
-# CORS for local/LAN usage
+# CORS: explicit origins only (WORKSTATION_HOST, ai.local, localhost, plus
+# LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI
+# is served same-origin, so browsers rarely need CORS at all; this just stops a
+# hostile page from reading responses or passing a preflight for a write.
+# Computed ONCE, at import: after changing WORKSTATION_HOST or
+# LOADOUT_ALLOWED_ORIGINS (docker/.env or the Settings page), restart
+# loadout-manager for the CORS response headers to follow. The write-side origin
+# check (api/access.py check_csrf / origin_allowed) re-reads both on every
+# request, so a new origin is accepted for writes at once, but a cross-origin
+# page would still not be able to *read* responses until the restart. Rebuilding
+# the CORS middleware per request was not worth it: same-origin use needs no
+# CORS at all and the list changes about never.
 app.add_middleware(CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=api_access.allowed_origins(),
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Requested-With"],
     allow_credentials=True
 )
 
-# Auth middleware: opt-in API enforcement (LOADOUT_REQUIRE_AUTH, api/access.py)
-# and the older appliance-mode identity check.
+# Auth middleware: CSRF/origin check, opt-in API enforcement
+# (LOADOUT_REQUIRE_AUTH, api/access.py) and the appliance-mode identity check.
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     """Enforce API keys / forward-auth when enabled; validate auth in appliance mode."""
@@ -55,32 +66,29 @@ async def auth_middleware(request: Request, call_next):
 
     appliance_mode = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
     
-    # Allow health checks and setup endpoints without auth. The Alertmanager
+    # Allow health checks and the setup status probe without auth. The Alertmanager
     # webhook is called container-to-container, never through Authentik, so it
     # carries no forward-auth headers; it can only append to the alert history.
     # /metrics is the Prometheus scrape target, likewise container-to-container
     # (prometheus -> loadout-manager:8800 over ai-workstation) and read-only.
-    if (request.url.path.startswith("/health") or request.url.path.startswith("/api/setup")
-            or request.url.path in ("/api/alerts/webhook", "/metrics")):
+    # Of the setup routes only the read-only status check is exempt (the UI asks
+    # it before anyone has signed in); setup writes are admin-gated (#161).
+    if (request.url.path.startswith("/health") or request.url.path.rstrip("/") == "/api/setup/status"
+            or request.url.path in ("/api/alerts/webhook", "/metrics", api_access.BOOTSTRAP_PATH)):
         response = await call_next(request)
         return response
 
     if appliance_mode:
         if getattr(request.state, "auth_method", None) is None:
-            if api_access.require_auth_enabled():
-                # Same trust model as enforcement: a key, or the identity
-                # header only when it arrives from a trusted proxy.
-                who = api_access.authenticate(request)
-                if who is None:
-                    return HTMLResponse(content="Unauthorized", status_code=401)
-                request.state.auth_method, request.state.user = who
-            else:
-                # Check for Authentik forward-auth headers
-                user = request.headers.get("X-Authentik-Username")
-                if not user:
-                    return HTMLResponse(content="Unauthorized", status_code=401)
-                request.state.user = user
-        request.state.role = request.headers.get("X-Authentik-Groups", "user")
+            # Same trust model as enforcement: a key, or the identity header
+            # only when it arrives from a trusted proxy. (This used to accept
+            # X-Authentik-Username from any source when enforcement was off.)
+            denied = api_access.authenticate_request(request)
+            if denied is not None:
+                return HTMLResponse(content="Unauthorized", status_code=401)
+        denied = api_access.check_admin(request)
+        if denied is not None:
+            return denied
 
     response = await call_next(request)
     return response
@@ -598,6 +606,7 @@ async def do_switch(profile_name: str):
     """Background task: switch to new profile. The caller has already claimed
     the switch slot with _claim_switch(); this releases it when done."""
     state["switching"] = True
+    state["last_error"] = None  # a new switch starts clean; failures re-set it
     await broadcast_state()
     try:
         try:
@@ -747,6 +756,13 @@ async def broadcast_state() -> None:
 @app.websocket("/ws")
 async def ws_events(websocket: WebSocket):
     """Event stream. Sends current state on connect, then on every transition."""
+    # The HTTP middleware never sees WebSocket handshakes: check origin (and,
+    # when enforcing, credentials) here, before accepting.
+    refusal = api_access.check_websocket(websocket)
+    if refusal is not None:
+        logger.warning(f"Refused /ws handshake: {refusal}")
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     _ws_clients.add(websocket)
     try:
@@ -934,29 +950,6 @@ def prometheus_metrics():
     """Prometheus scrape endpoint (text exposition format)."""
     return PlainTextResponse(render_metrics(), media_type=_METRICS_CONTENT_TYPE)
 
-# ── Static Files (React Build) ───────────────────────────────────────────────
-
-STATIC_DIR = Path(__file__).parent / "static"
-if (STATIC_DIR / "index.html").exists():
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
-    logger.info(f"Serving React UI from {STATIC_DIR}")
-else:
-    # React build not present — serve a minimal redirect page
-    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
-
-    @app.get("/", response_class=HTMLResponse)
-    def ui_fallback():
-        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
-<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
-align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
-h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
-</style></head><body>
-<h1>⚡ Kovati OS</h1>
-<p>React UI not built yet.</p>
-<p>On the workstation, run:</p>
-<code>bash scripts/deploy-ui.sh</code>
-</body></html>"""
-
 # ── Scheduler ────────────────────────────────────────────────────────────────
 # Time-based profile switching: run training overnight, drop back to inference
 # in the morning, without anyone being at the keyboard.
@@ -967,6 +960,20 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
 schedule: List[Dict] = []
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
+# Strong references to in-flight switch tasks: the event loop only keeps weak
+# ones, so an unreferenced task can be garbage-collected mid-switch.
+_switch_tasks: set = set()
+
+
+def _record_result(entry: Dict, status: str, reason: str = None) -> None:
+    """Remember what happened the last time `entry` came due, so a refused
+    run is visible in GET /schedule instead of looking like it fired.
+    Policy: a refused entry is marked failed, not retried; it runs again at
+    its next scheduled time."""
+    entry["last_status"] = status          # "fired" | "failed"
+    entry["last_error"] = reason
+    entry["last_run"] = time.time()
+    save_schedule()
 
 
 def load_schedule() -> None:
@@ -1023,19 +1030,25 @@ async def scheduler_loop() -> None:
                 profiles = load_profiles()
                 if profile not in profiles:
                     logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
+                    _record_result(entry, "failed", f"unknown profile '{profile}'")
                     continue
                 # Same gates as POST /activate; no await between this and the claim.
                 telemetry = await _read_gpu_telemetry()
                 reason = validate_activation(profile, profiles, telemetry)
                 if reason:
                     logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
+                    _record_result(entry, "failed", f"refused: {reason}")
                     continue
                 if not _claim_switch():
                     logger.warning(f"Schedule {entry['id']}: switch already in "
                                    f"progress, skipping {profile}")
+                    _record_result(entry, "failed", "refused: switch already in progress")
                     continue
                 logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                asyncio.create_task(do_switch(profile))
+                _record_result(entry, "fired")
+                task = asyncio.create_task(do_switch(profile))
+                _switch_tasks.add(task)
+                task.add_done_callback(_switch_tasks.discard)
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -1090,6 +1103,12 @@ async def delete_schedule(entry_id: str):
 
 
 @app.on_event("startup")
+async def _log_security_posture():
+    """Warn loudly when the API is unauthenticated; note bootstrap when it is not."""
+    api_access.log_startup_posture()
+
+
+@app.on_event("startup")
 async def _start_scheduler():
     global _scheduler_task
     await asyncio.to_thread(reconcile_state)
@@ -1097,6 +1116,32 @@ async def _start_scheduler():
     _scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Scheduler started")
 
+
+# ── Static Files (React Build) ───────────────────────────────────────────────
+# Must stay the LAST route registration: a mount at "/" swallows every route
+# registered after it (404/405). Add new routes above this block.
+
+STATIC_DIR = Path(__file__).parent / "static"
+if (STATIC_DIR / "index.html").exists():
+    api_access.STATIC_DIR = STATIC_DIR   # these files stay readable without credentials
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    logger.info(f"Serving React UI from {STATIC_DIR}")
+else:
+    # React build not present — serve a minimal redirect page
+    logger.warning(f"React build not found at {STATIC_DIR} — run: bash scripts/deploy-ui.sh")
+
+    @app.get("/", response_class=HTMLResponse)
+    def ui_fallback():
+        return """<!DOCTYPE html><html><head><title>Kovati OS</title>
+<style>body{font-family:monospace;background:#0a0e27;color:#e0e0e0;display:flex;
+align-items:center;justify-content:center;height:100vh;margin:0;flex-direction:column;}
+h1{color:#00d9ff;}code{background:#1a1f3a;padding:.4rem .8rem;border-radius:4px;}
+</style></head><body>
+<h1>⚡ Kovati OS</h1>
+<p>React UI not built yet.</p>
+<p>On the workstation, run:</p>
+<code>bash scripts/deploy-ui.sh</code>
+</body></html>"""
 
 # ── Startup ──────────────────────────────────────────────────────────────────
 

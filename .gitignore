@@ -29,6 +29,8 @@ yarn-error.log*
 .env
 configs/postgres/init.sql
 configs/postgres/.init.sql.*
+# Copies of docker/.env made by init-secrets.sh, reset-secrets.sh and the n8n key cleanup
+.env.bak-*
 configs/searxng/settings.yml
 
 # UI build output - built on the host by scripts/deploy-ui.sh (keep the dir via .gitkeep)

@@ -259,3 +259,28 @@ If Langfuse or Dify will not start after step 7:
   fork made before the history was cleaned. Rotation on the host is what neutralises
   them; assume they are known to third parties.
 - Record the rotation date wherever you track credentials. Do not record the values.
+
+## 11. Bring Langfuse up and enable the LLM Traces panel (#31, FR-19)
+
+Use this when `langfuse` is not running, e.g. it exited with `password authentication
+failed for user "langfuse"` because the Postgres role and `LANGFUSE_DB_PASSWORD` in
+`docker/.env` disagree. Steps 3 to 8 above (rotate, which sets role and `.env` together,
+then recreate `langfuse`) are the fix for the mismatch; #75 steps 3 to 5 are the same
+thing from the UI. Once Langfuse is healthy, give loadout-manager API keys:
+
+1. Check Langfuse is up: `docker logs langfuse --tail 20` shows no
+   `password authentication failed`, and `curl -s localhost:3002/api/health` answers
+   `{"status":"OK",...}`.
+2. Open the Langfuse UI (`http://<WORKSTATION_HOST>:3002`; set `LANGFUSE_URL` in
+   `docker/.env` first if you browse from another machine, then recreate `langfuse`).
+   On a fresh database, sign up, create an organization and a project.
+3. In the project: Settings -> API Keys -> Create new API key. Copy the public key
+   (`pk-lf-...`) and the secret key (`sk-lf-...`); the secret is shown only once.
+4. Put both in `docker/.env` as `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (see
+   `docker/.env.example`). Never paste them into a ticket or chat.
+5. Recreate loadout-manager so it sees them (it reads them at start-up):
+   `docker compose -f docker/compose.loadout.yml up -d --force-recreate loadout-manager`
+6. Verify: `curl -s localhost:8800/api/traces | head -c 300`. Expect `"available": true`.
+   `"available": false` carries a `reason`: keys not set, keys rejected (401), or
+   Langfuse unreachable at `http://langfuse:3000` (container down, or not on the
+   `ai-workstation` network). The UI's LLM Traces panel shows the same reason.

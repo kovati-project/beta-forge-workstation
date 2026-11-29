@@ -33,7 +33,8 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | Script | Runs on | Purpose |
 | ------ | ------- | ------- |
 | `sync-to-workstation.sh` | dev machine | rsync/scp repo to workstation; chmod +x scripts |
-| `init-secrets.sh` | workstation | generate 16 secrets; patch all compose files and configs |
+| `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...) |
+| `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
 
@@ -81,7 +82,8 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 
 | Script | Purpose |
 | ------ | ------- |
-| `start-all.sh` | Start all services in dependency order (called by systemd on boot) |
+| `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded |
+| `update.sh` | `git pull`, then apply what changed. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
 | `update-system.sh` | Pull latest images and restart services |

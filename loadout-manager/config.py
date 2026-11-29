@@ -14,7 +14,6 @@ STATIC_DIR = BASE_DIR / "loadout-manager" / "static"
 
 # Environment
 APPLIANCE_MODE = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
-JUMPBOX_IP = os.getenv("JUMPBOX_IP", "10.0.0.1")
 
 # Service discovery
 SERVICE_MAP = {
@@ -33,10 +32,16 @@ SERVICE_MAP = {
     "whisper-stt": "whisper",
     "piper-tts":   "piper",
     "n8n": "n8n",
+    "mcp-filesystem": "mcp-filesystem",
+    "mcp-browser": "mcp-browser",
+    "mcp-code-exec": "mcp-code-exec",
+    "mcp-fetch": "mcp-fetch",
     "qdrant": "qdrant",
     "minio": "minio",
     "postgres": "postgres",
-    "redis": "redis",
+    # Authentik's cache. Its compose service is `redis` but container_name is
+    # authentik-redis; lookups are by exact container name.
+    "redis": "authentik-redis",
     "langfuse": "langfuse",
     "prometheus": "prometheus",
     "grafana": "grafana",
@@ -60,6 +65,10 @@ PORT_MAP = {
     "whisper-stt": 9099,
     "piper-tts": 5000,
     "n8n": 5678,
+    "mcp-filesystem": 3100,
+    "mcp-browser": 3101,
+    "mcp-code-exec": 3102,
+    "mcp-fetch": 3103,
     "qdrant": 6333,
     "minio": 9000,
     "postgres": 5432,
@@ -87,6 +96,10 @@ COMPOSE_FILES = {
     "whisper-stt": "compose.voice.yml",
     "piper-tts":   "compose.voice.yml",
     "n8n":         "compose.agentic.yml",
+    "mcp-filesystem": "compose.agentic.yml",
+    "mcp-browser":    "compose.agentic.yml",
+    "mcp-code-exec":  "compose.agentic.yml",
+    "mcp-fetch":      "compose.agentic.yml",
     "qdrant":      "compose.storage.yml",
     "minio":       "compose.storage.yml",
     "postgres":    "compose.storage.yml",
@@ -100,12 +113,19 @@ COMPOSE_FILES = {
 
 # Maps UI service name → actual compose service name when they differ.
 # Only needed when the UI name differs from the compose service key.
-# whisper-stt and piper-tts are handled by SERVICE_MAP directly now.
-COMPOSE_SERVICE_NAME: dict[str, str] = {}
+# Defaults to the SERVICE_MAP value (the container_name, which equals the compose
+# service key for everything except redis).
+COMPOSE_SERVICE_NAME: dict[str, str] = {"redis": "redis"}
 
 # Services that are gated behind a compose profile — must pass --profile when starting
 SERVICE_PROFILES = {
-    # vllm-4gpu and vllm-embed are the default stack (no profile).
+    # Every GPU service is behind a compose profile (#123), so a bare
+    # `docker compose up -d` starts no GPU service. vllm-embed also belongs to
+    # the "4gpu" profile in the compose file.
+    "vllm-4gpu":   "4gpu",
+    "vllm-embed":  "embed",
+    "kohya":       "kohya",
+    "comfyui":     "comfyui",
     "vllm-pair-a": "pair-a",
     "vllm-pair-b": "pair-b",
     "vllm-huihui": "huihui",
@@ -175,12 +195,30 @@ MANAGED_SECRETS = {
         "db_roles": [], "recreate": [("compose.storage.yml", "langfuse")], "rotate": None},
     "WEBUI_SECRET_KEY": {
         "db_roles": [], "recreate": [("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_AUTH_TOKEN": {
+        # Bearer token for the four MCP servers (#138, #164). loadout-manager
+        # reads it from the mounted docker/.env on every probe, so it is not a
+        # consumer here (recreating the container that runs this API would
+        # also kill the rotation request). Clients configured by hand, such as
+        # an Open WebUI External Tools connection, must be updated by hand.
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-fetch"),
+                     ("compose.agentic.yml", "mcp-code-exec"),
+                     ("compose.agentic.yml", "mcp-filesystem"),
+                     ("compose.agentic.yml", "mcp-browser"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
     "AUTHENTIK_SECRET_KEY": {
         "db_roles": [], "recreate": [],
         "rotate": "Authentik must keep the secret key it was installed with."},
     "DIFY_SECRET_KEY": {
         "db_roles": [], "recreate": [],
         "rotate": "Dify encrypts stored credentials with this key; changing it loses them."},
+    "ALERTMANAGER_WEBHOOK_TOKEN": {
+        # Bearer secret Alertmanager presents to POST /api/alerts/webhook. The
+        # loadout-manager reads docker/.env per request, so only Alertmanager (which
+        # writes it to a file at start) needs recreating.
+        "db_roles": [], "recreate": [("compose.monitoring.yml", "alertmanager")],
+        "rotate": None},
     "GF_ADMIN_PASSWORD": {
         "db_roles": [], "recreate": [],
         "rotate": "Grafana applies this only on first start; change the password in "
@@ -269,9 +307,13 @@ CONFIG_SCHEMA = [
     ("Training",        "UNSLOTH_JUPYTER_PASSWORD", "Unsloth JupyterLab password",                        True,  ["unsloth"]),
     ("Training",        "AXOLOTL_CONFIG",        "Axolotl training config filename (e.g. qlora_4gpu.yml)", False, []),
     ("Access",          "AUTHENTIK_TOKEN",       "Authentik API token (Directory > Tokens, intent API) for user and group management", True, []),
+    ("Access",          "LANGFUSE_PUBLIC_KEY",   "Langfuse project public key (Langfuse UI > project settings > API Keys) for the LLM Traces panel; recreate loadout-manager to apply", True, []),
+    ("Access",          "LANGFUSE_SECRET_KEY",   "Langfuse project secret key (same place; shown once) for the LLM Traces panel; recreate loadout-manager to apply", True, []),
     ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance",                 False, []),
-    ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for Loadout API writes and sensitive reads (true/false)", False, []),
-    ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username header is trusted (default 172.16.0.0/12)", False, []),
+    ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for the Loadout API (true/false). Everything except health, status, telemetry reads and the UI files is protected. Create a key first (docs/security-api-access.md)", False, []),
+    ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username / X-Authentik-Groups headers are trusted. Default: Caddy's fixed address on ai-loadout only (CADDY_LOADOUT_IP, 172.29.250.254/32)", False, []),
+    ("System",          "LOADOUT_ADMIN_GROUP",   "Authentik group allowed to use /api/admin, /api/secrets, /api/keys, /api/config and delete storage files (default 'authentik Admins'); API keys always count as admin", False, []),
+    ("System",          "LOADOUT_ALLOWED_ORIGINS", "Extra browser origins allowed to make writes, comma-separated (e.g. http://localhost:5173). WORKSTATION_HOST, ai.local and localhost are always allowed. The CORS response policy is built at startup, so restart loadout-manager after changing this or WORKSTATION_HOST", False, []),
 ]
 
 CONFIG_SCHEMA_MAP = {

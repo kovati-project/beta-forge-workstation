@@ -4,87 +4,119 @@
 
 import { useState, useEffect } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
+import { settle, reasonOf } from '../utils/settle';
+import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
 
 export function OperationsPanel() {
   const [tab, setTab] = useState('health');
   const [health, setHealth] = useState(null);
+  const [healthReason, setHealthReason] = useState(null);
   const [services, setServices] = useState([]);
+  const [servicesReason, setServicesReason] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
+  const [diagnosticsReason, setDiagnosticsReason] = useState(null);
   const [runbook, setRunbook] = useState([]);
+  const [runbookReason, setRunbookReason] = useState(null);
   const [logs, setLogs] = useState([]);
+  const [logsReason, setLogsReason] = useState(null);
+  const [logService, setLogService] = useState('loadout-manager');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   useEffect(() => {
+    // Each section loads on its own: one endpoint failing leaves the others showing.
     const init = async () => {
-      try {
-        setError(null);
-        const [healthData, serviceData, diagnosticsData, runbookData, logsData] = await Promise.all([
-          operationsAPI.getHealth(),
-          operationsAPI.getServices(),
-          operationsAPI.runDiagnostics(),
-          operationsAPI.getRunbook(),
-          operationsAPI.getLogs(),
-        ]);
+      const [he, sv, di, rb, lg] = await Promise.all([
+        settle(operationsAPI.getHealth()),
+        settle(operationsAPI.getServices()),
+        settle(operationsAPI.runDiagnostics()),
+        settle(operationsAPI.getRunbook()),
+        settle(operationsAPI.getLogs()),
+      ]);
 
-        setHealth(healthData);
-        setServices(serviceData.services || []);
-        setDiagnostics(diagnosticsData);
-        setRunbook(runbookData.runbook || []);
-        setLogs(logsData.logs || []);
-        setLoading(false);
-      } catch (err) {
-        setError(err.message);
-        setLoading(false);
-      }
+      setHealth(he.value ?? null);
+      setHealthReason(he.reason ?? null);
+      setServices(sv.value?.services || []);
+      setServicesReason(reasonOf(sv));
+      setDiagnostics(di.value ?? null);
+      setDiagnosticsReason(di.reason ?? null);
+      setRunbook(rb.value?.runbook || []);
+      setRunbookReason(rb.reason ?? null);
+      setLogs(lg.value?.logs || []);
+      setLogsReason(reasonOf(lg));
+      setLoading(false);
     };
 
     init();
   }, []);
 
-  const handleBackup = async () => {
-    setActionInProgress('backup');
+  // Run one action; `notice` says what happened, `error` says what went wrong.
+  const runAction = async (key, action, successMessage) => {
+    setActionInProgress(key);
+    setNotice(null);
+    setError(null);
     try {
-      await operationsAPI.triggerBackup('full');
-      setError(null);
-      setTimeout(() => setActionInProgress(null), 2000);
+      const result = await action();
+      setNotice(successMessage(result));
     } catch (err) {
       setError(err.message);
+    } finally {
       setActionInProgress(null);
     }
   };
 
-  const handleUpdate = async () => {
-    if (!window.confirm('This will update the system. Continue?')) return;
-    setActionInProgress('update');
-    try {
-      await operationsAPI.triggerUpdate();
-      setError(null);
-      setTimeout(() => setActionInProgress(null), 2000);
-    } catch (err) {
-      setError(err.message);
-      setActionInProgress(null);
-    }
+  const handleBackup = () => runAction(
+    'backup',
+    () => operationsAPI.triggerBackup(),
+    () => 'Backup complete. See Backups for the run and its MANIFEST.txt.'
+  );
+
+  const handleImageUpdate = () => {
+    if (!window.confirm('Pull the latest images and recreate running services whose image changed? '
+      + 'GPU services are not touched.')) return;
+    return runAction(
+      'update',
+      () => operationsAPI.triggerImageUpdate(),
+      () => 'Image update complete.'
+    );
   };
 
   const handleRestartService = async (service) => {
     if (!window.confirm(`Restart ${service}?`)) return;
-    setActionInProgress(`restart-${service}`);
+    await runAction(
+      `restart-${service}`,
+      () => operationsAPI.restartService(service),
+      (r) => `${r.service} restarted (${r.current_status}).`
+    );
+    // Show the status Docker reports now, whether or not the restart worked.
     try {
-      await operationsAPI.restartService(service);
-      setError(null);
-      setTimeout(() => setActionInProgress(null), 2000);
+      const serviceData = await operationsAPI.getServices();
+      setServices(serviceData.services || []);
+      setServicesReason(serviceData.available === false ? serviceData.reason : null);
+    } catch {
+      // keep the list we have
+    }
+  };
+
+  const handleLogService = async (service) => {
+    setLogService(service);
+    try {
+      const data = await operationsAPI.getLogs(service);
+      setLogs(data.logs || []);
+      setLogsReason(data.available === false ? data.reason : null);
     } catch (err) {
-      setError(err.message);
-      setActionInProgress(null);
+      setLogs([]);
+      setLogsReason(err.message);
     }
   };
 
   const renderHealth = () => (
     <div className="ops-section">
       <h2>System Health</h2>
+      {healthReason && <Unavailable what="system health" reason={healthReason} />}
       
       {health && (
         <div className="health-grid">
@@ -120,36 +152,52 @@ export function OperationsPanel() {
     </div>
   );
 
+  // Docker's own words for a container (running, exited, restarting, ...), or
+  // not_deployed when compose defines the service but it was never created.
+  const statusLabel = (svc) => {
+    if (svc.status === 'not_deployed') return '○ Not deployed';
+    if (svc.status === 'running') {
+      return svc.health && svc.health !== 'healthy' ? `● Running (${svc.health})` : '● Running';
+    }
+    return `● ${svc.status}`;
+  };
+
   const renderServices = () => (
     <div className="ops-section">
       <h2>Services Status</h2>
-      
-      <div className="services-grid">
-        {services.map((svc) => (
-          <div key={svc.name} className="service-card">
-            <div className="service-header">
-              <h3>{svc.name}</h3>
-              <span className={`service-status ${svc.status}`}>
-                {svc.status === 'running' ? '● Running' : '● Stopped'}
-              </span>
+
+      {servicesReason ? (
+        <Unavailable what="service status" reason={servicesReason} />
+      ) : (
+        <div className="services-grid">
+          {services.map((svc) => (
+            <div key={svc.container} className="service-card">
+              <div className="service-header">
+                <h3>{svc.name}</h3>
+                <span className={`service-status ${svc.status}`}>{statusLabel(svc)}</span>
+              </div>
+              <p className="service-port">{svc.port ? `:${svc.port}` : 'no published port'}</p>
+              <button
+                className="btn-restart"
+                onClick={() => handleRestartService(svc.container)}
+                disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
+                  || actionInProgress === `restart-${svc.container}`}
+                title={svc.gpu ? 'GPU services belong to the active loadout; activate a loadout instead'
+                  : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
+              >
+                {actionInProgress === `restart-${svc.container}` ? 'Restarting...' : 'Restart'}
+              </button>
             </div>
-            <p className="service-port">:{svc.port}</p>
-            <button
-              className="btn-restart"
-              onClick={() => handleRestartService(svc.name)}
-              disabled={actionInProgress === `restart-${svc.name}`}
-            >
-              {actionInProgress === `restart-${svc.name}` ? 'Restarting...' : 'Restart'}
-            </button>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 
   const renderDiagnostics = () => (
     <div className="ops-section">
       <h2>System Diagnostics</h2>
+      {diagnosticsReason && <Unavailable what="diagnostics" reason={diagnosticsReason} />}
       
       {diagnostics && (
         <>
@@ -161,7 +209,9 @@ export function OperationsPanel() {
             {diagnostics.diagnostics.map((check, idx) => (
               <div key={idx} className={`diagnostic-item ${check.status}`}>
                 <div className="diagnostic-check">
-                  <span className="check-icon">{check.status === 'pass' ? '✓' : '✗'}</span>
+                  <span className="check-icon">
+                    {check.status === 'pass' ? '✓' : check.status === 'unknown' ? '?' : '✗'}
+                  </span>
                   <span className="check-name">{check.check}</span>
                 </div>
                 <p className="check-detail">{check.detail}</p>
@@ -176,6 +226,7 @@ export function OperationsPanel() {
   const renderRunbook = () => (
     <div className="ops-section">
       <h2>Operations Runbook</h2>
+      {runbookReason && <Unavailable what="runbook" reason={runbookReason} />}
       
       <div className="runbook-sections">
         {runbook.map((section, idx) => (
@@ -199,7 +250,7 @@ export function OperationsPanel() {
       <div className="maintenance-grid">
         <div className="maintenance-card">
           <h3>System Backup</h3>
-          <p>Create a full backup of configs, models, and data.</p>
+          <p>Back up volumes, service data, databases and configs (not model weights) to /data/backups.</p>
           <button
             className="btn-action"
             onClick={handleBackup}
@@ -210,14 +261,16 @@ export function OperationsPanel() {
         </div>
 
         <div className="maintenance-card">
-          <h3>System Update</h3>
-          <p>Update OS, Docker, and application packages.</p>
+          <h3>Image Update</h3>
+          <p>Pull the latest container images and recreate the running services that changed.
+            GPU services are not touched; activate the loadout again for those. OS and driver
+            updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
           <button
             className="btn-action btn-update"
-            onClick={handleUpdate}
+            onClick={handleImageUpdate}
             disabled={actionInProgress === 'update'}
           >
-            {actionInProgress === 'update' ? 'Updating...' : 'Check & Update'}
+            {actionInProgress === 'update' ? 'Updating...' : 'Update Images'}
           </button>
         </div>
 
@@ -242,10 +295,22 @@ export function OperationsPanel() {
 
   const renderLogs = () => (
     <div className="ops-section">
-      <h2>Operation Logs</h2>
-      
-      {logs.length === 0 ? (
-        <p className="empty">No logs available.</p>
+      <h2>Service Logs</h2>
+
+      <label>
+        Service{' '}
+        <select value={logService} onChange={(e) => handleLogService(e.target.value)}>
+          {[...new Set(['loadout-manager', ...services.filter((x) => x.status !== 'not_deployed')
+            .map((x) => x.container)])].map((name) => (
+            <option key={name} value={name}>{name}</option>
+          ))}
+        </select>
+      </label>
+
+      {logsReason ? (
+        <Unavailable what={`logs of ${logService}`} reason={logsReason} />
+      ) : logs.length === 0 ? (
+        <p className="empty">{logService} has written no log lines.</p>
       ) : (
         <div className="logs-table">
           <div className="table-header">
@@ -253,9 +318,9 @@ export function OperationsPanel() {
             <span className="col-level">Level</span>
             <span className="col-message">Message</span>
           </div>
-          {logs.slice(0, 20).map((log, idx) => (
+          {logs.slice(0, 50).map((log, idx) => (
             <div key={idx} className={`table-row ${log.level.toLowerCase()}`}>
-              <span className="col-time">{new Date(log.timestamp).toLocaleString()}</span>
+              <span className="col-time">{log.timestamp ? new Date(log.timestamp).toLocaleString() : '—'}</span>
               <span className="col-level">{log.level}</span>
               <span className="col-message">{log.message}</span>
             </div>
@@ -281,6 +346,7 @@ export function OperationsPanel() {
       <div className="ops-header">
         <h1>Operations & Maintenance</h1>
         {error && <div className="error-banner">{error}</div>}
+        {notice && <div className="notice-banner">{notice}</div>}
       </div>
 
       <div className="ops-tabs">
@@ -288,7 +354,7 @@ export function OperationsPanel() {
           Health
         </button>
         <button className={`tab ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
-          Services ({services.filter(s => s.status === 'running').length}/{services.length})
+          Services ({servicesReason ? '?' : `${services.filter(s => s.status === 'running').length}/${services.length}`})
         </button>
         <button className={`tab ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')}>
           Diagnostics

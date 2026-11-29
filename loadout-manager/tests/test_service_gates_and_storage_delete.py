@@ -1,0 +1,499 @@
+"""
+FR-11 (#126): /api/services/{name}/start|stop must respect the loadout gates and
+find containers by exact name.
+FR-12 (#127): DELETE /api/storage/file may only touch datasets/outputs
+and never a directory a running container has mounted.
+
+Nothing here talks to Docker: the services module gets a fake client whose
+containers record start/stop calls.
+"""
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+
+# ── fakes ────────────────────────────────────────────────────────────────────
+
+class FakeContainer:
+    def __init__(self, name, status="running", mounts=(), cid=None):
+        self.name = name
+        self.id = cid or (name.lstrip("/").encode().hex() + "0" * 64)[:64]
+        self.status = status
+        self.attrs = {"Mounts": [{"Type": "bind", "Source": str(s), "Destination": "/x"}
+                                 for s in mounts],
+                      "State": {"StartedAt": "2026-01-01T00:00:00Z"},
+                      # #165: images are reported by the reference the container started with
+                      "Config": {"Image": f"img/{name.lstrip('/')}:1"}}
+        self.image = SimpleNamespace(tags=[f"img/{name.lstrip('/')}:1"], id="sha256:" + "a" * 64)
+        self.started = 0
+        self.stopped = 0
+        self.fail_start = None
+
+    def start(self):
+        if self.fail_start:
+            raise self.fail_start
+        self.started += 1
+        self.status = "running"
+
+    def stop(self, timeout=10):
+        self.stopped += 1
+        self.status = "exited"
+
+    def reload(self):
+        pass
+
+    def logs(self, tail=200, timestamps=False, **kw):
+        return f"logs of {self.name}\n".encode()
+
+
+class FakeDockerClient:
+    def __init__(self, *containers):
+        self._c = list(containers)
+        self.containers = self
+        self.list_error = None
+        self.get_calls = []
+
+    def list(self, all=False):
+        if self.list_error:
+            raise self.list_error
+        return [c for c in self._c if all or c.status == "running"]
+
+    def get(self, name):                     # must never be used for name lookup
+        self.get_calls.append(name)
+        raise AssertionError("containers.get matches ID prefixes; use list + exact name")
+
+
+class _NoSleepAsyncio:
+    """services.asyncio with sleep() free (start waits 2 s for liveness)."""
+
+    def __getattr__(self, name):
+        import asyncio
+        return getattr(asyncio, name)
+
+    async def sleep(self, delay, *a, **kw):
+        return None
+
+
+@pytest.fixture
+def svc(api, monkeypatch, tmp_path):
+    """api/services with a fake docker client, secrets satisfied, no real sleep."""
+    from api import services
+
+    env = tmp_path / "svc.env"
+    env.write_text("POSTGRES_ADMIN_PASSWORD=x\nAUTHENTIK_SECRET_KEY=x\n"
+                   "AUTHENTIK_REDIS_PASSWORD=x\nAUTHENTIK_PG_PASSWORD=x\n")
+    monkeypatch.setattr(services, "_ENV_FILE", env)
+    monkeypatch.setattr(services, "asyncio", _NoSleepAsyncio())
+
+    def install(*containers):
+        client = FakeDockerClient(*containers)
+        monkeypatch.setattr(services, "docker_client", client)
+        return client
+
+    return SimpleNamespace(api=api, mod=services, install=install, main=api.client.app)
+
+
+def start(api, name):
+    return api.client.post(f"/api/services/{name}/start")
+
+
+def stop(api, name):
+    return api.client.post(f"/api/services/{name}/stop")
+
+
+# ── exact container matching ────────────────────────────────────────────────
+
+def test_start_vllm_huihui_does_not_touch_the_coder(lm, svc):
+    lm.make_active("inference-huihui-4gpu")
+    coder = FakeContainer("vllm-huihui-coder", "exited")
+    base = FakeContainer("vllm-huihui", "exited")
+    svc.install(coder, base)               # the longer name comes first, as docker lists it
+
+    r = svc.api.client.post("/api/services/vllm-huihui/start")
+    assert r.status_code == 200, r.text
+    assert (base.started, coder.started) == (1, 0)
+
+
+def test_stop_vllm_huihui_coder_does_not_touch_the_base(lm, svc):
+    lm.make_active("inference-huihui-4gpu")
+    base = FakeContainer("vllm-huihui")
+    coder = FakeContainer("vllm-huihui-coder")
+    svc.install(base, coder)
+
+    assert svc.api.client.post("/api/services/vllm-huihui-coder/stop").status_code == 200
+    assert (coder.stopped, base.stopped) == (1, 0)
+
+
+def test_stop_postgres_does_not_stop_authentik_postgres(lm, svc):
+    auth_pg = FakeContainer("authentik-postgres")
+    pg = FakeContainer("postgres")
+    svc.install(auth_pg, pg)
+
+    assert svc.api.client.post("/api/services/postgres/stop").status_code == 200
+    assert (pg.stopped, auth_pg.stopped) == (1, 0)
+
+
+def test_missing_container_is_404_not_a_lookalike(lm, svc):
+    auth_pg = FakeContainer("authentik-postgres")
+    svc.install(auth_pg)
+
+    assert svc.api.client.post("/api/services/postgres/stop").status_code == 404
+    assert auth_pg.stopped == 0
+    assert svc.api.client.get("/api/services/postgres/logs").status_code == 404
+
+
+def test_authentik_does_not_match_its_worker_or_postgres(lm, svc):
+    worker = FakeContainer("authentik-worker")
+    apg = FakeContainer("authentik-postgres")
+    ak = FakeContainer("authentik")
+    svc.install(worker, apg, ak)
+
+    assert svc.api.client.post("/api/services/authentik/stop").status_code == 200
+    assert (ak.stopped, worker.stopped, apg.stopped) == (1, 0, 0)
+
+
+def test_leading_slash_names_are_matched(lm, svc):
+    other = FakeContainer("/authentik-postgres")
+    pg = FakeContainer("/postgres")
+    svc.install(other, pg)
+
+    assert svc.api.client.post("/api/services/postgres/stop").status_code == 200
+    assert (pg.stopped, other.stopped) == (1, 0)
+
+
+def test_list_services_reports_each_container_by_exact_name(lm, svc):
+    svc.install(FakeContainer("vllm-huihui-coder", "running"),
+                FakeContainer("vllm-huihui", "exited"),
+                FakeContainer("authentik-postgres", "running"))
+    body = svc.api.client.get("/api/services").json()
+
+    assert body["vllm-huihui"]["status"] == "stopped"
+    assert body["vllm-huihui-coder"]["status"] == "running"
+    assert body["vllm-huihui"]["image"] == "img/vllm-huihui:1"
+    # postgres has no container of its own; authentik-postgres must not stand in
+    assert body["postgres"]["status"] == "stopped" and body["postgres"]["image"] is None
+
+
+def test_logs_come_from_the_exact_container(lm, svc):
+    svc.install(FakeContainer("vllm-huihui-coder"), FakeContainer("vllm-huihui"))
+    assert svc.api.client.get("/api/services/vllm-huihui/logs").json() == {
+        "logs": ["logs of vllm-huihui"]}
+
+
+def test_every_service_map_name_is_a_real_container_name():
+    """Exact matching only works if SERVICE_MAP holds container_names."""
+    import config
+    docker_dir = Path(__file__).resolve().parents[2] / "docker"
+    names = set()
+    services = {}
+    for f in docker_dir.glob("compose.*.yml"):
+        for key, spec in (yaml.safe_load(f.read_text()).get("services") or {}).items():
+            names.add((spec or {}).get("container_name"))
+            services[(f.name, key)] = (spec or {}).get("container_name")
+    for ui_name, container in config.SERVICE_MAP.items():
+        assert container in names, f"{ui_name} -> {container} is not a compose container_name"
+        compose_svc = config.COMPOSE_SERVICE_NAME.get(ui_name, container)
+        assert services.get((config.COMPOSE_FILES[ui_name], compose_svc)) == container, ui_name
+
+
+def test_container_lookup_never_uses_get_by_id_prefix(lm, svc):
+    client = svc.install(FakeContainer("postgres"))
+    svc.api.client.post("/api/services/postgres/stop")
+    assert client.get_calls == []
+
+
+# ── GPU gate ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", ["vllm-4gpu", "vllm-pair-a", "vllm-huihui", "vllm-embed",
+                                  "kohya", "axolotl", "comfyui"])
+def test_gpu_service_start_is_refused_with_no_active_profile(lm, svc, name):
+    c = FakeContainer(config_name(name), "exited")
+    svc.install(c)
+    r = start(svc.api, name)
+    assert r.status_code == 409, r.text
+    assert "/activate" in r.json()["detail"]
+    assert c.started == 0
+    assert lm.state["switching"] is False
+
+
+def config_name(ui_name):
+    import config
+    return config.SERVICE_MAP[ui_name]
+
+
+def test_gpu_start_outside_the_active_profile_is_refused(lm, svc):
+    """The FR-11 scenario: vllm-4gpu while a pair is active."""
+    lm.make_active("inference-pair-a")
+    c = FakeContainer("vllm-4gpu", "exited")
+    svc.install(c)
+    r = start(svc.api, "vllm-4gpu")
+    assert r.status_code == 409
+    assert "inference-pair-a" in r.json()["detail"]
+    assert "inference-4gpu" in r.json()["detail"]      # names a profile that has it
+    assert c.started == 0
+    assert lm.state["active_profile"] == "inference-pair-a"
+    assert lm.state["switching"] is False
+
+
+def test_gpu_stop_outside_the_active_profile_is_refused(lm, svc):
+    lm.make_active("inference-pair-a")
+    c = FakeContainer("vllm-pair-b")
+    svc.install(c)
+    assert stop(svc.api, "vllm-pair-b").status_code == 409
+    assert c.stopped == 0
+
+
+def test_gpu_service_without_a_profile_entry_is_refused_via_compose(lm, svc):
+    """whisper is in no profile; its compose service reserves GPU 0."""
+    c = FakeContainer("whisper", "exited")
+    svc.install(c)
+    assert start(svc.api, "whisper-stt").status_code == 409
+    assert c.started == 0
+
+
+def test_restart_of_an_active_profile_member_is_allowed(lm, svc):
+    """ModelsTab 'Restart Service': stop then start, same footprint."""
+    lm.make_active("inference-pair-a")
+    c = FakeContainer("vllm-pair-a")
+    svc.install(c)
+    assert stop(svc.api, "vllm-pair-a").status_code == 200
+    assert start(svc.api, "vllm-pair-a").status_code == 200
+    assert (c.stopped, c.started) == (1, 1)
+    assert lm.state["switching"] is False              # slot released
+    assert lm.state["active_profile"] == "inference-pair-a"
+
+
+def test_active_member_start_is_refused_while_a_switch_runs(lm, svc):
+    lm.make_active("inference-pair-a")
+    lm.state["switching"] = True
+    c = FakeContainer("vllm-pair-a", "exited")
+    svc.install(c)
+    r = start(svc.api, "vllm-pair-a")
+    assert r.status_code == 409 and c.started == 0
+    assert lm.state["switching"] is True               # not released by the refused call
+
+
+def test_gate_holds_the_switch_slot_during_the_call(lm, svc):
+    lm.make_active("inference-pair-a")
+    seen = []
+    c = FakeContainer("vllm-pair-a")
+    real_stop = c.stop
+    c.stop = lambda timeout=10: (seen.append(lm.state["switching"]), real_stop(timeout))[1]
+    svc.install(c)
+    assert stop(svc.api, "vllm-pair-a").status_code == 200
+    assert seen == [True]
+    assert lm.state["switching"] is False
+
+
+def test_slot_is_released_when_the_start_fails(lm, svc):
+    lm.make_active("inference-pair-a")
+    c = FakeContainer("vllm-pair-a", "exited")
+    c.fail_start = RuntimeError("boom")
+    svc.install(c)
+    assert start(svc.api, "vllm-pair-a").status_code == 500
+    assert lm.state["switching"] is False
+
+
+def test_non_gpu_services_are_untouched_by_the_gate(lm, svc):
+    lm.make_active("inference-pair-a")
+    for name, cname in [("postgres", "postgres"), ("open-webui", "open-webui")]:
+        c = FakeContainer(cname, "exited")
+        svc.install(c)
+        assert start(svc.api, name).status_code == 200, name
+        assert c.started == 1
+    assert lm.state["switching"] is False
+
+
+def test_service_listed_in_a_gpu_profile_without_gpus_is_not_gated(lm, svc):
+    """rembg is in image-studio but has no gpu_assignment and no device_ids."""
+    c = FakeContainer("rembg", "exited")
+    svc.install(c)
+    assert start(svc.api, "rembg").status_code == 200
+
+
+def test_unknown_service_is_still_404(lm, svc):
+    svc.install()
+    assert start(svc.api, "nope").status_code == 404
+
+
+def test_gpu_service_set_is_derived_from_profiles_and_compose(lm, svc):
+    gpu = svc.mod._gpu_services(lm.profiles)
+    assert {"vllm-4gpu", "vllm-embed", "vllm-pair-a", "vllm-pair-b", "vllm-huihui",
+            "vllm-huihui-coder", "kohya", "axolotl", "unsloth", "comfyui"} <= gpu
+    assert "whisper" in gpu                 # compose device_ids only
+    assert not gpu & {"postgres", "open-webui", "rembg", "label-studio", "prometheus"}
+
+
+def test_compose_scan_finds_device_ids(svc, tmp_path, monkeypatch):
+    (tmp_path / "compose.x.yml").write_text(yaml.safe_dump({"services": {
+        "g": {"deploy": {"resources": {"reservations": {"devices": [
+            {"driver": "nvidia", "device_ids": ["1"], "capabilities": ["gpu"]}]}}}},
+        "all": {"deploy": {"resources": {"reservations": {"devices": [
+            {"driver": "nvidia", "count": "all", "capabilities": ["gpu"]}]}}}},
+        "plain": {"image": "x"}}}))
+    monkeypatch.setattr(svc.mod, "_COMPOSE_DIR", tmp_path)
+    assert svc.mod._compose_gpu_services() == {"g"}
+
+
+# ── DELETE /api/storage/file ─────────────────────────────────────────────────
+
+@pytest.fixture
+def data(api, monkeypatch, tmp_path):
+    from api import storage
+
+    root = tmp_path / "srv-data"
+    for d in ("datasets/text", "datasets/images", "outputs/comfyui", "checkpoints/axolotl",
+              "models/vllm/qwen", "models/hf-cache", "loadout-manager", "backups/run1"):
+        (root / d).mkdir(parents=True)
+    (root / "datasets/text/a.jsonl").write_text("{}\n")
+    (root / "datasets/images/b.png").write_text("x")
+    (root / "outputs/comfyui/o.png").write_text("x")
+    (root / "checkpoints/axolotl/ck.bin").write_text("x")
+    (root / "models/vllm/qwen/model.safetensors").write_text("weights")
+    (root / "loadout-manager/api_keys.json").write_text("{}")
+    (root / "loadout-manager/state.json").write_text("{}")
+    (root / "backups/run1/dump.sql").write_text("x")
+    monkeypatch.setattr(storage, "DATA_DIR", root)
+    monkeypatch.setattr(storage.services_api, "docker_client", None)
+    return SimpleNamespace(root=root, storage=storage, mp=monkeypatch)
+
+
+def delete(api, path):
+    return api.client.delete("/api/storage/file", params={"path": path})
+
+
+@pytest.mark.parametrize("path", ["datasets/text/a.jsonl", "outputs/comfyui/o.png",
+                                  "datasets/images"])
+def test_allowlisted_roots_are_deletable(api, data, path):
+    assert delete(api, path).status_code == 200
+    assert not (data.root / path).exists()
+
+
+def test_absolute_path_form_used_by_the_ui_works(api, data):
+    assert delete(api, str(data.root / "datasets/text/a.jsonl")).status_code == 200
+
+
+@pytest.mark.parametrize("path", [
+    "models/vllm/qwen", "models/vllm/qwen/model.safetensors", "models/vllm",
+    "models/hf-cache", "models", "checkpoints/axolotl/ck.bin", "checkpoints/axolotl", "loadout-manager/api_keys.json",
+    "loadout-manager/state.json", "loadout-manager", "backups/run1/dump.sql", "backups/run1",
+    "nonexistent/thing"])
+def test_everything_outside_the_allowlist_is_refused(api, data, path):
+    before = sorted(str(p) for p in data.root.rglob("*"))
+    r = delete(api, path)
+    assert r.status_code in (400, 403), (path, r.status_code, r.text)
+    assert sorted(str(p) for p in data.root.rglob("*")) == before
+
+
+def test_denylist_still_applies_if_an_allowlist_entry_is_added(api, data, monkeypatch):
+    monkeypatch.setattr(data.storage, "DELETABLE_ROOTS", ("datasets", "models", "loadout-manager"))
+    for path in ("models/vllm/qwen", "loadout-manager/api_keys.json"):
+        assert delete(api, path).status_code == 403
+    assert (data.root / "models/vllm/qwen/model.safetensors").exists()
+    assert (data.root / "loadout-manager/api_keys.json").exists()
+    assert delete(api, "models/hf-cache").status_code == 200       # allowed by the edit
+
+
+def test_ancestor_of_a_denied_path_is_refused(api, data, monkeypatch):
+    monkeypatch.setattr(data.storage, "DELETABLE_ROOTS", ("models",))
+    assert delete(api, "models").status_code == 400                 # top-level
+    # a nested ancestor of the denylist entry
+    monkeypatch.setattr(data.storage, "DELETE_DENYLIST", ("models/vllm/qwen",))
+    assert delete(api, "models/vllm").status_code == 403
+
+
+def test_symlinked_directory_into_the_model_store_is_refused(api, data):
+    os.symlink(data.root / "models/vllm", data.root / "datasets/sneaky")
+    r = delete(api, "datasets/sneaky/qwen")
+    assert r.status_code == 403
+    assert (data.root / "models/vllm/qwen/model.safetensors").exists()
+
+
+def test_symlink_in_datasets_is_removed_without_touching_its_target(api, data):
+    os.symlink(data.root / "models/vllm/qwen", data.root / "datasets/link")
+    assert delete(api, "datasets/link").status_code == 200
+    assert not (data.root / "datasets/link").is_symlink()
+    assert (data.root / "models/vllm/qwen/model.safetensors").exists()
+
+
+def test_traversal_is_still_refused(api, data):
+    assert delete(api, "datasets/../../outside").status_code == 400
+    assert delete(api, "datasets/../models/vllm/qwen").status_code == 403
+
+
+def test_missing_file_under_an_allowed_root_is_404(api, data):
+    assert delete(api, "datasets/text/none.jsonl").status_code == 404
+
+
+# mounted by a running container
+
+def mounts(data, *containers):
+    from api import storage
+    data.mp.setattr(storage.services_api, "docker_client", FakeDockerClient(*containers))
+
+
+def test_file_inside_a_running_containers_mount_is_refused(api, data):
+    mounts(data, FakeContainer("axolotl", mounts=[data.root / "datasets/text"]))
+    r = delete(api, "datasets/text/a.jsonl")
+    assert r.status_code == 409 and "axolotl" in r.json()["detail"]
+    assert (data.root / "datasets/text/a.jsonl").exists()
+
+
+def test_directory_containing_a_running_containers_mount_is_refused(api, data):
+    mounts(data, FakeContainer("kohya", mounts=[data.root / "datasets/images"]))
+    (data.root / "datasets/sub").mkdir()
+    (data.root / "datasets/sub/deeper").mkdir()
+    mounts(data, FakeContainer("kohya", mounts=[data.root / "datasets/sub/deeper"]))
+    assert delete(api, "datasets/sub").status_code == 409
+    assert (data.root / "datasets/sub/deeper").is_dir()
+
+
+def test_unrelated_mount_does_not_block(api, data):
+    mounts(data, FakeContainer("kohya", mounts=[data.root / "datasets/images"]))
+    assert delete(api, "datasets/text/a.jsonl").status_code == 200
+
+
+def test_sibling_with_a_common_name_prefix_does_not_block(api, data):
+    """datasets/text-old is not inside datasets/text."""
+    (data.root / "datasets/text-old").mkdir()
+    (data.root / "datasets/text-old/x").write_text("x")
+    mounts(data, FakeContainer("axolotl", mounts=[data.root / "datasets/text"]))
+    assert delete(api, "datasets/text-old/x").status_code == 200
+
+
+def test_stopped_containers_do_not_block(api, data):
+    mounts(data, FakeContainer("axolotl", "exited", mounts=[data.root / "datasets/text"]))
+    assert delete(api, "datasets/text/a.jsonl").status_code == 200
+
+
+def test_this_container_and_host_wide_mounts_do_not_block(api, data):
+    mounts(data,
+           FakeContainer("loadout-manager", mounts=[data.root / "datasets"]),
+           FakeContainer("cadvisor", mounts=["/"]),
+           FakeContainer("node-exporter", mounts=["/proc", "/"]))
+    assert delete(api, "datasets/text/a.jsonl").status_code == 200
+
+
+def test_whole_datasets_mount_blocks_while_it_runs(api, data):
+    """label-studio and jupyterlab mount /data/datasets."""
+    mounts(data, FakeContainer("label-studio", mounts=[data.root / "datasets"]))
+    assert delete(api, "datasets/text/a.jsonl").status_code == 409
+
+
+def test_unreadable_docker_state_fails_closed(api, data):
+    client = FakeDockerClient(FakeContainer("axolotl"))
+    client.list_error = RuntimeError("daemon down")
+    data.mp.setattr(data.storage.services_api, "docker_client", client)
+    r = delete(api, "datasets/text/a.jsonl")
+    assert r.status_code == 503
+    assert (data.root / "datasets/text/a.jsonl").exists()
+
+
+def test_without_docker_the_static_rules_still_apply(api, data):
+    assert data.storage.services_api.docker_client is None
+    assert delete(api, "models/vllm/qwen").status_code == 403
+    assert delete(api, "datasets/text/a.jsonl").status_code == 200

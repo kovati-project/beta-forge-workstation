@@ -4,11 +4,12 @@ import asyncio
 import logging
 import os
 from datetime import datetime
-from typing import Dict
+from typing import Dict, Optional, Set
 from pathlib import Path
 import docker
 import docker.errors
-from fastapi import APIRouter, HTTPException
+import yaml
+from fastapi import APIRouter, HTTPException, Request
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,128 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
     return proc.returncode, output
 
 
+# ── GPU gate ─────────────────────────────────────────────────────────────────
+# A GPU service started or stopped here bypasses everything POST /activate
+# enforces (incompatibility, VRAM, the single switch slot, state). Starting
+# vllm-4gpu while a pair is active OOMs and leaves state wrong. So a service
+# that uses GPUs is only touched here when it already belongs to the active
+# profile (the ModelsTab "Restart Service" button: same VRAM footprint, already
+# admitted by the gates), and then with the switch slot held so a switch cannot
+# run underneath it. Anything else is refused and pointed at /activate.
+
+_compose_gpu_cache: tuple = (None, frozenset())
+
+
+def _compose_service(name: str) -> str:
+    """The compose service key for a UI service name."""
+    return COMPOSE_SERVICE_NAME.get(name, SERVICE_MAP.get(name, name))
+
+
+def _compose_gpu_services() -> Set[str]:
+    """Compose services that reserve specific GPUs (``device_ids`` under
+    deploy.resources.reservations.devices) in any docker/compose.*.yml.
+    ``count: all`` monitoring/exporter entries are deliberately not included:
+    they do not hold VRAM."""
+    found: Set[str] = set()
+    for path in sorted(_COMPOSE_DIR.glob("compose.*.yml")):
+        try:
+            doc = yaml.safe_load(path.read_text()) or {}
+        except Exception as e:
+            logger.warning("GPU gate: cannot read %s: %s", path, e)
+            continue
+        for svc, spec in (doc.get("services") or {}).items():
+            devices = ((((spec or {}).get("deploy") or {}).get("resources") or {})
+                       .get("reservations") or {}).get("devices") or []
+            if any(d.get("device_ids") for d in devices if isinstance(d, dict)):
+                found.add(svc)
+    return found
+
+
+def _profile_gpu_services(profiles: Dict) -> Set[str]:
+    """Services given GPUs by any profile's gpu_assignment. A service merely
+    listed in a GPU profile (rembg, label-studio) is not a GPU service."""
+    return {svc for p in profiles.values()
+            for svc, gpus in ((p or {}).get("gpu_assignment") or {}).items() if gpus}
+
+
+def _gpu_services(profiles: Dict) -> Set[str]:
+    """Every compose service name that uses a GPU: profiles.yaml gpu_assignment,
+    compose device_ids, and config.GPU_ASSIGNMENT. The compose scan is cached
+    on the compose files' mtimes; the profiles are already in hand."""
+    global _compose_gpu_cache
+    files = sorted(_COMPOSE_DIR.glob("compose.*.yml"))
+    sig = tuple((str(f), f.stat().st_mtime_ns) for f in files)
+    if _compose_gpu_cache[0] != sig:
+        _compose_gpu_cache = (sig, frozenset(_compose_gpu_services()))
+    return (_profile_gpu_services(profiles) | set(_compose_gpu_cache[1])
+            | set(GPU_ASSIGNMENT) | {_compose_service(n) for n in GPU_ASSIGNMENT})
+
+
+def _loadout_main():
+    """The loadout manager's main module (profiles, state, switch slot). Imported
+    lazily: main imports this package. None if it cannot be had, in which case
+    callers refuse."""
+    try:
+        import main
+        return main
+    except ImportError:
+        return None
+
+
+def _gpu_gate(name: str):
+    """Refuse (409) a GPU service outside the active profile, or while a switch
+    is running. Returns the main module when the switch slot was claimed (the
+    caller must release it with _release_gate), None for a non-GPU service."""
+    lm = _loadout_main()
+    if lm is None:
+        raise HTTPException(status_code=503, detail="Loadout state unavailable; cannot verify GPU safety")
+    try:
+        profiles = lm.load_profiles()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Cannot read profiles.yaml: {e}")
+    svc = _compose_service(name)
+    gpu = _gpu_services(profiles)
+    if svc not in gpu and name not in gpu:
+        return None
+
+    active = lm.state["active_profile"]
+    members = set(((profiles.get(active) or {}).get("services")) or []) if active else set()
+    if svc not in members:
+        owners = sorted(n for n, p in profiles.items() if svc in ((p or {}).get("services") or []))
+        hint = (f"Activate a loadout that includes it with POST /activate/<profile> "
+                f"({', '.join(owners)})" if owners else "Use POST /activate/<profile>")
+        raise HTTPException(
+            status_code=409,
+            detail=(f"{name} uses GPUs and is only managed through loadouts"
+                    + (f" (active profile: {active})" if active else " (no active profile)")
+                    + f". {hint}."))
+    if not lm._claim_switch():
+        raise HTTPException(status_code=409, detail="Profile switch in progress")
+    return lm
+
+
+def _release_gate(lm) -> None:
+    if lm is not None:
+        lm.state["switching"] = False
+
+
+def _container_name(c) -> str:
+    """A container's name as compose set it. The Engine API reports names with
+    a leading slash (``/postgres``); docker-py strips it, but do not depend on
+    that."""
+    return (c.name or "").lstrip("/")
+
+
+def _find_exact(containers, docker_name: str):
+    """The container whose name IS docker_name, or None.
+
+    Never a substring match: ``vllm-huihui`` is inside ``vllm-huihui-coder``,
+    ``postgres`` inside ``authentik-postgres``, ``authentik`` inside
+    ``authentik-worker``, so a substring match stops or starts the wrong one.
+    """
+    return next((c for c in containers if _container_name(c) == docker_name), None)
+
+
 def _get_container(name: str):
     """Get Docker container by service name."""
     if not docker_client:
@@ -102,8 +225,7 @@ def _get_container(name: str):
     if not docker_name:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     
-    containers = docker_client.containers.list(all=True)
-    container = next((c for c in containers if docker_name in c.name), None)
+    container = _find_exact(docker_client.containers.list(all=True), docker_name)
     
     if not container:
         raise HTTPException(status_code=404, detail=f"Container for {name} not found")
@@ -136,14 +258,16 @@ async def list_services() -> Dict:
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 
+    by_name = {_container_name(c): c for c in containers}
+
     for svc_name, docker_name in SERVICE_MAP.items():
-        container = next((c for c in containers if docker_name in c.name), None)
+        container = by_name.get(docker_name)
         raw_status = container.status if container else "exited"
 
         result[svc_name] = {
             "status": _status_map.get(raw_status, raw_status),
             "port": PORT_MAP.get(svc_name),
-            "image": container.image.tags[0] if container and container.image.tags else None,
+            "image": container.attrs.get("Config", {}).get("Image") if container else None,
             "uptime_seconds": _get_uptime(container) if container else 0,
             "compose_file": COMPOSE_FILES.get(svc_name),
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
@@ -165,7 +289,7 @@ async def get_service(name: str) -> Dict:
         "name": name,
         "status": _status_map.get(container.status, container.status),
         "port": PORT_MAP.get(name),
-        "image": container.image.tags[0] if container.image.tags else None,
+        "image": container.attrs.get("Config", {}).get("Image"),
         "image_id": container.image.id,
         "uptime_seconds": _get_uptime(container),
         "compose_file": COMPOSE_FILES.get(name),
@@ -177,21 +301,26 @@ def _sdk_find(docker_name: str):
     """Return the container object for docker_name, or None."""
     if not docker_client:
         return None
-    for c in docker_client.containers.list(all=True):
-        if docker_name in c.name:
-            return c
-    return None
+    return _find_exact(docker_client.containers.list(all=True), docker_name)
 
 
 @router.post("/services/{name}/start")
 async def start_service(name: str) -> Dict:
     """Start a service via Docker SDK (fast, no path-resolution issues).
-    Falls back to docker compose only when the container doesn't exist yet."""
+    Falls back to docker compose only when the container doesn't exist yet.
+    GPU services are refused unless they belong to the active profile."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
+    gate = _gpu_gate(name)
+    try:
+        return await _start(name)
+    finally:
+        _release_gate(gate)
 
+
+async def _start(name: str) -> Dict:
     # Pre-flight: secrets gate
     missing = _missing_secrets(name)
     if missing:
@@ -214,7 +343,7 @@ async def start_service(name: str) -> Dict:
             ),
         )
 
-    docker_name = COMPOSE_SERVICE_NAME.get(name, name)
+    docker_name = SERVICE_MAP[name]
     container = _sdk_find(docker_name)
 
     if container:
@@ -241,14 +370,16 @@ async def start_service(name: str) -> Dict:
     compose_file = COMPOSE_FILES.get(name)
     if not compose_file:
         raise HTTPException(status_code=400, detail=f"No compose file for {name}")
-    svc = docker_name
+    svc = _compose_service(name)
     profile = SERVICE_PROFILES.get(name)
     rc, output = await _compose(compose_file, "up", "-d", "--no-deps", svc, profile=profile)
 
     # Recover from "container name already in use" — orphan from a prior failed attempt
     if rc != 0 and "container name" in output and "already in use" in output:
         try:
-            orphan = docker_client.containers.get(docker_name)
+            orphan = _sdk_find(docker_name)
+            if orphan is None:
+                raise docker.errors.NotFound(docker_name)
             if orphan.status != "running":
                 await asyncio.to_thread(orphan.remove, force=True)
                 logger.warning("Removed orphan container %s, retrying compose up", docker_name)
@@ -263,13 +394,21 @@ async def start_service(name: str) -> Dict:
 
 @router.post("/services/{name}/stop")
 async def stop_service(name: str) -> Dict:
-    """Stop a service via Docker SDK."""
+    """Stop a service via Docker SDK. GPU services are refused unless they
+    belong to the active profile."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
+    gate = _gpu_gate(name)
+    try:
+        return await _stop(name)
+    finally:
+        _release_gate(gate)
 
-    docker_name = COMPOSE_SERVICE_NAME.get(name, name)
+
+async def _stop(name: str) -> Dict:
+    docker_name = SERVICE_MAP[name]
     container = _sdk_find(docker_name)
     if not container:
         raise HTTPException(status_code=404, detail=f"Container '{docker_name}' not found")
@@ -283,32 +422,80 @@ async def stop_service(name: str) -> Dict:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# Upper bound for ?n= (the UI's "Max"). Larger values are rejected with 400, not
+# clamped, so a caller never silently gets less than it asked for.
+MAX_LOG_LINES = 100000
+
+
 @router.get("/services/{name}/logs")
-async def get_logs(name: str, n: int = 200) -> Dict:
-    """Get last N log lines for a service."""
+async def get_logs(name: str, n: int = 200, download: bool = False):
+    """Get last N log lines for a service (1..MAX_LOG_LINES, else 400).
+
+    ``download=1`` returns the same lines as a text/plain attachment.
+    """
+    if n < 1 or n > MAX_LOG_LINES:
+        raise HTTPException(status_code=400, detail=f"n must be between 1 and {MAX_LOG_LINES}")
     container = _get_container(name)
-    
+
     try:
-        logs = container.logs(tail=n, timestamps=True).decode('utf-8', errors='ignore')
-        return {"logs": logs.splitlines()}
+        # Blocking Docker SDK call: keep it off the event loop.
+        raw = await asyncio.to_thread(lambda: container.logs(tail=n, timestamps=True))
+        logs = raw.decode('utf-8', errors='ignore')
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    if download:
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse(
+            logs, headers={"Content-Disposition": f'attachment; filename="{name}.log"'})
+    return {"logs": logs.splitlines()}
 
 
 @router.get("/services/{name}/logs/stream")
-async def stream_logs(name: str):
-    """Stream logs for a service (SSE)."""
+async def stream_logs(name: str, request: Request):
+    """Stream logs for a service (SSE).
+
+    The Docker SDK generator blocks, so each chunk is pulled in a worker thread
+    (one in flight at a time, so nothing buffers unboundedly). On client
+    disconnect or cancellation the docker stream is closed, which unblocks and
+    ends the worker thread.
+    """
     from fastapi.responses import StreamingResponse
-    
-    container = _get_container(name)
-    
+
+    container = await asyncio.to_thread(_get_container, name)
+    _end = object()
+
     async def event_generator():
+        stream = None
+        pending = None
         try:
-            for line in container.logs(stream=True, follow=True, timestamps=True):
+            stream = await asyncio.to_thread(
+                container.logs, stream=True, follow=True, timestamps=True)
+            it = iter(stream)
+            while True:
+                pending = asyncio.ensure_future(asyncio.to_thread(next, it, _end))
+                while True:
+                    done, _ = await asyncio.wait({pending}, timeout=1.0)
+                    if done:
+                        break
+                    if await request.is_disconnected():
+                        return
+                line = pending.result()
+                pending = None
+                if line is _end:
+                    return
                 decoded = line.decode('utf-8', errors='ignore').strip()
                 if decoded:
                     yield f"data: {decoded}\n\n"
         except Exception as e:
             yield f"data: Error: {e}\n\n"
-    
+        finally:
+            close = getattr(stream, "close", None)
+            if close:
+                try:
+                    close()
+                except Exception:
+                    logger.debug("closing log stream failed", exc_info=True)
+            if pending is not None and not pending.done():
+                pending.cancel()
+
     return StreamingResponse(event_generator(), media_type="text/event-stream")

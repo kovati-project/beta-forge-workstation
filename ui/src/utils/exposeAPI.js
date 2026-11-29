@@ -22,15 +22,16 @@ export async function getAPIKeys() {
   }
 }
 
-export async function createAPIKey(name, scope) {
+// Backend: POST /api/keys/generate?name= returns { name, key, created }. It takes
+// no scope, so none is sent; `scope` is accepted only to keep callers unchanged.
+export async function createAPIKey(name) {
   try {
-    const response = await fetch('/api/keys', {
+    const response = await fetch(`/api/keys/generate?name=${encodeURIComponent(name)}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, scope }),
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to create key');
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.detail || 'Failed to create key');
   } catch (error) {
     console.error('Failed to create API key:', error);
     throw error;
@@ -39,7 +40,7 @@ export async function createAPIKey(name, scope) {
 
 export async function revokeAPIKey(name) {
   try {
-    const response = await fetch(`/api/keys/${name}`, { method: 'DELETE' });
+    const response = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (response.ok) return await response.json();
     throw new Error('Failed to revoke key');
   } catch (error) {
@@ -61,29 +62,16 @@ export async function testMCP(name) {
   }
 }
 
+// GET /api/network: `routes` is what Caddy serves (read from its admin API);
+// routes_available is false, with routes_reason, when that could not be read.
 export async function getNetworkRoutes() {
   try {
     const response = await fetch('/api/network');
     if (response.ok) return await response.json();
-    return [];
+    return { routes: [], routes_available: false, routes_reason: `GET /api/network: HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to fetch network routes:', error);
-    return [];
-  }
-}
-
-export async function updateNetworkRoute(service, exposed) {
-  try {
-    const response = await fetch(`/api/network/routes/${service}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ exposed }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error('Failed to update route');
-  } catch (error) {
-    console.error('Failed to update network route:', error);
-    throw error;
+    return { routes: [], routes_available: false, routes_reason: error.message };
   }
 }
 
@@ -94,7 +82,8 @@ export async function toggleMCPService(name, enabled) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error('Failed to toggle service');
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.detail || `Failed to ${endpoint} ${name}`);
   } catch (error) {
     console.error('Failed to toggle MCP service:', error);
     throw error;

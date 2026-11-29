@@ -1,4 +1,5 @@
 // Training API utilities
+import { errorDetail } from './apiErrors';
 
 export async function getTrainingStatus() {
   try {
@@ -23,7 +24,7 @@ export async function startTraining(config) {
     if (response.ok) {
       return await response.json();
     }
-    throw new Error('Failed to start training');
+    throw new Error(await errorDetail(response, 'Failed to start training'));
   } catch (error) {
     console.error('Failed to start training:', error);
     throw error;
@@ -36,7 +37,7 @@ export async function stopTraining() {
     if (response.ok) {
       return await response.json();
     }
-    throw new Error('Failed to stop training');
+    throw new Error(await errorDetail(response, 'Failed to stop training'));
   } catch (error) {
     console.error('Failed to stop training:', error);
     throw error;
@@ -53,7 +54,7 @@ export async function exportCheckpoint(runName) {
     if (response.ok) {
       return await response.json();
     }
-    throw new Error('Failed to export checkpoint');
+    throw new Error(await errorDetail(response, 'Failed to export checkpoint'));
   } catch (error) {
     console.error('Failed to export checkpoint:', error);
     throw error;
@@ -73,16 +74,19 @@ export async function activateProfile(profileName) {
   }
 }
 
+// Always resolves to { files, path, error }; error is null on success.
 export async function getStorageList(path) {
   try {
     const response = await fetch(`/api/storage/list?path=${encodeURIComponent(path)}`);
     if (response.ok) {
-      return await response.json();
+      const data = await response.json();
+      return { files: data.files || [], path: data.path ?? path, error: null };
     }
-    return [];
+    const body = await response.json().catch(() => null);
+    return { files: [], path, error: body?.detail || `HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to list storage:', error);
-    return [];
+    return { files: [], path, error: error.message };
   }
 }
 

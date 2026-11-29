@@ -23,7 +23,7 @@ COPY requirements.txt .
 RUN pip install -q --no-cache-dir -r requirements.txt
 
 # Copy application
-COPY main.py profiles.yaml ./
+COPY main.py config.py profiles.yaml ./
 COPY api/ ./api/
 
 # Copy React build output (built by deploy-ui.sh before docker build)

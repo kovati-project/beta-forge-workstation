@@ -8,6 +8,7 @@ temp files.
 SET-4..SET-8 were strict xfails documenting defects; they are plain tests now.
 """
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -69,6 +70,55 @@ def test_completion_flag_lifecycle(api):
     assert api.client.get("/api/setup/status").json()["complete"] is True
     assert api.client.delete("/api/setup/completion-flag").status_code == 200
     assert api.client.get("/api/setup/status").json()["complete"] is False
+
+
+def _script_configured(api, monkeypatch, profile=True):
+    """A host set up by scripts: every secret in docker/.env and a persisted profile."""
+    from config import GENERATED_SECRETS
+    api.env_file.write_text("".join(f"{k}=v-{k}\n" for k in GENERATED_SECRETS))
+    state = api.tmp / "state.json"
+    state.write_text(json.dumps({"active_profile": "inference-4gpu" if profile else None,
+                                 "last_switched": None, "running_services": []}))
+    monkeypatch.setattr(api.setup, "STATE_PATH", state)
+
+
+def test_status_false_on_fresh_install(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is False and r["source"] == "none"
+
+
+def test_status_true_when_configured_by_scripts(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "derived"
+
+
+def test_status_false_with_secrets_but_no_profile(api, monkeypatch):
+    _script_configured(api, monkeypatch, profile=False)
+    assert api.client.get("/api/setup/status").json()["complete"] is False
+
+
+def test_status_false_with_profile_but_missing_secret(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    api.env_file.write_text("KOVATI_OS_MODE=workstation\n")
+    assert api.client.get("/api/setup/status").json()["complete"] is False
+
+
+def test_status_true_after_wizard_completes(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    api.client.post("/api/setup/complete")
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "flag"
+
+
+def test_delete_flag_override_forces_the_wizard_on_a_configured_host(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    assert api.client.delete("/api/setup/completion-flag").status_code == 200
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is False and r["source"] == "reset"
+    api.client.post("/api/setup/complete")
+    assert api.client.get("/api/setup/status").json()["complete"] is True
 
 
 @pytest.mark.parametrize("hardware, expected", [

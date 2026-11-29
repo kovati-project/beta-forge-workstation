@@ -28,6 +28,9 @@ services:
       - MINIO_ROOT_USER=admin
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
       - MINIO_VOLUMES=/data
+      # Console served behind Caddy at https://ai.local/minio/ (prefix stripped by
+      # Caddy; the console writes it into its page). Direct :9001 keeps working.
+      - MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/
     command: server /data --console-address ":9001"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
@@ -37,7 +40,7 @@ services:
 
   # ── Qdrant: vector database ────────────────────────────────────────────────
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:${QDRANT_TAG:-v1.20.2}
     container_name: qdrant
     restart: unless-stopped
     security_opt:

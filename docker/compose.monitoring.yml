@@ -4,7 +4,7 @@ services:
 
   # ── Prometheus: metrics collection ────────────────────────────────────────
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:${PROMETHEUS_TAG:-v3.16.0}
     container_name: prometheus
     restart: unless-stopped
     security_opt:
@@ -25,6 +25,13 @@ services:
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=90d'
       - '--web.enable-lifecycle'
+      # Served behind Caddy at https://ai.local/prometheus/ with the prefix stripped:
+      # the external URL makes Prometheus write the prefix into its redirects and
+      # links; route-prefix=/ keeps /-/healthy, /metrics and the API at the root for
+      # healthchecks, Grafana and scrapes. Direct :9091 works at /query (its bare
+      # `/` redirects to the prefixed URL). docs/runbooks/caddy-subpaths.md
+      - '--web.external-url=https://ai.local/prometheus/'
+      - '--web.route-prefix=/'
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
       interval: 30s
@@ -33,7 +40,7 @@ services:
 
   # ── Grafana: dashboards ────────────────────────────────────────────────────
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:${GRAFANA_TAG:-13.2.7}
     container_name: grafana
     restart: unless-stopped
     security_opt:
@@ -48,7 +55,11 @@ services:
     environment:
       - GF_SECURITY_ADMIN_USER=admin
       - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
-      - GF_SERVER_ROOT_URL=http://${WORKSTATION_HOST:-10.10.10.2}:3001/
+      # Served behind Caddy at https://ai.local/grafana/ (Caddy does NOT strip the
+      # prefix: Grafana serves from the sub path itself). Direct :3001 redirects there.
+      # docs/runbooks/caddy-subpaths.md
+      - GF_SERVER_ROOT_URL=https://ai.local/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_INSTALL_PLUGINS=grafana-piechart-panel,grafana-worldmap-panel
     depends_on:
@@ -89,7 +100,7 @@ services:
 
   # ── Node Exporter: system metrics ─────────────────────────────────────────
   node-exporter:
-    image: prom/node-exporter:latest
+    image: prom/node-exporter:${NODE_EXPORTER_TAG:-v1.13.1}
     container_name: node-exporter
     restart: unless-stopped
     security_opt:
@@ -105,17 +116,20 @@ services:
     command:
       - '--path.procfs=/host/proc'
       - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
     healthcheck:
-      # the image ships busybox wget, not curl
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9100/metrics"]
+      # the image ships busybox wget, not curl. Probe `/` (landing page), not
+      # /metrics: --spider closes mid-stream and floods node-exporter's log
+      # with "broken pipe" errors (FR-15).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/"]
       interval: 30s
       timeout: 10s
       retries: 3
 
   # ── cAdvisor: Docker container metrics ────────────────────────────────────
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:latest
+    image: gcr.io/cadvisor/cadvisor:${CADVISOR_TAG:-v0.55.1}
     container_name: cadvisor
     restart: unless-stopped
     # no no-new-privileges/cap_drop (#68): runs privileged to read host and
@@ -137,7 +151,7 @@ services:
 
   # ── AlertManager: alert routing and notification ──────────────────────────
   alertmanager:
-    image: prom/alertmanager:latest
+    image: prom/alertmanager:${ALERTMANAGER_TAG:-v0.35.1}
     container_name: alertmanager
     restart: unless-stopped
     security_opt:
@@ -147,12 +161,28 @@ services:
     ports:
       - "9093:9093"
     volumes:
-      - ../configs/prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml
+      # The directory, read-only, not the single file: loadout-manager replaces
+      # alertmanager.yml by rename (PATCH /api/operations/alert-routing), and a
+      # single-file bind mount keeps showing the old inode after a rename.
+      # --config.file below still names the file; prometheus.yml and alerts.yml
+      # in the same directory are visible but unused here.
+      - ../configs/prometheus:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
+    environment:
+      # Bearer secret for the loadout-manager webhook (configs/prometheus/alertmanager.yml
+      # http_config). Alertmanager cannot read env vars from its config, so the
+      # entrypoint below copies it into the file the config points at. Empty =
+      # webhook auth not set up yet (loadout-manager then accepts unauthenticated posts).
+      - ALERTMANAGER_WEBHOOK_TOKEN=${ALERTMANAGER_WEBHOOK_TOKEN:-}
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - '--config.file=/etc/alertmanager/alertmanager.yml'
-      - '--storage.path=/alertmanager'
-      - '--web.listen-address=:9093'
+      - |
+        umask 077
+        printf '%s' "$$ALERTMANAGER_WEBHOOK_TOKEN" > /tmp/webhook-token
+        exec /bin/alertmanager \
+          --config.file=/etc/alertmanager/alertmanager.yml \
+          --storage.path=/alertmanager \
+          --web.listen-address=:9093
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9093/-/healthy"]
       interval: 30s

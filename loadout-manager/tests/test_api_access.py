@@ -14,7 +14,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-CADDY_IP = "172.18.0.5"        # inside the default 172.16.0.0/12
+CADDY_IP = "172.29.250.254"    # Caddy's pinned address, the default trusted proxy
 LAN_IP = "192.168.1.50"        # a browser or script hitting :8800 directly
 
 
@@ -24,7 +24,8 @@ def access(lm, monkeypatch, tmp_path):
     from api import keys as keys_mod
     monkeypatch.setattr(keys_mod, "KEYS_FILE", str(tmp_path / "api_keys.json"))
     monkeypatch.setattr(access_mod, "ENV_FILE", tmp_path / ".env")
-    for var in ("LOADOUT_REQUIRE_AUTH", "LOADOUT_TRUSTED_PROXIES", "KOVATI_OS_MODE"):
+    for var in ("LOADOUT_REQUIRE_AUTH", "LOADOUT_TRUSTED_PROXIES", "KOVATI_OS_MODE",
+                "CADDY_LOADOUT_IP", "ALERTMANAGER_WEBHOOK_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     access_mod.keys_path = tmp_path / "api_keys.json"
     return access_mod
@@ -139,7 +140,10 @@ def test_on_identity_from_trusted_proxy_passes(lm, enforce):
     c = _client(lm, CADDY_IP)
     h = {"X-Authentik-Username": "alice"}
     assert c.post("/stop", headers=h).status_code == 200
-    assert c.get("/api/keys", headers=h).status_code == 200
+    assert c.get("/api/network", headers=h).status_code != 401
+    # /api/keys is admin-only (FR-02): a signed-in user outside the admin group
+    assert c.get("/api/keys", headers=h).status_code == 403
+    assert c.get("/api/keys", headers={**h, "X-Authentik-Groups": "authentik Admins"}).status_code == 200
 
 
 def test_on_identity_from_untrusted_source_ignored(lm, enforce):
@@ -173,9 +177,18 @@ def test_on_read_only_gets_open(lm, enforce, path):
     assert _client(lm, LAN_IP).get(path).status_code == 200
 
 
-def test_on_websocket_open(lm, enforce):
-    with _client(lm, LAN_IP).websocket_connect("/ws") as ws:
+def test_on_websocket_needs_credentials(lm, enforce):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect) as e:
+        with _client(lm, LAN_IP).websocket_connect("/ws"):
+            pass
+    assert e.value.code == 1008
+    raw = _make_key(enforce)
+    with _client(lm, LAN_IP).websocket_connect("/ws", headers={"X-API-Key": raw}) as ws:
         assert "active_profile" in json.dumps(ws.receive_json())
+    with _client(lm, CADDY_IP).websocket_connect(
+            "/ws", headers={"X-Authentik-Username": "alice"}) as ws:
+        assert ws.receive_json()["type"] == "state"
 
 
 def test_on_monitoring_endpoints_open(lm, enforce):
@@ -229,11 +242,14 @@ def test_is_protected_policy(access):
 
 # ── appliance mode ───────────────────────────────────────────────────────────
 
-def test_appliance_mode_unchanged_when_off(lm, access, monkeypatch):
+def test_appliance_mode_trusts_identity_only_from_proxy_even_when_off(lm, access, monkeypatch):
+    # FR-02: this used to accept X-Authentik-Username from any source.
     monkeypatch.setenv("KOVATI_OS_MODE", "appliance")
+    h = {"X-Authentik-Username": "a"}
     c = _client(lm, LAN_IP)
     assert c.get("/status").status_code == 401
-    assert c.get("/status", headers={"X-Authentik-Username": "a"}).status_code == 200
+    assert c.get("/status", headers=h).status_code == 401
+    assert _client(lm, CADDY_IP).get("/status", headers=h).status_code == 200
 
 
 def test_appliance_mode_uses_trust_model_when_on(lm, enforce, monkeypatch):
