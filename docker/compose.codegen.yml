@@ -14,8 +14,13 @@ services:
     # no no-new-privileges/cap_drop (#68): starts sandbox containers through
     # the Docker socket (read-write), which is root-equivalent on the host
     # anyway. Accepted exception (#43).
+    # Loopback only: OpenHands has no login of its own and this container holds the
+    # Docker socket, so a port open on the LAN is code execution as root on the
+    # host for anyone who can reach it. People reach it through Caddy at
+    # https://openhands.ai.local (behind Authentik); the host's own scripts use
+    # http://localhost:3003. Keep this bound to 127.0.0.1 (tests check it).
     ports:
-      - "3003:3000"
+      - "127.0.0.1:3003:3000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
