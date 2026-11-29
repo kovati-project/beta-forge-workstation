@@ -44,7 +44,8 @@ export function useLogStream(serviceName) {
 
     const connectStream = () => {
       try {
-        const es = new EventSource(`/api/services/${serviceName}/logs/stream`);
+        // Only the last 200 lines are ever kept (below), so ask for no more.
+        const es = new EventSource(`/api/services/${serviceName}/logs/stream?tail=200`);
 
         es.onmessage = (event) => {
           const line = event.data;

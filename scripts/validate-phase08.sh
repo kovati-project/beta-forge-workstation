@@ -2,6 +2,7 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 08: Agentic Workflows & MCP
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -70,12 +71,12 @@ echo "=== Phase 08 Validation ==="
 echo ""
 
 # Services running
-check "n8n container running" "docker ps --filter name=n8n --filter status=running | grep -q n8n"
+check "n8n container running" "container_running n8n"
 check "n8n HTTP responding" "curl -sf http://localhost:5678/"
 check "MCP filesystem: initialize with the token works, without it 401 (3100, not published)" "mcp_auth_init mcp-filesystem 3100"
 check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
 check "MCP browser: initialize with the token works, without it 401 (3101, not published)" "mcp_auth_init mcp-browser 3101 node"
-if docker ps --format '{{.Names}}' | grep -qx mcp-code-exec; then
+if container_running mcp-code-exec; then
     check "MCP code-exec: initialize with the token works, without it 401 (3102, not published)" "mcp_auth_init mcp-code-exec 3102"
 else
     echo "  - MCP code-exec disabled (compose profile code-exec), not checked"
@@ -84,12 +85,12 @@ fi
 # Docker compose validation
 echo ""
 check "compose.agentic.yml is valid" "docker compose -f docker/compose.agentic.yml config > /dev/null"
-check "n8n service defined" "docker compose -f docker/compose.agentic.yml config | grep -q 'n8n'"
-check "MCP services defined" "docker compose -f docker/compose.agentic.yml config | grep -q 'mcp-filesystem'"
+check "n8n service defined" "output_has 'n8n' docker compose -f docker/compose.agentic.yml config"
+check "MCP services defined" "output_has 'mcp-filesystem' docker compose -f docker/compose.agentic.yml config"
 
 # Configuration files
 echo ""
-check "n8n data volume mounted" "docker inspect n8n | grep -q n8n-data"
+check "n8n data volume mounted" "output_has n8n-data docker inspect n8n"
 check "n8n files directory exists" "[[ -d /data/n8n-files ]]"
 
 # Manual checks

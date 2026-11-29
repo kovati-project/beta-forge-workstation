@@ -3,6 +3,7 @@
 # Validate Phase 05: Open WebUI + SearXNG
 # Run on the workstation after deploy-phase05.sh completes.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -28,9 +29,9 @@ echo "=== Phase 05 Validation ==="
 echo ""
 
 # Services
-check "Open WebUI container running"  "docker ps --filter name=open-webui --filter status=running | grep -q open-webui"
+check "Open WebUI container running"  "container_running open-webui"
 check "Open WebUI HTTP responding"    "curl -sf http://localhost:3000/"
-check "SearXNG container running"     "docker ps --filter name=searxng --filter status=running | grep -q searxng"
+check "SearXNG container running"     "container_running searxng"
 check "SearXNG API responding"        "curl -sf 'http://localhost:8080/search?q=test&format=json'"
 
 # Backends reachable from Open WebUI's perspective
@@ -42,7 +43,7 @@ check "ComfyUI reachable at :8188"    "curl -sf http://localhost:8188/system_sta
 # Config
 echo ""
 check "WEBUI_SECRET_KEY not default"       "docker inspect open-webui | grep WEBUI_SECRET_KEY | grep -v 'change-this'"
-check "ENABLE_SIGNUP=false set"            "docker inspect open-webui | grep -q 'ENABLE_SIGNUP=false'"
+check "ENABLE_SIGNUP=false set"            "output_has 'ENABLE_SIGNUP=false' docker inspect open-webui"
 check "SearXNG secret_key not placeholder" "! grep -q 'change-this-to-a-random-32-char-string' configs/searxng/settings.yml"
 
 # Manual checks
