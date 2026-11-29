@@ -46,6 +46,19 @@ def _host_port(entry) -> Optional[int]:
     return int(host) if host.isdigit() else None
 
 
+def _device_ids(spec: Dict) -> List[str]:
+    """GPU ids a service reserves: ``deploy.resources.reservations.devices[].device_ids``."""
+    try:
+        devices = spec["deploy"]["resources"]["reservations"]["devices"]
+    except (KeyError, TypeError):
+        return []
+    ids: List[str] = []
+    for d in devices if isinstance(devices, list) else []:
+        for i in (d.get("device_ids") or []) if isinstance(d, dict) else []:
+            ids.append(str(i))
+    return ids
+
+
 def _read_catalog(compose_dir: Path) -> List[Dict]:
     services: List[Dict] = []
     for path in sorted(compose_dir.glob("compose.*.yml")):
@@ -63,6 +76,7 @@ def _read_catalog(compose_dir: Path) -> List[Dict]:
                 "ports": ports,
                 "port": ports[0] if ports else None,
                 "profiles": list(spec.get("profiles") or []),
+                "device_ids": _device_ids(spec),
             })
     return services
 
@@ -92,6 +106,18 @@ def find_service(name: str) -> Optional[Dict]:
     catalog = compose_catalog()
     return (next((s for s in catalog if s["container"] == name), None)
             or next((s for s in catalog if s["name"] == name), None))
+
+
+def is_gpu_service(service: Dict) -> bool:
+    """True if the loadout owns this service's GPUs: it is in a profile's
+    ``gpu_assignment`` (profiles.yaml) or reserves specific GPUs in compose
+    (``device_ids``). Same rule as the service start/stop gate (#151); such
+    services are started and stopped by activating a loadout, never one by one.
+    Matched by compose service name or container name."""
+    if service.get("device_ids"):
+        return True
+    names = {service["name"], service["container"]}
+    return any(names & set(p.get("gpu_assignment") or {}) for p in load_profiles().values())
 
 
 def _client():
