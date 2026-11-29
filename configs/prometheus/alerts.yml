@@ -49,30 +49,24 @@ groups:
           summary: "GPU {{ $labels.gpu }} VRAM nearly full"
           description: "GPU {{ $labels.gpu }} has only {{ $value | humanize }}MiB free VRAM"
 
-      # VRAM Warning (< 2 GiB free). DCGM_FI_DEV_FB_FREE is in MiB.
-      # NOTE: a 24 GiB A5500 running vLLM with --gpu-memory-utilization 0.92
-      # (compose.inference.yml pair profiles) leaves ~1.9 GiB free by design, so
-      # this warning will fire for as long as such a profile is loaded.
-      - alert: GPUVRAMWarning
-        expr: DCGM_FI_DEV_FB_FREE < 2048
-        for: 2m
-        labels:
-          severity: warning
-          component: gpu
-        annotations:
-          summary: "GPU {{ $labels.gpu }} VRAM low"
-          description: "GPU {{ $labels.gpu }} has {{ $value | humanize }}MiB free VRAM — consider stopping tasks"
+      # No plain "VRAM low" warning: vLLM preallocates --gpu-memory-utilization
+      # (0.84-0.92) of each GPU at start, so FB_FREE sits near 1.9 GiB for as
+      # long as a vLLM profile is loaded and a free-VRAM warning fires
+      # permanently (FR-18). GPUVRAMCritical (< 1 GiB) is kept as the
+      # out-of-memory guard; real vLLM saturation is vLLMKVCacheHigh
+      # (inference_alerts), which watches the cache vLLM manages itself.
 
-      # GPU Power Draw Warning (> 220W = TDP for A5500)
+      # GPU Power Draw Warning (RTX A5500 TDP is 230W; fires above ~98% of it,
+      # since sustained draw never exceeds the power limit itself)
       - alert: GPUHighPowerDraw
-        expr: DCGM_FI_DEV_POWER_USAGE > 220
+        expr: DCGM_FI_DEV_POWER_USAGE > 225
         for: 5m
         labels:
           severity: warning
           component: gpu
         annotations:
           summary: "GPU {{ $labels.gpu }} sustained high power draw"
-          description: "GPU {{ $labels.gpu }} power draw {{ $value }}W exceeds TDP for 5 minutes"
+          description: "GPU {{ $labels.gpu }} power draw {{ $value }}W is within 5W of the 230W TDP for 5 minutes"
 
       # GPU ECC Double-Bit Errors (hardware fault)
       # REQUIRES: DCGM_FI_DEV_ECC_DBE_VOL_TOTAL is commented out in
@@ -191,7 +185,7 @@ groups:
       # Service Down (cannot scrape) -- always-on targets only.
       # Every job in prometheus.yml serves real Prometheus metrics (TASK-060),
       # so up == 0 means the service is genuinely down. Profile-gated targets
-      # (profile_gated="true": vllm-pair-a, vllm-pair-b, vllm-4gpu, vllm-embed) are excluded:
+      # (profile_gated="true": every vllm-* job) are excluded:
       # their containers run only while the owning loadout profile is active,
       # and are covered by ProfileServiceDown below instead.
       - alert: ServiceDown
@@ -303,6 +297,23 @@ groups:
           summary: "vLLM p95 latency high"
           description: "vLLM p95 request latency {{ $value | humanizeDuration }} on {{ $labels.job }} ({{ $labels.instance }}, model {{ $labels.model_name }})"
 
+      # vLLM KV cache nearly full (replaces the old free-VRAM warning, FR-18).
+      # vLLM v0.23 exposes vllm:kv_cache_usage_perc (0-1); older releases name
+      # it vllm:gpu_cache_usage_perc. `or` takes whichever the server exports.
+      # Sustained >95% means requests queue or get preempted.
+      - alert: vLLMKVCacheHigh
+        expr: |
+          max by (job, instance, model_name) (
+            vllm:kv_cache_usage_perc or vllm:gpu_cache_usage_perc
+          ) > 0.95
+        for: 10m
+        labels:
+          severity: warning
+          component: inference
+        annotations:
+          summary: "vLLM KV cache nearly full"
+          description: "vLLM KV cache {{ $value | humanizePercentage }} used on {{ $labels.job }} ({{ $labels.instance }}, model {{ $labels.model_name }}) for 10 minutes"
+
   - name: training_alerts
     interval: 30s
     rules:
@@ -331,11 +342,12 @@ groups:
       # throughput and is ~random noise around zero. Sustained >95% utilization
       # already implies activity, so the clause is dropped.
       - alert: GPUPressure
-        expr: DCGM_FI_DEV_GPU_UTIL > 95
-        for: 10m
+        # 10m average + for: 20m: a raw >95% sample flapped as load dipped
+        expr: avg_over_time(DCGM_FI_DEV_GPU_UTIL[10m]) > 95
+        for: 20m
         labels:
           severity: info
           component: training
         annotations:
           summary: "GPU sustained high utilization"
-          description: "GPU {{ $labels.gpu }} sustained > 95% utilization for 10+ min (normal for training)"
+          description: "GPU {{ $labels.gpu }} sustained > 95% average utilization for 30+ min (normal for training)"
