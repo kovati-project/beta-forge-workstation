@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getStorageSummary, getBackupHistory, runBackupNow } from '../utils/resourcesAPI';
 import { VBar } from './VBar';
+import { backupState } from '../utils/backupStatus';
 import { Btn } from './Btn';
 import { StorageDetail } from './StorageDetail';
 import './StorageTab.css';
@@ -114,15 +115,19 @@ function BackupSection({ storage, backups, backingUp, onRunBackup }) {
                 <td colSpan="3" className="empty">No backups</td>
               </tr>
             ) : (
-              backups.map((backup, idx) => (
-                <tr key={idx}>
-                  <td>{backup.date}</td>
-                  <td>{backup.size || backup.size_human || '—'}</td>
-                  <td className={backup.status === 'success' || backup.success ? 'success' : 'failed'}>
-                    {backup.status === 'success' || backup.success ? '✓ success' : '✗ failed'}
-                  </td>
-                </tr>
-              ))
+              backups.map((backup, idx) => {
+                const st = backupState(backup);
+                return (
+                  <tr key={idx}>
+                    <td>{backup.date}</td>
+                    <td>{backup.size || backup.size_human || '—'}</td>
+                    <td className={st.kind === 'success' ? 'success' : st.kind === 'skipped' ? 'skipped' : 'failed'}
+                        title={st.title}>
+                      {st.icon} {st.label}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

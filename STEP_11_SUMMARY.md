@@ -25,7 +25,7 @@ Step 11 provides a 7-step onboarding wizard that guides users through the initia
 - **Secret Generation:** Creates 14 cryptographic secrets with 32-byte strength
 - **Network Config:** Generates WireGuard keypairs, manages Caddy configuration
 - **SSE Streaming:** Provision and validate endpoints stream logs in real-time
-- **State Persistence:** `/data/.kovati-setup-complete` flag tracks completion
+- **State Persistence:** `/data/loadout-manager/.kovati-setup-complete` flag tracks completion (the directory compose persists; the older `/data/.kovati-setup-complete` is still read)
 
 ### Auth Middleware Update
 - Modified to allow `/api/setup/*` endpoints without authentication

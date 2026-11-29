@@ -144,6 +144,75 @@ def test_reset_marker_is_written_under_the_persisted_directory(api):
     assert marker.exists() and marker.parent.name == "loadout-manager"
 
 
+def test_completion_flag_default_is_on_a_path_compose_persists():
+    """Same check as the reset marker: the flag must survive a container recreate."""
+    src = (REPO / "loadout-manager" / "api" / "setup.py").read_text()
+    m = re.search(r'^SETUP_COMPLETE_FLAG = DATA_DIR((?: / "[^"]+")+)$', src, re.M)
+    assert m, "SETUP_COMPLETE_FLAG default not found"
+    default = Path("/data").joinpath(*re.findall(r'"([^"]+)"', m.group(1)))
+
+    compose = yaml.safe_load((REPO / "docker" / "compose.loadout.yml").read_text())
+    mounts = []
+    for v in compose["services"]["loadout-manager"]["volumes"]:
+        target = v["target"] if isinstance(v, dict) else v.split(":")[1]
+        mounts.append(Path(target))
+    assert any(mt in default.parents for mt in mounts), (default, mounts)
+
+
+def test_complete_writes_the_flag_under_the_persisted_directory(api):
+    api.client.post("/api/setup/complete")
+    flag = api.setup.SETUP_COMPLETE_FLAG
+    assert flag.exists() and flag.parent.name == "loadout-manager"
+    assert api.client.get("/api/setup/status").json()["flag_path"] == str(flag)
+    assert not api.setup.LEGACY_SETUP_COMPLETE_FLAG.exists()
+
+
+def test_flag_at_the_old_path_still_counts_and_is_copied(api, monkeypatch):
+    """An install that finished the wizard before the flag moved must not see it again."""
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    legacy = api.setup.LEGACY_SETUP_COMPLETE_FLAG
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("")
+    assert not api.setup.SETUP_COMPLETE_FLAG.exists()
+
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "flag"
+    # Copied to the persisted path, so it survives losing the old one.
+    assert api.setup.SETUP_COMPLETE_FLAG.exists()
+    legacy.unlink()
+    assert api.client.get("/api/setup/status").json()["complete"] is True
+
+
+def test_reset_removes_the_flag_at_both_paths(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    legacy = api.setup.LEGACY_SETUP_COMPLETE_FLAG
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("")
+    api.client.get("/api/setup/status")          # migrates it
+    # An explicit reset removes the flag at BOTH paths, or the wizard would not stay on.
+    assert api.client.delete("/api/setup/completion-flag").status_code == 200
+    assert not legacy.exists() and not api.setup.SETUP_COMPLETE_FLAG.exists()
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is False and r["source"] == "reset"
+
+
+def test_unwritable_persisted_dir_does_not_break_the_old_flag_fallback(api, monkeypatch):
+    monkeypatch.setattr(api.setup, "STATE_PATH", api.tmp / "none.json")
+    legacy = api.setup.LEGACY_SETUP_COMPLETE_FLAG
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("")
+    # A plain file where the directory should be: mkdir fails.
+    api.setup.SETUP_COMPLETE_FLAG.parent.parent.mkdir(parents=True, exist_ok=True)
+    api.setup.SETUP_COMPLETE_FLAG.parent.write_text("not a directory")
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "flag"
+
+
+def test_wireguard_key_did_not_move_with_the_flag(api):
+    assert api.setup._wg_key_file() == api.setup.WIREGUARD_DIR / "private.key"
+    assert api.setup.WIREGUARD_DIR != api.setup.SETUP_COMPLETE_FLAG.parent / "wireguard"
+
+
 @pytest.mark.parametrize("hardware, expected", [
     ({"gpus": [{}] * 4, "nvlink_pairs": [[0, 3], [1, 2]], "total_vram_gb": 96}, "inference-4gpu"),
     ({"gpus": [{}] * 4, "nvlink_pairs": [], "total_vram_gb": 96}, "inference-4gpu"),

@@ -63,6 +63,21 @@
   font-weight: 600;
 }
 
+.status-warn {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.skipped-list {
+  margin: 2px 0 0;
+  padding-left: 14px;
+  font-size: 9px;
+  font-weight: 400;
+  color: var(--text2);
+  text-align: left;
+  word-break: break-word;
+}
+
 .schedule-view {
   display: flex;
   align-items: center;
@@ -262,6 +277,10 @@
 
 .status-success {
   color: var(--green);
+}
+
+.status-skipped {
+  color: var(--amber);
 }
 
 .status-fail {
