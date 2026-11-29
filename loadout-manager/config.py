@@ -34,6 +34,10 @@ SERVICE_MAP = {
     "whisper-stt": "whisper",
     "piper-tts":   "piper",
     "n8n": "n8n",
+    "mcp-filesystem": "mcp-filesystem",
+    "mcp-browser": "mcp-browser",
+    "mcp-code-exec": "mcp-code-exec",
+    "mcp-fetch": "mcp-fetch",
     "qdrant": "qdrant",
     "minio": "minio",
     "postgres": "postgres",
@@ -67,6 +71,10 @@ PORT_MAP = {
     "whisper-stt": 9099,
     "piper-tts": 5000,
     "n8n": 5678,
+    "mcp-filesystem": 3100,
+    "mcp-browser": 3101,
+    "mcp-code-exec": 3102,
+    "mcp-fetch": 3103,
     "qdrant": 6333,
     "minio": 9000,
     "postgres": 5432,
@@ -96,6 +104,10 @@ COMPOSE_FILES = {
     "whisper-stt": "compose.voice.yml",
     "piper-tts":   "compose.voice.yml",
     "n8n":         "compose.agentic.yml",
+    "mcp-filesystem": "compose.agentic.yml",
+    "mcp-browser":    "compose.agentic.yml",
+    "mcp-code-exec":  "compose.agentic.yml",
+    "mcp-fetch":      "compose.agentic.yml",
     "qdrant":      "compose.storage.yml",
     "minio":       "compose.storage.yml",
     "postgres":    "compose.storage.yml",
@@ -190,7 +202,7 @@ MANAGED_SECRETS = {
     "WEBUI_SECRET_KEY": {
         "db_roles": [], "recreate": [("compose.webui.yml", "open-webui")], "rotate": None},
     "MCP_AUTH_TOKEN": {
-        # Bearer token for mcp-fetch and mcp-code-exec (#138). loadout-manager
+        # Bearer token for the four MCP servers (#138, #164). loadout-manager
         # reads it from the mounted docker/.env on every probe, so it is not a
         # consumer here (recreating the container that runs this API would
         # also kill the rotation request). Clients configured by hand, such as
@@ -198,6 +210,8 @@ MANAGED_SECRETS = {
         "db_roles": [],
         "recreate": [("compose.agentic.yml", "mcp-fetch"),
                      ("compose.agentic.yml", "mcp-code-exec"),
+                     ("compose.agentic.yml", "mcp-filesystem"),
+                     ("compose.agentic.yml", "mcp-browser"),
                      ("compose.webui.yml", "open-webui")], "rotate": None},
     "AUTHENTIK_SECRET_KEY": {
         "db_roles": [], "recreate": [],

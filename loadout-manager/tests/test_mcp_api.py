@@ -14,7 +14,7 @@ import pytest
 
 SESSION = "sess-123"
 TOKEN = "mcp-token-0123456789abcdef"
-AUTH_PORTS = {3102, 3103}      # mcp-code-exec and mcp-fetch require the bearer token (#138)
+AUTH_PORTS = {3100, 3101, 3102, 3103}   # all four servers require the bearer token (#138, #164)
 
 
 class FakeMCP:
@@ -145,21 +145,27 @@ def test_tools_list_with_json_responses(lm, mcp):
 
 # ── #138: bearer token and container-name addressing ─────────────────────────
 
-def test_token_goes_to_code_exec_and_fetch_only(lm, mcp):
+def test_token_goes_to_every_server(lm, mcp):
     lm.client.get("/api/mcp/servers")
+    assert set(mcp.authorization) == AUTH_PORTS
     for port in AUTH_PORTS:
         assert set(mcp.authorization[port]) == {f"Bearer {TOKEN}"}   # every request of the session
-    for port in (3100, 3101):
-        assert set(mcp.authorization[port]) == {None}                # never sent to the others
+
+
+def test_filesystem_and_browser_without_the_token_are_rejected_not_down(lm, mcp, env_file):
+    """#164: they used to be open; a client with no token now gets 401, which is not 'down'."""
+    env_file.write_text("OTHER=1\n")
+    for name in ("filesystem", "browser"):
+        assert lm.client.post(f"/api/mcp/mcp-{name}/test").status_code == 502
+        assert lm.client.get(f"/api/mcp/servers/{name}/tools").status_code == 502
 
 
 def test_missing_token_is_reported_as_an_auth_error(lm, mcp, env_file):
     env_file.write_text("OTHER=1\n")
     body = lm.client.get("/api/mcp/servers").json()
     by_name = {s["name"]: s for s in body["servers"]}
-    for name in ("code-exec", "fetch"):
+    for name in ("filesystem", "browser", "code-exec", "fetch"):
         assert by_name[name]["status"] == "error" and "401" in by_name[name]["error"]
-    assert by_name["filesystem"]["status"] == "up" and by_name["browser"]["status"] == "up"
     assert lm.client.post("/api/mcp/mcp-fetch/test").status_code == 502
 
 

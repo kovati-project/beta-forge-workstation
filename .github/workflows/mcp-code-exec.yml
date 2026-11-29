@@ -3,20 +3,22 @@ name: mcp-code-exec sandbox
 # Builds docker/mcp/code-exec, starts it with the compose security settings
 # (read-only rootfs, cap_drop ALL + SETUID/SETGID, no-new-privileges, tmpfs,
 # limits) and runs the #99 attack tests against run_python. Also covers the
-# shared-secret auth of mcp-code-exec and mcp-fetch (#138): unit tests that
-# need no container, then the auth and attack tests against the built image.
+# shared-secret auth of all four MCP servers (#138, #164): unit tests that need
+# no container, then the auth and attack tests against the built images.
+# mcp-filesystem and mcp-browser are built and started too; the browser sits
+# behind docker/mcp/browser/auth-proxy.mjs (Playwright MCP has no auth option).
 
 on:
   pull_request:
     paths:
       - docker/mcp/**
-      - docker/compose.agentic.yml
+      - docker/compose.*.yml
       - .github/workflows/mcp-code-exec.yml
   push:
     branches: [main]
     paths:
       - docker/mcp/**
-      - docker/compose.agentic.yml
+      - docker/compose.*.yml
       - .github/workflows/mcp-code-exec.yml
 
 permissions:
@@ -38,32 +40,47 @@ jobs:
           python-version: "3.12"
       - run: pip install "mcp==1.30.0" "mcp-proxy==0.14.0" pytest
 
+      # The browser proxy (docker/mcp/browser/auth-proxy.mjs) is node and its
+      # tests skip without it, so a missing node must fail here.
       - name: auth unit tests (no container)
-        run: python -m pytest -v docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py
-
-      - name: mcp-fetch and mcp-code-exec are not published and take the token
         run: |
-          $COMPOSE config mcp-code-exec mcp-fetch 2>/dev/null > rendered.yml
-          grep -nE 'ports:|published|host_ip|MCP_AUTH_TOKEN' rendered.yml || true
-          ! grep -qE '^\s+(ports|published|host_ip):' rendered.yml
-          test "$(grep -c 'MCP_AUTH_TOKEN:' rendered.yml)" = 2
-          # and no compose file publishes 3102/3103 in any form (comments excluded)
-          ! grep -hvE '^\s*#' docker/compose.*.yml | grep -E '310[23]:310[23]'
+          node --version
+          python -m pytest -v docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
+            docker/mcp/browser/tests/test_browser_auth_proxy.py docker/mcp/filesystem/tests
 
-      - name: start mcp-code-exec (loopback port added only for the test client)
+      # Note: in a `run:` script (bash -e) a failing `! cmd` that is not the last
+      # line does NOT stop the step, so negative checks use `if cmd; then ...; exit 1`.
+      - name: no MCP server is published, and all four take the token
+        run: |
+          $COMPOSE config mcp-filesystem mcp-browser mcp-code-exec mcp-fetch 2>/dev/null > rendered.yml
+          grep -nE 'ports:|published|host_ip|MCP_AUTH_TOKEN' rendered.yml || true
+          for s in mcp-filesystem mcp-browser mcp-code-exec mcp-fetch; do grep -q "^  $s:" rendered.yml; done
+          if grep -E '^\s+(ports|published|host_ip):' rendered.yml; then echo "an MCP server is published"; exit 1; fi
+          test "$(grep -c 'MCP_AUTH_TOKEN:' rendered.yml)" = 4
+          # and no compose file publishes any of 3100-3103 in any form (comments excluded)
+          if grep -hvE '^\s*#' docker/compose.*.yml | grep -E '310[0-3]:310[0-3]'; then echo "a compose file publishes an MCP port"; exit 1; fi
+          # nor with a host address in front (127.0.0.1:3100:3100, ${MCP_BIND}:3102:3102, ...)
+          if grep -hvE '^\s*#' docker/compose.*.yml | grep -E '[0-9}]:310[0-3]:'; then echo "a compose file binds an MCP port"; exit 1; fi
+
+      - name: start the MCP servers (loopback ports added only for the test client)
         run: |
           docker network create ai-workstation
-          printf 'services:\n  mcp-code-exec:\n    ports: ["127.0.0.1:3102:3102"]\n' > ci-ports.yml
-          $COMPOSE -f ci-ports.yml up -d --build mcp-code-exec
-          for i in $(seq 60); do
-            if curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:3102/mcp \
-                 -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
-                 -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-                 -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
-                 | grep -q 200; then echo "up after ${i}s"; exit 0; fi
-            sleep 1
-          done
-          docker logs mcp-code-exec; exit 1
+          printf 'services:\n  mcp-filesystem:\n    ports: ["127.0.0.1:3100:3100"]\n  mcp-browser:\n    ports: ["127.0.0.1:3101:3101"]\n  mcp-code-exec:\n    ports: ["127.0.0.1:3102:3102"]\n' > ci-ports.yml
+          $COMPOSE -f ci-ports.yml up -d --build mcp-filesystem mcp-browser mcp-code-exec
+          wait_up() {   # container port
+            for i in $(seq 90); do
+              if curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:$2/mcp" \
+                   -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
+                   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+                   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+                   | grep -q 200; then echo "$1 up after ${i}s"; return 0; fi
+              sleep 1
+            done
+            docker logs "$1"; return 1
+          }
+          wait_up mcp-filesystem 3100
+          wait_up mcp-browser 3101
+          wait_up mcp-code-exec 3102
 
       - name: container settings
         run: |
@@ -71,10 +88,27 @@ jobs:
             'user={{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} capdrop={{.HostConfig.CapDrop}} capadd={{.HostConfig.CapAdd}} secopt={{.HostConfig.SecurityOpt}} ports={{json .HostConfig.PortBindings}}'
           docker port mcp-code-exec
           # the guard in compose.agentic.yml: never seccomp=unconfined
-          ! docker inspect mcp-code-exec --format '{{.HostConfig.SecurityOpt}}' | grep -q unconfined
+          if docker inspect mcp-code-exec --format '{{.HostConfig.SecurityOpt}}' | grep unconfined; then echo "seccomp=unconfined"; exit 1; fi
 
       - name: auth and attack tests
         run: python -m pytest -v docker/mcp/code-exec/tests
+
+      - name: mcp-filesystem and mcp-browser tests against the built images
+        env:
+          MCP_FILESYSTEM_URL: http://127.0.0.1:3100/mcp
+          MCP_BROWSER_URL: http://127.0.0.1:3101/mcp
+        run: |
+          python -m pytest -v docker/mcp/filesystem/tests docker/mcp/browser/tests/test_browser_container.py
+          # nothing but the test client's loopback ports is published
+          docker port mcp-filesystem; docker port mcp-browser; docker port mcp-code-exec
+          if docker ps --format '{{.Names}} {{.Ports}}' | grep -E '^mcp-' | grep -E '0\.0\.0\.0|\[::\]'; then echo "published on all interfaces"; exit 1; fi
+          if docker inspect mcp-filesystem mcp-browser --format '{{.HostConfig.SecurityOpt}}' | grep unconfined; then echo "seccomp=unconfined"; exit 1; fi
+
+      - name: from another container on the network, by name
+        run: |
+          docker run --rm --network ai-workstation -e T="$MCP_AUTH_TOKEN" \
+            -v "$PWD/docker/mcp/browser/tests/network_probe.js:/probe.js:ro" \
+            --entrypoint node kovati/mcp-browser:v0.0.83-auth /probe.js
 
       - name: mcp-fetch image starts with the token and refuses without it
         run: |
@@ -101,4 +135,4 @@ jobs:
 
       - name: logs
         if: always()
-        run: docker logs mcp-code-exec 2>&1 | tail -100; docker logs mcp-fetch 2>&1 | tail -50
+        run: for c in mcp-code-exec mcp-fetch mcp-filesystem mcp-browser; do echo "== $c"; docker logs $c 2>&1 | tail -60; done

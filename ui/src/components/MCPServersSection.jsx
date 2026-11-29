@@ -4,9 +4,10 @@ import { DotStatus } from './DotStatus';
 import { Btn } from './Btn';
 import './MCPServersSection.css';
 
-// auth: not published on the host (#138); reachable by container name on the
-// ai-workstation network, with `Authorization: Bearer <MCP_AUTH_TOKEN>` from
-// docker/.env. The token itself is never put in the UI or in exported files.
+// None of the four is published on the host (#138, #164): they are reachable by
+// container name on the ai-workstation network, with `Authorization: Bearer
+// <MCP_AUTH_TOKEN>` from docker/.env. The token itself is never put in the UI
+// or in exported files.
 const MCP_SERVERS = [
   {
     name: 'mcp-filesystem',
@@ -21,13 +22,11 @@ const MCP_SERVERS = [
   {
     name: 'mcp-code-exec',
     port: 3102,
-    auth: true,
     role: 'Sandboxed Python execution (no network)',
   },
   {
     name: 'mcp-fetch',
     port: 3103,
-    auth: true,
     role: 'HTTP fetch, pages as markdown',
   },
 ];
@@ -54,19 +53,11 @@ export function MCPServersSection() {
     setLoading(false);
   };
 
-  const getServerEntry = (server) => {
-    if (server.auth) {
-      return {
-        type: 'streamable_http',
-        url: `http://${server.name}:${server.port}/mcp`,
-        headers: { Authorization: 'Bearer <MCP_AUTH_TOKEN from docker/.env>' },
-      };
-    }
-    return {
-      type: 'streamable_http',
-      url: `http://${window.location.hostname}:${server.port}/mcp`,
-    };
-  };
+  const getServerEntry = (server) => ({
+    type: 'streamable_http',
+    url: `http://${server.name}:${server.port}/mcp`,
+    headers: { Authorization: 'Bearer <MCP_AUTH_TOKEN from docker/.env>' },
+  });
 
   const getConnectionString = (server) => JSON.stringify(getServerEntry(server));
 
@@ -121,6 +112,7 @@ export function MCPServersSection() {
       await loadServices();
     } catch (error) {
       console.error('Toggle failed:', error);
+      alert(`Failed to ${currentStatus === 'stopped' ? 'start' : 'stop'} ${name}: ${error.message}`);
     } finally {
       setToggling(null);
     }

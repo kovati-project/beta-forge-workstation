@@ -7,9 +7,9 @@ then optionally ``tools/list``, then the session is closed with DELETE.
 
 loadout-manager is also on the ai-workstation network, so it reaches each
 server by container name (``MCP_HOST=mcp-{name}`` in compose.loadout.yml, where
-``{name}`` is the server's API name). mcp-code-exec and mcp-fetch are not
-published on the host at all and require ``Authorization: Bearer
-$MCP_AUTH_TOKEN`` (#138). The token is read from docker/.env on every probe,
+``{name}`` is the server's API name). None of the four is published on the
+host, and every one requires ``Authorization: Bearer $MCP_AUTH_TOKEN``
+(#138, #164). The token is read from docker/.env on every probe,
 so rotating it (POST /api/secrets/MCP_AUTH_TOKEN/rotate) needs no restart.
 Outside Docker, MCP_HOST is a plain host name (default ``localhost``).
 """
@@ -28,10 +28,10 @@ from .envfile import read_env
 router = APIRouter()
 
 # MCP servers running via compose.agentic.yml
-# "auth": the server requires the MCP_AUTH_TOKEN bearer token (#138).
+# "auth": the server requires the MCP_AUTH_TOKEN bearer token (all four, #138, #164).
 MCP_SERVERS = {
-    "filesystem": {"port": 3100, "auth": False, "description": "Read-only access to /data (documents, datasets, outputs, notebooks)"},
-    "browser":    {"port": 3101, "auth": False, "description": "Playwright headless Chromium browser automation"},
+    "filesystem": {"port": 3100, "auth": True,  "description": "Read-only access to /data (documents, datasets, outputs, notebooks)"},
+    "browser":    {"port": 3101, "auth": True,  "description": "Playwright headless Chromium browser automation"},
     "code-exec":  {"port": 3102, "auth": True,  "description": "Sandboxed Python execution (no network, stdlib only)"},
     "fetch":      {"port": 3103, "auth": True,  "description": "HTTP fetch / web retrieval as markdown"},
 }
