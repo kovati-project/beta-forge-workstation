@@ -3,11 +3,24 @@
  * Wrapper for Authentik and security management endpoints
  */
 
+import { errorDetail } from './apiErrors';
+
 export const adminAPI = {
+  // GET /api/admin/status answers 200 {authentik: 'ready'} or 503 with
+  // detail {authentik: 'unreachable' | 'not_ready' | 'token_not_configured',
+  // message, url}. The 503 detail is returned (not thrown) so the panel can say
+  // which of the three it is; anything else is an error with the API's message.
   async getStatus() {
     const res = await fetch('/api/admin/status');
-    if (!res.ok) throw new Error(`Status: ${res.status}`);
-    return res.json();
+    if (res.ok) return res.json();
+    const body = await res.json().catch(() => null);
+    const detail = body?.detail;
+    if (res.status === 503 && detail && typeof detail === 'object' && detail.authentik) {
+      return detail;
+    }
+    throw new Error(
+      typeof detail === 'string' ? detail : `Admin status: HTTP ${res.status}`
+    );
   },
 
   async listUsers() {
@@ -59,19 +72,19 @@ export const adminAPI = {
 
   async listOAuth2Apps() {
     const res = await fetch('/api/admin/oauth2-apps');
-    if (!res.ok) throw new Error(`OAuth2 apps: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `OAuth2 apps: ${res.status}`));
     return res.json();
   },
 
   async getSecurityPolicies() {
     const res = await fetch('/api/admin/security-policies');
-    if (!res.ok) throw new Error(`Policies: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Policies: ${res.status}`));
     return res.json();
   },
 
   async getAuthLogs(limit = 50) {
     const res = await fetch(`/api/admin/auth-logs?limit=${limit}`);
-    if (!res.ok) throw new Error(`Logs: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Logs: ${res.status}`));
     return res.json();
   },
 
