@@ -173,6 +173,7 @@ const ROUTES = [
   ['POST', '/api/setup/provision', () => sse(['Provisioning...', 'Provisioning complete'])],
   ['POST', '/api/setup/validate', () => sse(['Validating...', 'Validation complete'])],
   ['POST', '/api/setup/complete', () => ({ status: 'complete' })],
+  ['DELETE', '/api/setup/completion-flag', () => ({ status: 'deleted' })],
 ].map(([method, path, normal, unavailable]) => ({ method, path, ...compile(path), normal, unavailable: unavailable || normal }));
 
 // Not served by the backend (the UI asks for them anyway; see the tests that name them).
