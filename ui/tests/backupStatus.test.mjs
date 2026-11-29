@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { backupState } from '../src/utils/backupStatus.js';
+import { backupResultNotice, backupState } from '../src/utils/backupStatus.js';
 
 test('a clean success is a success', () => {
   const s = backupState({ status: 'success', failed: [], skipped: [] });
@@ -32,4 +32,32 @@ test('incomplete and unknown statuses are not shown as success', () => {
   assert.equal(backupState({ status: 'incomplete' }).kind, 'incomplete');
   assert.equal(backupState({ status: 'weird' }).kind, 'fail');
   assert.equal(backupState(null).kind, 'fail');
+});
+
+test('Start Backup: a clean run says complete', () => {
+  const n = backupResultNotice({ status: 'success', failed: [], skipped: [] });
+  assert.equal(n.tone, 'ok');
+  assert.match(n.text, /^Backup complete\./);
+  assert.deepEqual(n.items, []);
+});
+
+test('Start Backup: skipped items are shown, not "Backup complete"', () => {
+  const n = backupResultNotice({ status: 'success', failed: [], skipped: ['dify: volume not found', 'x: not present'] });
+  assert.equal(n.tone, 'warn');
+  assert.match(n.text, /completed with 2 skipped/);
+  assert.doesNotMatch(n.text, /^Backup complete\./);
+  assert.deepEqual(n.items, ['dify: volume not found', 'x: not present']);
+});
+
+test('Start Backup: when the run could not be read it does not claim a clean success', () => {
+  const n = backupResultNotice(null);
+  assert.equal(n.tone, 'warn');
+  assert.match(n.text, /could not be read/);
+});
+
+test('Start Backup: a failed or incomplete run is not reported as complete', () => {
+  const f = backupResultNotice({ status: 'fail', failed: ['open-webui'], skipped: [] });
+  assert.equal(f.tone, 'fail');
+  assert.deepEqual(f.items, ['open-webui']);
+  assert.equal(backupResultNotice({ status: 'incomplete' }).tone, 'warn');
 });

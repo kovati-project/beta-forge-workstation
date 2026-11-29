@@ -38,6 +38,25 @@
   font-size: 0.9rem;
 }
 
+.notice-banner.warn {
+  background: rgba(255, 179, 71, 0.1);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.notice-banner.fail {
+  background: rgba(255, 100, 100, 0.1);
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.notice-list {
+  margin: 0.4rem 0 0;
+  padding-left: 1.2rem;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+
 /* Tabs */
 .ops-tabs {
   display: flex;

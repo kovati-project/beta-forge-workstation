@@ -341,6 +341,96 @@ def test_test_endpoint_sends_a_key_supplied_in_the_request(lm, monkeypatch):
     assert seen == [("https://other.example.com/v1", "sk-typed")]
 
 
+# ── #221: what /api/assistant/test (and the saved backend URL) may point at ──
+
+@pytest.mark.parametrize("url", [
+    "http://169.254.169.254/latest/meta-data",
+    "http://169.254.169.254",
+    "http://169.254.0.1:8000",
+    "http://[fe80::1]:8000",
+    "http://[fd00:ec2::254]",
+    "http://[::ffff:169.254.169.254]",
+    "http://100.100.100.200",
+    "http://2852039166",               # 169.254.169.254 as one integer
+    "http://0xa9fea9fe",
+    "http://0251.0376.0251.0376",
+    "http://metadata.google.internal/computeMetadata/v1",
+    "http://metadata.google.internal.:80",
+    "http://224.0.0.1",
+    "http://255.255.255.255",
+])
+def test_test_endpoint_refuses_metadata_and_link_local_targets(lm, monkeypatch, url):
+    seen = _capture_models(lm, monkeypatch)
+    r = lm.client.post("/api/assistant/test", json={"base_url": url})
+    assert r.status_code == 422, r.text
+    assert seen == []
+
+
+@pytest.mark.parametrize("url", ["ftp://example.com", "file:///etc/passwd", "gopher://x", "example.com", "http://", 5])
+def test_test_endpoint_refuses_other_schemes_and_junk(lm, monkeypatch, url):
+    seen = _capture_models(lm, monkeypatch)
+    assert lm.client.post("/api/assistant/test", json={"base_url": url}).status_code == 422
+    assert seen == []
+
+
+def test_test_endpoint_refuses_a_name_that_resolves_to_link_local(lm, monkeypatch):
+    seen = _capture_models(lm, monkeypatch)
+    monkeypatch.setattr(lm.main.assistant_api, "_resolve",
+                        lambda host, port: ["93.184.216.34", "169.254.169.254"])
+    r = lm.client.post("/api/assistant/test", json={"base_url": "http://rebind.example.com:8000"})
+    assert r.status_code == 422 and "169.254.169.254" in r.json()["detail"]
+    assert seen == []
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("http://localhost:8002", "http://localhost:8002/v1"),
+    ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1"),
+    ("http://[::1]:8000", "http://[::1]:8000/v1"),
+    ("http://host.docker.internal:8004", "http://host.docker.internal:8004/v1"),
+    ("http://vllm-4gpu:8000/v1", "http://vllm-4gpu:8000/v1"),
+    ("http://192.168.1.20:8000", "http://192.168.1.20:8000/v1"),
+    ("http://10.0.0.5:8000/v1", "http://10.0.0.5:8000/v1"),
+    ("http://172.17.0.1:8000", "http://172.17.0.1:8000/v1"),
+    ("http://100.64.1.2:8000", "http://100.64.1.2:8000/v1"),        # tailscale-style
+    ("https://api.example.com", "https://api.example.com/v1"),
+])
+def test_test_endpoint_still_probes_local_lan_and_hosted_backends(lm, monkeypatch, url, expected):
+    seen = _capture_models(lm, monkeypatch)
+    r = lm.client.post("/api/assistant/test", json={"base_url": url})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert [u for u, _ in seen] == [expected]
+
+
+def test_a_name_that_does_not_resolve_is_probed_and_reports_the_error(lm):
+    r = lm.client.post("/api/assistant/test", json={"base_url": "http://no-such-host.invalid:9"})
+    assert r.status_code == 200 and r.json()["ok"] is False
+
+
+def test_the_saved_backend_url_follows_the_same_rule(lm):
+    for url in ("http://169.254.169.254", "http://metadata.google.internal", "http://[fe80::1]/v1"):
+        assert lm.client.put("/api/assistant/config", json={"base_url": url}).status_code == 422
+    assert lm.client.get("/api/assistant/config").json()["base_url"] != "http://169.254.169.254/v1"
+    ok = lm.client.put("/api/assistant/config", json={"base_url": "http://192.168.1.20:8000"})
+    assert ok.status_code == 200 and ok.json()["base_url"] == "http://192.168.1.20:8000/v1"
+
+
+def test_test_endpoint_does_not_follow_redirects(lm, monkeypatch):
+    """A backend that answers 302 -> http://169.254.169.254 must not be followed."""
+    import httpx
+    a = lm.main.assistant_api
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data"})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(a.httpx, "AsyncClient",
+                        lambda *x, **k: real(*x, transport=httpx.MockTransport(handler), **k))
+    r = lm.client.post("/api/assistant/test", json={"base_url": "http://192.168.1.20:8000"})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert seen == ["http://192.168.1.20:8000/v1/models"]
+
+
 def test_changing_the_backend_url_drops_the_stored_key(lm):
     _set_backend(lm, base_url="https://api.example.com/v1", api_key="sk-stored")
     assert _set_backend(lm, base_url="https://api.example.com")["api_key_set"] is True     # same URL
