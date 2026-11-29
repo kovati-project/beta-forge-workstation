@@ -2,18 +2,20 @@ name: mcp-code-exec sandbox
 
 # Builds docker/mcp/code-exec, starts it with the compose security settings
 # (read-only rootfs, cap_drop ALL + SETUID/SETGID, no-new-privileges, tmpfs,
-# limits) and runs the #99 attack tests against run_python.
+# limits) and runs the #99 attack tests against run_python. Also covers the
+# shared-secret auth of mcp-code-exec and mcp-fetch (#138): unit tests that
+# need no container, then the auth and attack tests against the built image.
 
 on:
   pull_request:
     paths:
-      - docker/mcp/code-exec/**
+      - docker/mcp/**
       - docker/compose.agentic.yml
       - .github/workflows/mcp-code-exec.yml
   push:
     branches: [main]
     paths:
-      - docker/mcp/code-exec/**
+      - docker/mcp/**
       - docker/compose.agentic.yml
       - .github/workflows/mcp-code-exec.yml
 
@@ -27,25 +29,35 @@ jobs:
     timeout-minutes: 20
     env:
       COMPOSE: docker compose -f docker/compose.agentic.yml --profile code-exec
+      # Throwaway runner, not a secret: the token the containers and tests share.
+      MCP_AUTH_TOKEN: ci-only-token-not-a-secret-0123456789abcdef
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "mcp==1.30.0" pytest
+      - run: pip install "mcp==1.30.0" "mcp-proxy==0.14.0" pytest
 
-      - name: default publish address is the docker0 gateway, not all interfaces
+      - name: auth unit tests (no container)
+        run: python -m pytest -v docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py
+
+      - name: mcp-fetch and mcp-code-exec are not published and take the token
         run: |
           $COMPOSE config mcp-code-exec mcp-fetch 2>/dev/null > rendered.yml
-          cat rendered.yml | grep -A6 'ports:'
-          test "$(grep -c 'host_ip: 172.17.0.1' rendered.yml)" = 2
+          grep -nE 'ports:|published|host_ip|MCP_AUTH_TOKEN' rendered.yml || true
+          ! grep -qE '^\s+(ports|published|host_ip):' rendered.yml
+          test "$(grep -c 'MCP_AUTH_TOKEN:' rendered.yml)" = 2
+          # and no compose file publishes 3102/3103 in any form (comments excluded)
+          ! grep -hvE '^\s*#' docker/compose.*.yml | grep -E '310[23]:310[23]'
 
-      - name: start mcp-code-exec (published on loopback for the test client)
+      - name: start mcp-code-exec (loopback port added only for the test client)
         run: |
           docker network create ai-workstation
-          MCP_BIND=127.0.0.1 $COMPOSE up -d --build mcp-code-exec
+          printf 'services:\n  mcp-code-exec:\n    ports: ["127.0.0.1:3102:3102"]\n' > ci-ports.yml
+          $COMPOSE -f ci-ports.yml up -d --build mcp-code-exec
           for i in $(seq 60); do
             if curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:3102/mcp \
+                 -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
                  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
                  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
                  | grep -q 200; then echo "up after ${i}s"; exit 0; fi
@@ -58,9 +70,29 @@ jobs:
           docker inspect mcp-code-exec --format \
             'user={{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} capdrop={{.HostConfig.CapDrop}} capadd={{.HostConfig.CapAdd}} secopt={{.HostConfig.SecurityOpt}} ports={{json .HostConfig.PortBindings}}'
           docker port mcp-code-exec
+          # the guard in compose.agentic.yml: never seccomp=unconfined
+          ! docker inspect mcp-code-exec --format '{{.HostConfig.SecurityOpt}}' | grep -q unconfined
 
-      - name: attack tests
+      - name: auth and attack tests
         run: python -m pytest -v docker/mcp/code-exec/tests
+
+      - name: mcp-fetch image starts with the token and refuses without it
+        run: |
+          $COMPOSE up -d --build mcp-fetch
+          for i in $(seq 60); do
+            docker exec mcp-fetch python3 -c "import socket; socket.create_connection(('localhost', 3103), 1)" 2>/dev/null && break
+            sleep 1
+          done
+          code() { docker exec -e "T=$1" mcp-fetch python3 -c "
+          import http.client, os
+          c = http.client.HTTPConnection('localhost', 3103, timeout=10)
+          h = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
+          if os.environ['T']: h['Authorization'] = 'Bearer ' + os.environ['T']
+          c.request('POST', '/mcp', '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ci\",\"version\":\"1\"}}}', h)
+          print(c.getresponse().status)"; }
+          test "$(code '')" = 401
+          test "$(code wrong-token-wrong-token)" = 401
+          test "$(code "$MCP_AUTH_TOKEN")" = 200
 
       - name: container still healthy after the attacks
         run: |
@@ -69,4 +101,4 @@ jobs:
 
       - name: logs
         if: always()
-        run: docker logs mcp-code-exec 2>&1 | tail -100
+        run: docker logs mcp-code-exec 2>&1 | tail -100; docker logs mcp-fetch 2>&1 | tail -50

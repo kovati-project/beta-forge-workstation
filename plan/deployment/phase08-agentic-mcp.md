@@ -176,8 +176,9 @@ ssh kasemo@10.10.10.2 "docker logs -f mcp-filesystem"
 # Test MCP filesystem endpoint
 ssh kasemo@10.10.10.2 "curl -s http://localhost:3100/"
 
-# Test MCP fetch endpoint
-ssh kasemo@10.10.10.2 "curl -s http://localhost:3103/"
+# Test MCP fetch endpoint (not published on the host, needs the bearer token;
+# bash scripts/validate-phase08.sh does this check from inside the container)
+ssh kasemo@10.10.10.2 "bash ~/ai-workstation/scripts/validate-phase08.sh"
 
 # Stop all agentic services
 ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.agentic.yml down"
