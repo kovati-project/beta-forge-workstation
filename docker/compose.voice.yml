@@ -54,6 +54,14 @@ services:
       # set WHISPER_GPU to a GPU outside the 0.92 pair (0 or 3 for pair-b),
       # then `docker compose -f compose.voice.yml up -d whisper` and recreate
       # loadout-manager. dual-stack has no such GPU (see docker/.env.example).
+      # The loadout manager looks after whisper during a switch (it is not part
+      # of any loadout, so a teardown leaves it up): when the target leaves less
+      # than whisper's footprint (WHISPER_VRAM_GB, default 2 GB) plus 1 GB of
+      # headroom on WHISPER_GPU, or needs the VRAM it holds, the switch stops it,
+      # and starts it again afterwards only if the new loadout leaves room. What
+      # it did is in GET /status ("whisper") and the activity feed. Starting it
+      # by hand (Services page / POST /services/whisper-stt/start) is refused
+      # when its GPU has no room.
       - WHISPER__COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8_float16}
       - DEFAULT_LANGUAGE=en
       # beam size and VAD are not server-level settings in this image version;

@@ -1,3 +1,9 @@
+# vram_required_gb: whole-card figure shown in the UI and used by the activation
+# gate for GPUs that do not run vLLM (training, ComfyUI): an even share per
+# exclusive GPU, less a driver reserve. On GPUs where every service is vLLM the
+# gate asks for what vLLM asks for instead, --gpu-memory-utilization x the card,
+# read from the compose file (main.py: _vllm_gpu_fractions), so editing the
+# utilization in compose.inference.yml moves the gate with it.
 profiles:
 
   # ── INFERENCE PROFILES ────────────────────────────────────────────────────
