@@ -63,7 +63,7 @@ Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.
 2. Allows the Docker bridge subnets (`172.16.0.0/12`, override with
    `UFW_DOCKER_SUBNETS`, disable with `--no-docker-subnets`) so containers can
    still reach host-published ports through the host IP (Caddy, Prometheus, Open
-   WebUI to Ollama, ...). Without this those paths break under default-deny.
+   WebUI to vLLM, ...). Without this those paths break under default-deny.
 3. Allows each service port in `PORT_TABLE` from the management CIDRs.
 4. `ufw default deny incoming` / `ufw default allow outgoing`.
 5. With `--docker-user`: backs up `/etc/ufw/after.rules` to
@@ -80,7 +80,7 @@ replaced in place (no backup is taken when nothing changes).
 
 `PORT_TABLE` at the top of `scripts/setup-ufw.sh`: one line per service,
 `GROUP PORT PROTO SCOPE LABEL`. Commented lines are off by default (PostgreSQL,
-exporters, MCP servers, SearXNG): containers still reach them via the Docker-subnet
+exporters, SearXNG; the MCP servers are no longer published at all): containers still reach them via the Docker-subnet
 rule, the LAN cannot. Port 5201 was seen listening in TASK-071 but is defined in no
 compose file here; identify it before allowing it. After editing, re-run with
 `--apply`; rules for entries you removed are **not** deleted automatically
@@ -96,7 +96,7 @@ curl --max-time 5 http://<workstation-ip>:3000/   # must time out
 ```
 
 From a machine inside them it must answer. Also check a container-to-host path
-that previously worked (e.g. Open WebUI reaching Ollama) and the Prometheus targets.
+that previously worked (e.g. Open WebUI reaching vLLM) and the Prometheus targets.
 
 ## Rollback
 
