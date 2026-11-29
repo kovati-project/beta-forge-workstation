@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Offline test of the tag policy in scripts/tests/check-compose-images.sh
+# (--tags-only: no registry access). Runs the real script against throwaway
+# compose files via COMPOSE_DIR.
+#
+# Usage: bash scripts/tests/test-check-compose-images.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT="$HERE/check-compose-images.sh"
+REAL_ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { local desc=$1; shift; if "$@"; then pass "$desc"; else fail "$desc"; fi; }
+
+RC=0; OUT=""
+# run_raw <image>...: one service per image in a fresh compose dir
+# run_images <image>...: the same, plus the one allowlisted image, so that the
+# stale-allowlist check does not fire in cases that are about something else
+run_images() { run_raw "$@" unsloth/unsloth:v0.1.924-beta; }
+run_raw() {
+    local d="$WORK/c$((++N))" i=0 img
+    mkdir -p "$d"
+    { echo "services:"; for img in "$@"; do i=$((i + 1)); printf '  s%d:\n    image: %s\n' "$i" "$img"; done; } > "$d/compose.t.yml"
+    RC=0
+    OUT=$(COMPOSE_DIR="$d" bash "$SCRIPT" --tags-only 2>&1) || RC=$?
+}
+N=0
+flagged() { grep -q "^FAIL    $1 " <<<"$OUT"; }
+clean()   { ! grep -q "^FAIL    $1 " <<<"$OUT"; }
+
+echo "mutable tags (existing policy)"
+run_images a/x b/y:latest c/z:main d/w:latest-cuda e/v:12-latest f/u:nightly g/t:stable h/s:develop i/r:Latest
+check "exit 1" [ "$RC" -eq 1 ]
+for img in a/x b/y:latest c/z:main d/w:latest-cuda e/v:12-latest f/u:nightly g/t:stable h/s:develop i/r:Latest; do
+    check "flagged mutable: $img" flagged "$img"
+done
+check "no tag says mutable" grep -q "^FAIL    a/x (mutable" <<<"$OUT"
+
+echo "pre-release tags"
+run_images a/x:1.2.3-rc1 b/y:v2.0.0-beta c/z:3.0.0-alpha.2 d/w:1.0rc2 e/v:2.0.0-beta3-cuda f/u:1.4.0-preview g/t:1.1.0-dev h/s:5.0.0-snapshot i/r:2.0.0_rc.1 j/q:0.9.0b-canary
+check "exit 1" [ "$RC" -eq 1 ]
+for img in a/x:1.2.3-rc1 b/y:v2.0.0-beta c/z:3.0.0-alpha.2 d/w:1.0rc2 e/v:2.0.0-beta3-cuda f/u:1.4.0-preview g/t:1.1.0-dev h/s:5.0.0-snapshot i/r:2.0.0_rc.1 j/q:0.9.0b-canary; do
+    check "flagged pre-release: $img" flagged "$img"
+done
+check "the message says pre-release and how to allow it" grep -q "^FAIL    a/x:1.2.3-rc1 (prerelease tag; .*ALLOW_PRERELEASE" <<<"$OUT"
+
+echo "dated rolling tags"
+run_images a/x:20261129 b/y:2026-11-29 c/z:v2026.11.29 d/w:nightly-20261129 e/v:main-20261129 f/u:dev_2026-11-29
+check "exit 1" [ "$RC" -eq 1 ]
+for img in a/x:20261129 b/y:2026-11-29 c/z:v2026.11.29 d/w:nightly-20261129 e/v:main-20261129 f/u:dev_2026-11-29; do
+    check "flagged dated: $img" flagged "$img"
+done
+check "the message says dated" grep -q "^FAIL    a/x:20261129 (dated tag" <<<"$OUT"
+
+echo "pinned tags pass"
+run_images quay.io/jupyter/pytorch-notebook:cuda12-pytorch-2.4.0 searxng/searxng:2026.11.28-d96f0ec9b \
+    kovati/mcp-fetch:2026.10.28-auth kovati/minio:RELEASE.2025-10-15T17-29-55Z fedirz/faster-whisper-server:0.5.0-cuda \
+    winglian/axolotl:main-py3.11-cu121-2.3.1 postgres:15-alpine localhost:5000/team/app:1.2.3 \
+    nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04 x/preview-tools:1.0.0 x/redis:7-alpine
+check "exit 0" [ "$RC" -eq 0 ]
+check "says all pinned" grep -q "All compose image tags are pinned" <<<"$OUT"
+check "nothing flagged" bash -c '! grep -q "^FAIL" <<<"$1"' _ "$OUT"
+
+echo "digest pins are immutable whatever the tag"
+run_images ghcr.io/x/y:main-cuda@sha256:8e7dd5f9f526227c4601bce89aa40a66bf20783806841aeae1c826c067ea5526 \
+    ghcr.io/x/z:2.0.0-rc1@sha256:8e7dd5f9f526227c4601bce89aa40a66bf20783806841aeae1c826c067ea5526
+check "exit 0" [ "$RC" -eq 0 ]
+
+echo "allowlist"
+run_raw unsloth/unsloth:v0.1.924-beta
+check "unsloth at the current tag is allowed (exit 0)" [ "$RC" -eq 0 ]
+check "and reported as allowed with the reason" grep -q "^allow   unsloth/unsloth:v0.1.924-beta .*allowed: " <<<"$OUT"
+run_raw unsloth/unsloth:v0.1.999-beta
+check "the allowance follows a version bump of the same image" [ "$RC" -eq 0 ]
+run_raw unsloth/unsloth:v0.1.999-rc1 other/unsloth:v1-beta
+check "another image with the same tag shape is still flagged" flagged other/unsloth:v1-beta
+run_raw unsloth/unsloth:1.0.0
+check "a stale allowlist entry fails the check" bash -c '[ "$1" -eq 1 ] && grep -q "^STALE   unsloth/unsloth is in ALLOW_PRERELEASE" <<<"$2"' _ "$RC" "$OUT"
+run_raw unsloth/unsloth:latest
+check "unsloth:latest is still a mutable-tag failure" flagged unsloth/unsloth:latest
+
+echo "the repository's own compose files"
+RC=0
+OUT=$(bash "$SCRIPT" --tags-only 2>&1) || RC=$?
+check "pass the tag policy" [ "$RC" -eq 0 ]
+
+echo "bad argument"
+RC=0
+OUT=$(bash "$SCRIPT" --nope 2>&1) || RC=$?
+check "exit 2 with usage" bash -c '[ "$1" -eq 2 ] && grep -q usage <<<"$2"' _ "$RC" "$OUT"
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[ "$FAILS" = 0 ]
