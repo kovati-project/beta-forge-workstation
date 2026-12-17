@@ -81,6 +81,7 @@ ui      3000   tcp  mgmt  Open WebUI
 ui      3001   tcp  mgmt  Grafana
 ui      3002   tcp  mgmt  Langfuse
 ui      3003   tcp  mgmt  OpenHands
+ui      3004   tcp  mgmt  OpenHands overseer API (bearer token)
 ui      3010   tcp  mgmt  Dify Web
 ui      5678   tcp  mgmt  n8n
 ui      7860   tcp  mgmt  Kohya_ss

@@ -1,0 +1,185 @@
+# OpenHands overseer
+
+The overseer (`overseer/`, container `openhands-overseer`, port 3004) runs
+OpenHands tasks under supervision. You submit a task; it starts an OpenHands
+conversation on the local Qwen3.8-27B, reads the agent's events as they happen,
+enforces hard limits, and decides when a run needs a review. Each review ends
+in one decision:
+
+| Decision   | Effect |
+|------------|--------|
+| `continue` | Keep watching. While the agent is idle this becomes a nudge to keep working. |
+| `steer`    | Send the agent a corrective message. |
+| `done`     | The task is verified complete: stop the conversation and keep a report (changed files and diffs). |
+| `stop`     | End the run without success (harmful, out of scope, or hopeless). |
+| `escalate` | Bedrock mode only: stop the conversation and restart the task on a Bedrock model in the same workspace, with the supervisor's notes as the handoff. At most once per task. |
+
+## Who reviews: `OVERSEER_SUPERVISOR`
+
+- **`external` (the default).** Nothing in the overseer calls a model. When a
+  review is due, the run is flagged and waits; you, or Claude Code on your
+  behalf, read its digest and post a decision through the API. Nothing leaves
+  the workstation.
+- **`bedrock`.** Claude Opus 5.5 on Amazon Bedrock reviews each run on its own
+  and may escalate. See [Bedrock mode](#bedrock-mode) for setup and for what
+  it sends to AWS.
+
+## Limits (enforced in code, not left to the reviewer)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAX_RUNTIME_MINUTES` | 120 | Wall-clock limit per task |
+| `MAX_STEERS` | 8 | Corrective messages per task |
+| `REVIEW_SECONDS` | 180 | A review is due this often while the agent is working |
+| `IDLE_REVIEW_SECONDS` | 600 | A review is due after this long with no agent activity |
+| `POLL_SECONDS` | 15 | How often events are fetched |
+| `MAX_REVIEWS` | 40 | Bedrock calls per task (Bedrock mode only) |
+| `MAX_ESCALATIONS` | 1 | Cloud restarts per task (Bedrock mode only) |
+
+A review is also due immediately when the agent stops, finishes, errors or
+asks a question, after three failed commands or edits in a row, or when a
+command matches a risk pattern (`git push`, piping a download to a shell,
+`docker`, and so on; see `overseer/overseer/digest.py`). OpenHands runs
+without confirmation prompts, so risky commands are reviewed after they run,
+not blocked. The agent has no GitHub token, so a push would fail anyway.
+
+With an external reviewer, a flagged run keeps going if the agent is still
+working; if it is idle, it waits for your decision until the runtime limit
+stops it.
+
+## Setup
+
+1. **`docker/.env` on the host:**
+   ```bash
+   OVERSEER_API_TOKEN=<output of: openssl rand -hex 32>
+   OVERSEER_SUPERVISOR=external
+   ```
+2. **Start it:** `bash scripts/deploy-phase11.sh`. It builds the image, starts
+   the container and runs the doctor (`python -m overseer doctor`), which
+   checks that OpenHands is reachable.
+
+## Using it
+
+From any machine that can reach port 3004 (Windows: Python 3.10+):
+
+```powershell
+$env:OVERSEER_TOKEN = "<OVERSEER_API_TOKEN>"
+python scripts/overseer.py submit "In /workspace/myproj, add a --verbose flag to cli.py with pytest tests"
+python scripts/overseer.py list
+python scripts/overseer.py next <id>          # waits up to 5 min for a review to be due, prints the digest
+python scripts/overseer.py decide <id> continue --reason "making progress"
+python scripts/overseer.py decide <id> steer "Run pytest before you finish." --reason "no verification yet"
+python scripts/overseer.py decide <id> done --reason "tests pass" --notes "added --verbose and 3 tests"
+python scripts/overseer.py show <id>          # decisions so far; the report once the run ends
+python scripts/overseer.py say <id> "Use the existing logger"   # a message outside the review cycle
+python scripts/overseer.py stop <id>
+```
+
+The digest covers everything since the last decision: the agent's state, why
+a review is due, steers left, flagged commands, changed files and a condensed
+log of commands, output excerpts, edits and messages. A decision clears it.
+`--notes` replaces the task's running notes (they end up in the report); leave
+it out to keep them.
+
+**Having Claude Code supervise:** ask it to "submit this task to the overseer
+and supervise it". It loops on `next` and `decide` with the same CLI, reading
+each digest and checking the work in `/data/openhands/workspace` before
+calling a task done. It reports back when the run ends; it does not push,
+merge or open PRs.
+
+The agent works in `/data/openhands/workspace` on the host (`/workspace` in
+the sandbox), shared by every conversation. Put the project there before
+submitting, and review the report's diffs before copying anything back.
+
+HTTP API (all but `/health` need `Authorization: Bearer <token>`):
+
+| Route | |
+|---|---|
+| `POST /tasks` | `{"task", "repository"?, "branch"?}` → `{"id"}` |
+| `GET /tasks`, `GET /tasks/{id}` | list; one task with every decision and the report |
+| `GET /tasks/{id}/digest?wait=N` | activity since the last decision; `wait` (≤ 300 s) blocks until a review is due or the run ends |
+| `POST /tasks/{id}/decision` | `{"action": continue\|steer\|stop\|done, "reason", "message"?, "notes"?}`; `steer` needs `message` |
+| `POST /tasks/{id}/message` | `{"text"}` to the agent outside the review cycle |
+| `POST /tasks/{id}/stop` | stop the run |
+
+## Operating notes
+
+- State lives in `/data/openhands/overseer/overseer.db` (SQLite: tasks and
+  every decision). After a restart, the overseer resumes watching tasks that
+  were still running; activity between the last decision and the restart is
+  not in the next digest, but it is in OpenHands' own conversation history.
+- Logs: `docker logs -f openhands-overseer`.
+
+## Bedrock mode
+
+Off until you have an AWS account for it. Switching on:
+
+1. **AWS account and model access.** Enable Bedrock model access for Claude
+   Opus 5.5 and Claude Opus 4.8 (the fallback the supervisor retries on if
+   Opus 5.5 declines a review).
+2. **Dedicated IAM user.** Create an IAM user (e.g. `kovati-overseer`) with
+   only `configs/aws/bedrock-overseer-policy.json` attached, and an access key
+   for it. The policy allows the Messages API on `bedrock-mantle` (the
+   supervisor), `InvokeModel` on Opus 5.5 (escalated runs) and short-term
+   bearer tokens only. Scope `bedrock-mantle:CreateInference` to your model
+   ARNs once you know them. The `bedrock:BearerTokenType` value `SHORT_TERM`
+   in that policy is unverified; if the doctor's escalation check fails with
+   access denied, check AWS's docs for the exact value.
+3. **`docker/.env`:**
+   ```bash
+   OVERSEER_SUPERVISOR=bedrock
+   BEDROCK_AWS_REGION=us-east-1
+   BEDROCK_AWS_ACCESS_KEY_ID=AKIA...
+   BEDROCK_AWS_SECRET_ACCESS_KEY=...
+   ESCALATION_LLM_MODEL=                        # leave empty for now
+   ```
+   Rerun `deploy-phase11.sh`; the doctor now also runs a test review on
+   Bedrock.
+4. **Turn on escalation** after testing the model ID it will use:
+   ```bash
+   docker exec openhands-overseer python -m overseer doctor bedrock/anthropic.claude-opus-5-5
+   ```
+   If it passes, set `ESCALATION_LLM_MODEL` to that value and redeploy. If it
+   fails with an invalid model identifier, try
+   `bedrock/global.anthropic.claude-opus-5-5`. The doctor calls Bedrock
+   directly, so it can't catch OpenHands sending parameters Opus 5.5 rejects
+   (such as `temperature`); watch the first escalated run.
+
+You can still post decisions through the API in Bedrock mode; they apply
+alongside the supervisor's.
+
+### What leaves the workstation in Bedrock mode
+
+- **Every review** sends the task text, the running notes, the list of changed
+  files and a condensed log of the agent's activity: commands, output excerpts
+  (up to about 700 characters each) and the agent's messages, capped at
+  `DIGEST_CHARS` (24,000) per review.
+- **An escalated run** sends its entire working context to Bedrock, the way
+  any OpenHands conversation sends everything to its model.
+- Non-escalated runs still do their work on the local model.
+
+This departs from the code-generation plan's "zero cloud leakage" rule for
+supervised runs. Don't submit tasks over code that must not leave the building.
+
+Cost: each review is one Opus 5.5 call with a cached system prompt, a few
+thousand input tokens and a short structured answer; `MAX_REVIEWS` bounds it
+per task. Escalated runs are billed by Bedrock like any OpenHands use. If the
+supervisor fails three reviews in a row (credentials, quota, outage), the task
+ends as `failed`.
+
+### How escalation works, and its one sharp edge
+
+OpenHands has no per-conversation model setting; a new conversation takes the
+model from the saved settings. To escalate, the overseer, holding a lock that
+also blocks its own new conversations:
+
+1. stops the stuck conversation,
+2. saves `ESCALATION_LLM_MODEL` and a freshly minted Bedrock token (12 hours
+   at most) as OpenHands' model and API key,
+3. starts the handoff conversation and waits for it to be running,
+4. restores `openai/qwen3.8-27b`, the vLLM URL and `LOCAL_LLM_API_KEY`, even
+   if step 3 failed.
+
+The sharp edge: a conversation someone starts in the OpenHands UI during those
+few seconds also gets the Bedrock model. And if an escalated conversation is
+later restarted from the UI, it comes back on the local model.

@@ -39,6 +39,11 @@ services:
       - LLM_MAX_INPUT_TOKENS=229376
       - LLM_MAX_OUTPUT_TOKENS=32768
       - LLM_API_KEY=local-llm
+      # OpenHands only enables native tool calling for model names it knows
+      # (qwen3-coder* yes, qwen3.8-27b no). Without this it falls back to
+      # prompt-based tool calls, and every call fails its security_risk check.
+      # vllm-4gpu parses Qwen tool calls natively (qwen3_coder parser).
+      - LLM_NATIVE_TOOL_CALLING=true
       - LLM_TIMEOUT=600
       - LOG_ALL_EVENTS=true
     healthcheck:
@@ -46,6 +51,46 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+
+  # ── OpenHands overseer: supervised task runs ──────────────────────────────
+  # Starts OpenHands conversations for submitted tasks, watches them and flags
+  # each run for review: continue, steer, stop or done. By default
+  # (OVERSEER_SUPERVISOR=external) the reviewer is you or Claude Code through
+  # the API and nothing leaves the workstation. With =bedrock, Claude on Amazon
+  # Bedrock reviews (and can escalate), and what it reviews is sent to AWS.
+  # See docs/runbooks/openhands-overseer.md.
+  # Refuses to start without OVERSEER_API_TOKEN; its API needs that token.
+  openhands-overseer:
+    build: ../overseer
+    image: kovati/openhands-overseer:local
+    container_name: openhands-overseer
+    restart: unless-stopped
+    # Opt-in: a bare `up -d` of this file would crash-loop it without a token.
+    # Naming the service (deploy-phase11.sh does) activates the profile.
+    profiles:
+      - overseer
+    depends_on:
+      - openhands
+    ports:
+      - "3004:8080"
+    volumes:
+      - /data/openhands/overseer:/data/overseer
+    environment:
+      - OVERSEER_API_TOKEN=${OVERSEER_API_TOKEN:-}
+      - OPENHANDS_URL=http://openhands:3000
+      - SUPERVISOR=${OVERSEER_SUPERVISOR:-external}
+      # Dedicated IAM user for Bedrock (policy: configs/aws/bedrock-overseer-policy.json)
+      - AWS_REGION=${BEDROCK_AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${BEDROCK_AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${BEDROCK_AWS_SECRET_ACCESS_KEY:-}
+      - SUPERVISOR_MODEL=anthropic.claude-opus-5-5
+      - SUPERVISOR_FALLBACK_MODEL=anthropic.claude-opus-4-8
+      - SUPERVISOR_EFFORT=medium
+      # LiteLLM model OpenHands switches to on escalation; empty = escalation off.
+      # Check a candidate first: docker exec openhands-overseer python -m overseer doctor <model>
+      - ESCALATION_LLM_MODEL=${ESCALATION_LLM_MODEL:-}
+      # Must match LLM_API_KEY above; restored after an escalated run starts.
+      - LOCAL_LLM_API_KEY=local-llm
 
 networks:
   default:

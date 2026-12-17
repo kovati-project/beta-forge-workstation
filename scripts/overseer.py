@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Command-line client for the OpenHands overseer (standard library only).
+
+    set OVERSEER_TOKEN=<token from docker/.env>        (PowerShell: $env:OVERSEER_TOKEN = "...")
+    python scripts/overseer.py submit "Add a --verbose flag to cli.py, with tests"
+    python scripts/overseer.py list
+    python scripts/overseer.py show <id> [--follow]
+    python scripts/overseer.py say <id> "Use pytest, not unittest"
+    python scripts/overseer.py stop <id>
+
+Reviewing runs yourself (SUPERVISOR=external, the default):
+    python scripts/overseer.py next <id>              # waits until a review is due, prints the digest
+    python scripts/overseer.py decide <id> steer "Run the tests before finishing" --reason "skipped verification"
+    python scripts/overseer.py decide <id> done --reason "tests pass" [--notes "..."]
+
+OVERSEER_URL defaults to http://192.168.1.102:3004.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+URL = os.environ.get("OVERSEER_URL", "http://192.168.1.102:3004").rstrip("/")
+
+
+def call(method: str, path: str, body: dict | None = None, timeout: float = 30):
+    token = os.environ.get("OVERSEER_TOKEN")
+    if not token:
+        sys.exit("Set OVERSEER_TOKEN to the OVERSEER_API_TOKEN value in docker/.env")
+    req = urllib.request.Request(
+        URL + path, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        sys.exit(f"{method} {path}: HTTP {e.code} {e.read().decode(errors='replace')}")
+    except urllib.error.URLError as e:
+        sys.exit(f"cannot reach {URL}: {e.reason}")
+
+
+def ts(t: float) -> str:
+    return datetime.fromtimestamp(t).strftime("%H:%M:%S")
+
+
+def print_decision(d: dict) -> None:
+    line = f"  {ts(d['ts'])} [{d['source']}] {d['action']}"
+    if d.get("reason"):
+        line += f" — {d['reason']}"
+    print(line)
+    if d.get("message") and d["action"] in ("steer", "escalated"):
+        print("      → " + d["message"].replace("\n", "\n        "))
+    for flag in d.get("risk_flags") or []:
+        print(f"      ! {flag}")
+
+
+def show(tid: str, follow: bool) -> None:
+    seen = 0
+    while True:
+        t = call("GET", f"/tasks/{tid}")
+        if seen == 0:
+            print(f"Task {t['id']} [{t['status']}]  conversations: {', '.join(t['conversations']) or '-'}")
+            print(f"  {t['task'][:300]}")
+        for d in t["decisions"][seen:]:
+            print_decision(d)
+        seen = len(t["decisions"])
+        if not follow or t["status"] in ("done", "stopped", "failed"):
+            break
+        time.sleep(10)
+    if t["status"] in ("done", "stopped", "failed"):
+        print(f"\nOutcome: {t['status']} — {t.get('outcome') or ''}")
+        if t.get("notes"):
+            print("\nSupervisor notes:\n" + t["notes"])
+        if t.get("report"):
+            print("\n" + t["report"])
+
+
+def next_review(tid: str, wait: int, as_json: bool) -> None:
+    d = call("GET", f"/tasks/{tid}/digest?wait={wait}", timeout=wait + 30)
+    if as_json:
+        print(json.dumps(d, indent=2))
+        return
+    if d["status"] != "running":
+        print(f"Task {tid} is {d['status']}: {d.get('outcome') or ''}")
+        return
+    due = "REVIEW DUE: " + "; ".join(d["due_reasons"]) if d["review_due"] else "no review due yet"
+    print(f"Task {tid} [{d['agent_state'] or '?'}] {d['elapsed_minutes']} min, "
+          f"steers {d['steers_used']} used / {d['steers_left']} left — {due}")
+    print("\nTask:\n" + d["task"])
+    if d["notes"]:
+        print("\nNotes:\n" + d["notes"])
+    if d["risky"]:
+        print("\nFlagged commands:\n" + "\n".join(f"  ! {r}" for r in d["risky"]))
+    print("\nChanged files:\n" + ("\n".join(f"  {c}" for c in d["changed_files"]) or "  (none)"))
+    print("\nNew activity:\n" + d["log"])
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("submit")
+    s.add_argument("task")
+    s.add_argument("--repo", help="owner/name; needs a GitHub token saved in OpenHands")
+    s.add_argument("--branch")
+    s.add_argument("--follow", action="store_true")
+    sub.add_parser("list")
+    s = sub.add_parser("show")
+    s.add_argument("id")
+    s.add_argument("--follow", action="store_true")
+    s = sub.add_parser("say")
+    s.add_argument("id")
+    s.add_argument("text")
+    s = sub.add_parser("stop")
+    s.add_argument("id")
+    s = sub.add_parser("next", help="wait until a review is due, then print the digest")
+    s.add_argument("id")
+    s.add_argument("--wait", type=int, default=300, help="seconds to wait (max 300)")
+    s.add_argument("--json", action="store_true")
+    s = sub.add_parser("decide", help="continue | steer | stop | done")
+    s.add_argument("id")
+    s.add_argument("action", choices=["continue", "steer", "stop", "done"])
+    s.add_argument("message", nargs="?", default="", help="message to the agent (steer)")
+    s.add_argument("--reason", required=True)
+    s.add_argument("--notes", default="", help="replace the running notes")
+    a = p.parse_args()
+
+    if a.cmd == "submit":
+        tid = call("POST", "/tasks", {"task": a.task, "repository": a.repo, "branch": a.branch})["id"]
+        print(f"Submitted task {tid}")
+        if a.follow:
+            show(tid, True)
+    elif a.cmd == "list":
+        for t in call("GET", "/tasks"):
+            esc = " (escalated)" if t["escalated"] else ""
+            print(f"{t['id']}  {t['status']:<8}{esc}  reviews={t['reviews']} steers={t['steers']}  "
+                  f"{ts(t['created'])}  {t['task'][:70]}")
+    elif a.cmd == "show":
+        show(a.id, a.follow)
+    elif a.cmd == "say":
+        call("POST", f"/tasks/{a.id}/message", {"text": a.text})
+        print("Sent.")
+    elif a.cmd == "stop":
+        print("Stopping." if call("POST", f"/tasks/{a.id}/stop")["stopping"] else "Not running.")
+    elif a.cmd == "next":
+        next_review(a.id, min(max(a.wait, 0), 300), a.json)
+    elif a.cmd == "decide":
+        r = call("POST", f"/tasks/{a.id}/decision",
+                 {"action": a.action, "reason": a.reason, "message": a.message, "notes": a.notes})
+        print(f"Applied {r['applied']}." + (" The run has ended." if r["ended"] else ""))
+
+
+if __name__ == "__main__":
+    main()

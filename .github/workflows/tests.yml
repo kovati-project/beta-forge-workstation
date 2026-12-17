@@ -75,6 +75,20 @@ jobs:
       # Real daemon; creates and removes only brc-test-* volumes (#59).
       - run: bash scripts/tests/test-backup-restore-cycle.sh
 
+  overseer:
+    name: openhands overseer (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"   # matches overseer/Dockerfile
+          cache: pip
+          cache-dependency-path: overseer/requirements*.txt
+      - run: pip install -r overseer/requirements-dev.txt
+      - run: python -m pytest -q
+        working-directory: overseer
+
   promtool:
     name: prometheus alert rules (promtool)
     runs-on: ubuntu-latest

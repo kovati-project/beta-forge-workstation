@@ -1,0 +1,127 @@
+"""SQLite persistence for tasks and supervisor decisions."""
+
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    created REAL NOT NULL,
+    updated REAL NOT NULL,
+    status TEXT NOT NULL,           -- queued|running|done|stopped|failed
+    task TEXT NOT NULL,
+    repository TEXT,
+    branch TEXT,
+    conversations TEXT NOT NULL DEFAULT '[]',
+    conversation TEXT,              -- the one being watched now
+    last_event_id INTEGER NOT NULL DEFAULT -1,
+    escalated INTEGER NOT NULL DEFAULT 0,
+    reviews INTEGER NOT NULL DEFAULT 0,
+    steers INTEGER NOT NULL DEFAULT 0,
+    escalations INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    outcome TEXT,                   -- reason the run ended
+    report TEXT                     -- final summary + changed files + diffs
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    ts REAL NOT NULL,
+    conversation TEXT,
+    source TEXT NOT NULL,           -- supervisor|limit|operator
+    action TEXT NOT NULL,
+    reason TEXT,
+    message TEXT,
+    notes TEXT,
+    risk_flags TEXT,
+    usage TEXT
+);
+"""
+
+TASK_FIELDS = {"status", "conversations", "conversation", "last_event_id", "escalated", "reviews",
+               "steers", "escalations", "notes", "outcome", "report"}
+
+
+class Store:
+    def __init__(self, path: str):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock:
+            self._db.executescript(SCHEMA)
+            self._db.commit()
+
+    def create_task(self, task: str, repository: str | None, branch: str | None) -> str:
+        tid = uuid.uuid4().hex[:12]
+        now = time.time()
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO tasks (id, created, updated, status, task, repository, branch) "
+                "VALUES (?, ?, ?, 'queued', ?, ?, ?)", (tid, now, now, task, repository, branch))
+            self._db.commit()
+        return tid
+
+    def update(self, tid: str, **fields) -> None:
+        bad = set(fields) - TASK_FIELDS
+        if bad:
+            raise ValueError(f"unknown task fields: {bad}")
+        if "conversations" in fields and not isinstance(fields["conversations"], str):
+            fields["conversations"] = json.dumps(fields["conversations"])
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self._lock:
+            self._db.execute(f"UPDATE tasks SET {cols}, updated = ? WHERE id = ?",
+                             (*fields.values(), time.time(), tid))
+            self._db.commit()
+
+    def task(self, tid: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()
+        if not row:
+            return None
+        t = dict(row)
+        t["conversations"] = json.loads(t["conversations"])
+        return t
+
+    def tasks(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, created, updated, status, substr(task, 1, 120) AS task, conversation, "
+                "escalated, reviews, steers, outcome FROM tasks ORDER BY created DESC LIMIT ?",
+                (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def tasks_with_status(self, *statuses: str) -> list[dict]:
+        marks = ",".join("?" * len(statuses))
+        with self._lock:
+            ids = [r[0] for r in self._db.execute(
+                f"SELECT id FROM tasks WHERE status IN ({marks})", statuses).fetchall()]
+        return [self.task(i) for i in ids]
+
+    def add_decision(self, tid: str, conversation: str | None, source: str, action: str,
+                     reason: str = "", message: str = "", notes: str = "",
+                     risk_flags: list[str] | None = None, usage: dict | None = None) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO decisions (task_id, ts, conversation, source, action, reason, message, "
+                "notes, risk_flags, usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (tid, time.time(), conversation, source, action, reason, message, notes,
+                 json.dumps(risk_flags or []), json.dumps(usage) if usage else None))
+            self._db.commit()
+
+    def decisions(self, tid: str) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT ts, conversation, source, action, reason, message, risk_flags, usage "
+                "FROM decisions WHERE task_id = ? ORDER BY seq", (tid,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["risk_flags"] = json.loads(d["risk_flags"] or "[]")
+            d["usage"] = json.loads(d["usage"]) if d["usage"] else None
+            out.append(d)
+        return out

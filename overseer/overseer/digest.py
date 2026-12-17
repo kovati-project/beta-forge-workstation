@@ -1,0 +1,148 @@
+"""Turn OpenHands events into a compact log for the supervisor, plus the
+signals the loop uses to decide when a review is due."""
+
+import re
+from dataclasses import dataclass, field
+
+# Agent states (from agent_state_changed observations) in which the agent is
+# not working and the supervisor has to decide what happens next.
+IDLE_STATES = {"awaiting_user_input", "finished", "error", "stopped", "paused"}
+
+# Commands worth an immediate review. OpenHands runs with confirmation mode
+# off, so these are flagged after the fact, not blocked.
+RISKY = [
+    (re.compile(r"\bgit\s+push\b"), "git push"),
+    (re.compile(r"\bgh\s+(pr|release|repo)\b"), "GitHub CLI write"),
+    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f?\s+(/|~|\$HOME)(\s|$)"), "recursive delete at a root"),
+    (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b"), "pipe download to shell"),
+    (re.compile(r"\bdocker\b"), "docker command"),
+    (re.compile(r"\b(mkfs|dd\s+if=|shutdown|reboot)\b"), "system command"),
+    (re.compile(r"\bchmod\s+-R\s+777\s+/"), "chmod 777 on a root"),
+    (re.compile(r"(AWS_SECRET|api[_-]?key|BEGIN [A-Z ]*PRIVATE KEY)", re.I), "possible secret in command"),
+]
+
+
+def _clip(text, n: int) -> str:
+    text = "" if text is None else str(text)
+    text = text.strip()
+    return text if len(text) <= n else text[: n // 2] + f" …[{len(text) - n} chars cut]… " + text[-n // 2:]
+
+
+@dataclass
+class Signals:
+    agent_state: str | None = None
+    state_reason: str = ""
+    error_streak: int = 0
+    risky: list[str] = field(default_factory=list)
+    last_agent_message: str = ""
+    finished: bool = False
+    commands: int = 0
+    edits: int = 0
+    llm_cost: float | None = None
+
+
+def _event_kind(e: dict) -> str:
+    return e.get("action") or f"obs:{e.get('observation')}"
+
+
+def _is_error_obs(e: dict) -> bool:
+    kind = _event_kind(e)
+    if kind == "obs:run":
+        code = ((e.get("extras") or {}).get("metadata") or {}).get("exit_code")
+        return code not in (0, None)
+    if kind in ("obs:edit", "obs:read"):
+        return str(e.get("content", "")).lstrip().startswith("ERROR")
+    return kind == "obs:error"
+
+
+def scan(events: list[dict], sig: Signals | None = None) -> Signals:
+    """Update signals with new events (call with every new batch, in order)."""
+    sig = sig or Signals()
+    for e in events:
+        kind = _event_kind(e)
+        if kind == "obs:agent_state_changed":
+            extras = e.get("extras") or {}
+            sig.agent_state = extras.get("agent_state")
+            sig.state_reason = extras.get("reason") or ""
+        elif kind == "run":
+            sig.commands += 1
+            cmd = (e.get("args") or {}).get("command", "")
+            for rx, label in RISKY:
+                if rx.search(cmd):
+                    sig.risky.append(f"#{e.get('id')} {label}: {_clip(cmd, 160)}")
+        elif kind == "edit":
+            sig.edits += 1
+        elif kind == "finish":
+            sig.finished = True
+            sig.last_agent_message = (e.get("args") or {}).get("final_thought") or e.get("message", "")
+        elif kind == "message" and e.get("source") == "agent":
+            sig.last_agent_message = e.get("message", "")
+        if kind.startswith("obs:") and kind != "obs:agent_state_changed":
+            sig.error_streak = sig.error_streak + 1 if _is_error_obs(e) else 0
+        metrics = e.get("llm_metrics") or {}
+        if metrics.get("accumulated_cost") is not None:
+            sig.llm_cost = metrics["accumulated_cost"]
+    return sig
+
+
+def _line(e: dict) -> str | None:
+    kind = _event_kind(e)
+    args = e.get("args") or {}
+    extras = e.get("extras") or {}
+    head = f"[#{e.get('id')} {str(e.get('timestamp', ''))[11:19]}]"
+    thought = args.get("thought") or ""
+    think = f"\n    thought: {_clip(thought, 300)}" if thought else ""
+
+    if kind == "message":
+        who = "AGENT" if e.get("source") == "agent" else "USER"
+        return f"{head} {who}: {_clip(args.get('content') or e.get('message'), 1200)}"
+    if kind == "run":
+        return f"{head} RUN: {_clip(args.get('command'), 400)}{think}"
+    if kind == "obs:run":
+        code = (extras.get("metadata") or {}).get("exit_code")
+        return f"{head}   -> exit {code}: {_clip(e.get('content'), 700)}"
+    if kind == "edit":
+        return f"{head} EDIT {args.get('command', '')} {args.get('path', '')}{think}"
+    if kind == "obs:edit":
+        diff = extras.get("diff") or ""
+        if str(e.get("content", "")).lstrip().startswith("ERROR"):
+            return f"{head}   -> {_clip(e.get('content'), 400)}"
+        added = sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        removed = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
+        return f"{head}   -> ok (+{added}/-{removed} lines)"
+    if kind == "read":
+        return f"{head} READ {args.get('path', '')}{think}"
+    if kind == "obs:read":
+        return f"{head}   -> {_clip(e.get('content'), 200)}" if _is_error_obs(e) else None
+    if kind == "browse" or kind == "browse_interactive":
+        return f"{head} BROWSE {_clip(args.get('url') or args.get('browser_actions'), 200)}{think}"
+    if kind == "think":
+        return f"{head} THINK: {_clip(args.get('thought'), 600)}"
+    if kind == "finish":
+        return f"{head} FINISH: {_clip(args.get('final_thought') or e.get('message'), 1500)}"
+    if kind == "obs:agent_state_changed":
+        reason = extras.get("reason")
+        return f"{head} STATE -> {extras.get('agent_state')}" + (f" ({_clip(reason, 200)})" if reason else "")
+    if kind == "obs:error":
+        return f"{head} ERROR: {_clip(e.get('content'), 600)}"
+    if kind in ("system", "recall", "obs:recall", "change_agent_state", "obs:null", "obs:None"):
+        return None
+    if kind.startswith("obs:"):
+        return f"{head}   -> {kind[4:]}: {_clip(e.get('content'), 300)}"
+    return f"{head} {kind.upper()}: {_clip(e.get('message'), 300)}"
+
+
+def render(events: list[dict], budget: int) -> str:
+    """Newest events win when the budget is exceeded."""
+    lines = [l for l in (_line(e) for e in events) if l]
+    kept: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        if used + len(line) + 1 > budget:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    kept.reverse()
+    dropped = len(lines) - len(kept)
+    prefix = [f"({dropped} earlier log lines omitted)"] if dropped else []
+    return "\n".join(prefix + kept) if (prefix or kept) else "(no new activity)"

@@ -106,6 +106,28 @@ print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}
     fi
 fi
 
+# OpenHands overseer (docs/runbooks/openhands-overseer.md): only when docker/.env
+# has its API token (it refuses to start without one), and with
+# OVERSEER_SUPERVISOR=bedrock only when the Bedrock credentials are there too.
+echo ""
+if grep -q '^OVERSEER_SUPERVISOR=bedrock' docker/.env 2>/dev/null \
+    && ! grep -q '^BEDROCK_AWS_ACCESS_KEY_ID=..*' docker/.env 2>/dev/null; then
+    echo "⊘ Overseer skipped: OVERSEER_SUPERVISOR=bedrock needs BEDROCK_AWS_* in docker/.env"
+elif grep -q '^OVERSEER_API_TOKEN=..*' docker/.env 2>/dev/null; then
+    echo "Starting OpenHands overseer..."
+    sudo mkdir -p /data/openhands/overseer
+    sudo chown 10001:10001 /data/openhands/overseer   # the container's unprivileged user
+    remove_orphan openhands-overseer ai-codegen
+    docker compose -f docker/compose.codegen.yml up -d --build openhands-overseer
+    if docker exec openhands-overseer python -m overseer doctor; then
+        echo "✓ Overseer ready on :3004"
+    else
+        echo "WARNING: overseer doctor reported failures (see above)"
+    fi
+else
+    echo "⊘ Overseer skipped: set OVERSEER_API_TOKEN in docker/.env"
+fi
+
 echo ""
 echo "=== Setup Complete ==="
 echo ""
