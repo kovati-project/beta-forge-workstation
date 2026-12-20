@@ -6,7 +6,7 @@ import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeEventSource } from './setup.js';
 import { pageText, renderPage, settle } from './helpers.jsx';
-import { reply } from '../../tools/mock-api/index.js';
+import { createMockApi, reply } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -56,6 +56,24 @@ describe('Monitor tabs', () => {
   it('hides the alert badge when the alerts cannot be read', async () => {
     const { container } = await renderPage('/monitor', { mode: '500' });
     expect(within(container).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Overview', 'Alerts', 'Logs', 'Traces']);
+  });
+});
+
+describe('alerts polling', () => {
+  it('the page shares the app-wide poll: one /api/alerts request per 30 s interval', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const api = createMockApi({});
+      await renderPage('/monitor', { api });
+      // The app-wide poller (Shell) has fetched once already; the page must not add its own.
+      expect(api.callsTo('/api/alerts')).toHaveLength(1);
+
+      await act(async () => { vi.advanceTimersByTime(30000); });
+      await settle(api);
+      expect(api.callsTo('/api/alerts')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
