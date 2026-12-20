@@ -23,11 +23,17 @@ services:
       # No Ollama on this host; without this Open WebUI probes localhost:11434.
       - ENABLE_OLLAMA_API=false
 
-      # vLLM backends (OpenAI-compatible; the base URL must end in /v1).
-      # vllm-4gpu (Qwen3.8-27B) is the default stack; pair-a and pair-b only
-      # resolve while the loadout-manager has that profile running.
-      - OPENAI_API_BASE_URLS=http://vllm-4gpu:8000/v1;http://vllm-pair-a:8000/v1;http://vllm-pair-b:8000/v1
-      - OPENAI_API_KEYS=EMPTY;EMPTY;EMPTY
+      # vLLM backends (OpenAI-compatible; the base URL must end in /v1). Every
+      # chat server any shipped loadout can run is listed, because Open WebUI
+      # has no way to follow the active loadout: a server that is not running
+      # just fails to resolve and contributes no models (#245). Embeddings
+      # (vllm-embed) are not chat models; RAG reaches them via
+      # RAG_OPENAI_API_BASE_URL below. Keep this list in step with the vllm-*
+      # chat services in compose.inference.yml (tests enforce it).
+      - OPENAI_API_BASE_URLS=http://vllm-4gpu:8000/v1;http://vllm-pair-a:8000/v1;http://vllm-pair-b:8000/v1;http://vllm-huihui-fp8:8000/v1;http://vllm-huihui-coder-fp8:8000/v1;http://vllm-huihui:8000/v1;http://vllm-huihui-coder:8000/v1
+      - OPENAI_API_KEYS=EMPTY;EMPTY;EMPTY;EMPTY;EMPTY;EMPTY;EMPTY
+      # Stopped backends are probed on every model-list refresh; keep that quick.
+      - AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=5
 
       # Image generation via ComfyUI
       - ENABLE_IMAGE_GENERATION=true
