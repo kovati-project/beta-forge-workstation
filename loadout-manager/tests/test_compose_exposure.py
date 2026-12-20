@@ -44,3 +44,40 @@ def test_socket_holders_without_their_own_auth_publish_on_loopback_only(compose,
 def test_openhands_is_still_published_for_the_host_scripts():
     svc = dict((n, s) for _, n, s in _socket_services())["openhands"]
     assert svc["ports"] == ["127.0.0.1:3003:3000"]      # scripts/validate-phase11.sh uses localhost:3003
+
+
+# #213: services with no login of their own are published on loopback only. Caddy
+# (configs/caddy/Caddyfile.security) is the way in from the LAN where one is needed.
+LOOPBACK_ONLY = {
+    "compose.studio.yml": {"comfyui": "8188", "invokeai": "9090", "rembg": "8190"},
+    "compose.training.yml": {"kohya": "7860", "unsloth": ("8501", "8889")},
+    "compose.storage.yml": {"qdrant": ("6333", "6334"), "postgres": "5432"},
+    "compose.monitoring.yml": {"prometheus": "9091", "dcgm-exporter": "9400", "node-exporter": "9100",
+                               "cadvisor": "8989", "alertmanager": "9093"},
+    "compose.voice.yml": {"piper-openai": "5000"},
+    "compose.webui.yml": {"searxng": "8080"},
+}
+# Deliberately on all interfaces: LAN clients use them directly (docs/security/access-model.md).
+LAN_PORTS = {"8000", "8001", "8002", "8003", "8004", "8005", "8014", "8015", "9099"}
+
+
+def _published(compose):
+    doc = yaml.safe_load((DOCKER / compose).read_text(encoding="utf-8"))
+    return {n: [str(p) for p in s.get("ports") or []] for n, s in doc["services"].items()}
+
+
+@pytest.mark.parametrize("compose", sorted(LOOPBACK_ONLY))
+def test_services_without_a_login_publish_on_loopback_only(compose):
+    published = _published(compose)
+    for name, ports in LOOPBACK_ONLY[compose].items():
+        want = {ports} if isinstance(ports, str) else set(ports)
+        got = published[name]
+        assert {p.split(":")[1] for p in got} == want, f"{compose}: {name} {got}"
+        assert all(p.startswith("127.0.0.1:") for p in got), f"{compose}: {name} publishes {got}"
+
+
+def test_vllm_and_whisper_ports_stay_on_the_lan():
+    inf = _published("compose.inference.yml")
+    seen = {p.split(":")[0] for ports in inf.values() for p in ports}
+    seen |= {p.split(":")[0] for p in _published("compose.voice.yml")["whisper"]}
+    assert seen == LAN_PORTS

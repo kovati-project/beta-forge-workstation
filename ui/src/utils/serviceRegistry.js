@@ -57,12 +57,12 @@ export const SERVICE_URLS = {
   'vllm-huihui-coder': 'http://{host}:8015',
   'vllm-huihui-fp8': 'http://{host}:8004',
   'vllm-huihui-coder-fp8': 'http://{host}:8005',
-  'comfyui': 'http://{host}:8188',
-  'invokeai': 'http://{host}:9090',
+  'comfyui': 'https://comfyui.ai.local/',          // own Caddy host; port 8188 is loopback only (#213)
+  'invokeai': 'https://invokeai.ai.local/',          // own Caddy host; port 9090 is loopback only (#213)
   'rembg': 'http://{host}:5000',
-  'kohya': 'http://{host}:7860',
+  'kohya': 'https://kohya.ai.local/',                // own Caddy host; port 7860 is loopback only (#213)
   'axolotl': 'http://{host}:6006',
-  'unsloth': 'http://{host}:8889',
+  'unsloth': 'https://unsloth.ai.local/',            // Unsloth Studio, own Caddy host; ports 8501/8889 are loopback only (#213)
   'label-studio': 'https://ai.local/label-studio/',   // HOST has a prefix; the direct port's pages link to it
   'jupyterlab': 'https://ai.local/jupyter/',          // base_url=/jupyter (direct: :8888/jupyter/)
   'n8n': 'https://ai.local/n8n/',                     // N8N_PATH=/n8n/ (direct: :5678)
