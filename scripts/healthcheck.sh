@@ -337,8 +337,14 @@ echo ""
 echo -e "${BLUE}Agentic Services:${NC}"
 check_service "n8n" "http://localhost:5678" "200"
 check_optional "OpenHands" openhands "http://localhost:3003" "200"
-# dify-web (3010) is not deployed; dify-api is what n8n and clients use
 check_optional "Dify API" dify-api "http://localhost:5001/health" "200"
+# 200 only once the database is migrated (500 = MIGRATION_ENABLED missing, #244)
+check_optional "Dify console API (/console/api/setup)" dify-api "http://localhost:5001/console/api/setup" "200"
+check_optional "Dify Web" dify-web "http://localhost:3010" "200|307"
+if container_running dify-api; then
+    check_command "Dify worker" "container_running dify-worker"
+    check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
+fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed
 if container_running dify-db; then
     check_command "Dify PostgreSQL (pg_isready)" "docker exec dify-db pg_isready"

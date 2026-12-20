@@ -35,6 +35,13 @@ services:
       - N8N_AI_OPENAI_BASE_URL=http://vllm-4gpu:8000/v1
 
   # ── Dify: LLM app development platform ────────────────────────────────────
+  # Dify 1.x runs as api + worker (+ web) with a plugin daemon and a code sandbox.
+  # Layout and variable names follow Dify's own docker/docker-compose.yaml at the
+  # pinned tag (1.20.0). Left out: its ssrf_proxy (so dify-sandbox gets no network,
+  # see below), agent_backend / local_sandbox (the optional Dify Agent product) and
+  # its bundled vector DBs. Not verified on the host yet (#244).
+  # MIGRATION_ENABLED: the image's entrypoint runs `flask upgrade-db` only when it is
+  # "true". Only dify-api migrates; dify-worker waits for it (depends_on healthy).
   dify-api:
     image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
     container_name: dify-api
@@ -44,6 +51,7 @@ services:
     # TODO(#68): cap_drop needs on-host verification
     environment:
       - MODE=api
+      - MIGRATION_ENABLED=true
       - SECRET_KEY=${DIFY_SECRET_KEY}
       - DB_USERNAME=dify
       - DB_PASSWORD=${DIFY_DB_PASSWORD}
@@ -51,21 +59,151 @@ services:
       - DB_DATABASE=dify
       - REDIS_HOST=dify-redis
       - STORAGE_TYPE=local
-      - OPENAI_API_BASE=http://vllm-4gpu:8000/v1
-      # Public address of Dify (Caddy: dify.ai.local, see Caddyfile.security). Not
-      # verified here: the Dify stack was not run for this change.
+      # Public address of Dify (Caddy: dify.ai.local, see Caddyfile.security).
       - CONSOLE_API_URL=https://dify.ai.local
       - CONSOLE_WEB_URL=https://dify.ai.local
       - SERVICE_API_URL=https://dify.ai.local
       - APP_WEB_URL=https://dify.ai.local
       - FILES_URL=https://dify.ai.local
+      # Model providers are plugins since Dify 1.0 and run in the plugin daemon.
+      - PLUGIN_DAEMON_URL=http://dify-plugin-daemon:5002
+      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY:?DIFY_PLUGIN_DAEMON_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY:?DIFY_INNER_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - PLUGIN_DIFY_INNER_API_URL=http://dify-api:5001
+      # Code nodes
+      - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
+      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY:?DIFY_SANDBOX_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
     depends_on:
       - dify-db
       - dify-redis
+      - dify-plugin-daemon
+      - dify-sandbox
     volumes:
       - dify-storage:/app/api/storage
     ports:
       - "5001:5001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # the first start runs the migrations
+      start_period: 120s
+
+  # Celery worker: dataset indexing, mail and other async tasks. Same image and
+  # settings as dify-api, MODE=worker, no port, no migrations.
+  dify-worker:
+    image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
+    container_name: dify-worker
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # TODO(#68): cap_drop needs on-host verification
+    environment:
+      - MODE=worker
+      - MIGRATION_ENABLED=false
+      - SECRET_KEY=${DIFY_SECRET_KEY}
+      - DB_USERNAME=dify
+      - DB_PASSWORD=${DIFY_DB_PASSWORD}
+      - DB_HOST=dify-db
+      - DB_DATABASE=dify
+      - REDIS_HOST=dify-redis
+      - STORAGE_TYPE=local
+      - CONSOLE_API_URL=https://dify.ai.local
+      - CONSOLE_WEB_URL=https://dify.ai.local
+      - SERVICE_API_URL=https://dify.ai.local
+      - APP_WEB_URL=https://dify.ai.local
+      - FILES_URL=https://dify.ai.local
+      - PLUGIN_DAEMON_URL=http://dify-plugin-daemon:5002
+      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY:?DIFY_PLUGIN_DAEMON_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY:?DIFY_INNER_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - PLUGIN_DIFY_INNER_API_URL=http://dify-api:5001
+      - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
+      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY:?DIFY_SANDBOX_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+    depends_on:
+      dify-api:
+        condition: service_healthy
+      dify-db:
+        condition: service_started
+      dify-redis:
+        condition: service_started
+    volumes:
+      - dify-storage:/app/api/storage
+
+  # Plugin daemon: installs and runs Dify plugins (model providers, tools). Uses its
+  # own database `dify_plugin` on dify-db, created by dify-plugin-db-init below.
+  dify-plugin-daemon:
+    image: langgenius/dify-plugin-daemon:${DIFY_PLUGIN_DAEMON_TAG:-0.6.15}-local
+    container_name: dify-plugin-daemon
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # TODO(#68): cap_drop needs on-host verification
+    environment:
+      - DB_TYPE=postgresql
+      - DB_USERNAME=dify
+      - DB_PASSWORD=${DIFY_DB_PASSWORD}
+      - DB_HOST=dify-db
+      - DB_PORT=5432
+      - DB_DATABASE=dify_plugin
+      - DB_SSL_MODE=disable
+      - REDIS_HOST=dify-redis
+      - REDIS_PORT=6379
+      - SERVER_PORT=5002
+      - SERVER_KEY=${DIFY_PLUGIN_DAEMON_KEY:?DIFY_PLUGIN_DAEMON_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - DIFY_INNER_API_URL=http://dify-api:5001
+      - DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY:?DIFY_INNER_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - MAX_PLUGIN_PACKAGE_SIZE=52428800
+      - PLUGIN_REMOTE_INSTALLING_HOST=0.0.0.0
+      - PLUGIN_REMOTE_INSTALLING_PORT=5003
+      - PLUGIN_WORKING_PATH=/app/storage/cwd
+      - PLUGIN_STORAGE_TYPE=local
+      - PLUGIN_STORAGE_LOCAL_ROOT=/app/storage
+      - FORCE_VERIFYING_SIGNATURE=true
+    depends_on:
+      dify-plugin-db-init:
+        condition: service_completed_successfully
+      dify-redis:
+        condition: service_started
+    volumes:
+      - dify-plugin-storage:/app/storage
+
+  # One-shot: create the dify_plugin database if it is missing. dify-db's init only
+  # creates `dify`, and an existing dify-db volume never re-runs it.
+  dify-plugin-db-init:
+    image: postgres:15-alpine
+    container_name: dify-plugin-db-init
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      - dify-db
+    environment:
+      - PGPASSWORD=${DIFY_DB_PASSWORD}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        until pg_isready -h dify-db -U dify -d dify; do sleep 2; done
+        psql -h dify-db -U dify -d dify -Atc "select 1 from pg_database where datname='dify_plugin'" | grep -q 1 \
+          || psql -h dify-db -U dify -d dify -c "create database dify_plugin"
+
+  # Code-node sandbox. No ssrf_proxy is deployed, so the sandbox has no outbound
+  # network (ENABLE_NETWORK=false): code nodes cannot reach the network or pip.
+  dify-sandbox:
+    image: langgenius/dify-sandbox:${DIFY_SANDBOX_TAG:-0.2.15}
+    container_name: dify-sandbox
+    restart: unless-stopped
+    # TODO(#68): security hardening needs on-host verification (the sandbox chroots
+    # and installs seccomp filters, so cap_drop ALL is not expected to work)
+    environment:
+      - API_KEY=${DIFY_SANDBOX_API_KEY:?DIFY_SANDBOX_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - GIN_MODE=release
+      - WORKER_TIMEOUT=15
+      - ENABLE_NETWORK=false
+      - SANDBOX_PORT=8194
 
   dify-web:
     image: langgenius/dify-web:${DIFY_TAG:-1.20.0}
@@ -74,6 +212,8 @@ services:
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
+    depends_on:
+      - dify-api
     ports:
       - "3010:3000"
     environment:
@@ -293,6 +433,7 @@ services:
 
 volumes:
   dify-storage:
+  dify-plugin-storage:
   dify-db-data:
   dify-redis-data:
 
