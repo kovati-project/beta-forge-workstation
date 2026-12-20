@@ -137,7 +137,7 @@ const SERVICE_ROWS = {
   'open-webui': ['running', 3000, 'ghcr.io/open-webui/open-webui:v0.6.5', 86400, 'compose.chat.yml', []],
   comfyui: ['stopped', 8188, null, 0, 'compose.studio.yml', ['0']],
   axolotl: ['stopped', null, null, 0, 'compose.training.yml', ['0', '1']],
-  'whisper-stt': ['running', 9099, 'fedirz/faster-whisper-server:latest-cuda', 3600, 'compose.voice.yml', ['3']],
+  'whisper-stt': ['running', 9099, 'fedirz/faster-whisper-server:0.5.0-cuda', 3600, 'compose.inference.yml', ['2']],
   'piper-tts': ['running', 5000, 'kovati/piper-openai:1.0', 3600, 'compose.voice.yml', []],
   'mcp-filesystem': ['running', 3100, 'kovati/mcp-filesystem:1.0', 3600, 'compose.agentic.yml', []],
   qdrant: ['running', 6333, 'qdrant/qdrant:v1.13.4', 86400, 'compose.storage.yml', []],

@@ -151,7 +151,9 @@ dcp ai-monitoring compose.monitoring.yml up -d --no-deps \
     prometheus grafana alertmanager node-exporter cadvisor dcgm-exporter
 
 # d. voice (piper-openai is new: the OpenAI TTS adapter in front of Piper)
-dcp ai-voice compose.voice.yml up -d --no-deps whisper piper piper-openai
+# whisper is no longer here: it is part of the loadouts (#250). Remove the old one first:
+docker rm -f whisper 2>/dev/null || true   # only if it is in project ai-voice
+dcp ai-voice compose.voice.yml up -d --no-deps piper piper-openai
 
 # e. web UI (Open WebUI now stores RAG vectors in the shared Qdrant)
 dcp ai-webui compose.webui.yml up -d --no-deps searxng open-webui

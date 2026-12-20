@@ -1,7 +1,9 @@
 #!/bin/bash
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 12 deployment: Voice I/O Stack
-# Deploys Whisper STT and Piper TTS with OpenAI-compatible APIs
+# Deploys Piper TTS (OpenAI-compatible API) and checks the Whisper STT setup.
+# Whisper uses GPU memory, so it is part of the loadouts (compose.inference.yml)
+# and starts with a loadout that includes it, never from here (#250).
 
 set -e
 
@@ -67,24 +69,13 @@ echo ""
 
 # Start voice services
 echo "Starting voice services..."
-remove_orphan whisper ai-voice
+# A whisper left in the old ai-voice project sits outside every loadout: it must go.
+remove_orphan whisper ai-inference
 remove_orphan piper ai-voice
 remove_orphan piper-openai ai-voice
 docker compose -f docker/compose.voice.yml up -d
 echo "✓ Voice services starting"
 echo ""
-
-# Wait for services to initialize
-echo "Waiting for services to initialize..."
-for i in {1..30}; do
-    if curl -sf http://localhost:9099/health > /dev/null 2>&1; then
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        echo "WARNING: Whisper still initializing"
-    fi
-    sleep 1
-done
 
 echo ""
 echo "Waiting for Piper..."
@@ -101,9 +92,9 @@ done
 echo ""
 echo "Verifying services..."
 if curl -sf http://localhost:9099/health > /dev/null 2>&1; then
-    echo "✓ Whisper STT responding on :9099"
+    echo "✓ Whisper STT responding on :9099 (the active loadout includes it)"
 else
-    echo "⊘ Whisper STT initializing (might need more time)"
+    echo "⊘ Whisper STT not running: it only runs in loadouts that include it (inference-4gpu, huihui, ...)"
 fi
 
 if curl -sf http://localhost:5000/health > /dev/null 2>&1; then

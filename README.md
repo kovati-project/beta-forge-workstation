@@ -20,7 +20,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (3002) |
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |
 | Auth | Authentik (9080), Caddy reverse proxy |
-| Voice | Whisper STT (9099), Piper TTS (5000) |
+| Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
 | Code | OpenHands (`https://openhands.ai.local`; port 3003 is loopback only), Continue.dev |
 
 Full port reference: [plan/PROJECT_PLAN.md](plan/PROJECT_PLAN.md#key-ports-reference)
@@ -125,7 +125,7 @@ Stack files in `docker/`:
 | `compose.training.yml` | Kohya_ss, Axolotl, Unsloth, JupyterLab, Label Studio (the GPU ones are behind compose profiles) |
 | `compose.studio.yml` | ComfyUI, InvokeAI, rembg (ComfyUI and InvokeAI are behind compose profiles) |
 | `compose.codegen.yml` | OpenHands |
-| `compose.voice.yml` | Whisper, Piper |
+| `compose.voice.yml` | Piper (CPU, always on). Whisper is not here: it uses GPU memory, so it lives in `compose.inference.yml` and runs with the loadouts that include it |
 
 ### Restart a single container
 

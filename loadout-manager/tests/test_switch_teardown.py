@@ -449,3 +449,36 @@ def test_idle_becomes_the_active_profile(lm):
     lm.activate("idle")
     assert lm.state["active_profile"] == "idle"
     assert lm.state["running_services"] == []
+
+
+# ── #250: a whisper left in the old ai-voice project is outside every loadout ─
+
+class _Labelled:
+    def __init__(self, project):
+        self.name = "whisper"
+        self.labels = {"com.docker.compose.project": project}
+        self.removed = False
+
+    def remove(self, force=False):
+        self.removed = force
+
+
+@pytest.mark.parametrize("project,removed", [("ai-voice", True), ("ai-inference", False)])
+def test_teardown_removes_only_the_legacy_whisper(lm, monkeypatch, project, removed):
+    import asyncio
+    c = _Labelled(project)
+    monkeypatch.setattr(lm.main.services_api, "_sdk_find", lambda name: c if name == "whisper" else None)
+    assert asyncio.run(lm.main.stop_all_services()) == []
+    assert c.removed is removed
+
+
+def test_a_legacy_whisper_that_cannot_be_removed_fails_the_teardown(lm, monkeypatch):
+    import asyncio
+    c = _Labelled("ai-voice")
+
+    def boom(force=False):
+        raise RuntimeError("busy")
+    c.remove = boom
+    monkeypatch.setattr(lm.main.services_api, "_sdk_find", lambda name: c)
+    failures = asyncio.run(lm.main.stop_all_services())
+    assert len(failures) == 1 and "legacy whisper" in failures[0]

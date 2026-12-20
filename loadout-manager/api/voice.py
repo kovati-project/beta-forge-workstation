@@ -2,10 +2,14 @@
 Voice API — Whisper STT & Piper TTS integration
 Endpoints for speech-to-text and text-to-speech
 
-Backends (docker/compose.voice.yml):
-  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (host port 9099)
+Backends:
+  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (host port 9099).
+               It uses GPU memory, so it is part of the loadouts (docker/
+               compose.inference.yml, profiles.yaml) and only runs while the
+               active loadout includes it (#250).
   PIPER_URL    piper-openai, an OpenAI-compatible /v1/audio/speech adapter in
-               front of the Wyoming-only piper container (host port 5000)
+               front of the Wyoming-only piper container (host port 5000;
+               docker/compose.voice.yml, CPU, always on)
 """
 
 from typing import Optional
@@ -32,6 +36,36 @@ class SynthesizeRequest(BaseModel):
     voice: Optional[str] = None
 
 
+WHISPER_SERVICE = "whisper"  # compose service name in profiles.yaml
+
+
+def whisper_unavailable_reason() -> Optional[str]:
+    """Why speech-to-text cannot work for a reason that is not a fault, or None
+    when the active loadout includes whisper (whether or not it is up yet).
+    Fails open (None) when the loadout state cannot be read, so a manager
+    problem shows up as the usual "unreachable" error, not a false 'unavailable'."""
+    try:
+        import main
+        active = main.state["active_profile"]
+        profiles = main.load_profiles()
+    except Exception:
+        return None
+    if main.state.get("switching"):
+        return None
+    owners = sorted(n for n, p in profiles.items() if WHISPER_SERVICE in ((p or {}).get("services") or []))
+    if active and WHISPER_SERVICE in ((profiles.get(active) or {}).get("services") or []):
+        return None
+    where = f"not in the active loadout ('{active}')" if active else "no loadout is active"
+    return f"unavailable: {where}" + (f"; switch to one that includes it: {', '.join(owners)}" if owners else "")
+
+
+def _require_whisper_loadout() -> None:
+    """409 (not a 502 'unreachable') when the active loadout has no whisper."""
+    reason = whisper_unavailable_reason()
+    if reason:
+        raise HTTPException(status_code=409, detail=f"Whisper {reason}")
+
+
 def _upstream_detail(name: str, resp: httpx.Response) -> str:
     return f"{name} returned HTTP {resp.status_code}: {resp.text[:200]}"
 
@@ -47,19 +81,27 @@ async def get_voice_status():
         "whisper": None,
         "piper": None,
     }
+    # A loadout without whisper is a normal state, not an error: report it as
+    # "unavailable" with the reason, and do not let it turn the response into 503.
+    unavailable = whisper_unavailable_reason()
+    if unavailable:
+        results["whisper"] = "unavailable"
+        results["whisper_reason"] = unavailable
 
     async with httpx.AsyncClient(timeout=3.0) as client:
         # /health is local to the server; /v1/models queries the Hugging Face
         # Hub in faster-whisper-server and can exceed the 3s timeout.
         # piper-openai's /health is 200 only when the Wyoming port answers.
         for name, url in (("whisper", WHISPER_URL), ("piper", PIPER_URL)):
+            if name == "whisper" and unavailable:
+                continue
             try:
                 resp = await client.get(f"{url}/health")
                 results[name] = "ready" if resp.status_code == 200 else f"error: HTTP {resp.status_code}"
             except Exception as e:
                 results[name] = f"error: {str(e) or type(e).__name__}"
 
-    if results["whisper"] != "ready" or results["piper"] != "ready":
+    if results["whisper"] not in ("ready", "unavailable") or results["piper"] != "ready":
         raise HTTPException(status_code=503, detail={"message": "Voice services not ready", **results})
 
     return results
@@ -68,6 +110,7 @@ async def get_voice_status():
 @router.post("/voice/transcribe")
 async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
+    _require_whisper_loadout()
     audio_data = await file.read()
     files = {"file": (file.filename or "audio.wav", audio_data,
                       file.content_type or "application/octet-stream")}
@@ -149,6 +192,7 @@ async def list_models():
     Hugging Face Hub models by download count, which is not what is running.
     A model loads on first request and unloads after WHISPER__TTL (300 s).
     """
+    _require_whisper_loadout()
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{WHISPER_URL}/api/ps")
