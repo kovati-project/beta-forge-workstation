@@ -8,7 +8,10 @@ Backends (docker/compose.voice.yml):
                front of the Wyoming-only piper container (host port 5000)
 """
 
-from typing import Optional
+import io
+import time
+import wave
+from typing import Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, File, UploadFile
 from fastapi.responses import Response
@@ -157,3 +160,45 @@ async def list_models():
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
     return {"default": WHISPER_MODEL_ALIAS, "loaded": resp.json().get("models", [])}
+
+
+# -- functional probe ---------------------------------------------------------
+# The container's /health does not load a model, so a whisper that cannot reach
+# CUDA still reports healthy (#246). The probe transcribes 0.5 s of silence.
+PROBE_TTL_SECONDS = 60.0
+PROBE_TIMEOUT_SECONDS = 20.0
+_probe_cache: dict = {"at": 0.0, "result": None}
+
+
+def _silent_wav(seconds: float = 0.5, rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(seconds * rate))
+    return buf.getvalue()
+
+
+async def probe_whisper() -> Tuple[Optional[bool], str]:
+    """(ok, detail). ok is None when the probe could not decide (timeout: a cold
+    model load can take longer than the probe waits). Cached PROBE_TTL_SECONDS."""
+    now = time.monotonic()
+    cached = _probe_cache["result"]
+    if cached is not None and now - _probe_cache["at"] < PROBE_TTL_SECONDS:
+        return cached
+    files = {"file": ("probe.wav", _silent_wav(), "audio/wav")}
+    try:
+        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
+            resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
+                                     data={"model": WHISPER_MODEL_ALIAS})
+        if resp.status_code == 200:
+            result: Tuple[Optional[bool], str] = (True, "")
+        else:
+            result = (False, f"transcription probe failed: HTTP {resp.status_code}: {resp.text[:120]}")
+    except httpx.TimeoutException:
+        return (None, "transcription probe timed out")  # not cached: retry next time
+    except httpx.HTTPError as e:
+        result = (False, f"transcription probe failed: {str(e) or type(e).__name__}")
+    _probe_cache.update(at=now, result=result)
+    return result
