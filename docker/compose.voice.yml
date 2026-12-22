@@ -10,6 +10,9 @@ services:
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
+    # Deliberately still on all interfaces: scripts/whisper-realtime.py streams to it
+    # from a client machine and Caddy has no route for it (forward auth would block a
+    # script). Open item of #213: needs an owner decision (route + token, or loopback).
     ports:
       - "9099:8000"
     volumes:
@@ -137,7 +140,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     ports:
-      - "5000:8000"
+      - "127.0.0.1:5000:8000"
     volumes:
       - ./piper-openai/piper_openai.py:/app/piper_openai.py:ro
     environment:

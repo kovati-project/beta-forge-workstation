@@ -423,6 +423,35 @@ tests:
               summary: "GPU 2 high temperature"
               description: "GPU 2 temperature 86°C exceeds 83°C threshold for 2 minutes"
 
+  # Thermal throttling: the violation counter rising for `for` fires; a flat
+  # counter (no throttling) does not.
+  - name: gpu_thermal_throttling_fires
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_THERMAL_VIOLATION{gpu="1"}'
+        values: '0+1000000x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GPUThermalThrottling
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: gpu
+              gpu: "1"
+            exp_annotations:
+              summary: "GPU 1 thermally throttled"
+              description: "GPU 1 has been clock-throttled by temperature for 5 minutes"
+
+  - name: gpu_thermal_throttling_quiet_when_counter_flat
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_THERMAL_VIOLATION{gpu="1"}'
+        values: '5000000+0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GPUThermalThrottling
+        exp_alerts: []
+
   # A new XID code fires once and resolves after 15 minutes; a stable value
   # (including a stale non-zero one from earlier) does not keep paging.
   - name: gpu_xid_error_fires_on_new_code_only

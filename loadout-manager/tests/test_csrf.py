@@ -136,7 +136,8 @@ def test_basic_auth_does_not_count(lm, web):
 
 
 def test_forward_auth_ui_through_caddy(lm, enforce):
-    h = {"Origin": "https://ai.local", **XRW, "X-Authentik-Username": "alice"}
+    h = {"Origin": "https://ai.local", **XRW, "X-Authentik-Username": "alice",
+         "X-Authentik-Groups": "authentik Admins"}
     assert _client(lm, CADDY_IP).post("/stop", headers=h).status_code == 200
 
 
