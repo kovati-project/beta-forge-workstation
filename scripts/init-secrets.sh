@@ -33,6 +33,12 @@
 #                                                      docker/.env if it is missing or empty
 #                                                      (compose.training.yml no longer has a
 #                                                      default); changes nothing else
+#   bash scripts/init-secrets.sh --ensure-webui-admin  only add WEBUI_ADMIN_PASSWORD to an existing
+#                                                      docker/.env if it is missing or empty: the
+#                                                      password of the Open WebUI admin account the
+#                                                      container creates at start while no user
+#                                                      exists (#245); never rotates, changes
+#                                                      nothing else
 #
 # Writes:  docker/.env          (loaded automatically by all compose files)
 #          configs/authentik/.env  (legacy path — Authentik deploy script reads it)
@@ -88,6 +94,7 @@ ENSURE_LANGFUSE_SALT=0
 ENSURE_MCP_TOKEN=0
 ENSURE_JUPYTER_TOKEN=0
 ENSURE_DIFY_KEYS=0
+ENSURE_WEBUI_ADMIN=0
 for arg in "$@"; do
     case "$arg" in
         --force)                FORCE=1 ;;
@@ -98,6 +105,7 @@ for arg in "$@"; do
         --ensure-mcp-token)     ENSURE_MCP_TOKEN=1 ;;
         --ensure-jupyter-token) ENSURE_JUPYTER_TOKEN=1 ;;
         --ensure-dify-keys)     ENSURE_DIFY_KEYS=1 ;;
+        --ensure-webui-admin)   ENSURE_WEBUI_ADMIN=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -433,6 +441,42 @@ ensure_jupyter_token() {
     warn "The JupyterLab login token changed; recreate jupyterlab to use it (a loadout switch does that)."
 }
 
+# Add WEBUI_ADMIN_PASSWORD (#245) to a docker/.env that has none. Open WebUI makes the
+# first person to sign up its admin, and the setup page is open to anyone who reaches
+# :3000 until that happens. With WEBUI_ADMIN_EMAIL (default admin@kovati.local) and this
+# password set, the container creates the admin itself at start, only while the user table
+# is empty, so an existing install with users is untouched. Same rules as the other ensure_*
+# functions: rewritten in place (docker/.env is bind-mounted into loadout-manager), an
+# existing value is never replaced, the value is not printed.
+ensure_webui_admin() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    if [[ -n "$(read_env_value "$ENV_FILE" WEBUI_ADMIN_PASSWORD)" ]]; then
+        log "WEBUI_ADMIN_PASSWORD already set in $ENV_FILE"
+        return 0
+    fi
+    local pw content email
+    pw=$(openssl rand -hex 16) || return 1
+    [[ -n "$pw" ]] || return 1
+    content="$(cat "$ENV_FILE"; printf x)"
+    content="${content%x}"
+    if grep -qE '^WEBUI_ADMIN_PASSWORD=' "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|^WEBUI_ADMIN_PASSWORD=.*\$|WEBUI_ADMIN_PASSWORD=${pw}|"; printf x)"
+        content="${content%x}"
+    else
+        [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
+        content+="WEBUI_ADMIN_PASSWORD=${pw}"$'\n'
+    fi
+    printf '%s' "$content" > "$ENV_FILE"
+    email="$(read_env_value "$ENV_FILE" WEBUI_ADMIN_EMAIL)"
+    log "WEBUI_ADMIN_PASSWORD generated and written to $ENV_FILE"
+    warn "Open WebUI creates this admin (${email:-admin@kovati.local}) the next time open-webui starts, if it has no users;"
+    warn "an install that already has users is not changed. Apply: docker compose -f docker/compose.webui.yml up -d open-webui"
+    warn "Then sign in with that email and the password in docker/.env, and change the password under Settings > Account."
+}
+
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
 if (( ENSURE_WEBHOOK )); then
     ensure_webhook_token
@@ -457,6 +501,10 @@ if (( ENSURE_DIFY_KEYS )); then
 fi
 if (( ENSURE_JUPYTER_TOKEN )); then
     ensure_jupyter_token
+    exit $?
+fi
+if (( ENSURE_WEBUI_ADMIN )); then
+    ensure_webui_admin
     exit $?
 fi
 if (( RENDER_SEARXNG )); then
@@ -529,7 +577,7 @@ fi
 # (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, VLLM_TAG, ...) would be lost with it.
 # Keep this list in step with the heredoc that writes docker/.env (the test in
 # scripts/tests/test-script-defects.sh fails on a key written twice).
-GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
+GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
 PRESERVED_LINES=""
 OLD_GHCR_USER=""
 OLD_GHCR_TOKEN=""
@@ -568,6 +616,9 @@ gen64()  { printf '%s%s' "$ENTROPY" "$(openssl rand -hex 16)" | sha256sum | cut 
 gen60b() { printf '%s%s' "$ENTROPY" "$(openssl rand -hex 20)" | sha256sum | cut -c1-60; }
 
 WEBUI_SECRET_KEY=$(gen64)
+# Password of the Open WebUI admin the container creates at start while it has no users
+# (#245). Only the initial password: changing it in Open WebUI does not update this line.
+WEBUI_ADMIN_PASSWORD=$(gen32)
 # N8N_ENCRYPTION_KEY is intentionally not set here — n8n generates and persists
 # its own key in /data/n8n/config on first start. Injecting an env var causes
 # mismatch failures if the var ever changes after first init.
@@ -628,6 +679,7 @@ GHCR_USER=${GHCR_USER}
 GHCR_TOKEN=${GHCR_TOKEN}
 
 WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
+WEBUI_ADMIN_PASSWORD=${WEBUI_ADMIN_PASSWORD}
 DIFY_SECRET_KEY=${DIFY_SECRET_KEY}
 DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY}
 DIFY_PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
@@ -689,6 +741,7 @@ log ".gitignore updated"
 echo ""
 echo "  Save these credentials before continuing"
 echo "  ------------------------------------------"
+printf "  %-30s  %s\n" "Open WebUI admin:"          "$(read_env_value "$ENV_FILE" WEBUI_ADMIN_EMAIL | grep . || echo admin@kovati.local) / $WEBUI_ADMIN_PASSWORD"
 printf "  %-30s  %s\n" "Grafana admin password:"   "$GF_ADMIN_PASSWORD"
 printf "  %-30s  %s\n" "MinIO root password:"       "$MINIO_ROOT_PASSWORD"
 printf "  %-30s  %s\n" "Postgres admin password:"   "$POSTGRES_ADMIN_PASSWORD"

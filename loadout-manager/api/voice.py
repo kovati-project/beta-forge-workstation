@@ -189,7 +189,11 @@ async def list_models():
 # services list never blocks on whisper and polls cannot pile up on it.
 CHECK_TTL_SECONDS = 30.0
 PROBE_TTL_SECONDS = 600.0
-PROBE_RETRY_SECONDS = 120.0   # re-try an undecided (timed-out) transcription probe
+# A failed or undecided transcription verdict is re-checked after this long. It is
+# short because a restart that fixes a CUDA fault is not seen by /voice/transcribe
+# when clients (Open WebUI) bypass it, so a failure must not outlive the fix by
+# the full PROBE_TTL_SECONDS.
+PROBE_RETRY_SECONDS = 120.0
 PS_TIMEOUT_SECONDS = 3.0
 PROBE_TIMEOUT_SECONDS = 8.0
 BLOCK_BUDGET_SECONDS = 2.0
@@ -222,7 +226,8 @@ def record_transcription(ok: bool, detail: str = "") -> None:
     """Feed a real /voice/transcribe outcome to the probe (see 3. above)."""
     if not ok and not _FAULT_RE.search(detail):
         return
-    _transcription.update(at=_now(), result=(ok, "" if ok else detail), ttl=PROBE_TTL_SECONDS)
+    _transcription.update(at=_now(), result=(ok, "" if ok else detail),
+                          ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
 
 
 def _fresh(entry: dict, ttl: float, now: float) -> bool:
@@ -248,6 +253,9 @@ async def _models_loaded(client: httpx.AsyncClient):
 
 
 async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], str]:
+    # Silence must be a 200: in faster-whisper-server v0.5.0 (src/.../routers/stt.py)
+    # empty audio yields no segments and a 200 {"text": ""}, with vad_filter off by
+    # default, so any non-200 here is a real fault.
     files = {"file": ("probe.wav", _silent_wav(), "audio/wav")}
     try:
         resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
@@ -273,7 +281,7 @@ async def _check() -> Tuple[Optional[bool], str]:
             return True, "idle: model not loaded (loads on demand)"
         result = await _transcribe_probe(client)
         _transcription.update(at=_now(), result=result,
-                              ttl=PROBE_TTL_SECONDS if result[0] is not None else PROBE_RETRY_SECONDS)
+                              ttl=PROBE_TTL_SECONDS if result[0] else PROBE_RETRY_SECONDS)
         return result
 
 
