@@ -8,7 +8,9 @@ Backends (docker/compose.voice.yml):
                front of the Wyoming-only piper container (host port 5000)
 """
 
+import asyncio
 import io
+import re
 import time
 import wave
 from typing import Optional, Tuple
@@ -82,7 +84,9 @@ async def transcribe_audio(file: UploadFile = File(...)):
         raise _unreachable("Whisper", e)
 
     if resp.status_code != 200:
+        record_transcription(False, resp.text[:200])
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
+    record_transcription(True)
     return resp.json()
 
 
@@ -164,10 +168,44 @@ async def list_models():
 
 # -- functional probe ---------------------------------------------------------
 # The container's /health does not load a model, so a whisper that cannot reach
-# CUDA still reports healthy (#246). The probe transcribes 0.5 s of silence.
-PROBE_TTL_SECONDS = 60.0
-PROBE_TIMEOUT_SECONDS = 20.0
-_probe_cache: dict = {"at": 0.0, "result": None}
+# CUDA still reports healthy (#246). The probe must not make things worse:
+# faster-whisper-server loads the model on demand and unloads it after
+# WHISPER__TTL (300 s), so a probe that transcribes on every poll would keep
+# ~2 GB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
+#
+#   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
+#      degraded.
+#   2. A real transcription of 0.5 s of silence only when /api/ps shows a model
+#      already loaded (the probe adds no load), and at most once per
+#      PROBE_TTL_SECONDS. That is longer than the model TTL, so the probe alone
+#      cannot keep the model resident.
+#   3. Real /voice/transcribe outcomes count as probes: a success proves health
+#      and a CUDA/model-load failure marks degraded, with nothing loaded by us.
+#   4. Model not loaded and no recent outcome: healthy-idle. Whisper loads on
+#      demand, so there is nothing to verify without loading it.
+#
+# The check runs as one shared background task. Callers wait at most
+# BLOCK_BUDGET_SECONDS for it and otherwise get the last known result, so the
+# services list never blocks on whisper and polls cannot pile up on it.
+CHECK_TTL_SECONDS = 30.0
+PROBE_TTL_SECONDS = 600.0
+PROBE_RETRY_SECONDS = 120.0   # re-try an undecided (timed-out) transcription probe
+PS_TIMEOUT_SECONDS = 3.0
+PROBE_TIMEOUT_SECONDS = 8.0
+BLOCK_BUDGET_SECONDS = 2.0
+PENDING = (None, "whisper probe pending")
+
+_probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
+_transcription: dict = {"at": 0.0, "result": None, "ttl": 0.0}  # last transcription outcome
+_inflight: dict = {"task": None, "loop": None}
+
+# A failed real transcription only counts against whisper when it looks like a
+# GPU/model fault; bad audio from a user must not mark the service degraded.
+_FAULT_RE = re.compile(r"cuda|out of memory|cublas|cudnn|failed to load|load model", re.I)
+
+
+def _now() -> float:
+    return time.monotonic()  # a seam for tests; patching time.monotonic stalls asyncio
 
 
 def _silent_wav(seconds: float = 0.5, rate: int = 16000) -> bytes:
@@ -180,25 +218,90 @@ def _silent_wav(seconds: float = 0.5, rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
-async def probe_whisper() -> Tuple[Optional[bool], str]:
-    """(ok, detail). ok is None when the probe could not decide (timeout: a cold
-    model load can take longer than the probe waits). Cached PROBE_TTL_SECONDS."""
-    now = time.monotonic()
-    cached = _probe_cache["result"]
-    if cached is not None and now - _probe_cache["at"] < PROBE_TTL_SECONDS:
-        return cached
+def record_transcription(ok: bool, detail: str = "") -> None:
+    """Feed a real /voice/transcribe outcome to the probe (see 3. above)."""
+    if not ok and not _FAULT_RE.search(detail):
+        return
+    _transcription.update(at=_now(), result=(ok, "" if ok else detail), ttl=PROBE_TTL_SECONDS)
+
+
+def _fresh(entry: dict, ttl: float, now: float) -> bool:
+    return entry["result"] is not None and now - entry["at"] < ttl
+
+
+async def _models_loaded(client: httpx.AsyncClient):
+    """(loaded, verdict): verdict is None when /api/ps answered, else a result."""
+    try:
+        resp = await client.get(f"{WHISPER_URL}/api/ps", timeout=PS_TIMEOUT_SECONDS)
+    except httpx.TimeoutException:
+        return False, (None, "whisper /api/ps timed out")
+    except httpx.HTTPError as e:
+        return False, (False, f"whisper unreachable: {str(e) or type(e).__name__}")
+    if resp.status_code in (404, 405):
+        return False, (None, "whisper has no /api/ps; cannot check without loading a model")
+    if resp.status_code != 200:
+        return False, (False, f"whisper /api/ps failed: HTTP {resp.status_code}: {resp.text[:120]}")
+    try:
+        return bool(resp.json().get("models")), None
+    except ValueError:
+        return False, (None, "whisper /api/ps returned invalid JSON")
+
+
+async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], str]:
     files = {"file": ("probe.wav", _silent_wav(), "audio/wav")}
     try:
-        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
-            resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
-                                     data={"model": WHISPER_MODEL_ALIAS})
-        if resp.status_code == 200:
-            result: Tuple[Optional[bool], str] = (True, "")
-        else:
-            result = (False, f"transcription probe failed: HTTP {resp.status_code}: {resp.text[:120]}")
+        resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
+                                 data={"model": WHISPER_MODEL_ALIAS}, timeout=PROBE_TIMEOUT_SECONDS)
     except httpx.TimeoutException:
-        return (None, "transcription probe timed out")  # not cached: retry next time
+        return None, "transcription probe timed out"
     except httpx.HTTPError as e:
-        result = (False, f"transcription probe failed: {str(e) or type(e).__name__}")
-    _probe_cache.update(at=now, result=result)
+        return False, f"transcription probe failed: {str(e) or type(e).__name__}"
+    if resp.status_code == 200:
+        return True, ""
+    return False, f"transcription probe failed: HTTP {resp.status_code}: {resp.text[:120]}"
+
+
+async def _check() -> Tuple[Optional[bool], str]:
+    async with httpx.AsyncClient() as client:
+        loaded, verdict = await _models_loaded(client)
+        if verdict is not None:
+            return verdict
+        now = _now()
+        if _fresh(_transcription, _transcription["ttl"], now):
+            return _transcription["result"]
+        if not loaded:
+            return True, "idle: model not loaded (loads on demand)"
+        result = await _transcribe_probe(client)
+        _transcription.update(at=_now(), result=result,
+                              ttl=PROBE_TTL_SECONDS if result[0] is not None else PROBE_RETRY_SECONDS)
+        return result
+
+
+async def _run_check() -> Tuple[Optional[bool], str]:
+    try:
+        result = await _check()
+    except Exception as e:  # never let a probe bug escape the shared task
+        result = (None, f"whisper probe error: {str(e) or type(e).__name__}")
+    # undecided results are cached too: a timeout must not trigger a new check
+    # on every poll.
+    _probe_cache.update(at=_now(), result=result)
     return result
+
+
+async def probe_whisper() -> Tuple[Optional[bool], str]:
+    """(ok, detail). ok is None when undecided (timeout, probe pending). Never
+    waits longer than BLOCK_BUDGET_SECONDS; a stale or pending answer is the
+    last known result. At most one check runs at a time."""
+    now = _now()
+    if _fresh(_probe_cache, CHECK_TTL_SECONDS, now):
+        return _probe_cache["result"]
+    loop = asyncio.get_running_loop()
+    task = _inflight["task"]
+    # a task bound to another (closed) event loop can never finish: replace it
+    if task is None or task.done() or _inflight["loop"] is not loop:
+        task = _inflight["task"] = asyncio.create_task(_run_check())
+        _inflight["loop"] = loop
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), BLOCK_BUDGET_SECONDS)
+    except asyncio.TimeoutError:
+        return _probe_cache["result"] or PENDING
