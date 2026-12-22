@@ -7,6 +7,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174, #188)
+source "$REPO_ROOT/scripts/lib/webui-admin.sh"        # WEBUI_ADMIN_PASSWORD (#245)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 
@@ -62,6 +63,9 @@ echo "[3/3] Starting Open WebUI and SearXNG..."
 # it when missing, never rotates an existing one (#188).
 export REPO_ROOT
 ensure_mcp_token || exit 1
+# With WEBUI_ADMIN_PASSWORD, Open WebUI creates its admin at start while it has no users
+# (#245); without it the first visitor becomes admin. Compose does not need it: carry on.
+ensure_webui_admin || echo "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the first visitor to Open WebUI becomes admin"
 remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d
