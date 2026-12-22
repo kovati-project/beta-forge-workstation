@@ -187,7 +187,7 @@ backup_volume open-webui-data    open-webui
 backup_volume n8n-data           n8n
 backup_volume label-studio-data  label-studio
 backup_volume qdrant-data        qdrant
-backup_volume prometheus-data    prometheus
+backup_volume prometheus-data    prometheus   # off by default: BACKUP_PROMETHEUS=1 to include
 backup_volume grafana-data       grafana
 
 # 2. Configs and scripts (git repo is canonical but back up anyway)

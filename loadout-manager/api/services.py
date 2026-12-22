@@ -266,6 +266,37 @@ def _get_uptime(container) -> int:
         return 0
 
 
+# A running container is not proof the service works: whisper-stt's own
+# /health does not load a model, so it stays "healthy" while every
+# transcription fails (#246). A functional probe turns running into degraded.
+# A container younger than this may still be loading, so it is not degraded yet.
+_PROBE_GRACE_SECONDS = 30
+
+
+async def _functional_status(name: str, status: str, uptime: int):
+    """(status, detail): "running" becomes "degraded" when the service's
+    functional probe fails. Stopped and other states pass through untouched."""
+    if name != "whisper-stt" or status != "running":
+        return status, None
+    try:
+        from . import voice
+    except ImportError:
+        import api.voice as voice
+    # Whisper that is not part of the active loadout (a leftover container) is
+    # not a fault: never probed, never degraded (#250). Fails open (None) when
+    # the loadout state cannot be read, and while a switch is in progress.
+    if voice.whisper_unavailable_reason():
+        return status, None
+    try:
+        ok, detail = await voice.probe_whisper()
+    except Exception as e:  # a probe bug must not break the service list
+        logger.warning("whisper probe error: %s", e)
+        return status, None
+    if ok is False and uptime >= _PROBE_GRACE_SECONDS:
+        return "degraded", detail
+    return status, None
+
+
 @router.get("/services")
 async def list_services() -> Dict:
     """List all managed services with their status."""
@@ -284,11 +315,16 @@ async def list_services() -> Dict:
         container = by_name.get(docker_name)
         raw_status = container.status if container else "exited"
 
+        status = _status_map.get(raw_status, raw_status)
+        uptime = _get_uptime(container) if container else 0
+        status, detail = await _functional_status(svc_name, status, uptime)
+
         result[svc_name] = {
-            "status": _status_map.get(raw_status, raw_status),
+            "status": status,
+            "status_detail": detail,
             "port": PORT_MAP.get(svc_name),
             "image": container.attrs.get("Config", {}).get("Image") if container else None,
-            "uptime_seconds": _get_uptime(container) if container else 0,
+            "uptime_seconds": uptime,
             "compose_file": COMPOSE_FILES.get(svc_name),
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
         }
@@ -305,13 +341,17 @@ async def get_service(name: str) -> Dict:
     container = _get_container(name)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
+    uptime = _get_uptime(container)
+    status, detail = await _functional_status(
+        name, _status_map.get(container.status, container.status), uptime)
     return {
         "name": name,
-        "status": _status_map.get(container.status, container.status),
+        "status": status,
+        "status_detail": detail,
         "port": PORT_MAP.get(name),
         "image": container.attrs.get("Config", {}).get("Image"),
         "image_id": container.image.id,
-        "uptime_seconds": _get_uptime(container),
+        "uptime_seconds": uptime,
         "compose_file": COMPOSE_FILES.get(name),
         "gpus": GPU_ASSIGNMENT.get(name, []),
     }

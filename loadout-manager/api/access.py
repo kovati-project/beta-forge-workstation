@@ -44,6 +44,7 @@ import hmac
 import ipaddress
 import logging
 import os
+import re
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 from urllib.parse import urlsplit
@@ -134,8 +135,13 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/assistant           backend URL and key (PUT config), probing arbitrary URLs
 #                            (test), and chat, whose tools edit loadouts without a
 #                            confirmation step, so it must not be a way around /loadouts
+#   /activate, /stop         switch or stop the whole GPU loadout (#216)
+#   /api/services/*/start|stop  start or stop one service (#216)
+#   /api/backup/run          trigger a backup (#216)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
-                        "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant")
+                        "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
+                        "/activate", "/stop", "/api/backup/run")
+_SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.
 ADMIN_DELETE_PREFIXES = ("/api/backup", "/api/vectors/collections")
@@ -255,6 +261,8 @@ def requires_admin(method: str, path: str) -> bool:
     if method == "POST" and norm == BOOTSTRAP_PATH:
         return False
     if method in WRITE_METHODS and any(_under(norm, p) for p in ADMIN_WRITE_PREFIXES):
+        return True
+    if method in WRITE_METHODS and _SERVICE_POWER.match(norm):
         return True
     if method == "DELETE" and any(_under(norm, p) for p in ADMIN_DELETE_PREFIXES):
         return True

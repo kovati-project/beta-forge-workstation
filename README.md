@@ -233,13 +233,16 @@ steps, roles and CSRF rules.
 ```bash
 bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
 bash scripts/backup.sh configs     # configs only (fast)
+BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
 ```
 
 Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
 
-Optional sources that are not present (Dify when it is not deployed, Prometheus and Grafana data,
-the service directories under `/data`) are listed as `SKIPPED` in the run's `MANIFEST.txt`; a skip
-never fails the run. The four core Docker volumes (`open-webui-data`, `label-studio-data`,
+The Prometheus TSDB is not archived by default — it is the bulk of every nightly backup and a tar
+of a live TSDB is not crash-consistent; `BACKUP_PROMETHEUS=1` archives it anyway. Optional
+sources that are not present (Dify when it is not deployed, Grafana data, the service directories
+under `/data`) are listed as `SKIPPED` in the run's `MANIFEST.txt`; a skip never fails the run.
+The four core Docker volumes (`open-webui-data`, `label-studio-data`,
 `postgres-data`, `qdrant-data`) are different: if one does not exist (renamed, removed) while its
 service is deployed (a container named `open-webui`, `label-studio`, `postgres` or `qdrant` exists,
 in any state) the run is marked FAILED, retention is skipped and the log names the volume. If no such
@@ -282,11 +285,12 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 Clients reach the proxied services through Caddy by name. Add the names to the
 client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`).
 `webui.ai.local` (Open WebUI), `dify.ai.local` (Dify), `openhands.ai.local` (OpenHands)
-and `langfuse.ai.local` (Langfuse) cannot live under a path prefix and need the Authentik
+`langfuse.ai.local` (Langfuse), and `comfyui.ai.local`, `invokeai.ai.local`, `kohya.ai.local`
+and `unsloth.ai.local` (their host ports are loopback only, #213) cannot live under a path prefix and need the Authentik
 step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
 
 ```text
-<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local
+<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local
 ```
 
 ---

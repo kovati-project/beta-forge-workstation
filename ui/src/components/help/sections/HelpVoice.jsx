@@ -15,7 +15,7 @@ export function HelpVoice() {
           <p>Both services must be running before the Voice page is functional:</p>
           <ul>
             <li><strong>Whisper STT</strong> (port 9099) — for speech-to-text transcription</li>
-            <li><strong>Piper TTS</strong> (port 5000) — for text-to-speech synthesis</li>
+            <li><strong>Piper TTS</strong> (port 5000, this machine only) — for text-to-speech synthesis</li>
           </ul>
           <p>Go to <span className="help-code">/#/tools</span> → Voice I/O group and start Piper if its status indicator on the Voice page shows it as offline. Whisper cannot be started by hand: it comes with the loadout.</p>
           <div className="help-tip">

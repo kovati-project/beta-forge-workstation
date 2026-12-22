@@ -53,7 +53,8 @@ SUBDOMAIN_REDIRECTS = {
     "/openhands": "https://openhands.ai.local",
     "/langfuse": "https://langfuse.ai.local",
 }
-HOST_SITES = ("webui.ai.local", "dify.ai.local", "openhands.ai.local", "langfuse.ai.local")
+HOST_SITES = ("webui.ai.local", "dify.ai.local", "openhands.ai.local", "langfuse.ai.local",
+              "comfyui.ai.local", "invokeai.ai.local", "kohya.ai.local", "unsloth.ai.local")
 
 
 def test_route_table_was_parsed():
@@ -166,6 +167,17 @@ def test_new_hostnames_have_internal_certificates():
 def test_openhands_has_its_own_host():
     site = _block(CADDYFILE, "openhands.ai.local")
     assert "reverse_proxy openhands:3000" in site
+
+
+@pytest.mark.parametrize("host,upstream", [
+    ("comfyui.ai.local", "comfyui:8188"), ("invokeai.ai.local", "invokeai:9090"),
+    ("kohya.ai.local", "kohya:7860"), ("unsloth.ai.local", "unsloth:8000"),
+])
+def test_gpu_uis_with_loopback_ports_have_a_forward_auth_host(host, upstream):
+    """#213: their host ports are loopback only, so this site is the way in from the LAN."""
+    site = _block(CADDYFILE, host)
+    assert f"reverse_proxy {upstream}" in site
+    assert "import authentik_forward_auth" in site
 
 
 def test_langfuse_has_its_own_host_and_nextauth_url_matches():
@@ -418,7 +430,7 @@ SITE_ADDRESSES = set(re.findall(r"^([a-z0-9.]+\.local)(?:, [a-z.]+)? \{", CADDYF
 
 
 def test_registry_was_parsed():
-    assert REGISTRY_URLS["comfyui"] == "http://{host}:8188"
+    assert REGISTRY_URLS["whisper-stt"] == "http://{host}:9099"
     assert {"grafana", "n8n", "dify", "open-webui", "authentik"} <= set(REGISTRY_URLS)
     assert {"ai.local", "webui.ai.local", "dify.ai.local", "auth.ai.local"} <= SITE_ADDRESSES
 
@@ -442,6 +454,7 @@ def test_dashboard_links_to_caddy_apps_use_a_host_and_path_caddy_serves():
 @pytest.mark.parametrize("name", [
     "grafana", "prometheus", "n8n", "jupyterlab", "minio", "minio-console", "label-studio",
     "open-webui", "dify", "openhands", "langfuse", "authentik",
+    "comfyui", "invokeai", "kohya", "unsloth",
 ])
 def test_dashboard_links_for_apps_behind_caddy_are_not_direct_ports(name):
     assert REGISTRY_URLS[name].startswith("https://") and "{host}" not in REGISTRY_URLS[name], name

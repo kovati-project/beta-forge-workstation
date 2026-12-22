@@ -472,6 +472,10 @@ services:
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
+    # Deliberately on all interfaces (like the vLLM ports): scripts/whisper-realtime.py
+    # streams to it from a client machine and Caddy has no route for it (forward auth
+    # would block a script). Open item of #213: needs an owner decision (route + token,
+    # or loopback).
     ports:
       - "9099:8000"
     volumes:

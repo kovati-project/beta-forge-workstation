@@ -68,13 +68,16 @@ fi
 echo ""
 
 # Start voice services
-echo "Starting voice services..."
-# A whisper left in the old ai-voice project sits outside every loadout: it must go.
+echo "Starting Piper (TTS)..."
+# compose.voice.yml has no whisper any more: it is a loadout member and starts with a
+# loadout that includes it. A `whisper` container outside the ai-inference project
+# (the old ai-voice one) sits outside every loadout and holds GPU memory: it must go
+# (it also clashes with the loadout's own container name).
 remove_orphan whisper ai-inference
 remove_orphan piper ai-voice
 remove_orphan piper-openai ai-voice
 docker compose -f docker/compose.voice.yml up -d
-echo "✓ Voice services starting"
+echo "✓ Piper TTS starting (Whisper STT is not started here: it comes with a loadout that includes it)"
 echo ""
 
 echo ""
@@ -108,12 +111,12 @@ echo "=== Setup Complete ==="
 echo ""
 echo "Voice I/O services ready:"
 echo ""
-echo "  Whisper STT (transcription):  http://${WORKSTATION_HOST}:9099"
-echo "  Piper TTS (synthesis):        http://${WORKSTATION_HOST}:5000"
+echo "  Whisper STT (transcription):  http://${WORKSTATION_HOST}:9099 (only while a loadout that includes it is active)"
+echo "  Piper TTS (synthesis):        http://localhost:5000 (loopback only; Open WebUI uses piper-openai:8000)"
 echo ""
 echo "Next steps:"
 echo ""
-echo "1. Test Whisper (speech-to-text):"
+echo "1. Test Whisper (speech-to-text; needs a loadout that includes it, e.g. inference-4gpu):"
 echo "   curl http://localhost:9099/api/ps   # loaded model (after one request)"
 echo ""
 echo "2. Test Piper (text-to-speech):"

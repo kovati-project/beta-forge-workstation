@@ -110,7 +110,7 @@ services:
       - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000
       # because this container was only on ai-loadout; with #82 it is also on
-      # ai-workstation (where whisper and compose.voice.yml's piper run), so it reaches
+      # ai-workstation (where whisper, in the loadouts that include it, and compose.voice.yml's piper run), so it reaches
       # the voice services by container name and container port, like #87 does for Qdrant etc.
       - WHISPER_URL=http://whisper:8000
       - PIPER_URL=http://piper-openai:8000

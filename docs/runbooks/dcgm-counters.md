@@ -1,0 +1,71 @@
+# Runbook: change dcgm-exporter's counters CSV
+
+**File:** `configs/dcgm/counters.csv` (mounted read-only into `dcgm-exporter` at `/etc/dcgm-exporter/counters.csv`, selected with `DCGM_EXPORTER_COLLECTORS`)  
+**Tracks:** issue #219 (`DCGM_FI_DEV_THERMAL_VIOLATION` + the `GPUThermalThrottling` alert)  
+**Applies to:** the workstation host (`adapress`)
+
+## Read first
+
+`counters.csv` is a copy of the pinned image's `/etc/dcgm-exporter/default-counters.csv`
+(`nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04`) with one change: the
+`DCGM_FI_DEV_THERMAL_VIOLATION` line is uncommented. **A malformed CSV, or a field
+the GPU does not support, makes dcgm-exporter fail to start, which stops ALL GPU
+metrics** (dashboards, `GPUPressure` and every other GPU alert). Always validate on
+a throwaway container before recreating the real exporter.
+
+When the image tag is bumped, regenerate the CSV from the new image's default and
+re-apply the change:
+
+```bash
+docker run --rm --entrypoint cat <new-image> /etc/dcgm-exporter/default-counters.csv > /tmp/default.csv
+diff /tmp/default.csv configs/dcgm/counters.csv   # only the THERMAL_VIOLATION line may differ
+```
+
+## Validate on the host (before touching the live exporter)
+
+1. Record the rollback state: the running image tag
+   (`docker inspect dcgm-exporter --format '{{.Config.Image}}'`) and keep a copy of
+   the previous CSV, or note that the previous state is "image default, no mount"
+   (`git show main:docker/compose.monitoring.yml`).
+2. Start a throwaway exporter on a spare port (9401) with the same image and the
+   new CSV, alongside the live one:
+
+   ```bash
+   docker run -d --rm --name dcgm-exporter-test --gpus all --cap-add SYS_ADMIN \
+     -p 127.0.0.1:9401:9400 \
+     -e DCGM_EXPORTER_KUBERNETES=false \
+     -e DCGM_EXPORTER_COLLECTORS=/etc/dcgm-exporter/counters.csv \
+     -v "$PWD/configs/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro" \
+     nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04
+   sleep 15; docker ps --filter name=dcgm-exporter-test   # must still be running
+   docker logs dcgm-exporter-test 2>&1 | tail -20         # no "error"/"fatal"
+   ```
+
+3. Confirm the counter exists for the RTX A5500s (one series per GPU):
+
+   ```bash
+   curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_THERMAL_VIOLATION'
+   curl -s localhost:9401/metrics | grep -c '^DCGM_FI_DEV_GPU_TEMP'   # same GPU count
+   ```
+
+   If `THERMAL_VIOLATION` has no series, or the container exited, **stop**: do not
+   deploy. Remove the line or fix the CSV and repeat.
+4. Remove the test container: `docker rm -f dcgm-exporter-test`.
+
+## Deploy
+
+```bash
+docker compose -f docker/compose.monitoring.yml up -d dcgm-exporter prometheus
+curl -s localhost:9400/metrics | grep -c '^DCGM_FI_DEV_THERMAL_VIOLATION'
+```
+
+Prometheus must be recreated/reloaded so it loads the enabled `GPUThermalThrottling`
+rule; check `http://localhost:9090/rules`. Confirm the other GPU metrics
+(`DCGM_FI_DEV_GPU_TEMP`, ...) are still flowing and the dcgm-exporter target is up.
+
+## Roll back
+
+Revert the compose change (drop the `DCGM_EXPORTER_COLLECTORS` env and the CSV
+mount) and `docker compose ... up -d dcgm-exporter`, with the previous image tag
+if it was bumped. The `GPUThermalThrottling` rule then has no series and stays
+silent; revert it too if you want it gone.

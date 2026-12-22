@@ -482,3 +482,23 @@ def test_a_legacy_whisper_that_cannot_be_removed_fails_the_teardown(lm, monkeypa
     monkeypatch.setattr(lm.main.services_api, "_sdk_find", lambda name: c)
     failures = asyncio.run(lm.main.stop_all_services())
     assert len(failures) == 1 and "legacy whisper" in failures[0]
+
+
+@pytest.mark.parametrize("target", ["inference-4gpu", "inference-pair-a"])
+def test_every_activation_removes_the_legacy_whisper_before_the_up(lm, monkeypatch, target):
+    """Re-activating the loadout that is already active goes through do_switch too
+    (full teardown, then up), so the legacy whisper is gone before `up` creates
+    the loadout's own `whisper` (same container name)."""
+    c = _Labelled("ai-voice")
+    order = []
+
+    def remove(force=False):
+        order.append(("remove", len(lm.docker.starts)))
+        c.removed = True
+    c.remove = remove
+    monkeypatch.setattr(lm.main.services_api, "_sdk_find",
+                        lambda name: c if name == "whisper" and not c.removed else None)
+    lm.make_active(target)
+    assert lm.activate(target).status_code == 200      # the same loadout again
+    assert order == [("remove", 0)]                    # removed with no `up` issued yet
+    assert len(lm.docker.starts) == 1
