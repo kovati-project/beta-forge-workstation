@@ -330,6 +330,7 @@ n8n_clean
 # reach. A 64-hex token is what `openssl rand -hex 32` writes.
 mcp_env()       { printf '%b' "$1" > "$REPO/docker/.env"; }
 token_generated() { grep -Eq '^MCP_AUTH_TOKEN=[0-9a-f]{64}$' "$REPO/docker/.env"; }
+dify_keys_generated() { [ "$(grep -Ec '^DIFY_(INNER_API|PLUGIN_DAEMON|SANDBOX_API)_KEY=[0-9a-f]{64}$' "$REPO/docker/.env")" = 3 ]; }
 token_lines_is() { [ "$(grep -c '^MCP_AUTH_TOKEN=' "$REPO/docker/.env")" = "$1" ]; }
 token_kept()    { grep -qx "MCP_AUTH_TOKEN=$MCP_TOKEN_DEFAULT" "$REPO/docker/.env"; }
 # every compose up/pull saw a token, and there was at least one
@@ -388,6 +389,7 @@ check "no token: one is generated"                         token_generated
 check "no token: the other keys are untouched"             grep -q '^FOO=1$' "$REPO/docker/.env"
 check "no token: it is there before any stack is applied"  stacks_saw_token
 check "no token: the MCP servers' stack is applied"        up_names '^compose.agentic.yml\|'
+check "no token: the Dify keys (#244) are added too"       dify_keys_generated
 check "no token: open-webui's stack is applied"            up_names '^compose.webui.yml\|'
 seed_env
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
@@ -398,6 +400,18 @@ run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATU
 check "empty token: replaced by a generated one"           token_generated
 check "empty token: still exactly one MCP_AUTH_TOKEN line" token_lines_is 1
 check "empty token: neighbours are kept"                   bash -c 'grep -q "^FOO=1$" "$0" && grep -q "^BAR=2$" "$0"' "$REPO/docker/.env"
+# The Dify keys (#244) ride along with the token: added when missing, never replaced,
+# and failing to add them neither fails the run nor touches the token.
+mcp_env 'MCP_AUTH_TOKEN=tok-keep\nDIFY_SANDBOX_API_KEY=sandbox-keep-me\n'
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "dify keys: an existing one is never replaced"       grep -qx 'DIFY_SANDBOX_API_KEY=sandbox-keep-me' "$REPO/docker/.env"
+check "dify keys: the missing ones are generated"          bash -c 'grep -Eq "^DIFY_INNER_API_KEY=[0-9a-f]{64}$" "$0" && grep -Eq "^DIFY_PLUGIN_DAEMON_KEY=[0-9a-f]{64}$" "$0"' "$REPO/docker/.env"
+check "dify keys: the token is untouched"                  grep -qx 'MCP_AUTH_TOKEN=tok-keep' "$REPO/docker/.env"
+mcp_env 'MCP_AUTH_TOKEN=tok-keep\n'
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
+check "dify keys cannot be generated: the run still exits 0" rc_is 0
+check "dify keys cannot be generated: says so"             out_has 'Dify keys could not be added'
+check "dify keys cannot be generated: MCP stacks still applied" up_names '^compose.agentic.yml\|'
 # Cannot be ensured: the two consumer stacks are not applied, the rest still is.
 rm -f "$REPO/docker/.env"
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"

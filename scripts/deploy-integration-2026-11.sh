@@ -131,7 +131,7 @@ if want 6d; then
   up ai-voice compose.voice.yml piper piper-openai
 fi
 if want 6e; then step 6e "web UI";     up ai-webui compose.webui.yml searxng open-webui; fi
-if want 6f; then step 6f "agentic";    up ai-agentic compose.agentic.yml n8n dify-api dify-db dify-redis; fi
+if want 6f; then step 6f "agentic";    run bash scripts/init-secrets.sh --ensure-dify-keys; up ai-agentic compose.agentic.yml n8n dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-db dify-redis; fi
 if want 6g; then
   step 6g "studio + training (not kohya)"
   up ai-studio   compose.studio.yml   comfyui rembg

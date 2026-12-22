@@ -23,6 +23,11 @@
 #                                                      docker/.env if it is missing or empty
 #                                                      (hosts set up before #138); changes
 #                                                      nothing else
+#   bash scripts/init-secrets.sh --ensure-dify-keys    only add DIFY_INNER_API_KEY,
+#                                                      DIFY_PLUGIN_DAEMON_KEY and
+#                                                      DIFY_SANDBOX_API_KEY to an existing
+#                                                      docker/.env if missing (#244); also
+#                                                      done (warn-only) by --ensure-mcp-token
 #   bash scripts/init-secrets.sh --ensure-jupyter-token
 #                                                      only add JUPYTER_TOKEN to an existing
 #                                                      docker/.env if it is missing or empty
@@ -88,6 +93,7 @@ ENSURE_WEBHOOK=0
 ENSURE_LANGFUSE_SALT=0
 ENSURE_MCP_TOKEN=0
 ENSURE_JUPYTER_TOKEN=0
+ENSURE_DIFY_KEYS=0
 ENSURE_WEBUI_ADMIN=0
 for arg in "$@"; do
     case "$arg" in
@@ -98,6 +104,7 @@ for arg in "$@"; do
         --ensure-langfuse-salt) ENSURE_LANGFUSE_SALT=1 ;;
         --ensure-mcp-token)     ENSURE_MCP_TOKEN=1 ;;
         --ensure-jupyter-token) ENSURE_JUPYTER_TOKEN=1 ;;
+        --ensure-dify-keys)     ENSURE_DIFY_KEYS=1 ;;
         --ensure-webui-admin)   ENSURE_WEBUI_ADMIN=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -350,7 +357,10 @@ ensure_mcp_token() {
         return 0
     fi
     local token content
-    token=$(openssl rand -hex 32)
+    # `|| return 1`: callers run this under `||`, where set -e does not apply, and a
+    # failed openssl must never write an empty token (or touch docker/.env at all).
+    token=$(openssl rand -hex 32) || return 1
+    [[ -n "$token" ]] || return 1
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
     if grep -qE '^MCP_AUTH_TOKEN=' "$ENV_FILE"; then
@@ -363,6 +373,38 @@ ensure_mcp_token() {
     printf '%s' "$content" > "$ENV_FILE"
     log "MCP_AUTH_TOKEN generated and written to $ENV_FILE"
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
+}
+
+# Add the Dify keys (#244) to a docker/.env that predates them: DIFY_INNER_API_KEY
+# (dify-api <-> plugin daemon), DIFY_PLUGIN_DAEMON_KEY (dify-api -> plugin daemon)
+# and DIFY_SANDBOX_API_KEY (dify-api -> dify-sandbox). compose.agentic.yml passes them
+# to Dify (empty without them). Same rules as ensure_mcp_token: rewritten in place, an
+# existing value is NEVER replaced, values are not printed.
+ensure_dify_keys() {
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    local name value content added=0
+    for name in DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY; do
+        [[ -z "$(read_env_value "$ENV_FILE" "$name")" ]] || continue
+        value=$(openssl rand -hex 32) || return 1
+        [[ -n "$value" ]] || return 1
+        content="$(cat "$ENV_FILE"; printf x)"
+        content="${content%x}"
+        if grep -qE "^${name}=" "$ENV_FILE"; then
+            content="$(printf '%s' "$content" | sed -E "s|^${name}=.*\$|${name}=${value}|"; printf x)"
+            content="${content%x}"
+        else
+            [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
+            content+="${name}=${value}"$'\n'
+        fi
+        printf '%s' "$content" > "$ENV_FILE"
+        log "$name generated and written to $ENV_FILE"
+        added=1
+    done
+    (( added )) || log "Dify keys already set in $ENV_FILE"
+    return 0
 }
 
 # Add JUPYTER_TOKEN to a docker/.env that has none. compose.training.yml used to
@@ -445,7 +487,16 @@ if (( ENSURE_LANGFUSE_SALT )); then
     exit $?
 fi
 if (( ENSURE_MCP_TOKEN )); then
-    ensure_mcp_token
+    # The Dify keys ride along: every caller of this flag (start-all, update,
+    # deploy-phase05/08) is about to bring up compose.agentic.yml, which passes them to
+    # Dify (#244). The exit status is the MCP token's alone (the MCP servers restart-loop
+    # without it): without the Dify keys only Dify is affected, so that just warns.
+    ensure_mcp_token || exit $?
+    ensure_dify_keys || warn "The Dify keys could not be added: Dify's plugin daemon and code sandbox will not work until they are set (run: bash scripts/init-secrets.sh --ensure-dify-keys)"
+    exit 0
+fi
+if (( ENSURE_DIFY_KEYS )); then
+    ensure_dify_keys
     exit $?
 fi
 if (( ENSURE_JUPYTER_TOKEN )); then
@@ -526,7 +577,7 @@ fi
 # (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, VLLM_TAG, ...) would be lost with it.
 # Keep this list in step with the heredoc that writes docker/.env (the test in
 # scripts/tests/test-script-defects.sh fails on a key written twice).
-GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
+GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
 PRESERVED_LINES=""
 OLD_GHCR_USER=""
 OLD_GHCR_TOKEN=""
@@ -572,6 +623,9 @@ WEBUI_ADMIN_PASSWORD=$(gen32)
 # its own key in /data/n8n/config on first start. Injecting an env var causes
 # mismatch failures if the var ever changes after first init.
 DIFY_SECRET_KEY=$(gen64)
+DIFY_INNER_API_KEY=$(gen64)
+DIFY_PLUGIN_DAEMON_KEY=$(gen64)
+DIFY_SANDBOX_API_KEY=$(gen64)
 # Bearer token for the four MCP servers (#138, #164); sent by loadout-manager
 # and Open WebUI. `--ensure-mcp-token` adds it to an existing docker/.env.
 MCP_AUTH_TOKEN=$(gen64)
@@ -627,6 +681,9 @@ GHCR_TOKEN=${GHCR_TOKEN}
 WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
 WEBUI_ADMIN_PASSWORD=${WEBUI_ADMIN_PASSWORD}
 DIFY_SECRET_KEY=${DIFY_SECRET_KEY}
+DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY}
+DIFY_PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
+DIFY_SANDBOX_API_KEY=${DIFY_SANDBOX_API_KEY}
 MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
 DIFY_DB_PASSWORD=${DIFY_DB_PASSWORD}
 GF_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}

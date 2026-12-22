@@ -292,7 +292,11 @@ def test_rotate_all_rotates_only_rotatable_managed_secrets(seeded):
 def test_rotate_all_recreates_each_consumer_once(seeded):
     _running(seeded, "langfuse", "minio", "dify-api")
     body = seeded.client.post("/api/secrets/rotate-all").json()
-    assert sorted(s["service"] for s in body["services"]) == ["dify-api", "langfuse", "minio"]
+    # the other Dify consumers (worker, beat, plugin daemon; #244) are listed but not running
+    assert sorted(s["service"] for s in body["services"] if s["status"] == "recreated") == [
+        "dify-api", "langfuse", "minio"]
+    assert {s["service"] for s in body["services"] if s["status"] == "not running"} >= {
+        "dify-worker", "dify-beat", "dify-plugin-daemon"}
     assert len(seeded.exec.find("--force-recreate", "langfuse")) == 1
 
 
