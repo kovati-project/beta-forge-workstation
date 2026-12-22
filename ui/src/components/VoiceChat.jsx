@@ -2,14 +2,13 @@
  * Voice Chat Panel - Speech-to-Text & Text-to-Speech
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { voiceAPI } from '../utils/voiceAPI';
 import './VoiceChat.css';
 
 export function VoiceChat() {
   const [status, setStatus] = useState(null);
   const [isRecording, setIsRecording] = useState(false);
-  const [recorder, setRecorder] = useState(null);
   const [transcript, setTranscript] = useState('');
   const [voices, setVoices] = useState([]);
   const [selectedVoice, setSelectedVoice] = useState('en_US-lessac-high');
@@ -18,20 +17,40 @@ export function VoiceChat() {
   const [error, setError] = useState(null);
   const [playingId, setPlayingId] = useState(null);
 
+  // The recording in progress ({ recorder, result, cancel } from voiceAPI) and
+  // the audio playing, kept in refs so leaving the page can release the
+  // microphone and stop playback.
+  const recordingRef = useRef(null);
+  const audioRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      recordingRef.current?.cancel();
+      recordingRef.current = null;
+      audioRef.current?.pause();
+      audioRef.current = null;
+    };
+  }, []);
+
   // Initialize voice services
   useEffect(() => {
     const init = async () => {
       try {
         const voiceStatus = await voiceAPI.getStatus();
+        if (!mountedRef.current) return;
         setStatus(voiceStatus);
 
         const availableVoices = await voiceAPI.getVoices();
+        if (!mountedRef.current) return;
         if (availableVoices && typeof availableVoices === 'object') {
           const voiceList = Object.keys(availableVoices).slice(0, 5);
           setVoices(voiceList);
         }
       } catch (err) {
-        setError(`Voice init failed: ${err.message}`);
+        if (mountedRef.current) setError(`Voice init failed: ${err.message}`);
       }
     };
 
@@ -41,8 +60,12 @@ export function VoiceChat() {
   const startRecording = async () => {
     try {
       setError(null);
-      const { recorder: rec } = await voiceAPI.startRecording();
-      setRecorder(rec);
+      const recording = await voiceAPI.startRecording();
+      if (!mountedRef.current) {
+        recording.cancel();
+        return;
+      }
+      recordingRef.current = recording;
       setIsRecording(true);
     } catch (err) {
       setError(`Mic access denied: ${err.message}`);
@@ -50,74 +73,51 @@ export function VoiceChat() {
   };
 
   const stopRecording = async () => {
-    if (!recorder) return;
+    const recording = recordingRef.current;
+    if (!recording) return;
+    recordingRef.current = null;
 
     setIsRecording(false);
     setIsLoading(true);
 
     try {
-      recorder.stop();
+      // Stop the recorder that captured the speech and wait for its last chunk;
+      // the blob holds what was said.
+      recording.recorder.stop();
+      const audioBlob = await recording.result;
+      if (!audioBlob.size) throw new Error('no audio was captured from the microphone');
 
-      // Wait for ondataavailable event
-      await new Promise(resolve => {
-        const checkComplete = setInterval(() => {
-          if (recorder.state === 'inactive') {
-            clearInterval(checkComplete);
-            resolve();
-          }
-        }, 100);
-      });
-
-      // Get audio blob and transcribe
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
-      const chunks = [];
-
-      mediaRecorder.ondataavailable = async (e) => {
-        chunks.push(e.data);
-      };
-
-      mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(chunks, { type: 'audio/wav' });
-        stream.getTracks().forEach(track => track.stop());
-
-        try {
-          const result = await voiceAPI.transcribeAudio(audioBlob);
-          const text = result.text || '';
-          setTranscript(text);
-
-          // Add to history
-          setHistory(prev => [...prev, {
-            id: Date.now(),
-            type: 'user',
-            text,
-            timestamp: new Date().toLocaleTimeString(),
-          }]);
-
-          setIsLoading(false);
-        } catch (err) {
-          setError(`Transcription failed: ${err.message}`);
-          setIsLoading(false);
-        }
-      };
-
-      mediaRecorder.start();
-      mediaRecorder.stop();
+      const result = await voiceAPI.transcribeAudio(audioBlob);
+      if (!mountedRef.current) return;
+      const text = result.text || '';
+      setTranscript(text);
+      setHistory(prev => [...prev, {
+        id: Date.now(),
+        type: 'user',
+        text,
+        timestamp: new Date().toLocaleTimeString(),
+      }]);
     } catch (err) {
-      setError(`Recording error: ${err.message}`);
-      setIsLoading(false);
+      if (mountedRef.current) setError(`Transcription failed: ${err.message}`);
+    } finally {
+      if (mountedRef.current) setIsLoading(false);
     }
   };
 
   const speakText = async (text, id) => {
+    setError(null);
+    setPlayingId(id);
     try {
-      setError(null);
-      setPlayingId(id);
       const audioBlob = await voiceAPI.synthesizeSpeech(text, selectedVoice);
-      voiceAPI.playAudio(audioBlob);
-      setTimeout(() => setPlayingId(null), 3000);
+      if (!mountedRef.current) return;
+      audioRef.current?.pause();
+      const { audio, done } = voiceAPI.playAudio(audioBlob);
+      audioRef.current = audio;
+      await done;
     } catch (err) {
-      setError(`TTS failed: ${err.message}`);
+      if (mountedRef.current) setError(`TTS failed: ${err.message}`);
+    } finally {
+      if (mountedRef.current) setPlayingId((current) => (current === id ? null : current));
     }
   };
 
