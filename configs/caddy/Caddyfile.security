@@ -298,7 +298,10 @@ dify.ai.local {
 	# /triggers and /mcp to dify-api. What guards each is in the URL itself:
 	#   /e/<hook id>/...             plugin endpoint; the unguessable hook id is the secret
 	#   /triggers/(webhook|plugin)/<id>  webhook trigger; same
-	#   /mcp/server/<code>/mcp       Dify MCP server; server code (+ app key) is checked by Dify
+	#   /mcp/server/<code>/mcp       Dify MCP server; Dify 1.20.0 checks only the server
+	#                                code (AppMCPServer, status ACTIVE), there is no second factor
+	# Each id in /e/, /triggers and /mcp is a bearer secret: whoever has the URL can call
+	# it, so treat these URLs like passwords (do not log, paste or share them).
 	@dify_plugin_endpoint {
 		expression `{http.request.orig_uri}.matches(r"^/e(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)+/?([?].*)?$")`
 	}
