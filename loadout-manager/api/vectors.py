@@ -1,6 +1,7 @@
 """Vector database API endpoints."""
 
 import asyncio
+import logging
 import re
 from typing import Dict, List
 from urllib.parse import quote
@@ -11,6 +12,8 @@ try:
     from config import QDRANT_URL
 except ImportError:
     from ..config import QDRANT_URL
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -118,4 +121,5 @@ async def search_vectors(collection: str, query: List[float], limit: int = 10) -
             response.raise_for_status()
             return response.json()
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Qdrant search failed for collection %s: %s", collection, e)
+        raise HTTPException(status_code=500, detail="Vector search failed")
