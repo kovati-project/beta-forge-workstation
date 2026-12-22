@@ -137,7 +137,7 @@ start_service "Monitoring stack (Prometheus, Grafana, DCGM)" "compose.monitoring
 sleep 3
 
 # 3. Authentication (before user-facing services)
-start_service "Authentication (Authentik, Caddy)" "compose.auth.yml" || exit 1
+start_service "Authentication (Authentik)" "compose.auth.yml" || exit 1
 
 # Wait for Authentik to be healthy (replaces a blind sleep; cold start can take ~60s).
 # Uses the container healthcheck from compose.auth.yml when present, otherwise
@@ -194,6 +194,25 @@ for i in {1..30}; do
     fi
     sleep 1
 done
+
+# 5b. Caddy, the HTTPS front door for https://*.ai.local (#279). The systemd
+# unit's ExecStop runs `down` on compose.caddy.yml, which removes the container,
+# and nothing else recreates it, so after a reboot every *.ai.local app was
+# unreachable. It joins ai-auth (Authentik, above) and ai-loadout (the loadout
+# manager, just started), so it starts here. Only once phase 13 has deployed the
+# Caddyfile, unless CADDY_ENABLED=false; a failure here is reported, not fatal.
+CADDYFILE="${CADDYFILE:-/data/caddy/Caddyfile}"
+CADDY_ENABLED_SETTING="$(sed -n 's/^CADDY_ENABLED=//p' "$BASE/.env" 2>/dev/null | tail -n 1 | tr -d '\r"'"'"' ' | tr '[:upper:]' '[:lower:]')"
+if [ "$CADDY_ENABLED_SETTING" = "false" ]; then
+    log_step "Caddy is disabled (CADDY_ENABLED=false); not starting it."
+elif [ ! -f "$BASE/compose.caddy.yml" ]; then
+    log_step "No compose.caddy.yml; not starting Caddy."
+elif [ ! -f "$CADDYFILE" ]; then
+    log_step "Caddy not started: $CADDYFILE is not deployed yet (bash scripts/deploy-phase13.sh deploys it)."
+else
+    log_step "Starting Caddy (HTTPS reverse proxy)..."
+    $COMPOSE -f "$BASE/compose.caddy.yml" up -d || log_error "Caddy failed to start; https://*.ai.local is down. Check: docker logs caddy"
+fi
 
 # 6. Restore the persisted GPU loadout (never force a default one)
 # The manager restored active_profile from /data/loadout-manager/state.json when
