@@ -45,11 +45,11 @@ LAN client -> workstation:<published port> -> service     (no gate)
   `:8000-8005`, `:8014-8015` (Continue / Copilot; no `--api-key`, owner decision open) and
   Whisper `:9099` (`scripts/whisper-realtime.py` streams to it from a client machine; Caddy
   forward auth would block a script). #213 stays open for those.
-- Many of those services have no authentication of their own:
+- Some services still reachable on the LAN have no authentication of their own:
   loadout-manager `:8800` (holds the Docker socket; API enforcement exists but
-  is off until `LOADOUT_REQUIRE_AUTH=true`), Qdrant `:6333/6334`,
-  vLLM `:8000-8005` and `:8014-8015` (no `--api-key`), Prometheus `:9091`, Alertmanager `:9093`,
-  MinIO and exporters.
+  is off until `LOADOUT_REQUIRE_AUTH=true`), vLLM `:8000-8005` and `:8014-8015`
+  (no `--api-key`) and Whisper `:9099`. (Qdrant, Prometheus, Alertmanager and the
+  exporters were such services until #213 bound them to loopback.)
 - The four MCP servers do have their own check: a bearer token
   (`MCP_AUTH_TOKEN`, 401 without it), and they are reachable only over the
   `ai-workstation` Docker network by container name
