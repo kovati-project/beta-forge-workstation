@@ -13,6 +13,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Security
 
 - JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
+- With API enforcement on (`LOADOUT_REQUIRE_AUTH`), `POST /activate/{profile}`, `POST /stop`, `POST /api/services/{name}/start|stop` and `POST /api/backup/run` now need the admin role (an admin API key, or the `LOADOUT_ADMIN_GROUP` Authentik group); other signed-in users get 403. Behaviour with enforcement off is unchanged (#216).
 
 ### Added
 
