@@ -136,4 +136,5 @@ async def search_vectors(collection: str, query: List[float], limit: int = 10) -
             response.raise_for_status()
             return response.json()
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Qdrant search failed for collection %s: %s", collection, e)
+        raise HTTPException(status_code=500, detail="Vector search failed")
