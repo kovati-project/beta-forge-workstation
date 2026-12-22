@@ -908,6 +908,24 @@ def test_a_fresh_install_and_an_already_migrated_file_make_no_backup(lm):
     assert not bak.exists()
 
 
+def test_a_later_v1_file_is_backed_up_under_a_timestamped_name(lm):
+    a = lm.main.assistant_api
+    path = a.CONFIG_PATH
+    first = {"base_url": "https://api.example.com/v1", "model": "one"}
+    path.write_text(json.dumps(first))
+    lm.client.get("/api/assistant/config")
+    bak = path.with_name(path.name + ".v1.bak")
+    assert json.loads(bak.read_text()) == first
+    # an older image writes a v1 file again; the next read migrates it again
+    second = {"base_url": "https://api.example.com/v1", "model": "two"}
+    path.write_text(json.dumps(second))
+    lm.client.get("/api/assistant/config")
+    assert json.loads(bak.read_text()) == first                       # never overwritten
+    extra = [p for p in path.parent.glob(path.name + ".v1.*.bak")]
+    assert len(extra) == 1 and json.loads(extra[0].read_text()) == second
+    assert extra[0].stat().st_mode & 0o777 == 0o600
+
+
 def test_a_failed_backup_leaves_the_old_file_alone(lm, monkeypatch):
     a = lm.main.assistant_api
     path = a.CONFIG_PATH
