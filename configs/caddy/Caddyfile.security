@@ -54,6 +54,9 @@
 #   dify.ai.local   Dify             cannot run under a prefix (Next.js basePath is compile-time)
 #   openhands.ai.local  OpenHands    cannot run under a prefix (router basename "/" is compiled in)
 #   langfuse.ai.local   Langfuse     cannot run under a prefix (Next.js basePath is compile-time)
+#   comfyui.ai.local, invokeai.ai.local, kohya.ai.local, unsloth.ai.local
+#                       GPU UIs      cannot run under a prefix (root-absolute SPA URLs); their host
+#                                    ports are loopback only (#213), so this is the way in
 #
 # Each `redir /x /x/` makes the bare prefix work (a `handle /x/*` block does not match
 # `/x`, which used to 404). WebSocket upgrades pass through reverse_proxy untouched;
@@ -313,6 +316,78 @@ openhands.ai.local {
 
 	import authentik_forward_auth
 	reverse_proxy openhands:3000
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# ComfyUI: single-page app with root-absolute URLs, so its own hostname (like
+# openhands.ai.local). Its host port is bound to 127.0.0.1 (#213); this is how the LAN
+# reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
+comfyui.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+	reverse_proxy comfyui:8188
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# InvokeAI: single-page app with root-absolute URLs, so its own hostname (like
+# openhands.ai.local). Its host port is bound to 127.0.0.1 (#213); this is how the LAN
+# reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
+invokeai.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+	reverse_proxy invokeai:9090
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# Kohya_ss GUI: single-page app with root-absolute URLs, so its own hostname (like
+# openhands.ai.local). Its host port is bound to 127.0.0.1 (#213); this is how the LAN
+# reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
+kohya.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+	reverse_proxy kohya:7860
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
+# Unsloth Studio: single-page app with root-absolute URLs, so its own hostname (like
+# openhands.ai.local). Its host port is bound to 127.0.0.1 (#213); this is how the LAN
+# reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
+unsloth.ai.local {
+	tls internal
+
+	import authentik_forward_auth
+	reverse_proxy unsloth:8000
 
 	log {
 		format json
