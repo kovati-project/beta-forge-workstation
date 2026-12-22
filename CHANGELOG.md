@@ -39,6 +39,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- Tools: no "Open" button for qdrant, postgres, rembg, piper-tts and searxng. #257 bound them to 127.0.0.1, so the `http://{host}:port` link was dead from a LAN browser (and the rembg and searxng ports were wrong). `scripts/setup-ufw.sh` also no longer opens management rules for the ports that are loopback-only now (7860, 8188, 8501, 8889, 9090, 5000, 8190, 6333, 6334, 9091) (#304).
 - Resources > Vectors showed "No vector collections" for a working Qdrant: `GET /api/vectors/collections` returned Qdrant's raw `{result: {collections: [{name}]}}` while the tab read `collections` with counts. It now returns `{"collections": [{name, count, dimension}]}` (points and vector size from each collection's info, `null` when that cannot be read, shown as a dash; Qdrant has no cheap disk size, so that column is gone).
 - Resources tabs show the error when their request fails (Models, Vectors, Storage summary, backup history) instead of an empty list. Datasets and Checkpoints say "listing is not available yet" (the backend has no route for them, UI-1) and no longer request `/api/storage/buckets/{training,checkpoints}`.
 - Resources > Storage "Backup Management > Schedule" was an editable box prefilled with an invented `0 6 * * *`; it now shows the real schedule from `GET /api/backup/config` (the systemd timer), "Not installed", or "Unknown", read-only.

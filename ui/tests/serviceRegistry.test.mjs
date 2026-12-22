@@ -63,3 +63,11 @@ test('every service in a group that has a link, has a well-formed one', () => {
     }
   }
 });
+
+// Loopback-only since #257 and not served by Caddy: no link (ServiceCard hides "Open").
+test('loopback-only services have no Open link', () => {
+  for (const name of ['rembg', 'piper-tts', 'searxng', 'qdrant', 'postgres']) {
+    assert.equal(SERVICE_URLS[name], undefined, name);
+    assert.equal(getServiceUrl(name), null, name);
+  }
+});
