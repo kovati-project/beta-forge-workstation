@@ -12,7 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
-- InvokeAI is pinned to `v7.0.1-cuda` by digest (`compose.studio.yml`, `docker/.env.example`). The previous `main-cuda@sha256:8e7dd5f9...` digest was deleted from ghcr.io, which failed the "compose images" CI job on main from 2026-11-30. The release is newer than the removed build and migrates the InvokeAI database forward; back up `invokeai-db` before the next `studio` profile start.
+- InvokeAI is pinned to `v7.0.1-cuda` by digest (`compose.studio.yml`, `docker/.env.example`). The previous `main-cuda@sha256:8e7dd5f9...` digest was deleted from ghcr.io, which failed the "compose images" CI job on main from 2026-11-30. The release is newer than the removed build. Upgrade notes (from the InvokeAI v7.0.0 release notes): v7 enables sign-in by default, so the first visit shows "Set up Invoke" and creates the admin account; create it immediately after the first `studio` start (port 9090 is LAN-published until #257 lands), or set `multiuser: false` in `invokeai.yaml` for single-user. The database migration is one-way (v6 refuses a migrated database); Invoke writes `invokeai_backup_<timestamp>.db` into `databases/` before migrating. The old `main-cuda` image is deleted, so rollback means restoring that backup (or an `invokeai-db` volume backup).
 
 ### Security
 
