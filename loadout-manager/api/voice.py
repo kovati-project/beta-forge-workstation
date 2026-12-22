@@ -14,6 +14,7 @@ Backends:
 
 import asyncio
 import io
+import logging
 import re
 import time
 import wave
@@ -24,6 +25,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 import httpx
 import os
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["voice"])
 
@@ -72,11 +75,14 @@ def _require_whisper_loadout() -> None:
 
 
 def _upstream_detail(name: str, resp: httpx.Response) -> str:
-    return f"{name} returned HTTP {resp.status_code}: {resp.text[:200]}"
+    # The body can name internal hosts and paths: log it, do not return it (#317).
+    logger.error("%s returned HTTP %s: %s", name, resp.status_code, resp.text[:200])
+    return f"{name} returned HTTP {resp.status_code}"
 
 
 def _unreachable(name: str, e: Exception) -> HTTPException:
-    return HTTPException(status_code=502, detail=f"{name} unreachable: {str(e) or type(e).__name__}")
+    logger.error("%s unreachable: %s", name, str(e) or type(e).__name__, exc_info=e)
+    return HTTPException(status_code=502, detail=f"{name} unreachable")
 
 
 @router.get("/voice/status")
@@ -104,7 +110,8 @@ async def get_voice_status():
                 resp = await client.get(f"{url}/health")
                 results[name] = "ready" if resp.status_code == 200 else f"error: HTTP {resp.status_code}"
             except Exception as e:
-                results[name] = f"error: {str(e) or type(e).__name__}"
+                logger.error("%s health check failed: %s", name, str(e) or type(e).__name__, exc_info=True)
+                results[name] = "error: unreachable"
 
     if results["whisper"] not in ("ready", "unavailable") or results["piper"] != "ready":
         raise HTTPException(status_code=503, detail={"message": "Voice services not ready", **results})
@@ -127,7 +134,7 @@ async def transcribe_audio(file: UploadFile = File(...)):
         raise _unreachable("Whisper", e)
 
     if resp.status_code != 200:
-        record_transcription(False, resp.text[:200])
+        record_transcription(False, resp.text[:200])  # body is matched, never returned
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
     record_transcription(True)
     return resp.json()
@@ -272,7 +279,9 @@ def record_transcription(ok: bool, detail: str = "") -> None:
     """Feed a real /voice/transcribe outcome to the probe (see 3. above)."""
     if not ok and not _FAULT_RE.search(detail):
         return
-    _transcription.update(at=_now(), result=(ok, "" if ok else detail),
+    if not ok:
+        logger.error("whisper transcription fault: %s", detail)
+    _transcription.update(at=_now(), result=(ok, "" if ok else "transcription failed (GPU or model fault)"),
                           ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
 
 
@@ -287,11 +296,13 @@ async def _models_loaded(client: httpx.AsyncClient):
     except httpx.TimeoutException:
         return False, (None, "whisper /api/ps timed out")
     except httpx.HTTPError as e:
-        return False, (False, f"whisper unreachable: {str(e) or type(e).__name__}")
+        logger.error("whisper /api/ps unreachable: %s", str(e) or type(e).__name__, exc_info=True)
+        return False, (False, "whisper unreachable")
     if resp.status_code in (404, 405):
         return False, (None, "whisper has no /api/ps; cannot check without loading a model")
     if resp.status_code != 200:
-        return False, (False, f"whisper /api/ps failed: HTTP {resp.status_code}: {resp.text[:120]}")
+        logger.error("whisper /api/ps failed: HTTP %s: %s", resp.status_code, resp.text[:120])
+        return False, (False, f"whisper /api/ps failed: HTTP {resp.status_code}")
     try:
         return bool(resp.json().get("models")), None
     except ValueError:
@@ -309,10 +320,12 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
     except httpx.TimeoutException:
         return None, "transcription probe timed out"
     except httpx.HTTPError as e:
-        return False, f"transcription probe failed: {str(e) or type(e).__name__}"
+        logger.error("transcription probe failed: %s", str(e) or type(e).__name__, exc_info=True)
+        return False, "transcription probe failed"
     if resp.status_code == 200:
         return True, ""
-    return False, f"transcription probe failed: HTTP {resp.status_code}: {resp.text[:120]}"
+    logger.error("transcription probe failed: HTTP %s: %s", resp.status_code, resp.text[:120])
+    return False, f"transcription probe failed: HTTP {resp.status_code}"
 
 
 async def _check() -> Tuple[Optional[bool], str]:
@@ -335,7 +348,8 @@ async def _run_check() -> Tuple[Optional[bool], str]:
     try:
         result = await _check()
     except Exception as e:  # never let a probe bug escape the shared task
-        result = (None, f"whisper probe error: {str(e) or type(e).__name__}")
+        logger.exception("whisper probe error")
+        result = (None, "whisper probe error")
     # undecided results are cached too: a timeout must not trigger a new check
     # on every poll.
     _probe_cache.update(at=_now(), result=result)
