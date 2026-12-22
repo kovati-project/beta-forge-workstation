@@ -101,6 +101,12 @@ services:
       - FILES_URL=https://dify.ai.local
       # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
       - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      # Knowledge bases (RAG): Dify has no vector store unless one is named, so dataset
+      # creation and indexing fail. The platform's Qdrant (compose.storage.yml, no API
+      # key) is used. If the storage stack is down only knowledge bases fail. Indexing
+      # also needs an embedding model plugin (nomic-embed-text through vllm-embed).
+      - VECTOR_STORE=qdrant
+      - QDRANT_URL=http://qdrant:6333
       # How the plugin daemon fetches uploaded files: FILES_URL is the public address,
       # which a container cannot resolve (dify.ai.local) or trust (Caddy internal CA)
       - INTERNAL_FILES_URL=http://dify-api:5001
@@ -112,6 +118,9 @@ services:
       # Code nodes
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
       - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+    networks:
+      - default
+      - dify-internal
     depends_on:
       dify-init-permissions:
         condition: service_completed_successfully
@@ -127,12 +136,14 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
       interval: 30s
       timeout: 5s
-      retries: 3
-      # the first start runs the migrations
-      start_period: 120s
+      retries: 10
+      # The first start runs the migrations (minutes on a slow disk); failures during
+      # start_period do not count, so it cannot be marked unhealthy while migrating.
+      start_period: 300s
 
-  # Celery worker: dataset indexing, mail and other async tasks. Same image and
-  # settings as dify-api, MODE=worker, no port, no migrations.
+  # Celery worker: every async queue (workflow runs, mail, plugin tasks, and dataset
+  # indexing, which also needs a vector store and an embedding plugin, see VECTOR_STORE).
+  # Same image and settings as dify-api, MODE=worker, no port, no migrations.
   dify-worker:
     image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
     container_name: dify-worker
@@ -157,6 +168,12 @@ services:
       - FILES_URL=https://dify.ai.local
       # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
       - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      # Knowledge bases (RAG): Dify has no vector store unless one is named, so dataset
+      # creation and indexing fail. The platform's Qdrant (compose.storage.yml, no API
+      # key) is used. If the storage stack is down only knowledge bases fail. Indexing
+      # also needs an embedding model plugin (nomic-embed-text through vllm-embed).
+      - VECTOR_STORE=qdrant
+      - QDRANT_URL=http://qdrant:6333
       # How the plugin daemon fetches uploaded files: FILES_URL is the public address,
       # which a container cannot resolve (dify.ai.local) or trust (Caddy internal CA)
       - INTERNAL_FILES_URL=http://dify-api:5001
@@ -166,6 +183,9 @@ services:
       - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY}
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
       - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+    networks:
+      - default
+      - dify-internal
     depends_on:
       dify-api:
         condition: service_healthy
@@ -207,6 +227,19 @@ services:
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
+    # Fail closed: an empty SERVER_KEY would let any container on the shared network
+    # install plugins (arbitrary code). The key cannot be `${VAR:?}` (that breaks
+    # `compose config` for the whole file), so the command checks it. Same as the image's
+    # own CMD (tini stays the entrypoint) with the check in front.
+    command:
+      - /bin/bash
+      - -c
+      - |
+        if [ -z "$$SERVER_KEY" ] || [ -z "$$DIFY_INNER_API_KEY" ]; then
+          echo "dify-plugin-daemon: DIFY_PLUGIN_DAEMON_KEY or DIFY_INNER_API_KEY is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh --ensure-dify-keys)" >&2
+          exit 1
+        fi
+        /app/commandline migrate && exec /app/main
     environment:
       - DB_TYPE=postgresql
       - DB_USERNAME=dify
@@ -260,20 +293,36 @@ services:
         psql -h dify-db -U dify -d dify -Atc "select 1 from pg_database where datname='dify_plugin'" | grep -q 1 \
           || psql -h dify-db -U dify -d dify -c "create database dify_plugin"
 
-  # Code-node sandbox. No ssrf_proxy is deployed, so the sandbox has no outbound
-  # network (ENABLE_NETWORK=false): code nodes cannot reach the network or pip.
+  # Code-node sandbox. It is on an internal-only network shared with dify-api and
+  # dify-worker (no route out, and not reachable from the rest of ai-workstation), and
+  # no ssrf_proxy is deployed, so code nodes also get ENABLE_NETWORK=false: no network, no pip.
+  # Fail closed: with an empty API_KEY the sandbox falls back to the key published in its
+  # config (dify-sandbox), so the entrypoint wrapper refuses to start without one (not
+  # `${VAR:?}`, which breaks `compose config` for the whole file). The image's own
+  # entrypoint is /entrypoint.sh.
   dify-sandbox:
     image: langgenius/dify-sandbox:${DIFY_SANDBOX_TAG:-0.2.15}
     container_name: dify-sandbox
     restart: unless-stopped
     # TODO(#68): security hardening needs on-host verification (the sandbox chroots
     # and installs seccomp filters, so cap_drop ALL is not expected to work)
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        if [ -z "$$API_KEY" ]; then
+          echo "dify-sandbox: DIFY_SANDBOX_API_KEY is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh --ensure-dify-keys)" >&2
+          exit 1
+        fi
+        exec /entrypoint.sh
     environment:
       - API_KEY=${DIFY_SANDBOX_API_KEY}
       - GIN_MODE=release
       - WORKER_TIMEOUT=15
       - ENABLE_NETWORK=false
       - SANDBOX_PORT=8194
+    networks:
+      - dify-internal
 
   dify-web:
     image: langgenius/dify-web:${DIFY_TAG:-1.20.0}
@@ -528,3 +577,6 @@ networks:
   default:
     name: ai-workstation
     external: true
+  # Dify's code sandbox: dify-api, dify-worker and dify-sandbox only, no route out.
+  dify-internal:
+    internal: true
