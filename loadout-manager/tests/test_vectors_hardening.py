@@ -6,8 +6,6 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from api import vectors
-
 SECRET_URL = "http://qdrant-internal.example:6333"
 
 
@@ -20,6 +18,13 @@ class _Resp:
 
     def json(self):
         return {"result": {"collections": [{"name": n} for n in self._names]}}
+
+
+@pytest.fixture
+def vectors(main_module):
+    # Imported lazily: api.* must load after conftest has stubbed pynvml/docker.
+    from api import vectors
+    return vectors
 
 
 def _fake_client(names=(), error=None):
@@ -44,7 +49,7 @@ def _fake_client(names=(), error=None):
     return Client
 
 
-def test_list_collections_bounds_concurrency(monkeypatch):
+def test_list_collections_bounds_concurrency(vectors, monkeypatch):
     names = [f"c{i}" for i in range(40)]
     monkeypatch.setattr(vectors.httpx, "AsyncClient", _fake_client(names))
     state = {"now": 0, "peak": 0}
@@ -62,7 +67,7 @@ def test_list_collections_bounds_concurrency(monkeypatch):
     assert 1 < state["peak"] <= vectors._SUMMARY_FANOUT_LIMIT
 
 
-def test_list_collections_503_has_no_url(monkeypatch):
+def test_list_collections_503_has_no_url(vectors, monkeypatch):
     err = httpx.ConnectError(f"connection refused to {SECRET_URL}")
     monkeypatch.setattr(vectors.httpx, "AsyncClient", _fake_client(error=err))
     with pytest.raises(HTTPException) as e:
@@ -71,7 +76,7 @@ def test_list_collections_503_has_no_url(monkeypatch):
     assert "qdrant-internal" not in e.value.detail and "6333" not in e.value.detail
 
 
-def test_delete_collection_503_has_no_url(monkeypatch):
+def test_delete_collection_503_has_no_url(vectors, monkeypatch):
     err = httpx.ConnectError(f"connection refused to {SECRET_URL}")
     monkeypatch.setattr(vectors.httpx, "AsyncClient", _fake_client(error=err))
     with pytest.raises(HTTPException) as e:
