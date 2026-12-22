@@ -12,6 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Security
 
+- Admin > API Keys created full-access (admin) keys: it sent no scope, and the backend treats a key without a scope as admin (legacy keys). It now has the same scope choice as Expose > API Keys, defaulting to read-only, always sends it, and the key list has an Access column ("Full access" for admin and scope-less legacy keys, "Read-only" otherwise). The one-time token dialog on Expose no longer closes on a click outside it, which lost the token (#269).
 - JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
 
 ### Added
