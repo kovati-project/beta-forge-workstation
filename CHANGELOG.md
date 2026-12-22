@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- InvokeAI is pinned to `v7.0.1-cuda` by digest (`compose.studio.yml`, `docker/.env.example`). The previous `main-cuda@sha256:8e7dd5f9...` digest was deleted from ghcr.io, which failed the "compose images" CI job on main from 2026-11-30. The release is newer than the removed build and migrates the InvokeAI database forward; back up `invokeai-db` before the next `studio` profile start.
+
 ### Security
 
 - JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
