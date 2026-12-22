@@ -186,7 +186,9 @@ def test_real_success_replaces_the_probe(lm, svc, probe):
     assert probe.posts() == []
 
 
-def test_transcribe_endpoint_feeds_the_probe(lm, svc, probe):
+def test_transcribe_endpoint_feeds_the_probe(lm, svc, probe, monkeypatch):
+    # #261 refuses transcription outside a loadout with whisper; not under test here
+    monkeypatch.setattr(probe.voice, "_require_whisper_loadout", lambda: None, raising=False)
     probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="CUDA failed")
     r = svc.api.client.post("/api/voice/transcribe", files={"file": ("a.wav", b"RIFF", "audio/wav")})
     assert r.status_code == 502
