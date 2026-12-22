@@ -32,6 +32,7 @@ source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
+source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -51,6 +52,13 @@ ensure_mcp_token || exit 1
 # to start without one. Add it when missing (never rotated). This script never starts
 # jupyterlab (a loadout does), so a failure is reported and everything else goes on.
 ensure_jupyter_token || log_error "JUPYTER_TOKEN is not set: JupyterLab will refuse to start until it is (see above)"
+
+# ── Pre-flight: WEBUI_ADMIN_PASSWORD (#245) ──────────────────────────────────
+# With it, Open WebUI creates its admin account at start while it has no users, so a
+# stranger on the LAN cannot claim the first-sign-up admin. Added when missing, never
+# rotated; compose.webui.yml starts without it (page stays claimable), so go on if it fails.
+log_step "Pre-flight: ensuring WEBUI_ADMIN_PASSWORD is set..."
+ensure_webui_admin || log_error "WEBUI_ADMIN_PASSWORD is not set: the first visitor to Open WebUI becomes admin (see above)"
 
 # ── Pre-flight: LANGFUSE_SALT (#197) ─────────────────────────────────────────
 # compose.storage.yml has no default for it: the langfuse service refuses to start without

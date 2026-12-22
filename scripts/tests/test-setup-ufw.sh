@@ -193,7 +193,7 @@ check "apply sets default allow outgoing" has "$STUB_UFW_LOG" "default allow out
 check "apply enables ufw" has "$STUB_UFW_LOG" "--force enable"
 check "apply never opens a rule to anywhere" hasnt "$STUB_UFW_LOG" "allow from any"
 check "apply does not open the internal-only Postgres port" hasnt "$STUB_UFW_LOG" "port 5432"
-for p in 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091; do
+for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091; do
   check "apply does not open loopback-only port $p (#257, #304)" hasnt "$STUB_UFW_LOG" "port $p proto"
 done
 # lockout protection: SSH allow is issued before default policy and enable

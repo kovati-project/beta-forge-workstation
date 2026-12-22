@@ -80,7 +80,7 @@ read -r -d '' PORT_TABLE <<'EOF' || true
 ui      3000   tcp  mgmt  Open WebUI
 ui      3001   tcp  mgmt  Grafana
 ui      3002   tcp  mgmt  Langfuse
-ui      3003   tcp  mgmt  OpenHands
+# ui      3003   tcp  mgmt  OpenHands
 ui      3010   tcp  mgmt  Dify Web
 ui      5678   tcp  mgmt  n8n
 # ui      7860   tcp  mgmt  Kohya_ss
@@ -121,7 +121,7 @@ data    9000   tcp  mgmt  MinIO S3 API
 # mon     9091   tcp  mgmt  Prometheus
 
 # --- OFF: loopback-only since #257 (127.0.0.1 bind, so a LAN allow rule is dead) -
-# Kohya, ComfyUI, Unsloth, InvokeAI, Piper, Rembg, Qdrant and Prometheus are
+# OpenHands, Kohya, ComfyUI, Unsloth, InvokeAI, Piper, Rembg, Qdrant and Prometheus are
 # reached through Caddy (https://<name>.ai.local) or from the host itself.
 # The "# ui/api/data/mon" lines above with those names are kept only as a record.
 
