@@ -32,6 +32,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- A first-time deploy served no UI on :8800: `deploy-phase06.sh` built the loadout-manager image, which copies `loadout-manager/static/` (the UI build, not in git), without building the UI. Phase 06 now runs `deploy-ui.sh --build-only` first and stops before building an image when the build fails or leaves no `index.html`. It also waits up to 60 s for `/health` instead of a fixed 5 s, checks that `/` serves the UI, and its example activation names a profile that exists (`inference-4gpu`) (#280).
 - Resources > Vectors showed "No vector collections" for a working Qdrant: `GET /api/vectors/collections` returned Qdrant's raw `{result: {collections: [{name}]}}` while the tab read `collections` with counts. It now returns `{"collections": [{name, count, dimension}]}` (points and vector size from each collection's info, `null` when that cannot be read, shown as a dash; Qdrant has no cheap disk size, so that column is gone).
 - Resources tabs show the error when their request fails (Models, Vectors, Storage summary, backup history) instead of an empty list. Datasets and Checkpoints say "listing is not available yet" (the backend has no route for them, UI-1) and no longer request `/api/storage/buckets/{training,checkpoints}`.
 - Resources > Storage "Backup Management > Schedule" was an editable box prefilled with an invented `0 6 * * *`; it now shows the real schedule from `GET /api/backup/config` (the systemd timer), "Not installed", or "Unknown", read-only.
