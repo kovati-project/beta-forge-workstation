@@ -147,3 +147,33 @@
   color: var(--text);
   overflow-wrap: anywhere;
 }
+
+.la-header-actions { align-items: center; flex-shrink: 0; }
+
+.la-picker { max-width: 140px; font-size: 10px; }
+
+.la-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.la-form label,
+.la-settings > label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--text2);
+}
+
+.la-form label.la-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.la-hosted-note {
+  border-left: 2px solid var(--amber);
+  padding-left: 6px;
+}
