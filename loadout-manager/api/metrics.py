@@ -18,6 +18,11 @@ from .gpu import read_gpu_telemetry
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+# Prime psutil's CPU counters once at import, so the first /metrics/system
+# request (interval=None, usage since the last call) reports a real value
+# instead of 0.0. Each later request reports usage since the previous one.
+psutil.cpu_percent(percpu=True)
+
 
 def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
     """Read NVML via the shared reader (api/gpu.py). Returns ({gpu_index: metrics}, error).
@@ -98,9 +103,11 @@ async def get_system_metrics() -> Dict:
 
     vram_used_gb = _nvml_gpu_vram_used_gb()
 
-    # One sampling window for both numbers; the overall load is the mean of the
-    # cores (the same value psutil.cpu_percent() gives).
-    cores = [round(c, 1) for c in psutil.cpu_percent(interval=0.2, percpu=True)]
+    # No sampling window: interval=None reports usage since the last call (the
+    # counters were primed at import), so the async handler never stalls the
+    # event loop. The overall load is the mean of the cores (the value
+    # psutil.cpu_percent() gives).
+    cores = [round(c, 1) for c in psutil.cpu_percent(interval=None, percpu=True)]
     cpu_load = round(sum(cores) / len(cores), 1) if cores else None
 
     return {

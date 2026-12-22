@@ -19,6 +19,7 @@ const initialState = {
   servicesError: null,       // string | null — why the last GET /api/services failed (cleared by the next good poll)
   statusError: null,         // string | null — why the last GET /status failed (cleared by the next good poll)
   alertCount: 0,             // int — drives Monitor badge
+  alerts: null,              // { active: [...], available } — firing alerts from /api/alerts; null until the first poll
   systemMode: 'workstation', // 'workstation' | 'appliance'
 };
 
@@ -108,6 +109,12 @@ export function appReducer(state, action) {
         alertCount: action.payload,
       };
     }
+    case 'SET_ALERTS': {
+      return {
+        ...state,
+        alerts: action.payload,
+      };
+    }
     case 'SET_SYSTEM_MODE': {
       return {
         ...state,
@@ -149,6 +156,10 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SET_ALERT_COUNT', payload: count });
   }, []);
 
+  const setAlerts = useCallback((alerts) => {
+    dispatch({ type: 'SET_ALERTS', payload: alerts });
+  }, []);
+
   const setSystemMode = useCallback((mode) => {
     dispatch({ type: 'SET_SYSTEM_MODE', payload: mode });
   }, []);
@@ -169,6 +180,7 @@ export function AppProvider({ children }) {
     setServicesError,
     setStatusError,
     setAlertCount,
+    setAlerts,
     setSystemMode,
     setLastSwitched,
     startSwitch,

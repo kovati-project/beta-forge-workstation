@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Panel } from '../components/Panel';
@@ -12,7 +12,6 @@ import { LogViewerSection } from '../components/LogViewerSection';
 import { MonitorTiles } from '../components/MonitorTiles';
 import { ResourceHistory } from '../components/ResourceHistory';
 import { useMonitorLive } from '../hooks/useMonitorLive';
-import { getAlerts } from '../utils/monitorAPI';
 import {
   MONITOR_TABS,
   loadRange,
@@ -21,8 +20,6 @@ import {
   tabPath,
 } from '../utils/historyChart';
 import './Monitor.css';
-
-const ALERT_POLL_MS = 30000;
 
 function Overview({ alerts }) {
   const live = useMonitorLive();
@@ -55,22 +52,9 @@ function Overview({ alerts }) {
 export function Monitor() {
   const { state } = useApp();
   const { tab: tabParam } = useParams();
-  const [alerts, setAlerts] = useState(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadAlerts = async () => {
-      const data = await getAlerts();
-      if (cancelled) return;
-      setAlerts({ active: data.active || [], available: data.available !== false });
-    };
-    loadAlerts();
-    const interval = setInterval(loadAlerts, ALERT_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, []);
+  // The app-wide poller (useAlerts, mounted in Shell) keeps these fresh; the
+  // page just reads them — no second /api/alerts timer of its own.
+  const alerts = state.alerts;
 
   const tab = tabFromParam(tabParam);
   if (tab === null) return <Navigate to={tabPath('overview')} replace />;
