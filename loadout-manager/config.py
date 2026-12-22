@@ -233,6 +233,13 @@ MANAGED_SECRETS = {
                   "Edit docker/.env by hand if you really must (existing keys are re-hashed on next use)."},
     "WEBUI_SECRET_KEY": {
         "db_roles": [], "recreate": [("compose.webui.yml", "open-webui")], "rotate": None},
+    "WEBUI_ADMIN_PASSWORD": {
+        # Initial password of the admin Open WebUI creates at start while it has no users
+        # (#245). Ignored once any user exists, so rotating it would only make docker/.env
+        # disagree with the real password.
+        "db_roles": [], "recreate": [],
+        "rotate": "Open WebUI uses this only to create the first admin; change the password "
+                  "in Open WebUI (Settings > Account) instead."},
     "MCP_AUTH_TOKEN": {
         # Bearer token for the four MCP servers (#138, #164). loadout-manager
         # reads it from the mounted docker/.env on every probe, so it is not a
