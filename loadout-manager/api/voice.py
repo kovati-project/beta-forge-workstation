@@ -220,9 +220,11 @@ async def list_models():
 #   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
 #      degraded.
 #   2. A real transcription of 0.5 s of silence only when /api/ps shows a model
-#      already loaded (the probe adds no load), and at most once per
-#      PROBE_TTL_SECONDS. That is longer than the model TTL, so the probe alone
-#      cannot keep the model resident.
+#      already loaded (the probe adds no load). After a success it runs at most
+#      once per PROBE_TTL_SECONDS, longer than the model TTL, so a healthy probe
+#      alone cannot keep the model resident. After a failed or undecided probe it
+#      retries every PROBE_RETRY_SECONDS (shorter than the model TTL), so while a
+#      loaded model keeps failing the probe may keep it resident until it recovers.
 #   3. Real /voice/transcribe outcomes count as probes: a success proves health
 #      and a CUDA/model-load failure marks degraded, with nothing loaded by us.
 #   4. Model not loaded and no recent outcome: healthy-idle. Whisper loads on
