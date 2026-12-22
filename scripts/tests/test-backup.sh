@@ -241,7 +241,7 @@ STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="postgres authentik-postgres" run_ba
 check "exits 0" [ "$RC" -eq 0 ]
 check "says Backup Complete" grep -q "Backup Complete" <<<"$OUT"
 check "has a manifest without FAILED" bash -c '[ -f "$1" ] && ! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
-check "archived all 10 sources" [ "$(find "$RUN" -name '*.gz' | wc -l)" -eq 10 ]
+check "archived all 9 sources (prometheus skipped by default)" [ "$(find "$RUN" -name '*.gz' | wc -l)" -eq 9 ]
 check "manifest does not list itself" bash -c '! grep -q "  MANIFEST.txt" "$1"' _ "$RUN/MANIFEST.txt"
 
 echo "backup.sh: Dify database gets a logical dump"
@@ -270,7 +270,7 @@ check "passes the invoker's uid and gid" \
 check "still reads sources as root (no --user)" \
     bash -c '! grep -qE -- "(--user|-u )" "$1"' _ "$WORK/docker-run$N.log"
 check "chowns every container archive to uid:gid" \
-    bash -c '[ "$(grep -c "^$1:$2 /" "$3")" -eq 8 ]' _ "$(id -u)" "$(id -g)" "$WORK/chown$N.log"
+    bash -c '[ "$(grep -c "^$1:$2 /" "$3")" -eq 7 ]' _ "$(id -u)" "$(id -g)" "$WORK/chown$N.log"
 check "chown targets the run directory" grep -q " $RUN/qdrant.tar.gz\$" "$WORK/chown$N.log"
 check "archives are mode 600 despite the container umask" \
     bash -c '[ -z "$(find "$1" -name "*.tar.gz" ! -perm 600)" ]' _ "$RUN"
@@ -338,7 +338,7 @@ check "manifest FAILED lists exactly the four core sources" \
     [ "$(manifest_failed | sort | tr '\n' ' ')" = "label-studio open-webui postgres qdrant " ]
 check "no nothing-backed-up marker (the real cause is listed)" bash -c '! grep -qx "nothing-backed-up" "$1"' _ "$RUN/MANIFEST.txt"
 check "optional volumes are SKIPPED, not FAILED" \
-    bash -c 'grep -q "^SKIPPED grafana: volume not found" "$1" && grep -q "^SKIPPED prometheus: volume not found" "$1" && grep -q "^SKIPPED dify-db: volume not found" "$1" && grep -q "^SKIPPED dify-storage: volume not found" "$1"' _ "$RUN/MANIFEST.txt"
+    bash -c 'grep -q "^SKIPPED grafana: volume not found" "$1" && grep -q "^SKIPPED prometheus: not archived by default" "$1" && grep -q "^SKIPPED dify-db: volume not found" "$1" && grep -q "^SKIPPED dify-storage: volume not found" "$1"' _ "$RUN/MANIFEST.txt"
 check "retention is skipped for a failed run" [ -e "$ROOT/20200101-000000" ]
 
 echo "backup.sh: one core volume absent, the rest present -> only that one FAILED"
@@ -405,8 +405,25 @@ stamp
 STUB_VOLUMES="$CORE_VOLUMES" run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
-check "grafana, prometheus, dify are SKIPPED" \
-    bash -c '[ "$(grep -c "^SKIPPED \(grafana\|prometheus\|dify-db\|dify-storage\): volume not found" "$1")" = 4 ]' _ "$RUN/MANIFEST.txt"
+check "grafana and dify are SKIPPED" \
+    bash -c '[ "$(grep -c "^SKIPPED \(grafana\|dify-db\|dify-storage\): volume not found" "$1")" = 3 ]' _ "$RUN/MANIFEST.txt"
+check "prometheus is SKIPPED because it is off by default" grep -q "^SKIPPED prometheus: not archived by default" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: Prometheus TSDB is skipped by default, included with BACKUP_PROMETHEUS=1"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no prometheus archive although the volume exists" [ ! -e "$RUN/prometheus.tar.gz" ]
+check "manifest records the skip with the reason" grep -q "^SKIPPED prometheus: not archived by default (set BACKUP_PROMETHEUS=1)" "$RUN/MANIFEST.txt"
+check "log says so and why" bash -c 'grep -q "Skipping the Prometheus TSDB" <<<"$1" && grep -q "crash-consistent" <<<"$1" && grep -q "BACKUP_PROMETHEUS=1" <<<"$1"' _ "$OUT"
+check "grafana is still archived" [ -f "$RUN/grafana.tar.gz" ]
+new_env
+stamp
+BACKUP_PROMETHEUS=1 STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "prometheus archive is written" [ -f "$RUN/prometheus.tar.gz" ]
+check "manifest no longer skips prometheus" bash -c '! grep -q "^SKIPPED prometheus:" "$1"' _ "$RUN/MANIFEST.txt"
 
 echo "backup.sh: unexpected abort mid-run (set -e)"
 new_env

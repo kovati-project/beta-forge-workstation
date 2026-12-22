@@ -233,13 +233,16 @@ steps, roles and CSRF rules.
 ```bash
 bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
 bash scripts/backup.sh configs     # configs only (fast)
+BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
 ```
 
 Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
 
-Optional sources that are not present (Dify when it is not deployed, Prometheus and Grafana data,
-the service directories under `/data`) are listed as `SKIPPED` in the run's `MANIFEST.txt`; a skip
-never fails the run. The four core Docker volumes (`open-webui-data`, `label-studio-data`,
+The Prometheus TSDB is not archived by default — it is the bulk of every nightly backup and a tar
+of a live TSDB is not crash-consistent; `BACKUP_PROMETHEUS=1` archives it anyway. Optional
+sources that are not present (Dify when it is not deployed, Grafana data, the service directories
+under `/data`) are listed as `SKIPPED` in the run's `MANIFEST.txt`; a skip never fails the run.
+The four core Docker volumes (`open-webui-data`, `label-studio-data`,
 `postgres-data`, `qdrant-data`) are different: if one does not exist (renamed, removed) while its
 service is deployed (a container named `open-webui`, `label-studio`, `postgres` or `qdrant` exists,
 in any state) the run is marked FAILED, retention is skipped and the log names the volume. If no such

@@ -370,3 +370,21 @@ def test_system_metrics_carry_per_core_load(lm, monkeypatch):
     body = lm.client.get("/api/metrics/system").json()
     assert body["cpu_cores"] == [10.0, 30.0, 50.0, 90.0]
     assert body["cpu_load_pct"] == 45.0
+
+
+def test_system_metrics_sample_cpu_without_blocking(lm, monkeypatch):
+    # interval=None is what keeps the async handler off a 200 ms sleep; the
+    # counters were primed at import, so the first request still gets a real
+    # value.
+    from api import metrics
+    intervals = []
+
+    def fake_cpu_percent(interval=None, percpu=False):
+        intervals.append(interval)
+        return [10.04, 30.0, 50.0, 90.0] if percpu else 0.0
+
+    monkeypatch.setattr(metrics.psutil, "cpu_percent", fake_cpu_percent)
+    body = lm.client.get("/api/metrics/system").json()
+    assert intervals == [None]                     # sampled once, never with a blocking interval
+    assert body["cpu_cores"] == [10.0, 30.0, 50.0, 90.0]
+    assert body["cpu_load_pct"] == 45.0
