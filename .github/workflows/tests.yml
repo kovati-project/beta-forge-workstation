@@ -44,6 +44,8 @@ jobs:
       # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
       # update-system advice, runbook step 6.
       - run: bash scripts/tests/test-script-defects.sh
+      # #277: deploy-all.sh phase arguments (08/09 are decimal; bad values refused).
+      - run: bash scripts/tests/test-deploy-all-args.sh
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
       # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh
