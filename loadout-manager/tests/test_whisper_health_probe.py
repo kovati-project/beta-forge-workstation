@@ -77,7 +77,7 @@ def test_failing_transcription_is_degraded(lm, svc, probe):
     probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="CUDA failed with error out of memory")
     body = _whisper(svc)
     assert body["status"] == "degraded"
-    assert "HTTP 500" in body["status_detail"] and "out of memory" in body["status_detail"]
+    assert "HTTP 500" in body["status_detail"] and "out of memory" not in body["status_detail"]
 
 
 def test_unreachable_whisper_is_degraded(lm, svc, probe):
@@ -173,7 +173,7 @@ def test_real_cuda_failure_marks_degraded_without_loading(lm, svc, probe):
     probe.routes["/api/ps"] = IDLE
     probe.voice.record_transcription(False, "RuntimeError: CUDA failed with error out of memory")
     body = _whisper(svc)
-    assert body["status"] == "degraded" and "out of memory" in body["status_detail"]
+    assert body["status"] == "degraded" and "GPU or model fault" in body["status_detail"]
     assert probe.posts() == []
 
 
@@ -297,7 +297,7 @@ def test_probe_bug_is_contained(probe, monkeypatch):
 
     monkeypatch.setattr(probe.voice, "_check", boom)
     ok, detail = asyncio.run(probe.voice.probe_whisper())
-    assert ok is None and "bug" in detail
+    assert ok is None and detail == "whisper probe error"
 
 
 # -- not in the active loadout (#250) ----------------------------------------

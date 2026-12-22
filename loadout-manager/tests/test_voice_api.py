@@ -74,7 +74,7 @@ def test_transcribe_upstream_error_is_502(api, upstream):
     r = api.client.post("/api/voice/transcribe",
                         files={"file": ("clip.wav", WAV, "audio/wav")})
     assert r.status_code == 502
-    assert "cuda oom" in r.json()["detail"]
+    assert r.json()["detail"] == "Whisper returned HTTP 500"  # body is logged, not returned (#317)
 
 
 def test_synthesize_accepts_ui_json_body_and_calls_openai_speech(api, upstream):
