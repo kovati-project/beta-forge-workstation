@@ -269,6 +269,10 @@ webui.ai.local {
 # traversal into /console, an encoded slash) can ride the exemption. Dify's service API
 # paths are plain. loadout-manager/tests/test_caddy_dify_routes.py runs this block.
 #
+# /e/, /triggers and /mcp (plugin endpoints, webhook triggers, Dify's MCP server) are called
+# by external systems with neither a session nor a Bearer key; they skip forward auth on the
+# same plain-path condition and the secret in their URL is checked by Dify (see the block).
+#
 # forward_auth is inside each handle, not above them: a site-level one runs before any
 # handle (directive order) and would gate the exempt route too.
 dify.ai.local {
@@ -281,6 +285,35 @@ dify.ai.local {
 	}
 	handle @dify_service_api {
 		# not from Authentik on this route: nothing downstream may take a client's word for it
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy dify-api:5001
+	}
+
+	# Called by external systems that have no Authentik session and send no Dify
+	# Bearer key either, so these three do not take the /v1 Bearer condition, only the
+	# same plain-path check on the request as sent. Dify's own nginx (1.20.0,
+	# docker/nginx/conf.d/default.conf.template) routes /e/ to the plugin daemon and
+	# /triggers and /mcp to dify-api. What guards each is in the URL itself:
+	#   /e/<hook id>/...             plugin endpoint; the unguessable hook id is the secret
+	#   /triggers/(webhook|plugin)/<id>  webhook trigger; same
+	#   /mcp/server/<code>/mcp       Dify MCP server; server code (+ app key) is checked by Dify
+	@dify_plugin_endpoint {
+		expression `{http.request.orig_uri}.matches(r"^/e(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)+/?([?].*)?$")`
+	}
+	handle @dify_plugin_endpoint {
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy dify-plugin-daemon:5002 {
+			# as in Dify's nginx: the plugin builds its callback URL from this header
+			header_up Dify-Hook-Url {scheme}://{host}{uri}
+		}
+	}
+
+	@dify_hooks expression `{http.request.orig_uri}.matches(r"^/(triggers|mcp)(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)*/?([?].*)?$")`
+	handle @dify_hooks {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
