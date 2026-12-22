@@ -287,7 +287,9 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert "import authentik_forward_auth" in _block(DIFY, "\thandle")
     assert not re.search(r"^\timport authentik_forward_auth", DIFY, re.M)
     assert DIFY.index("handle @dify_service_api") < DIFY.index("handle @dify_api")
-    assert DIFY.count("reverse_proxy dify-api:5001") == 2 and "dify-web:3000" in DIFY
+    # service API bypass, /triggers+/mcp bypass, gated api; /e/ goes to the plugin daemon; web app last
+    assert DIFY.count("reverse_proxy dify-api:5001") == 3 and "dify-web:3000" in DIFY
+    assert "reverse_proxy dify-plugin-daemon:5002" in DIFY
 
 
 # ── n8n: the one root-absolute URL in its page, /rest/sentry.js ───────────────
