@@ -1,12 +1,26 @@
-"""Loadout assistant: an LLM, reached over any OpenAI-compatible API, that can
-read, create and edit custom loadouts, and activate or stop loadouts when doing
-so cannot take down the model it runs on.
+"""Loadout assistant: an LLM that can read, create and edit custom loadouts, and
+activate or stop loadouts when doing so cannot take down the model it runs on.
 
 Backend
-  Any OpenAI-compatible /v1 endpoint: the local vLLM servers (the default is
-  vllm-4gpu), another box on the LAN, or a hosted provider. Settings persist in
-  /data/loadout-manager/assistant.json (LOADOUT_ASSISTANT_CONFIG_PATH, mode
-  0600 because it may hold an API key). The key is never returned by the API.
+  Three providers, chosen per saved config:
+    openai     any OpenAI-compatible /v1 endpoint: the local vLLM servers (the
+               default is vllm-4gpu), another box on the LAN, or a hosted one
+    anthropic  the Anthropic Messages API (x-api-key)
+    bedrock    Amazon Bedrock's Converse API, with a Bedrock API key or the AWS
+               credential chain (boto3, SigV4); the endpoint is derived from a
+               validated region and cannot be a free URL
+  The tool loop speaks one canonical (OpenAI-shaped) conversation; anthropic and
+  bedrock are adapters in assistant_providers.py that translate it.
+
+  Several named configs are saved, one active (see "Saved configs" below).
+  They persist in /data/loadout-manager/assistant.json
+  (LOADOUT_ASSISTANT_CONFIG_PATH, mode 0600 because it may hold API keys). A key
+  is never returned by the API, and is only ever sent to the endpoint it was
+  saved for.
+
+  A hosted provider (anthropic, bedrock) receives the conversation and the
+  results of the tools: loadout names, descriptions, services, GPU status.
+  Never secrets or logs.
 
 Scope (deliberately narrow until this has had some use)
   Tools: list_loadouts, get_status, create_loadout, update_loadout,
@@ -29,7 +43,8 @@ Self-protection
   compose.inference.yml), any switch would kill the assistant mid-conversation.
   resolve_self() works out which managed service, if any, serves the configured
   base_url; while there is one, activate_loadout and stop_loadouts are refused.
-  `runs_on` overrides the detection ("external" or a service name).
+  `runs_on` overrides the detection ("external" or a service name). A hosted
+  provider is never a managed service, so switch proposals stay available.
 
 The main app passes an `ops` object holding the real operations, so this module
 does not import main and the tool loop can be tested with fakes.
@@ -43,6 +58,7 @@ import os
 import re
 import secrets
 import socket
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -55,12 +71,16 @@ try:
 except ImportError:
     from ..config import VLLM_URLS
 
+from . import assistant_providers as providers
+from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
+
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(os.environ.get("LOADOUT_ASSISTANT_CONFIG_PATH",
                                   "/data/loadout-manager/assistant.json"))
 
-DEFAULTS = {
+DEFAULTS = {          # the OpenAI-compatible provider's defaults
+    "provider": "openai",
     "base_url": os.environ.get("LOADOUT_ASSISTANT_BASE_URL",
                                VLLM_URLS["vllm-4gpu"] + "/v1"),
     "model": os.environ.get("LOADOUT_ASSISTANT_MODEL", ""),
@@ -68,6 +88,16 @@ DEFAULTS = {
     "runs_on": "auto",
     "timeout_s": 120,
 }
+PROVIDERS = ("openai", "anthropic", "bedrock")
+HOSTED = ("anthropic", "bedrock")
+BEDROCK_AUTH = ("aws", "api_key")
+DEFAULT_NAME = "default"
+STORE_VERSION = 2
+MAX_CONFIGS = 20
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+COMMON_FIELDS = ("provider", "model", "api_key", "runs_on", "timeout_s")
+PROVIDER_FIELDS = {"openai": ("base_url",), "anthropic": ("base_url",),
+                   "bedrock": ("region", "auth")}
 PROPOSAL_TTL_S = 600
 MAX_PROPOSALS = 20
 MAX_STEPS = 8
@@ -76,10 +106,6 @@ MAX_MESSAGE_CHARS = 8000
 
 # Hosts that mean "this workstation" as seen from the loadout-manager container.
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}
-
-
-class AssistantUnavailable(RuntimeError):
-    """The model server could not be reached or returned an unusable reply."""
 
 
 class ToolRefused(RuntimeError):
@@ -210,43 +236,195 @@ async def acheck_target(url: str) -> None:
     await asyncio.to_thread(check_target, url)
 
 
-def load_config(path: Optional[Path] = None) -> Dict:
-    path = path or CONFIG_PATH
-    cfg = dict(DEFAULTS)
-    try:
-        if path.exists():
-            saved = json.loads(path.read_text())
-            if isinstance(saved, dict):
-                cfg.update({k: v for k, v in saved.items() if k in DEFAULTS})
-    except Exception as e:
-        logger.warning(f"Ignoring unreadable assistant config {path}: {e}")
+# ── Saved configs ────────────────────────────────────────────────────────────
+#
+# assistant.json holds several named configs, one active:
+#   {"version": 2, "active": "claude", "configs": {"local": {...}, "claude": {...}}}
+# A file from before this (one flat config) is read as a config named "default"
+# and rewritten in the new shape on first read. Every config has `provider`
+# ("openai" | "anthropic" | "bedrock") and the fields that provider uses.
+
+class UnknownConfig(LookupError):
+    """No saved config has that name."""
+
+
+class ConfigConflict(RuntimeError):
+    """The request is valid but conflicts with the saved configs (HTTP 409)."""
+
+
+_store_lock = threading.RLock()
+
+
+def default_config(provider: str = "openai") -> Dict:
+    cfg: Dict[str, Any] = {"provider": provider, "model": "", "api_key": "",
+                           "runs_on": "auto", "timeout_s": 120}
+    if provider == "openai":
+        cfg.update(base_url=DEFAULTS["base_url"], model=DEFAULTS["model"])
+    elif provider == "anthropic":
+        cfg["base_url"] = providers.ANTHROPIC_DEFAULT_URL
+    elif provider == "bedrock":
+        cfg.update(region="", auth="aws")
     return cfg
 
 
-def save_config(update: Dict, valid_services: List[str],
-                path: Optional[Path] = None) -> Dict:
-    """Merge `update` into the stored config. api_key: omitted = keep (unless
-    base_url changes, which clears it), "" = clear. Raises ValueError on a bad value."""
+def _clean_stored(raw: Dict) -> Dict:
+    """A config as read from disk: known fields of its provider, defaults for the rest."""
+    provider = raw.get("provider") if raw.get("provider") in PROVIDERS else "openai"
+    cfg = default_config(provider)
+    allowed = set(COMMON_FIELDS) | set(PROVIDER_FIELDS[provider])
+    cfg.update({k: v for k, v in raw.items() if k in allowed})
+    return cfg
+
+
+def _read_store(path: Path):
+    """(store, migrated). An unreadable or missing file is the default store."""
+    store = {"version": STORE_VERSION, "active": DEFAULT_NAME,
+             "configs": {DEFAULT_NAME: default_config()}}
+    try:
+        if not path.exists():
+            return store, False
+        saved = json.loads(path.read_text())
+    except Exception as e:
+        logger.warning(f"Ignoring unreadable assistant config {path}: {e}")
+        return store, False
+    if not isinstance(saved, dict):
+        return store, False
+    if isinstance(saved.get("configs"), dict):
+        configs = {n: _clean_stored(c) for n, c in saved["configs"].items()
+                   if isinstance(n, str) and NAME_RE.fullmatch(n) and isinstance(c, dict)}
+        if not configs:
+            return store, False
+        active = saved.get("active")
+        if active not in configs:
+            active = DEFAULT_NAME if DEFAULT_NAME in configs else sorted(configs)[0]
+        return {"version": STORE_VERSION, "active": active, "configs": configs}, False
+    # Pre-#249 file: one flat OpenAI-compatible config.
+    store["configs"] = {DEFAULT_NAME: _clean_stored(saved)}
+    return store, True
+
+
+def _write_store(store: Dict, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(store, f, indent=2)
+    os.replace(tmp, path)
+
+
+def load_store(path: Optional[Path] = None) -> Dict:
+    """{"active": name, "configs": {name: cfg}}, migrating an old file in place."""
     path = path or CONFIG_PATH
-    cfg = load_config(path)
-    unknown = set(update) - set(DEFAULTS)
+    with _store_lock:
+        store, migrated = _read_store(path)
+        if migrated:
+            try:
+                _write_store(store, path)
+                logger.info(f"Migrated {path} to saved configs (config '{DEFAULT_NAME}')")
+            except OSError as e:
+                logger.warning(f"Could not rewrite {path} after migration: {e}")
+        return store
+
+
+def load_config(path: Optional[Path] = None, name: Optional[str] = None) -> Dict:
+    """A saved config (the active one by default), with its `name` and its api_key."""
+    store = load_store(path)
+    name = name or store["active"]
+    if name not in store["configs"]:
+        raise UnknownConfig(f"No saved config named '{name}'")
+    return {"name": name, **store["configs"][name]}
+
+
+def _endpoint_id(cfg: Dict):
+    """What a stored key is bound to: it is only ever sent to this."""
+    if cfg.get("provider") == "bedrock":
+        return ("bedrock", cfg.get("region"), cfg.get("auth"))
+    return (cfg.get("provider"), cfg.get("base_url"))
+
+
+def describe_endpoint(cfg: Dict) -> str:
+    if cfg.get("provider") == "bedrock":
+        try:
+            return providers.bedrock_host(cfg.get("region"))
+        except ValueError:
+            return ""
+    return cfg.get("base_url") or ""
+
+
+def normalize_anthropic_url(url: Any) -> str:
+    """https://host[/prefix] without a trailing /v1 (the adapter adds /v1/...).
+    Plain http is accepted only for hosts that are this machine, a LAN or a
+    single-label container name: the key travels in the clear."""
+    if not isinstance(url, str):
+        raise ValueError("base_url must be a string")
+    url = url.strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("base_url must be an http(s) URL, e.g. https://api.anthropic.com")
+    if parsed.scheme == "http" and not _is_private_host(parsed.hostname):
+        raise ValueError("base_url must be https unless the host is local or on your LAN")
+    if parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise ValueError("base_url must not contain credentials, a query or a fragment")
+    return url[:-3] if url.endswith("/v1") else url
+
+
+def _is_private_host(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    if host in _LOCAL_HOSTS or "." not in host or host.endswith((".local", ".lan", ".internal")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback
+
+
+def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
+    """`base` with `update` applied and validated; raises ValueError. Does not
+    save. This is the one place the rules live: saving, creating and testing
+    an unsaved form all go through it.
+
+    api_key: omitted = keep, "" = clear. A key belongs to the endpoint it was
+    saved for, so changing the provider, base_url, region or Bedrock auth drops
+    it unless the same update brings a new one."""
+    if not isinstance(update, dict):
+        raise ValueError("the body must be a JSON object")
+    provider = update.get("provider", base.get("provider", "openai"))
+    if provider not in PROVIDERS:
+        raise ValueError(f"provider must be one of {', '.join(PROVIDERS)}")
+    if provider != base.get("provider"):
+        cfg = default_config(provider)
+        cfg["runs_on"], cfg["timeout_s"] = base.get("runs_on", "auto"), base.get("timeout_s", 120)
+    else:
+        cfg = {k: v for k, v in base.items() if k != "name"}
+    unknown = set(update) - set(COMMON_FIELDS) - set(PROVIDER_FIELDS[provider])
     if unknown:
-        raise ValueError(f"unknown setting(s) {sorted(unknown)}")
+        raise ValueError(f"unknown setting(s) {sorted(unknown)} for provider '{provider}'")
+    cfg["provider"] = provider
+
     if "base_url" in update:
-        new_url = normalize_base_url(update["base_url"])
-        if new_url != cfg["base_url"] and update.get("api_key") is None:
-            # A key belongs to the server it was saved for. Pointing the
-            # assistant somewhere else must not carry the old bearer token along.
-            cfg["api_key"] = ""
-        cfg["base_url"] = new_url
+        if provider == "anthropic":
+            cfg["base_url"] = normalize_anthropic_url(update["base_url"])
+        else:
+            cfg["base_url"] = normalize_base_url(update["base_url"])
+        check_target(cfg["base_url"])               # blocking DNS; callers are threads
+    if "region" in update:
+        cfg["region"] = providers.validate_region(update["region"])
+    if "auth" in update:
+        if update["auth"] not in BEDROCK_AUTH:
+            raise ValueError(f"auth must be one of {', '.join(BEDROCK_AUTH)}")
+        cfg["auth"] = update["auth"]
     if "model" in update:
         if not isinstance(update["model"], str) or len(update["model"]) > 200:
             raise ValueError("model must be a string (empty = the server's first model)")
         cfg["model"] = update["model"].strip()
+    if provider == "bedrock" and cfg["model"]:
+        providers.validate_bedrock_model(cfg["model"])
     if "api_key" in update and update["api_key"] is not None:
-        if not isinstance(update["api_key"], str):
-            raise ValueError("api_key must be a string")
-        cfg["api_key"] = update["api_key"].strip()
+        key = update["api_key"]
+        if not isinstance(key, str) or len(key) > 4096 or re.search(r"[\x00-\x1f\x7f]", key):
+            raise ValueError("api_key must be a single-line string")
+        cfg["api_key"] = key.strip()
     if "runs_on" in update:
         if update["runs_on"] not in ["auto", "external", *valid_services]:
             raise ValueError("runs_on must be 'auto', 'external' or a managed service name")
@@ -256,19 +434,98 @@ def save_config(update: Dict, valid_services: List[str],
         if isinstance(t, bool) or not isinstance(t, (int, float)) or not 5 <= t <= 600:
             raise ValueError("timeout_s must be between 5 and 600")
         cfg["timeout_s"] = t
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(cfg, f, indent=2)
-    os.replace(tmp, path)
+
+    if provider == "bedrock":
+        if not cfg.get("region"):
+            raise ValueError("region is required for Bedrock (for example us-east-1)")
+        if cfg["auth"] == "aws":
+            if update.get("api_key"):
+                raise ValueError("api_key is only used with auth 'api_key'; 'aws' uses the "
+                                 "AWS credential chain")
+            cfg["api_key"] = ""
+    if _endpoint_id(cfg) != _endpoint_id(base) and update.get("api_key") is None:
+        cfg["api_key"] = ""
     return cfg
 
 
+def build_candidate(update: Any, valid_services: List[str], name: Optional[str] = None,
+                    path: Optional[Path] = None) -> Dict:
+    """The named (default: active) config with `update` applied, unsaved: what a
+    Test button on an edited form should try. Same validation as saving."""
+    return {"name": name or "", **_merge(load_config(path, name), update, valid_services)}
+
+
+def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = None,
+                name: Optional[str] = None) -> Dict:
+    """Apply `update` to a saved config (default: the active one) and store it."""
+    path = path or CONFIG_PATH
+    current = load_config(path, name)
+    merged = _merge(current, update, valid_services)
+    with _store_lock:
+        store = load_store(path)
+        if current["name"] not in store["configs"]:
+            raise UnknownConfig(f"No saved config named '{current['name']}'")
+        store["configs"][current["name"]] = merged
+        _write_store(store, path)
+    return {"name": current["name"], **merged}
+
+
+def create_config(name: Any, update: Dict, valid_services: List[str],
+                  path: Optional[Path] = None, activate: bool = False) -> Dict:
+    path = path or CONFIG_PATH
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        raise ValueError("name must be 1-40 characters: lowercase letters, digits, '.', '_' "
+                         "or '-', starting with a letter or digit")
+    merged = _merge(default_config("openai"), update, valid_services)
+    with _store_lock:
+        store = load_store(path)
+        if name in store["configs"]:
+            raise ConfigConflict(f"A config named '{name}' already exists")
+        if len(store["configs"]) >= MAX_CONFIGS:
+            raise ConfigConflict(f"At most {MAX_CONFIGS} configs; delete one first")
+        store["configs"][name] = merged
+        if activate:
+            store["active"] = name
+        _write_store(store, path)
+    return {"name": name, **merged}
+
+
+def activate_config(name: str, path: Optional[Path] = None) -> Dict:
+    path = path or CONFIG_PATH
+    with _store_lock:
+        store = load_store(path)
+        if name not in store["configs"]:
+            raise UnknownConfig(f"No saved config named '{name}'")
+        store["active"] = name
+        _write_store(store, path)
+        return {"name": name, **store["configs"][name]}
+
+
+def delete_config(name: str, path: Optional[Path] = None) -> None:
+    path = path or CONFIG_PATH
+    with _store_lock:
+        store = load_store(path)
+        if name not in store["configs"]:
+            raise UnknownConfig(f"No saved config named '{name}'")
+        if name == store["active"]:
+            raise ConfigConflict(f"'{name}' is the active config; activate another one first")
+        del store["configs"][name]
+        _write_store(store, path)
+
+
 def public_config(cfg: Dict) -> Dict:
+    """For the UI: everything but the key, which is never sent back."""
     out = {k: v for k, v in cfg.items() if k != "api_key"}
     out["api_key_set"] = bool(cfg.get("api_key"))
+    out["hosted"] = cfg.get("provider", "openai") in HOSTED
+    out["endpoint"] = describe_endpoint(cfg)
     return out
+
+
+def config_summaries(path: Optional[Path] = None) -> List[Dict]:
+    store = load_store(path)
+    return [{"name": n, "active": n == store["active"], **public_config(c)}
+            for n, c in sorted(store["configs"].items())]
 
 
 # ── Which managed service is the assistant running on? ───────────────────────
@@ -277,6 +534,9 @@ def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
     """{"service": name or None, "reason": how it was decided}.
 
     `catalog` is custom_loadouts.compose_catalog() over the managed files."""
+    provider = cfg.get("provider", "openai")
+    if provider in HOSTED:
+        return {"service": None, "reason": f"{provider} is a hosted provider, not a managed service"}
     runs_on = cfg.get("runs_on", "auto")
     if runs_on == "external":
         return {"service": None, "reason": "runs_on is set to external"}
@@ -323,6 +583,13 @@ def _headers(cfg: Dict) -> Dict[str, str]:
 
 
 async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
+    """Model IDs the configured server offers (openai, anthropic)."""
+    provider = cfg.get("provider", "openai")
+    if provider == "anthropic":
+        return await providers.anthropic_list_models(cfg, timeout)
+    if provider == "bedrock":
+        raise AssistantUnavailable("Bedrock has no model list here; enter a model or "
+                                   "inference profile ID")
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.get(f"{cfg['base_url']}/models", headers=_headers(cfg))
@@ -334,6 +601,19 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
         return [m["id"] for m in r.json().get("data", []) if m.get("id")]
     except Exception:
         raise AssistantUnavailable(f"{cfg['base_url']}/models returned an unexpected body")
+
+
+async def probe(cfg: Dict) -> List[str]:
+    """What the Test button runs. openai/anthropic list their models (no tokens
+    used); Bedrock has no cheap equivalent on the runtime endpoint, so it sends
+    one short message to the configured model and returns that model."""
+    if cfg.get("provider") == "bedrock":
+        if not cfg.get("model"):
+            raise AssistantUnavailable("Enter a model or inference profile ID to test Bedrock: "
+                                       "the test sends one short message to it")
+        await _complete(cfg, [{"role": "user", "content": "Reply with the single word: ok"}], [])
+        return [cfg["model"]]
+    return await list_models(cfg)
 
 
 async def discover_local(timeout: float = 2.0) -> List[Dict]:
@@ -356,6 +636,12 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
 
 
 async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
+    """One model turn: the canonical messages in, one canonical assistant message out."""
+    provider = cfg.get("provider", "openai")
+    if provider == "anthropic":
+        return await providers.anthropic_complete(cfg, messages, tools)
+    if provider == "bedrock":
+        return await providers.bedrock_complete(cfg, messages, tools)
     body = {"model": cfg["model"], "messages": messages, "tools": tools,
             "tool_choice": "auto", "temperature": 0.2, "max_tokens": 1500}
     try:
@@ -515,9 +801,12 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     self_info = resolve_self(cfg, catalog)
     refusal = switch_refusal(self_info, catalog)
     if not cfg.get("model"):
+        if cfg.get("provider") == "bedrock":
+            raise ValueError("This Bedrock config has no model. Enter a model or inference "
+                             "profile ID in the assistant settings.")
         models = await list_models(cfg)
         if not models:
-            raise AssistantUnavailable(f"{cfg['base_url']} serves no models")
+            raise AssistantUnavailable(f"{describe_endpoint(cfg)} serves no models")
         cfg = {**cfg, "model": models[0]}
 
     convo = [{"role": "system",
@@ -531,7 +820,8 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
         if not calls:
             return {"reply": _clean(msg.get("content")) or "(no reply)",
                     "actions": actions, "proposals": proposals,
-                    "model": cfg["model"], "self": self_info}
+                    "model": cfg["model"], "provider": cfg.get("provider", "openai"),
+                    "self": self_info}
         convo.append({"role": "assistant", "content": msg.get("content") or "",
                       "tool_calls": calls})
         for call in calls:
@@ -561,4 +851,5 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                           "content": json.dumps(result, default=str)[:12000]})
     return {"reply": "Stopped after too many steps; check the actions below.",
             "actions": actions, "proposals": proposals,
-            "model": cfg["model"], "self": self_info}
+            "model": cfg["model"], "provider": cfg.get("provider", "openai"),
+            "self": self_info}

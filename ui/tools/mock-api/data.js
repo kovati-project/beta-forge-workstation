@@ -599,11 +599,7 @@ export const voiceModels = () => ({ default: 'whisper-1', loaded: ['Systran/fast
 
 // ── loadout assistant (main.py /api/assistant/*) ────────────────────────────
 
-export const assistantConfig = () => ({
-  base_url: 'http://vllm-4gpu:8000/v1', model: 'qwen3.8-27b', api_key_set: false, runs_on: 'auto', timeout_s: 120,
-  self: { service: 'vllm-4gpu', reason: 'matches base_url' }, can_switch: true, switch_refusal: null,
-  managed_services: ['axolotl', 'comfyui', 'vllm-4gpu', 'vllm-embed', 'vllm-pair-a'],
-});
+// The saved configs and their routes are stateful: see assistant.js.
 export const assistantDiscover = () => ({
   servers: [{ service: 'vllm-4gpu', base_url: 'http://vllm-4gpu:8000/v1', reachable: true, models: ['qwen3.8-27b'] }],
 });

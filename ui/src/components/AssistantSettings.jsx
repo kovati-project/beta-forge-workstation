@@ -1,0 +1,223 @@
+import { useEffect, useState } from 'react';
+import { Btn } from './Btn';
+import {
+  createAssistantConfig,
+  deleteAssistantConfig,
+  discoverAssistantServers,
+  testAssistantConfig,
+  updateAssistantConfig,
+} from '../utils/loadoutAPI';
+import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
+
+const NEW = '__new__';
+const DEFAULT_URLS = { openai: 'http://vllm-4gpu:8000/v1', anthropic: 'https://api.anthropic.com' };
+
+function initialFields(cfg, provider) {
+  const same = cfg && cfg.provider === provider;
+  return {
+    baseUrl: same ? cfg.base_url ?? '' : DEFAULT_URLS[provider] ?? '',
+    model: same ? cfg.model ?? '' : '',
+    region: same ? cfg.region ?? '' : '',
+    auth: same ? cfg.auth ?? 'aws' : 'aws',
+    runsOn: same ? cfg.runs_on ?? 'auto' : 'auto',
+  };
+}
+
+// One config's form. `cfg` is a saved config's public form (never a key), or null
+// for a new one. Remounted (key) when another config is picked.
+function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
+  const isNew = !cfg;
+  const [name, setName] = useState('');
+  const [provider, setProvider] = useState(cfg?.provider ?? 'openai');
+  const [f, setF] = useState(() => initialFields(cfg, cfg?.provider ?? 'openai'));
+  const [apiKey, setApiKey] = useState('');
+  const [clearKey, setClearKey] = useState(false);
+  const [servers, setServers] = useState(null);
+  const [note, setNote] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
+
+  useEffect(() => {
+    if (provider !== 'openai') return;
+    discoverAssistantServers().then((r) => setServers(r.servers)).catch(() => setServers([]));
+  }, [provider]);
+
+  const pickProvider = (p) => {
+    setProvider(p);
+    setF(initialFields(cfg, p));
+    setApiKey('');
+    setClearKey(false);
+    setNote(null);
+  };
+
+  // Only the fields this provider uses. An empty key is left out (keep the stored one).
+  const payload = () => {
+    const body = { provider, model: f.model };
+    if (provider === 'bedrock') {
+      body.region = f.region;
+      body.auth = f.auth;
+    } else {
+      body.base_url = f.baseUrl;
+    }
+    if (provider === 'openai') body.runs_on = f.runsOn;
+    const usesKey = provider !== 'bedrock' || f.auth === 'api_key';
+    if (usesKey && apiKey) body.api_key = apiKey;
+    else if (usesKey && clearKey) body.api_key = '';
+    return body;
+  };
+
+  const run = async (fn) => {
+    setBusy(true);
+    try { await fn(); } catch (e) { setNote(e.message); } finally { setBusy(false); }
+  };
+
+  const test = () => run(async () => {
+    setNote('Testing…');
+    const r = await testAssistantConfig(cfg?.name ?? null, payload());
+    if (!r.ok) setNote(r.error);
+    else if (provider === 'bedrock') setNote(`OK \u2014 ${r.models[0]} answered`);
+    else setNote(`OK \u2014 models: ${r.models.join(', ') || 'none'}`);
+  });
+
+  const save = () => run(async () => {
+    if (isNew) {
+      const trimmed = name.trim();
+      onState(await createAssistantConfig({ name: trimmed, ...payload() }), trimmed);
+    } else {
+      onState(await updateAssistantConfig(cfg.name, payload()), cfg.name);
+    }
+    setApiKey('');
+    setClearKey(false);
+    setNote('Saved');
+  });
+
+  const remove = () => run(async () => {
+    onDeleted(await deleteAssistantConfig(cfg.name));
+  });
+
+  const keySet = !isNew && cfg.provider === provider && cfg.api_key_set;
+  const endpointChanged = !isNew && cfg.provider === provider && (
+    provider === 'bedrock' ? f.region !== cfg.region || f.auth !== cfg.auth : f.baseUrl !== cfg.base_url);
+  const keyLabel = provider === 'bedrock' ? 'Bedrock API key' : 'API key';
+
+  return (
+    <div className="la-form">
+      {isNew && (
+        <label>Name
+          <input aria-label="Config name" value={name} placeholder="e.g. claude, bedrock-eu"
+                 onChange={(e) => setName(e.target.value)} />
+        </label>
+      )}
+      <label>Provider
+        <select aria-label="Provider" value={provider} onChange={(e) => pickProvider(e.target.value)}>
+          {Object.entries(PROVIDER_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+
+      {provider === 'openai' && servers && servers.length > 0 && (
+        <div className="la-servers">
+          {servers.map((s) => (
+            <button key={s.service} className={`la-server ${s.reachable ? 'up' : 'down'}`}
+                    disabled={!s.reachable}
+                    onClick={() => setF((p) => ({ ...p, baseUrl: s.base_url, model: s.models[0] || '', runsOn: 'auto' }))}>
+              {s.reachable ? '●' : '○'} {s.service}
+              {s.models[0] && <span className="la-muted"> {s.models[0]}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {provider !== 'bedrock' && (
+        <label>Base URL
+          <input aria-label="Base URL" value={f.baseUrl} onChange={set('baseUrl')} />
+        </label>
+      )}
+      {provider === 'bedrock' && (
+        <>
+          <label>Region
+            <input aria-label="Region" value={f.region} placeholder="e.g. us-east-1" onChange={set('region')} />
+          </label>
+          <div className="la-muted">The endpoint is derived from the region (bedrock-runtime.&lt;region&gt;.amazonaws.com).</div>
+          <label>Authentication
+            <select aria-label="Authentication" value={f.auth} onChange={set('auth')}>
+              <option value="aws">AWS credentials (environment, ~/.aws or role; SigV4)</option>
+              <option value="api_key">Bedrock API key</option>
+            </select>
+          </label>
+        </>
+      )}
+
+      <label>
+        {provider === 'bedrock' ? 'Model or inference profile ID' : provider === 'openai' ? "Model (empty = server's first)" : 'Model (empty = first listed)'}
+        <input aria-label="Model" value={f.model} onChange={set('model')}
+               placeholder={provider === 'anthropic' ? 'e.g. claude-sonnet-5-5'
+                 : provider === 'bedrock' ? 'e.g. us.anthropic.<model>-v1:0 (required, no default)' : ''} />
+      </label>
+
+      {(provider !== 'bedrock' || f.auth === 'api_key') && (
+        <label>
+          {keyLabel} {keySet ? '(set \u2014 leave empty to keep)' : provider === 'openai' ? '(optional)' : ''}
+          <input type="password" aria-label={keyLabel} autoComplete="off" value={apiKey}
+                 onChange={(e) => setApiKey(e.target.value)} />
+        </label>
+      )}
+      {keySet && (provider !== 'bedrock' || f.auth === 'api_key') && (
+        <label className="la-check">
+          <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} />
+          Clear the stored key
+        </label>
+      )}
+      {endpointChanged && keySet && !apiKey && (
+        <div className="la-muted la-warn">
+          The stored key only goes to the endpoint it was saved for: changing it removes the key. Enter the new one to keep using this config.
+        </div>
+      )}
+
+      {provider === 'openai' && (
+        <label>
+          Runs on
+          <select aria-label="Runs on" value={f.runsOn} onChange={set('runsOn')}>
+            <option value="auto">auto-detect</option>
+            <option value="external">outside the managed stacks</option>
+            {services.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        </label>
+      )}
+      {provider !== 'openai' && <div className="la-muted la-hosted-note">{HOSTED_NOTICE}</div>}
+
+      {note && <div className="la-muted la-note" role="status">{note}</div>}
+      <div className="la-row">
+        {!isNew && canDelete && <Btn variant="gray" size="sm" onClick={remove} disabled={busy}>Delete</Btn>}
+        <Btn variant="gray" size="sm" onClick={test} disabled={busy}>Test</Btn>
+        <Btn variant="cyan" size="sm" onClick={save} disabled={busy || (isNew && !name.trim())}>
+          {isNew ? 'Create' : 'Save'}
+        </Btn>
+      </div>
+    </div>
+  );
+}
+
+// The config editor: pick a saved config (or a new one) and edit it. Activation
+// is the picker in the panel header.
+export function AssistantSettings({ config, onState }) {
+  const [picked, setPicked] = useState(config.name);
+  // A config that was deleted or renamed falls back to the active one.
+  const selected = picked === NEW || config.configs.some((c) => c.name === picked) ? picked : config.name;
+  const cfg = selected === NEW ? null : config.configs.find((c) => c.name === selected);
+  return (
+    <div className="la-settings">
+      <label>Saved config
+        <select aria-label="Edit config" value={selected} onChange={(e) => setPicked(e.target.value)}>
+          {config.configs.map((c) => (
+            <option key={c.name} value={c.name}>{c.name}{c.active ? ' (active)' : ''}</option>
+          ))}
+          <option value={NEW}>+ New config…</option>
+        </select>
+      </label>
+      <ConfigForm key={selected} cfg={cfg} services={config.managed_services}
+                  canDelete={cfg ? !cfg.active : false}
+                  onState={(state, name) => { onState(state); setPicked(name); }}
+                  onDeleted={(state) => { onState(state); setPicked(state.name); }} />
+    </div>
+  );
+}

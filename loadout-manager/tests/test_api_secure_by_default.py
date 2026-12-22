@@ -262,6 +262,10 @@ ADMIN_ONLY = [
     ("PUT", "/api/assistant/config"), ("POST", "/api/assistant/test"),
     ("POST", "/api/assistant/chat"), ("POST", "/api/assistant/confirm"),
     ("POST", "/api/assistant/dismiss"),
+    # saved configs (#249): which model the assistant uses, and its keys
+    ("POST", "/api/assistant/configs"), ("PUT", "/api/assistant/configs/x"),
+    ("DELETE", "/api/assistant/configs/x"), ("POST", "/api/assistant/configs/x/activate"),
+    ("POST", "/api/assistant/configs/x/test"),
 ]
 
 
@@ -412,6 +416,8 @@ def test_startup_hook_is_registered_and_warns(lm, access, caplog):
     ("POST", "/loadoutsx", False),
     ("PUT", "/api/assistant/config", True), ("POST", "/api/assistant/chat", True),
     ("GET", "/api/assistant/config", False), ("GET", "/api/assistant/discover", False),
+    ("POST", "/api/assistant/configs", True), ("DELETE", "/api/assistant/configs/x", True),
+    ("POST", "/api/assistant/configs/x/activate", True), ("GET", "/api/assistant/configs", False),
     # activating and stopping stay ordinary: the assistant's confirm is gated, they are not
     ("POST", "/activate/x", False), ("POST", "/stop", False),
 ])
