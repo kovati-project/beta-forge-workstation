@@ -1275,7 +1275,15 @@ class _AssistantOps:
     """The real operations behind the assistant's tools (api/assistant.py).
 
     Reads and loadout edits run directly. Activating and stopping only record a
-    proposal; POST /api/assistant/confirm runs it once the user has confirmed."""
+    proposal; POST /api/assistant/confirm runs it once the user has confirmed.
+
+    `hosted`: the model is a hosted provider (Anthropic, Bedrock), so what the
+    tools return leaves this machine. Loadout names, descriptions, services and
+    GPU numbers are the intent; a failure message can carry docker output, so
+    only its first line goes out."""
+
+    def __init__(self, hosted: bool = False):
+        self.hosted = hosted
 
     def list_loadouts(self) -> List[Dict]:
         return [{"name": n, **{k: v for k, v in p.items()
@@ -1289,11 +1297,16 @@ class _AssistantOps:
         return {
             "active_loadout": state["active_profile"],
             "switching": state["switching"],
-            "last_error": state["last_error"],
+            "last_error": self._outbound(state["last_error"]),
             "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
                       "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
             "gpu_telemetry_available": telemetry["available"],
         }
+
+    def _outbound(self, text: Optional[str]) -> Optional[str]:
+        if not self.hosted or not text:
+            return text
+        return text.splitlines()[0][:160]
 
     def write(self, op: str, name: str, spec: Dict) -> Dict:
         if not isinstance(name, str):
@@ -1341,25 +1354,79 @@ def _assistant_state(cfg: Dict) -> Dict:
     refusal = assistant_api.switch_refusal(me, catalog)
     return {**assistant_api.public_config(cfg), "self": me,
             "can_switch": refusal is None, "switch_refusal": refusal,
-            "managed_services": sorted(catalog)}
+            "managed_services": sorted(catalog),
+            "providers": list(assistant_api.PROVIDERS),
+            "configs": assistant_api.config_summaries()}
+
+
+def _config_errors(fn):
+    """Run fn(); map the config store's errors to HTTP statuses."""
+    try:
+        return fn()
+    except assistant_api.UnknownConfig as e:
+        raise HTTPException(404, str(e))
+    except assistant_api.ConfigConflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.get("/api/assistant/config")
 def get_assistant_config():
-    return _assistant_state(assistant_api.load_config())
+    """The active config (the key as `api_key_set` only) and a summary of all."""
+    return _assistant_state(_config_errors(assistant_api.load_config))
 
 
 @app.put("/api/assistant/config")
 def put_assistant_config(body: Dict):
-    try:
-        if isinstance(body.get("base_url"), str):
-            # Same rule as /api/assistant/test: a backend URL must be one the
-            # probe would accept. A plain def, so the DNS lookup is off the loop.
-            assistant_api.check_target(assistant_api.normalize_base_url(body["base_url"]))
-        cfg = assistant_api.save_config(body, sorted(_loadout_catalog()))
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    log_event("loadout", f"assistant backend set to {cfg['base_url']}")
+    """Edit the active config. Plain defs: the URL target check resolves names."""
+    cfg = _config_errors(lambda: assistant_api.save_config(body, sorted(_loadout_catalog())))
+    log_event("loadout", f"assistant config '{cfg['name']}' set to "
+                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    return _assistant_state(cfg)
+
+
+@app.get("/api/assistant/configs")
+def list_assistant_configs():
+    return {"active": assistant_api.load_store()["active"],
+            "configs": assistant_api.config_summaries(),
+            "providers": list(assistant_api.PROVIDERS)}
+
+
+@app.post("/api/assistant/configs")
+def create_assistant_config(body: Dict):
+    """Create a named config: {name, provider?, ...fields, activate?}."""
+    body = dict(body)
+    name, activate = body.pop("name", None), bool(body.pop("activate", False))
+    cfg = _config_errors(lambda: assistant_api.create_config(
+        name, body, sorted(_loadout_catalog()), activate=activate))
+    log_event("loadout", f"assistant config '{name}' created ({cfg['provider']})")
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.put("/api/assistant/configs/{name}")
+def update_assistant_config(name: str, body: Dict):
+    cfg = _config_errors(lambda: assistant_api.save_config(
+        body, sorted(_loadout_catalog()), name=name))
+    log_event("loadout", f"assistant config '{name}' set to "
+                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.delete("/api/assistant/configs/{name}")
+def delete_assistant_config(name: str):
+    _config_errors(lambda: assistant_api.delete_config(name))
+    log_event("loadout", f"assistant config '{name}' deleted")
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.post("/api/assistant/configs/{name}/activate")
+def activate_assistant_config(name: str):
+    """Make a saved config the one the assistant uses. Any pending proposal is
+    kept: confirming re-checks self-protection against the config active then."""
+    cfg = _config_errors(lambda: assistant_api.activate_config(name))
+    log_event("loadout", f"assistant config '{name}' activated "
+                         f"({cfg['provider']} {assistant_api.describe_endpoint(cfg)})")
     return _assistant_state(cfg)
 
 
@@ -1369,29 +1436,40 @@ async def discover_assistant_backends():
     return {"servers": await assistant_api.discover_local()}
 
 
+async def _test_assistant(name: Optional[str], body: Optional[Dict]):
+    """Try a saved config, with any fields in `body` laid over it (an edited form
+    that is not saved yet). Nothing is saved.
+
+    A stored key is only ever sent to the endpoint it was saved for: the same
+    rule as saving, so a changed URL, region, provider or Bedrock auth is tried
+    with the key in the request, if any, and otherwise with none. Falling back
+    to the stored key would hand it to whatever host was typed."""
+    services = sorted(_loadout_catalog())
+    try:
+        cfg = await asyncio.to_thread(
+            assistant_api.build_candidate, body or {}, services, name)
+    except assistant_api.UnknownConfig as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    shown = {"provider": cfg["provider"], "endpoint": assistant_api.describe_endpoint(cfg),
+             "base_url": cfg.get("base_url")}
+    try:
+        models = await assistant_api.probe(cfg)
+        return {"ok": True, **shown, "models": models}
+    except assistant_api.AssistantUnavailable as e:
+        return {"ok": False, **shown, "error": str(e)}
+
+
 @app.post("/api/assistant/test")
 async def test_assistant_backend(body: Optional[Dict] = None):
-    """List the models of the configured backend, or of body.base_url.
+    """Test the active config, or the active config with body's fields applied."""
+    return await _test_assistant(None, body)
 
-    The stored API key is only ever sent to the stored base_url. A different
-    URL is tried with the key in the request, if any, and otherwise with none:
-    falling back to the stored key would hand it to whatever host was typed."""
-    cfg = assistant_api.load_config()
-    if body and body.get("base_url"):
-        try:
-            url = assistant_api.normalize_base_url(body["base_url"])
-            await assistant_api.acheck_target(url)
-        except ValueError as e:
-            raise HTTPException(422, str(e))
-        key = body.get("api_key")
-        if not isinstance(key, str) or not key.strip():
-            key = cfg["api_key"] if url == cfg["base_url"] else ""
-        cfg = {**cfg, "base_url": url, "api_key": key.strip()}
-    try:
-        return {"ok": True, "base_url": cfg["base_url"],
-                "models": await assistant_api.list_models(cfg)}
-    except assistant_api.AssistantUnavailable as e:
-        return {"ok": False, "base_url": cfg["base_url"], "error": str(e)}
+
+@app.post("/api/assistant/configs/{name}/test")
+async def test_assistant_config(name: str, body: Optional[Dict] = None):
+    return await _test_assistant(name, body)
 
 
 @app.post("/api/assistant/chat")
@@ -1402,7 +1480,8 @@ async def assistant_chat(body: Dict):
     cfg = assistant_api.load_config()
     catalog = _loadout_catalog()
     try:
-        return await assistant_api.chat(body.get("messages"), cfg, _AssistantOps(),
+        return await assistant_api.chat(body.get("messages"), cfg,
+                                        _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
                                         catalog, custom_loadouts.GPU_COUNT,
                                         custom_loadouts.CARD_VRAM_GB)
     except ValueError as e:
