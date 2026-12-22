@@ -12,6 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Security
 
+- mcp-code-exec: when the launcher did not confirm the post-run sweep in time, the timeout skipped the "sweep failed, exit" guard and released the run lock, so the next snippet could start in a sandbox whose processes had not been killed or whose scratch area had not been wiped. Any unconfirmed sweep (timeout, socket error, cancellation) now exits the server and the container restarts (#273).
 - JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
 
 ### Added
