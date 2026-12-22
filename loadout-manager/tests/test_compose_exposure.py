@@ -77,7 +77,8 @@ def test_services_without_a_login_publish_on_loopback_only(compose):
 
 
 def test_vllm_and_whisper_ports_stay_on_the_lan():
-    inf = _published("compose.inference.yml")
+    inf = _published("compose.inference.yml")      # whisper lives here since #250
     seen = {p.split(":")[0] for ports in inf.values() for p in ports}
-    seen |= {p.split(":")[0] for p in _published("compose.voice.yml")["whisper"]}
+    assert "whisper" in inf and "9099:8000" in inf["whisper"]
+    assert "whisper" not in _published("compose.voice.yml")
     assert seen == LAN_PORTS

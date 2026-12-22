@@ -470,7 +470,7 @@ check "whisper is not created when it does not exist"      bash -c '! positional
 check "piper still starts"                                 up_names '^compose.voice.yml\|.*piper'
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="whisper" STUB_RUNNING=""
-check "whisper is brought back when its container exists"  up_names '^compose.voice.yml\|.*whisper'
+check "whisper is never started here, even if its container exists (#250)" bash -c '! positional up | grep -q whisper'
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
     STUB_RUNNING="vllm-huihui vllm-huihui-coder vllm-embed"

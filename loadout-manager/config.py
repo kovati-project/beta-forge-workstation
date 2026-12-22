@@ -102,7 +102,7 @@ COMPOSE_FILES = {
     "comfyui":     "compose.studio.yml",
     "invokeai":    "compose.studio.yml",
     "rembg":       "compose.studio.yml",
-    "whisper-stt": "compose.voice.yml",
+    "whisper-stt": "compose.inference.yml",
     "piper-tts":   "compose.voice.yml",
     "n8n":         "compose.agentic.yml",
     "mcp-filesystem": "compose.agentic.yml",
@@ -134,6 +134,7 @@ SERVICE_PROFILES = {
     "vllm-4gpu":   "4gpu",
     "vllm-embed":  "embed",
     "kohya":       "kohya",
+    "whisper-stt": "whisper",
     "comfyui":     "comfyui",
     "vllm-pair-a": "pair-a",
     "vllm-pair-b": "pair-b",
@@ -148,20 +149,38 @@ SERVICE_PROFILES = {
 }
 
 
-def _whisper_gpu() -> int:
-    """GPU index of the whisper container (WHISPER_GPU, compose.voice.yml pins
-    it with device_ids). Display only: the activation gates read real free VRAM
-    from NVML, so whisper's memory is accounted for wherever it sits. 2 is the
-    default (see compose.voice.yml for the per-profile headroom table)."""
-    raw = os.getenv("WHISPER_GPU", "2").strip() or "2"
+# whisper (compose.inference.yml) is pinned to GPU 2 there; the loadouts that
+# include it place it on GPU 2 too (profiles.yaml). It uses ~2 GB of VRAM once
+# its model is loaded.
+WHISPER_GPU = 2
+
+
+def _env_gb(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
     try:
-        gpu = int(raw)
-        if gpu >= 0:
-            return gpu
+        value = float(raw)
     except ValueError:
-        pass
-    logging.getLogger(__name__).warning(f"Ignoring invalid WHISPER_GPU={raw!r}; using 2")
-    return 2
+        value = -1.0
+    if value <= 0:
+        logging.getLogger(__name__).warning("Ignoring invalid %s=%r; using %g", name, raw, default)
+        return default
+    return value
+
+
+# Compose service -> GiB of VRAM it holds on each GPU it is assigned in a
+# loadout, for services that have no --gpu-memory-utilization (not vLLM). The
+# activation gate adds it to what the loadout needs on that GPU. whisper:
+# faster-whisper large-v3 at int8_float16 is ~1.6 GB plus working memory
+# (compose.inference.yml); 2 GB is an estimate, not a measurement. Override
+# with WHISPER_VRAM_GB.
+FIXED_VRAM_GB: dict[str, float] = {"whisper": _env_gb("WHISPER_VRAM_GB", 2.0)}
+
+# Loadout members that may be down while the rest of the loadout is up: startup
+# reconcile still adopts such a stack. whisper: a stack started before #250 has
+# no whisper container, and one stopped by hand stays adopted.
+OPTIONAL_LOADOUT_SERVICES = frozenset({"whisper"})
 
 
 GPU_ASSIGNMENT = {
@@ -177,7 +196,7 @@ GPU_ASSIGNMENT = {
     "kohya": [1, 2],
     "comfyui": [0],
     "invokeai": [0],
-    "whisper-stt": [_whisper_gpu()],
+    "whisper-stt": [WHISPER_GPU],
 }
 
 # Secrets the platform generates and owns. scripts/init-secrets.sh is the

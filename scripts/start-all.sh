@@ -298,16 +298,17 @@ $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services 
 sleep 3
 
 # 10. Start voice services
-# Piper is CPU. Whisper shares GPU0 with the vLLM loadout (it fits next to the
-# 4gpu loadout and not necessarily beside others), so it is only brought back if
-# its container already exists; start-all never creates it.
+# Piper is CPU, so it is always on. Whisper (speech-to-text) uses GPU memory, so
+# it belongs to the loadouts (compose.inference.yml) and comes up with the
+# loadout re-activated above; it is never started here (#250). A `whisper`
+# container left in the old ai-voice project is outside every loadout: remove it.
+legacy_whisper=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' whisper 2>/dev/null || true)
+if [ "$legacy_whisper" = "ai-voice" ]; then
+    log_step "Removing the legacy whisper container (ai-voice); whisper now starts with its loadout."
+    docker rm -f whisper >/dev/null 2>&1 || log_error "Could not remove the legacy whisper container; it holds GPU memory outside a loadout"
+fi
 if [ -f "$BASE/compose.voice.yml" ]; then
     voice_services="piper piper-openai"
-    if docker ps -a --format '{{.Names}}' | grep -qx whisper; then
-        voice_services="whisper $voice_services"
-    else
-        log_step "Whisper has no container yet; not creating it here (GPU0 is shared with the loadout)."
-    fi
     log_step "Starting voice services ($voice_services)..."
     $COMPOSE -f "$BASE/compose.voice.yml" up -d $voice_services || log_error "Voice services failed to start"
     sleep 2

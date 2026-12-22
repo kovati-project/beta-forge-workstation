@@ -16,10 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCKER = ROOT / "docker"
 UPDATE_SH = ROOT / "scripts" / "update.sh"
 
-# whisper is deliberately not gated: it is a small (int8, ~1.6 GB) always-on
-# service that shares GPU0 with the loadout. scripts/update.sh and start-all.sh
-# still refuse to create or recreate it.
-UNGATED_BY_DESIGN = {("compose.voice.yml", "whisper")}
+# Nothing is ungated: whisper is part of the loadouts and sits behind a compose
+# profile like the vLLM services (#250).
+UNGATED_BY_DESIGN = set()
 # Telemetry only: they see the GPUs (NVML) but allocate no VRAM, so they are
 # safe to start and update.sh treats them like any other service.
 TELEMETRY_ONLY = {"dcgm-exporter", "loadout-manager"}
@@ -68,4 +67,4 @@ def test_default_loadout_still_names_its_gated_services(lm):
     assert r.status_code == 200, r.text
     (up,) = lm.docker.starts
     assert up.compose_files == ["compose.inference.yml"]
-    assert up.cmd[-2:] == ["vllm-4gpu", "vllm-embed"]
+    assert up.cmd[-3:] == ["vllm-4gpu", "vllm-embed", "whisper"]

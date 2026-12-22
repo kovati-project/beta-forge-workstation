@@ -2,90 +2,9 @@ name: ai-voice
 
 services:
 
-  # ── faster-whisper: STT with OpenAI-compatible API ────────────────────────
-  whisper:
-    image: fedirz/faster-whisper-server:${FASTER_WHISPER_TAG:-0.5.0-cuda}
-    container_name: whisper
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
-    # Deliberately still on all interfaces: scripts/whisper-realtime.py streams to it
-    # from a client machine and Caddy has no route for it (forward auth would block a
-    # script). Open item of #213: needs an owner decision (route + token, or loopback).
-    ports:
-      - "9099:8000"
-    volumes:
-      - /data/models/whisper:/root/.cache/huggingface
-      - /data/audio:/audio:ro
-    environment:
-      # GPU budget: WHISPER_GPU (docker/.env, default 2). It must match the
-      # device_ids reservation below, and loadout-manager's GPU_ASSIGNMENT reads
-      # the same variable (compose.loadout.yml). Why 2 and not 0: see the note
-      # at the compute type.
-      - NVIDIA_VISIBLE_DEVICES=${WHISPER_GPU:-2}
-      # faster-whisper-server (latest-cuda == v0.5.0) reads nested settings with a
-      # DOUBLE underscore (pydantic env_nested_delimiter="__"). The previous
-      # single-underscore WHISPER_* names were silently ignored. The model must be
-      # the Hugging Face repo id. whisper-1 requests (Open WebUI, Loadout Manager)
-      # resolve to this model, so this is the ONE place the STT model is chosen.
-      # Set WHISPER_MODEL in docker/.env to change it; scripts/pull-voice-models.sh
-      # reads the same variable to pre-seed the cache.
-      # Note: GET /v1/models in this image lists Hugging Face Hub models sorted by
-      # downloads (faster-whisper-small first). It is NOT the loaded model; use
-      # GET /api/ps for that.
-      - WHISPER__MODEL=${WHISPER_MODEL:-Systran/faster-whisper-large-v3}
-      - WHISPER__INFERENCE_DEVICE=cuda
-      # int8_float16 keeps large-v3 at ~1.6 GB of VRAM (~2 GB with the CUDA
-      # context and working memory; float16 needs ~3.1 GB for weights alone).
-      # The model loads on the first request and unloads after 300 s idle.
-      #
-      # Why GPU 2 (FR-17). vLLM at --gpu-memory-utilization 0.92 leaves only
-      # ~1.9 GB free per card, not enough for whisper, and a vLLM start fails
-      # its memory check if whisper's model is already loaded on that GPU.
-      # Free VRAM per GPU by profile (24 GB cards):
-      #     profile              GPU0   GPU1   GPU2   GPU3
-      #     inference-4gpu (.82)  4.3    2.4    4.3    4.3   (GPU1 also has embed)
-      #     inference-huihui-4gpu 4.3    2.4    4.3    4.3   (bf16 at .82, like 4gpu)
-      #     inference-huihui-fp8-dual 1.9 1.9    3.8    1.9   (Coder pair A .92, base pair B .84)
-      #     inference-pair-a      1.9    free   free   1.9
-      #     inference-pair-b      free   1.9    1.9    free
-      #     dual-stack            1.9    1.9    1.9    1.9
-      #     image-studio          comfy  1.9    1.9    free
-      # GPU 2 is the only card with room for whisper in the default and in
-      # every huihui profile (bf16 and FP8). With pair-b, dual-stack or image-studio running,
-      # set WHISPER_GPU to a GPU outside the 0.92 pair (0 or 3 for pair-b),
-      # then `docker compose -f compose.voice.yml up -d whisper` and recreate
-      # loadout-manager. dual-stack has no such GPU (see docker/.env.example).
-      # The loadout manager looks after whisper during a switch (it is not part
-      # of any loadout, so a teardown leaves it up): when the target leaves less
-      # than whisper's footprint (WHISPER_VRAM_GB, default 2 GB) plus 1 GB of
-      # headroom on WHISPER_GPU, or needs the VRAM it holds, the switch stops it,
-      # and starts it again afterwards only if the new loadout leaves room. What
-      # it did is in GET /status ("whisper") and the activity feed. Starting it
-      # by hand (Services page / POST /services/whisper-stt/start) is refused
-      # when its GPU has no room.
-      - WHISPER__COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8_float16}
-      - DEFAULT_LANGUAGE=en
-      # beam size and VAD are not server-level settings in this image version;
-      # VAD is a per-request `vad_filter` form field on /v1/audio/transcriptions.
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ['${WHISPER_GPU:-2}']
-              capabilities: [gpu]
-    healthcheck:
-      # /health is local and cheap. /v1/models in this image version queries the
-      # Hugging Face Hub, so it needs outbound internet and is slow. python3.12 is
-      # installed explicitly by the image; curl is not guaranteed (the nvidia/cuda
-      # base purges it).
-      test: ["CMD", "python3.12", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 60s
+  # Whisper (STT) is not here: it uses GPU memory, so it belongs to the loadouts
+  # and lives in compose.inference.yml (#250). Piper below runs on the CPU and
+  # stays always-on.
 
   # ── Piper TTS: Wyoming server (raw TCP, NOT HTTP) ────────────────────────
   # linuxserver/piper only speaks the Wyoming protocol on 10200. It is reachable

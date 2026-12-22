@@ -42,6 +42,9 @@ def probe(main_module, monkeypatch):
     monkeypatch.setitem(voice._probe_cache, "result", None)
     monkeypatch.setitem(voice._transcription, "result", None)
     monkeypatch.setitem(voice._inflight, "task", None)
+    # whisper is only probed while the active loadout includes it (#250)
+    monkeypatch.setitem(main_module.state, "active_profile", "inference-4gpu")
+    monkeypatch.setitem(main_module.state, "switching", False)
     clock = {"t": 1000.0}
     monkeypatch.setattr(voice, "_now", lambda: clock["t"])
 
@@ -295,3 +298,17 @@ def test_probe_bug_is_contained(probe, monkeypatch):
     monkeypatch.setattr(probe.voice, "_check", boom)
     ok, detail = asyncio.run(probe.voice.probe_whisper())
     assert ok is None and "bug" in detail
+
+
+# -- not in the active loadout (#250) ----------------------------------------
+
+@pytest.mark.parametrize("active", ["inference-pair-a", "training-unsloth", None])
+def test_whisper_outside_the_active_loadout_is_never_probed_or_degraded(lm, svc, probe, main_module,
+                                                                       monkeypatch, active):
+    """A leftover whisper container (not a member of the loadout) is not a fault."""
+    monkeypatch.setitem(main_module.state, "active_profile", active)
+    probe.routes["/api/ps"] = httpx.ConnectError("refused")     # would be degraded if probed
+    _advance(probe, 3600)
+    body = _whisper(svc)
+    assert body["status"] != "degraded" and body["status_detail"] is None
+    assert probe.calls == []

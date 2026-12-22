@@ -80,7 +80,8 @@ services:
       - WEBUI_ADMIN_PASSWORD=${WEBUI_ADMIN_PASSWORD:-}
       - WEBUI_ADMIN_NAME=${WEBUI_ADMIN_NAME:-Admin}
 
-      # Voice I/O (compose.voice.yml). Both engines are "openai" (HTTP):
+      # Voice I/O (STT: whisper in compose.inference.yml, only in the loadouts that include
+      # it; TTS: piper in compose.voice.yml). Both engines are "openai" (HTTP):
       # STT -> faster-whisper-server; "whisper-1" resolves to the server's
       #        WHISPER__MODEL (set WHISPER_MODEL in docker/.env, nowhere else).
       # TTS -> piper-openai, the /v1/audio/speech adapter in front of the

@@ -140,12 +140,12 @@ def test_restart_refusal_names_the_loadouts_that_use_the_service(dk):
     assert kohya_loadouts and all(n in detail for n in kohya_loadouts)
 
 
-def test_restart_refuses_a_service_that_only_reserves_gpus_in_compose(dk):
-    # whisper has compose device_ids but is in no profile's gpu_assignment.
+def test_restart_refuses_whisper_outside_the_active_loadout(dk):
+    # whisper uses GPU memory, so it is a loadout member (#250): refused while
+    # no loadout (or one without it) is active.
     entry = dk.runtime.find_service("whisper")
     assert entry["device_ids"]
-    assert not any({entry["name"], entry["container"]} & set(p.get("gpu_assignment") or {})
-                   for p in dk.runtime.load_profiles().values())
+    assert any("whisper" in (p.get("gpu_assignment") or {}) for p in dk.runtime.load_profiles().values())
     dk.host.add(entry["container"], "running")
     r = dk.client.post("/api/operations/restart-service", json={"service": "whisper"})
     assert r.status_code == 409 and dk.exec.calls == []

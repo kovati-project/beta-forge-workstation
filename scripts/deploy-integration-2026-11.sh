@@ -123,7 +123,13 @@ if want 6a; then
 fi
 if want 6b; then step 6b "auth";       up ai-auth-stack compose.auth.yml postgres redis authentik authentik-worker; fi
 if want 6c; then step 6c "monitoring"; up ai-monitoring compose.monitoring.yml prometheus grafana alertmanager node-exporter cadvisor dcgm-exporter; fi
-if want 6d; then step 6d "voice";      up ai-voice compose.voice.yml whisper piper piper-openai; fi
+if want 6d; then
+  step 6d "voice (piper only; whisper is part of the loadouts since #250)"
+  # A whisper from the old ai-voice project sits outside every loadout: remove it.
+  # (A whisper from ai-inference, i.e. the active loadout's own, is left alone.)
+  run bash -c 'p=$(docker inspect --format "{{index .Config.Labels \"com.docker.compose.project\"}}" whisper 2>/dev/null || true); if [ "$p" = ai-voice ]; then docker rm -f whisper; fi'
+  up ai-voice compose.voice.yml piper piper-openai
+fi
 if want 6e; then step 6e "web UI";     up ai-webui compose.webui.yml searxng open-webui; fi
 if want 6f; then step 6f "agentic";    up ai-agentic compose.agentic.yml n8n dify-api dify-db dify-redis; fi
 if want 6g; then

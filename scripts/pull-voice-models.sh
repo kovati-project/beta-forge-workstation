@@ -6,7 +6,7 @@
 # Run before deploying Phase 12.
 #
 # The Whisper model comes from WHISPER_MODEL in docker/.env (default
-# Systran/faster-whisper-large-v3), the same variable compose.voice.yml passes
+# Systran/faster-whisper-large-v3), the same variable compose.inference.yml passes
 # to the server, so the cached model is always the one that gets loaded.
 
 set -euo pipefail
