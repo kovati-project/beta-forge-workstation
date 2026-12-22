@@ -92,14 +92,17 @@ async def _recreate_if_running(compose_file: str, service: str,
     left stopped; it reads the new value whenever it is next started."""
     rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
-        return {"service": service, "status": "error", "detail": out[-500:]}
+        logger.error("compose ps %s failed (exit %s): %s", service, rc, out[-500:])
+        return {"service": service, "status": "error",
+                "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
         return {"service": service, "status": "not running"}
     rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service],
                          env=active_profile_env())
     if rc != 0:
         logger.error("recreate %s failed: %s", service, out[-500:])
-        return {"service": service, "status": "error", "detail": out[-500:]}
+        return {"service": service, "status": "error",
+                "detail": f"docker compose up failed (exit {rc}); see the loadout-manager log"}
     return {"service": service, "status": "recreated"}
 
 
@@ -136,7 +139,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     for role in roles:
         rc, out = await _set_role_password(*role, new)
         if rc != 0:
-            msg = f"ALTER ROLE {role[3]} in {role[0]} failed: {out[-300:]}"
+            logger.error("ALTER ROLE %s in %s failed: %s", role[3], role[0], out[-300:])
+            msg = f"ALTER ROLE {role[3]} in {role[0]} failed (see the loadout-manager log)"
             for done in changed:
                 if old is None or (await _set_role_password(*done, old))[0] != 0:
                     msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
@@ -147,7 +151,9 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     try:
         set_env_values(ENV_FILE, {key: new})
     except Exception as e:
-        msg = f"writing {ENV_FILE} failed: {e}"
+        logger.error("writing %s failed: %s", ENV_FILE, e)
+        # strerror is the OS reason ("Read-only file system"): actionable, no addresses
+        msg = f"writing {ENV_FILE} failed: {getattr(e, 'strerror', None) or type(e).__name__}"
         try:
             intact = read_env(ENV_FILE).get(key) == old
         except Exception:

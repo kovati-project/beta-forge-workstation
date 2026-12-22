@@ -149,7 +149,8 @@ async def probe_hardware() -> Dict:
             }
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Hardware probe failed: {e}")
+        logger.exception("Hardware probe failed")
+        raise HTTPException(status_code=500, detail="Hardware probe failed; see the loadout-manager log")
 
 
 @router.post("/setup/recommend")
@@ -199,7 +200,8 @@ async def generate_secrets() -> Dict:
             "file": str(ENV_FILE),
         }
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"Secret generation failed: {e}")
+        logger.exception("Secret generation failed")
+        raise HTTPException(status_code=500, detail="Secret generation failed; see the loadout-manager log")
 
 
 # Under /data/loadout-manager, the one data path compose.loadout.yml persists
@@ -240,11 +242,13 @@ def _run_wg(args: List[str], stdin: str = None) -> str:
         result = subprocess.run(["wg"] + args, input=stdin, capture_output=True,
                                 text=True, timeout=5)
     except (OSError, subprocess.SubprocessError) as e:
-        raise HTTPException(status_code=500, detail=f"wg {args[0]} failed: {e}")
+        logger.error("wg %s failed: %s", args[0], e)
+        raise HTTPException(status_code=500, detail=f"wg {args[0]} failed; is WireGuard installed?")
     out = (result.stdout or "").strip()
     if result.returncode != 0 or not out:
-        raise HTTPException(status_code=500, detail=f"wg {args[0]} failed (exit "
-                            f"{result.returncode}): {(result.stderr or '').strip()[:200]}")
+        logger.error("wg %s failed (exit %s): %s", args[0], result.returncode,
+                     (result.stderr or "").strip()[:200])
+        raise HTTPException(status_code=500, detail=f"wg {args[0]} failed (exit {result.returncode})")
     return out
 
 
@@ -345,7 +349,8 @@ async def setup_network(request: Request) -> Dict:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         set_env_values(ENV_FILE, updates)
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"Network setup failed: {e}")
+        logger.exception("Network setup failed")
+        raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")
     return {
         "jumpbox_ip": jumpbox_ip,
         "wireguard_pubkey": pubkey,
@@ -569,8 +574,9 @@ async def mark_setup_complete() -> Dict:
         SETUP_COMPLETE_FLAG.write_text("")
         _reset_flag().unlink(missing_ok=True)
         return {"status": "complete"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Could not mark setup complete")
+        raise HTTPException(status_code=500, detail="Could not mark setup complete; see the loadout-manager log")
 
 
 @router.get("/setup/status")
@@ -595,5 +601,6 @@ async def delete_completion_flag() -> Dict:
         _reset_flag().parent.mkdir(parents=True, exist_ok=True)
         _reset_flag().write_text("")
         return {"status": "deleted"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Could not delete the setup completion flag")
+        raise HTTPException(status_code=500, detail="Could not reset the setup flag; see the loadout-manager log")

@@ -184,7 +184,8 @@ def test_failed_recreate_is_reported_as_partial(seeded):
     seeded.exec.on(lambda a: "up" in a, rc=1, lines=["Error response from daemon: boom"])
     body = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate").json()
     assert body["status"] == "partial"
-    assert body["services"][0]["status"] == "error" and "boom" in body["services"][0]["detail"]
+    assert body["services"][0]["status"] == "error" and "exit 1" in body["services"][0]["detail"]
+    assert "boom" not in body["services"][0]["detail"]
 
 
 # ── database passwords ──────────────────────────────────────────────────────
@@ -212,7 +213,8 @@ def test_failed_alter_role_leaves_env_and_services_alone(seeded):
     _running(seeded, "langfuse")
     seeded.exec.on(_is_psql(), rc=2, lines=['psql: error: role "langfuse" does not exist'])
     r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and "does not exist" in r.json()["detail"]
+    assert r.status_code == 502 and "ALTER ROLE langfuse" in r.json()["detail"]
+    assert "does not exist" not in r.json()["detail"]
     assert seeded.env_file.read_text() == before
     assert seeded.exec.find("up") == []
 

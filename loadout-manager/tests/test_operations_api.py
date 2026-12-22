@@ -173,7 +173,8 @@ def test_restart_of_an_undeployed_service_is_409(dk):
 def test_restart_with_docker_down_is_503(dk):
     dk.host.error = dk.host.DockerException("socket gone")
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
-    assert r.status_code == 503 and "socket gone" in r.json()["detail"]
+    assert r.status_code == 503 and r.json()["detail"] == "Docker not available"
+    assert "socket gone" not in r.text
     assert dk.exec.calls == []
 
 
@@ -182,7 +183,7 @@ def test_restart_reports_a_compose_failure(dk):
     dk.exec.on(lambda a: "--force-recreate" in a, rc=1, lines=["pull access denied for grafana"])
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
     assert r.status_code == 502
-    assert "exit 1" in r.json()["detail"] and "pull access denied" in r.json()["detail"]
+    assert "exit 1" in r.json()["detail"] and "pull access denied" not in r.json()["detail"]
 
 
 def test_restart_reports_a_container_that_did_not_come_up(dk):
