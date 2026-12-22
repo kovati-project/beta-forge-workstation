@@ -317,12 +317,22 @@ def _keep_v1_backup(path: Path) -> None:
     """Copy the pre-#249 file to <name>.v1.bak (0600, never overwritten) so a
     rollback to an older image can restore it. Raises OSError, which stops the
     rewrite: the old file is then left as it is."""
+    data = path.read_bytes()
     bak = path.with_name(path.name + ".v1.bak")
-    if bak.exists():
+    for attempt in range(100):
+        if attempt:
+            # a v1 backup is already there (an older image rewrote the file to v1
+            # again): keep this one under a timestamped name instead of skipping
+            stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+            bak = path.with_name(f"{path.name}.v1.{stamp}{'' if attempt == 1 else f'-{attempt}'}.bak")
+        try:
+            fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         return
-    fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(path.read_bytes())
+    raise OSError(f"could not find a free backup name for {path}")
 
 
 def load_store(path: Optional[Path] = None) -> Dict:
@@ -397,8 +407,35 @@ def is_hosted(cfg: Dict) -> bool:
     return False
 
 
+_NUMERIC_HOST = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)(?:\.(?:0x[0-9a-f]*|[0-9]+)){0,3}$")
+
+
+def canonical_host(host: str) -> str:
+    """``host`` lower-cased, with an IP literal in the one form the checks use.
+    IPv4 shorthand, hex and octal (127.1, 0x7f.0.0.1, 0177.0.0.1, 2130706433)
+    become dotted quads the way the OS resolver reads them (inet_aton, no DNS),
+    and IPv4-mapped IPv6 (::ffff:127.0.0.1) becomes the IPv4 address. Anything
+    else is returned unchanged."""
+    host = (host or "").strip().lower().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    host = host.split("%", 1)[0]
+    if ":" in host:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return host
+        return str(ip.ipv4_mapped or ip)
+    if _NUMERIC_HOST.match(host):          # inet_aton alone also accepts trailing text
+        try:
+            return str(ipaddress.IPv4Address(socket.inet_aton(host)))
+        except (OSError, ValueError):
+            return host
+    return host
+
+
 def _is_private_host(host: str) -> bool:
-    host = host.lower().rstrip(".")
+    host = canonical_host(host)
     if host in _LOCAL_HOSTS or "." not in host or host.endswith((".local", ".lan", ".internal")):
         return True
     try:
@@ -572,7 +609,7 @@ def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
     if runs_on != "auto":
         return {"service": runs_on, "reason": "runs_on is set explicitly"}
     parsed = urlparse(cfg.get("base_url") or "")
-    host = (parsed.hostname or "").lower()
+    host = canonical_host(parsed.hostname or "")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     for name, entry in catalog.items():
         if host in (name.lower(), str(entry.get("container_name", "")).lower()):
