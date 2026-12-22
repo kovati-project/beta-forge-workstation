@@ -1,6 +1,7 @@
 """Vector database API endpoints."""
 
 import asyncio
+import logging
 import re
 from typing import Dict, List
 from urllib.parse import quote
@@ -12,7 +13,14 @@ try:
 except ImportError:
     from ..config import QDRANT_URL
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
+# How many collection-info requests list_collections may have in flight at once
+# (issue #243): an unbounded asyncio.gather would fan out one request per
+# collection against a large Qdrant.
+_SUMMARY_FANOUT_LIMIT = 8
 
 # The collection name is interpolated into a Qdrant URL path; allow only safe names.
 # Dots are fine inside a name (Qdrant allows them: "my.docs"), but a name made of
@@ -71,10 +79,19 @@ async def list_collections() -> Dict:
             response.raise_for_status()
             listed = (response.json().get("result") or {}).get("collections") or []
             names = [c["name"] for c in listed if isinstance(c, dict) and isinstance(c.get("name"), str)]
+            limit = asyncio.Semaphore(_SUMMARY_FANOUT_LIMIT)
+
+            async def _bounded_summary(name: str) -> Dict:
+                async with limit:
+                    return await _collection_summary(client, name)
+
             return {"collections": list(await asyncio.gather(
-                *(_collection_summary(client, name) for name in names)))}
+                *(_bounded_summary(name) for name in names)))}
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Qdrant unavailable: {e}")
+        # The UI renders the 503 detail as-is, so it stays fixed and the real
+        # error (which may include Qdrant's URL) goes to the log.
+        logger.error("Qdrant unavailable while listing collections: %s", e)
+        raise HTTPException(status_code=503, detail="Qdrant unavailable")
 
 
 @router.delete("/vectors/collections/{name}")
@@ -87,7 +104,8 @@ async def delete_collection(name: str) -> Dict:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.delete(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=503, detail=f"Qdrant unavailable: {e}")
+        logger.error("Qdrant unavailable while deleting collection %s: %s", name, e)
+        raise HTTPException(status_code=503, detail="Qdrant unavailable")
     if response.status_code == 404:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
     if response.status_code >= 400:
