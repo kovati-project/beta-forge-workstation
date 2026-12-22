@@ -32,6 +32,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- Resources > Storage never listed Postgres databases, and `GET /api/storage/detail?type=postgres` always answered 503 "psycopg2 not installed": `psycopg2-binary` was missing from `loadout-manager/requirements.txt`. The MinIO client is now built from the current `MINIO_ROOT_PASSWORD`, so rotating it no longer leaves every bucket shown as empty until loadout-manager restarts. `type=qdrant` refuses names that are not collection names (400) and quotes the name in Qdrant's URL, like `/api/vectors` (#285).
 - Resources > Vectors showed "No vector collections" for a working Qdrant: `GET /api/vectors/collections` returned Qdrant's raw `{result: {collections: [{name}]}}` while the tab read `collections` with counts. It now returns `{"collections": [{name, count, dimension}]}` (points and vector size from each collection's info, `null` when that cannot be read, shown as a dash; Qdrant has no cheap disk size, so that column is gone).
 - Resources tabs show the error when their request fails (Models, Vectors, Storage summary, backup history) instead of an empty list. Datasets and Checkpoints say "listing is not available yet" (the backend has no route for them, UI-1) and no longer request `/api/storage/buckets/{training,checkpoints}`.
 - Resources > Storage "Backup Management > Schedule" was an editable box prefilled with an invented `0 6 * * *`; it now shows the real schedule from `GET /api/backup/config` (the systemd timer), "Not installed", or "Unknown", read-only.
