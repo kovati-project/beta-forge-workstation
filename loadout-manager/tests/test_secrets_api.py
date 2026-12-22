@@ -376,3 +376,38 @@ def test_rotation_uses_the_bound_module_not_a_second_copy(api, lm, monkeypatch):
     api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
     api.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
     assert events == ["claim", "release"]
+
+
+# ── psql echoes the statement: the password must not reach the log (#310) ────
+
+def test_psql_error_echoing_the_statement_does_not_log_the_password(seeded, monkeypatch, caplog):
+    import logging
+    new_pw = "NEWpw-Zx9'quote_AbC"
+    old_pw = "langfuse-db-old"
+    monkeypatch.setattr(seeded.secrets.secrets, "token_urlsafe", lambda n=32: new_pw)
+    _running(seeded, "langfuse")
+    echo = [
+        'ERROR:  syntax error at or near "x"',
+        f"LINE 1: ALTER ROLE \"langfuse\" WITH PASSWORD '{new_pw.replace(chr(39), chr(39) * 2)}';",
+        "                                               ^",
+        f"LINE 1: ... WITH PASSWORD '{old_pw}",      # cut: no closing quote
+    ]
+    seeded.exec.on(_is_psql(), rc=2, lines=echo)
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502
+    assert "ALTER ROLE langfuse" in caplog.text            # still logged ...
+    assert "syntax error" in caplog.text                   # ... with the useful part
+    for pw in (new_pw, new_pw.replace("'", "''"), "Zx9", old_pw):
+        assert pw not in caplog.text and pw not in r.text
+
+
+def test_redact_psql_removes_literals_and_context():
+    from api.secrets import _redact_psql
+    out = ("ERROR:  role \"x\" does not exist\n"
+           "LINE 1: ALTER ROLE \"x\" WITH PASSWORD 'abc''def';\n"
+           "                          ^\n"
+           "detail: abc'def was rejected")
+    red = _redact_psql(out, "abc'def")
+    assert "does not exist" in red
+    assert "abc" not in red and "def" not in red and "LINE" not in red

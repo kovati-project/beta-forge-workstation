@@ -10,6 +10,7 @@ consumers that are running (`docker compose restart` does not re-read .env).
 import asyncio
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -63,15 +64,34 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
     return proc.returncode, (out or b"").decode(errors="replace").strip()
 
 
+_PASSWORD_LITERAL = re.compile(r"(PASSWORD\s+)'.*", re.IGNORECASE)
+_PSQL_CONTEXT = re.compile(r"^(LINE \d+:|\s*\^\s*$)")
+
+
+def _redact_psql(out: str, *values: str) -> str:
+    """psql echoes the failing statement (`LINE 1: ... PASSWORD '<new>'`), so its
+    output is not safe to log or return as is. Drop the echoed context lines,
+    blank any PASSWORD literal (to the end of its line, in case psql cut the
+    closing quote), and blank the given password values wherever they appear."""
+    lines = [l for l in out.splitlines() if not _PSQL_CONTEXT.match(l)]
+    text = _PASSWORD_LITERAL.sub(r"\1'***'", "\n".join(lines))
+    for v in values:
+        if v:
+            text = text.replace(v.replace("'", "''"), "***").replace(v, "***")
+    return text
+
+
 async def _set_role_password(container: str, user: str, db: str, role: str, value: str):
     """ALTER ROLE inside the database container. The statement goes in on stdin
-    so the password never appears in argv (`ps`, docker events, logs)."""
+    so the password never appears in argv (`ps`, docker events, logs). The
+    output is redacted (see _redact_psql) because psql echoes the statement."""
     literal = value.replace("'", "''")
     sql = f"ALTER ROLE \"{role}\" WITH PASSWORD '{literal}';\n"
-    return await _run(
+    rc, out = await _run(
         ["docker", "exec", "-i", container, "psql", "-U", user, "-d", db,
          "-v", "ON_ERROR_STOP=1", "-q"],
         stdin=sql)
+    return rc, _redact_psql(out, value)
 
 
 def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
