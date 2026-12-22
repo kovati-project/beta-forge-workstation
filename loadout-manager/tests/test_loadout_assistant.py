@@ -85,7 +85,7 @@ def test_resolve_self_sees_through_loopback_spellings(lm, host, scheme):
 
 
 @pytest.mark.parametrize("host,private", [
-    ("127.1", True), ("0x7f.0.0.1", True), ("0177.0.0.1", True), ("[::ffff:10.0.0.5]", True),
+    ("127.1", True), ("0x7f.0.0.1", True), ("0177.0.0.1", True), ("[::ffff:10.0.0.5]", True), ("[fd12::1]", True), ("[2606:4700::1111]", False),
     ("0xa9.0.0.1", False), ("8.8.8.8", False), ("0x08080808", False),
     ("1.2.3.4.example.com", False), ("10.example.com", False), ("api.anthropic.com", False),
 ])

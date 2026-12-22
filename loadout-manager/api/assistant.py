@@ -436,12 +436,13 @@ def canonical_host(host: str) -> str:
 
 def _is_private_host(host: str) -> bool:
     host = canonical_host(host)
-    if host in _LOCAL_HOSTS or "." not in host or host.endswith((".local", ".lan", ".internal")):
+    if host in _LOCAL_HOSTS:
         return True
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        # a name: a single label (a container) or a .local/.lan/.internal name
+        return "." not in host or host.endswith((".local", ".lan", ".internal"))
     # link-local (169.254/16, fe80::/10) is is_private too, but is where cloud
     # metadata lives and nothing here serves a model there: not local for http
     return (ip.is_private or ip.is_loopback) and not ip.is_link_local

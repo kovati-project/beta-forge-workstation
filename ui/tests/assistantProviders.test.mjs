@@ -25,7 +25,7 @@ test('link-local addresses are not local', () => {
 });
 
 test('public addresses and names stay hosted', () => {
-  for (const h of ['8.8.8.8', '0x08080808', '[2001:db8::1]', '[fec0::1]', '[::ffff:8.8.8.8]',
+  for (const h of ['8.8.8.8', '0x08080808', '[2606:4700::1111]', '[fec0::1]', '[::ffff:8.8.8.8]',
     '10.example.com', 'api.anthropic.com']) {
     assert.equal(isHosted('anthropic', `https://${h}`), true, h);
   }
