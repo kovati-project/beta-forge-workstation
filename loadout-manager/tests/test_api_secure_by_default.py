@@ -294,7 +294,7 @@ def test_setup_status_stays_open_and_other_backup_stack_routes_stay_ordinary(lm,
     assert _client(lm, LAN_IP).get("/api/setup/status").status_code == 200
     c = _client(lm, CADDY_IP)
     for method, path in [("GET", "/api/backup/history"), ("GET", "/api/backup/config"),
-                         ("GET", "/api/stack/images"), ("POST", "/api/backup/run")]:
+                         ("GET", "/api/stack/images")]:
         assert c.request(method, path, headers=ALICE).status_code != 403, (method, path)
 
 
@@ -305,7 +305,7 @@ def test_setup_status_stays_open_and_other_backup_stack_routes_stay_ordinary(lm,
     ("POST", "/api/stack/rollback/x", True), ("GET", "/api/stack/images", False),
     ("POST", "/api/backup/restore/x", True), ("DELETE", "/api/backup/x", True),
     ("DELETE", "/api/backup/x/", True),
-    ("POST", "/api/backup/run", False), ("GET", "/api/backup/history", False),
+    ("POST", "/api/backup/run", True), ("GET", "/api/backup/history", False),
     ("PATCH", "/api/backup/config", False),
     ("POST", "/api/auth/users/1/promote", True), ("POST", "/api/auth/users/1/demote", True),
     ("DELETE", "/api/auth/users/1", True), ("GET", "/api/auth/users", False),
@@ -328,7 +328,8 @@ def test_appliance_mode_gates_setup_writes_too(lm, access, monkeypatch):
 
 def test_non_admin_keeps_ordinary_access(lm, enforce):
     c = _client(lm, CADDY_IP)
-    assert c.post("/stop", headers=ALICE).status_code == 200
+    assert c.post("/stop", headers=ADMIN).status_code == 200
+    assert c.post("/stop", headers=ALICE).status_code == 403   # admin-only since #216
     assert c.get("/api/network", headers=ALICE).status_code != 403
     assert c.get("/api/storage/summary", headers=ALICE).status_code != 403
     # only DELETE /api/storage/file is admin-gated, not the rest of storage
@@ -418,8 +419,8 @@ def test_startup_hook_is_registered_and_warns(lm, access, caplog):
     ("GET", "/api/assistant/config", False), ("GET", "/api/assistant/discover", False),
     ("POST", "/api/assistant/configs", True), ("DELETE", "/api/assistant/configs/x", True),
     ("POST", "/api/assistant/configs/x/activate", True), ("GET", "/api/assistant/configs", False),
-    # activating and stopping stay ordinary: the assistant's confirm is gated, they are not
-    ("POST", "/activate/x", False), ("POST", "/stop", False),
+    # activating and stopping are admin-only too (#216)
+    ("POST", "/activate/x", True), ("POST", "/stop", True),
 ])
 def test_requires_admin_for_loadout_and_assistant_writes(access, method, path, expected):
     assert access.requires_admin(method, path) is expected

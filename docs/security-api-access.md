@@ -75,9 +75,12 @@ These need the admin role on top of authentication: `/api/admin/*`,
   today, gated before they are wired to Authentik),
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
   configs and their keys, activating a config, probing URLs, and chat, whose
-  tools edit loadouts without a confirmation step).
+  tools edit loadouts without a confirmation step),
+* (#216) `POST /activate/{profile}`, `POST /stop`, `POST /api/services/{name}/start|stop`
+  and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
+  stopping a service and triggering a backup.
 
-(`POST /api/backup/run` and the read-only backup/stack/setup GETs stay ordinary.)
+(The read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
@@ -86,7 +89,7 @@ authentication for every `/api/setup` path there.
 * An Authentik user is admin when `X-Authentik-Groups` (group names joined with
   `|`) contains `LOADOUT_ADMIN_GROUP`, default `authentik Admins`, Authentik's
   built-in administrators group. Match is exact.
-* Other signed-in users keep everything else (switching profiles, reading
+* Other signed-in users keep everything else (reading
   storage, ...) and get 403 on the routes above.
 
 `/api/keys*` and `/api/config*` are in the admin set because a non-admin who

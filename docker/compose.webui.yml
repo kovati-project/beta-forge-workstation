@@ -65,6 +65,20 @@ services:
       - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY}
       - ENABLE_SIGNUP=false
       - DEFAULT_USER_ROLE=user
+      # Headless first admin (#245). ENABLE_SIGNUP=false does NOT protect a fresh
+      # install: Open WebUI lets the first sign-up through while it has no users and
+      # makes that person admin. With an email and a password set, the container
+      # creates the admin itself at start, only while the user table is empty, so
+      # an install that already has users is untouched (no lock-out, nothing
+      # reset), and then turns sign-up off. No ${VAR:?} and no default password:
+      # a docker/.env without WEBUI_ADMIN_PASSWORD still starts, it just leaves
+      # the first-visitor claim open (see CHANGELOG upgrade notes;
+      # scripts/init-secrets.sh --ensure-webui-admin adds one). Trusted-header
+      # (Authentik) login is deliberately NOT used: it only holds while :3000 is
+      # unreachable except through Caddy, and it replaces the login of existing users.
+      - WEBUI_ADMIN_EMAIL=${WEBUI_ADMIN_EMAIL:-admin@kovati.local}
+      - WEBUI_ADMIN_PASSWORD=${WEBUI_ADMIN_PASSWORD:-}
+      - WEBUI_ADMIN_NAME=${WEBUI_ADMIN_NAME:-Admin}
 
       # Voice I/O (compose.voice.yml). Both engines are "openai" (HTTP):
       # STT -> faster-whisper-server; "whisper-1" resolves to the server's
@@ -110,7 +124,7 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ../configs/searxng:/etc/searxng
 
