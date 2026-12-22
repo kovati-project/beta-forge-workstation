@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Btn } from './Btn';
@@ -27,10 +28,17 @@ function formatTimeSince(timestamp) {
 export function ActiveLoadoutBanner() {
   const navigate = useNavigate();
   const { state } = useApp();
+  const [stopping, setStopping] = useState(false);
+  // A ref, not the state: two clicks in one tick both see the old state.
+  const stoppingRef = useRef(false);
 
   const handleStopAll = async () => {
-    const confirmed = window.confirm('Stop all running services?');
+    if (stoppingRef.current) return;
+    const confirmed = window.confirm(
+      `Stop all services of the active loadout${state.activeProfile ? ` "${state.activeProfile}"` : ''}?`);
     if (confirmed) {
+      stoppingRef.current = true;
+      setStopping(true);
       try {
         const response = await fetch('/stop', { method: 'POST' });
         if (!response.ok) {
@@ -39,6 +47,9 @@ export function ActiveLoadoutBanner() {
         }
       } catch (error) {
         alert(`Error stopping services: ${error.message}`);
+      } finally {
+        stoppingRef.current = false;
+        setStopping(false);
       }
     }
   };
@@ -125,8 +136,8 @@ export function ActiveLoadoutBanner() {
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
             Switch Profile →
           </Btn>
-          <Btn variant="red" onClick={handleStopAll}>
-            Stop All
+          <Btn variant="red" onClick={handleStopAll} disabled={stopping}>
+            {stopping ? 'Stopping…' : 'Stop All'}
           </Btn>
         </div>
       </div>

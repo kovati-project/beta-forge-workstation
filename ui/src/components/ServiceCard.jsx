@@ -3,9 +3,8 @@ import { Btn } from './Btn';
 import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl } from '../utils/serviceRegistry';
+import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { createReplayFilter } from '../utils/logTail';
-import { ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../data/servicesMock';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -231,6 +230,10 @@ function ServiceCardInner({
   }, [serviceName]);
 
   const handleToggle = async (checked) => {
+    // Starting is harmless; stopping takes the service away from everyone using it.
+    if (!checked && !window.confirm(`Stop ${serviceName}? Anything using it stops working until it is started again.`)) {
+      return;
+    }
     setToggling(true);
     try {
       await onToggleService(serviceName, checked);

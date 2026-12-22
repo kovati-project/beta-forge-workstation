@@ -12,6 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Security
 
+- Tools: Authentik had an ordinary start/stop toggle, so one click could stop SSO and lock the user out of every app behind it (including this UI behind Caddy). The UI's always-on list used `authentik-server` and `postgresql`, not the backend's `authentik` and `postgres`. The list now uses the backend names and also covers `redis` and `caddy`, and a test checks every name against `SERVICE_MAP`. Stopping any service asks first, switching away from an active loadout asks first (it stops that loadout's services), and Activate and Stop All ignore a second click while the request runs (it used to get a 409) (#270).
 - JupyterLab no longer falls back to the token `changeme` when `JUPYTER_TOKEN` is unset: the `jupyterlab` service now refuses to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or `changeme`. Nothing else is affected: `compose.training.yml` still renders and `down` works without the variable. `init-secrets.sh` already generated the token on a fresh install; `bash scripts/init-secrets.sh --ensure-jupyter-token` adds it to an older `docker/.env` and never rotates an existing value, and `start-all.sh`, `update.sh` and `deploy-phase07.sh` run that step.
 
 ### Added
