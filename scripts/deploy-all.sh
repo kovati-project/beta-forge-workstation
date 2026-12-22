@@ -31,6 +31,7 @@ VALIDATE=false
 DRY_RUN=false
 FAILED_PHASES=()
 SKIPPED_PHASES=()
+VALIDATION_FAILED=()
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
@@ -187,7 +188,8 @@ for entry in "${PHASES[@]}"; do
                 if bash "$local_validate"; then
                     log "Phase $num validation passed"
                 else
-                    warn "Phase $num validation reported issues — continuing"
+                    warn "Phase $num validation reported failures — continuing (listed in the summary)"
+                    VALIDATION_FAILED+=("$num")
                 fi
             fi
         fi
@@ -206,17 +208,19 @@ echo ""
 echo -e "${BLUE}━━━ Deployment Summary ━━━${NC}"
 echo ""
 
-if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 ]]; then
+if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 && ${#VALIDATION_FAILED[@]} -eq 0 ]]; then
     echo -e "${GREEN}✓ All phases completed successfully${NC}"
 elif [[ ${#FAILED_PHASES[@]} -eq 0 ]]; then
-    echo -e "${YELLOW}⚠ Completed with skipped phases${NC}"
-    echo "  Skipped: ${SKIPPED_PHASES[*]}"
+    echo -e "${YELLOW}⚠ Completed with skipped phases or failed validation${NC}"
+    [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
+    [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
 else
     echo -e "${RED}✗ Completed with failures${NC}"
     for f in "${FAILED_PHASES[@]}"; do
         echo "  Failed: Phase $f"
     done
     [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
+    [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
 fi
 
 echo ""
@@ -232,5 +236,5 @@ echo "Run full health check:"
 echo "  bash scripts/healthcheck.sh"
 echo ""
 
-[[ ${#FAILED_PHASES[@]} -gt 0 ]] && exit 1
+[[ ${#FAILED_PHASES[@]} -gt 0 || ${#VALIDATION_FAILED[@]} -gt 0 ]] && exit 1
 exit 0

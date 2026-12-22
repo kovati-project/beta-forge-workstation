@@ -32,6 +32,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- `deploy-all.sh --validate` never validated phases 03-08: `validate-phase03.sh` to `08.sh` counted with `((PASS++))` under `set -e`, which ends the script at the first check (a post-increment from 0 has status 1), so only one check ran and no summary printed. They now run every check and print the summary. `validate-phase13.sh` and `security-hardening-audit.sh` exited 0 even with failed checks; they now exit 1. `deploy-all.sh` lists phases whose validation failed in the summary and exits 1 (#278).
 - Resources > Vectors showed "No vector collections" for a working Qdrant: `GET /api/vectors/collections` returned Qdrant's raw `{result: {collections: [{name}]}}` while the tab read `collections` with counts. It now returns `{"collections": [{name, count, dimension}]}` (points and vector size from each collection's info, `null` when that cannot be read, shown as a dash; Qdrant has no cheap disk size, so that column is gone).
 - Resources tabs show the error when their request fails (Models, Vectors, Storage summary, backup history) instead of an empty list. Datasets and Checkpoints say "listing is not available yet" (the backend has no route for them, UI-1) and no longer request `/api/storage/buckets/{training,checkpoints}`.
 - Resources > Storage "Backup Management > Schedule" was an editable box prefilled with an invented `0 6 * * *`; it now shows the real schedule from `GET /api/backup/config` (the systemd timer), "Not installed", or "Unknown", read-only.
