@@ -44,7 +44,9 @@ Self-protection
   resolve_self() works out which managed service, if any, serves the configured
   base_url; while there is one, activate_loadout and stop_loadouts are refused.
   `runs_on` overrides the detection ("external" or a service name). A hosted
-  provider is never a managed service, so switch proposals stay available.
+  provider (bedrock, or anthropic at a non-local host) is never a managed
+  service, so switch proposals stay available; an anthropic config pointing at
+  a local or LAN server is matched like an OpenAI-compatible one.
 
 The main app passes an `ops` object holding the real operations, so this module
 does not import main and the tool loop can be tested with fakes.
@@ -89,7 +91,6 @@ DEFAULTS = {          # the OpenAI-compatible provider's defaults
     "timeout_s": 120,
 }
 PROVIDERS = ("openai", "anthropic", "bedrock")
-HOSTED = ("anthropic", "bedrock")
 BEDROCK_AUTH = ("aws", "api_key")
 DEFAULT_NAME = "default"
 STORE_VERSION = 2
@@ -312,6 +313,18 @@ def _write_store(store: Dict, path: Path) -> None:
     os.replace(tmp, path)
 
 
+def _keep_v1_backup(path: Path) -> None:
+    """Copy the pre-#249 file to <name>.v1.bak (0600, never overwritten) so a
+    rollback to an older image can restore it. Raises OSError, which stops the
+    rewrite: the old file is then left as it is."""
+    bak = path.with_name(path.name + ".v1.bak")
+    if bak.exists():
+        return
+    fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(path.read_bytes())
+
+
 def load_store(path: Optional[Path] = None) -> Dict:
     """{"active": name, "configs": {name: cfg}}, migrating an old file in place."""
     path = path or CONFIG_PATH
@@ -319,6 +332,7 @@ def load_store(path: Optional[Path] = None) -> Dict:
         store, migrated = _read_store(path)
         if migrated:
             try:
+                _keep_v1_backup(path)
                 _write_store(store, path)
                 logger.info(f"Migrated {path} to saved configs (config '{DEFAULT_NAME}')")
             except OSError as e:
@@ -366,6 +380,21 @@ def normalize_anthropic_url(url: Any) -> str:
     if parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise ValueError("base_url must not contain credentials, a query or a fragment")
     return url[:-3] if url.endswith("/v1") else url
+
+
+def is_hosted(cfg: Dict) -> bool:
+    """Is this config a hosted service, one that is neither this machine nor on
+    the LAN? Bedrock always is. Anthropic is, unless its base URL is a local,
+    LAN or container host: a vLLM serving /v1/messages, or a LiteLLM proxy. Such
+    a server is treated like an OpenAI-compatible one, in particular by
+    self-protection: it may well be a managed service. The OpenAI-compatible
+    provider is never "hosted" in this sense (its URL decides, see resolve_self)."""
+    provider = cfg.get("provider", "openai")
+    if provider == "bedrock":
+        return True
+    if provider == "anthropic":
+        return not _is_private_host(urlparse(cfg.get("base_url") or "").hostname or "")
+    return False
 
 
 def _is_private_host(host: str) -> bool:
@@ -517,7 +546,7 @@ def public_config(cfg: Dict) -> Dict:
     """For the UI: everything but the key, which is never sent back."""
     out = {k: v for k, v in cfg.items() if k != "api_key"}
     out["api_key_set"] = bool(cfg.get("api_key"))
-    out["hosted"] = cfg.get("provider", "openai") in HOSTED
+    out["hosted"] = is_hosted(cfg)
     out["endpoint"] = describe_endpoint(cfg)
     return out
 
@@ -534,9 +563,9 @@ def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
     """{"service": name or None, "reason": how it was decided}.
 
     `catalog` is custom_loadouts.compose_catalog() over the managed files."""
-    provider = cfg.get("provider", "openai")
-    if provider in HOSTED:
-        return {"service": None, "reason": f"{provider} is a hosted provider, not a managed service"}
+    if is_hosted(cfg):
+        return {"service": None,
+                "reason": f"{cfg.get('provider')} is a hosted provider, not a managed service"}
     runs_on = cfg.get("runs_on", "auto")
     if runs_on == "external":
         return {"service": None, "reason": "runs_on is set to external"}

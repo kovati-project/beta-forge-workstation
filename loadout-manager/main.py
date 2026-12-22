@@ -1625,7 +1625,7 @@ async def assistant_chat(body: Dict):
     catalog = _loadout_catalog()
     try:
         return await assistant_api.chat(body.get("messages"), cfg,
-                                        _AssistantOps(hosted=cfg["provider"] in assistant_api.HOSTED),
+                                        _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
                                         catalog, custom_loadouts.GPU_COUNT,
                                         custom_loadouts.CARD_VRAM_GB)
     except ValueError as e:

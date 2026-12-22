@@ -300,6 +300,77 @@ def test_a_hosted_provider_can_propose_switches_even_when_the_default_backend_co
     assert lm.state["active_profile"] == "image-studio"
 
 
+# An Anthropic-compatible server on this machine or the LAN (vLLM's /v1/messages, a
+# LiteLLM proxy) is not hosted: it is matched like an OpenAI-compatible backend, so
+# self-protection still stops a switch that would take it down.
+
+@pytest.mark.parametrize("url,service", [
+    ("http://vllm-4gpu:8000", "vllm-4gpu"),
+    ("http://vllm-4gpu:8000/v1", "vllm-4gpu"),
+    ("http://localhost:8002", "vllm-4gpu"),
+    ("http://host.docker.internal:8014", "vllm-huihui"),
+])
+def test_a_local_anthropic_compatible_server_on_a_managed_service_cannot_switch(lm, http, url, service):
+    cfg = _create(lm, "local-claude", activate=True, provider="anthropic", base_url=url, model="m")
+    assert cfg["self"]["service"] == service and cfg["hosted"] is False
+    assert cfg["can_switch"] is False and service in cfg["switch_refusal"]
+    http.script += [_anthropic_reply(_tool_use("activate_loadout", {"name": "image-studio"}),
+                                     _tool_use("stop_loadouts", {}, "toolu_2")),
+                    _anthropic_reply(_text("Can't."))]
+    body = _chat(lm).json()
+    assert [a["ok"] for a in body["actions"]] == [False, False] and body["proposals"] == []
+    assert service in body["actions"][0]["result"]["error"]
+    assert "CANNOT activate" in _body(http.requests[0])["system"]
+    assert not lm.docker.calls and lm.state["switching"] is False
+
+
+def test_confirm_is_refused_when_the_active_config_became_a_local_anthropic_server(lm, http):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script += [_anthropic_reply(_tool_use("activate_loadout", {"name": "image-studio"})),
+                    _anthropic_reply(_text("Confirm?"))]
+    (prop,) = _chat(lm).json()["proposals"]
+    _create(lm, "local-claude", activate=True, provider="anthropic", base_url="http://vllm-4gpu:8000")
+    r = lm.client.post("/api/assistant/confirm", json={"id": prop["id"]})
+    assert r.status_code == 409 and "vllm-4gpu" in r.json()["detail"]
+    assert not lm.docker.calls
+
+
+@pytest.mark.parametrize("url", ["http://192.168.1.20:4000", "http://litellm:4000", "http://gateway.local:4000"])
+def test_a_lan_anthropic_gateway_that_is_not_a_managed_service_can_switch(lm, url):
+    cfg = _create(lm, "gw", activate=True, provider="anthropic", base_url=url, model="m")
+    assert cfg["self"]["service"] is None and cfg["can_switch"] is True and cfg["hosted"] is False
+
+
+def test_runs_on_still_applies_to_a_local_anthropic_server(lm):
+    cfg = _create(lm, "gw", activate=True, provider="anthropic", base_url="http://192.168.1.20:4000",
+                  model="m", runs_on="vllm-pair-a")
+    assert cfg["self"]["service"] == "vllm-pair-a" and cfg["can_switch"] is False
+    cfg = _create(lm, "gw2", activate=True, provider="anthropic", base_url="http://vllm-4gpu:8000",
+                  model="m", runs_on="external")
+    assert cfg["self"]["service"] is None and cfg["can_switch"] is True
+
+
+@pytest.mark.parametrize("url", ["https://api.anthropic.com", "https://gw.example.com", "https://8.8.8.8"])
+def test_anthropic_at_a_public_host_is_hosted(lm, url):
+    cfg = _create(lm, "claude", activate=True, provider="anthropic", base_url=url, api_key=ANTHROPIC_KEY)
+    assert cfg["hosted"] is True and cfg["self"]["service"] is None
+    assert lm.main.assistant_api.is_hosted({"provider": "bedrock"}) is True
+    assert lm.main.assistant_api.is_hosted({"provider": "openai", "base_url": "https://api.example.com/v1"}) is False
+
+
+def test_a_local_anthropic_server_gets_the_full_status_a_hosted_one_does_not(lm, http):
+    lm.state["last_error"] = "failed\nSECRET_TOKEN=abc"
+    _create(lm, "gw", activate=True, provider="anthropic", base_url="http://192.168.1.20:4000", model="m")
+    http.script += [_anthropic_reply(_tool_use("get_status", {})), _anthropic_reply(_text("ok"))]
+    _chat(lm)
+    assert "SECRET_TOKEN" in json.dumps(_body(http.requests[1]))        # not hosted: unchanged
+
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script += [_anthropic_reply(_tool_use("get_status", {})), _anthropic_reply(_text("ok"))]
+    _chat(lm)
+    assert "SECRET_TOKEN" not in json.dumps(_body(http.requests[3]))
+
+
 def test_runs_on_cannot_make_a_hosted_provider_a_managed_service(lm):
     cfg = _create(lm, "claude", activate=True, runs_on="vllm-4gpu", **CLAUDE)
     assert cfg["can_switch"] is True and cfg["self"]["service"] is None
@@ -686,6 +757,13 @@ def test_the_old_single_config_file_becomes_the_config_named_default(lm):
     assert saved["version"] == 2 and saved["active"] == "default"
     assert saved["configs"]["default"]["api_key"] == "sk-legacy-123456"
     assert path.stat().st_mode & 0o777 == 0o600
+    # the old file is kept for a rollback, byte for byte, 0600, and never overwritten
+    bak = path.with_name(path.name + ".v1.bak")
+    assert json.loads(bak.read_text()) == {"base_url": "https://api.example.com/v1", "model": "gpt-x",
+                                           "api_key": "sk-legacy-123456", "runs_on": "external", "timeout_s": 90}
+    assert bak.stat().st_mode & 0o777 == 0o600
+    lm.client.put("/api/assistant/config", json={"model": "gpt-y"})
+    assert json.loads(bak.read_text())["model"] == "gpt-x"
     # and chat uses it unchanged
     assert lm.client.get("/api/assistant/config").json()["base_url"] == "https://api.example.com/v1"
 
@@ -820,3 +898,54 @@ def test_region_and_model_are_stripped_before_they_are_stored(lm):
     _create(lm, "b", provider="bedrock", region=" us-east-1 ", auth="aws", model=" m.v1:0 ")
     c = _summary(lm, "b")
     assert c["region"] == "us-east-1" and c["model"] == "m.v1:0"
+
+
+def test_a_fresh_install_and_an_already_migrated_file_make_no_backup(lm):
+    path = lm.main.assistant_api.CONFIG_PATH
+    bak = path.with_name(path.name + ".v1.bak")
+    lm.client.get("/api/assistant/config")
+    _create(lm, "claude", **CLAUDE)
+    assert not bak.exists()
+
+
+def test_a_failed_backup_leaves_the_old_file_alone(lm, monkeypatch):
+    a = lm.main.assistant_api
+    path = a.CONFIG_PATH
+    old = json.dumps({"base_url": "https://api.example.com/v1", "api_key": "sk-legacy-123456"})
+    path.write_text(old)
+
+    def refuse(p):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(a, "_keep_v1_backup", refuse)
+    # still readable as "default" this run, but not rewritten
+    assert lm.client.get("/api/assistant/config").json()["base_url"] == "https://api.example.com/v1"
+    assert path.read_text() == old
+
+
+# ── a tool call cut off by max_tokens is not run ─────────────────────────────
+
+def test_a_truncated_anthropic_tool_call_is_not_run(lm, http):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script.append(httpx.Response(200, json={
+        "content": [_tool_use("create_loadout", {"name": "solo-pair-b", "descr": "cut o"})],
+        "stop_reason": "max_tokens"}))
+    r = _chat(lm)
+    assert r.status_code == 502 and "max_tokens" in r.json()["detail"] and "not run" in r.json()["detail"]
+    assert "solo-pair-b" not in lm.main.load_profiles() and len(http.requests) == 1
+
+
+def test_a_truncated_bedrock_tool_call_is_not_run(lm, http):
+    _create(lm, "bedrock", activate=True, **BEDROCK)
+    http.script.append(httpx.Response(200, json={
+        "output": {"message": {"content": [{"toolUse": {"toolUseId": "t", "name": "create_loadout", "input": {}}}]}},
+        "stopReason": "max_tokens"}))
+    r = _chat(lm)
+    assert r.status_code == 502 and "max_tokens" in r.json()["detail"]
+    assert len(http.requests) == 1
+
+
+def test_a_text_reply_cut_by_max_tokens_is_still_returned(lm, http):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script.append(httpx.Response(200, json={"content": [_text("Part of an answ")],
+                                                 "stop_reason": "max_tokens"}))
+    assert _chat(lm).json()["reply"] == "Part of an answ"

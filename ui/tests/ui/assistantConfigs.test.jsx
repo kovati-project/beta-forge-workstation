@@ -272,6 +272,26 @@ describe('Assistant config editor', () => {
     expect(editor(view.container).queryByRole('button', { name: 'Delete' })).toBeNull();
   });
 
+  it('an Anthropic-compatible server on this machine is not "hosted": runs-on applies and there is no data notice', async () => {
+    const view = await openConfigs();
+    await pick(view, '__new__');
+    const { container } = view;
+    await change(view.api, field(container, 'Config name'), 'local-claude');
+    await change(view.api, field(container, 'Provider'), 'anthropic');
+    expect(pageText(container)).toMatch(/Hosted providers receive/);           // api.anthropic.com
+    expect(maybeField(container, 'Runs on')).toBeNull();                       // hosted: nothing to say
+    await change(view.api, field(container, 'Base URL'), 'http://vllm-4gpu:8000');
+    expect(pageText(container)).not.toMatch(/Hosted providers receive/);
+    expect(field(container, 'Runs on').value).toBe('auto');
+    await click(view.api, button(container, 'Create'));
+    expect(calls(view.api, '/api/assistant/configs', 'POST')[0]).toEqual({
+      name: 'local-claude', provider: 'anthropic', model: '', base_url: 'http://vllm-4gpu:8000', runs_on: 'auto' });
+    await change(view.api, field(container, 'Active config'), 'local-claude');
+    const text = pageText(container);
+    expect(text).toMatch(/edit-only \(runs on vllm-4gpu\)/);
+    expect(text).not.toMatch(/Hosted providers receive/);
+  });
+
   it('closing the panel hides the editor', async () => {
     const view = await openConfigs();
     await click(view.api, button(view.container, 'Close'));

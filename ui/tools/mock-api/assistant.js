@@ -3,6 +3,8 @@
 // run sees its own creates, edits and activations, and nothing leaks between runs.
 // Like the backend, it never returns an API key: `api_key_set` only.
 
+import { isHosted } from '../../src/utils/assistantProviders.js';
+
 const fail = (status, detail) => ({ __reply: true, status, body: { detail } });
 
 const MANAGED = ['axolotl', 'comfyui', 'vllm-4gpu', 'vllm-embed', 'vllm-pair-a'];
@@ -37,11 +39,11 @@ const endpoint = (c) => (c.provider === 'bedrock' ? (c.region ? `bedrock-runtime
 
 const publicConfig = (name, c) => {
   const { api_key: key, ...rest } = c;
-  return { name, ...rest, api_key_set: !!key, hosted: c.provider !== 'openai', endpoint: endpoint(c) };
+  return { name, ...rest, api_key_set: !!key, hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c) };
 };
 
 function self(c) {
-  if (c.provider !== 'openai') return { service: null, reason: `${c.provider} is a hosted provider, not a managed service` };
+  if (isHosted(c.provider, c.base_url)) return { service: null, reason: `${c.provider} is a hosted provider, not a managed service` };
   const m = /\/\/(vllm-[a-z0-9-]+)[:/]/.exec(c.base_url);
   return m ? { service: m[1], reason: `${m[1]} is the managed container ${m[1]}` } : { service: null, reason: 'not a managed service' };
 }

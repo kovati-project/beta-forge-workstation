@@ -54,6 +54,15 @@ def redact(text: str, *secrets: Optional[str]) -> str:
     return text
 
 
+# A tool call cut off by the token limit has arguments that are not what the
+# model meant; running it, or telling the model its arguments were invalid, would
+# only mislead. Nothing has been done when this is raised.
+def _truncated() -> AssistantUnavailable:
+    return AssistantUnavailable(
+        "The model's reply hit the max_tokens limit in the middle of a tool call, so it "
+        "was not run. Ask again, or ask for a smaller change.")
+
+
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
 def validate_region(region: Any) -> str:
@@ -219,6 +228,8 @@ def from_anthropic(body: Dict) -> Dict:
             text.append(b["text"])
         elif b.get("type") == "tool_use":
             calls.append(_call(len(calls), b.get("id"), b.get("name"), b.get("input")))
+    if calls and body.get("stop_reason") == "max_tokens":
+        raise _truncated()
     return _canonical("\n".join(text), calls)
 
 
@@ -301,6 +312,8 @@ def from_converse(body: Dict) -> Dict:
         elif isinstance(b.get("toolUse"), dict):
             tu = b["toolUse"]
             calls.append(_call(len(calls), tu.get("toolUseId"), tu.get("name"), tu.get("input")))
+    if calls and body.get("stopReason") == "max_tokens":
+        raise _truncated()
     return _canonical("\n".join(text), calls)
 
 

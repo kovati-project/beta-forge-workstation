@@ -7,7 +7,7 @@ import {
   testAssistantConfig,
   updateAssistantConfig,
 } from '../utils/loadoutAPI';
-import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
+import { HOSTED_NOTICE, PROVIDER_LABELS, isHosted } from '../utils/assistantProviders';
 
 const NEW = '__new__';
 const DEFAULT_URLS = { openai: 'http://vllm-4gpu:8000/v1', anthropic: 'https://api.anthropic.com' };
@@ -35,6 +35,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [servers, setServers] = useState(null);
   const [note, setNote] = useState(null);
   const [busy, setBusy] = useState(false);
+  const hosted = isHosted(provider, f.baseUrl);
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
   useEffect(() => {
@@ -59,7 +60,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     } else {
       body.base_url = f.baseUrl;
     }
-    if (provider === 'openai') body.runs_on = f.runsOn;
+    if (provider !== 'bedrock' && !hosted) body.runs_on = f.runsOn;
     const usesKey = provider !== 'bedrock' || f.auth === 'api_key';
     if (usesKey && apiKey) body.api_key = apiKey;
     else if (usesKey && clearKey) body.api_key = '';
@@ -173,7 +174,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
         </div>
       )}
 
-      {provider === 'openai' && (
+      {provider !== 'bedrock' && !hosted && (
         <label>
           Runs on
           <select aria-label="Runs on" value={f.runsOn} onChange={set('runsOn')}>
@@ -183,7 +184,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
           </select>
         </label>
       )}
-      {provider !== 'openai' && <div className="la-muted la-hosted-note">{HOSTED_NOTICE}</div>}
+      {hosted && <div className="la-muted la-hosted-note">{HOSTED_NOTICE}</div>}
 
       {note && <div className="la-muted la-note" role="status">{note}</div>}
       <div className="la-row">

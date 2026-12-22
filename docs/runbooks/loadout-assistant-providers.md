@@ -15,9 +15,12 @@ switching or stopping, and self-protection are the same for all of them.
 
 Settings live in `/data/loadout-manager/assistant.json` (mode 0600; it holds
 the keys). An older single-config file is read as a config named `default` and
-rewritten in the new shape on first use. Rolling back to an older loadout-manager
-image does not read the new shape: it falls back to its defaults, and you
-re-enter the backend there.
+rewritten in the new shape on first use, after the old file is copied to
+`assistant.json.v1.bak` (mode 0600, never overwritten; if the copy fails the old
+file is left as it was). Rolling back to an older loadout-manager image does not
+read the new shape and would fall back to its defaults; to roll back, restore
+`assistant.json.v1.bak` over `assistant.json` (it holds only the config as it was
+before, so later edits are lost).
 
 * One config is active; the picker in the assistant header switches it. Create,
   edit, Test and Delete are in the Configs panel. The active config cannot be
@@ -42,7 +45,11 @@ Enter the API key and a model ID. The model is whatever you type (for example
 `claude-sonnet-5-5`); there is no built-in default. With the model left empty the
 first model the API lists is used. Base URL defaults to `https://api.anthropic.com`;
 set it only for a gateway (see `docs/security-api-access.md` for what is
-accepted).
+accepted). A base URL on this machine, the LAN or a container name (for example
+a vLLM serving `/v1/messages` at `http://vllm-4gpu:8000`, or a LiteLLM proxy) is
+not "hosted": it is matched against the managed services like an OpenAI-compatible
+backend, so switching stays refused while it is one of them (and `runs_on`
+applies), and it is not sent the hosted-provider data notice or error stripping.
 
 ## Bedrock
 
@@ -72,8 +79,9 @@ active or being edited. Do not put sensitive text in a loadout description.
 
 ## Switching
 
-A hosted provider is never counted as running on a managed service, so
-activate/stop proposals stay available (you still press Confirm). Confirming
+A hosted provider (Bedrock, or Anthropic at a host that is not local or on
+the LAN) is never counted as running on a managed service, so activate/stop
+proposals stay available (you still press Confirm). Confirming
 re-checks this against the config active at that moment: a proposal made while a
 hosted config was active is refused if you have since activated the local vLLM
 config that every switch would stop.
