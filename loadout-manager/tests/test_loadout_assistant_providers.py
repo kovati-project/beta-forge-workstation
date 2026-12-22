@@ -926,6 +926,24 @@ def test_a_later_v1_file_is_backed_up_under_a_timestamped_name(lm):
     assert extra[0].stat().st_mode & 0o777 == 0o600
 
 
+def test_same_second_v1_backups_get_a_numbered_suffix(lm, monkeypatch):
+    a = lm.main.assistant_api
+    path = a.CONFIG_PATH
+    monkeypatch.setattr(a.time, "strftime", lambda fmt, t=None: "20260101T000000")
+    bodies = [json.dumps({"model": m}) for m in ("one", "two", "three", "four")]
+    for body in bodies:
+        path.write_text(body)
+        a._keep_v1_backup(path)
+    names = sorted(p.name for p in path.parent.glob(path.name + ".v1*"))
+    assert names == sorted([path.name + ".v1.bak", path.name + ".v1.20260101T000000.bak",
+                            path.name + ".v1.20260101T000000-2.bak",
+                            path.name + ".v1.20260101T000000-3.bak"])
+    for body, name in zip(bodies, [".v1.bak", ".v1.20260101T000000.bak",
+                                   ".v1.20260101T000000-2.bak", ".v1.20260101T000000-3.bak"]):
+        f = path.with_name(path.name + name)
+        assert f.read_text() == body and f.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_failed_backup_leaves_the_old_file_alone(lm, monkeypatch):
     a = lm.main.assistant_api
     path = a.CONFIG_PATH

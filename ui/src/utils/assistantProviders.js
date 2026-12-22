@@ -32,7 +32,7 @@ function ipv6Private(h) {
   const first = /^([0-9a-f]{1,4})(?::|$)/.exec(h);
   if (!first) return false;
   const w = parseInt(first[1], 16);
-  return (w & 0xfe00) === 0xfc00 || (w & 0xffc0) === 0xfe80;      // fc00::/7, fe80::/10
+  return (w & 0xfe00) === 0xfc00;      // fc00::/7; fe80::/10 and 169.254/16 are not local (as in the backend)
 }
 
 export function isPrivateHost(host) {

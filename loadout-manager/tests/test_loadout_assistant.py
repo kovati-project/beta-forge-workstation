@@ -99,6 +99,15 @@ def test_anthropic_host_classification_uses_the_os_ipv4_reading(lm, host, privat
             a.normalize_anthropic_url(f"http://{host}")
 
 
+@pytest.mark.parametrize("host", ["169.254.169.254", "169.254.1.1", "0xa9fea9fe", "[fe80::1]",
+                                  "[::ffff:169.254.1.1]"])
+def test_link_local_is_neither_local_nor_http_allowed(lm, host):
+    a = lm.main.assistant_api
+    assert a.is_hosted({"provider": "anthropic", "base_url": f"https://{host}"})
+    with pytest.raises(ValueError):
+        a.normalize_anthropic_url(f"http://{host}")
+
+
 def test_canonical_host_leaves_names_alone(lm):
     c = lm.main.assistant_api.canonical_host
     assert c("vllm-4gpu") == "vllm-4gpu" and c("1.2.3.4 evil") == "1.2.3.4 evil"

@@ -442,7 +442,9 @@ def _is_private_host(host: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return ip.is_private or ip.is_loopback
+    # link-local (169.254/16, fe80::/10) is is_private too, but is where cloud
+    # metadata lives and nothing here serves a model there: not local for http
+    return (ip.is_private or ip.is_loopback) and not ip.is_link_local
 
 
 def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:

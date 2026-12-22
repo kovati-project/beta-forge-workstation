@@ -12,9 +12,15 @@ test('IPv4 shorthand, hex and octal loopback are not hosted', () => {
 });
 
 test('IPv6 loopback, ULA, link-local and mapped private are not hosted', () => {
-  for (const h of ['[::1]', '[fc00::1]', '[fd12:3456::1]', '[fe80::1]', '[febf::1]',
+  for (const h of ['[::1]', '[fc00::1]', '[fd12:3456::1]',
     '[::ffff:127.0.0.1]', '[::ffff:10.1.2.3]', '[::ffff:c0a8:1]']) {
     assert.equal(isHosted('anthropic', `https://${h}:8000`), false, h);
+  }
+});
+
+test('link-local addresses are not local', () => {
+  for (const h of ['169.254.169.254', '169.254.1.1', '[fe80::1]', '[febf::1]', '[::ffff:169.254.1.1]']) {
+    assert.equal(isHosted('anthropic', `https://${h}`), true, h);
   }
 });
 
