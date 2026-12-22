@@ -192,7 +192,8 @@ def _gpu_gate(name: str):
     try:
         profiles = lm.load_profiles()
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Cannot read profiles.yaml: {e}")
+        logger.error("Cannot read profiles.yaml: %s", e)
+        raise HTTPException(status_code=503, detail="Cannot read profiles.yaml; see the loadout-manager log")
     svc = _compose_service(name)
     gpu = _gpu_services(profiles)
     if svc not in gpu and name not in gpu:
@@ -422,9 +423,11 @@ async def _start(name: str) -> Dict:
         except HTTPException:
             raise
         except docker.errors.APIError as e:
-            raise HTTPException(status_code=500, detail=e.explanation or str(e))
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            logger.error("Starting %s failed: %s", name, e.explanation or e)
+            raise HTTPException(status_code=500, detail=f"Docker could not start {name}; see the loadout-manager log")
+        except Exception:
+            logger.exception("Starting %s failed", name)
+            raise HTTPException(status_code=500, detail=f"Could not start {name}; see the loadout-manager log")
 
     # Container has never been created — fall back to compose to create + start it.
     compose_file = COMPOSE_FILES.get(name)
@@ -448,7 +451,9 @@ async def _start(name: str) -> Dict:
             pass
 
     if rc != 0:
-        raise HTTPException(status_code=500, detail=output.strip() or f"docker compose up failed (exit {rc})")
+        logger.error("docker compose up %s failed (exit %s): %s", svc, rc, output.strip())
+        raise HTTPException(status_code=500, detail=f"docker compose up failed for {name} (exit {rc}); "
+                                                    "see the loadout-manager log")
     return {"status": "starting", "service": name}
 
 
@@ -477,9 +482,11 @@ async def _stop(name: str) -> Dict:
         await asyncio.to_thread(container.stop, timeout=10)
         return {"status": "stopping", "service": name}
     except docker.errors.APIError as e:
-        raise HTTPException(status_code=500, detail=e.explanation or str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Stopping %s failed: %s", name, e.explanation or e)
+        raise HTTPException(status_code=500, detail=f"Docker could not stop {name}; see the loadout-manager log")
+    except Exception:
+        logger.exception("Stopping %s failed", name)
+        raise HTTPException(status_code=500, detail=f"Could not stop {name}; see the loadout-manager log")
 
 
 # Upper bound for ?n= (the UI's "Max"). Larger values are rejected with 400, not
@@ -503,8 +510,9 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
         # Blocking Docker SDK call: keep it off the event loop.
         raw = await asyncio.to_thread(lambda: container.logs(tail=n, timestamps=True))
         logs = raw.decode('utf-8', errors='ignore')
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Reading logs of %s failed", name)
+        raise HTTPException(status_code=500, detail=f"Could not read the logs of {name}; see the loadout-manager log")
     if download:
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse(
