@@ -1,8 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 
+// Polls /api/alerts every 30 s — the app's only alert poll (Shell mounts it
+// once). Feeds both the count (the /monitor sidebar badge) and the alerts
+// themselves into app state; the Monitor page reads those instead of polling.
 export function useAlerts() {
-  const { setAlertCount } = useApp();
+  const { setAlertCount, setAlerts } = useApp();
   const intervalRef = useRef(null);
 
   useEffect(() => {
@@ -11,11 +14,15 @@ export function useAlerts() {
         const response = await fetch('/api/alerts');
         if (response.ok) {
           const data = await response.json();
-          const count = Array.isArray(data) ? data.length : 0;
-          setAlertCount(count);
+          const active = Array.isArray(data) ? data : [];
+          setAlertCount(active.length);
+          setAlerts({ active, available: true });
+        } else {
+          setAlerts({ active: [], available: false });
         }
       } catch (error) {
         console.error('Failed to fetch alerts:', error);
+        setAlerts({ active: [], available: false });
       }
     };
 
@@ -30,5 +37,5 @@ export function useAlerts() {
         clearInterval(intervalRef.current);
       }
     };
-  }, [setAlertCount]);
+  }, [setAlertCount, setAlerts]);
 }
