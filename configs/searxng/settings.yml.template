@@ -51,7 +51,11 @@ engines:
     disabled: false
   - name: github
     disabled: false
-  - name: stackexchange
+  - name: stackoverflow
+    disabled: false
+  - name: askubuntu
+    disabled: false
+  - name: superuser
     disabled: false
   - name: brave
     disabled: true
