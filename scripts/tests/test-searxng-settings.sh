@@ -2,8 +2,9 @@
 # Checks configs/searxng/settings.yml.template: valid YAML, json format kept,
 # CAPTCHA-prone engines disabled, longer back-off (issue #247).
 set -u
+# Needs PyYAML; set PYTHON to an interpreter that has it.
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-python3 -I - "$ROOT/configs/searxng/settings.yml.template" <<'PY'
+"${PYTHON:-python3}" -I - "$ROOT/configs/searxng/settings.yml.template" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]).read())
 s = d["search"]
