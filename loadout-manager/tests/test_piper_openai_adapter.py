@@ -209,7 +209,7 @@ def test_open_webui_audio_points_at_voice_services():
     adapter = voice["piper-openai"]
     assert _env(adapter)["PORT"] == "8000"
     assert _env(adapter)["PIPER_HOST"] == "piper" and _env(adapter)["PIPER_PORT"] == "10200"
-    assert "5000:8000" in adapter["ports"]
+    assert "127.0.0.1:5000:8000" in adapter["ports"]   # loopback only (#213)
     assert any(v.endswith("/app/piper_openai.py:ro") and v.startswith("./piper-openai/")
                for v in adapter["volumes"])
 

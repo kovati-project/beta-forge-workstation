@@ -430,7 +430,7 @@ ensure_webui_admin() {
     printf '%s' "$content" > "$ENV_FILE"
     email="$(read_env_value "$ENV_FILE" WEBUI_ADMIN_EMAIL)"
     log "WEBUI_ADMIN_PASSWORD generated and written to $ENV_FILE"
-    warn "Open WebUI creates this admin (${email:-admin@kovati.local}) the next time open-webui starts while it has no users;"
+    warn "Open WebUI creates this admin (${email:-admin@kovati.local}) the next time open-webui starts, if it has no users;"
     warn "an install that already has users is not changed. Apply: docker compose -f docker/compose.webui.yml up -d open-webui"
     warn "Then sign in with that email and the password in docker/.env, and change the password under Settings > Account."
 }

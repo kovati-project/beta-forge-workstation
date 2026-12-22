@@ -18,19 +18,47 @@ search:
     - json
   default_lang: "en"
 
+  # Back-off for engines that block us (seconds). The defaults retry within
+  # hours, which keeps tripping the same CAPTCHA/rate limit; stay away longer.
+  suspended_times:
+    SearxEngineAccessDenied: 86400
+    SearxEngineCaptcha: 172800
+    SearxEngineTooManyRequests: 7200
+    cf_SearxEngineCaptcha: 1296000
+    cf_SearxEngineAccessDenied: 86400
+    recaptcha_SearxEngineCaptcha: 604800
+  # Back off progressively on repeated failures instead of retrying every 5 s.
+  ban_time_on_fail: 10
+  max_ban_time_on_fail: 600
+
+# The limiter is left off: it needs a Valkey/Redis service this stack does not
+# run, and the port is only used by Open WebUI, agents and n8n on the LAN.
+# If it is ever enabled, keep it for external clients only
+# (botdetection.ip_lists / trusted_proxies for the internal ones).
+
+# brave, duckduckgo and startpage are disabled: they are rate-limited or put up
+# a CAPTCHA for server IPs and sit in "unresponsive_engines" (issue #247).
+# Load is spread across keyless engines that tolerate it. Names merge with the
+# image defaults (use_default_settings).
 engines:
   - name: google
-    engine: google
-    disabled: false
-  - name: duckduckgo
-    engine: duckduckgo
     disabled: false
   - name: bing
-    engine: bing
+    disabled: false
+  - name: mojeek
     disabled: false
   - name: wikipedia
-    engine: wikipedia
     disabled: false
+  - name: github
+    disabled: false
+  - name: stackexchange
+    disabled: false
+  - name: brave
+    disabled: true
+  - name: duckduckgo
+    disabled: true
+  - name: startpage
+    disabled: true
 
 ui:
   default_theme: simple
