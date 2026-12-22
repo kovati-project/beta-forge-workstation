@@ -65,21 +65,22 @@ groups:
       # GPUCriticalTemperature above (thermal), GPUXidError below (driver-
       # reported GPU faults), GPUECCDoublebitError and NVLinkErrors (hardware).
       #
-      # DISABLED -- GPU thermal throttling (clocks cut because of heat)
-      # DCGM_FI_DEV_THERMAL_VIOLATION is commented out in dcgm-exporter's
-      # default-counters.csv, and nothing here mounts a custom counters file, so
-      # it is NOT exported today. To enable: pass a counters CSV with that line
-      # uncommented (DCGM_EXPORTER_COLLECTORS), then enable (the value is
-      # cumulative microseconds spent throttled):
-      # - alert: GPUThermalThrottling
-      #   expr: rate(DCGM_FI_DEV_THERMAL_VIOLATION[5m]) > 0
-      #   for: 5m
-      #   labels:
-      #     severity: warning
-      #     component: gpu
-      #   annotations:
-      #     summary: "GPU {{ $labels.gpu }} thermally throttled"
-      #     description: "GPU {{ $labels.gpu }} has been clock-throttled by temperature for 5 minutes"
+      # GPU thermal throttling (clocks cut because of heat). The cards run at
+      # 82-86 C under load, so GPUHighTemperature says "hot"; this says the
+      # clocks were actually cut. DCGM_FI_DEV_THERMAL_VIOLATION is cumulative
+      # microseconds spent throttled; it is exported because configs/dcgm/
+      # counters.csv (default counters + this line enabled) is mounted into
+      # dcgm-exporter via DCGM_EXPORTER_COLLECTORS (#219). If dcgm-exporter is
+      # rolled back to the default counters, this rule goes silent (no series).
+      - alert: GPUThermalThrottling
+        expr: rate(DCGM_FI_DEV_THERMAL_VIOLATION[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          component: gpu
+        annotations:
+          summary: "GPU {{ $labels.gpu }} thermally throttled"
+          description: "GPU {{ $labels.gpu }} has been clock-throttled by temperature for 5 minutes"
       # DCGM_FI_DEV_POWER_VIOLATION is deliberately NOT a candidate: power
       # capping at full load is normal for this card (see above).
 

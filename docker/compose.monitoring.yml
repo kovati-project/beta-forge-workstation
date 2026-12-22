@@ -91,6 +91,11 @@ services:
     environment:
       - DCGM_EXPORTER_LISTEN=:9400
       - DCGM_EXPORTER_KUBERNETES=false
+      - DCGM_EXPORTER_COLLECTORS=/etc/dcgm-exporter/counters.csv
+    volumes:
+      # default counters + DCGM_FI_DEV_THERMAL_VIOLATION enabled (#219); see
+      # docs/runbooks/dcgm-counters.md before changing: a bad CSV stops all GPU metrics
+      - ../configs/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro
     healthcheck:
       # the image ships no curl or wget; probe /health over bash's /dev/tcp instead
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9400 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
