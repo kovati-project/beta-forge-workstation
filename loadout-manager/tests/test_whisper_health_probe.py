@@ -174,6 +174,33 @@ def test_real_cuda_failure_marks_degraded_without_loading(lm, svc, probe):
     assert probe.posts() == []
 
 
+def test_fault_verdict_expires_quickly_after_a_restart_fixes_it(lm, svc, probe):
+    """Clients that bypass /voice/transcribe never clear a recorded fault, so it
+    must age out on its own well before the 10 min success TTL."""
+    probe.routes["/api/ps"] = IDLE
+    probe.voice.record_transcription(False, "CUDA failed with error out of memory")
+    assert _whisper(svc)["status"] == "degraded"
+    assert probe.voice.PROBE_RETRY_SECONDS < probe.voice.PROBE_TTL_SECONDS
+    _advance(probe, probe.voice.PROBE_RETRY_SECONDS + 1)
+    assert _whisper(svc)["status"] == "running"
+
+
+def test_failed_probe_is_retried_after_the_short_ttl(lm, svc, probe):
+    probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="CUDA error")
+    assert _whisper(svc)["status"] == "degraded"
+    probe.routes["/v1/audio/transcriptions"] = OK            # restart fixed it
+    _advance(probe, probe.voice.PROBE_RETRY_SECONDS + 1)
+    assert _whisper(svc)["status"] == "running"
+    assert len(probe.posts()) == 2
+
+
+def test_success_verdict_keeps_the_long_ttl(lm, svc, probe):
+    probe.voice.record_transcription(True)
+    _advance(probe, probe.voice.PROBE_RETRY_SECONDS + 1)
+    _whisper(svc)
+    assert probe.posts() == []
+
+
 def test_bad_audio_failure_does_not_mark_degraded(lm, svc, probe):
     probe.routes["/api/ps"] = IDLE
     probe.voice.record_transcription(False, "Invalid data found when processing input")

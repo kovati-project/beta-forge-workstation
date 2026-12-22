@@ -34,6 +34,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- whisper-stt health: a recorded or probed transcription failure is re-checked after 2 min instead of 10, so a restart that fixes a CUDA fault clears "degraded" without waiting (clients such as Open WebUI bypass `/voice/transcribe`, which would otherwise have cleared it). Silence through the probe is confirmed to be a 200 in faster-whisper-server v0.5.0, so non-200 stays degraded. Refs #246.
 - Resources > Vectors showed "No vector collections" for a working Qdrant: `GET /api/vectors/collections` returned Qdrant's raw `{result: {collections: [{name}]}}` while the tab read `collections` with counts. It now returns `{"collections": [{name, count, dimension}]}` (points and vector size from each collection's info, `null` when that cannot be read, shown as a dash; Qdrant has no cheap disk size, so that column is gone).
 - Resources tabs show the error when their request fails (Models, Vectors, Storage summary, backup history) instead of an empty list. Datasets and Checkpoints say "listing is not available yet" (the backend has no route for them, UI-1) and no longer request `/api/storage/buckets/{training,checkpoints}`.
 - Resources > Storage "Backup Management > Schedule" was an editable box prefilled with an invented `0 6 * * *`; it now shows the real schedule from `GET /api/backup/config` (the systemd timer), "Not installed", or "Unknown", read-only.
