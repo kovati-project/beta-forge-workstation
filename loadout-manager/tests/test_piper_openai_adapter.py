@@ -226,3 +226,20 @@ def test_whisper_model_has_one_source_of_truth():
     assert not any(k.startswith("WHISPER_") and not k.startswith("WHISPER__") for k in whisper)
     pull = (REPO / "scripts" / "pull-voice-models.sh").read_text(encoding="utf-8")
     assert "env_value WHISPER_MODEL Systran/faster-whisper-large-v3" in pull
+
+
+def test_open_webui_connections_cover_every_vllm_chat_server():
+    """#245: no models under the Huihui loadouts because their servers were
+    missing from OPENAI_API_BASE_URLS. Every vllm-* chat service must be listed
+    (unreachable ones just show no models); embeddings are RAG-only."""
+    webui = _env(_compose("compose.webui.yml")["services"]["open-webui"])
+    urls = webui["OPENAI_API_BASE_URLS"].split(";")
+    keys = webui["OPENAI_API_KEYS"].split(";")
+    assert len(urls) == len(keys) and len(set(urls)) == len(urls)
+
+    services = _compose("compose.inference.yml")["services"]
+    chat = {n for n in services if n.startswith("vllm-") and n != "vllm-embed"}
+    assert {"vllm-huihui-fp8", "vllm-huihui-coder-fp8"} <= chat
+    assert set(urls) == {f"http://{n}:8000/v1" for n in chat}
+    assert "vllm-embed" not in webui["OPENAI_API_BASE_URLS"]
+    assert webui["RAG_OPENAI_API_BASE_URL"] == "http://vllm-embed:8000/v1"
