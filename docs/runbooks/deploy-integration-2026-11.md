@@ -157,7 +157,10 @@ dcp ai-voice compose.voice.yml up -d --no-deps whisper piper piper-openai
 dcp ai-webui compose.webui.yml up -d --no-deps searxng open-webui
 
 # f. agentic (n8n and Dify now point at vllm-4gpu by container name)
-dcp ai-agentic compose.agentic.yml up -d --no-deps n8n dify-api dify-db dify-redis
+dcp ai-agentic compose.agentic.yml up -d --no-deps n8n dify-db dify-redis
+# Dify (#244) needs its helper containers and the three keys in docker/.env, so no --no-deps
+bash scripts/init-secrets.sh --ensure-dify-keys
+dcp ai-agentic compose.agentic.yml up -d dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox
 
 # g. studio and training: only what runs today (NOT kohya)
 dcp ai-studio   compose.studio.yml   up -d --no-deps comfyui rembg

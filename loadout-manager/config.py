@@ -209,7 +209,12 @@ MANAGED_SECRETS = {
         # Same value is the shared-postgres `dify` role AND the dify-db superuser.
         "db_roles": [("postgres", "admin", "postgres", "dify"),
                      ("dify-db", "dify", "dify", "dify")],
-        "recreate": [("compose.agentic.yml", "dify-api")], "rotate": None},
+        # Every Dify service that connects to dify-db with it (the plugin daemon has its
+        # own database, dify_plugin, on the same server and role).
+        "recreate": [("compose.agentic.yml", "dify-api"),
+                     ("compose.agentic.yml", "dify-worker"),
+                     ("compose.agentic.yml", "dify-beat"),
+                     ("compose.agentic.yml", "dify-plugin-daemon")], "rotate": None},
     "AUTHENTIK_PG_PASSWORD": {
         "db_roles": [("authentik-postgres", "authentik", "authentik", "authentik")],
         "recreate": [("compose.auth.yml", "authentik"),
@@ -251,6 +256,26 @@ MANAGED_SECRETS = {
     "DIFY_SECRET_KEY": {
         "db_roles": [], "recreate": [],
         "rotate": "Dify encrypts stored credentials with this key; changing it loses them."},
+    # Shared secrets between the Dify services (#244). Nothing is encrypted with them, so
+    # they rotate freely; every service holding the value is recreated together.
+    "DIFY_INNER_API_KEY": {
+        # dify-api accepts the plugin daemon's calls back into the API with it
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "dify-api"),
+                     ("compose.agentic.yml", "dify-worker"),
+                     ("compose.agentic.yml", "dify-plugin-daemon")], "rotate": None},
+    "DIFY_PLUGIN_DAEMON_KEY": {
+        # dify-api -> plugin daemon
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "dify-api"),
+                     ("compose.agentic.yml", "dify-worker"),
+                     ("compose.agentic.yml", "dify-plugin-daemon")], "rotate": None},
+    "DIFY_SANDBOX_API_KEY": {
+        # dify-api -> code sandbox
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "dify-api"),
+                     ("compose.agentic.yml", "dify-worker"),
+                     ("compose.agentic.yml", "dify-sandbox")], "rotate": None},
     "ALERTMANAGER_WEBHOOK_TOKEN": {
         # Bearer secret Alertmanager presents to POST /api/alerts/webhook. The
         # loadout-manager reads docker/.env per request, so only Alertmanager (which

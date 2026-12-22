@@ -343,6 +343,7 @@ check_optional "Dify console API (/console/api/setup)" dify-api "http://localhos
 check_optional "Dify Web" dify-web "http://localhost:3010" "200|307"
 if container_running dify-api; then
     check_command "Dify worker" "container_running dify-worker"
+    check_command "Dify beat" "container_running dify-beat"
     check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
 fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed

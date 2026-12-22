@@ -125,7 +125,7 @@ if want 6b; then step 6b "auth";       up ai-auth-stack compose.auth.yml postgre
 if want 6c; then step 6c "monitoring"; up ai-monitoring compose.monitoring.yml prometheus grafana alertmanager node-exporter cadvisor dcgm-exporter; fi
 if want 6d; then step 6d "voice";      up ai-voice compose.voice.yml whisper piper piper-openai; fi
 if want 6e; then step 6e "web UI";     up ai-webui compose.webui.yml searxng open-webui; fi
-if want 6f; then step 6f "agentic";    run bash scripts/init-secrets.sh --ensure-dify-keys; up ai-agentic compose.agentic.yml n8n dify-api dify-worker dify-web dify-plugin-daemon dify-sandbox dify-db dify-redis; fi
+if want 6f; then step 6f "agentic";    run bash scripts/init-secrets.sh --ensure-dify-keys; up ai-agentic compose.agentic.yml n8n dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-db dify-redis; fi
 if want 6g; then
   step 6g "studio + training (not kohya)"
   up ai-studio   compose.studio.yml   comfyui rembg

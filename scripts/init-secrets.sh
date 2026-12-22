@@ -27,7 +27,7 @@
 #                                                      DIFY_PLUGIN_DAEMON_KEY and
 #                                                      DIFY_SANDBOX_API_KEY to an existing
 #                                                      docker/.env if missing (#244); also
-#                                                      done by --ensure-mcp-token
+#                                                      done (warn-only) by --ensure-mcp-token
 #   bash scripts/init-secrets.sh --ensure-jupyter-token
 #                                                      only add JUPYTER_TOKEN to an existing
 #                                                      docker/.env if it is missing or empty
@@ -349,7 +349,10 @@ ensure_mcp_token() {
         return 0
     fi
     local token content
-    token=$(openssl rand -hex 32)
+    # `|| return 1`: callers run this under `||`, where set -e does not apply, and a
+    # failed openssl must never write an empty token (or touch docker/.env at all).
+    token=$(openssl rand -hex 32) || return 1
+    [[ -n "$token" ]] || return 1
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
     if grep -qE '^MCP_AUTH_TOKEN=' "$ENV_FILE"; then
@@ -366,8 +369,8 @@ ensure_mcp_token() {
 
 # Add the Dify keys (#244) to a docker/.env that predates them: DIFY_INNER_API_KEY
 # (dify-api <-> plugin daemon), DIFY_PLUGIN_DAEMON_KEY (dify-api -> plugin daemon)
-# and DIFY_SANDBOX_API_KEY (dify-api -> dify-sandbox). compose.agentic.yml refuses
-# to render without them. Same rules as ensure_mcp_token: rewritten in place, an
+# and DIFY_SANDBOX_API_KEY (dify-api -> dify-sandbox). compose.agentic.yml passes them
+# to Dify (empty without them). Same rules as ensure_mcp_token: rewritten in place, an
 # existing value is NEVER replaced, values are not printed.
 ensure_dify_keys() {
     if [[ ! -f "$ENV_FILE" ]]; then
@@ -441,10 +444,12 @@ if (( ENSURE_LANGFUSE_SALT )); then
 fi
 if (( ENSURE_MCP_TOKEN )); then
     # The Dify keys ride along: every caller of this flag (start-all, update,
-    # deploy-phase05/08) is about to bring up a compose file that needs them (#244).
+    # deploy-phase05/08) is about to bring up compose.agentic.yml, which passes them to
+    # Dify (#244). The exit status is the MCP token's alone (the MCP servers restart-loop
+    # without it): without the Dify keys only Dify is affected, so that just warns.
     ensure_mcp_token || exit $?
-    ensure_dify_keys
-    exit $?
+    ensure_dify_keys || warn "The Dify keys could not be added: Dify's plugin daemon and code sandbox will not work until they are set (run: bash scripts/init-secrets.sh --ensure-dify-keys)"
+    exit 0
 fi
 if (( ENSURE_DIFY_KEYS )); then
     ensure_dify_keys

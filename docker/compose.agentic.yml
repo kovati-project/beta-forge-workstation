@@ -35,6 +35,34 @@ services:
       - N8N_AI_OPENAI_BASE_URL=http://vllm-4gpu:8000/v1
 
   # ── Dify: LLM app development platform ────────────────────────────────────
+  # One-shot: the dify-api image and the plugin daemon run as a non-root user (uid
+  # 1001) and neither creates its storage directory, so a fresh named volume is
+  # root-owned and uploads / plugin installs fail with "permission denied". Dify's own
+  # compose runs the same chown (init_permissions). Only chowns when the top directory
+  # is not already 1001, so an already fixed volume costs nothing.
+  dify-init-permissions:
+    image: postgres:15-alpine
+    container_name: dify-init-permissions
+    restart: "no"
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for d in /dify-storage /dify-plugin-storage; do
+          [ "$$(stat -c %u "$$d")" = 1001 ] || chown -R 1001:1001 "$$d"
+        done
+    volumes:
+      - dify-storage:/dify-storage
+      - dify-plugin-storage:/dify-plugin-storage
+
   # Dify 1.x runs as api + worker (+ web) with a plugin daemon and a code sandbox.
   # Layout and variable names follow Dify's own docker/docker-compose.yaml at the
   # pinned tag (1.20.0). Left out: its ssrf_proxy (so dify-sandbox gets no network,
@@ -42,6 +70,12 @@ services:
   # its bundled vector DBs. Not verified on the host yet (#244).
   # MIGRATION_ENABLED: the image's entrypoint runs `flask upgrade-db` only when it is
   # "true". Only dify-api migrates; dify-worker waits for it (depends_on healthy).
+  # The three keys (DIFY_INNER_API_KEY, DIFY_PLUGIN_DAEMON_KEY, DIFY_SANDBOX_API_KEY) are
+  # deliberately NOT `${VAR:?}`: compose interpolates the whole file for every command
+  # (n8n, the MCP servers, a loadout switch's `down`), so a docker/.env that predates
+  # them would break all of those. Unset they are empty, and then Dify's plugin inner
+  # API answers 404 and the plugin daemon / sandbox refuse to work; start-all.sh,
+  # update.sh and deploy-phase05/08 add them (init-secrets.sh --ensure-dify-keys).
   dify-api:
     image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
     container_name: dify-api
@@ -65,19 +99,26 @@ services:
       - SERVICE_API_URL=https://dify.ai.local
       - APP_WEB_URL=https://dify.ai.local
       - FILES_URL=https://dify.ai.local
+      # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
+      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      # How the plugin daemon fetches uploaded files: FILES_URL is the public address,
+      # which a container cannot resolve (dify.ai.local) or trust (Caddy internal CA)
+      - INTERNAL_FILES_URL=http://dify-api:5001
+      - PLUGIN_MAX_PACKAGE_SIZE=52428800
       # Model providers are plugins since Dify 1.0 and run in the plugin daemon.
       - PLUGIN_DAEMON_URL=http://dify-plugin-daemon:5002
-      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY:?DIFY_PLUGIN_DAEMON_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
-      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY:?DIFY_INNER_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
-      - PLUGIN_DIFY_INNER_API_URL=http://dify-api:5001
+      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
+      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY}
       # Code nodes
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
-      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY:?DIFY_SANDBOX_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
     depends_on:
-      - dify-db
-      - dify-redis
-      - dify-plugin-daemon
-      - dify-sandbox
+      dify-init-permissions:
+        condition: service_completed_successfully
+      dify-db:
+        condition: service_started
+      dify-redis:
+        condition: service_started
     volumes:
       - dify-storage:/app/api/storage
     ports:
@@ -114,12 +155,17 @@ services:
       - SERVICE_API_URL=https://dify.ai.local
       - APP_WEB_URL=https://dify.ai.local
       - FILES_URL=https://dify.ai.local
+      # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
+      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      # How the plugin daemon fetches uploaded files: FILES_URL is the public address,
+      # which a container cannot resolve (dify.ai.local) or trust (Caddy internal CA)
+      - INTERNAL_FILES_URL=http://dify-api:5001
+      - PLUGIN_MAX_PACKAGE_SIZE=52428800
       - PLUGIN_DAEMON_URL=http://dify-plugin-daemon:5002
-      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY:?DIFY_PLUGIN_DAEMON_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
-      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY:?DIFY_INNER_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
-      - PLUGIN_DIFY_INNER_API_URL=http://dify-api:5001
+      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
+      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY}
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
-      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY:?DIFY_SANDBOX_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
     depends_on:
       dify-api:
         condition: service_healthy
@@ -129,6 +175,28 @@ services:
         condition: service_started
     volumes:
       - dify-storage:/app/api/storage
+
+  # Celery beat: the periodic tasks (scheduled workflows, cleanups). One instance only.
+  dify-beat:
+    image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
+    container_name: dify-beat
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # TODO(#68): cap_drop needs on-host verification
+    environment:
+      - MODE=beat
+      - MIGRATION_ENABLED=false
+      - SECRET_KEY=${DIFY_SECRET_KEY}
+      - DB_USERNAME=dify
+      - DB_PASSWORD=${DIFY_DB_PASSWORD}
+      - DB_HOST=dify-db
+      - DB_DATABASE=dify
+      - REDIS_HOST=dify-redis
+      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+    depends_on:
+      dify-api:
+        condition: service_healthy
 
   # Plugin daemon: installs and runs Dify plugins (model providers, tools). Uses its
   # own database `dify_plugin` on dify-db, created by dify-plugin-db-init below.
@@ -150,9 +218,9 @@ services:
       - REDIS_HOST=dify-redis
       - REDIS_PORT=6379
       - SERVER_PORT=5002
-      - SERVER_KEY=${DIFY_PLUGIN_DAEMON_KEY:?DIFY_PLUGIN_DAEMON_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - SERVER_KEY=${DIFY_PLUGIN_DAEMON_KEY}
       - DIFY_INNER_API_URL=http://dify-api:5001
-      - DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY:?DIFY_INNER_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY}
       - MAX_PLUGIN_PACKAGE_SIZE=52428800
       - PLUGIN_REMOTE_INSTALLING_HOST=0.0.0.0
       - PLUGIN_REMOTE_INSTALLING_PORT=5003
@@ -162,6 +230,8 @@ services:
       - FORCE_VERIFYING_SIGNATURE=true
     depends_on:
       dify-plugin-db-init:
+        condition: service_completed_successfully
+      dify-init-permissions:
         condition: service_completed_successfully
       dify-redis:
         condition: service_started
@@ -199,7 +269,7 @@ services:
     # TODO(#68): security hardening needs on-host verification (the sandbox chroots
     # and installs seccomp filters, so cap_drop ALL is not expected to work)
     environment:
-      - API_KEY=${DIFY_SANDBOX_API_KEY:?DIFY_SANDBOX_API_KEY missing from docker/.env, run bash scripts/init-secrets.sh --ensure-dify-keys}
+      - API_KEY=${DIFY_SANDBOX_API_KEY}
       - GIN_MODE=release
       - WORKER_TIMEOUT=15
       - ENABLE_NETWORK=false
@@ -227,6 +297,23 @@ services:
       - CONSOLE_API_URL=https://dify.ai.local
       - APP_API_URL=https://dify.ai.local
       - CONSOLE_WEB_URL=https://dify.ai.local
+      # Server-side (Next.js) calls to the API: the public address above does not
+      # resolve inside a container, and the web server falls back to it when unset.
+      - SERVER_CONSOLE_API_URL=http://dify-api:5001
+      # Plugin marketplace (model providers are plugins). Unset, the entrypoint
+      # builds the API prefix from an empty value and the marketplace tab breaks.
+      - MARKETPLACE_API_URL=https://marketplace.dify.ai
+      - MARKETPLACE_URL=https://marketplace.dify.ai
+      # Limits the entrypoint copies into NEXT_PUBLIC_*; Dify's own compose sets these
+      # values, left unset they reach the web app as empty strings.
+      - LOOP_NODE_MAX_COUNT=100
+      - MAX_TOOLS_NUM=10
+      - MAX_PARALLEL_LIMIT=10
+      - MAX_ITERATIONS_NUM=99
+      - MAX_TREE_DEPTH=50
+      - TEXT_GENERATION_TIMEOUT_MS=60000
+      - TOP_K_MAX_VALUE=10
+      - INDEXING_MAX_SEGMENTATION_TOKENS_LENGTH=4000
 
   dify-db:
     image: postgres:15-alpine
