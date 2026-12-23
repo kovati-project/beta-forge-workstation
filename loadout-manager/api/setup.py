@@ -183,6 +183,11 @@ async def recommend_profile(hardware: Dict) -> Dict:
     }
 
 
+# The shared MCP token and the per-server ones (#215).
+_MCP_TOKENS = ("MCP_AUTH_TOKEN", "MCP_FILESYSTEM_TOKEN", "MCP_BROWSER_TOKEN",
+               "MCP_CODE_EXEC_TOKEN", "MCP_FETCH_TOKEN")
+
+
 @router.post("/setup/generate-secrets")
 async def generate_secrets() -> Dict:
     """Generate every platform secret that docker/.env does not have yet.
@@ -191,13 +196,20 @@ async def generate_secrets() -> Dict:
     (a running stack's databases keep their passwords), and every other entry
     in the file is kept. Only the newly generated values are returned, once,
     so the wizard can show or download them.
+
+    When there was no MCP token at all, no client can be holding the shared
+    one, so MCP_ACCEPT_LEGACY_TOKEN=0 is written too, as init-secrets.sh does
+    on a fresh install. A value already set is never changed.
     """
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         existing = read_env(ENV_FILE)
         new = {k: pysecrets.token_urlsafe(32) for k in GENERATED_SECRETS if not existing.get(k)}
         if new:
-            set_env_values(ENV_FILE, new)
+            writes = dict(new)
+            if all(k in new for k in _MCP_TOKENS) and not existing.get("MCP_ACCEPT_LEGACY_TOKEN"):
+                writes["MCP_ACCEPT_LEGACY_TOKEN"] = "0"
+            set_env_values(ENV_FILE, writes)
         return {
             "keys": list(new),
             "secrets": new,

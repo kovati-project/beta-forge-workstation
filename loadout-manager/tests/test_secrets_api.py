@@ -349,6 +349,7 @@ def test_every_internal_secret_in_env_example_is_managed():
     example = (REPO / "docker" / ".env.example").read_text(encoding="utf-8")
     keys = set(re.findall(r"^([A-Z0-9_]+)=", example, re.MULTILINE))
     internal = {k for k in keys if any(w in k for w in SECRET_WORDS)} - set(CONFIG_SCHEMA_MAP)
+    internal.discard("MCP_ACCEPT_LEGACY_TOKEN")  # an on/off flag, not a secret
     assert internal - set(MANAGED_SECRETS) == set()
 
 
