@@ -285,23 +285,18 @@ def test_authentik_postgres_is_never_the_shared_storage_postgres(stack):
     _record(stack, service="postgres", image_id=OLD, ref="postgres:16")
     assert _key("postgres") == "compose.storage.yml:postgres"
     r = _rollback(stack, "authentik-postgres")
-    assert r.status_code == 404
+    assert r.status_code == 409
     assert "authentik-postgres" in r.json()["detail"] and "compose.auth.yml" in r.json()["detail"]
     assert stack.exec.calls == []          # nothing was tagged, nothing recreated
     assert _key("postgres") in _stored(stack)
 
 
 def test_authentik_postgres_by_service_name_does_not_reach_the_shared_one(stack):
-    """Even by the ambiguous bare name `postgres` the shared database is only acted on
-    through ITS container (`postgres` is also that container's name)."""
-    _record(stack, service="postgres", image_id=OLD, ref="postgres:16")
-    _labels(stack, project="ai-storage", service="postgres")
-    stack.exec.on(_is("ps"), lines=["c0ffee"])
-    _runs(stack, ref="postgres:16")
+    """The ambiguous bare name `postgres` resolves to the shared database
+    (`postgres` is also that container's name), not to Authentik's."""
     r = _rollback(stack, "postgres")
-    assert r.status_code == 200
-    (up,) = [c for c in stack.exec.calls if "up" in c]
-    assert up[up.index("-f") + 1].endswith("compose.storage.yml") and up[-1] == "postgres"
+    assert r.status_code == 409 and "compose.storage.yml" in r.json()["detail"]
+    assert "compose.auth.yml" not in r.json()["detail"]
 
 
 def test_redis_resolves_to_authentiks_redis_and_its_own_record(stack):
@@ -319,9 +314,9 @@ def test_redis_resolves_to_authentiks_redis_and_its_own_record(stack):
 def test_a_container_that_is_not_the_resolved_compose_service_is_refused(stack):
     """The container carrying the name belongs to another compose project (for
     example a hand-run look-alike): refuse before touching anything."""
-    _record(stack, service="postgres", image_id=OLD, ref="postgres:16")
-    _labels(stack, project="ai-auth-stack", service="postgres")   # NOT ai-storage
-    r = _rollback(stack, "postgres")
+    _record(stack)
+    _labels(stack, project="ai-auth-stack")   # NOT ai-monitoring
+    r = _rollback(stack)
     assert r.status_code == 409 and "refusing" in r.json()["detail"]
     assert not stack.exec.find("tag") and not [c for c in stack.exec.calls if "up" in c]
 
@@ -567,6 +562,8 @@ def test_update_never_recreates_authentik_postgres_and_says_when_it_is_behind(st
 
 
 def test_authentik_postgres_that_is_current_is_not_reported(stack):
+    stack.exec.on(lambda a: "--hash" in a and a[-1] == "postgres", lines=["postgres h1"])
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "config-hash" in a[-2], lines=["h1"])
     stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and a[-1] == "authentik-postgres",
                   lines=[f"{NEW} postgres:15-alpine"])
     stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == "postgres:15-alpine",
@@ -584,10 +581,13 @@ DATABASES = {
 }
 
 
-def _db_fake(api, latest=NEW, configured=None):
+def _db_fake(api, latest=NEW, configured=None, want_hash="h1", have_hash="h1"):
     """Every service is running; every database container runs OLD; `latest` is what
     the pulled reference points at."""
     api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
+    api.exec.rules.append(lambda a: (0, ['time="x" level=warning msg="unset"', f"{a[-1]} {want_hash}"])
+                          if "--hash" in a else None)
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "config-hash" in a[-2], lines=[have_hash])
     for container, (_f, svc, ref) in DATABASES.items():
         api.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"] and a[-1] == c,
                     lines=[f"{OLD} {ref}"])
@@ -630,6 +630,38 @@ def test_a_changed_image_pin_of_a_database_is_reported(stack):
                             and a[-1] == "qdrant/qdrant:v1.21.0" else None)
     (note,) = [l for l in _post_update(stack) if l.startswith("Manual update needed")]
     assert "qdrant/qdrant:v1.21.0" in note and "changed from qdrant/qdrant:v1.20.2" in note
+
+
+def test_a_changed_definition_of_a_database_is_reported_with_the_same_image(stack):
+    _db_fake(stack, latest=OLD, want_hash="h2")
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"
+    for container, (compose_file, svc, _ref) in DATABASES.items():
+        (note,) = [l for l in lines if l.startswith(f"Manual update needed: {container} ")]
+        assert "definition changed" in note and "does not run" not in note
+        assert "bash scripts/backup.sh volumes" in note
+        assert note.endswith(f"-f docker/{compose_file} up -d --no-deps {svc}")
+    assert not [c for c in stack.exec.calls if "up" in c and c[-1] in ("postgres", "qdrant", "dify-db")]
+
+
+def test_an_unreadable_definition_hash_is_said_not_hidden(stack):
+    _db_fake(stack, latest=OLD, have_hash="")
+    lines = _post_update(stack)
+    for container in DATABASES:
+        assert [l for l in lines if l.startswith(f"Note: {container} ") and "could not be checked" in l]
+
+
+@pytest.mark.parametrize("container", sorted(DATABASES))
+def test_a_database_is_never_rolled_back_even_with_an_old_record(stack, container):
+    compose_file, svc, ref = DATABASES[container]
+    _record(stack, key=f"{compose_file}:{svc}", ref=ref)
+    r = _rollback(stack, container)
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert "holds a database" in detail and "bash scripts/backup.sh volumes" in detail
+    assert f"-f docker/{compose_file} up -d --no-deps {svc}" in detail
+    assert stack.exec.calls == []
+    assert f"{compose_file}:{svc}" in _stored(stack)
 
 
 def test_update_sh_keeps_the_same_database_list(stack):
@@ -726,7 +758,7 @@ def test_a_look_alike_worker_container_blocks_the_whole_rollback(stack):
     assert not stack.exec.find("tag") and not [c for c in stack.exec.calls if "up" in c]
 
 
-def test_authentik_postgres_has_no_rollback_because_the_update_never_touches_it(stack):
+def test_authentik_postgres_is_refused_like_the_other_databases(stack):
     r = _rollback(stack, "authentik-postgres")
-    assert r.status_code == 404 and "is not updated by" in r.json()["detail"]
+    assert r.status_code == 409 and "holds a database" in r.json()["detail"]
     assert stack.exec.calls == []

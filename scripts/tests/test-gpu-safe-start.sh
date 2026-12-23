@@ -285,11 +285,22 @@ check "db: every recreating up has --no-deps"             all_no_deps
 check "db: databases are still pulled"                    grep -Eq 'compose.storage.yml\|pull\|.* postgres' "$STUB_COMPOSE_LOG"
 check "db: authentik-redis is still applied"              up_names '^compose.auth.yml\|.*redis'
 for c in postgres qdrant dify-db authentik-postgres; do
-    check "db: $c behind is reported"                     out_has "Manual update needed: $c does not run"
+    check "db: $c behind is reported"                     out_has "Manual update needed: $c: it does not run"
 done
 check "db: the report gives the backup and the command"   out_has 'backup.sh volumes ; then: docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres'
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
+check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
+# same image, changed definition (e.g. the #257 loopback binds): reported too
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE" \
+    STUB_WANT_HASH=h2
+check "db: changed definition: exits 0"                   rc_is 0
+for c in postgres qdrant; do
+    check "db: $c with a changed definition is reported"  out_has "Manual update needed: $c: its definition changed. Back up first"
+done
+check "db: changed definition is in the final summary"    bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "qdrant: its definition changed.*-f docker/compose.storage.yml up -d --no-deps qdrant"' "$WORK/out"
+check "db: changed definition: still not recreated"       no_db_recreated
+
 # only the shared postgres exists: Authentik's is not mistaken for it
 run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="postgres" STUB_STATUS_JSON="$NONE"
 check "db: shared postgres does not count as authentik-postgres" bash -c '! positional up | grep -q . '

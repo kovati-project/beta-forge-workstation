@@ -171,6 +171,8 @@ async def list_stack_images() -> Dict:
             except Exception:
                 entry = None
             rec = (previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
+            if entry and (entry["compose_file"], entry["name"]) in REPORT_ONLY.values():
+                rec = {}
             images.append({
                 "service": container.name,
                 "image": ref,
@@ -332,10 +334,31 @@ async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
     return refs[-1] if refs else None
 
 
+async def _definition_changed(container: str, compose_file: str, svc: str) -> Optional[bool]:
+    """Whether the compose definition of a service (ports, environment, volumes,
+    image reference, ...) differs from the one its container was created with:
+    `config --hash` against the container's config-hash label. None when either
+    cannot be read."""
+    rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", "--hash", svc])
+    if rc != 0:
+        logger.warning("compose config --hash %s failed (exit %s): %s", svc, rc, out[-300:])
+        return None
+    # "<service> <hash>"; warnings are merged into the output
+    want = next((parts[1] for parts in (line.split() for line in out.splitlines())
+                 if len(parts) == 2 and parts[0] == svc), None)
+    rc, out = await secrets_api._run(
+        ["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.config-hash"}}',
+         container])
+    have = out.strip()
+    if want is None or rc != 0 or not have or " " in have:
+        return None
+    return have != want
+
+
 async def _report_only_note(container: str, compose_file: str, svc: str) -> Optional[str]:
-    """A line for the stream when a report-only container does not run the image the
-    compose file now resolves to (a newer pull of the same tag, or a changed pin);
-    None when it is current, not present, or docker cannot say."""
+    """A line for the stream when a report-only container is behind: it does not run
+    the image the compose file resolves to now, or its definition changed. None when
+    it is current or not present."""
     running = await _running_image(container)
     if running is None:
         return None
@@ -343,17 +366,28 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     image_ref = await _configured_image(compose_file, svc) or running_ref
     rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
     latest = out.strip()
-    if rc != 0 or not latest.startswith("sha256:") or latest == image_id:
+    image_changed = rc == 0 and latest.startswith("sha256:") and latest != image_id
+    definition_changed = await _definition_changed(container, compose_file, svc)
+    command = f"docker compose --env-file docker/.env -f docker/{compose_file} up -d --no-deps {svc}"
+    reasons = []
+    if definition_changed:
+        reasons.append("its definition changed (ports, environment, volumes or other settings)")
+    if image_changed:
+        reasons.append(f"it does not run the image just pulled for {image_ref}")
+    if not reasons:
+        if definition_changed is None:
+            return (f"Note: {container} holds a database, so it was not recreated, and whether its "
+                    f"definition changed could not be checked. To apply it after a backup "
+                    f"(bash scripts/backup.sh volumes): {command}")
         return None
     changed = ""
     if image_ref != running_ref:
         changed = (f" The image reference changed from {running_ref}; read its upgrade notes first, "
                    f"a new major version can need more than a recreate.")
-    return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated, and it does not "
-            f"run the image just pulled for {image_ref}.{changed} On the host, in the repository "
-            f"directory, back up first: bash scripts/backup.sh volumes ; then recreate it (its "
-            f"clients lose the connection for a moment): docker compose --env-file docker/.env "
-            f"-f docker/{compose_file} up -d --no-deps {svc}")
+    return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated: "
+            f"{' and '.join(reasons)}.{changed} On the host, in the repository directory, back up "
+            f"first: bash scripts/backup.sh volumes ; then recreate it (its clients lose the "
+            f"connection for a moment): {command}")
 
 
 @router.post("/stack/update")
@@ -368,7 +402,7 @@ async def update_all_services():
        the client connection, because recreating Caddy drops this stream. Stopped services are left stopped.
        Authentik's worker (LOCKSTEP) is recreated right after the server so both run
        the same image. Database containers (REPORT_ONLY) are never recreated by
-       the update, only reported when their image is behind. GPU and profile services are
+       the update, only reported when their image or definition is behind. GPU and profile services are
        skipped with a message: the loadout brings them up, so activate the
        current loadout again to move them onto the new images.
 
@@ -527,7 +561,8 @@ async def rollback_service(service: str) -> Dict:
     docker/.env), the response is an error and the tag is put back as it was.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
-    image recorded; 409 for GPU/loadout services (the loadout owns them), for
+    image recorded; 409 for database containers (REPORT_ONLY: an older image on
+    newer data is a downgrade), for GPU/loadout services (the loadout owns them), for
     references pinned by digest, when the recorded image is no longer on this
     host (pruned), when the named container belongs to a different compose
     project or service than resolved, and while an update is running; 502 when
@@ -540,6 +575,16 @@ async def rollback_service(service: str) -> Dict:
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Service {service} not found")
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
+    if (compose_file, svc) in REPORT_ONLY.values():
+        raise HTTPException(
+            status_code=409,
+            detail=f"{container} holds a database, so it is not rolled back here: an older image on "
+                   f"newer data is a downgrade, which can fail or damage the data (Qdrant storage "
+                   f"upgrades are one-way). By hand, on the host: back up (bash scripts/backup.sh "
+                   f"volumes), read the release notes, set the older version in "
+                   f"docker/{compose_file} or docker/.env, restore data written by that version if "
+                   f"the newer one upgraded it, then: docker compose --env-file docker/.env "
+                   f"-f docker/{compose_file} up -d --no-deps {svc}")
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:
         raise HTTPException(

@@ -9,7 +9,8 @@
 #   Scripts changed       → logged (takes effect on next run)
 #
 # Database containers (DB_SERVICES below) are never recreated (#233): their image
-# is pulled, and when it differs from the running one the run says so, with the
+# is pulled, and when it or their compose definition differs from the running
+# container the run says so, with the
 # commands to back up and recreate by hand. Same list as POST /api/stack/update.
 #
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
@@ -91,10 +92,10 @@ container_of() { # <compose file> <service>
 
 MANUAL=()   # databases to recreate by hand, repeated in the summary
 
-# report_database <compose file path> <service>: say whether the pulled image
-# differs from the one the database container runs, and how to apply it.
+# report_database <compose file path> <service>: say whether the database container
+# is behind (other image, or changed definition) and how to apply it.
 report_database() {
-    local full="$1" svc="$2" file container running ref latest cmd
+    local full="$1" svc="$2" file container running ref latest want have cmd reason=""
     file=$(basename "$full")
     container=$(container_of "$file" "$svc")
     cmd="docker compose --env-file docker/.env -f docker/$file up -d --no-deps $svc"
@@ -104,13 +105,21 @@ report_database() {
     if [[ -n "$ref" ]]; then
         latest=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || latest=""
     fi
-    if [[ -z "$running" || -z "$latest" ]]; then
-        warn "$file: $container was not recreated (database), and whether its image is current could not be checked"
-    elif [[ "$running" != "$latest" ]]; then
-        MANUAL+=("$container does not run the pulled image $ref. Back up first: bash scripts/backup.sh volumes ; then: $cmd")
+    # the definition (ports, environment, volumes, ...) against the one the
+    # container was created with
+    want=$(docker compose -f "$full" config --hash "$svc" 2>/dev/null | awk -v s="$svc" '$1==s{print $2}') || want=""
+    have=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container" 2>/dev/null) || have=""
+    if [[ -n "$want" && -n "$have" && "$want" != "$have" ]]; then
+        reason="its definition changed"
+    fi
+    if [[ -n "$running" && -n "$latest" && "$running" != "$latest" ]]; then
+        reason="${reason:+$reason and }it does not run the pulled image $ref"
+    fi
+    if [[ -n "$reason" ]]; then
+        MANUAL+=("$container: $reason. Back up first: bash scripts/backup.sh volumes ; then: $cmd")
         warn "Manual update needed: ${MANUAL[-1]}"
-    else
-        log "$file: $container was not recreated (database). If its definition changed, apply it after a backup: $cmd"
+    elif [[ -z "$running" || -z "$latest" || -z "$want" || -z "$have" ]]; then
+        warn "$file: $container was not recreated (database), and whether it is current could not be checked. To apply after a backup: $cmd"
     fi
 }
 
