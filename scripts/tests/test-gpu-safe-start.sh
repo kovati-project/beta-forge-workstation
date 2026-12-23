@@ -76,6 +76,8 @@ mkdir -p "$STUB"
 #   STUB_RUNNING_HASH / STUB_WANT_HASH  compose config-hash label of the running
 #                           container / `config --hash` answer (default both h1)
 #   STUB_KOHYA_IMAGE=ref    image reported for the kohya container
+#   STUB_QDRANT_REF=ref     image reference the qdrant container was created with
+#                           (default: the one `config --images` answers)
 #   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
@@ -107,6 +109,10 @@ case "$1" in
           kohya) echo "${STUB_KOHYA_IMAGE:-ghcr.io/bmaltais/kohya-ss-gui:v26}" ;;
           langfuse) echo langfuse/langfuse:2 ;;
           n8n) echo n8nio/n8n ;;
+          # the database containers run the reference `config --images` answers
+          postgres|authentik-postgres) echo img-postgres ;;
+          qdrant) echo "${STUB_QDRANT_REF:-img-qdrant}" ;;
+          dify-db) echo img-dify-db ;;
           *) echo stub ;;
         esac ;;
     esac ;;
@@ -300,6 +306,14 @@ for c in postgres qdrant; do
 done
 check "db: changed definition is in the final summary"    bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "qdrant: its definition changed.*-f docker/compose.storage.yml up -d --no-deps qdrant"' "$WORK/out"
 check "db: changed definition: still not recreated"       no_db_recreated
+
+check "db: an unchanged reference carries no upgrade warning" bash -c '! grep -q "image reference changed" "$0"' "$WORK/out"
+# another image reference (a new pin): the report says to read the upgrade notes
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE" \
+    STUB_WANT_HASH=h2 STUB_LATEST_IMAGE=sha256:new STUB_QDRANT_REF=qdrant/qdrant:v1.0.0
+check "db: a changed image reference is warned about"     out_has 'qdrant: its definition changed and it does not run the pulled image img-qdrant. The image reference changed from qdrant/qdrant:v1.0.0 to img-qdrant; read its upgrade notes first'
+check "db: the warning is in the final summary too"       bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "changed from qdrant/qdrant:v1.0.0"' "$WORK/out"
+check "db: only the changed one carries the warning"      bash -c '! grep "image reference changed" "$0" | grep -qv qdrant' "$WORK/out"
 
 # only the shared postgres exists: Authentik's is not mistaken for it
 run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="postgres" STUB_STATUS_JSON="$NONE"

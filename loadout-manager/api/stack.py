@@ -366,7 +366,8 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     image_ref = await _configured_image(compose_file, svc) or running_ref
     rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
     latest = out.strip()
-    image_changed = rc == 0 and latest.startswith("sha256:") and latest != image_id
+    image_known = rc == 0 and latest.startswith("sha256:")
+    image_changed = image_known and latest != image_id
     definition_changed = await _definition_changed(container, compose_file, svc)
     command = f"docker compose --env-file docker/.env -f docker/{compose_file} up -d --no-deps {svc}"
     reasons = []
@@ -375,9 +376,9 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     if image_changed:
         reasons.append(f"it does not run the image just pulled for {image_ref}")
     if not reasons:
-        if definition_changed is None:
-            return (f"Note: {container} holds a database, so it was not recreated, and whether its "
-                    f"definition changed could not be checked. To apply it after a backup "
+        if definition_changed is None or not image_known:
+            return (f"Note: {container} holds a database, so it was not recreated, and whether it is "
+                    f"current could not be checked. To apply after a backup "
                     f"(bash scripts/backup.sh volumes): {command}")
         return None
     changed = ""

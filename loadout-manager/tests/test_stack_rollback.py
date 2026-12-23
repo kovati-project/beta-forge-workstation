@@ -651,6 +651,15 @@ def test_an_unreadable_definition_hash_is_said_not_hidden(stack):
         assert [l for l in lines if l.startswith(f"Note: {container} ") and "could not be checked" in l]
 
 
+def test_an_uninspectable_image_of_a_database_is_said_not_hidden(stack):
+    _db_fake(stack, latest=OLD)
+    stack.exec.rules.insert(0, lambda a: (1, ["No such image"])
+                            if a[:3] == ["docker", "image", "inspect"] else None)
+    lines = _post_update(stack)
+    for container in DATABASES:
+        assert [l for l in lines if l.startswith(f"Note: {container} ") and "could not be checked" in l]
+
+
 @pytest.mark.parametrize("container", sorted(DATABASES))
 def test_a_database_is_never_rolled_back_even_with_an_old_record(stack, container):
     compose_file, svc, ref = DATABASES[container]

@@ -95,7 +95,7 @@ MANUAL=()   # databases to recreate by hand, repeated in the summary
 # report_database <compose file path> <service>: say whether the database container
 # is behind (other image, or changed definition) and how to apply it.
 report_database() {
-    local full="$1" svc="$2" file container running ref latest want have cmd reason=""
+    local full="$1" svc="$2" file container running running_ref ref latest want have cmd reason="" changed=""
     file=$(basename "$full")
     container=$(container_of "$file" "$svc")
     cmd="docker compose --env-file docker/.env -f docker/$file up -d --no-deps $svc"
@@ -116,7 +116,12 @@ report_database() {
         reason="${reason:+$reason and }it does not run the pulled image $ref"
     fi
     if [[ -n "$reason" ]]; then
-        MANUAL+=("$container: $reason. Back up first: bash scripts/backup.sh volumes ; then: $cmd")
+        # another reference (a new pin), not just a newer pull of the same tag
+        running_ref=$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null) || running_ref=""
+        if [[ -n "$ref" && -n "$running_ref" && "$ref" != "$running_ref" ]]; then
+            changed=" The image reference changed from $running_ref to $ref; read its upgrade notes first, a new major version can need more than a recreate (Postgres: dump and restore)."
+        fi
+        MANUAL+=("$container: $reason.$changed Back up first: bash scripts/backup.sh volumes ; then: $cmd")
         warn "Manual update needed: ${MANUAL[-1]}"
     elif [[ -z "$running" || -z "$latest" || -z "$want" || -z "$have" ]]; then
         warn "$file: $container was not recreated (database), and whether it is current could not be checked. To apply after a backup: $cmd"
