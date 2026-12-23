@@ -138,9 +138,12 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /activate, /stop         switch or stop the whole GPU loadout (#216)
 #   /api/services/*/start|stop  start or stop one service (#216)
 #   /api/backup/run          trigger a backup (#216)
+#   /api/operations/backup   the same backup run, from the Operations page (#216)
+#   /api/operations/restart-service  force-recreates a service, i.e. stop + start (#216)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
                         "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
-                        "/activate", "/stop", "/api/backup/run")
+                        "/activate", "/stop", "/api/backup/run",
+                        "/api/operations/backup", "/api/operations/restart-service")
 _SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.
