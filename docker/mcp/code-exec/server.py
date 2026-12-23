@@ -17,7 +17,8 @@ Isolation, outermost first:
   ``cap_drop: [ALL]`` + ``cap_add: [SETUID, SETGID]`` (held by the launcher
   only), ``no-new-privileges``, memory / CPU / pids limits. The port is not
   published: callers reach it by container name on the ai-workstation network,
-  and every request needs ``Authorization: Bearer $MCP_AUTH_TOKEN`` (#138).
+  and every request needs ``Authorization: Bearer $MCP_AUTH_TOKEN`` (#138; the
+  container's value is this server's own token, see bearer_auth.py, #215).
   Never run it with ``seccomp=unconfined``: the filter below leaves clone /
   clone3 namespace flags to Docker's default seccomp profile.
 * Snippets run as their own uid, so they cannot signal or inspect this server,
@@ -48,7 +49,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-from bearer_auth import BearerAuthMiddleware, token_from_env
+from bearer_auth import BearerAuthMiddleware, legacy_token_from_env, token_from_env
 
 HOST = os.getenv("MCP_HOST", "0.0.0.0")
 PORT = int(os.getenv("MCP_PORT", "3102"))
@@ -227,11 +228,12 @@ def main() -> None:
     # Fail closed: no token, no server. Popped so nothing inherits it.
     try:
         token = token_from_env(pop=True)
+        legacy_token = legacy_token_from_env(pop=True)
     except RuntimeError as e:
         sys.exit(str(e))
     launcher = Launcher(int(os.environ.pop("LAUNCHER_FD")))
     app = mcp.streamable_http_app()
-    app.add_middleware(BearerAuthMiddleware, token=token)
+    app.add_middleware(BearerAuthMiddleware, token=token, legacy_token=legacy_token)
     uvicorn.run(app, host=HOST, port=PORT, log_level="info")
 
 

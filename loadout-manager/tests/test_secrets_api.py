@@ -173,6 +173,36 @@ def test_mcp_auth_token_rotation_recreates_its_servers_and_clients(seeded):
     assert "loadout-manager" not in recreated
 
 
+MCP_SERVER_KEYS = {"MCP_FILESYSTEM_TOKEN": "mcp-filesystem", "MCP_BROWSER_TOKEN": "mcp-browser",
+                   "MCP_CODE_EXEC_TOKEN": "mcp-code-exec", "MCP_FETCH_TOKEN": "mcp-fetch"}
+
+
+@pytest.mark.parametrize("key", list(MCP_SERVER_KEYS))
+def test_per_server_mcp_rotation_recreates_only_that_server_and_open_webui(seeded, key):
+    """#215."""
+    seeded.env_file.write_text(seeded.env_file.read_text() + "MCP_AUTH_TOKEN=mcp-shared-token-0123456789\n"
+                               + "".join(f"{k}=old-{k}-0123456789\n" for k in MCP_SERVER_KEYS))
+    before = _env(seeded)
+    _running(seeded, "mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui")
+    body = seeded.client.post(f"/api/secrets/{key}/rotate").json()
+    assert body["status"] == "rotated"
+    assert [up[-1] for up in seeded.exec.find("up")] == [MCP_SERVER_KEYS[key], "open-webui"]
+    after = _env(seeded)
+    assert {k for k in after if after[k] != before[k]} == {key} and TOKEN.fullmatch(after[key])
+
+
+def test_every_mcp_server_takes_its_own_token_with_the_shared_one_as_fallback():
+    """#215. The shared token is a second variable, never the server's own when one is set."""
+    doc = yaml.safe_load((REPO / "docker" / "compose.agentic.yml").read_text(encoding="utf-8"))
+    for key, service in MCP_SERVER_KEYS.items():
+        env = dict(e.split("=", 1) for e in doc["services"][service]["environment"])
+        assert env["MCP_AUTH_TOKEN"] == f"${{{key}:-${{MCP_AUTH_TOKEN}}}}", service
+        assert env["MCP_LEGACY_TOKEN"] == "${MCP_AUTH_TOKEN}", service
+        assert env["MCP_ACCEPT_LEGACY_TOKEN"] == "${MCP_ACCEPT_LEGACY_TOKEN:-1}", service
+        others = set(MCP_SERVER_KEYS) - {key}
+        assert not [o for o in others if o in str(doc["services"][service])], service
+
+
 def test_stopped_consumers_are_not_started(seeded):
     r = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
     assert r.json()["services"] == [{"service": "minio", "status": "not running"}]
@@ -329,8 +359,10 @@ def test_managed_secret_consumers_exist_in_compose():
             doc = yaml.safe_load((REPO / "docker" / compose_file).read_text(encoding="utf-8"))
             assert service in doc["services"], (key, compose_file, service)
             text = str(doc["services"][service])
-            # `${KEY:-}` where an empty value is valid (an upgrade without the key)
-            assert f"${{{key}}}" in text or f"${{{key}:-}}" in text, (key, service)
+            # `${KEY:-}` where an empty value is valid (an upgrade without the key);
+            # the per-server MCP tokens fall back to the shared one (#215)
+            assert any(ref in text for ref in (f"${{{key}}}", f"${{{key}:-}}",
+                                               f"${{{key}:-${{MCP_AUTH_TOKEN}}}}")), (key, service)
 
 
 def test_deployed_container_points_env_file_at_a_writable_env():

@@ -16,9 +16,9 @@ from fastapi.responses import StreamingResponse
 import asyncio
 
 try:
-    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS
+    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS
 except ImportError:
-    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS
+    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS
 from .envfile import read_env, set_env_values
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
@@ -41,6 +41,11 @@ LEGACY_SETUP_COMPLETE_FLAG = DATA_DIR / ".kovati-setup-complete"
 SETUP_RESET_FLAG = DATA_DIR / "loadout-manager" / ".kovati-setup-reset"
 # The loadout manager's persisted state (main.py STATE_PATH, same env var).
 STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/state.json"))
+
+
+def _missing_secrets(env: Dict[str, str]) -> List[str]:
+    """Generated secrets a working host has to have and docker/.env lacks."""
+    return [k for k in GENERATED_SECRETS if k not in OPTIONAL_SECRETS and not env.get(k)]
 
 
 def _read_cpu_model() -> str:
@@ -494,7 +499,7 @@ async def validate_stack():
         passed = total = 0
         yield _sse("Checking secrets...")
         env = read_env(ENV_FILE)
-        missing = [k for k in GENERATED_SECRETS if not env.get(k)]
+        missing = _missing_secrets(env)
         total += 1
         if missing:
             yield _sse(f"✗ Secrets: {len(missing)} not set (run Generate secrets)")
@@ -561,7 +566,7 @@ def _setup_state() -> tuple:
         env = read_env(ENV_FILE)
     except OSError:
         return False, "none"
-    if all(env.get(k) for k in GENERATED_SECRETS) and _has_profile_state():
+    if not _missing_secrets(env) and _has_profile_state():
         return True, "derived"
     return False, "none"
 

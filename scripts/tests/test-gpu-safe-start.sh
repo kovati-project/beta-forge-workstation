@@ -333,6 +333,8 @@ token_generated() { grep -Eq '^MCP_AUTH_TOKEN=[0-9a-f]{64}$' "$REPO/docker/.env"
 dify_keys_generated() { [ "$(grep -Ec '^DIFY_(INNER_API|PLUGIN_DAEMON|SANDBOX_API)_KEY=[0-9a-f]{64}$' "$REPO/docker/.env")" = 3 ]; }
 token_lines_is() { [ "$(grep -c '^MCP_AUTH_TOKEN=' "$REPO/docker/.env")" = "$1" ]; }
 token_kept()    { grep -qx "MCP_AUTH_TOKEN=$MCP_TOKEN_DEFAULT" "$REPO/docker/.env"; }
+# one token per MCP server (#215): all four, all different
+server_tokens_generated() { [ "$(grep -E '^MCP_(FILESYSTEM|BROWSER|CODE_EXEC|FETCH)_TOKEN=[0-9a-f]{64}$' "$REPO/docker/.env" | cut -d= -f2 | sort -u | wc -l)" = 4 ]; }
 # every compose up/pull saw a token, and there was at least one
 stacks_saw_token() { [ -s "$STUB_TOKEN_LOG" ] && ! grep -q '^token:0' "$STUB_TOKEN_LOG"; }
 env_unchanged() { cmp -s "$REPO/docker/.env" "$WORK/env.before"; }
@@ -390,11 +392,23 @@ check "no token: the other keys are untouched"             grep -q '^FOO=1$' "$R
 check "no token: it is there before any stack is applied"  stacks_saw_token
 check "no token: the MCP servers' stack is applied"        up_names '^compose.agentic.yml\|'
 check "no token: the Dify keys (#244) are added too"       dify_keys_generated
+check "no token: each MCP server gets its own (#215)"      server_tokens_generated
 check "no token: open-webui's stack is applied"            up_names '^compose.webui.yml\|'
 seed_env
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
 check "token present: it is not rotated"                   token_kept
 check "token present: exits 0"                             rc_is 0
+check "token present: each MCP server gets its own (#215)" server_tokens_generated
+check "upgrade: the shared token is not switched off"      bash -c '! grep -q "^MCP_ACCEPT_LEGACY_TOKEN=" "$0"' "$REPO/docker/.env"
+check "upgrade: says the shared token still works"         out_has 'MCP_ACCEPT_LEGACY_TOKEN=0'
+cp "$REPO/docker/.env" "$WORK/env.before"
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "second run: no MCP token is rotated"                env_unchanged
+mcp_env 'MCP_AUTH_TOKEN=tok-keep\nMCP_FETCH_TOKEN=\nMCP_BROWSER_TOKEN=browser-keep-me\n'
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "server tokens: an existing one is never replaced"   grep -qx 'MCP_BROWSER_TOKEN=browser-keep-me' "$REPO/docker/.env"
+check "server tokens: an empty one is filled in place"     bash -c '[ "$(grep -c "^MCP_FETCH_TOKEN=" "$0")" = 1 ] && grep -Eq "^MCP_FETCH_TOKEN=[0-9a-f]{64}$" "$0"' "$REPO/docker/.env"
+check "server tokens: no value is printed"                 bash -c '! grep -qE "[0-9a-f]{64}|browser-keep-me|tok-keep" "$1" "$2"' _ "$WORK/out" "$WORK/err"
 mcp_env 'FOO=1\nMCP_AUTH_TOKEN=\nBAR=2\n'
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
 check "empty token: replaced by a generated one"           token_generated
@@ -411,6 +425,7 @@ mcp_env 'MCP_AUTH_TOKEN=tok-keep\n'
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
 check "dify keys cannot be generated: the run still exits 0" rc_is 0
 check "dify keys cannot be generated: says so"             out_has 'Dify keys could not be added'
+check "server tokens cannot be generated: says so"         out_has 'per-server MCP tokens could not be added'
 check "dify keys cannot be generated: MCP stacks still applied" up_names '^compose.agentic.yml\|'
 # Cannot be ensured: the two consumer stacks are not applied, the rest still is.
 rm -f "$REPO/docker/.env"

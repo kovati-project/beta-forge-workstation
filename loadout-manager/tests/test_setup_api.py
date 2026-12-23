@@ -94,6 +94,16 @@ def test_status_true_when_configured_by_scripts(api, monkeypatch):
     assert r["complete"] is True and r["source"] == "derived"
 
 
+def test_missing_per_server_mcp_tokens_do_not_reopen_the_wizard(api, monkeypatch):
+    """#215: a host set up before them still works (the servers use MCP_AUTH_TOKEN)."""
+    from config import GENERATED_SECRETS, OPTIONAL_SECRETS
+    _script_configured(api, monkeypatch)
+    api.env_file.write_text("".join(f"{k}=v-{k}\n" for k in GENERATED_SECRETS if k not in OPTIONAL_SECRETS))
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "derived"
+    assert "✓ Secrets" in api.client.post("/api/setup/validate").text
+
+
 def test_status_false_with_secrets_but_no_profile(api, monkeypatch):
     _script_configured(api, monkeypatch, profile=False)
     assert api.client.get("/api/setup/status").json()["complete"] is False
