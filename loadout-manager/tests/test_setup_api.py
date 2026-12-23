@@ -255,10 +255,10 @@ def test_generate_secrets_writes_strong_unique_values(api):
 def test_network_keeps_existing_entries_and_stores_pubkey(api):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    r = api.client.post("/api/setup/network", params={"jumpbox_ip": "10.9.9.1"})
+    r = api.client.post("/api/setup/network")
     assert r.status_code == 200
     env = _env(api)
-    assert env["JUMPBOX_IP"] == "10.9.9.1" and env["WIREGUARD_PUBKEY"] == "wg-key-material"
+    assert env["WIREGUARD_PUBKEY"] == "wg-key-material"
     assert env["HUGGINGFACE_TOKEN"].startswith("hf_")
 
 
@@ -358,10 +358,11 @@ def test_network_accepts_the_json_body_the_wizard_sends(api):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
     r = api.client.post("/api/setup/network",
-                        json={"jumpbox_ip": "10.8.0.1", "enable_caddy": False})
+                        json={"enable_caddy": False})
     assert r.status_code == 200, r.text
     env = _env(api)
-    assert env["JUMPBOX_IP"] == "10.8.0.1" and env["CADDY_ENABLED"] == "false"
+    assert env["CADDY_ENABLED"] == "false"
+    assert "note" not in r.json()
     assert api.env_file.read_text().startswith(ENV_SAMPLE)  # comments, order kept
 
 
@@ -369,30 +370,31 @@ def test_network_accepts_the_json_body_the_wizard_sends(api):
 def test_network_rejects_a_non_ip_and_writes_nothing(api, bad):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    r = api.client.post("/api/setup/network", json={"jumpbox_ip": bad})
+    r = api.client.post("/api/setup/network", json={"lan_ip": bad})
     assert r.status_code == 400
     assert api.env_file.read_text() == ENV_SAMPLE
     assert not [c for c in api.docker.calls if c.cmd and c.cmd[0] == "wg"]
 
 
-def test_network_without_a_jumpbox_ip_saves_none_and_invents_none(api):
+@pytest.mark.parametrize("value", ["10.8.0.1", "", "not-an-ip\nEVIL=1"])
+def test_network_ignores_jumpbox_ip_from_an_old_ui(api, value):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    for body in ({"enable_caddy": True}, {"jumpbox_ip": ""}, {"jumpbox_ip": "  "}):
-        r = api.client.post("/api/setup/network", json=body)
+    for kwargs in ({"json": {"jumpbox_ip": value}}, {"params": {"jumpbox_ip": value}}):
+        r = api.client.post("/api/setup/network", **kwargs)
         assert r.status_code == 200, r.text
-        assert r.json()["jumpbox_ip"] is None
-        assert "JUMPBOX_IP" not in _env(api)
-        assert "10.0.0.1" not in api.env_file.read_text()
-        assert _env(api)["CADDY_ENABLED"] == "true"
+        assert "jumpbox_ip" not in r.json()
+        assert "ignored" in r.json()["note"]
+        assert "JUMPBOX_IP" not in api.env_file.read_text()
+        assert "EVIL" not in api.env_file.read_text()
 
 
 def test_network_does_not_invent_a_lan_ip(api):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    api.client.post("/api/setup/network", json={"jumpbox_ip": "10.8.0.1"})
+    api.client.post("/api/setup/network", json={})
     assert "KOVATI_OS_LAN_IP" not in _env(api)
-    api.client.post("/api/setup/network", json={"jumpbox_ip": "10.8.0.1", "lan_ip": "192.168.1.20"})
+    api.client.post("/api/setup/network", json={"lan_ip": "192.168.1.20"})
     assert _env(api)["KOVATI_OS_LAN_IP"] == "192.168.1.20"
 
 

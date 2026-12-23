@@ -327,63 +327,39 @@ def _reloads(api):
     return api.exec.find("exec", "caddy", "reload")
 
 
-def test_jumpbox_ip_is_saved_and_the_response_does_not_claim_an_effect(net):
-    """Nothing reads JUMPBOX_IP (no Caddyfile reference, no compose env), so the
-    response must say it was only saved, and no reload may be run for it."""
-    r = net.client.patch("/api/network", json={"jumpbox_ip": " 10.20.0.1 "})
+@pytest.mark.parametrize("kwargs", [
+    {"json": {"jumpbox_ip": "10.20.0.1"}},
+    {"json": {"jumpbox_ip": "not-an-ip\nEVIL=1"}},
+    {"params": {"jumpbox_ip": "10.20.0.9"}},
+    {"content": b"{not json", "headers": {"Content-Type": "application/json"}},
+    {},
+])
+def test_patch_from_an_old_ui_is_ignored_and_says_so(net, kwargs):
+    """JUMPBOX_IP was removed (#218); a cached older UI may still send it."""
+    r = net.client.patch("/api/network", **kwargs)
     assert r.status_code == 200
     body = r.json()
-    assert body["status"] == "saved"
-    assert body["jumpbox_ip"] == "10.20.0.1"
-    assert body["persisted"] is True
-    assert body["applied"] is False
-    assert "nothing was reloaded" in body["note"]
-    assert "caddy_reload" not in body
-    assert _env(net) == {"KEEP": "1", "JUMPBOX_IP": "10.20.0.1"}
-    assert _reloads(net) == []
-    assert net.exec.calls == []
-
-
-def test_nothing_in_the_stack_consumes_jumpbox_ip():
-    """Guard for the claim above: if a Caddyfile or compose file starts reading
-    JUMPBOX_IP, PATCH /api/network must be changed to apply it and say so."""
-    for f in [*DOCKER.glob("compose*.yml"), *(REPO / "configs" / "caddy").glob("*")]:
-        assert "JUMPBOX_IP" not in f.read_text(), f"{f} now reads JUMPBOX_IP"
-
-
-def test_saved_ip_is_what_get_network_reports(net):
-    net.client.patch("/api/network", json={"jumpbox_ip": "10.20.0.1"})
-    assert net.client.get("/api/network").json()["jumpbox_ip"] == "10.20.0.1"
-
-
-def test_query_parameter_is_still_accepted(net):
-    r = net.client.patch("/api/network", params={"jumpbox_ip": "10.20.0.9"})
-    assert r.status_code == 200
-    assert _env(net)["JUMPBOX_IP"] == "10.20.0.9"
-
-
-@pytest.mark.parametrize("bad", ["", "   ", "not-an-ip", "10.0.0.256", "10.0.0.1\nEVIL=1",
-                                 "10.0.0.1; rm -rf /", "http://10.0.0.1"])
-def test_invalid_ip_is_400_and_nothing_happens(net, bad):
-    r = net.client.patch("/api/network", json={"jumpbox_ip": bad})
-    assert r.status_code == 400
+    assert body["status"] == "ignored"
+    assert body["persisted"] is False and body["applied"] is False
+    assert "nothing was saved" in body["note"]
+    assert "jumpbox_ip" not in body
     assert _env(net) == {"KEEP": "1"}
     assert net.exec.calls == []
 
 
-def test_missing_ip_is_400_not_a_fake_success(net):
-    for kwargs in ({"json": {}}, {}):
-        r = net.client.patch("/api/network", **kwargs)
-        assert r.status_code == 400
-    assert _env(net) == {"KEEP": "1"}
+def test_get_network_has_no_jumpbox_field_even_with_an_old_env_line(net, monkeypatch):
+    net.env_file.write_text("JUMPBOX_IP=10.20.0.7\n")
+    monkeypatch.setenv("JUMPBOX_IP", "10.20.0.8")
+    body = net.client.get("/api/network").json()
+    assert not [k for k in body if "jumpbox" in k]
+    assert net.env_file.read_text() == "JUMPBOX_IP=10.20.0.7\n"   # harmless, left alone
 
 
-def test_env_write_failure_is_500_and_caddy_is_not_reloaded(net):
-    net.env_file.unlink()
-    net.env_file.mkdir()
-    r = net.client.patch("/api/network", json={"jumpbox_ip": "10.20.0.1"})
-    assert r.status_code == 500
-    assert _reloads(net) == []
+def test_jumpbox_ip_is_not_referenced_by_the_stack():
+    for f in [*DOCKER.glob("compose*.yml"), DOCKER / ".env.example",
+              *(REPO / "configs" / "caddy").glob("*"),
+              *(REPO / "loadout-manager" / "api").glob("*.py")]:
+        assert "JUMPBOX_IP" not in f.read_text(), f"{f} references JUMPBOX_IP"
 
 
 # ── PATCH /api/operations/alert-routing ─────────────────────────────────────

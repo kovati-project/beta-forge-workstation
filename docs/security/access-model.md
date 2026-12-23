@@ -12,12 +12,15 @@ it on the host is step 7 of #75 and has not been done or validated.
 ## Intended model (Ph01 / Ph13)
 
 ```
-client -> jumpbox / ai.local -> Caddy (TLS + Authentik forward-auth) -> service
+client (management CIDR) -> ai.local -> Caddy (TLS + Authentik forward-auth) -> service
 ```
 
 - Services are reachable only through the reverse proxy, which authenticates
   every request.
-- UFW allows service ports only from the jumpbox, default-deny for the rest.
+- Management access is restricted with `scripts/setup-ufw.sh --allow-from <CIDR>`:
+  UFW allows service ports only from that network, default-deny for the rest (see
+  [Tooling](#tooling)). The CIDR may be a single host, e.g. a jumpbox. There is no
+  jumpbox setting in the UI or API (`JUMPBOX_IP` was removed, #218).
 
 ## Actual model today
 
