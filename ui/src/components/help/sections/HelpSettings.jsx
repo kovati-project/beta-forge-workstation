@@ -32,7 +32,7 @@ export function HelpSettings() {
             <li><strong>TLS certificate info</strong> — current certificate status and expiration date</li>
           </ul>
           <div className="help-tip">
-            <strong>Tip:</strong> To restrict management access to one network, run <span className="help-code">scripts/setup-ufw.sh --allow-from &lt;CIDR&gt;</span> on the host (see the UFW runbook).
+            <strong>Tip:</strong> To restrict management access, dry run <span className="help-code">sudo scripts/setup-ufw.sh --allow-from &lt;CIDR&gt; --docker-user</span> on the host, then add <span className="help-code">--apply</span>. Read <span className="help-code">docs/runbooks/ufw-setup.md</span> first. The firewall is not on until you apply it.
           </div>
         </div>
       </Panel>

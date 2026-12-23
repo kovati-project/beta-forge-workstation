@@ -342,6 +342,7 @@ def test_patch_from_an_old_ui_is_ignored_and_says_so(net, kwargs):
     assert body["status"] == "ignored"
     assert body["persisted"] is False and body["applied"] is False
     assert "nothing was saved" in body["note"]
+    assert "--docker-user`, then add --apply" in body["note"]   # anything less restricts nothing
     assert "jumpbox_ip" not in body
     assert _env(net) == {"KEEP": "1"}
     assert net.exec.calls == []

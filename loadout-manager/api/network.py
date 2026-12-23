@@ -218,5 +218,7 @@ async def update_network_config() -> Dict:
         "persisted": False,
         "applied": False,
         "note": "The jumpbox IP setting was removed: nothing was saved. Reload the page. "
-                "To restrict management access, use scripts/setup-ufw.sh --allow-from <CIDR>.",
+                "To restrict management access, dry run "
+                "`sudo scripts/setup-ufw.sh --allow-from <CIDR> --docker-user`, then add --apply "
+                "(docs/runbooks/ufw-setup.md).",
     }
