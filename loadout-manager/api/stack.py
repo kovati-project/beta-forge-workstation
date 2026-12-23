@@ -268,11 +268,22 @@ _DETACHED: set = set()   # strong refs so detached apply tasks are not garbage c
 # and about the task protocol.
 LOCKSTEP: Dict[str, List[str]] = {"authentik": ["authentik-worker"]}
 
-# Containers whose newer image is pulled but never applied by the update, because
-# they hold a database: {container: (compose file, compose service)}. The update
-# reports when one is behind; recreating it is a deliberate act (it is down for a
-# moment, and Authentik cannot sign anyone in meanwhile).
-REPORT_ONLY: Dict[str, Tuple[str, str]] = {"authentik-postgres": ("compose.auth.yml", "postgres")}
+# Containers that hold a database with data on disk: {container: (compose file,
+# compose service)}. The update pulls their image but NEVER recreates them (#233,
+# owner decision); it reports when one is behind, and recreating it is a deliberate
+# act after a backup. Not listed, so still applied: the redis containers (session
+# cache and job queue) and MinIO (object store, pinned and built locally).
+# scripts/update.sh keeps the same list (DB_SERVICES).
+REPORT_ONLY: Dict[str, Tuple[str, str]] = {
+    "postgres": ("compose.storage.yml", "postgres"),          # Langfuse, Dify, n8n roles/DBs
+    "authentik-postgres": ("compose.auth.yml", "postgres"),
+    "dify-db": ("compose.agentic.yml", "dify-db"),
+    "qdrant": ("compose.storage.yml", "qdrant"),              # storage format upgrades are one-way
+}
+
+# Start of a stream line about a database the operator has to recreate by hand; the
+# UI (StackManagementSection) lists these lines separately.
+MANUAL_PREFIX = "Manual update needed: "
 
 
 def _lockstep_owner(compose_file: str, svc: str) -> Optional[str]:
@@ -310,22 +321,39 @@ async def _apply_service(name: str, compose_file: str):
     return lines, None
 
 
+async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
+    """The image reference the compose file asks for now, None if compose cannot say."""
+    rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", "--images", svc])
+    if rc != 0:
+        logger.warning("compose config --images %s failed (exit %s): %s", svc, rc, out[-300:])
+        return None
+    # warnings are merged into the output; an image reference has no spaces
+    refs = [line.strip() for line in out.splitlines() if line.strip() and " " not in line.strip()]
+    return refs[-1] if refs else None
+
+
 async def _report_only_note(container: str, compose_file: str, svc: str) -> Optional[str]:
-    """A line for the stream when a report-only container runs an older image than
-    the one its reference now points at (the pull fetched a newer one); None when it
-    is current, not present, or docker cannot say."""
+    """A line for the stream when a report-only container does not run the image the
+    compose file now resolves to (a newer pull of the same tag, or a changed pin);
+    None when it is current, not present, or docker cannot say."""
     running = await _running_image(container)
     if running is None:
         return None
-    image_id, image_ref = running
+    image_id, running_ref = running
+    image_ref = await _configured_image(compose_file, svc) or running_ref
     rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
     latest = out.strip()
     if rc != 0 or not latest.startswith("sha256:") or latest == image_id:
         return None
-    return (f"Note: {container} runs an older image than the one just pulled for {image_ref}. "
-            f"It holds a database, so the update does not recreate it. When Authentik may be "
-            f"unavailable for a moment, apply it with: "
-            f"docker compose -f docker/{compose_file} up -d --no-deps {svc}")
+    changed = ""
+    if image_ref != running_ref:
+        changed = (f" The image reference changed from {running_ref}; read its upgrade notes first, "
+                   f"a new major version can need more than a recreate.")
+    return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated, and it does not "
+            f"run the image just pulled for {image_ref}.{changed} On the host, in the repository "
+            f"directory, back up first: bash scripts/backup.sh volumes ; then recreate it (its "
+            f"clients lose the connection for a moment): docker compose --env-file docker/.env "
+            f"-f docker/{compose_file} up -d --no-deps {svc}")
 
 
 @router.post("/stack/update")
@@ -339,8 +367,8 @@ async def update_all_services():
        changed. Authentik and then Caddy are applied last, Caddy detached from
        the client connection, because recreating Caddy drops this stream. Stopped services are left stopped.
        Authentik's worker (LOCKSTEP) is recreated right after the server so both run
-       the same image; Authentik's own postgres (REPORT_ONLY) is never recreated by
-       the update, only reported when its image is behind. GPU and profile services are
+       the same image. Database containers (REPORT_ONLY) are never recreated by
+       the update, only reported when their image is behind. GPU and profile services are
        skipped with a message: the loadout brings them up, so activate the
        current loadout again to move them onto the new images.
 
@@ -381,7 +409,9 @@ async def update_all_services():
                            "current loadout again to run them on the new images): "
                            + ", ".join(sorted(skipped)))
 
-            todo = [(n, f) for n, f in COMPOSE_FILES.items() if f in pulled and not _is_gpu_service(n)]
+            databases = set(REPORT_ONLY.values())
+            todo = [(n, f) for n, f in COMPOSE_FILES.items()
+                    if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
             todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
             for name, compose_file in todo:
                 if name in SELF_CUTTING:

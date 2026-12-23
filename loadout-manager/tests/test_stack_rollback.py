@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 DOCKER = Path(__file__).resolve().parents[2] / "docker"
 
@@ -481,7 +482,7 @@ def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
     assert during is True and after is False
 
 
-# ── Authentik: the worker follows the server; its postgres is report-only ────
+# ── Authentik: the worker follows the server ─────────────────────────────────
 
 AK_REF = "ghcr.io/goauthentik/server:2025.2.4"
 
@@ -561,7 +562,7 @@ def test_update_never_recreates_authentik_postgres_and_says_when_it_is_behind(st
     assert lines[-1] == "Update complete"       # a note, not an error
     # no compose command ever names the authentik postgres service
     assert not [c for c in _auth_ups(stack) if c[-1] == "postgres"]
-    (note,) = [l for l in lines if l.startswith("Note: authentik-postgres")]
+    (note,) = [l for l in lines if l.startswith("Manual update needed: authentik-postgres")]
     assert "compose.auth.yml up -d --no-deps postgres" in note
 
 
@@ -571,6 +572,79 @@ def test_authentik_postgres_that_is_current_is_not_reported(stack):
     stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == "postgres:15-alpine",
                   lines=[NEW])
     assert not [l for l in _post_update(stack) if "authentik-postgres" in l]
+
+
+# ── databases are report-only (#233) ─────────────────────────────────────────
+
+DATABASES = {
+    "postgres": ("compose.storage.yml", "postgres", "postgres:16-alpine"),
+    "authentik-postgres": ("compose.auth.yml", "postgres", "postgres:15-alpine"),
+    "dify-db": ("compose.agentic.yml", "dify-db", "postgres:15-alpine"),
+    "qdrant": ("compose.storage.yml", "qdrant", "qdrant/qdrant:v1.20.2"),
+}
+
+
+def _db_fake(api, latest=NEW, configured=None):
+    """Every service is running; every database container runs OLD; `latest` is what
+    the pulled reference points at."""
+    api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
+    for container, (_f, svc, ref) in DATABASES.items():
+        api.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"] and a[-1] == c,
+                    lines=[f"{OLD} {ref}"])
+        api.exec.on(lambda a, f=_f, s=svc: "--images" in a and a[-1] == s
+                    and a[a.index("-f") + 1].endswith(f),
+                    lines=['time="x" level=warning msg="unset"', (configured or {}).get(container, ref)])
+        api.exec.on(lambda a, r=ref: a[:3] == ["docker", "image", "inspect"] and a[-1] == r, lines=[latest])
+
+
+def test_report_only_covers_exactly_these_databases(stack):
+    assert stack.stack.REPORT_ONLY == {c: (f, s) for c, (f, s, _r) in DATABASES.items()}
+
+
+def test_update_never_recreates_a_database_and_reports_each_one_behind(stack):
+    _db_fake(stack)
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"
+    ups = [(Path(c[c.index("-f") + 1]).name, c[-1]) for c in stack.exec.calls if "up" in c]
+    assert ups and all("--no-deps" in c for c in stack.exec.calls if "up" in c)
+    for container, (compose_file, svc, ref) in DATABASES.items():
+        assert (compose_file, svc) not in ups
+        assert f"✓ {container} is up to date" not in lines
+        (note,) = [l for l in lines if l.startswith(f"Manual update needed: {container} ")]
+        assert ref in note and "bash scripts/backup.sh volumes" in note
+        assert note.endswith(f"docker compose --env-file docker/.env -f docker/{compose_file} "
+                             f"up -d --no-deps {svc}")
+    # the redis containers are not databases in this sense and are still applied
+    assert ("compose.auth.yml", "redis") in ups
+
+
+def test_current_databases_are_not_reported(stack):
+    _db_fake(stack, latest=OLD)
+    assert not [l for l in _post_update(stack) if l.startswith("Manual update needed")]
+
+
+def test_a_changed_image_pin_of_a_database_is_reported(stack):
+    """The running container's own tag is unchanged; the compose file asks for another."""
+    _db_fake(stack, latest=OLD, configured={"qdrant": "qdrant/qdrant:v1.21.0"})
+    stack.exec.rules.insert(0, lambda a: (0, [NEW]) if a[:3] == ["docker", "image", "inspect"]
+                            and a[-1] == "qdrant/qdrant:v1.21.0" else None)
+    (note,) = [l for l in _post_update(stack) if l.startswith("Manual update needed")]
+    assert "qdrant/qdrant:v1.21.0" in note and "changed from qdrant/qdrant:v1.20.2" in note
+
+
+def test_update_sh_keeps_the_same_database_list(stack):
+    text = (DOCKER.parent / "scripts" / "update.sh").read_text()
+    listed = re.search(r'^DB_SERVICES="([^"]*)"', text, re.M).group(1).replace("\\\n", " ").split()
+    assert set(listed) == {f"{f}:{s}" for f, s in stack.stack.REPORT_ONLY.values()}
+
+
+def test_update_sh_knows_every_container_name_that_differs_from_its_service(stack):
+    text = (DOCKER.parent / "scripts" / "update.sh").read_text()
+    for path in DOCKER.glob("compose.*.yml"):
+        for svc, spec in yaml.safe_load(path.read_text())["services"].items():
+            name = spec.get("container_name", svc)
+            if name != svc:
+                assert re.search(rf"{re.escape(path.name)}:{svc}\)\s+echo {name} ;;", text), (path.name, svc)
 
 
 def _ak_labels(api):

@@ -545,3 +545,19 @@ describe('Voice', () => {
     expect(button(container, /Start/).disabled).toBe(true);
   });
 });
+
+describe('Stack update', () => {
+  it('lists the databases it did not recreate', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const api = createMockApi();
+    const { container } = await renderPage('/settings', { api });
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update All Services');
+    await act(async () => { fireEvent.click(button); });
+    await settle(api);
+    const banner = container.querySelector('.stack-section .warning-banner');
+    expect(banner.textContent).toMatch(/manual update needed/i);
+    expect(banner.textContent).toMatch(/postgres holds a database/);
+    expect(banner.querySelectorAll('li')).toHaveLength(1);
+    expect(pageText(container)).toMatch(/Update complete\./);
+  });
+});

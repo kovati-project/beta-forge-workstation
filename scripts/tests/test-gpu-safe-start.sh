@@ -98,6 +98,7 @@ case "$1" in
     while [ $# -gt 0 ]; do case "$1" in --format) shift 2 ;; *) name=$1; shift ;; esac; done
     case " ${STUB_CONTAINERS:-} ${STUB_RUNNING:-} authentik " in *" $name "*) ;; *) echo "Error: No such object: $name" >&2; exit 1 ;; esac
     case "$allargs" in
+      *'{{.Image}}'*) echo sha256:old ;;
       *State.Health*) echo healthy ;;
       *config-hash*) echo "${STUB_RUNNING_HASH:-h1}" ;;
       *Labels*) echo ai-inference ;;
@@ -130,11 +131,14 @@ case "$1" in
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
-    if [ "$verb" = config ] && [ "${1:-}" = --hash ]; then
+    if [ "$verb" = config ] && [ "${1:-}" = --images ]; then
+      echo "img-$2"
+    elif [ "$verb" = config ] && [ "${1:-}" = --hash ]; then
       echo "$2 ${STUB_WANT_HASH:-h1}"
     elif [ "$verb" = config ]; then
       awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{gsub(/[: ]/,"");print}' "$file"
     fi ;;
+  image) echo "${STUB_LATEST_IMAGE:-sha256:old}" ;;
   *) exit 0 ;;
 esac
 EOF
@@ -263,10 +267,32 @@ check "vllm-4gpu and kohya are not touched at all"         bash -c '! grep -Eq "
 check "non-GPU services in GPU stacks still update (label-studio)" up_names '^compose.training.yml\|.*label-studio'
 check "non-GPU services in GPU stacks still update (rembg)" up_names '^compose.studio.yml\|.*rembg'
 check "piper (non-GPU, voice) still updates"               up_names '^compose.voice.yml\|.*piper'
-check "n8n is force-recreated as before"                   grep -q 'compose|compose.agentic.yml|up|-d --force-recreate n8n' "$STUB_COMPOSE_LOG"
+check "n8n is force-recreated as before"                   grep -q 'compose|compose.agentic.yml|up|-d --force-recreate --no-deps n8n' "$STUB_COMPOSE_LOG"
 check "tells the user the GPU config is not live yet"      out_has 'NOT restarted'
 check "prints the activate command for the active loadout" out_has 'activate/inference-4gpu'
 check "default run never POSTs /activate"                  no_post
+
+# Databases are never recreated (#233): pulled, only `up --no-recreate`, reported.
+DBS="postgres qdrant dify-db authentik-postgres authentik authentik-redis"
+recreating_up() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -v -- '--no-recreate'; }
+no_db_recreated() { ! recreating_up | grep -Eq ' (postgres|qdrant|dify-db)( |$)'; }
+all_no_deps() { recreating_up | grep -q . && ! recreating_up | grep -qv -- '--no-deps'; }
+run update.sh STUB_CHANGED="$ALL_COMPOSE docker/compose.auth.yml" STUB_CONTAINERS="$EXISTING $DBS" \
+    STUB_STATUS_JSON="$NONE" STUB_LATEST_IMAGE=sha256:new
+check "db: exits 0"                                       rc_is 0
+check "db: no database is named on a recreating up"       no_db_recreated
+check "db: every recreating up has --no-deps"             all_no_deps
+check "db: databases are still pulled"                    grep -Eq 'compose.storage.yml\|pull\|.* postgres' "$STUB_COMPOSE_LOG"
+check "db: authentik-redis is still applied"              up_names '^compose.auth.yml\|.*redis'
+for c in postgres qdrant dify-db authentik-postgres; do
+    check "db: $c behind is reported"                     out_has "Manual update needed: $c does not run"
+done
+check "db: the report gives the backup and the command"   out_has 'backup.sh volumes ; then: docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres'
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
+check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
+# only the shared postgres exists: Authentik's is not mistaken for it
+run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="postgres" STUB_STATUS_JSON="$NONE"
+check "db: shared postgres does not count as authentik-postgres" bash -c '! positional up | grep -q . '
 
 # GPU stacks are not applied through compose even when nothing is running.
 run update.sh STUB_CHANGED="docker/compose.inference.yml docker/compose.training.yml" STUB_CONTAINERS="" STUB_RUNNING="" \
