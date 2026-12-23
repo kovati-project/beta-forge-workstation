@@ -167,19 +167,19 @@ def test_overlapping_operations_do_not_lose_updates(lm, keys, monkeypatch, other
 # ── scope (FR-02): the UI's API Keys page sends one ──────────────────────────
 
 def test_scope_is_stored_and_listed_via_query(lm, keys):
-    r = lm.client.post("/api/keys/generate", params={"name": "svc", "scope": "vllm-embed"})
-    assert r.status_code == 200 and r.json()["scope"] == "vllm-embed"
-    assert json.loads(keys.path.read_text())["svc"]["scope"] == "vllm-embed"
-    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] == "vllm-embed"
+    r = lm.client.post("/api/keys/generate", params={"name": "svc", "scope": "read-only"})
+    assert r.status_code == 200 and r.json()["scope"] == "read-only"
+    assert json.loads(keys.path.read_text())["svc"]["scope"] == "read-only"
+    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] == "read-only"
 
 
 def test_ui_json_body_creates_a_key_with_its_scope(lm, keys):
     """exposeAPI.createAPIKey: POST /api/keys {name, scope}; the UI reads result.key."""
-    r = lm.client.post("/api/keys", json={"name": "ui-key", "scope": "all-inference"})
+    r = lm.client.post("/api/keys", json={"name": "ui-key", "scope": "read-only"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["key"].startswith("nk_") and body["scope"] == "all-inference"
-    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] == "all-inference"
+    assert body["key"].startswith("nk_") and body["scope"] == "read-only"
+    assert lm.client.get("/api/keys").json()["keys"][0]["scope"] == "read-only"
     assert body["key"] not in keys.path.read_text()
 
 
@@ -195,16 +195,66 @@ def test_scope_is_optional_and_validated(lm, keys):
     assert lm.client.post("/api/keys", json={"name": "d", "scope": ""}).json()["scope"] is None
 
 
-@pytest.mark.parametrize("scope,access", [
-    ("admin", "admin"), ("read-only", "read-only"),
-    ("all-inference", "read-only"), ("vllm-4gpu", "read-only"),
-    ("vllm-embed", "read-only"), ("vllm-pair-a", "read-only"),
-])
-def test_every_scope_the_ui_offers_is_accepted_and_mapped(lm, keys, scope, access):
+@pytest.mark.parametrize("scope", ["admin", "read-only"])
+def test_every_scope_the_ui_offers_is_accepted_and_mapped(lm, keys, scope):
     r = lm.client.post("/api/keys", json={"name": "k", "scope": scope})
     assert r.status_code == 200, r.text
-    assert r.json()["access"] == access
-    assert lm.client.get("/api/keys").json()["keys"][0]["access"] == access
+    assert r.json()["access"] == scope
+    assert lm.client.get("/api/keys").json()["keys"][0]["access"] == scope
+
+
+# ── retired inference labels (#214) ──────────────────────────────────────────
+
+RETIRED = ["all-inference", "vllm-4gpu", "vllm-embed", "vllm-pair-a"]
+
+
+@pytest.mark.parametrize("label", RETIRED)
+def test_creating_with_a_retired_label_gives_a_read_only_key(lm, keys, label):
+    for r in (lm.client.post("/api/keys/generate", params={"name": "q", "scope": label}),
+              lm.client.post("/api/keys", json={"name": "j", "scope": label})):
+        assert r.status_code == 200, r.text
+        assert r.json()["scope"] == r.json()["access"] == "read-only"
+    stored = json.loads(keys.path.read_text())
+    assert [stored[n]["scope"] for n in ("q", "j")] == ["read-only", "read-only"]
+
+
+def test_stored_retired_labels_are_migrated_on_load(keys):
+    raws = {label: f"nk_old-{label}" for label in RETIRED}
+    store = {label: {"hash": keys._hash(raw), "prefix": raw[:10], "created": "c",
+                     "last_used": "u", "scope": label} for label, raw in raws.items()}
+    others = {"full": "admin", "legacy": None, "ro": "read-only", "odd": "hand-edited"}
+    for name, scope in others.items():
+        store[name] = {"hash": name, "prefix": "p", "created": "c", "scope": scope}
+    store["ancient"] = {"key": "nk_plain-text", "scope": "vllm-embed"}
+    keys.path.parent.mkdir(parents=True, exist_ok=True)
+    keys.path.write_text(json.dumps(store))
+
+    for label, raw in raws.items():
+        assert keys.lookup_api_key(raw, touch=False) == (label, "read-only")
+    assert keys.lookup_api_key("nk_plain-text", touch=False) == ("ancient", "read-only")
+
+    migrated = json.loads(keys.path.read_text())
+    for label in RETIRED:
+        assert migrated[label] == {**store[label], "scope": "read-only", "former_scope": label}
+    for name in others:                       # everything else is left alone
+        assert migrated[name] == store[name]
+    assert "key" not in migrated["ancient"] and migrated["ancient"]["scope"] == "read-only"
+
+    before = keys.path.stat()                 # second load: nothing left to write
+    assert keys.key_count() == len(store)
+    after = keys.path.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_retired_label_stays_read_only_when_the_migration_cannot_be_saved(keys, monkeypatch):
+    keys.path.parent.mkdir(parents=True, exist_ok=True)
+    keys.path.write_text(json.dumps(
+        {"e": {"hash": keys._hash("nk_e"), "scope": "vllm-embed"}}))
+
+    def fail(store):
+        raise OSError("read-only volume")
+    monkeypatch.setattr(keys, "_save_keys", fail)
+    assert keys.lookup_api_key("nk_e", touch=False) == ("e", "read-only")
 
 
 def test_access_for_scope_defaults_and_fails_closed(keys):
@@ -214,15 +264,14 @@ def test_access_for_scope_defaults_and_fails_closed(keys):
 
 
 def test_scope_ui_options_are_all_known(lm):
-    """The scope ids in ui/src/components/APIKeysSection.jsx must all be valid."""
+    """ui/src/components/APIKeysSection.jsx offers exactly the backend's scopes."""
     import re
     from pathlib import Path
     from api import keys as keys_mod
     jsx = Path(__file__).resolve().parents[2] / "ui/src/components/APIKeysSection.jsx"
     ids = re.findall(r"\{ id: '([^']+)', label:", jsx.read_text())
     assert ids, "SCOPES list not found in APIKeysSection.jsx"
-    for scope_id in ids:
-        assert scope_id in keys_mod.ACCESS_FOR_SCOPE, scope_id
+    assert sorted(ids) == sorted(keys_mod.ACCESS_FOR_SCOPE)
 
 
 def test_bootstrap_refuses_to_overwrite_a_corrupt_store(lm, keys):

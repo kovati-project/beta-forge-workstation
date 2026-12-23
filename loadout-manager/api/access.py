@@ -27,7 +27,7 @@ Two independent layers, both implemented here and applied by main.py:
    Some routes also need the admin role (requires_admin): an admin-scoped API
    key, or an Authentik user in LOADOUT_ADMIN_GROUP. API keys carry a scope
    (api/keys.py): ``admin`` (also what a key without a scope has) is a full
-   operator credential, every other scope is read-only: such a key gets role
+   operator credential, ``read-only`` may only read: such a key gets role
    "viewer" and is refused on any write and on every admin route (check_permissions).
 
 3. Host header allowlist (always on, see check_host): a DNS-rebinding page is
