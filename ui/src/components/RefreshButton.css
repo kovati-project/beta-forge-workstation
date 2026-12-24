@@ -1,0 +1,6 @@
+/* A Refresh button on its own line, top right of a panel (#287). */
+.refresh-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}

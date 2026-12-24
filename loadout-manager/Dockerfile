@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.12.16-slim
 
 WORKDIR /app
 
@@ -18,7 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -f docker
 
-# Install Python dependencies
+# Install Python dependencies: requirements.txt is a lock with exact pins,
+# generated from requirements.in (#361)
 COPY requirements.txt .
 RUN pip install -q --no-cache-dir -r requirements.txt
 

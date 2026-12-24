@@ -281,3 +281,20 @@ def test_restart_finishes_even_if_the_client_disconnects_mid_request(dk, monkeyp
 
     asyncio.run(drive())
     assert finished == ["caddy"]
+
+
+# ── #68: init-backed services are recreated without --no-deps ────────────────
+# caddy, minio and qdrant run as non-root users on files their one-shot
+# <svc>-init-permissions hands them. `up` with --no-deps would skip that init; plain
+# `up` runs it and waits for it (it is their only dependency, compose test checks).
+
+@pytest.mark.parametrize("service,compose_file", [("caddy", "compose.caddy.yml"),
+                                                  ("minio", "compose.storage.yml")])
+def test_restart_of_an_init_backed_service_lets_compose_run_its_init(dk, service, compose_file):
+    dk.host.add(service, "running")
+    r = dk.client.post("/api/operations/restart-service", json={"service": service})
+    assert r.status_code == 200, r.text
+    (cmd,) = _up(dk)
+    assert cmd[cmd.index("-f") + 1] == str(DOCKER / compose_file)
+    assert cmd[-4:] == ["up", "-d", "--force-recreate", service]
+    assert "--no-deps" not in cmd
