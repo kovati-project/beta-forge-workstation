@@ -136,9 +136,17 @@ def load(path: Path = None) -> int:
         return len(activity_log)
 
 
+def _clean(text) -> str:
+    """``text`` as a string that encodes as UTF-8: a lone surrogate (from a
+    file name or a decoded error) would make the file write and the JSON
+    response of GET /activity fail, so it becomes "?"."""
+    return str(text).encode("utf-8", "replace").decode("utf-8")
+
+
 def log_event(event_type: str, detail: str):
     """Log an event to the activity log (memory and disk)."""
-    detail = str(detail)
+    detail = _clean(detail)
+    event_type = _clean(event_type)
     if len(detail) > MAX_DETAIL_CHARS:
         detail = detail[:MAX_DETAIL_CHARS - 1] + "…"
     event = {
@@ -150,7 +158,7 @@ def log_event(event_type: str, detail: str):
         activity_log.appendleft(event)
         try:
             _append(ACTIVITY_LOG_PATH, event)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             # Not the path or the message: both can name host directories.
             logger.warning("Could not write the activity log: %s", type(e).__name__)
 

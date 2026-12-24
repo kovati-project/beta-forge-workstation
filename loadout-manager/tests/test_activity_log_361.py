@@ -73,6 +73,18 @@ def test_long_details_are_cut(act):
     assert len(_lines(act.path)[0]["detail"]) == act.MAX_DETAIL_CHARS
 
 
+def test_lone_surrogate_does_not_fail_the_caller_or_the_feed(act):
+    """A detail with a lone surrogate (a file name decoded with
+    surrogateescape, say) raised UnicodeEncodeError out of log_event."""
+    act.log_event("t", "bad name \ud800 here")
+    act.log_event("t\udcff", "next")
+    assert [e["detail"] for e in _lines(act.path)] == ["bad name ? here", "next"]
+    r = act.client.get("/api/activity", params={"n": 5})
+    assert r.status_code == 200
+    assert [e["detail"] for e in r.json()["events"]] == ["next", "bad name ? here"]
+    assert r.json()["events"][0]["type"] == "t?"
+
+
 def test_corrupt_lines_are_skipped(act):
     act.path.parent.mkdir(parents=True)
     act.path.write_text(

@@ -44,7 +44,8 @@ class DownloadError(Exception):
 class RemoteFile:
     path: str
     size: Optional[int] = None
-    sha256: Optional[str] = None
+    sha256: Optional[str] = None      # LFS files: sha256 of the content
+    blob_id: Optional[str] = None     # other files: git blob id, sha1 of b"blob <size>\0" + content
 
 
 def _endpoint() -> str:
@@ -79,7 +80,8 @@ def list_files(repo_id: str, token: Optional[str],
             raise DownloadError(f"The repo lists a file name that is not safe to write: {path!r}")
         lfs = getattr(entry, "lfs", None)
         sha = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
-        files.append(RemoteFile(path=path, size=int(size), sha256=sha))
+        files.append(RemoteFile(path=path, size=int(size), sha256=sha,
+                                blob_id=getattr(entry, "blob_id", None)))
     return files
 
 
@@ -117,8 +119,20 @@ def remove_partials(dest: Path) -> None:
                     pass
 
 
-def _hash_existing(part: Path, hasher, cancel) -> None:
-    with open(part, "rb") as f:
+def _new_hasher(rf: RemoteFile):
+    """A hasher for ``rf``'s content and the digest it must end with, or
+    (None, None) when the Hub gave nothing to check against."""
+    if rf.sha256:
+        return hashlib.sha256(), rf.sha256.lower()
+    if rf.blob_id and rf.size is not None:
+        h = hashlib.sha1()
+        h.update(b"blob %d\0" % rf.size)
+        return h, rf.blob_id.lower()
+    return None, None
+
+
+def _hash_file(path: Path, hasher, cancel) -> None:
+    with open(path, "rb") as f:
         while True:
             if cancel.is_set():
                 raise Cancelled()
@@ -128,62 +142,96 @@ def _hash_existing(part: Path, hasher, cancel) -> None:
             hasher.update(chunk)
 
 
+def _matches(path: Path, rf: RemoteFile, cancel) -> bool:
+    """``path`` is ``rf`` at this revision: same size, and same hash when the
+    Hub gave one. A same-size file from another revision does not match."""
+    if rf.size is None or path.stat().st_size != rf.size:
+        return False
+    hasher, expected = _new_hasher(rf)
+    if hasher is None:
+        return True
+    _hash_file(path, hasher, cancel)
+    return hasher.hexdigest() == expected
+
+
 def fetch_file(http: httpx.Client, repo_id: str, rf: RemoteFile, dest: Path,
                cancel, on_progress: Callable[[int], None]) -> None:
     """Download one file into ``dest``. ``on_progress(n)`` gets the bytes of
-    this file that are on disk so far (it can go down when a resume is refused)."""
+    this file that are on disk so far (it can go down when a resume is refused
+    or a resumed file turns out not to match)."""
     target = dest.joinpath(*PurePosixPath(rf.path).parts)
     target.parent.mkdir(parents=True, exist_ok=True)
-    if (rf.size is not None and target.is_file() and not target.is_symlink()
-            and target.stat().st_size == rf.size):
-        on_progress(rf.size)             # finished by an earlier run
+    if target.is_file() and not target.is_symlink() and _matches(target, rf, cancel):
+        on_progress(rf.size)             # finished by an earlier run, same content
         return
 
     part = part_path(target)
-    offset = part.stat().st_size if part.is_file() else 0
-    if rf.size is not None and offset > rf.size:
+    if part.is_file() and rf.size is not None and part.stat().st_size > rf.size:
         part.unlink()
-        offset = 0
-    hasher = hashlib.sha256() if rf.sha256 else None
-    if offset and hasher:
-        _hash_existing(part, hasher, cancel)
-    on_progress(offset)
+    resumed = _download(http, repo_id, rf, part, cancel, on_progress)
+    if not _verify(part, rf, cancel):
+        if not resumed:
+            raise DownloadError(f"{rf.path}: checksum mismatch, the partial file was removed")
+        # The partial file came from another revision (or was damaged): fetch
+        # the whole file again rather than complete it with mixed content.
+        _download(http, repo_id, rf, part, cancel, on_progress)
+        if not _verify(part, rf, cancel):
+            raise DownloadError(f"{rf.path}: checksum mismatch, the partial file was removed")
+    os.replace(part, target)
 
-    if rf.size is None or offset < rf.size:
-        headers = {"Range": f"bytes={offset}-"} if offset else {}
-        with http.stream("GET", file_url(repo_id, rf.path), headers=headers) as r:
-            if offset and r.status_code == 200:
-                # The server ignored the Range: start this file again.
-                offset = 0
-                hasher = hashlib.sha256() if rf.sha256 else None
-                on_progress(0)
-            elif r.status_code not in (200, 206):
-                r.raise_for_status()
-                raise DownloadError(f"{rf.path}: unexpected HTTP {r.status_code}")
-            done = offset
-            with open(part, "ab" if offset else "wb") as f:
-                for chunk in r.iter_bytes(CHUNK_SIZE):
-                    if cancel.is_set():
-                        raise Cancelled()
-                    f.write(chunk)
-                    if hasher:
-                        hasher.update(chunk)
-                    done += len(chunk)
-                    on_progress(done)
 
+def _verify(part: Path, rf: RemoteFile, cancel) -> bool:
+    """Size check (a wrong size raises; the file is kept to resume), then hash
+    check (a mismatch removes the file and returns False)."""
     size = part.stat().st_size
     if rf.size is not None and size != rf.size:
         raise DownloadError(f"{rf.path}: received {size} of {rf.size} bytes")
-    if hasher and hasher.hexdigest() != rf.sha256.lower():
-        part.unlink()
-        raise DownloadError(f"{rf.path}: checksum mismatch, the partial file was removed")
-    os.replace(part, target)
+    hasher, expected = _new_hasher(rf)
+    if hasher is None:
+        return True
+    _hash_file(part, hasher, cancel)
+    if hasher.hexdigest() == expected:
+        return True
+    part.unlink()
+    return False
+
+
+def _download(http: httpx.Client, repo_id: str, rf: RemoteFile, part: Path,
+              cancel, on_progress) -> bool:
+    """Fetch ``rf`` into ``part``, resuming what is there. Returns whether any
+    of the bytes came from an earlier run (they are checked by the caller,
+    with the rest, once the file is complete)."""
+    offset = part.stat().st_size if part.is_file() else 0
+    on_progress(offset)
+    if rf.size is not None and offset >= rf.size:
+        return offset > 0
+    headers = {"Range": f"bytes={offset}-"} if offset else {}
+    with http.stream("GET", file_url(repo_id, rf.path), headers=headers) as r:
+        if offset and r.status_code == 200:
+            # The server ignored the Range: start this file again.
+            offset = 0
+            on_progress(0)
+        elif r.status_code not in (200, 206):
+            r.raise_for_status()
+            raise DownloadError(f"{rf.path}: unexpected HTTP {r.status_code}")
+        done = offset
+        with open(part, "ab" if offset else "wb") as f:
+            for chunk in r.iter_bytes(CHUNK_SIZE):
+                if cancel.is_set():
+                    raise Cancelled()
+                f.write(chunk)
+                done += len(chunk)
+                on_progress(done)
+    return offset > 0
 
 
 def _status_text(code: int) -> str:
     if code in (401, 403):
-        return (f"Hugging Face refused access (HTTP {code}). For a gated model, accept "
-                "its licence on huggingface.co and set HUGGINGFACE_TOKEN.")
+        # Without a token the Hub answers 401 for a repo that does not exist
+        # too, so a typo in the name looks the same as a gated model.
+        return (f"Hugging Face refused access (HTTP {code}): the repo may not exist "
+                "(check the name), or it is gated or private (accept its licence on "
+                "huggingface.co and set HUGGINGFACE_TOKEN).")
     if code == 404:
         return "Hugging Face has no such repo or file (HTTP 404)"
     return f"Hugging Face answered HTTP {code}"

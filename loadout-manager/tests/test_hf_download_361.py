@@ -31,8 +31,14 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _blob_id(data):
+    """git's blob id, what the Hub lists for a non-LFS file."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
 def _remote(files=FILES, lfs=("model.safetensors",)):
-    return [hf_download.RemoteFile(p, len(b), _sha(b) if p in lfs else None)
+    return [hf_download.RemoteFile(p, len(b), _sha(b) if p in lfs else None,
+                                   None if p in lfs else _blob_id(b))
             for p, b in files.items()]
 
 
@@ -146,6 +152,58 @@ def test_finished_file_is_not_fetched_again(tmp_path):
     assert server.requests == [] and seen == [len(WEIGHTS)]
 
 
+def test_blob_id_matches_git():
+    # `printf 'hello\n' | git hash-object --stdin`
+    assert _blob_id(b"hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a"
+
+
+@pytest.mark.parametrize("name", ["model.safetensors", "config.json"])   # LFS, non-LFS
+def test_same_size_file_from_another_revision_is_fetched_again(tmp_path, name):
+    """A re-download after the repo changed must not keep old weights only
+    because they have the same size (#361 review)."""
+    data = FILES[name]
+    stale = bytes([data[0] ^ 1]) + data[1:]
+    (tmp_path / name).write_bytes(stale)
+    rf = next(f for f in _remote() if f.path == name)
+    server = Server()
+    with _http(server) as http:
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), lambda n: None)
+    assert len(server.requests) == 1
+    assert (tmp_path / name).read_bytes() == data
+
+
+def test_non_lfs_file_with_a_wrong_blob_id_is_not_kept(tmp_path):
+    rf = hf_download.RemoteFile("config.json", len(CONFIG), None, "0" * 40)
+    with _http(Server()) as http, pytest.raises(hf_download.DownloadError, match="checksum"):
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), lambda n: None)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["model.safetensors", "config.json"])
+def test_partial_file_from_another_revision_is_not_completed(tmp_path, name):
+    """A resumed .incomplete whose first bytes are from an older revision
+    fails the hash check and the whole file is fetched again."""
+    data = FILES[name]
+    (tmp_path / (name + ".incomplete")).write_bytes(b"\xff" * (len(data) // 2))
+    rf = next(f for f in _remote() if f.path == name)
+    server = Server()
+    with _http(server) as http:
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), lambda n: None)
+    assert [r.headers.get("range") for r in server.requests] == [f"bytes={len(data) // 2}-", None]
+    assert (tmp_path / name).read_bytes() == data
+    assert not (tmp_path / (name + ".incomplete")).exists()
+
+
+def test_checking_a_finished_file_can_be_cancelled(tmp_path):
+    (tmp_path / "model.safetensors").write_bytes(WEIGHTS)
+
+    class Now:
+        def is_set(self):
+            return True
+    with _http(Server()) as http, pytest.raises(hf_download.Cancelled):
+        hf_download.fetch_file(http, "o/m", _remote()[1], tmp_path, Now(), lambda n: None)
+
+
 def test_token_goes_to_the_hub_but_not_to_a_redirect_target(tmp_path):
     seen = {}
 
@@ -164,6 +222,10 @@ def test_http_errors_are_described_without_host_paths():
     resp = httpx.Response(403, request=httpx.Request("GET", "https://huggingface.co/x"))
     msg = hf_download.describe_error(httpx.HTTPStatusError("", request=resp.request, response=resp))
     assert "HTTP 403" in msg and "HUGGINGFACE_TOKEN" in msg
+    # Without a token the Hub answers 401 for a missing repo as well.
+    resp = httpx.Response(401, request=resp.request)
+    msg = hf_download.describe_error(httpx.HTTPStatusError("", request=resp.request, response=resp))
+    assert "may not exist" in msg and "gated" in msg
     err = OSError(28, "No space left on device", "/data/models/vllm/x/model.safetensors")
     assert "/data" not in hf_download.describe_error(err)
     assert "/data" not in hf_download.describe_error(RuntimeError("/data/models/vllm/x"))
@@ -189,13 +251,13 @@ def test_list_files_skips_folders_and_gguf_and_reads_lfs_hashes(monkeypatch):
     ns = types.SimpleNamespace
     _fake_hub(monkeypatch, [
         ns(path="sub"),                                                   # folder: no size
-        ns(path="config.json", size=10, lfs=None),
+        ns(path="config.json", size=10, lfs=None, blob_id="12" * 20),
         ns(path="model.safetensors", size=1024, lfs=ns(sha256="ab" * 32)),
         ns(path="model-q4.gguf", size=999, lfs={"sha256": "cd" * 32}),
         ns(path="sub/tok.json", size=3, lfs={"sha256": "ef" * 32}),
     ])
     assert hf_download.list_files("o/m", None) == [
-        hf_download.RemoteFile("config.json", 10, None),
+        hf_download.RemoteFile("config.json", 10, None, "12" * 20),
         hf_download.RemoteFile("model.safetensors", 1024, "ab" * 32),
         hf_download.RemoteFile("sub/tok.json", 3, "ef" * 32),
     ]
