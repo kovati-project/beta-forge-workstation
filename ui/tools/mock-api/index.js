@@ -135,6 +135,8 @@ const ROUTES = [
   ['GET', '/api/backup/history', () => d.backupHistory(), () => ({ backups: [] })],
   ['PATCH', '/api/backup/config', () => reply(501, { detail: 'The backup schedule is the systemd timer on the host.' })],
   ['POST', '/api/backup/run', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
+  ['GET', '/api/backup/job', () => ({ job: null })],
+  ['GET', '/api/backup/job/stream', () => reply(404, { detail: 'No backup has been started from the API' })],
   ['DELETE', '/api/backup/:id', (r) => ({ status: 'deleted', backup_id: r.params.id })],
 
   // settings

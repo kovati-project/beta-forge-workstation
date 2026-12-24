@@ -540,6 +540,61 @@ def test_provision_reports_a_failed_pull(api, no_sleep):
     assert lines[-1].startswith("✗ 1 of ")
 
 
+class _GatedPull:
+    """A `docker compose pull` that prints a line, then waits for ``gate``."""
+
+    def __init__(self, gate):
+        self.gate, self.returncode = gate, None
+        self.stdout = self
+
+    def __aiter__(self):
+        return self._iter()
+
+    async def _iter(self):
+        yield b"Pulling postgres...\n"
+        await self.gate.wait()
+
+    async def wait(self):
+        self.returncode = 0
+        return 0
+
+    def kill(self):
+        pass
+
+
+@pytest.mark.anyio
+async def test_provision_outlives_its_client_and_a_second_post_follows_it(api, monkeypatch):
+    """#283: the pull ran inside the stream, so a closed wizard tab orphaned the
+    docker processes and a reload started a second pull next to them."""
+    import asyncio
+    gate, pulls = asyncio.Event(), []
+
+    async def fake_exec(*argv, **kwargs):
+        pulls.append(argv)
+        return _GatedPull(gate)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    body = (await api.setup.provision_stack()).body_iterator
+    assert (await body.__anext__()).startswith("data: Pulling ")
+    await body.aclose()                       # the wizard tab was closed
+    await asyncio.sleep(0)
+    job = (await api.setup.get_provision_job())["job"]
+    assert job["status"] == "running" and job["result"] is None
+
+    follower = (await api.setup.provision_stack()).body_iterator   # the page reloaded
+    gate.set()
+    events = [e async for e in follower]
+    await api.setup._provision_task
+    assert events[0].startswith("data: Pulling ")                  # replayed from the start
+    assert events[-1] == "data: ✓ All images provisioned\n\n"
+    assert len(pulls) == len(api.setup._stack_files())            # one pull per stack, not two
+    assert (await api.setup.get_provision_job())["job"]["status"] == "success"
+
+
+def test_provision_job_is_null_before_any_run(api):
+    assert api.client.get("/api/setup/provision/job").json() == {"job": None}
+
+
 def _compose_file_of(argv):
     return next(Path(a).name for i, a in enumerate(argv) if i and argv[i - 1] == "-f")
 
