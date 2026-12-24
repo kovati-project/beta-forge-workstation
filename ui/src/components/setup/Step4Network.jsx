@@ -4,12 +4,18 @@
 
 import { useState } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
+import { copyText } from '../../utils/clipboard';
 
 export default function Step4Network({ onComplete, onData }) {
   const [enableCaddy, setEnableCaddy] = useState(true);
   const [pubkey, setPubkey] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+
+  const [copied, setCopied] = useState(null); // null | 'ok' | 'failed'
+
+  // copyText falls back when navigator.clipboard is undefined (plain HTTP); it used to throw.
+  const copyPubkey = async () => setCopied((await copyText(pubkey)) ? 'ok' : 'failed');
 
   const handleSetup = async () => {
     setLoading(true);
@@ -36,9 +42,12 @@ export default function Step4Network({ onComplete, onData }) {
           <div className="config-item">
             <h4>WireGuard Public Key</h4>
             <code>{pubkey}</code>
-            <button className="btn-small" onClick={() => navigator.clipboard.writeText(pubkey)}>
-              Copy
+            <button className="btn-small" onClick={copyPubkey}>
+              {copied === 'ok' ? 'Copied' : 'Copy'}
             </button>
+            {copied === 'failed' && (
+              <p className="detail" role="status">Could not copy here; select the key and copy it by hand.</p>
+            )}
           </div>
 
           <div className="config-item">

@@ -148,6 +148,10 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/alerts/channels/test      sends a notification through every channel (#328)
 #   /api/backup/config, /api/network, /api/models/load-lora  config writes; 501 or
 #                            no-op stubs today, gated before they do anything (#328)
+#   /api/operations/system-update  501 stub today, gated before it can do anything (#353)
+#   /api/models/local/register     symlinks a model directory into the vLLM model dir (#353)
+#   /api/mcp                 POST /api/mcp/test and /api/mcp/{name}/test open an MCP
+#                            session on each probed server; every MCP read is a GET (#353)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
                         "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
                         "/activate", "/stop", "/api/backup/run",
@@ -155,7 +159,9 @@ ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback"
                         "/api/models/vllm/activate", "/api/models/vllm/download", "/schedule",
                         "/api/operations/backup", "/api/operations/restart-service",
                         "/api/operations/alert-routing", "/api/alerts/channels/test",
-                        "/api/backup/config", "/api/network", "/api/models/load-lora")
+                        "/api/backup/config", "/api/network", "/api/models/load-lora",
+                        "/api/operations/system-update", "/api/models/local/register",
+                        "/api/mcp")
 _SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.
