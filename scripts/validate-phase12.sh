@@ -32,7 +32,7 @@ echo ""
 if docker ps | grep -q whisper; then
     check_pass "Whisper container running"
 else
-    check_fail "Whisper container not running"
+    check_warn "Whisper container not running (it only runs in loadouts that include it; activate inference-4gpu or a huihui loadout)"
 fi
 
 # 2. Piper (Wyoming) and its OpenAI-compatible HTTP adapter running
@@ -48,7 +48,7 @@ done
 if curl -sf http://localhost:9099/health > /dev/null 2>&1; then
     check_pass "Whisper API responding on :9099"
 else
-    check_fail "Whisper API not responding on :9099"
+    check_warn "Whisper API not responding on :9099 (only runs while the active loadout includes whisper)"
 fi
 
 # 4. Piper API responding (piper-openai /health is 200 only if Wyoming answers)
@@ -156,7 +156,7 @@ echo ""
 echo "[ ] Whisper model loading:"
 echo "    docker logs whisper | tail -20 (should see 'Model loaded')"
 echo ""
-echo "[ ] Whisper GPU VRAM usage (WHISPER_GPU, default GPU 2):"
+echo "[ ] Whisper GPU VRAM usage (GPU 2):"
 echo "    nvidia-smi (large-v3 int8_float16 adds ~1.6-2.5GB on that GPU while loaded)"
 echo ""
 echo "[ ] Whisper API detailed check:"
@@ -192,7 +192,7 @@ echo ""
 
 # ========== GPU MEMORY CHECK ==========
 echo ""
-echo "GPU memory allocation (Whisper: ~2 GB on WHISPER_GPU, default GPU 2, only while its model is loaded):"
+echo "GPU memory allocation (Whisper: ~2 GB on GPU 2, only while its model is loaded):"
 nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader 2>/dev/null || echo "  (nvidia-smi not available)"
 
 # ========== RESULT ==========

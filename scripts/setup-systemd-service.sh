@@ -59,6 +59,8 @@ echo ""
 # collapses to one project (ai-storage) and stops only the storage stack (#134).
 # `--profile '*'` also stops the services behind profiles (vLLM, Kohya, ComfyUI).
 # The `-` prefix keeps one failing stack from skipping the ones after it.
+# Whisper (STT) is a loadout member in compose.inference.yml (profile `whisper`, #250),
+# so the inference line stops it; compose.voice.yml now holds only Piper.
 # Reverse of the start order; configs/systemd/ai-workstation.service is the same
 # list (scripts/tests/test-script-defects.sh checks both).
 EXEC_STOP=""

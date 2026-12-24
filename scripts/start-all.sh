@@ -32,6 +32,7 @@ source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
+source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -51,6 +52,13 @@ ensure_mcp_token || exit 1
 # to start without one. Add it when missing (never rotated). This script never starts
 # jupyterlab (a loadout does), so a failure is reported and everything else goes on.
 ensure_jupyter_token || log_error "JUPYTER_TOKEN is not set: JupyterLab will refuse to start until it is (see above)"
+
+# ── Pre-flight: WEBUI_ADMIN_PASSWORD (#245) ──────────────────────────────────
+# With it, Open WebUI creates its admin account at start while it has no users, so a
+# stranger on the LAN cannot claim the first-sign-up admin. Added when missing, never
+# rotated; compose.webui.yml starts without it (page stays claimable), so go on if it fails.
+log_step "Pre-flight: ensuring WEBUI_ADMIN_PASSWORD is set..."
+ensure_webui_admin || log_error "WEBUI_ADMIN_PASSWORD is not set: the first visitor to Open WebUI becomes admin (see above)"
 
 # ── Pre-flight: LANGFUSE_SALT (#197) ─────────────────────────────────────────
 # compose.storage.yml has no default for it: the langfuse service refuses to start without
@@ -309,16 +317,17 @@ $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services 
 sleep 3
 
 # 10. Start voice services
-# Piper is CPU. Whisper shares GPU0 with the vLLM loadout (it fits next to the
-# 4gpu loadout and not necessarily beside others), so it is only brought back if
-# its container already exists; start-all never creates it.
+# Piper is CPU, so it is always on. Whisper (speech-to-text) uses GPU memory, so
+# it belongs to the loadouts (compose.inference.yml) and comes up with the
+# loadout re-activated above; it is never started here (#250). A `whisper`
+# container left in the old ai-voice project is outside every loadout: remove it.
+legacy_whisper=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' whisper 2>/dev/null || true)
+if [ "$legacy_whisper" = "ai-voice" ]; then
+    log_step "Removing the legacy whisper container (ai-voice); whisper now starts with its loadout."
+    docker rm -f whisper >/dev/null 2>&1 || log_error "Could not remove the legacy whisper container; it holds GPU memory outside a loadout"
+fi
 if [ -f "$BASE/compose.voice.yml" ]; then
     voice_services="piper piper-openai"
-    if docker ps -a --format '{{.Names}}' | grep -qx whisper; then
-        voice_services="whisper $voice_services"
-    else
-        log_step "Whisper has no container yet; not creating it here (GPU0 is shared with the loadout)."
-    fi
     log_step "Starting voice services ($voice_services)..."
     $COMPOSE -f "$BASE/compose.voice.yml" up -d $voice_services || log_error "Voice services failed to start"
     sleep 2

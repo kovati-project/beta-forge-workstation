@@ -1,6 +1,7 @@
 // What `npm run screenshots` photographs: every page, plus a few states.
 // `route` is the hash route, `mode` the mock API mode (tools/mock-api), `overrides`
-// replaces single endpoints, `click` (a CSS selector) is clicked before the shot.
+// replaces single endpoints, `click` (a CSS selector) is clicked before the shot,
+// `steps` ([{ click } | { select, value }]) are done in order after that.
 const incompleteSetup = {
   'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }),
 };
@@ -8,6 +9,15 @@ const incompleteSetup = {
 export const SHOTS = [
   { name: 'dashboard', route: '/dashboard' },
   { name: 'loadout', route: '/loadout' },
+  // the loadout assistant's saved configs (#249)
+  { name: 'loadout-assistant-local', route: '/loadout', steps: [{ click: 'button:has-text("Configs")' }] },
+  { name: 'loadout-assistant-anthropic', route: '/loadout', steps: [
+    { select: 'select.la-picker', value: 'claude' }, { click: 'button:has-text("Configs")' }] },
+  { name: 'loadout-assistant-bedrock', route: '/loadout', steps: [
+    { select: 'select.la-picker', value: 'bedrock' }, { click: 'button:has-text("Configs")' }] },
+  { name: 'loadout-assistant-new-bedrock', route: '/loadout', steps: [
+    { click: 'button:has-text("Configs")' }, { select: 'select[aria-label="Edit config"]', value: '__new__' },
+    { select: 'select[aria-label="Provider"]', value: 'bedrock' }] },
   { name: 'tools', route: '/tools' },
   { name: 'training', route: '/training' },
   { name: 'resources-models', route: '/resources?tab=models' },

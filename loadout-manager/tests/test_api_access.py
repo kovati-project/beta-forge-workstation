@@ -144,7 +144,9 @@ def test_on_deleted_key_401(lm, enforce):
 def test_on_identity_from_trusted_proxy_passes(lm, enforce):
     c = _client(lm, CADDY_IP)
     h = {"X-Authentik-Username": "alice"}
-    assert c.post("/stop", headers=h).status_code == 200
+    # /stop is admin-only (#216): a signed-in user outside the admin group is refused
+    assert c.post("/stop", headers=h).status_code == 403
+    assert c.post("/stop", headers={**h, "X-Authentik-Groups": "authentik Admins"}).status_code == 200
     assert c.get("/api/network", headers=h).status_code != 401
     # /api/keys is admin-only (FR-02): a signed-in user outside the admin group
     assert c.get("/api/keys", headers=h).status_code == 403
@@ -169,7 +171,7 @@ def test_on_non_ip_client_is_untrusted(lm, enforce):
 
 def test_on_custom_trusted_proxies(lm, enforce, monkeypatch):
     monkeypatch.setenv("LOADOUT_TRUSTED_PROXIES", "10.9.0.0/24, not-a-cidr, fd00::/8")
-    h = {"X-Authentik-Username": "alice"}
+    h = {"X-Authentik-Username": "alice", "X-Authentik-Groups": "authentik Admins"}
     assert _client(lm, "10.9.0.7").post("/stop", headers=h).status_code == 200
     assert _client(lm, "fd00::5").post("/stop", headers=h).status_code == 200
     assert _client(lm, CADDY_IP).post("/stop", headers=h).status_code == 401
@@ -214,7 +216,7 @@ def test_on_cors_preflight_open(lm, enforce):
 def test_switch_read_from_env_file(lm, access):
     access.ENV_FILE.write_text("LOADOUT_REQUIRE_AUTH=true\nLOADOUT_TRUSTED_PROXIES=10.1.0.0/16\n")
     assert access.require_auth_enabled() is True
-    h = {"X-Authentik-Username": "alice"}
+    h = {"X-Authentik-Username": "alice", "X-Authentik-Groups": "authentik Admins"}
     assert _client(lm, LAN_IP).post("/stop").status_code == 401
     assert _client(lm, "10.1.2.3").post("/stop", headers=h).status_code == 200
 
@@ -267,3 +269,50 @@ def test_appliance_mode_uses_trust_model_when_on(lm, enforce, monkeypatch):
     assert _client(lm, CADDY_IP).get("/status", headers=h).status_code == 200
     assert _client(lm, LAN_IP).get("/status", headers={"X-API-Key": raw}).status_code == 200
     assert _client(lm, LAN_IP).post("/stop", headers={"X-API-Key": raw}).status_code == 200
+
+
+# ── mutating operator routes are admin-only (#216) ───────────────────────────
+
+MUTATING = [
+    ("POST", "/activate/anything"),
+    ("POST", "/stop"),
+    ("POST", "/api/services/vllm/start"),
+    ("POST", "/api/services/vllm/stop"),
+    ("POST", "/api/backup/run"),
+]
+_USER = {"X-Authentik-Username": "alice"}
+_ADMIN = {**_USER, "X-Authentik-Groups": "authentik Admins"}
+
+
+@pytest.mark.parametrize("method,path", MUTATING)
+def test_mutating_routes_need_admin_when_enforced(lm, enforce, method, path):
+    c = _client(lm, CADDY_IP)
+    r = c.request(method, path, headers=_USER)
+    assert r.status_code == 403, (path, r.text)
+    assert lm.docker.calls == []
+    # admin passes the access check (the handler may still answer 404/500 for the fake name)
+    assert c.request(method, path, headers=_ADMIN).status_code != 403
+
+
+@pytest.mark.parametrize("method,path", MUTATING)
+def test_mutating_routes_admin_key_allowed(lm, enforce, method, path):
+    raw = _make_key(enforce)
+    c = _client(lm, LAN_IP)
+    assert c.request(method, path, headers={"X-API-Key": raw}).status_code != 403
+
+
+@pytest.mark.parametrize("method,path", MUTATING)
+def test_mutating_routes_unchanged_when_enforcement_off(lm, access, method, path):
+    r = _client(lm, LAN_IP).request(method, path)
+    assert r.status_code not in (401, 403)
+
+
+def test_requires_admin_mutating_policy(access):
+    for m, p in MUTATING:
+        assert access.requires_admin(m, p), (m, p)
+    assert access.requires_admin("POST", "/stop/")
+    # reads and lookalikes stay ordinary
+    assert not access.requires_admin("GET", "/api/services")
+    assert not access.requires_admin("GET", "/api/services/vllm/logs")
+    assert not access.requires_admin("POST", "/api/services/vllm/restart-hint")
+    assert not access.requires_admin("GET", "/api/backup/list")
