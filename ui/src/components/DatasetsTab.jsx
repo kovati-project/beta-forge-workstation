@@ -108,7 +108,7 @@ export function DatasetsTab() {
         </ul>
       )}
 
-      {uploadError && <div className="error-message">{uploadError}</div>}
+      {uploadError && <div role="alert" className="error-message">{uploadError}</div>}
 
       <Unavailable
         what="dataset listing"

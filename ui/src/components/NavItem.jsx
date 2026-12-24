@@ -11,7 +11,11 @@ export function NavItem({ to, badge, children }) {
     (to !== '/' && location.pathname.startsWith(`${to}/`));
 
   return (
-    <Link to={to} className={`sidebar-nav-item ${isActive ? 'active' : ''}`}>
+    <Link
+      to={to}
+      className={`sidebar-nav-item ${isActive ? 'active' : ''}`}
+      aria-current={isActive ? 'page' : undefined}
+    >
       <span>{children}</span>
       {badge && <span className="sidebar-nav-item-badge">{badge}</span>}
     </Link>

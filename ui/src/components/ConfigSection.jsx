@@ -96,7 +96,7 @@ export function ConfigSection({ isAppliance }) {
 
   return (
     <div className="config-section">
-      {error && <div className="error-banner">{error}</div>}
+      {error && <div role="alert" className="error-banner">{error}</div>}
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">
@@ -131,6 +131,7 @@ export function ConfigSection({ isAppliance }) {
                           <div className="config-input-row">
                             <input
                               className="config-input"
+                              aria-label={`New value for ${entry.key}`}
                               type={entry.sensitive && !showValue ? 'password' : 'text'}
                               value={draft}
                               onChange={(e) => setDraft(e.target.value)}
@@ -147,6 +148,8 @@ export function ConfigSection({ isAppliance }) {
                                 type="button"
                                 onClick={() => setShowValue((v) => !v)}
                                 title={showValue ? 'Hide' : 'Show'}
+                                aria-label={showValue ? `Hide ${entry.key}` : `Show ${entry.key}`}
+                                aria-pressed={showValue}
                               >
                                 {showValue ? '🙈' : '👁'}
                               </button>

@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { displayGroups } from '../utils/serviceRegistry';
+import { errorDetail } from '../utils/apiErrors';
 import './Tools.css';
 
 export function Tools() {
@@ -41,8 +42,7 @@ export function Tools() {
         if (!response.ok) {
           // GPU services are refused (409) outside the active loadout; the
           // API's detail says which loadout to activate.
-          const body = await response.json().catch(() => ({}));
-          throw new Error(body.detail || `Failed to ${action} service`);
+          throw new Error(await errorDetail(response, `Failed to ${action} service`));
         }
 
         setError(null);
@@ -72,10 +72,10 @@ export function Tools() {
       <ServicesNotice />
 
       {error && (
-        <div className="tools-error">
-          <span className="error-icon">⚠</span>
+        <div className="tools-error" role="alert">
+          <span className="error-icon" aria-hidden="true">⚠</span>
           <span className="error-message">{error}</span>
-          <button onClick={() => setError(null)}>×</button>
+          <button onClick={() => setError(null)} aria-label="Dismiss error">×</button>
         </div>
       )}
 

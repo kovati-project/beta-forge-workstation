@@ -20,9 +20,11 @@ const button = (container, name) => within(container).getByRole('button', { name
 describe('Monitor tabs', () => {
   it('routes between Overview, Alerts, Logs and Traces and shows the alert count', async () => {
     const { container, api } = await renderPage('/monitor');
-    const tabs = () => within(container).getAllByRole('tab');
+    // Links in a nav with aria-current, not role="tab" (#286): each tab is a route.
+    const tabs = () => within(within(container).getByRole('navigation', { name: 'Monitor sections' })).getAllByRole('link');
     expect(tabs().map((t) => t.textContent)).toEqual(['Overview', 'Alerts3', 'Logs', 'Traces']);
-    const selected = () => tabs().filter((t) => t.getAttribute('aria-selected') === 'true').map((t) => t.textContent);
+    expect(within(container).queryAllByRole('tab')).toEqual([]);
+    const selected = () => tabs().filter((t) => t.getAttribute('aria-current') === 'page').map((t) => t.textContent);
     expect(selected()).toEqual(['Overview']);
     expect(pageText(container)).toMatch(/Resource history/);
 
@@ -55,7 +57,8 @@ describe('Monitor tabs', () => {
 
   it('hides the alert badge when the alerts cannot be read', async () => {
     const { container } = await renderPage('/monitor', { mode: '500' });
-    expect(within(container).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Overview', 'Alerts', 'Logs', 'Traces']);
+    const nav = within(container).getByRole('navigation', { name: 'Monitor sections' });
+    expect(within(nav).getAllByRole('link').map((t) => t.textContent)).toEqual(['Overview', 'Alerts', 'Logs', 'Traces']);
   });
 });
 

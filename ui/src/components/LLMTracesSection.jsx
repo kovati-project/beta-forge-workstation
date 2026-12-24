@@ -59,6 +59,7 @@ export function LLMTracesSection() {
           <input
             type="text"
             placeholder="Model filter..."
+            aria-label="Filter by model"
             className="filter-input"
             onChange={(e) =>
               setFilters((p) => ({ ...p, model: e.target.value }))
@@ -67,6 +68,7 @@ export function LLMTracesSection() {
           <input
             type="number"
             placeholder="Min latency (s)"
+            aria-label="Minimum latency in seconds"
             className="filter-input"
             onChange={(e) =>
               setFilters((p) => ({

@@ -47,7 +47,7 @@ export function Sidebar() {
         </div>
       </div>
 
-      <div className="sidebar-nav">
+      <nav className="sidebar-nav" aria-label="Primary">
         <div className="sidebar-section">
           <div className="sidebar-section-header">CONTROL</div>
           <NavItem to="/dashboard">Dashboard</NavItem>
@@ -72,11 +72,11 @@ export function Sidebar() {
           <NavItem to="/admin">Admin</NavItem>
           <NavItem to="/settings">Settings</NavItem>
         </div>
-      </div>
+      </nav>
 
-      <div className="sidebar-help">
+      <nav className="sidebar-help" aria-label="Help">
         <NavItem to="/help">Help</NavItem>
-      </div>
+      </nav>
 
       <div className="sidebar-footer">
         {/* Backend reachability from the /status poll: the dot was always green (#287). */}

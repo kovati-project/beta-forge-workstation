@@ -133,6 +133,7 @@ export function LogViewerSection() {
           value={serviceName}
           onChange={(e) => setServiceName(e.target.value)}
           className="service-select"
+          aria-label="Service"
         >
           {SERVICES.map((svc) => (
             <option key={svc} value={svc}>
@@ -141,12 +142,13 @@ export function LogViewerSection() {
           ))}
         </select>
 
-        <div className="filter-buttons">
+        <div className="filter-buttons" role="group" aria-label="Log level">
           {['ALL', 'INFO', 'WARN', 'ERROR'].map((level) => (
             <button
               key={level}
               className={`level-btn ${logLevel === level ? 'active' : ''}`}
               onClick={() => setLogLevel(level)}
+              aria-pressed={logLevel === level}
             >
               {level}
             </button>
@@ -159,6 +161,7 @@ export function LogViewerSection() {
           value={grepFilter}
           onChange={(e) => setGrepFilter(e.target.value)}
           className="grep-input"
+          aria-label="Filter lines containing"
         />
 
         <label className="scroll-toggle">

@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getAuthStatus, getAuthUsers, promoteUser, demoteUser, deleteUser } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
 import './AuthSection.css';
 import { getServiceUrl } from '../utils/serviceRegistry';
 
@@ -10,6 +11,9 @@ export function AuthSection({ isAppliance }) {
   const [users, setUsers] = useState([]);
   const [usersReason, setUsersReason] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(null);
+  const busyRef = useRef(false);
+  const { confirm, notify } = useDialogs();
 
   useEffect(() => {
     const loadAuth = async () => {
@@ -23,39 +27,39 @@ export function AuthSection({ isAppliance }) {
     loadAuth();
   }, []);
 
-  const handlePromote = async (userId) => {
-    if (!window.confirm('Promote this user to admin?')) return;
-    try {
-      await promoteUser(userId);
-      const usersData = await getAuthUsers();
-      setUsers(usersData.users || []);
-      setUsersReason(usersData.available === false ? usersData.reason : null);
-    } catch (err) {
-      alert(`Failed: ${err.message}`);
-    }
+  // Promote, demote and delete: ask first (naming the user), one change at a
+  // time, failures shown on the page (#286).
+  const ACTIONS = {
+    promote: {
+      run: promoteUser,
+      ask: (u) => ({ title: `Make ${u.username} an admin?`, message: 'Admins can change every setting and manage users.', confirmLabel: 'Promote' }),
+    },
+    demote: {
+      run: demoteUser,
+      ask: (u) => ({ title: `Remove admin rights from ${u.username}?`, message: 'They keep their account as a regular user.', confirmLabel: 'Demote' }),
+    },
+    delete: {
+      run: deleteUser,
+      ask: (u) => ({ title: `Delete user ${u.username}?`, message: 'This cannot be undone.', confirmLabel: 'Delete', danger: true }),
+    },
   };
 
-  const handleDemote = async (userId) => {
-    if (!window.confirm('Demote this user to regular user?')) return;
+  const handleAction = async (action, user) => {
+    if (busyRef.current) return;
+    const { run, ask } = ACTIONS[action];
+    if (!(await confirm(ask(user)))) return;
+    busyRef.current = true;
+    setBusy(user.id);
     try {
-      await demoteUser(userId);
+      await run(user.id);
       const usersData = await getAuthUsers();
       setUsers(usersData.users || []);
       setUsersReason(usersData.available === false ? usersData.reason : null);
     } catch (err) {
-      alert(`Failed: ${err.message}`);
-    }
-  };
-
-  const handleDelete = async (userId) => {
-    if (!window.confirm('Delete this user? This cannot be undone.')) return;
-    try {
-      await deleteUser(userId);
-      const usersData = await getAuthUsers();
-      setUsers(usersData.users || []);
-      setUsersReason(usersData.available === false ? usersData.reason : null);
-    } catch (err) {
-      alert(`Failed: ${err.message}`);
+      notify(`Could not ${action} ${user.username}: ${err.message}`, { kind: 'error' });
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
     }
   };
 
@@ -142,7 +146,8 @@ export function AuthSection({ isAppliance }) {
                         {user.role === 'user' ? (
                           <button
                             className="action-item promote"
-                            onClick={() => handlePromote(user.id)}
+                            onClick={() => handleAction('promote', user)}
+                            disabled={busy !== null}
                             title="Promote to admin"
                           >
                             ↑ Promote
@@ -150,7 +155,8 @@ export function AuthSection({ isAppliance }) {
                         ) : (
                           <button
                             className="action-item demote"
-                            onClick={() => handleDemote(user.id)}
+                            onClick={() => handleAction('demote', user)}
+                            disabled={busy !== null}
                             title="Demote to user"
                           >
                             ↓ Demote
@@ -158,7 +164,8 @@ export function AuthSection({ isAppliance }) {
                         )}
                         <button
                           className="action-item delete"
-                          onClick={() => handleDelete(user.id)}
+                          onClick={() => handleAction('delete', user)}
+                          disabled={busy !== null}
                           title="Delete user"
                         >
                           ✕ Delete
