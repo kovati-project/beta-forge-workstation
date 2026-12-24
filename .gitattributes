@@ -1,3 +1,8 @@
+# Everything git detects as text is stored and checked out with LF (Dockerfiles,
+# *.template, *.service, Caddyfile, VERSION, ...: a CRLF copy breaks them on the
+# Linux host). Binary files are left alone. The explicit rules below still apply.
+* text=auto eol=lf
+
 # Always use LF line endings for shell scripts and Python
 *.sh    text eol=lf
 *.py    text eol=lf
