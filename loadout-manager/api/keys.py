@@ -287,9 +287,11 @@ def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = Fal
             # _load_keys reads a corrupt or unreadable file as "no keys". Writing
             # over it would destroy keys that may still be recoverable, and would
             # let bootstrap replace an existing credential store.
+            logger.warning("Bootstrap refused: %s exists but holds no readable keys", KEYS_FILE)
             raise HTTPException(
-                status_code=409, detail=f"{KEYS_FILE} exists but holds no readable keys; "
-                "refusing to overwrite it. Inspect or remove the file on the host, then retry.")
+                status_code=409, detail="The API key file exists but holds no readable keys; "
+                "refusing to overwrite it. Inspect or remove the file on the host (its path is in "
+                "the loadout-manager log), then retry.")
         if name in store:
             raise HTTPException(status_code=409, detail=f"Key name '{name}' already exists")
         store[name] = {"hash": _hash(key), "prefix": key[:DISPLAY_PREFIX_LEN],

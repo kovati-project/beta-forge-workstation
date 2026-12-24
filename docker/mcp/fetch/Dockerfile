@@ -9,7 +9,7 @@
 # line, so the fetch server can only connect to public addresses: no container
 # on the Docker networks, no LAN, no loopback, no link-local/metadata. The
 # mcp-proxy venv (which serves :3103) does not load it.
-FROM python:3.12-slim
+FROM python:3.12.16-slim
 
 ARG MCP_SERVER_FETCH_VERSION=2026.10.28
 ARG MCP_PROXY_VERSION=0.14.0

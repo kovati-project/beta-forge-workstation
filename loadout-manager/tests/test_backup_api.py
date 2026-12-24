@@ -7,6 +7,7 @@ backup.sh lays them out. What this can NOT prove: that backup.sh succeeds on
 the host, or that the helper's mounts match the host's paths.
 """
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -296,11 +297,14 @@ def test_delete_unknown_run_is_404(api):
     assert api.exec.calls == []
 
 
-def test_failed_delete_is_reported(api):
+def test_failed_delete_is_reported(api, caplog):
     _make_run(api, "20261001-020000")
     api.exec.on(lambda a: "rm" in a, rc=1, lines=["rm: can't remove: Read-only file system"])
-    r = api.client.delete("/api/backup/20261001-020000")
-    assert r.status_code == 500 and "Read-only" in r.json()["detail"]
+    with caplog.at_level(logging.ERROR, logger="api.backup"):
+        r = api.client.delete("/api/backup/20261001-020000")
+    # the helper's output names host paths: logged, not returned (#364)
+    assert r.status_code == 500 and "failed" in r.json()["detail"]
+    assert "Read-only" not in r.json()["detail"] and "Read-only" in caplog.text
 
 
 # ── deployment ──────────────────────────────────────────────────────────────

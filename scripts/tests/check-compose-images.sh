@@ -4,7 +4,10 @@
 # Images are resolved with `docker manifest inspect` (registry metadata only,
 # nothing is downloaded). ${VAR:-default} references are resolved to their
 # default. Services with a build: key (loadout-manager, minio, the MCP servers)
-# are built locally rather than pulled, so their images are skipped.
+# are built locally rather than pulled, so their images are skipped; the base
+# images their Dockerfiles start FROM (every Dockerfile under COMPOSE_DIR) are
+# checked instead, with ARG defaults substituted (#290). FROM scratch and FROM
+# an earlier build stage are not images and are skipped.
 #
 # KNOWN_BROKEN lists images with an open issue. They are reported, not failed,
 # and the check fails if one of them starts resolving again so the list cannot
@@ -66,8 +69,35 @@ list_images() {
         | sed -E 's/["'"'"']//g; s/\s+#.*$//' \
         | sed -E 's/\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}/\1/g'
 }
+# One image per FROM line of every Dockerfile under COMPOSE_DIR. ${ARG} and
+# ${ARG:-x} are replaced with the ARG's default from the same file; stage names
+# (FROM x AS build ... FROM build) and scratch are not images.
+list_base_images() {
+    local f
+    while IFS= read -r -d '' f; do
+        awk '
+            { sub(/\r$/, "") }
+            toupper($1) == "ARG" && $2 ~ /=/ {
+                split($2, kv, "="); v = substr($2, length(kv[1]) + 2)
+                gsub(/["'"'"']/, "", v); arg[kv[1]] = v; next
+            }
+            toupper($1) == "FROM" {
+                i = 2; while ($i ~ /^--/) i++
+                img = $i
+                while (match(img, /\$\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}/)) {
+                    ref = substr(img, RSTART + 2, RLENGTH - 3); name = ref; def = ""
+                    if (index(ref, ":-")) { name = substr(ref, 1, index(ref, ":-") - 1); def = substr(ref, index(ref, ":-") + 2) }
+                    val = (name in arg) ? arg[name] : def
+                    img = substr(img, 1, RSTART - 1) val substr(img, RSTART + RLENGTH)
+                }
+                if (tolower(img) != "scratch" && !(img in stage)) print img
+                if (toupper($(i + 1)) == "AS") stage[$(i + 2)] = 1
+            }
+        ' "$f"
+    done < <(find "$COMPOSE_DIR" -type f \( -name Dockerfile -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \) -print0)
+}
 mapfile -t BUILT < <(list_images | awk '$1 == 1 { print $2 }' | sort -u)
-mapfile -t IMAGES < <(list_images | awk '$1 == 0 { print $2 }' | sort -u)
+mapfile -t IMAGES < <({ list_images | awk '$1 == 0 { print $2 }'; list_base_images; } | sort -u)
 
 # classify_tag <image>: prints "mutable", "prerelease" or "dated", or nothing when
 # the tag is a pin. A digest pin is immutable whatever the tag says.
