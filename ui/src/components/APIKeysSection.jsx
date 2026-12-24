@@ -5,15 +5,11 @@ import { Unavailable } from './Unavailable';
 import './APIKeysSection.css';
 
 // Enforced by the backend (loadout-manager/api/keys.py ACCESS_FOR_SCOPE, checked
-// by tests/test_keys_api.py): `admin` is a full operator key, every other scope
-// is read-only on the Loadout API (GET only, no admin routes).
+// by tests/test_keys_api.py): `admin` is a full operator key, `read-only` is
+// GET only, no admin routes. Model servers take no keys.
 const SCOPES = [
   { id: 'admin', label: 'Full access (admin: change anything, manage keys)' },
   { id: 'read-only', label: 'Read-only (view status, never change)' },
-  { id: 'all-inference', label: 'All Inference (read-only on this API)' },
-  { id: 'vllm-4gpu', label: 'vLLM 4-GPU (Qwen3.8-27B) (read-only on this API)' },
-  { id: 'vllm-embed', label: 'vLLM embeddings (read-only on this API)' },
-  { id: 'vllm-pair-a', label: 'vLLM Pair A (read-only on this API)' },
 ];
 
 export function APIKeysSection() {
@@ -22,7 +18,7 @@ export function APIKeysSection() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyScope, setNewKeyScope] = useState('all-inference');
+  const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [generatedToken, setGeneratedToken] = useState(null);
   const [copied, setCopied] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -48,7 +44,7 @@ export function APIKeysSection() {
       const result = await createAPIKey(newKeyName, newKeyScope);
       setGeneratedToken(result.key);
       setNewKeyName('');
-      setNewKeyScope('all-inference');
+      setNewKeyScope('read-only');
       await loadKeys();
     } catch (error) {
       alert(`Failed to create key: ${error.message}`);

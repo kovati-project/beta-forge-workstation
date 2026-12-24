@@ -17,6 +17,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - With API enforcement on, `POST /api/training/start|stop|export`, `POST /api/models/vllm/activate|download`, `POST /schedule` and `DELETE /schedule/{id}` now need the admin role too; other signed-in users get 403, and the Models and Training pages show the reason. Behaviour with enforcement off is unchanged (#302). (PR #321)
 - With API enforcement on, `POST /api/operations/backup` and `POST /api/operations/restart-service` (the Operations page's Start Backup and Restart) now need the admin role too; they ran the same backup and recreated services for any signed-in user (#216).
 
+### Changed
+
+- API key scopes are now just `admin` and `read-only` (#214). The four inference labels (`all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a`) never limited a key to a model (they meant read-only on the Loadout API, and vLLM takes no keys), so they are gone from the API Keys page, which now defaults to `read-only`.
+
 ### Fixed
 
 - `deploy-all.sh --from 08`, `--from 09` and `--phase 08`/`09` (and `sync-and-deploy.ps1 -Deploy -Phase 08`) ran every phase from 03 to 14, including the sudo phase 14: bash read the leading zero as octal and the range check failed open. Phase numbers are now decimal with or without the zero; a value that is not a number, outside 3-14, missing, or a `--from` after `--to` stops with a message before anything runs. `--dry-run` no longer needs Docker running. Without a terminal, a failed phase now stops the run and prints the summary instead of exiting at the prompt; `--keep-going` continues past failures (#277).
@@ -26,6 +30,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - Voice: speech-to-text always transcribed an empty clip. Stopping a recording opened the microphone a second time and sent what a new recorder, started and stopped at once, had captured. The recorder that captured the speech now delivers the audio, labelled with its real format (webm/ogg/mp4, not `audio/wav`). Leaving the page while recording releases the microphone, and a failed or finished playback no longer leaves a history item's button stuck on "Playing…" (#266).
 - Dashboard: clicking a service tile went back to the Dashboard. It navigated to `/#/tools?focus=…`, which under the hash router is the path `/`. It now opens Tools with that service's card expanded and scrolled into view (the card read the focus from `window.location.search`, which is always empty with hash routing). Tiles are buttons, reachable by keyboard, and are ordered by category (inference first) instead of by each name's position in the category table (#268).
 - Resources > Storage never listed Postgres databases, and `GET /api/storage/detail?type=postgres` always answered 503 "psycopg2 not installed": `psycopg2-binary` was missing from `loadout-manager/requirements.txt`. The MinIO client is now built from the current `MINIO_ROOT_PASSWORD`, so rotating it no longer leaves every bucket shown as empty until loadout-manager restarts. `type=qdrant` refuses names that are not collection names (400) and quotes the name in Qdrant's URL, like `/api/vectors` (#285).
+
+### Upgrade notes
+
+- **API key scopes (#214).** No step is needed. Stored keys labelled `all-inference`, `vllm-4gpu`, `vllm-embed` or `vllm-pair-a` become `read-only` the next time the key store is read: same secret, same access. Scripts that still send one of those labels when creating a key get a `read-only` key; change them to send `read-only`.
 
 ## [0.3.0] - 2026-12-23
 
