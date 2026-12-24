@@ -313,7 +313,10 @@ def outside_switch(label: str):
 
 def _require_env_file():
     if not ENV_FILE.exists():
-        raise HTTPException(status_code=503, detail=f"{ENV_FILE} not found")
+        # The path is the one inside this container (#364): log it, do not return it.
+        logger.warning("Secrets: %s not found", ENV_FILE)
+        raise HTTPException(status_code=503, detail="The stack's .env file was not found; "
+                                                    "see the loadout-manager log")
 
 
 @router.get("/secrets")
