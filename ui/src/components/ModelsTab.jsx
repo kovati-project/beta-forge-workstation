@@ -122,6 +122,7 @@ function DownloadStatus({ dl }) {
 function VllmModelsSection({ refreshKey, dl }) {
   const [vllmData, setVllmData]       = useState(null);           // null until the first answer
   const [vllmError, setVllmError]     = useState(null);
+  const [loadError, setLoadError]     = useState(null);
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
@@ -154,11 +155,13 @@ function VllmModelsSection({ refreshKey, dl }) {
   const handleLoad = async (modelName) => {
     const slot = loadTarget[modelName] || 'pair-a';
     setActivating(slot);
+    setLoadError(null);
     try {
       await activateVllmModel(slot, modelName);
       await loadVllm();
     } catch (e) {
       console.error('Activate failed:', e);
+      setLoadError(e.message);
     } finally {
       setActivating(null);
     }
@@ -245,6 +248,7 @@ function VllmModelsSection({ refreshKey, dl }) {
 
       {/* In /data/models/vllm: downloaded or registered */}
       <div className="vllm-subsection-label">Ready for vLLM</div>
+      {loadError && <div className="error-message" role="alert">Load failed: {loadError}</div>}
       <table className="models-table">
         <thead>
           <tr>
