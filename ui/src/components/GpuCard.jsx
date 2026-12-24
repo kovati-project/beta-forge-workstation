@@ -14,7 +14,7 @@ function GpuCardContent({ gpu, telemetryError, index }) {
             {index !== undefined ? `GPU ${index}` : 'GPU'}
           </div>
         </div>
-        <div style={{ color: 'var(--amber)', fontSize: '11px', fontWeight: 600 }}>
+        <div style={{ color: 'var(--amber)', fontSize: 'var(--fs-base)', fontWeight: 600 }}>
           Telemetry unavailable
         </div>
         <div

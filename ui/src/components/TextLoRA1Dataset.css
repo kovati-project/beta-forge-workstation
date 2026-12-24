@@ -5,7 +5,7 @@
 }
 
 .dataset-header {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text);
@@ -22,7 +22,7 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 8px 12px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
   cursor: pointer;
   transition: all 0.15s ease;
@@ -39,7 +39,7 @@
   color: var(--cyan);
 }
 
-.upload-zone {
+:where(.text-lora-dataset) .upload-zone {
   background-color: var(--surface2);
   border: 2px dashed var(--border);
   border-radius: 6px;
@@ -58,7 +58,7 @@
 }
 
 .upload-input {
-  font-size: 11px;
+  font-size: var(--fs-base);
   color: var(--text3);
 }
 
@@ -69,29 +69,32 @@
   overflow: hidden;
 }
 
-.loading,
-.empty {
-  padding: 20px;
-  text-align: center;
-  font-size: 10px;
-  color: var(--text3);
-}
-
-.files-table {
+/* font size, header background, cell padding and spacing are what rendered:
+   DatasetsTab's .files-table rules used to apply here (#354) */
+:where(.text-lora-dataset) .files-table {
   width: 100%;
   border-collapse: collapse;
+  font-size: var(--fs-xs);
 }
 
-.files-table th {
+:where(.text-lora-dataset) .files-table thead {
+  background-color: var(--surface3);
+}
+
+:where(.text-lora-dataset) .files-table td {
+  padding: 8px;
+}
+
+:where(.text-lora-dataset) .files-table th {
   background-color: var(--surface2);
   border-bottom: 1px solid var(--border);
-  padding: 8px 12px;
+  padding: 8px;
   text-align: left;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.3px;
 }
 
 .file-row {
@@ -105,22 +108,13 @@
 }
 
 .file-row.selected {
-  background-color: rgba(0, 217, 255, 0.08);
+  background-color: var(--cyan-a08);
 }
 
 .file-row td {
   padding: 8px 12px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
-}
-
-.error-message {
-  background-color: rgba(248, 113, 113, 0.1);
-  border: 1px solid var(--red);
-  border-radius: 4px;
-  padding: 8px 12px;
-  font-size: 9px;
-  color: var(--red);
 }
 
 .preview-section {
@@ -130,8 +124,8 @@
   padding: 12px;
 }
 
-.preview-header {
-  font-size: 9px;
+:where(.text-lora-dataset) .preview-header {
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   margin-bottom: 8px;
@@ -139,11 +133,11 @@
   letter-spacing: 0.2px;
 }
 
-.preview-table {
+:where(.text-lora-dataset) .preview-table {
   background-color: var(--surface2);
   border-radius: 3px;
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text2);
   overflow-x: auto;
 }
@@ -167,9 +161,9 @@
   border-bottom: none;
 }
 
-.button-row {
+:where(.text-lora-dataset) .button-row {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between; /* rendered value: the other steps' .button-row used to apply here (#354) */
   gap: 8px;
   margin-top: 12px;
 }

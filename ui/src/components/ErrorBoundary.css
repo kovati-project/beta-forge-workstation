@@ -18,18 +18,18 @@
 
 .error-boundary-title {
   color: var(--red);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 600;
 }
 
 .error-boundary-message {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-md);
   word-break: break-word;
   white-space: pre-wrap;
 }
 
 .error-boundary-hint {
   color: var(--text2);
-  font-size: 12px;
+  font-size: var(--fs-md);
 }

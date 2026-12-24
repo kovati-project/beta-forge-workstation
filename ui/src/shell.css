@@ -36,18 +36,18 @@
   align-items: center;
   justify-content: center;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-md);
   border-radius: 2px;
 }
 
 .sidebar-product-name {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 500;
   color: var(--text);
 }
 
 .sidebar-product-sub {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   line-height: 1.2;
 }
@@ -64,7 +64,7 @@
 }
 
 .sidebar-section-header {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 1px;
@@ -81,14 +81,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--fs-base);
   color: var(--text2);
   transition: all 0.15s ease;
   user-select: none;
 }
 
 .sidebar-nav-item:hover {
-  background-color: rgba(0, 217, 255, 0.05);
+  background-color: var(--cyan-a04);
   color: var(--text);
 }
 
@@ -103,7 +103,7 @@
   background-color: var(--red);
   /* dark on red: 6.9:1; white on --red was 2.77:1 (#286) */
   color: var(--bg);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   padding: 2px 5px;
   border-radius: 3px;
@@ -129,7 +129,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
 }
 
@@ -167,7 +167,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--fs-base);
   color: var(--text);
 }
 
@@ -189,7 +189,7 @@
 }
 
 .topbar-clock {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
   font-weight: 400;
   min-width: 60px;
@@ -284,4 +284,23 @@
     flex-direction: row;
     gap: 8px;
   }
+}
+
+/* The page title row of Expose, Monitor, Resources and Settings. Each page had
+   its own copy and all four applied everywhere; this is what they rendered (#354). */
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.page-header h1 {
+  margin: 0;
+  font-size: var(--fs-2xl);
+  font-weight: 600;
+  color: var(--text);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
 }

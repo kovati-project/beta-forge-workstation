@@ -14,8 +14,8 @@
   padding: 16px;
 }
 
-.error-message {
-  font-size: 10px;
+:where(.profile-grid, .profile-grid-error) .error-message {
+  font-size: var(--fs-sm);
   color: var(--red);
   text-align: center;
 }
@@ -26,32 +26,19 @@
   border-radius: var(--radius);
   padding: 32px;
   text-align: center;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
 }
 
-.profile-card.skeleton {
+:where(.profile-grid, .profile-grid-error) .profile-card.skeleton {
   display: flex;
   flex-direction: column;
   gap: 10px;
   cursor: default;
 }
 
-.skeleton-bar {
+:where(.profile-grid, .profile-grid-error) .skeleton-bar {
   height: 12px;
-  background: linear-gradient(90deg, var(--surface2) 25%, var(--surface3) 50%, var(--surface2) 75%);
-  background-size: 200% 100%;
-  border-radius: 3px;
-  animation: skeleton-loading 1.5s infinite;
-}
-
-@keyframes skeleton-loading {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
 }
 
 /* Responsive grid on smaller screens */

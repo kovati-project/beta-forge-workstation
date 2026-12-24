@@ -4,16 +4,26 @@
   gap: 12px;
 }
 
-.section-header {
+:where(.llm-traces-section) .section-header {
   display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  /* rendered values: DatasetsTab's and APIKeysSection's .section-header used to style this one too (#354) */
+  width: 100%;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  padding: 10px 12px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text);
 }
 
-.section-header h3 {
+:where(.llm-traces-section) .section-header h3 {
   margin: 0;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text);
@@ -21,7 +31,7 @@
 }
 
 .source {
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
 }
 
@@ -37,7 +47,7 @@
   border: 1px solid var(--border);
   border-radius: 2px;
   padding: 4px 6px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text);
   flex: 1;
 }
@@ -74,7 +84,7 @@
   grid-template-columns: 24px 60px 100px 60px 60px 80px 1fr;
   gap: 8px;
   align-items: center;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
   cursor: pointer;
   transition: background-color 0.15s ease;
@@ -82,21 +92,21 @@
 }
 
 .trace-row:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
 .trace-row.expanded {
-  background-color: rgba(0, 255, 255, 0.05);
+  background-color: var(--cyan-a04);
 }
 
-.toggle {
+:where(.llm-traces-section) .toggle {
   color: var(--text3);
 }
 
 .time {
   color: var(--text3);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .model {
@@ -107,7 +117,7 @@
 .tokens {
   text-align: right;
   color: var(--text2);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .latency {
@@ -138,10 +148,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
-.detail-row {
+:where(.llm-traces-section) .detail-row {
   display: flex;
   gap: 8px;
   align-items: flex-start;
@@ -176,7 +186,7 @@
   border: 1px solid var(--border);
   border-radius: 2px;
   padding: 2px 6px;
-  font-size: 7px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   cursor: pointer;
   transition: all 0.15s ease;
@@ -190,15 +200,8 @@
 
 .pagination {
   text-align: right;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   padding: 8px 0;
 }
 
-.loading,
-.empty {
-  text-align: center;
-  padding: 12px;
-  color: var(--text3);
-  font-size: 9px;
-}

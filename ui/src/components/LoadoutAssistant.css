@@ -16,12 +16,12 @@
 }
 
 .la-title {
-  font-size: 11px;
+  font-size: var(--fs-base);
   color: var(--cyan);
 }
 
 .la-muted {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   overflow-wrap: anywhere;
 }
@@ -43,7 +43,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
 }
 
@@ -55,7 +55,7 @@
 
 .la-server {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-sm);
   background: transparent;
   color: var(--text);
   border: 1px solid var(--border2);
@@ -84,7 +84,7 @@
 }
 
 .la-msg {
-  font-size: 11px;
+  font-size: var(--fs-base);
   padding: 6px 8px;
   border-radius: 3px;
   max-width: 90%;
@@ -104,7 +104,7 @@
 
 .la-action {
   margin-top: 4px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
 .la-action.ok { color: var(--green); }
@@ -113,7 +113,7 @@
 .la-action-warn { color: var(--amber); }
 
 .la-error {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--red);
 }
 
@@ -126,6 +126,20 @@
 .la-input textarea {
   flex: 1;
   resize: vertical;
+}
+
+/* The assistant's fields (moved from LoadoutEditor.css, which styled them from
+   a distance; #354) */
+.la-settings input,
+.la-settings select,
+.la-input textarea {
+  font-family: var(--mono);
+  font-size: var(--fs-base);
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border2);
+  border-radius: 3px;
+  padding: 5px 7px;
 }
 
 .la-proposal {
@@ -143,14 +157,14 @@
 .la-proposal.dismissed { border-color: var(--border); }
 
 .la-proposal-text {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .la-header-actions { align-items: center; flex-shrink: 0; }
 
-.la-picker { max-width: 140px; font-size: 10px; }
+.la-picker { max-width: 140px; font-size: var(--fs-sm); }
 
 .la-form {
   display: flex;
@@ -163,7 +177,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
 }
 

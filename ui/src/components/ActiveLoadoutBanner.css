@@ -23,13 +23,13 @@
 }
 
 .loadout-empty-text {
-  font-size: 11px;
+  font-size: var(--fs-base);
   color: var(--text2);
   margin-bottom: 8px;
 }
 
 .loadout-banner-title {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -37,14 +37,14 @@
 }
 
 .loadout-profile-name {
-  font-size: 20px;
+  font-size: var(--fs-2xl);
   font-weight: 600;
   color: var(--cyan);
   word-break: break-word;
 }
 
 .loadout-profile-meta {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   line-height: 1.4;
 }
@@ -74,12 +74,12 @@
     border-color: var(--cyan);
   }
   50% {
-    border-color: rgba(0, 217, 255, 0.5);
+    border-color: var(--cyan-a50);
   }
 }
 
 .loadout-switching-header {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--cyan);
   display: flex;
@@ -93,7 +93,7 @@
 }
 
 .loadout-switching-desc {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
 }
 
@@ -126,7 +126,7 @@
 }
 
 .loadout-error {
-  font-size: 11px;
-  color: var(--red, #ff5c5c);
+  font-size: var(--fs-base);
+  color: var(--red);
   word-break: break-word;
 }
