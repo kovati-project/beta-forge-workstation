@@ -5,7 +5,7 @@ import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
-import { createReplayFilter } from '../utils/logTail';
+import { appendLines, createReplayFilter } from '../utils/logTail';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -42,7 +42,7 @@ function ServiceCardExpanded({ service, serviceName }) {
         if (response.ok) {
           const data = await response.json();
           backfilled = data.logs || [];
-          if (!cancelled) setLogs(backfilled);
+          if (!cancelled) setLogs(appendLines([], backfilled, MAX_LOG_LINES));
         }
       } catch {
         if (!cancelled) setLogsError('Failed to load logs');
@@ -60,10 +60,8 @@ function ServiceCardExpanded({ service, serviceName }) {
 
       source.onmessage = (event) => {
         if (cancelled || isReplay(event.data)) return;
-        setLogs((prev) => {
-          const next = [...(prev || []), event.data];
-          return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;
-        });
+        // { seq, text } lines: each keeps its key as the window slides (#287).
+        setLogs((prev) => appendLines(prev || [], [event.data], MAX_LOG_LINES));
       };
 
       // The stream dies with the container. Fall back to the backfilled
@@ -187,9 +185,9 @@ function ServiceCardExpanded({ service, serviceName }) {
           <div className="logs-error">{logsError}</div>
         ) : logs && logs.length > 0 ? (
           <div className="logs-content">
-            {logs.map((line, idx) => (
-              <div key={idx} className="log-line">
-                {line}
+            {logs.map((line) => (
+              <div key={line.seq} className="log-line">
+                {line.text}
               </div>
             ))}
           </div>

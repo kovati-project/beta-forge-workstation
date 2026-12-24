@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { getInitialLogs } from '../utils/monitorAPI';
-import { compileGrep, createReplayFilter, reconnectDelay, splitMatches } from '../utils/logTail';
+import { appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches } from '../utils/logTail';
 import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
 
@@ -51,10 +51,11 @@ export function LogViewerSection() {
 
   const grep = useMemo(() => compileGrep(grepFilter), [grepFilter]);
 
+  // logLines are { seq, text } (appendLines), so each line keeps its key.
   const filteredLines = useMemo(() => {
     let lines = logLines;
-    if (logLevel !== 'ALL') lines = lines.filter((line) => getLogLevel(line) === logLevel);
-    if (grep) lines = lines.filter((line) => line.search(grep) !== -1);
+    if (logLevel !== 'ALL') lines = lines.filter((line) => getLogLevel(line.text) === logLevel);
+    if (grep) lines = lines.filter((line) => line.text.search(grep) !== -1);
     return lines;
   }, [logLines, logLevel, grep]);
 
@@ -84,7 +85,7 @@ export function LogViewerSection() {
       es.onmessage = (event) => {
         if (cancelled || isReplay(event.data)) return;
         shown = [...shown, event.data].slice(-MAX_LINES);
-        setLogLines((prev) => [...prev, event.data].slice(-MAX_LINES));
+        setLogLines((prev) => appendLines(prev, [event.data], MAX_LINES));
       };
       es.onerror = () => {
         es.close();
@@ -104,7 +105,7 @@ export function LogViewerSection() {
       if (cancelled) return;
       const lines = data.logs || [];
       shown = lines.slice(-MAX_LINES);
-      setLogLines(shown);
+      setLogLines(appendLines([], shown, MAX_LINES));
       setLoadError(data.error || null);
       setLoading(false);
       if (data.error) return; // nothing to follow
@@ -196,11 +197,11 @@ export function LogViewerSection() {
               {logLines.length === 0 ? 'No log lines yet' : 'No logs match filters'}
             </div>
           ) : (
-            filteredLines.map((line, idx) => {
+            filteredLines.map(({ seq, text: line }) => {
               const level = getLogLevel(line);
               const levelClass = `level-${level.toLowerCase()}`;
               return (
-                <div key={idx} className={`log-line ${levelClass}`}>
+                <div key={seq} className={`log-line ${levelClass}`}>
                   <span>
                     {splitMatches(line, grep).map((part, i) => (
                       part.match

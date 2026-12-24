@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getTraces } from '../utils/monitorAPI';
 import './LLMTracesSection.css';
+
+export const TRACE_FILTER_DEBOUNCE_MS = 300;
 
 export function LLMTracesSection() {
   const [traces, setTraces] = useState([]);
@@ -13,17 +15,30 @@ export function LLMTracesSection() {
     latency_min: 0,
   });
 
+  // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
+  // a newer request aborts the older one so a slow answer cannot replace a newer
+  // list, and the list on screen stays while the next one loads (#287).
+  const firstLoad = useRef(true);
   useEffect(() => {
-    loadTraces();
+    const controller = new AbortController();
+    const wait = firstLoad.current ? 0 : TRACE_FILTER_DEBOUNCE_MS;
+    firstLoad.current = false;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await getTraces(filters, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setTraces(data.traces || []);
+        setUnavailable(data.available === false ? data.reason || 'Langfuse is unavailable' : null);
+        setLoading(false);
+      } catch {
+        // aborted: a newer request (or unmount) replaced this one
+      }
+    }, wait);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [filters]);
-
-  const loadTraces = async () => {
-    setLoading(true);
-    const data = await getTraces(filters);
-    setTraces(data.traces || []);
-    setUnavailable(data.available === false ? data.reason || 'Langfuse is unavailable' : null);
-    setLoading(false);
-  };
 
   const getLatencyColor = (latency) => {
     if (latency < 2) return '--cyan';
@@ -63,7 +78,7 @@ export function LLMTracesSection() {
         </div>
       </div>
 
-      {loading ? (
+      {loading && traces.length === 0 ? (
         <div className="loading">Loading traces...</div>
       ) : unavailable ? (
         <div className="empty">Traces unavailable: {unavailable}</div>

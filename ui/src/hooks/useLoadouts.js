@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useApp } from '../context/AppContext';
+import { usePoll } from './usePoll';
 
 // GET /loadouts returns a dict keyed by profile name (no `profiles` wrapper).
 // ProfileGrid/ProfileCard expect an array with `name` on each entry, and read
@@ -14,39 +16,41 @@ export function normalizeLoadouts(data) {
   }));
 }
 
+// The profile list only changes when someone writes it (the editor and the
+// assistant call `refresh` after a save) or when the active profile changes
+// (each entry carries `active`), so it is fetched on those, plus a slow 60 s
+// poll for edits made elsewhere — not every 3 s (#287).
+export const LOADOUTS_POLL_MS = 60000;
+
 export function useLoadouts() {
+  const { state } = useApp();
   const [profiles, setProfiles] = useState(null);
   const [error, setError] = useState(null);
-  const intervalRef = useRef(null);
 
-  const pollLoadouts = useCallback(async () => {
+  const refresh = usePoll(async ({ active }) => {
     try {
       const response = await fetch('/loadouts');
+      if (!active()) return;
       if (response.ok) {
         const data = await response.json();
+        if (!active()) return;
         setProfiles(normalizeLoadouts(data));
         setError(null);
       } else {
         setError('Failed to load profiles');
       }
     } catch {
-      setError('Failed to load profiles');
+      if (active()) setError('Failed to load profiles');
     }
-  }, []);
+  }, LOADOUTS_POLL_MS);
 
+  const lastActive = useRef(state.activeProfile);
   useEffect(() => {
-    // Initial poll
-    pollLoadouts();
+    if (lastActive.current !== state.activeProfile) {
+      lastActive.current = state.activeProfile;
+      refresh();
+    }
+  }, [state.activeProfile, refresh]);
 
-    // Poll on every status refresh (same as GPU polling)
-    intervalRef.current = setInterval(pollLoadouts, 3000);
-
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-    };
-  }, [pollLoadouts]);
-
-  return { profiles, error, refresh: pollLoadouts };
+  return { profiles, error, refresh };
 }
