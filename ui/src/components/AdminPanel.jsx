@@ -266,7 +266,7 @@ export function AdminPanel() {
       {showCreateUser && (
         <form className="create-form" onSubmit={handleCreateUser}>
           <h3>New User</h3>
-          {userFormError && <div className="form-error">{userFormError}</div>}
+          {userFormError && <div role="alert" className="form-error">{userFormError}</div>}
           <label>Username
             <input
               type="text" value={newUser.username} autoComplete="off"
@@ -342,7 +342,7 @@ export function AdminPanel() {
               {editUser?.pk === user.pk && (
                 <form className="create-form edit-user-form" onSubmit={handleUpdateUser}>
                   <h3>Edit {user.username}</h3>
-                  {editError && <div className="form-error">{editError}</div>}
+                  {editError && <div role="alert" className="form-error">{editError}</div>}
                   <label>Email
                     <input
                       type="email" value={editUser.email}
@@ -554,7 +554,7 @@ export function AdminPanel() {
     <div className="admin-container">
       <div className="admin-header">
         <h1>Admin & Security</h1>
-        {error && <div className="error-banner">{error}</div>}
+        {error && <div role="alert" className="error-banner">{error}</div>}
       </div>
 
       <div className="admin-tabs">
