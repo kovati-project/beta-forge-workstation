@@ -23,6 +23,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Changed
 
 - API key scopes are now just `admin` and `read-only` (#214). The four inference labels (`all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a`) never limited a key to a model (they meant read-only on the Loadout API, and vLLM takes no keys), so they are gone from the API Keys page, which now defaults to `read-only`.
+- Update stack (`POST /api/stack/update` and `scripts/update.sh`) no longer recreates database containers: `postgres` (Langfuse, Dify, n8n), `authentik-postgres`, `dify-db` and `qdrant`. Their images are still pulled; when one differs from the running container, or the service definition in compose (ports, environment, volumes, ...) no longer matches the container, the run says so, with the backup and recreate commands (the UI lists them in a warning box), and warns to read the upgrade notes first when the image reference itself changed. When it cannot check, it says that instead. `POST /api/stack/rollback/{service}` answers 409 for these four, also when an earlier release recorded a previous image, and the UI offers no rollback for them. Redis and MinIO are still applied. `update.sh` also applies the other services with `--no-deps` and now sees the `authentik-redis` container (#233).
 
 ### Removed
 
@@ -49,6 +50,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
   2. `update.sh` (or `docker compose -f docker/compose.agentic.yml up -d n8n`) pulls `n8nio/n8n:1.123.112` and recreates n8n. Check `docker logs n8n`: the migrations, then `Editor is now accessible`, and no deprecation warning for `EXECUTIONS_PROCESS` or `N8N_RUNNERS_ENABLED`.
   3. Open each active workflow once and run the ones with a Code node, a Git node, a Form or a Webhook that returns HTML: those are the parts changed by the upgrade (task runner; bare repositories refused; Form custom HTML no longer allows `input`, `iframe`/`video`/`source` attributes are restricted since 1.98; webhook HTML responses are sandboxed by a CSP header since 1.109). Re-run the n8n → vLLM workflow (#39).
 - #218: nothing to do. A `JUMPBOX_IP=` line in `docker/.env` is no longer read; delete it if you like. It never restricted anything: to limit access, dry run `sudo scripts/setup-ufw.sh --allow-from <CIDR> --docker-user`, then add `--apply` (see [docs/runbooks/ufw-setup.md](docs/runbooks/ufw-setup.md); the firewall has not been applied on the live host yet).
+- #233 (databases are report-only): a changed image, port, environment or volume setting of `postgres`, `qdrant`, `dify-db` or `authentik-postgres` is no longer applied by Update stack or `scripts/update.sh`; both say which one is behind (`update.sh` only for compose files that changed in that run). Back up (`bash scripts/backup.sh volumes`), then `docker compose --env-file docker/.env -f docker/compose.<file>.yml up -d --no-deps <service>` (storage: `postgres`, `qdrant`; auth: `postgres`; agentic: `dify-db`). This includes the #213 loopback binds of Postgres and Qdrant if they are not applied yet.
 
 ## [0.3.0] - 2026-12-23
 

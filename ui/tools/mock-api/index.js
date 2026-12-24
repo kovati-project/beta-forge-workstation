@@ -144,7 +144,11 @@ const ROUTES = [
   ['GET', '/api/config', () => d.config(), () => ({ config: [] })],
   ['PATCH', '/api/config/:key', (r) => ({ status: 'updated', key: r.params.key, affects: [], services: [] })],
   ['GET', '/api/stack/images', () => d.stackImages(), () => ({ images: [] })],
-  ['POST', '/api/stack/update', () => sse(['Pulling images...', 'Update complete'])],
+  ['POST', '/api/stack/update', () => sse([
+    'Pulling images...',
+    'Manual update needed: postgres holds a database, so it was not recreated.',
+    'Update complete',
+  ])],
   ['GET', '/api/auth/status', () => d.authStatus(), () => ({ running: false, port: 9100 })],
   ['GET', '/api/auth/users', () => d.authUsers(), () => d.authUsersNoToken()],
 
