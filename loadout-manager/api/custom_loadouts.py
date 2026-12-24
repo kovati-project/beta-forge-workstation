@@ -328,13 +328,26 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
     left compose is logged and skipped, so the built-ins always load. A
     skipped loadout that is active is then "not defined in profiles.yaml" to
     the gates, which refuse to switch past it until it is stopped."""
+    global _skipped
+    # Built locally and published in one assignment: merge() runs in several
+    # request threads at once, and clearing and refilling the shared dict let
+    # one request read another's half-built result (#289).
+    skipped_now: Dict[str, str] = {}
+    try:
+        merged = _merge(builtins, compose_dir, files, path, skipped_now)
+    finally:
+        _skipped = skipped_now
+    return merged
+
+
+def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
+           path: Optional[Path], skipped: Dict[str, str]) -> Dict:
     merged = dict(builtins)
-    _skipped.clear()
     try:
         specs = load_specs(path)
     except Exception as e:
         logger.error(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH}): {e}")
-        _skipped["(custom loadouts file)"] = f"unreadable: {e}"
+        skipped["(custom loadouts file)"] = f"unreadable: {e}"
         return merged
     if not specs:
         return merged
@@ -342,7 +355,7 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         catalog = compose_catalog(compose_dir, files)
     except Exception as e:
         logger.error(f"Custom loadouts not loaded: cannot read compose files: {e}")
-        _skipped["(custom loadouts)"] = f"cannot read the compose files: {e}"
+        skipped["(custom loadouts)"] = f"cannot read the compose files: {e}"
         return merged
     others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
                              if isinstance(s, str)], catalog)
@@ -352,7 +365,7 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
             merged[name], _ = normalize(name, spec, builtins, catalog, others)
         except LoadoutError as e:
             logger.warning(f"Skipping custom loadout '{name}': {e}")
-            _skipped[name] = str(e)
+            skipped[name] = str(e)
     return merged
 
 

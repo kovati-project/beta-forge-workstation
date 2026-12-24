@@ -467,14 +467,14 @@ def test_ancestor_of_a_denied_path_is_refused(api, data, monkeypatch):
     assert delete(api, "models/vllm").status_code == 403
 
 
-def test_symlinked_directory_into_the_model_store_is_refused(api, data):
+def test_symlinked_directory_into_the_model_store_is_refused(api, data, symlinks):
     os.symlink(data.root / "models/vllm", data.root / "datasets/sneaky")
     r = delete(api, "datasets/sneaky/qwen")
     assert r.status_code == 403
     assert (data.root / "models/vllm/qwen/model.safetensors").exists()
 
 
-def test_symlink_in_datasets_is_removed_without_touching_its_target(api, data):
+def test_symlink_in_datasets_is_removed_without_touching_its_target(api, data, symlinks):
     os.symlink(data.root / "models/vllm/qwen", data.root / "datasets/link")
     assert delete(api, "datasets/link").status_code == 200
     assert not (data.root / "datasets/link").is_symlink()
