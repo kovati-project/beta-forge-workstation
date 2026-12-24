@@ -15,7 +15,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001); ComfyUI (8188) |
 | UI | Open WebUI (3000), SearXNG (8080) |
 | Orchestration | Loadout Manager (8800) — VRAM-aware GPU profile switching |
-| Agentic | n8n (5678), Dify (3010), MCP servers |
+| Agentic | n8n (5678), Dify (`dify.ai.local`), MCP servers |
 | Training | Kohya_ss (7860), Axolotl, JupyterLab (8888), Label Studio (8081) |
 | Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (3002) |
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |

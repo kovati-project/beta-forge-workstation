@@ -451,8 +451,11 @@ services:
       - ALL
     depends_on:
       - dify-api
+    # Loopback only (#369), as dify-api (#329): on all interfaces it bypassed Caddy's
+    # Authentik gate. Caddy reaches it by container name (dify-web:3000); the LAN goes
+    # through https://dify.ai.local, the host keeps localhost:3010 (scripts/healthcheck.sh).
     ports:
-      - "3010:3000"
+      - "127.0.0.1:3010:3000"
     environment:
       # Read by the browser, so these are public addresses, not container names. The
       # image's entrypoint builds NEXT_PUBLIC_API_PREFIX from CONSOLE_API_URL
