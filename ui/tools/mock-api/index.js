@@ -109,7 +109,6 @@ const ROUTES = [
   ['GET', '/api/mcp/servers', () => d.mcpServers()],
   ['POST', '/api/mcp/test', (r) => d.mcpTest(r.query.get('name'))],
   ['GET', '/api/network', () => d.network(), () => d.networkNoCaddy()],
-  ['PATCH', '/api/network', (r) => ({ status: 'saved', jumpbox_ip: r.body?.jumpbox_ip, applied: false })],
 
   // resources
   ['GET', '/api/models/vllm/local', () => d.vllmLocal(), () => ({ models: [], slots: { 'pair-a': null, 'pair-b': null, '4gpu': null } })],
@@ -185,9 +184,7 @@ const ROUTES = [
   ['POST', '/api/setup/probe', () => d.setupProbe()],
   ['POST', '/api/setup/recommend', () => d.setupRecommend()],
   ['POST', '/api/setup/generate-secrets', () => d.setupSecrets()],
-  // api/setup.py: the jumpbox is optional (null when none was given).
   ['POST', '/api/setup/network', (r) => ({
-    jumpbox_ip: r.body?.jumpbox_ip || null,
     wireguard_pubkey: 'mock-wireguard-public-key=',
     caddy_enabled: r.body?.enable_caddy !== false,
   })],

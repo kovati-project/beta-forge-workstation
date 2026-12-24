@@ -319,9 +319,12 @@ async def setup_network(request: Request) -> Dict:
     """Configure network and WireGuard.
 
     Takes a JSON body (what the wizard UI sends) or query parameters:
-    enable_caddy, and optionally jumpbox_ip and lan_ip. Values are validated as
-    IP addresses before anything is written, so nothing can inject extra lines
+    enable_caddy, and optionally lan_ip. It is validated as
+    an IP address before anything is written, so nothing can inject extra lines
     into docker/.env, and only these keys are changed in it.
+
+    jumpbox_ip (removed in #218) may still arrive from a cached older UI: it is
+    ignored, unvalidated, and the response carries a note saying so.
     """
     params: Dict = dict(request.query_params)
     if (await request.body()).strip():
@@ -333,14 +336,8 @@ async def setup_network(request: Request) -> Dict:
             raise HTTPException(status_code=400, detail="Body must be a JSON object")
         params.update(body)
 
-    # The jumpbox is optional: with none given nothing is saved (no invented
-    # default address), and the response says jumpbox_ip is null.
-    raw_jumpbox = str(params.get("jumpbox_ip") or "").strip()
-    jumpbox_ip = _ip_or_400("jumpbox_ip", raw_jumpbox) if raw_jumpbox else None
     enable_caddy = _as_bool(params.get("enable_caddy", True))
     updates = {"CADDY_ENABLED": "true" if enable_caddy else "false"}
-    if jumpbox_ip:
-        updates["JUMPBOX_IP"] = jumpbox_ip
     if params.get("lan_ip"):
         updates["KOVATI_OS_LAN_IP"] = _ip_or_400("lan_ip", params["lan_ip"])
 
@@ -352,11 +349,10 @@ async def setup_network(request: Request) -> Dict:
     except OSError as e:
         logger.exception("Network setup failed")
         raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")
-    return {
-        "jumpbox_ip": jumpbox_ip,
-        "wireguard_pubkey": pubkey,
-        "caddy_enabled": enable_caddy,
-    }
+    result = {"wireguard_pubkey": pubkey, "caddy_enabled": enable_caddy}
+    if "jumpbox_ip" in params:
+        result["note"] = "jumpbox_ip is no longer a setting: it was ignored and not saved."
+    return result
 
 
 # Stacks whose containers have to be up for the platform to work; the GPU

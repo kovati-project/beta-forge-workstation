@@ -46,21 +46,6 @@ export async function getNetwork() {
   }
 }
 
-export async function updateJumpboxIP(jumpboxIP) {
-  try {
-    const response = await fetch('/api/network', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jumpbox_ip: jumpboxIP }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to update jumpbox IP'));
-  } catch (error) {
-    console.error('Failed to update jumpbox IP:', error);
-    throw error;
-  }
-}
-
 // {running, port, ...}, or {unavailable: reason} when it cannot be read (not "stopped").
 export async function getAuthStatus() {
   try {

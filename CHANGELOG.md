@@ -27,6 +27,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Removed
 
 - n8n: `EXECUTIONS_PROCESS=main` (removed in n8n 1.0; only produced a deprecation warning), and `N8N_AI_PROVIDER`, `N8N_AI_OPENAI_API_KEY` and `N8N_AI_OPENAI_BASE_URL`, which n8n never read. Workflows reach vLLM through an OpenAI credential with Base URL `http://vllm-4gpu:8000/v1`, as before; `docs/troubleshooting-runbook.md` now describes that setup. `N8N_AI_ENABLED` stays (#271).
+- The jumpbox IP setting (`JUMPBOX_IP`) is gone from the setup wizard, Settings > Network and the API: it was saved but nothing read it, so it looked like it restricted access and did not (#218). To restrict management access, dry run `sudo scripts/setup-ufw.sh --allow-from <CIDR> --docker-user`, then add `--apply` (see [docs/runbooks/ufw-setup.md](docs/runbooks/ufw-setup.md); the firewall has not been applied on the live host yet). `GET /api/network` no longer returns `jumpbox_ip` / `jumpbox_ip_configured`. For UI bundles still cached in a browser, `PATCH /api/network` answers 200 `status: "ignored"` with a note, and `POST /api/setup/network` ignores `jumpbox_ip` and says so in `note`; neither saves it.
 
 ### Fixed
 
@@ -47,6 +48,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
   1. **Back up n8n first.** The new image migrates `/data/n8n/database.sqlite` on its first start and there is no downgrade: `bash scripts/backup.sh` and check that the `n8n` archive was written.
   2. `update.sh` (or `docker compose -f docker/compose.agentic.yml up -d n8n`) pulls `n8nio/n8n:1.123.112` and recreates n8n. Check `docker logs n8n`: the migrations, then `Editor is now accessible`, and no deprecation warning for `EXECUTIONS_PROCESS` or `N8N_RUNNERS_ENABLED`.
   3. Open each active workflow once and run the ones with a Code node, a Git node, a Form or a Webhook that returns HTML: those are the parts changed by the upgrade (task runner; bare repositories refused; Form custom HTML no longer allows `input`, `iframe`/`video`/`source` attributes are restricted since 1.98; webhook HTML responses are sandboxed by a CSP header since 1.109). Re-run the n8n → vLLM workflow (#39).
+- #218: nothing to do. A `JUMPBOX_IP=` line in `docker/.env` is no longer read; delete it if you like. It never restricted anything: to limit access, dry run `sudo scripts/setup-ufw.sh --allow-from <CIDR> --docker-user`, then add `--apply` (see [docs/runbooks/ufw-setup.md](docs/runbooks/ufw-setup.md); the firewall has not been applied on the live host yet).
 
 ## [0.3.0] - 2026-12-23
 
