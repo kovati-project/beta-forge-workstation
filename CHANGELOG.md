@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- Training: Launch no longer stops the running loadout and then fails (#267). The training API cannot start, stop or export jobs yet (`/api/training/start`, `/stop` and `/export` answer 501), so Start Training (Text LoRA) and Launch Training (Image LoRA) are disabled, with a notice that training jobs are not supported from the UI yet; neither calls `/activate` first any more. The live training view opens only for a job the backend confirmed (Image LoRA used to open it with no API call), and Stop leaves the view when the API answers 501 instead of showing an error forever. The page no longer polls `/api/training/status` every 5 s for fields it never returns. Uploading a `.jsonl` now accepts Alpaca rows with `"input": ""` and no longer selects the bare file name as a dataset path (the file is only checked, not uploaded; the notice says to copy it to `/data/training/text/formatted/` and pick it under Browse).
+
 ## [0.3.0] - 2026-12-23
 
 ### Security
