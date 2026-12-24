@@ -502,3 +502,17 @@ async def test_hung_compose_check_is_killed_and_reported(main_module, monkeypatc
     [(label, ok, detail)] = await setup._check_stack("compose.core.yml")
     assert not ok and detail == "compose config failed: timed out after 0.5s"
     assert procs[0].returncode is not None
+
+
+# ── test harness: no real docker ─────────────────────────────────────────────
+
+@pytest.mark.anyio
+async def test_harness_never_runs_the_real_docker_cli(lm):
+    """With a writable ENV_FILE, POST /api/setup/provision in the auth-gate tests
+    pulled the whole stack and filled the CI runner's disk."""
+    rc, out = await lm.main.secrets_api._run(["docker", "version"])
+    assert (rc, out) == (1, "no docker in tests")
+
+
+def test_harness_env_file_is_per_test(lm, tmp_path):
+    assert lm.main.secrets_api.ENV_FILE.is_relative_to(tmp_path)
