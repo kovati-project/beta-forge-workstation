@@ -99,5 +99,5 @@ def test_no_script_starts_whisper_outside_a_loadout():
     assert "up -d whisper" not in start_all
     phase12 = (REPO / "scripts" / "deploy-phase12.sh").read_text(encoding="utf-8")
     assert not re.search(r"^docker compose -f docker/compose\.voice\.yml up -d whisper", phase12, re.M)
-    integ = (REPO / "scripts" / "deploy-integration-2026-11.sh").read_text(encoding="utf-8")
+    integ = (REPO / "scripts" / "archive" / "deploy-integration-2026-11.sh").read_text(encoding="utf-8")
     assert not re.search(r"compose\.voice\.yml\s+whisper", integ)

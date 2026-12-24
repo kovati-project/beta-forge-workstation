@@ -41,10 +41,10 @@ LAN client -> workstation:<published port> -> service     (no gate)
   `https://openhands.ai.local`), and since #213 ComfyUI `:8188`, InvokeAI `:9090`, rembg
   `:8190`, Kohya `:7860`, Unsloth `:8501` / `:8889`, Qdrant `:6333/6334`, Postgres `:5432`,
   Prometheus `:9091`, Alertmanager `:9093`, cAdvisor `:8989`, dcgm-exporter `:9400`,
-  Piper `:5000` and SearXNG `:8080`. node-exporter `:9100` was loopback too, but since #290
-  it runs in the host network namespace (accurate host network stats), so it listens on
-  every host address; it is a host process for the firewall, and UFW's default deny
-  (with the Docker-subnet allow rule for Prometheus) is what keeps the LAN off it. The browser UIs among them are
+  Piper `:5000` and SearXNG `:8080`. node-exporter `:9100` runs in the host network
+  namespace since #290 (accurate host network stats) and listens on `127.0.0.1` and the
+  docker0 gateway (`NODE_EXPORTER_DOCKER_GATEWAY`, default `172.17.0.1`) only, where
+  Prometheus reaches it as `host.docker.internal`; not on the LAN address. The browser UIs among them are
   reached through Caddy (`comfyui.ai.local`, `invokeai.ai.local`, `kohya.ai.local`,
   `unsloth.ai.local`, Prometheus under `ai.local/prometheus/`); the rest are used by other
   containers (container name, unaffected) or by host scripts on `localhost`. Unsloth's

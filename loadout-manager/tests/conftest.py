@@ -335,6 +335,20 @@ def main_module():
     os.environ["LOADOUT_CUSTOM_PROFILES_PATH"] = str(Path(tmp) / "custom-profiles.yaml")
     os.environ["LOADOUT_ASSISTANT_CONFIG_PATH"] = str(Path(tmp) / "assistant.json")
     os.environ.pop("KOVATI_OS_MODE", None)
+    # Host paths the modules read at import time default to absolute /compose,
+    # /data and /etc paths. On a box that has them (a dev machine with
+    # D:\compose, the workstation itself) real files leaked into tests: a real
+    # webhook token gave 401s, a real compose file made tests call docker
+    # (#289). Set them all, overriding the shell too, so a local run sees what
+    # CI sees: the repo's compose files (what api/secrets.py falls back to when
+    # /compose is missing) and no .env.
+    os.environ["COMPOSE_DIR"] = str(LM_DIR.parent / "docker")
+    os.environ["ENV_FILE"] = str(Path(tmp) / "env" / ".env")
+    os.environ["ALERT_HISTORY_PATH"] = str(Path(tmp) / "alert-history.json")
+    os.environ["API_KEYS_FILE"] = str(Path(tmp) / "api_keys.json")
+    os.environ["SYSTEMD_UNIT_DIR"] = str(Path(tmp) / "systemd")
+    for var in ("LOADOUT_SCHEDULE_TZ", "AUTHENTIK_TOKEN", "LOADOUT_REQUIRE_AUTH"):
+        os.environ.pop(var, None)
 
     sys.modules["pynvml"] = _build_pynvml_stub()
     _build_docker_stub()
@@ -355,6 +369,23 @@ def _numeric_only_resolve(host, port):
             host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)})
     except (OSError, UnicodeError):
         return []
+
+
+def _can_symlink(tmp_path) -> bool:
+    try:
+        (tmp_path / "_symlink_probe").symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    (tmp_path / "_symlink_probe").unlink()
+    return True
+
+
+@pytest.fixture
+def symlinks(tmp_path):
+    """Skip a test that creates symlinks where that needs a privilege the user
+    lacks (Windows without Developer Mode or admin)."""
+    if not _can_symlink(tmp_path):
+        pytest.skip("this OS/user cannot create symlinks")
 
 
 @pytest.fixture

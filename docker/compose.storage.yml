@@ -110,6 +110,8 @@ services:
       interval: 10s
       timeout: 10s
       retries: 3
+      # crash recovery after an unclean stop can be slow; failures meanwhile do not count
+      start_period: 120s
 
   # ── Langfuse: prompt versioning and eval tracking ────────────────────────
   langfuse:

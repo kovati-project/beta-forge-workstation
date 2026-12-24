@@ -18,7 +18,7 @@ export function SystemMetrics() {
   if (error) {
     return (
       <div className="system-metrics">
-        <div className="error-state">⚠ API unreachable — retrying…</div>
+        <div role="status" className="error-state">⚠ API unreachable — retrying…</div>
       </div>
     );
   }

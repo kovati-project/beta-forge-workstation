@@ -41,8 +41,8 @@
 #                                                      exists (#245); never rotates, changes
 #                                                      nothing else
 #
-# Writes:  docker/.env          (loaded automatically by all compose files)
-#          configs/authentik/.env  (legacy path — Authentik deploy script reads it)
+# Writes:  docker/.env          (loaded automatically by all compose files; mode 600
+#                                  from the start: it is created with umask 077)
 #          configs/postgres/init.sql  (rendered from init.sql.template; gitignored,
 #                                      mode 600 — SQL needs literal values)
 #          configs/searxng/settings.yml  (rendered from settings.yml.template; not a compose env var)
@@ -611,6 +611,9 @@ fi
 # scripts/tests/test-script-defects.sh fails on a key written twice).
 GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY MCP_AUTH_TOKEN MCP_FILESYSTEM_TOKEN MCP_BROWSER_TOKEN MCP_CODE_EXEC_TOKEN MCP_FETCH_TOKEN WORKSTATION_HOST "
 PRESERVED_LINES=""
+# The Alertmanager webhook bearer (#161) is generated below too: without it here a
+# full re-run kept the old line and wrote a second one (#330).
+GENERATED_KEYS+="ALERTMANAGER_WEBHOOK_TOKEN "
 OLD_GHCR_USER=""
 OLD_GHCR_TOKEN=""
 # A fresh install has no client holding the shared MCP token, so it starts with the
@@ -704,7 +707,9 @@ echo "  → Personal access tokens (classic) → check 'read:packages'"
 echo "  Leave blank to skip (you can add it to docker/.env later)."
 echo ""
 read -rp "  GitHub username: " GHCR_USER
-read -rp "  GitHub PAT (read:packages): " GHCR_TOKEN
+# -s: the token is not echoed to the terminal (or its scrollback)
+read -rsp "  GitHub PAT (read:packages, not shown): " GHCR_TOKEN
+echo ""
 echo ""
 # Blank answers keep what the previous docker/.env had.
 if [[ -z "$GHCR_USER" && -z "$GHCR_TOKEN" ]]; then
@@ -714,9 +719,16 @@ if [[ -z "$GHCR_USER" && -z "$GHCR_TOKEN" ]]; then
 fi
 
 # ── Write docker/.env ─────────────────────────────────────────────────────────
+# Never readable by others, not even for a moment: an existing file is set to 600
+# before it is rewritten, and a new one is created 600 (umask 077). Rewritten in
+# place, not replaced: loadout-manager bind-mounts this single file, and a new
+# inode would not reach the container.
+[[ -f "$ENV_FILE" ]] && chmod 600 "$ENV_FILE"
+OLD_UMASK=$(umask)
+umask 077
 cat > "$ENV_FILE" <<EOF
 # AI Workstation secrets — generated $(date -u +%Y-%m-%dT%H:%M:%SZ)
-# DO NOT COMMIT. Excluded from sync. Back up separately.
+# DO NOT COMMIT. scripts/backup.sh copies it (mode 600) into each backup as docker-env.
 
 GHCR_USER=${GHCR_USER}
 GHCR_TOKEN=${GHCR_TOKEN}
@@ -761,18 +773,13 @@ if [[ -n "$PRESERVED_LINES" ]]; then
         printf '%s\n' "$PRESERVED_LINES"
     } >> "$ENV_FILE"
 fi
+umask "$OLD_UMASK"
 chmod 600 "$ENV_FILE"
-log "docker/.env written (chmod 600)"
+log "docker/.env written (mode 600)"
 
-# ── Write configs/authentik/.env (deploy-phase13.sh reads this path) ─────────
-mkdir -p configs/authentik
-cat > configs/authentik/.env <<EOF
-POSTGRES_PASSWORD=${AUTHENTIK_PG_PASSWORD}
-REDIS_PASSWORD=${AUTHENTIK_REDIS_PASSWORD}
-AUTHENTIK_SECRET_KEY=${AUTHENTIK_SECRET_KEY}
-EOF
-chmod 600 configs/authentik/.env
-log "configs/authentik/.env written"
+# configs/authentik/.env is no longer written: nothing reads it (compose.auth.yml
+# takes the Authentik secrets from docker/.env). An old copy is left alone;
+# reset-secrets.sh removes it.
 
 # ── Render configs/postgres/init.sql (SQL needs literal passwords) ────────────
 render_postgres_init || { err "init.sql was not rendered"; exit 1; }
@@ -787,20 +794,22 @@ done
 log ".gitignore updated"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
+# Names only: the values are not printed, so they do not end up in terminal
+# scrollback, tmux/screen logs or CI output. Read one when you need it.
 echo ""
-echo "  Save these credentials before continuing"
+echo "  Credentials are in docker/.env (mode 600). The ones you log in with:"
 echo "  ------------------------------------------"
-printf "  %-30s  %s\n" "Open WebUI admin:"          "$(read_env_value "$ENV_FILE" WEBUI_ADMIN_EMAIL | grep . || echo admin@kovati.local) / $WEBUI_ADMIN_PASSWORD"
-printf "  %-30s  %s\n" "Grafana admin password:"   "$GF_ADMIN_PASSWORD"
-printf "  %-30s  %s\n" "MinIO root password:"       "$MINIO_ROOT_PASSWORD"
-printf "  %-30s  %s\n" "Postgres admin password:"   "$POSTGRES_ADMIN_PASSWORD"
-printf "  %-30s  %s\n" "Label Studio password:"     "$LABEL_STUDIO_PASSWORD"
-printf "  %-30s  %s\n" "JupyterLab token:"          "$JUPYTER_TOKEN"
-printf "  %-30s  %s\n" "Authentik PG password:"     "$AUTHENTIK_PG_PASSWORD"
+printf "  %-30s  %s\n" "Open WebUI admin:"          "$(read_env_value "$ENV_FILE" WEBUI_ADMIN_EMAIL | grep . || echo admin@kovati.local) / WEBUI_ADMIN_PASSWORD"
+printf "  %-30s  %s\n" "Grafana admin:"             "admin / GF_ADMIN_PASSWORD"
+printf "  %-30s  %s\n" "MinIO root:"                "admin / MINIO_ROOT_PASSWORD"
+printf "  %-30s  %s\n" "Postgres admin:"            "admin / POSTGRES_ADMIN_PASSWORD"
+printf "  %-30s  %s\n" "Label Studio:"              "LABEL_STUDIO_PASSWORD"
+printf "  %-30s  %s\n" "JupyterLab token:"          "JUPYTER_TOKEN"
 echo ""
-echo "  All secrets also recorded in docker/.env"
+echo "  Show one:  grep '^GF_ADMIN_PASSWORD=' docker/.env | cut -d= -f2-"
 echo ""
-warn "docker/.env is plaintext on disk — keep it out of git and backups."
+warn "docker/.env is plaintext on disk — keep it out of git. scripts/backup.sh copies it"
+warn "(mode 600) into every backup as docker-env, so protect the backups like the file."
 [[ -n "${ENV_BACKUP:-}" ]] && warn "$ENV_BACKUP holds the previous secrets - delete it once nothing needs them."
 echo ""
 echo "Next steps:"

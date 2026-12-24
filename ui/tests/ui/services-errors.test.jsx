@@ -2,7 +2,7 @@
 // the next poll, instead of "Loading services…" / skeleton cards forever.
 import { act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
@@ -16,7 +16,7 @@ async function nextPoll(api, ms = 10000) {
 
 describe('/api/services fails', () => {
   it('Dashboard shows why, never "Loading services…", and recovers on the next poll', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fakePollTimers();
     let failing = true;
     const api = createMockApi({
       overrides: { 'GET /api/services': () => (failing ? reply(500, { detail: 'docker socket refused' }) : d.services()) },
@@ -70,7 +70,7 @@ describe('/status fails', () => {
   });
 
   it('the GPU cards come back when /status answers again', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fakePollTimers();
     let failing = true;
     const api = createMockApi({
       overrides: { 'GET /status': (req) => (failing ? reply(500, { detail: 'down' }) : d.status({ now: req.now })) },

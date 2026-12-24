@@ -144,12 +144,24 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/training/start|stop|export          GPU work (#302)
 #   /api/models/vllm/activate|download       repoint a vLLM slot, pull large models (#302)
 #   /schedule                add or delete a scheduled loadout switch (#302)
+#   /api/operations/alert-routing  rewrites Alertmanager's routing and reloads it (#328)
+#   /api/alerts/channels/test      sends a notification through every channel (#328)
+#   /api/backup/config, /api/network, /api/models/load-lora  config writes; 501 or
+#                            no-op stubs today, gated before they do anything (#328)
+#   /api/operations/system-update  501 stub today, gated before it can do anything (#353)
+#   /api/models/local/register     symlinks a model directory into the vLLM model dir (#353)
+#   /api/mcp                 POST /api/mcp/test and /api/mcp/{name}/test open an MCP
+#                            session on each probed server; every MCP read is a GET (#353)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
                         "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
                         "/activate", "/stop", "/api/backup/run",
                         "/api/training/start", "/api/training/stop", "/api/training/export",
                         "/api/models/vllm/activate", "/api/models/vllm/download", "/schedule",
-                        "/api/operations/backup", "/api/operations/restart-service")
+                        "/api/operations/backup", "/api/operations/restart-service",
+                        "/api/operations/alert-routing", "/api/alerts/channels/test",
+                        "/api/backup/config", "/api/network", "/api/models/load-lora",
+                        "/api/operations/system-update", "/api/models/local/register",
+                        "/api/mcp")
 _SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.
@@ -194,8 +206,28 @@ def require_auth_enabled() -> bool:
     return _setting(REQUIRE_AUTH_SETTING, "false").lower() in _TRUE
 
 
+SYSTEM_MODE_SETTING = "KOVATI_OS_MODE"
+SYSTEM_MODES = ("workstation", "appliance")
+_warned_modes = set()   # /status polls every few seconds: warn once per bad value
+
+
+def system_mode() -> str:
+    """KOVATI_OS_MODE from the environment or docker/.env: "workstation" or "appliance".
+
+    Read like the other settings here, so changing it on the Settings page
+    takes effect without a recreate (compose.loadout.yml does not pass it).
+    An unknown value counts as workstation and is logged."""
+    value = _setting(SYSTEM_MODE_SETTING, "workstation").lower()
+    if value not in SYSTEM_MODES:
+        if value not in _warned_modes:
+            _warned_modes.add(value)
+            logger.warning("Ignoring invalid %s: %r (using workstation)", SYSTEM_MODE_SETTING, value)
+        return "workstation"
+    return value
+
+
 def appliance_mode() -> bool:
-    return os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
+    return system_mode() == "appliance"
 
 
 def auth_enforced() -> bool:

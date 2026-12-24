@@ -26,15 +26,21 @@ _NO_TOKEN = "AUTHENTIK_TOKEN is not configured (set it under Settings)"
 
 
 def _token() -> str:
-    """The Authentik API token: the environment, else docker/.env.
+    """The Authentik API token: docker/.env, else the start-up environment.
 
-    Read on every call so a token saved on the Settings page applies without
-    recreating loadout-manager.
+    docker/.env is read on every call and wins when it has the key (even
+    empty), as in traces.py: a token changed or cleared on the Settings page
+    applies without recreating loadout-manager, whose start-up environment
+    still holds the old value (#289).
     """
-    if AUTHENTIK_TOKEN:
-        return AUTHENTIK_TOKEN
     env_file = Path(os.getenv("ENV_FILE", "/compose/.env"))
-    return read_env(env_file).get("AUTHENTIK_TOKEN", "")
+    try:
+        file_env = read_env(env_file)
+    except OSError:
+        file_env = {}
+    if "AUTHENTIK_TOKEN" in file_env:
+        return file_env["AUTHENTIK_TOKEN"].strip().strip('"').strip("'")
+    return AUTHENTIK_TOKEN
 
 # Upper bound on pages followed when listing every group (Authentik pages at 100).
 _MAX_PAGES = 50

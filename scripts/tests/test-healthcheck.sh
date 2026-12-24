@@ -228,6 +228,20 @@ check "persistence Disabled: warns" said "Persistence mode is not Enabled"
 check "persistence Disabled: names the fix" said "enable-gpu-persistence.sh"
 check "persistence Disabled: still exit 0 (warning only)" test "$rc" -eq 0
 
+# 12. Caddy (#291): skipped when not running, probed over HTTPS when running
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "caddy not running: skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "Caddy (not running)" "$2"' _ "$rc" "$WORK/out"
+check "caddy not running: not probed" not_probed "localhost:443"
+run_hc STUB_RUNNING="$HUIHUI_RUN caddy" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "caddy running and healthy: exit 0" test "$rc" -eq 0
+check "caddy running: /.health probed" probed "https://localhost:443/.health"
+run_hc STUB_RUNNING="$HUIHUI_RUN caddy" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="443"
+rc=$?
+check "caddy running but /.health fails: exit non-zero" test "$rc" -ne 0
+check "caddy failure is named" said "Caddy (https://localhost/.health)"
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

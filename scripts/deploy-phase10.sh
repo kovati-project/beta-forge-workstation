@@ -9,6 +9,13 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
+cd "$REPO_ROOT"
+MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"
 
 echo "=== Phase 10: Monitoring & Observability ==="
 echo ""
@@ -63,15 +70,8 @@ echo ""
 
 # Wait for services to be ready
 echo "Waiting for services to initialize..."
-for i in {1..30}; do
-    if curl -sf http://localhost:9091/-/healthy > /dev/null 2>&1; then
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        echo "WARNING: Prometheus still initializing"
-    fi
-    sleep 1
-done
+wait_for_url http://localhost:9091/-/healthy "$MONITORING_TIMEOUT" 2 \
+    || echo "WARNING: Prometheus not healthy after ${MONITORING_TIMEOUT}s"
 
 # Verify services are responding
 echo ""
@@ -111,19 +111,19 @@ else
     echo "⊘ cAdvisor initializing"
 fi
 
-# Wait a bit longer for Grafana
-sleep 5
-if curl -sf http://localhost:3001/api/health > /dev/null 2>&1; then
+# Grafana runs its database migrations on first start
+if wait_for_url http://localhost:3001/api/health "$MONITORING_TIMEOUT" 3; then
     echo "✓ Grafana ready"
 else
-    echo "⊘ Grafana still initializing (safe to continue — it will be ready in ~30s)"
+    echo "✗ Grafana not healthy after ${MONITORING_TIMEOUT}s"
+    FAILED=1
 fi
 
 if [ $FAILED -eq 1 ]; then
     echo ""
     echo "Failed services:"
-    for svc in prometheus node-exporter; do
-        if ! docker ps --filter name=$svc --filter status=running | grep -q $svc; then
+    for svc in prometheus node-exporter grafana; do
+        if ! container_running "$svc"; then
             echo "  $svc logs:"
             docker logs --tail 20 $svc 2>&1 | sed 's/^/    /'
         fi
@@ -137,7 +137,7 @@ echo ""
 echo "Monitoring stack deployed:"
 echo ""
 echo "  Prometheus (metrics DB):   http://localhost:9091 (loopback only; https://ai.local/prometheus/ from a client)"
-echo "  Grafana (dashboards):      http://${WORKSTATION_HOST}:3001 (admin/changeme)"
+echo "  Grafana (dashboards):      http://${WORKSTATION_HOST}:3001 (admin / GF_ADMIN_PASSWORD in docker/.env)"
 echo "  DCGM Exporter (GPU):       http://localhost:9400/metrics (loopback only)"
 echo "  Node Exporter (system):    http://localhost:9100/metrics (host network; UFW: Docker subnets only)"
 echo "  cAdvisor (containers):     http://localhost:8989 (loopback only)"
@@ -146,7 +146,7 @@ echo "Next steps:"
 echo ""
 echo "1. Access Grafana:"
 echo "   http://${WORKSTATION_HOST}:3001"
-echo "   Login: admin / changeme"
+echo "   Login: admin / the GF_ADMIN_PASSWORD value in docker/.env"
 echo ""
 echo "2. Import official dashboards:"
 echo "   Dashboards → Import:"

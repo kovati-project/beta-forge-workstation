@@ -10,6 +10,9 @@ source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174, #1
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"        # WEBUI_ADMIN_PASSWORD (#245)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
+WEBUI_TIMEOUT="${PHASE05_WEBUI_TIMEOUT:-180}"
 
 echo "=== Phase 05: Open WebUI Deploy ==="
 echo ""
@@ -22,13 +25,15 @@ fi
 
 # ── 1. Prereq checks ──────────────────────────────────────────────────────────
 echo "[1/3] Checking prerequisites..."
-if ! curl -sf http://localhost:8002/v1/models | grep -q '"qwen3.8-27b"'; then
+# grep reads a here-string, not a pipe: with pipefail, grep -q exiting early
+# could fail the pipeline (SIGPIPE to curl) although the model is listed.
+if ! grep -q '"qwen3.8-27b"' <<< "$(curl -sf http://localhost:8002/v1/models || true)"; then
     echo "  ✗ vllm-4gpu is not serving qwen3.8-27b — run Phase 03 first"
     exit 1
 fi
 echo "  ✓ vllm-4gpu serving qwen3.8-27b"
 
-if ! curl -sf http://localhost:8003/v1/models | grep -q '"nomic-embed-text"'; then
+if ! grep -q '"nomic-embed-text"' <<< "$(curl -sf http://localhost:8003/v1/models || true)"; then
     echo "  ✗ vllm-embed is not serving nomic-embed-text (required for RAG) — run Phase 03 first"
     exit 1
 fi
@@ -69,13 +74,11 @@ ensure_webui_admin || echo "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the firs
 remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d
-echo "  Waiting for Open WebUI startup (20s)..."
-sleep 20
-
-if curl -sf http://localhost:3000/ &>/dev/null; then
+echo "  Waiting for Open WebUI (up to ${WEBUI_TIMEOUT}s)..."
+if wait_for_url http://localhost:3000/ "$WEBUI_TIMEOUT" 3; then
     echo "  ✓ Open WebUI running at http://${WORKSTATION_HOST}:3000"
 else
-    echo "  ✗ Open WebUI not responding — check: docker logs open-webui"
+    echo "  ✗ Open WebUI not responding after ${WEBUI_TIMEOUT}s — check: docker logs open-webui"
     exit 1
 fi
 

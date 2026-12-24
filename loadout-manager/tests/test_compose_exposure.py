@@ -86,13 +86,14 @@ def test_vllm_and_whisper_ports_stay_on_the_lan():
     assert seen == LAN_PORTS
 
 
-def test_node_exporter_is_a_host_process():
+def test_node_exporter_is_a_host_process_on_loopback_and_docker0_only():
     """#290: node-exporter needs the host's network namespace to report the host's
-    NICs. It then listens on the host's :9100 like any host process, which UFW's
-    INPUT rules filter (setup-ufw.sh lists 9100 as internal: Docker subnets only),
-    unlike a published container port. It must not also publish a port."""
+    NICs, so it has no `ports:` and its listen addresses are what keeps it off the
+    LAN (UFW is not relied on): loopback and the docker0 gateway, which is where
+    host.docker.internal (host-gateway) points for Prometheus. Never all interfaces."""
     doc = yaml.safe_load((DOCKER / "compose.monitoring.yml").read_text(encoding="utf-8"))
     ne = doc["services"]["node-exporter"]
     assert ne.get("network_mode") == "host" and "ports" not in ne
-    ufw = (DOCKER.parent / "scripts" / "setup-ufw.sh").read_text(encoding="utf-8")
-    assert "# mon     9100   tcp  mgmt  node-exporter" in ufw   # internal, never a LAN allow rule
+    listen = [a.split("=", 1)[1] for a in ne["command"] if a.startswith("--web.listen-address=")]
+    assert listen == ["127.0.0.1:9100", "${NODE_EXPORTER_DOCKER_GATEWAY:-172.17.0.1}:9100"]
+    assert "host.docker.internal:host-gateway" in doc["services"]["prometheus"]["extra_hosts"]
