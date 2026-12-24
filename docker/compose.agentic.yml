@@ -35,6 +35,47 @@ services:
       - N8N_AI_OPENAI_BASE_URL=http://vllm-4gpu:8000/v1
 
   # ── Dify: LLM app development platform ────────────────────────────────────
+  # One-shot: the dify-api image and the plugin daemon run as a non-root user (uid
+  # 1001) and neither creates its storage directory, so a fresh named volume is
+  # root-owned and uploads / plugin installs fail with "permission denied". Dify's own
+  # compose runs the same chown (init_permissions). Only chowns when the top directory
+  # is not already 1001, so an already fixed volume costs nothing.
+  dify-init-permissions:
+    image: postgres:15-alpine
+    container_name: dify-init-permissions
+    restart: "no"
+    user: "0:0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for d in /dify-storage /dify-plugin-storage; do
+          [ "$$(stat -c %u "$$d")" = 1001 ] || chown -R 1001:1001 "$$d"
+        done
+    volumes:
+      - dify-storage:/dify-storage
+      - dify-plugin-storage:/dify-plugin-storage
+
+  # Dify 1.x runs as api + worker (+ web) with a plugin daemon and a code sandbox.
+  # Layout and variable names follow Dify's own docker/docker-compose.yaml at the
+  # pinned tag (1.20.0). Left out: its ssrf_proxy (so dify-sandbox gets no network,
+  # see below), agent_backend / local_sandbox (the optional Dify Agent product) and
+  # its bundled vector DBs. Not verified on the host yet (#244).
+  # MIGRATION_ENABLED: the image's entrypoint runs `flask upgrade-db` only when it is
+  # "true". Only dify-api migrates; dify-worker waits for it (depends_on healthy).
+  # The three keys (DIFY_INNER_API_KEY, DIFY_PLUGIN_DAEMON_KEY, DIFY_SANDBOX_API_KEY) are
+  # deliberately NOT `${VAR:?}`: compose interpolates the whole file for every command
+  # (n8n, the MCP servers, a loadout switch's `down`), so a docker/.env that predates
+  # them would break all of those. Unset they are empty, and then Dify's plugin inner
+  # API answers 404 and the plugin daemon / sandbox refuse to work; start-all.sh,
+  # update.sh and deploy-phase05/08 add them (init-secrets.sh --ensure-dify-keys).
   dify-api:
     image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
     container_name: dify-api
@@ -44,6 +85,7 @@ services:
     # TODO(#68): cap_drop needs on-host verification
     environment:
       - MODE=api
+      - MIGRATION_ENABLED=true
       - SECRET_KEY=${DIFY_SECRET_KEY}
       - DB_USERNAME=dify
       - DB_PASSWORD=${DIFY_DB_PASSWORD}
@@ -51,21 +93,236 @@ services:
       - DB_DATABASE=dify
       - REDIS_HOST=dify-redis
       - STORAGE_TYPE=local
-      - OPENAI_API_BASE=http://vllm-4gpu:8000/v1
-      # Public address of Dify (Caddy: dify.ai.local, see Caddyfile.security). Not
-      # verified here: the Dify stack was not run for this change.
+      # Public address of Dify (Caddy: dify.ai.local, see Caddyfile.security).
       - CONSOLE_API_URL=https://dify.ai.local
       - CONSOLE_WEB_URL=https://dify.ai.local
       - SERVICE_API_URL=https://dify.ai.local
       - APP_WEB_URL=https://dify.ai.local
       - FILES_URL=https://dify.ai.local
+      # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
+      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      # Knowledge bases (RAG): Dify has no vector store unless one is named, so dataset
+      # creation and indexing fail. The platform's Qdrant (compose.storage.yml, no API
+      # key) is used. If the storage stack is down only knowledge bases fail. Indexing
+      # also needs an embedding model plugin (nomic-embed-text through vllm-embed).
+      - VECTOR_STORE=qdrant
+      - QDRANT_URL=http://qdrant:6333
+      # How the plugin daemon fetches uploaded files: FILES_URL is the public address,
+      # which a container cannot resolve (dify.ai.local) or trust (Caddy internal CA)
+      - INTERNAL_FILES_URL=http://dify-api:5001
+      - PLUGIN_MAX_PACKAGE_SIZE=52428800
+      # Model providers are plugins since Dify 1.0 and run in the plugin daemon.
+      - PLUGIN_DAEMON_URL=http://dify-plugin-daemon:5002
+      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
+      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY}
+      # Code nodes
+      - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
+      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+    networks:
+      - default
+      - dify-internal
     depends_on:
-      - dify-db
-      - dify-redis
+      dify-init-permissions:
+        condition: service_completed_successfully
+      dify-db:
+        condition: service_started
+      dify-redis:
+        condition: service_started
     volumes:
       - dify-storage:/app/api/storage
     ports:
       - "5001:5001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      # The first start runs the migrations (minutes on a slow disk); failures during
+      # start_period do not count, so it cannot be marked unhealthy while migrating.
+      start_period: 300s
+
+  # Celery worker: every async queue (workflow runs, mail, plugin tasks, and dataset
+  # indexing, which also needs a vector store and an embedding plugin, see VECTOR_STORE).
+  # Same image and settings as dify-api, MODE=worker, no port, no migrations.
+  dify-worker:
+    image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
+    container_name: dify-worker
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # TODO(#68): cap_drop needs on-host verification
+    environment:
+      - MODE=worker
+      - MIGRATION_ENABLED=false
+      - SECRET_KEY=${DIFY_SECRET_KEY}
+      - DB_USERNAME=dify
+      - DB_PASSWORD=${DIFY_DB_PASSWORD}
+      - DB_HOST=dify-db
+      - DB_DATABASE=dify
+      - REDIS_HOST=dify-redis
+      - STORAGE_TYPE=local
+      - CONSOLE_API_URL=https://dify.ai.local
+      - CONSOLE_WEB_URL=https://dify.ai.local
+      - SERVICE_API_URL=https://dify.ai.local
+      - APP_WEB_URL=https://dify.ai.local
+      - FILES_URL=https://dify.ai.local
+      # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
+      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      # Knowledge bases (RAG): Dify has no vector store unless one is named, so dataset
+      # creation and indexing fail. The platform's Qdrant (compose.storage.yml, no API
+      # key) is used. If the storage stack is down only knowledge bases fail. Indexing
+      # also needs an embedding model plugin (nomic-embed-text through vllm-embed).
+      - VECTOR_STORE=qdrant
+      - QDRANT_URL=http://qdrant:6333
+      # How the plugin daemon fetches uploaded files: FILES_URL is the public address,
+      # which a container cannot resolve (dify.ai.local) or trust (Caddy internal CA)
+      - INTERNAL_FILES_URL=http://dify-api:5001
+      - PLUGIN_MAX_PACKAGE_SIZE=52428800
+      - PLUGIN_DAEMON_URL=http://dify-plugin-daemon:5002
+      - PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
+      - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY}
+      - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
+      - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+    networks:
+      - default
+      - dify-internal
+    depends_on:
+      dify-api:
+        condition: service_healthy
+      dify-db:
+        condition: service_started
+      dify-redis:
+        condition: service_started
+    volumes:
+      - dify-storage:/app/api/storage
+
+  # Celery beat: the periodic tasks (scheduled workflows, cleanups). One instance only.
+  dify-beat:
+    image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
+    container_name: dify-beat
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # TODO(#68): cap_drop needs on-host verification
+    environment:
+      - MODE=beat
+      - MIGRATION_ENABLED=false
+      - SECRET_KEY=${DIFY_SECRET_KEY}
+      - DB_USERNAME=dify
+      - DB_PASSWORD=${DIFY_DB_PASSWORD}
+      - DB_HOST=dify-db
+      - DB_DATABASE=dify
+      - REDIS_HOST=dify-redis
+      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+    depends_on:
+      dify-api:
+        condition: service_healthy
+
+  # Plugin daemon: installs and runs Dify plugins (model providers, tools). Uses its
+  # own database `dify_plugin` on dify-db, created by dify-plugin-db-init below.
+  dify-plugin-daemon:
+    image: langgenius/dify-plugin-daemon:${DIFY_PLUGIN_DAEMON_TAG:-0.6.15}-local
+    container_name: dify-plugin-daemon
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    # TODO(#68): cap_drop needs on-host verification
+    # Fail closed: an empty SERVER_KEY would let any container on the shared network
+    # install plugins (arbitrary code). The key cannot be `${VAR:?}` (that breaks
+    # `compose config` for the whole file), so the command checks it. Same as the image's
+    # own CMD (tini stays the entrypoint) with the check in front.
+    command:
+      - /bin/bash
+      - -c
+      - |
+        if [ -z "$$SERVER_KEY" ] || [ -z "$$DIFY_INNER_API_KEY" ]; then
+          echo "dify-plugin-daemon: DIFY_PLUGIN_DAEMON_KEY or DIFY_INNER_API_KEY is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh --ensure-dify-keys)" >&2
+          exit 1
+        fi
+        /app/commandline migrate && exec /app/main
+    environment:
+      - DB_TYPE=postgresql
+      - DB_USERNAME=dify
+      - DB_PASSWORD=${DIFY_DB_PASSWORD}
+      - DB_HOST=dify-db
+      - DB_PORT=5432
+      - DB_DATABASE=dify_plugin
+      - DB_SSL_MODE=disable
+      - REDIS_HOST=dify-redis
+      - REDIS_PORT=6379
+      - SERVER_PORT=5002
+      - SERVER_KEY=${DIFY_PLUGIN_DAEMON_KEY}
+      - DIFY_INNER_API_URL=http://dify-api:5001
+      - DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY}
+      - MAX_PLUGIN_PACKAGE_SIZE=52428800
+      - PLUGIN_REMOTE_INSTALLING_HOST=0.0.0.0
+      - PLUGIN_REMOTE_INSTALLING_PORT=5003
+      - PLUGIN_WORKING_PATH=/app/storage/cwd
+      - PLUGIN_STORAGE_TYPE=local
+      - PLUGIN_STORAGE_LOCAL_ROOT=/app/storage
+      - FORCE_VERIFYING_SIGNATURE=true
+    depends_on:
+      dify-plugin-db-init:
+        condition: service_completed_successfully
+      dify-init-permissions:
+        condition: service_completed_successfully
+      dify-redis:
+        condition: service_started
+    volumes:
+      - dify-plugin-storage:/app/storage
+
+  # One-shot: create the dify_plugin database if it is missing. dify-db's init only
+  # creates `dify`, and an existing dify-db volume never re-runs it.
+  dify-plugin-db-init:
+    image: postgres:15-alpine
+    container_name: dify-plugin-db-init
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      - dify-db
+    environment:
+      - PGPASSWORD=${DIFY_DB_PASSWORD}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        until pg_isready -h dify-db -U dify -d dify; do sleep 2; done
+        psql -h dify-db -U dify -d dify -Atc "select 1 from pg_database where datname='dify_plugin'" | grep -q 1 \
+          || psql -h dify-db -U dify -d dify -c "create database dify_plugin"
+
+  # Code-node sandbox. It is on an internal-only network shared with dify-api and
+  # dify-worker (no route out, and not reachable from the rest of ai-workstation), and
+  # no ssrf_proxy is deployed, so code nodes also get ENABLE_NETWORK=false: no network, no pip.
+  # Fail closed: with an empty API_KEY the sandbox falls back to the key published in its
+  # config (dify-sandbox), so the entrypoint wrapper refuses to start without one (not
+  # `${VAR:?}`, which breaks `compose config` for the whole file). The image's own
+  # entrypoint is /entrypoint.sh.
+  dify-sandbox:
+    image: langgenius/dify-sandbox:${DIFY_SANDBOX_TAG:-0.2.15}
+    container_name: dify-sandbox
+    restart: unless-stopped
+    # TODO(#68): security hardening needs on-host verification (the sandbox chroots
+    # and installs seccomp filters, so cap_drop ALL is not expected to work)
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        if [ -z "$$API_KEY" ]; then
+          echo "dify-sandbox: DIFY_SANDBOX_API_KEY is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh --ensure-dify-keys)" >&2
+          exit 1
+        fi
+        exec /entrypoint.sh
+    environment:
+      - API_KEY=${DIFY_SANDBOX_API_KEY}
+      - GIN_MODE=release
+      - WORKER_TIMEOUT=15
+      - ENABLE_NETWORK=false
+      - SANDBOX_PORT=8194
+    networks:
+      - dify-internal
 
   dify-web:
     image: langgenius/dify-web:${DIFY_TAG:-1.20.0}
@@ -74,6 +331,8 @@ services:
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
+    depends_on:
+      - dify-api
     ports:
       - "3010:3000"
     environment:
@@ -87,6 +346,23 @@ services:
       - CONSOLE_API_URL=https://dify.ai.local
       - APP_API_URL=https://dify.ai.local
       - CONSOLE_WEB_URL=https://dify.ai.local
+      # Server-side (Next.js) calls to the API: the public address above does not
+      # resolve inside a container, and the web server falls back to it when unset.
+      - SERVER_CONSOLE_API_URL=http://dify-api:5001
+      # Plugin marketplace (model providers are plugins). Unset, the entrypoint
+      # builds the API prefix from an empty value and the marketplace tab breaks.
+      - MARKETPLACE_API_URL=https://marketplace.dify.ai
+      - MARKETPLACE_URL=https://marketplace.dify.ai
+      # Limits the entrypoint copies into NEXT_PUBLIC_*; Dify's own compose sets these
+      # values, left unset they reach the web app as empty strings.
+      - LOOP_NODE_MAX_COUNT=100
+      - MAX_TOOLS_NUM=10
+      - MAX_PARALLEL_LIMIT=10
+      - MAX_ITERATIONS_NUM=99
+      - MAX_TREE_DEPTH=50
+      - TEXT_GENERATION_TIMEOUT_MS=60000
+      - TOP_K_MAX_VALUE=10
+      - INDEXING_MAX_SEGMENTATION_TOKENS_LENGTH=4000
 
   dify-db:
     image: postgres:15-alpine
@@ -293,6 +569,7 @@ services:
 
 volumes:
   dify-storage:
+  dify-plugin-storage:
   dify-db-data:
   dify-redis-data:
 
@@ -300,3 +577,6 @@ networks:
   default:
     name: ai-workstation
     external: true
+  # Dify's code sandbox: dify-api, dify-worker and dify-sandbox only, no route out.
+  dify-internal:
+    internal: true

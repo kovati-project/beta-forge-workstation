@@ -12,13 +12,13 @@ const initialState = {
   lastError: null,           // string | null — /status last_error (failed switch/stop)
   gpus: [],                  // GPU status array from /status
   gpuTelemetry: null,        // { available, error } from /status; null until first poll
-  whisper: null,             // what the last switch did to whisper-stt (see utils/whisperNotice.js); null = left alone
   switchTarget: null,        // { name, since, confirmed } for a switch this UI started
   services: {},              // { [name]: { status, port, gpus, uptime, cpu, mem } }
   servicesLoaded: false,     // bool — GET /api/services has answered at least once
   servicesError: null,       // string | null — why the last GET /api/services failed (cleared by the next good poll)
   statusError: null,         // string | null — why the last GET /status failed (cleared by the next good poll)
   alertCount: 0,             // int — drives Monitor badge
+  alerts: null,              // { active: [...], available } — firing alerts from /api/alerts; null until the first poll
   systemMode: 'workstation', // 'workstation' | 'appliance'
 };
 
@@ -42,7 +42,6 @@ export function appReducer(state, action) {
       const runningServices = pick('running_services', 'runningServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
       const lastError = pick('last_error', 'lastError');
-      const whisper = p.whisper;
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
 
       // Track a switch this UI started: once /status reports it, it is
@@ -68,8 +67,6 @@ export function appReducer(state, action) {
         lastError: lastError !== undefined ? lastError : state.lastError,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
-        // null is authoritative here too: the next switch clears it.
-        whisper: whisper !== undefined ? whisper : state.whisper,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,
       };
     }
@@ -106,6 +103,12 @@ export function appReducer(state, action) {
       return {
         ...state,
         alertCount: action.payload,
+      };
+    }
+    case 'SET_ALERTS': {
+      return {
+        ...state,
+        alerts: action.payload,
       };
     }
     case 'SET_SYSTEM_MODE': {
@@ -149,6 +152,10 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SET_ALERT_COUNT', payload: count });
   }, []);
 
+  const setAlerts = useCallback((alerts) => {
+    dispatch({ type: 'SET_ALERTS', payload: alerts });
+  }, []);
+
   const setSystemMode = useCallback((mode) => {
     dispatch({ type: 'SET_SYSTEM_MODE', payload: mode });
   }, []);
@@ -169,6 +176,7 @@ export function AppProvider({ children }) {
     setServicesError,
     setStatusError,
     setAlertCount,
+    setAlerts,
     setSystemMode,
     setLastSwitched,
     startSwitch,

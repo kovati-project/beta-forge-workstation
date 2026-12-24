@@ -80,19 +80,19 @@ read -r -d '' PORT_TABLE <<'EOF' || true
 ui      3000   tcp  mgmt  Open WebUI
 ui      3001   tcp  mgmt  Grafana
 ui      3002   tcp  mgmt  Langfuse
-ui      3003   tcp  mgmt  OpenHands
+# ui      3003   tcp  mgmt  OpenHands
 ui      3004   tcp  mgmt  OpenHands overseer API (bearer token)
 ui      3010   tcp  mgmt  Dify Web
 ui      5678   tcp  mgmt  n8n
-ui      7860   tcp  mgmt  Kohya_ss
+# ui      7860   tcp  mgmt  Kohya_ss
 ui      8081   tcp  mgmt  Label Studio
-ui      8188   tcp  mgmt  ComfyUI
-ui      8501   tcp  mgmt  Unsloth Studio
-ui      8889   tcp  mgmt  Unsloth JupyterLab
+# ui      8188   tcp  mgmt  ComfyUI
+# ui      8501   tcp  mgmt  Unsloth Studio
+# ui      8889   tcp  mgmt  Unsloth JupyterLab
 ui      8800   tcp  mgmt  Loadout Manager
 ui      8888   tcp  mgmt  JupyterLab
 ui      9001   tcp  mgmt  MinIO Console
-ui      9090   tcp  mgmt  InvokeAI
+# ui      9090   tcp  mgmt  InvokeAI
 
 # --- reverse proxy / identity ------------------------------------------------
 edge    80     tcp  mgmt  Caddy HTTP
@@ -110,16 +110,21 @@ api     8005   tcp  mgmt  vLLM Huihui Coder FP8 (Continue, Copilot)
 api     8014   tcp  mgmt  vLLM Huihui bf16 (inference-huihui-4gpu)
 api     8015   tcp  mgmt  vLLM Huihui Coder bf16 (inference-huihui-coder-4gpu)
 api     9099   tcp  mgmt  Whisper STT
-api     5000   tcp  mgmt  Piper TTS
-api     8190   tcp  mgmt  Rembg
+# api     5000   tcp  mgmt  Piper TTS
+# api     8190   tcp  mgmt  Rembg
 
 # --- data stores --------------------------------------------------------------
-data    6333   tcp  mgmt  Qdrant REST
-data    6334   tcp  mgmt  Qdrant gRPC
+# data    6333   tcp  mgmt  Qdrant REST
+# data    6334   tcp  mgmt  Qdrant gRPC
 data    9000   tcp  mgmt  MinIO S3 API
 
 # --- monitoring ---------------------------------------------------------------
-mon     9091   tcp  mgmt  Prometheus
+# mon     9091   tcp  mgmt  Prometheus
+
+# --- OFF: loopback-only since #257 (127.0.0.1 bind, so a LAN allow rule is dead) -
+# OpenHands, Kohya, ComfyUI, Unsloth, InvokeAI, Piper, Rembg, Qdrant and Prometheus are
+# reached through Caddy (https://<name>.ai.local) or from the host itself.
+# The "# ui/api/data/mon" lines above with those names are kept only as a record.
 
 # --- OFF by default: internal plumbing, no reason to expose to the LAN --------
 # Containers still reach these through the Docker-subnet allow rule.

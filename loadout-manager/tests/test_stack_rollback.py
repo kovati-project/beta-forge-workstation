@@ -179,7 +179,7 @@ def test_failed_tag_is_502_and_does_not_recreate(stack):
     stack.exec.on(_is("tag"), rc=1, lines=["tag failed"])
     r = _rollback(stack)
     assert r.status_code == 502
-    assert "tag failed" in r.json()["detail"]
+    assert "docker tag" in r.json()["detail"] and "tag failed" not in r.json()["detail"]
     assert not [c for c in stack.exec.calls if "up" in c]
     assert _key() in _stored(stack)
 
@@ -193,7 +193,7 @@ def test_failed_recreate_is_502_keeps_the_record_and_puts_the_tag_back(stack):
     r = _rollback(stack)
     assert r.status_code == 502
     assert "recreating grafana failed" in r.json()["detail"]
-    assert "cannot start" in r.json()["detail"]
+    assert "cannot start" not in r.json()["detail"]
     assert _key() in _stored(stack)
     tags = stack.exec.find("tag")
     assert tags == [["docker", "tag", OLD, REF], ["docker", "tag", NEW, REF]]

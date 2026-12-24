@@ -16,6 +16,7 @@ Outside Docker, MCP_HOST is a plain host name (default ``localhost``).
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -24,6 +25,8 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .envfile import read_env
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -89,7 +92,9 @@ def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
         if isinstance(msg, dict) and msg.get("id") == request_id:
             if "error" in msg:
                 err = msg["error"]
-                raise MCPError(f"JSON-RPC error {err.get('code')}: {err.get('message')}")
+                # the server's message is its own text: log it, do not return it (#317)
+                logger.warning("MCP JSON-RPC error %s: %s", err.get("code"), err.get("message"))
+                raise MCPError(f"JSON-RPC error {err.get('code')}")
             return msg.get("result", {})
     raise MCPError("no JSON-RPC response in reply")
 
@@ -171,11 +176,16 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
         result["error"] = "Connection refused — container not running"
     except httpx.TimeoutException:
         result["error"] = f"Timeout after {_JSONRPC_TIMEOUT}s"
-    except (MCPError, ValueError) as e:
+    except MCPError as e:  # texts built in this module (status codes, no upstream text)
         result["status"] = "error"
         result["error"] = str(e)
-    except Exception as e:
-        result["error"] = str(e)
+    except ValueError:
+        logger.exception("MCP server %s sent an unreadable response", name)
+        result["status"] = "error"
+        result["error"] = "The MCP server sent an unreadable response"
+    except Exception:
+        logger.exception("MCP probe of %s failed", name)
+        result["error"] = "Could not probe the MCP server (see the loadout-manager log)"
 
     return result
 

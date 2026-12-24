@@ -1,5 +1,6 @@
 """Model management API endpoints."""
 
+import logging
 import asyncio
 import os
 import re
@@ -9,6 +10,8 @@ from typing import Dict, List, Optional
 import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 from .envfile import read_env
 
@@ -100,11 +103,14 @@ async def search_huggingface(q: str = "", limit: int = 20, task: Optional[str] =
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="Hugging Face Hub timed out")
     except httpx.HTTPStatusError as e:
+        code = e.response.status_code
+        hint = " (check HF_TOKEN)" if code in (401, 403) else ""
         raise HTTPException(
             status_code=502,
-            detail=f"Hugging Face Hub returned HTTP {e.response.status_code}")
+            detail=f"Hugging Face Hub returned HTTP {code}{hint}")
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Hugging Face Hub unreachable: {e}")
+        logger.error("Hugging Face Hub request failed: %s: %s", type(e).__name__, e)
+        raise HTTPException(status_code=502, detail="Hugging Face Hub unreachable")
 
     results = []
     for m in raw if isinstance(raw, list) else []:
@@ -288,7 +294,8 @@ async def register_local_model(req: RegisterRequest) -> Dict:
         VLLM_MODEL_DIR.mkdir(parents=True, exist_ok=True)
         link.symlink_to(src, target_is_directory=True)
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"Symlink failed: {e}")
+        logger.exception("Registering model %s: symlink failed", name)
+        raise HTTPException(status_code=500, detail="Symlink failed; see the loadout-manager log")
     return {"status": "registered", "name": name, "path": str(src)}
 
 
@@ -338,7 +345,8 @@ async def list_vllm_models(endpoint: Optional[str] = None) -> Dict:
             data = await _fetch_vllm_models(name)
             models.extend({**m, "endpoint": name} for m in data.get("data", []))
         except Exception as e:
-            errors[name] = f"{type(e).__name__}: {e}"
+            logger.error("vLLM endpoint %s unreachable: %s: %s", name, type(e).__name__, e)
+            errors[name] = type(e).__name__
     if len(errors) == len(targets):
         reason = "; ".join(f"{n}: {e}" for n, e in errors.items())
         raise HTTPException(status_code=503, detail=f"No vLLM endpoint reachable ({reason})")
@@ -413,7 +421,8 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
         tmp.symlink_to(target.name)
         os.replace(tmp, link)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Symlink update failed: {e}")
+        logger.exception("Updating the model symlink failed")
+        raise HTTPException(status_code=500, detail="Symlink update failed; see the loadout-manager log")
 
     return {"slot": req.slot, "model": req.model, "status": "active"}
 
