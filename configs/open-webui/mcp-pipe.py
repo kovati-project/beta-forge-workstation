@@ -7,12 +7,13 @@ Usage: Select this pipe in chat to enable agent access to filesystem, fetch, cod
 Preferred alternative: Open WebUI (0.6.31+) connects to MCP servers natively.
 Admin Settings → External Tools → Add Server → type "MCP (Streamable HTTP)",
 URL from MCP_ENDPOINTS below. This pipe remains for scripted / pipe-based use.
-Set Auth to "Bearer" there and paste MCP_AUTH_TOKEN from docker/.env as the key (rotating the token means updating it there too).
+Set Auth to "Bearer" there and paste that server's token from docker/.env as the key: MCP_FILESYSTEM_TOKEN,
+MCP_BROWSER_TOKEN, MCP_CODE_EXEC_TOKEN or MCP_FETCH_TOKEN (rotating a token means updating it there too).
 
 All four servers (docker/compose.agentic.yml) speak MCP streamable HTTP at
-``/mcp``. None is published on the host (#138, #164) and all require
-``Authorization: Bearer $MCP_AUTH_TOKEN``, which compose.webui.yml passes into
-this container; every exchange starts with ``initialize``, which returns an
+``/mcp``. None is published on the host (#138, #164) and all require a bearer
+token, one per server (#215); compose.webui.yml passes them into this container
+(``MCP_AUTH_TOKEN`` is the fallback); every exchange starts with ``initialize``, which returns an
 ``Mcp-Session-Id`` header that later requests must echo. Replies are either
 JSON or a short SSE stream, depending on the server.
 """
@@ -31,9 +32,14 @@ MCP_ENDPOINTS = {
     "browser":    "http://mcp-browser:3101/mcp",
 }
 
-# Servers that require the shared bearer token (#138, #164): all of them. Kept as
-# a set so a future unauthenticated server would not be sent the token.
-AUTH_SERVERS = {"filesystem", "fetch", "code_exec", "browser"}
+# Each server's own bearer token (#215). A server that is not listed here is
+# sent no token at all, so a future unauthenticated server never gets one.
+TOKEN_VARS = {
+    "filesystem": "MCP_FILESYSTEM_TOKEN",
+    "fetch":      "MCP_FETCH_TOKEN",
+    "code_exec":  "MCP_CODE_EXEC_TOKEN",
+    "browser":    "MCP_BROWSER_TOKEN",
+}
 
 PROTOCOL_VERSION = "2025-03-26"
 
@@ -69,7 +75,7 @@ class MCPClient:
         payload = {"jsonrpc": "2.0", "id": self._id, "method": method, "params": params or {}}
         resp = requests.post(self.url, json=payload, headers=self._headers(), timeout=self.timeout)
         if resp.status_code == 401:
-            raise RuntimeError("HTTP 401: MCP_AUTH_TOKEN missing or wrong (docker/.env)")
+            raise RuntimeError("HTTP 401: this server's MCP token is missing or wrong (docker/.env)")
         resp.raise_for_status()
         if method == "initialize":
             self.session_id = resp.headers.get("mcp-session-id")
@@ -118,7 +124,10 @@ class Pipe:
         return endpoint
 
     def _client(self, server: str) -> MCPClient:
-        token = os.environ.get("MCP_AUTH_TOKEN", "").strip() if server in AUTH_SERVERS else ""
+        token = ""
+        if server in TOKEN_VARS:
+            token = (os.environ.get(TOKEN_VARS[server], "").strip()
+                     or os.environ.get("MCP_AUTH_TOKEN", "").strip())
         return MCPClient(self._endpoint(server), self.valves.timeout_seconds, token)
 
     def list_mcp_tools(self, server: str) -> dict:

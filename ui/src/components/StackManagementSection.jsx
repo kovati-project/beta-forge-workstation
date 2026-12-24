@@ -1,8 +1,12 @@
 import { useState, useEffect } from 'react';
-import { getStackImages, updateAllServices, rollbackService } from '../utils/settingsAPI';
+import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import './StackManagementSection.css';
+
+// Start of an update stream line about a database to recreate by hand
+// (MANUAL_PREFIX in loadout-manager/api/stack.py).
+const MANUAL_PREFIX = 'Manual update needed: ';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
@@ -12,6 +16,11 @@ export function StackManagementSection({ isAppliance }) {
   const [updateLines, setUpdateLines] = useState([]);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+
+  // Databases the update pulled a new image for but never recreates (#233).
+  const manualLines = updateLines
+    .filter((line) => line.startsWith(MANUAL_PREFIX))
+    .map((line) => line.slice(MANUAL_PREFIX.length));
 
   useEffect(() => {
     const loadImages = async () => {
@@ -24,7 +33,7 @@ export function StackManagementSection({ isAppliance }) {
   }, []);
 
   const handleUpdateAll = async () => {
-    if (!window.confirm('Pull latest images and restart all services? Brief downtime.')) return;
+    if (!window.confirm(IMAGE_UPDATE_CONFIRM)) return;
 
     setUpdating(true);
     setUpdateLines(['Starting update process...']);
@@ -94,13 +103,21 @@ export function StackManagementSection({ isAppliance }) {
     <div className="stack-section">
       {error && <div className="error-banner">{error}</div>}
       {notice && <div className="success-banner">{notice}</div>}
+      {manualLines.length > 0 && (
+        <div className="warning-banner" role="alert">
+          <strong>Databases not recreated, manual update needed</strong>
+          <ul>
+            {manualLines.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
+      )}
 
       <button
         className="update-all-btn"
         onClick={handleUpdateAll}
         disabled={updating}
       >
-        {updating ? '⟳ Updating all services...' : 'Update All Services'}
+        {updating ? '⟳ Updating images...' : 'Update Images'}
       </button>
 
       {updateLines.length > 0 && (
@@ -141,9 +158,9 @@ export function StackManagementSection({ isAppliance }) {
                     <button
                       className="rollback-btn"
                       onClick={() => handleRollback(image.service)}
-                      title="Rollback to previous digest"
+                      title="Roll back to the previous image"
                     >
-                      RB
+                      Roll back
                     </button>
                   )}
                 </td>

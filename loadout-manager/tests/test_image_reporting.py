@@ -16,13 +16,13 @@ def _container(name, config_image, tags, image_id=DIGEST, status="exited"):
     return SimpleNamespace(
         name=name,
         status=status,
-        attrs={"Config": {"Image": config_image}},
+        attrs={"Config": {"Image": config_image}, "Image": image_id},
         image=SimpleNamespace(tags=tags, id=image_id),
     )
 
 
 def _client(*containers):
-    return SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: list(containers)))
+    return SimpleNamespace(containers=SimpleNamespace(list=lambda all=False, filters=None: list(containers)))
 
 
 def test_stack_images_reports_the_started_reference_not_tags0(api, monkeypatch):

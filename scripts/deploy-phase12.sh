@@ -11,6 +11,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
+cd "$REPO_ROOT"
 
 echo "=== Phase 12: Voice I/O ==="
 echo ""

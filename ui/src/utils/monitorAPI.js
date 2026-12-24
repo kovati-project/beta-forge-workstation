@@ -57,16 +57,19 @@ async function getHistory(path, range) {
 export const getGPUHistory = (range) => getHistory('/api/metrics/gpu/history', range);
 export const getSystemHistory = (range) => getHistory('/api/metrics/system/history', range);
 
-export async function getTraces(params = {}) {
+// `signal` (optional) aborts the request; an aborted request rejects with the
+// AbortError instead of resolving, so the caller can ignore it.
+export async function getTraces(params = {}, { signal } = {}) {
   try {
     const query = new URLSearchParams(params).toString();
-    const response = await fetch(`/api/traces?${query}`);
+    const response = await fetch(`/api/traces?${query}`, signal ? { signal } : undefined);
     if (response.ok) return await response.json();
     if (response.status === 401) {
       return { traces: [], available: false, reason: 'Sign in required to read traces (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
     }
     return { traces: [], available: false, reason: `Traces request failed (HTTP ${response.status})` };
   } catch (error) {
+    if (error?.name === 'AbortError') throw error;
     console.error('Failed to fetch traces:', error);
     return { traces: [], available: false, reason: 'Traces request failed' };
   }

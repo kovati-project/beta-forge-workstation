@@ -1,17 +1,21 @@
 // Training API utilities
 import { errorDetail } from './apiErrors';
 
-export async function getTrainingStatus() {
-  try {
-    const response = await fetch('/api/training/status');
-    if (response.ok) {
-      return await response.json();
-    }
-    return null;
-  } catch (error) {
-    console.error('Failed to fetch training status:', error);
-    return null;
-  }
+// The training API does not run jobs yet: /api/training/start, /stop and /export
+// answer 501 (loadout-manager/api/training.py). Until they exist the workflows keep
+// Launch disabled and show TRAINING_UNSUPPORTED_NOTICE; they never activate a
+// loadout first, since that stops whatever is running for a job that cannot start.
+export const TRAINING_JOBS_SUPPORTED = false;
+export const TRAINING_UNSUPPORTED_NOTICE =
+  'Training jobs are not supported from the UI yet. To train, activate a training loadout ' +
+  '(training-lora-text, training-lora-image or training-unsloth) and run the job inside its container.';
+
+// A failed request as an Error that keeps the HTTP status, so callers can tell
+// "not implemented" (501) from a real failure.
+async function httpError(response, fallback) {
+  const error = new Error(await errorDetail(response, fallback));
+  error.status = response.status;
+  return error;
 }
 
 export async function startTraining(config) {
@@ -24,7 +28,7 @@ export async function startTraining(config) {
     if (response.ok) {
       return await response.json();
     }
-    throw new Error(await errorDetail(response, 'Failed to start training'));
+    throw await httpError(response, 'Failed to start training');
   } catch (error) {
     console.error('Failed to start training:', error);
     throw error;
@@ -37,7 +41,7 @@ export async function stopTraining() {
     if (response.ok) {
       return await response.json();
     }
-    throw new Error(await errorDetail(response, 'Failed to stop training'));
+    throw await httpError(response, 'Failed to stop training');
   } catch (error) {
     console.error('Failed to stop training:', error);
     throw error;
@@ -54,22 +58,9 @@ export async function exportCheckpoint(runName) {
     if (response.ok) {
       return await response.json();
     }
-    throw new Error(await errorDetail(response, 'Failed to export checkpoint'));
+    throw await httpError(response, 'Failed to export checkpoint');
   } catch (error) {
     console.error('Failed to export checkpoint:', error);
-    throw error;
-  }
-}
-
-export async function activateProfile(profileName) {
-  try {
-    const response = await fetch(`/activate/${profileName}`, { method: 'POST' });
-    if (response.ok) {
-      return await response.json();
-    }
-    throw new Error(`Failed to activate profile ${profileName}`);
-  } catch (error) {
-    console.error(`Failed to activate profile ${profileName}:`, error);
     throw error;
   }
 }

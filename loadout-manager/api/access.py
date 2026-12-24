@@ -27,7 +27,7 @@ Two independent layers, both implemented here and applied by main.py:
    Some routes also need the admin role (requires_admin): an admin-scoped API
    key, or an Authentik user in LOADOUT_ADMIN_GROUP. API keys carry a scope
    (api/keys.py): ``admin`` (also what a key without a scope has) is a full
-   operator credential, every other scope is read-only: such a key gets role
+   operator credential, ``read-only`` may only read: such a key gets role
    "viewer" and is refused on any write and on every admin route (check_permissions).
 
 3. Host header allowlist (always on, see check_host): a DNS-rebinding page is
@@ -46,7 +46,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -54,6 +54,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
 from .envfile import read_env
+from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
 
 logger = logging.getLogger(__name__)
@@ -138,9 +139,23 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /activate, /stop         switch or stop the whole GPU loadout (#216)
 #   /api/services/*/start|stop  start or stop one service (#216)
 #   /api/backup/run          trigger a backup (#216)
+#   /api/operations/backup   the same backup run, from the Operations page (#216)
+#   /api/operations/restart-service  force-recreates a service, i.e. stop + start (#216)
+#   /api/training/start|stop|export          GPU work (#302)
+#   /api/models/vllm/activate|download       repoint a vLLM slot, pull large models (#302)
+#   /schedule                add or delete a scheduled loadout switch (#302)
+#   /api/operations/alert-routing  rewrites Alertmanager's routing and reloads it (#328)
+#   /api/alerts/channels/test      sends a notification through every channel (#328)
+#   /api/backup/config, /api/network, /api/models/load-lora  config writes; 501 or
+#                            no-op stubs today, gated before they do anything (#328)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
                         "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
-                        "/activate", "/stop", "/api/backup/run")
+                        "/activate", "/stop", "/api/backup/run",
+                        "/api/training/start", "/api/training/stop", "/api/training/export",
+                        "/api/models/vllm/activate", "/api/models/vllm/download", "/schedule",
+                        "/api/operations/backup", "/api/operations/restart-service",
+                        "/api/operations/alert-routing", "/api/alerts/channels/test",
+                        "/api/backup/config", "/api/network", "/api/models/load-lora")
 _SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.
@@ -159,11 +174,22 @@ _TRUE = {"1", "true", "yes", "on"}
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
 
+_env_cache = FileCache()
+
+
+def _env_file_values() -> Dict[str, str]:
+    """docker/.env, parsed again only when it changes. The middleware reads
+    several settings per request, static assets included (#274). Raises
+    OSError like read_env. Callers must not modify the result."""
+    path = Path(ENV_FILE)
+    return _env_cache.get([path], lambda: read_env(path))
+
+
 def _setting(key: str, default: str) -> str:
     value = os.environ.get(key)
     if value is None:
         try:
-            value = read_env(ENV_FILE).get(key)
+            value = _env_file_values().get(key)
         except OSError:
             value = None
     value = (value or "").strip().strip('"').strip("'")
@@ -174,8 +200,28 @@ def require_auth_enabled() -> bool:
     return _setting(REQUIRE_AUTH_SETTING, "false").lower() in _TRUE
 
 
+SYSTEM_MODE_SETTING = "KOVATI_OS_MODE"
+SYSTEM_MODES = ("workstation", "appliance")
+_warned_modes = set()   # /status polls every few seconds: warn once per bad value
+
+
+def system_mode() -> str:
+    """KOVATI_OS_MODE from the environment or docker/.env: "workstation" or "appliance".
+
+    Read like the other settings here, so changing it on the Settings page
+    takes effect without a recreate (compose.loadout.yml does not pass it).
+    An unknown value counts as workstation and is logged."""
+    value = _setting(SYSTEM_MODE_SETTING, "workstation").lower()
+    if value not in SYSTEM_MODES:
+        if value not in _warned_modes:
+            _warned_modes.add(value)
+            logger.warning("Ignoring invalid %s: %r (using workstation)", SYSTEM_MODE_SETTING, value)
+        return "workstation"
+    return value
+
+
 def appliance_mode() -> bool:
-    return os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
+    return system_mode() == "appliance"
 
 
 def auth_enforced() -> bool:

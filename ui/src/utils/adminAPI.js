@@ -94,8 +94,11 @@ export const adminAPI = {
     return res.json();
   },
 
-  async generateKey(name) {
-    const res = await fetch(`/api/keys/generate?name=${encodeURIComponent(name)}`, { method: 'POST' });
+  // Always send a scope: the backend makes a key with no scope an admin key.
+  async generateKey(name, scope) {
+    if (!scope) throw new Error('Choose what the key may do');
+    const params = new URLSearchParams({ name, scope });
+    const res = await fetch(`/api/keys/generate?${params}`, { method: 'POST' });
     if (!res.ok) {
       throw new Error(await errorDetail(res, `Generate key: ${res.status}`));
     }

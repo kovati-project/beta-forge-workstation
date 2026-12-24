@@ -271,7 +271,7 @@ def test_appliance_mode_uses_trust_model_when_on(lm, enforce, monkeypatch):
     assert _client(lm, LAN_IP).post("/stop", headers={"X-API-Key": raw}).status_code == 200
 
 
-# ── mutating operator routes are admin-only (#216) ───────────────────────────
+# ── mutating operator routes are admin-only (#216, #302, #328) ──────────────────────
 
 MUTATING = [
     ("POST", "/activate/anything"),
@@ -279,6 +279,22 @@ MUTATING = [
     ("POST", "/api/services/vllm/start"),
     ("POST", "/api/services/vllm/stop"),
     ("POST", "/api/backup/run"),
+    ("POST", "/api/training/start"),
+    ("POST", "/api/training/stop"),
+    ("POST", "/api/training/export"),
+    ("POST", "/api/models/vllm/activate"),
+    ("POST", "/api/models/vllm/download"),
+    ("POST", "/schedule"),
+    ("DELETE", "/schedule/x"),
+    ("POST", "/api/operations/backup"),
+    ("POST", "/api/operations/restart-service"),
+    # config writes (#328): Alertmanager routing, a notification to every channel,
+    # and three stubs (501 or no-op today) gated before they do anything
+    ("PATCH", "/api/operations/alert-routing"),
+    ("POST", "/api/alerts/channels/test"),
+    ("PATCH", "/api/backup/config"),
+    ("PATCH", "/api/network"),
+    ("POST", "/api/models/load-lora"),
 ]
 _USER = {"X-Authentik-Username": "alice"}
 _ADMIN = {**_USER, "X-Authentik-Groups": "authentik Admins"}
@@ -316,3 +332,13 @@ def test_requires_admin_mutating_policy(access):
     assert not access.requires_admin("GET", "/api/services/vllm/logs")
     assert not access.requires_admin("POST", "/api/services/vllm/restart-hint")
     assert not access.requires_admin("GET", "/api/backup/list")
+    assert not access.requires_admin("GET", "/schedule")
+    assert not access.requires_admin("GET", "/api/training/status")
+    assert not access.requires_admin("GET", "/api/models/vllm/download/status")
+    assert not access.requires_admin("GET", "/api/models/vllm/local")
+    assert not access.requires_admin("GET", "/api/operations/services")
+    assert not access.requires_admin("GET", "/api/operations/alert-routing")
+    assert not access.requires_admin("GET", "/api/alerts/channels")
+    assert not access.requires_admin("GET", "/api/backup/config")
+    assert not access.requires_admin("GET", "/api/network")
+    assert not access.requires_admin("PATCH", "/api/networks")

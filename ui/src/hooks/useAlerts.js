@@ -1,41 +1,35 @@
-import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
+import { usePoll } from './usePoll';
+
+export const ALERTS_POLL_MS = 30000;
 
 // Polls /api/alerts every 30 s — the app's only alert poll (Shell mounts it
 // once). Feeds both the count (the /monitor sidebar badge) and the alerts
 // themselves into app state; the Monitor page reads those instead of polling.
+// When the poll fails the count is cleared (alerts.available is false) rather
+// than left showing the last answer as if it were current (#287).
 export function useAlerts() {
   const { setAlertCount, setAlerts } = useApp();
-  const intervalRef = useRef(null);
 
-  useEffect(() => {
-    const pollAlerts = async () => {
-      try {
-        const response = await fetch('/api/alerts');
-        if (response.ok) {
-          const data = await response.json();
-          const active = Array.isArray(data) ? data : [];
-          setAlertCount(active.length);
-          setAlerts({ active, available: true });
-        } else {
-          setAlerts({ active: [], available: false });
-        }
-      } catch (error) {
-        console.error('Failed to fetch alerts:', error);
+  usePoll(async ({ active }) => {
+    try {
+      const response = await fetch('/api/alerts');
+      if (!active()) return;
+      if (response.ok) {
+        const data = await response.json();
+        if (!active()) return;
+        const active_ = Array.isArray(data) ? data : [];
+        setAlertCount(active_.length);
+        setAlerts({ active: active_, available: true });
+      } else {
+        setAlertCount(0);
         setAlerts({ active: [], available: false });
       }
-    };
-
-    // Initial poll
-    pollAlerts();
-
-    // Set up polling: 30s interval
-    intervalRef.current = setInterval(pollAlerts, 30000);
-
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-    };
-  }, [setAlertCount, setAlerts]);
+    } catch (error) {
+      if (!active()) return;
+      console.error('Failed to fetch alerts:', error);
+      setAlertCount(0);
+      setAlerts({ active: [], available: false });
+    }
+  }, ALERTS_POLL_MS);
 }

@@ -136,11 +136,39 @@ loadout_load_api_key() {
     return 0
 }
 
-# loadout_stop: POST /stop (stops every managed GPU service). Returns
-#   0  the manager answered 2xx: stopped
+# _loadout_wait_stopped: after POST /stop was accepted, wait (up to
+# LOADOUT_STOP_WAIT seconds, default 420: three stack teardowns) until GET
+# /status no longer reports `switching`, then read the outcome from last_error
+# (null = everything stopped). Returns 0 stopped, 1 otherwise (reason on stderr).
+_loadout_wait_stopped() {
+    local wait="${LOADOUT_STOP_WAIT:-420}" waited=0 body err
+    while :; do
+        body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
+        if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
+            err=$(printf '%s' "$body" | _json_string last_error)
+            if [[ -n "$err" ]]; then
+                echo "  POST /stop was accepted but the stop failed: $err" >&2
+                return 1
+            fi
+            return 0
+        fi
+        if (( waited >= wait )); then
+            echo "  POST /stop was accepted but GET /status did not report it finished within ${wait}s" >&2
+            return 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+
+# loadout_stop: POST /stop (stops every managed GPU service) and wait for it to
+# finish: the manager accepts /stop at once and stops in the background (#275),
+# so the outcome comes from GET /status (_loadout_wait_stopped). Returns
+#   0  everything stopped
 #   2  the manager cannot be reached at all (connection refused / no such host)
-#   1  anything else (401/403 from auth enforcement, 502 = a service would not
-#      stop, 5xx, timeout); the reason is printed to stderr, never swallowed.
+#   1  anything else (401/403 from auth enforcement, 409 = a switch is running,
+#      a service would not stop (last_error), 5xx, timeout); the reason is
+#      printed to stderr, never swallowed.
 # Sends LOADOUT_API_KEY as a Bearer token when set.
 loadout_stop() {
     local code body_file rc=0
@@ -151,7 +179,8 @@ loadout_stop() {
         ${auth[@]+"${auth[@]}"} "$LOADOUT_API/stop" 2>/dev/null) || rc=$?
     if [[ $rc -eq 0 && "$code" == 2* ]]; then
         rm -f "$body_file"
-        return 0
+        _loadout_wait_stopped
+        return $?
     fi
     if [[ $rc -eq 6 || $rc -eq 7 ]]; then
         rm -f "$body_file"

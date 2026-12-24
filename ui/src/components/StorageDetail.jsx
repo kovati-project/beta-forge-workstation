@@ -182,7 +182,7 @@ export function StorageDetail({ type, name, onBack }) {
 
       {loading && <div className="detail-loading">Loading…</div>}
 
-      {error && <div className="detail-error">{error}</div>}
+      {error && <div role="alert" className="detail-error">{error}</div>}
 
       {!loading && detail && (
         <div className="detail-body">

@@ -8,6 +8,10 @@
  * `Authorization: Bearer $MCP_AUTH_TOKEN`; anything else gets 401 before a
  * byte reaches Playwright, which is not reachable from the Docker network.
  *
+ * Per-server tokens (#215): MCP_AUTH_TOKEN is this server's own token (compose
+ * fills it from MCP_BROWSER_TOKEN, else the shared token). MCP_LEGACY_TOKEN, the
+ * shared token, is accepted too unless MCP_ACCEPT_LEGACY_TOKEN is off.
+ *
  *   node auth-proxy.mjs [--listen-port 3101] [--upstream-port 3102] [--egress-port 3104] -- <command> [args...]
  *
  * With --egress-port it also starts the browser's egress filter
@@ -18,7 +22,7 @@
  *
  * Fails closed: exits at startup if the token is unset or shorter than 16
  * characters, and exits when Playwright does (the restart policy brings both
- * back). The token is removed from the environment before the child is spawned.
+ * back). The tokens are removed from the environment before the child is spawned.
  *
  * This is the Node twin of docker/mcp/common/bearer_auth.py (the browser image
  * has node and no python): same rules, same 401 response. The tests in tests/
@@ -33,6 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { createEgressProxy } from './egress-proxy.mjs';
 
 const MIN_TOKEN_LENGTH = 16;
+const MAX_REPORTED_CLIENTS = 32;
 const BODY = '{"error":"unauthorized"}';
 const WS = /^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g;
 
@@ -67,9 +72,12 @@ function parseArgs(argv) {
 const digest = (value) => createHash('sha256').update(value).digest();
 
 /** Same rules as bearer_auth.BearerAuthMiddleware._authorized. */
-export function makeAuthorizer(token) {
+export function makeAuthorizer(token, legacyToken = '') {
   const expected = digest(token);
-  return (header) => {
+  const legacy = legacyToken.length >= MIN_TOKEN_LENGTH && legacyToken !== token
+    ? digest(legacyToken) : null;
+  const reported = new Set();
+  return (header, client = 'unknown') => {
     if (typeof header !== 'string') return false;
     const space = header.indexOf(' ');
     const scheme = space < 0 ? header : header.slice(0, space);
@@ -77,7 +85,16 @@ export function makeAuthorizer(token) {
     if (scheme.toLowerCase() !== 'bearer') return false;
     // Hash first: timingSafeEqual sees equal-length inputs, so neither the
     // content nor the length of the real token is observable.
-    return timingSafeEqual(digest(credential.replace(WS, '')), expected);
+    const given = digest(credential.replace(WS, ''));
+    if (timingSafeEqual(given, expected)) return true;
+    if (legacy === null || !timingSafeEqual(given, legacy)) return false;
+    // Who still uses the shared token, once per client address. Never the token.
+    if (!reported.has(client) && reported.size < MAX_REPORTED_CLIENTS) {
+      reported.add(client);
+      console.error(`mcp-browser auth proxy: client ${client} used the shared MCP_AUTH_TOKEN; ` +
+                    "give it this server's own token, then set MCP_ACCEPT_LEGACY_TOKEN=0");
+    }
+    return true;
   };
 }
 
@@ -87,14 +104,31 @@ export function tokenFromEnv(env) {
   delete env.MCP_AUTH_TOKEN;
   if (value.length < MIN_TOKEN_LENGTH) {
     die(`MCP_AUTH_TOKEN is unset or shorter than ${MIN_TOKEN_LENGTH} characters; refusing to start ` +
-        'an unauthenticated MCP server (run scripts/init-secrets.sh)');
+        'an unauthenticated MCP server (in docker/.env it is MCP_BROWSER_TOKEN, else ' +
+        'MCP_AUTH_TOKEN; run scripts/init-secrets.sh)');
   }
   return value;
 }
 
+/** The shared token to accept besides the server's own ('' for none), removed
+ * from `env`. Same rules as bearer_auth.legacy_token_from_env. */
+export function legacyTokenFromEnv(env) {
+  const value = (env.MCP_LEGACY_TOKEN ?? '').trim();
+  delete env.MCP_LEGACY_TOKEN;
+  const flag = (env.MCP_ACCEPT_LEGACY_TOKEN ?? '').trim().toLowerCase();
+  if (!['', '1', 'true', 'yes', 'on'].includes(flag)) {
+    if (!['0', 'false', 'no', 'off'].includes(flag)) {
+      console.error(`mcp-browser auth proxy: MCP_ACCEPT_LEGACY_TOKEN=${JSON.stringify(flag)} ` +
+                    'is not 0 or 1; not accepting the shared token');
+    }
+    return '';
+  }
+  return value.length >= MIN_TOKEN_LENGTH ? value : '';
+}
+
 export function createProxy(authorized, upstreamPort) {
   const server = http.createServer((req, res) => {
-    if (!authorized(req.headers.authorization)) {
+    if (!authorized(req.headers.authorization, req.socket.remoteAddress)) {
       req.resume();
       res.writeHead(401, {
         'content-type': 'application/json',
@@ -140,6 +174,7 @@ export function createProxy(authorized, upstreamPort) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const token = tokenFromEnv(process.env);
+  const legacyToken = legacyTokenFromEnv(process.env);
   const [cmd, ...args] = opts.command;
   // Appended last on purpose: neither the loopback bind nor the egress filter
   // can be overridden from compose.
@@ -164,7 +199,7 @@ async function main() {
   });
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => child.kill(sig));
 
-  createProxy(makeAuthorizer(token), opts.upstreamPort).listen(opts.listenPort, '0.0.0.0');
+  createProxy(makeAuthorizer(token, legacyToken), opts.upstreamPort).listen(opts.listenPort, '0.0.0.0');
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((err) => die(err.message));

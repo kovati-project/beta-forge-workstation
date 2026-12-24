@@ -1,33 +1,39 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getServices, testMCP, toggleMCPService } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
+import { copyText } from '../utils/clipboard';
 import './MCPServersSection.css';
 
 // None of the four is published on the host (#138, #164): they are reachable by
 // container name on the ai-workstation network, with `Authorization: Bearer
-// <MCP_AUTH_TOKEN>` from docker/.env. The token itself is never put in the UI
-// or in exported files.
+// <token>`, each server its own (`tokenVar` in docker/.env, #215). The token
+// itself is never put in the UI or in exported files.
 const MCP_SERVERS = [
   {
     name: 'mcp-filesystem',
     port: 3100,
+    tokenVar: 'MCP_FILESYSTEM_TOKEN',
     role: 'Read-only /data (documents, datasets, outputs, notebooks)',
   },
   {
     name: 'mcp-browser',
     port: 3101,
+    tokenVar: 'MCP_BROWSER_TOKEN',
     role: 'Playwright headless browsing',
   },
   {
     name: 'mcp-code-exec',
     port: 3102,
+    tokenVar: 'MCP_CODE_EXEC_TOKEN',
     role: 'Sandboxed Python execution (no network)',
   },
   {
     name: 'mcp-fetch',
     port: 3103,
+    tokenVar: 'MCP_FETCH_TOKEN',
     role: 'HTTP fetch, pages as markdown',
   },
 ];
@@ -39,6 +45,9 @@ export function MCPServersSection() {
   const [testResults, setTestResults] = useState({});
   const [copied, setCopied] = useState(null);
   const [toggling, setToggling] = useState(null);
+  const [testing, setTesting] = useState(null);
+  const testingRef = useRef(false);  // a double click lands before the re-render
+  const { notify } = useDialogs();
 
   useEffect(() => {
     loadServices();
@@ -55,23 +64,24 @@ export function MCPServersSection() {
   const getServerEntry = (server) => ({
     type: 'streamable_http',
     url: `http://${server.name}:${server.port}/mcp`,
-    headers: { Authorization: 'Bearer <MCP_AUTH_TOKEN from docker/.env>' },
+    headers: { Authorization: `Bearer <${server.tokenVar} from docker/.env>` },
   });
 
   const getConnectionString = (server) => JSON.stringify(getServerEntry(server));
 
   const handleCopyConnection = async (server) => {
-    try {
-      const str = getConnectionString(server);
-      await navigator.clipboard.writeText(str);
+    if (await copyText(getConnectionString(server))) {
       setCopied(server.name);
       setTimeout(() => setCopied(null), 2000);
-    } catch (error) {
-      console.error('Failed to copy:', error);
+    } else {
+      notify(`Could not copy the ${server.name} connection string. Select it on the card and copy it by hand.`, { kind: 'error' });
     }
   };
 
   const handleTest = async (name) => {
+    if (testingRef.current) return;  // one test at a time; the button is disabled meanwhile
+    testingRef.current = true;
+    setTesting(name);
     try {
       const result = await testMCP(name);
       setTestResults((prev) => ({
@@ -101,6 +111,9 @@ export function MCPServersSection() {
           }),
         10000
       );
+    } finally {
+      testingRef.current = false;
+      setTesting(null);
     }
   };
 
@@ -111,7 +124,7 @@ export function MCPServersSection() {
       await loadServices();
     } catch (error) {
       console.error('Toggle failed:', error);
-      alert(`Failed to ${currentStatus === 'stopped' ? 'start' : 'stop'} ${name}: ${error.message}`);
+      notify(`Failed to ${currentStatus === 'stopped' ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
     } finally {
       setToggling(null);
     }
@@ -189,15 +202,18 @@ export function MCPServersSection() {
                     {copied === server.name ? '✓ Copied' : 'Copy'}
                   </button>
                   <Btn
-                    label="Test"
+                    label={testing === server.name ? 'Testing…' : 'Test'}
                     onClick={() => handleTest(server.name)}
+                    disabled={testing !== null}
                     size="sm"
                   />
                   <button
                     className={`toggle-btn ${isRunning ? 'active' : ''}`}
-                    onClick={() => handleToggle(server.name, svc?.status)}
+                    onClick={() => handleToggle(server.name, isRunning ? 'running' : 'stopped')}
                     disabled={toggling === server.name}
                     title={isRunning ? 'Stop' : 'Start'}
+                    aria-label={`${server.name} running`}
+                    aria-pressed={isRunning}
                   >
                     {isRunning ? '●' : '○'}
                   </button>

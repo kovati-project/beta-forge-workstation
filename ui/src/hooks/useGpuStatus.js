@@ -1,38 +1,47 @@
 import { useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { errorDetail } from '../utils/apiErrors';
+import { usePoll } from './usePoll';
 
+export const STATUS_POLL_MS = 3000;
+export const STATUS_POLL_SWITCHING_MS = 1000;
+
+// Polls /status: every 1 s while a switch is in progress, 3 s otherwise. One
+// request at a time (the next is scheduled when the last one ends), so a slow
+// /status never stacks requests and an old answer cannot land after a newer
+// one and flip `switching` back (#287). Paused while the tab is hidden.
 export function useGpuStatus() {
-  const { state, setGpuStatus, setLastSwitched, setStatusError } = useApp();
-  const intervalRef = useRef(null);
+  const { state, setGpuStatus, setStatusError, setSystemMode } = useApp();
+  const switching = state.switching;
 
-  useEffect(() => {
-    const pollGpuStatus = async () => {
-      try {
-        const response = await fetch('/status');
-        if (response.ok) {
-          const data = await response.json();
-          setGpuStatus(data);
-        } else {
-          setStatusError(await errorDetail(response, `GET /status answered HTTP ${response.status}`));
+  const refresh = usePoll(async ({ active }) => {
+    try {
+      const response = await fetch('/status');
+      if (!active()) return;
+      if (response.ok) {
+        const data = await response.json();
+        if (!active()) return;
+        setGpuStatus(data);
+        // KOVATI_OS_MODE as the backend applies it (#284). An older backend
+        // does not send it: keep the current mode then.
+        if (data?.system_mode === 'appliance' || data?.system_mode === 'workstation') {
+          setSystemMode(data.system_mode);
         }
-      } catch (error) {
-        console.error('Failed to fetch GPU status:', error);
-        setStatusError(error.message || 'GET /status failed');
+      } else {
+        const detail = await errorDetail(response, `GET /status answered HTTP ${response.status}`);
+        if (active()) setStatusError(detail);
       }
-    };
+    } catch (error) {
+      if (!active()) return;
+      console.error('Failed to fetch GPU status:', error);
+      setStatusError(error.message || 'GET /status failed');
+    }
+  }, switching ? STATUS_POLL_SWITCHING_MS : STATUS_POLL_MS);
 
-    // Initial poll
-    pollGpuStatus();
-
-    // Set up polling: 1s when switching, 3s otherwise
-    const interval = state.switching ? 1000 : 3000;
-    intervalRef.current = setInterval(pollGpuStatus, interval);
-
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-    };
-  }, [state.switching, setGpuStatus, setLastSwitched, setStatusError]);
+  // A switch just started: look now rather than at the end of the 3 s wait.
+  const wasSwitching = useRef(switching);
+  useEffect(() => {
+    if (switching && !wasSwitching.current) refresh();
+    wasSwitching.current = switching;
+  }, [switching, refresh]);
 }

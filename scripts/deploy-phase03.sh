@@ -60,7 +60,9 @@ MODEL_DIR=/data/models/vllm/qwen3.8-27b-fp8
 echo "[2/4] Checking the default model..."
 if [[ ! -f "$MODEL_DIR/config.json" ]]; then
     echo "  Downloading Qwen/Qwen3.8-27B-FP8 (~31 GB) to $MODEL_DIR..."
-    pip3 install -q huggingface_hub
+    # shellcheck source=lib/hf-hub.sh
+    source "$REPO_ROOT/scripts/lib/hf-hub.sh"   # no pip3 into the system Python (PEP 668, #291)
+    ensure_hf_hub || exit 1
     huggingface-cli download Qwen/Qwen3.8-27B-FP8 --local-dir "$MODEL_DIR" --exclude '*.gguf'
 fi
 if [[ "$(readlink /data/models/vllm/large)" != "qwen3.8-27b-fp8" ]]; then

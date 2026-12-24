@@ -49,6 +49,7 @@ jobs:
         run: |
           node --version
           python -m pytest -v docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
+            docker/mcp/code-exec/tests/test_sweep.py \
             docker/mcp/browser/tests/test_browser_auth_proxy.py docker/mcp/browser/tests/test_browser_egress_proxy.py \
             docker/mcp/filesystem/tests
 
@@ -112,7 +113,7 @@ jobs:
         run: |
           docker run --rm --network ai-workstation -e T="$MCP_AUTH_TOKEN" \
             -v "$PWD/docker/mcp/browser/tests/network_probe.js:/probe.js:ro" \
-            --entrypoint node kovati/mcp-browser:v0.0.83-egress /probe.js
+            --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress /probe.js
 
       - name: mcp-fetch image starts with the token and refuses without it
         run: |
@@ -152,6 +153,23 @@ jobs:
         run: |
           docker inspect mcp-code-exec --format 'status={{.State.Status}} restarts={{.RestartCount}}'
           test "$(docker inspect mcp-code-exec --format '{{.RestartCount}}')" = 0
+
+      # #215: each server takes its own token and refuses the other three; the
+      # shared one works until MCP_ACCEPT_LEGACY_TOKEN=0. Recreates the servers, so
+      # it comes after the restart-count check above.
+      - name: one token per server
+        env:
+          MCP_FILESYSTEM_TOKEN: ci-only-filesystem-token-0123456789abcdef
+          MCP_BROWSER_TOKEN: ci-only-browser-token-0123456789abcdef
+          MCP_CODE_EXEC_TOKEN: ci-only-code-exec-token-0123456789abcdef
+          MCP_FETCH_TOKEN: ci-only-fetch-token-0123456789abcdef
+        run: |
+          for legacy in 0 1; do
+            MCP_ACCEPT_LEGACY_TOKEN=$legacy $COMPOSE up -d mcp-filesystem mcp-browser mcp-code-exec mcp-fetch
+            docker run --rm -i --network ai-workstation -e LEGACY=$legacy -e MCP_AUTH_TOKEN \
+              -e MCP_FILESYSTEM_TOKEN -e MCP_BROWSER_TOKEN -e MCP_CODE_EXEC_TOKEN -e MCP_FETCH_TOKEN \
+              --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress - < docker/mcp/browser/tests/token_probe.js
+          done
 
       - name: logs
         if: always()

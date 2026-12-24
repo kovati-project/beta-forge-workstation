@@ -689,6 +689,7 @@ elif [ "${#FAILED[@]}" -eq 0 ]; then
         if minio_runs=$(docker exec "$MINIO_CONTAINER" mc ls local/backups/ 2>/dev/null); then
             while read -r r; do
                 r=${r%/}
+                # shellcheck disable=SC2053  # RUN_DIR_GLOB is a glob on purpose
                 [[ "$r" == $RUN_DIR_GLOB ]] || continue
                 [ "$r" != "$DATE" ] || continue
                 [ "${r%%-*}" -lt "$cutoff" ] || continue

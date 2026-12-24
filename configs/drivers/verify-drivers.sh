@@ -80,7 +80,7 @@ fi
 echo ""
 echo "--- [4] GPU model ---"
 while IFS= read -r gpu_name; do
-    if echo "$gpu_name" | grep -qi "A5500"; then
+    if grep -qi "A5500" <<< "$gpu_name"; then
         ok "  $gpu_name"
     else
         fail "  Unexpected GPU: $gpu_name"
