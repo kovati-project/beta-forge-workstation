@@ -1,38 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 
-export function useTrainingStatus() {
-  const [status, setStatus] = useState(null);
-  const [error, setError] = useState(null);
-  const intervalRef = useRef(null);
-
-  useEffect(() => {
-    const poll = async () => {
-      try {
-        const response = await fetch('/api/training/status');
-        if (response.ok) {
-          const data = await response.json();
-          setStatus(data);
-          setError(null);
-        }
-      } catch (err) {
-        setError(err.message);
-      }
-    };
-
-    // Initial poll
-    poll();
-
-    // Poll every 5s
-    intervalRef.current = setInterval(poll, 5000);
-
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, []);
-
-  return { status, error };
-}
-
 export function useLogStream(serviceName) {
   const [lines, setLines] = useState([]);
   const [error, setError] = useState(null);

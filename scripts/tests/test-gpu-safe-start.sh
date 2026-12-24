@@ -533,6 +533,24 @@ check "no compose.inference.yml / studio.yml command at all" bash -c '! grep -Eq
 check "label-studio (CPU) still starts"                    up_names '^compose.training.yml\|.*label-studio'
 check "whisper is not created when it does not exist"      bash -c '! positional up | grep -q whisper'
 check "piper still starts"                                 up_names '^compose.voice.yml\|.*piper'
+# #279: systemd ExecStop removes the caddy container; start-all must bring it back.
+touch "$WORK/Caddyfile"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/Caddyfile"
+check "caddy: started when the Caddyfile is deployed"      up_names '^compose.caddy.yml\|'
+check "caddy: started after the loadout manager (ai-loadout exists)" bash -c '
+    awk -F"|" "\$3==\"up\"{print \$2}" "$STUB_COMPOSE_LOG" | grep -n . | grep -E "compose\.(loadout|caddy)\.yml" |
+    awk -F: "{print \$2}" | tr "\n" " " | grep -q "^compose.loadout.yml compose.caddy.yml"'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/no-such-Caddyfile"
+check "caddy: not started before phase 13 deployed the Caddyfile" bash -c '! up_names "^compose.caddy.yml\|"'
+check "caddy: says why"                                    out_has 'Caddy not started: .*no-such-Caddyfile is not deployed'
+check "caddy: missing Caddyfile is not a failure"          rc_is 0
+printf 'CADDY_ENABLED=false\n' >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/Caddyfile"
+check "caddy: CADDY_ENABLED=false is respected"            bash -c '! up_names "^compose.caddy.yml\|"'
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/Caddyfile" STUB_FAIL="up:compose.caddy.yml"
+check "caddy: a failed start is not fatal"                rc_is 0
+check "caddy: a failed start is reported"                  out_has 'Caddy failed to start'
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="whisper" STUB_RUNNING=""
 check "whisper is never started here, even if its container exists (#250)" bash -c '! positional up | grep -q whisper'

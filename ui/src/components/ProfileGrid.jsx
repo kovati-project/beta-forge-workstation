@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
@@ -8,6 +8,10 @@ import './ProfileGrid.css';
 
 export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const { state, startSwitch } = useApp();
+  // The /activate request in flight: blocks a second click before the switch
+  // state arrives (a second request would get a 409).
+  const [activating, setActivating] = useState(null);
+  const activatingRef = useRef(false);   // two clicks in one tick both see old state
   // null = closed, {} = new loadout, profile = editing that custom loadout
   const [editing, setEditing] = useState(null);
   // Stored custom loadouts the server left out because they no longer validate.
@@ -29,9 +33,21 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   };
 
   const handleActivate = async (profileName) => {
-    // For now, skip confirmation and activate directly
-    // In a full implementation, check if confirmation is needed
-    await activateProfile(profileName);
+    if (activatingRef.current) return;
+    // A switch stops the running loadout's services first: say so. With nothing
+    // active there is nothing to lose, so no question.
+    if (state.activeProfile && !window.confirm(
+      `Switch to "${profileName}"? This stops the services of the active loadout "${state.activeProfile}" first.`)) {
+      return;
+    }
+    activatingRef.current = true;
+    setActivating(profileName);
+    try {
+      await activateProfile(profileName);
+    } finally {
+      activatingRef.current = false;
+      setActivating(null);
+    }
   };
 
   const activateProfile = async (profileName) => {
@@ -117,7 +133,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
             onActivate={handleActivate}
             onEdit={setEditing}
             onDelete={handleDelete}
-            switching={state.switching}
+            switching={state.switching || !!activating}
           />
         );
       })}

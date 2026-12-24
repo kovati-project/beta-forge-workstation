@@ -2,19 +2,8 @@ import { useState, useEffect } from 'react';
 import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
+import { KEY_SCOPES as SCOPES } from '../utils/keyScopes';
 import './APIKeysSection.css';
-
-// Enforced by the backend (loadout-manager/api/keys.py ACCESS_FOR_SCOPE, checked
-// by tests/test_keys_api.py): `admin` is a full operator key, every other scope
-// is read-only on the Loadout API (GET only, no admin routes).
-const SCOPES = [
-  { id: 'admin', label: 'Full access (admin: change anything, manage keys)' },
-  { id: 'read-only', label: 'Read-only (view status, never change)' },
-  { id: 'all-inference', label: 'All Inference (read-only on this API)' },
-  { id: 'vllm-4gpu', label: 'vLLM 4-GPU (Qwen3.8-27B) (read-only on this API)' },
-  { id: 'vllm-embed', label: 'vLLM embeddings (read-only on this API)' },
-  { id: 'vllm-pair-a', label: 'vLLM Pair A (read-only on this API)' },
-];
 
 export function APIKeysSection() {
   const [keys, setKeys] = useState([]);
@@ -22,7 +11,7 @@ export function APIKeysSection() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyScope, setNewKeyScope] = useState('all-inference');
+  const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [generatedToken, setGeneratedToken] = useState(null);
   const [copied, setCopied] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -48,7 +37,7 @@ export function APIKeysSection() {
       const result = await createAPIKey(newKeyName, newKeyScope);
       setGeneratedToken(result.key);
       setNewKeyName('');
-      setNewKeyScope('all-inference');
+      setNewKeyScope('read-only');
       await loadKeys();
     } catch (error) {
       alert(`Failed to create key: ${error.message}`);
@@ -189,9 +178,11 @@ export function APIKeysSection() {
       )}
 
       {generatedToken && (
-        <div className="modal-overlay" onClick={() => setGeneratedToken(null)}>
-          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <h2>⚠ Save Your Token</h2>
+        // No close on a backdrop click: the token is shown once, and a stray
+        // click would lose it for good (#269). Close is explicit.
+        <div className="modal-overlay">
+          <div className="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="token-dialog-title">
+            <h2 id="token-dialog-title">⚠ Save Your Token</h2>
             <p className="warning-text">Copy this token now — it will not be shown again.</p>
 
             <div className="token-display">{generatedToken}</div>

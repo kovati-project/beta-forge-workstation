@@ -72,6 +72,12 @@ export function LiveTrainingView({ mode, config, onStop }) {
       await stopTraining();
       onStop?.();
     } catch (error) {
+      // 501: the API cannot stop jobs (none were started through it), so there is
+      // nothing to wait for; leave the view rather than trap the user in it.
+      if (error.status === 501) {
+        onStop?.();
+        return;
+      }
       console.error('Failed to stop training:', error);
       setExportError(`Stop failed: ${error.message}`);
     } finally {
