@@ -3,6 +3,7 @@ import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { useVersion } from '../hooks/useVersion';
 import { NavItem } from './NavItem';
 import { DotStatus } from './DotStatus';
+import { PRODUCT_NAME } from '../utils/productName';
 
 export function Sidebar() {
   const { state } = useApp();
@@ -11,7 +12,7 @@ export function Sidebar() {
   // Tooltip: whatever build info the deploy recorded (GET /api/version).
   const buildInfo = [info?.build, info?.commit].filter((v) => v && v !== 'unknown');
   const buildTitle = buildInfo.length ? buildInfo.join(' · ') : undefined;
-  const productName = import.meta.env.VITE_PRODUCT_NAME || 'Kovati OS';
+  const productName = PRODUCT_NAME;
 
   // Determine uptime display
   const formatUptime = (seconds) => {
@@ -46,7 +47,7 @@ export function Sidebar() {
         </div>
       </div>
 
-      <div className="sidebar-nav">
+      <nav className="sidebar-nav" aria-label="Primary">
         <div className="sidebar-section">
           <div className="sidebar-section-header">CONTROL</div>
           <NavItem to="/dashboard">Dashboard</NavItem>
@@ -71,16 +72,21 @@ export function Sidebar() {
           <NavItem to="/admin">Admin</NavItem>
           <NavItem to="/settings">Settings</NavItem>
         </div>
-      </div>
+      </nav>
 
-      <div className="sidebar-help">
+      <nav className="sidebar-help" aria-label="Help">
         <NavItem to="/help">Help</NavItem>
-      </div>
+      </nav>
 
       <div className="sidebar-footer">
-        <div className="sidebar-footer-item">
-          <DotStatus status="green" />
-          <span>{gpuSummary}</span>
+        {/* Backend reachability from the /status poll: the dot was always green (#287). */}
+        <div
+          className="sidebar-footer-item"
+          aria-live="polite"
+          title={state.statusError ? `Backend unreachable: ${state.statusError}` : undefined}
+        >
+          <DotStatus status={state.statusError ? 'red' : 'green'} />
+          <span>{state.statusError ? 'Backend unreachable' : gpuSummary}</span>
         </div>
         <div className="sidebar-footer-item">
           uptime {formatUptime(metrics?.uptime_seconds)}

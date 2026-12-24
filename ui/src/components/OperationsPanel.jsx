@@ -2,13 +2,16 @@
  * Operations Panel - System Health, Diagnostics & Maintenance
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
+import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
+
+const LOG_ROWS = 50; // log lines the Logs tab asks for and lists (operationsAPI.getLogs limit)
 
 export function OperationsPanel() {
   const [tab, setTab] = useState('health');
@@ -27,33 +30,68 @@ export function OperationsPanel() {
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
 
+  // Answers that arrive after unmount are dropped; so is a log answer for a
+  // service that is no longer the one selected (#287).
+  const mounted = useRef(true);
+  const logServiceRef = useRef(logService);
   useEffect(() => {
-    // Each section loads on its own: one endpoint failing leaves the others showing.
-    const init = async () => {
-      const [he, sv, di, rb, lg] = await Promise.all([
-        settle(operationsAPI.getHealth()),
-        settle(operationsAPI.getServices()),
-        settle(operationsAPI.runDiagnostics()),
-        settle(operationsAPI.getRunbook()),
-        settle(operationsAPI.getLogs()),
-      ]);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-      setHealth(he.value ?? null);
-      setHealthReason(he.reason ?? null);
-      setServices(sv.value?.services || []);
-      setServicesReason(reasonOf(sv));
-      setDiagnostics(di.value ?? null);
-      setDiagnosticsReason(di.reason ?? null);
-      setRunbook(rb.value?.runbook || []);
-      setRunbookReason(rb.reason ?? null);
+  // Load (or reload, with the Refresh button) every section. Each section loads
+  // on its own: one endpoint failing leaves the others showing.
+  const loadAll = useCallback(async () => {
+    const service = logServiceRef.current;
+    const [he, sv, di, rb, lg] = await Promise.all([
+      settle(operationsAPI.getHealth()),
+      settle(operationsAPI.getServices()),
+      settle(operationsAPI.runDiagnostics()),
+      settle(operationsAPI.getRunbook()),
+      settle(operationsAPI.getLogs(service === 'loadout-manager' ? undefined : service)),
+    ]);
+    if (!mounted.current) return;
+
+    setHealth(he.value ?? null);
+    setHealthReason(he.reason ?? null);
+    setServices(sv.value?.services || []);
+    setServicesReason(reasonOf(sv));
+    setDiagnostics(di.value ?? null);
+    setDiagnosticsReason(di.reason ?? null);
+    setRunbook(rb.value?.runbook || []);
+    setRunbookReason(rb.reason ?? null);
+    if (logServiceRef.current === service) {
       setLogs(lg.value?.logs || []);
       setLogsReason(reasonOf(lg));
-      setLoading(false);
-    };
-
-    init();
+    }
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadAll();
+    } finally {
+      if (mounted.current) setRefreshing(false);
+    }
+  };
+
+  // "Run diagnostics" runs them again, then shows the result.
+  const handleRunDiagnostics = async () => {
+    setTab('diagnostics');
+    setActionInProgress('diagnostics');
+    const di = await settle(operationsAPI.runDiagnostics());
+    if (!mounted.current) return;
+    setDiagnostics(di.value ?? null);
+    setDiagnosticsReason(di.reason ?? null);
+    setActionInProgress(null);
+  };
 
   // Run one action; `notice` says what happened, `error` says what went wrong.
   // successMessage returns a string or { tone: 'ok' | 'warn' | 'fail', text, items }.
@@ -76,8 +114,7 @@ export function OperationsPanel() {
   const backup = useBackupRun();
 
   const handleImageUpdate = () => {
-    if (!window.confirm('Pull the latest images and recreate running services whose image changed? '
-      + 'GPU services are not touched.')) return;
+    if (!window.confirm(IMAGE_UPDATE_CONFIRM)) return;
     return runAction(
       'update',
       () => operationsAPI.triggerImageUpdate(),
@@ -108,11 +145,15 @@ export function OperationsPanel() {
 
   const handleLogService = async (service) => {
     setLogService(service);
+    logServiceRef.current = service;
     try {
       const data = await operationsAPI.getLogs(service);
+      // A slower answer for a service picked earlier must not replace this one.
+      if (!mounted.current || logServiceRef.current !== service) return;
       setLogs(data.logs || []);
       setLogsReason(data.available === false ? data.reason : null);
     } catch (err) {
+      if (!mounted.current || logServiceRef.current !== service) return;
       setLogs([]);
       setLogsReason(err.message);
     }
@@ -294,8 +335,12 @@ export function OperationsPanel() {
         <div className="maintenance-card">
           <h3>Diagnostics</h3>
           <p>Run full system diagnostics and health checks.</p>
-          <button className="btn-action" onClick={() => setTab('diagnostics')}>
-            View Results
+          <button
+            className="btn-action"
+            onClick={handleRunDiagnostics}
+            disabled={actionInProgress === 'diagnostics'}
+          >
+            {actionInProgress === 'diagnostics' ? 'Running...' : 'Run Diagnostics'}
           </button>
         </div>
 
@@ -335,13 +380,20 @@ export function OperationsPanel() {
             <span className="col-level">Level</span>
             <span className="col-message">Message</span>
           </div>
-          {logs.slice(0, 50).map((log, idx) => (
+          {logs.slice(0, LOG_ROWS).map((log, idx) => (
             <div key={idx} className={`table-row ${log.level.toLowerCase()}`}>
               <span className="col-time">{log.timestamp ? new Date(log.timestamp).toLocaleString() : '—'}</span>
               <span className="col-level">{log.level}</span>
               <span className="col-message">{log.message}</span>
             </div>
           ))}
+          <div className="logs-count">
+            {/* The API returns at most LOG_ROWS lines (its `total` is what it returned),
+                so a full page means older lines exist that are not shown. */}
+            {logs.length >= LOG_ROWS
+              ? `Showing the last ${LOG_ROWS} lines`
+              : `${logs.length} line${logs.length === 1 ? '' : 's'}`}
+          </div>
         </div>
       )}
     </div>
@@ -362,6 +414,9 @@ export function OperationsPanel() {
     <div className="ops-container">
       <div className="ops-header">
         <h1>Operations & Maintenance</h1>
+        <button className="btn-action btn-refresh" onClick={handleRefresh} disabled={refreshing}>
+          {refreshing ? 'Refreshing...' : 'Refresh'}
+        </button>
         {error && <div className="error-banner">{error}</div>}
         {notice && (
           <div className={`notice-banner${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`}>

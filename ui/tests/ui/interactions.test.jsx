@@ -5,7 +5,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeEventSource } from './setup.js';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
@@ -20,9 +20,11 @@ const button = (container, name) => within(container).getByRole('button', { name
 describe('Monitor tabs', () => {
   it('routes between Overview, Alerts, Logs and Traces and shows the alert count', async () => {
     const { container, api } = await renderPage('/monitor');
-    const tabs = () => within(container).getAllByRole('tab');
+    // Links in a nav with aria-current, not role="tab" (#286): each tab is a route.
+    const tabs = () => within(within(container).getByRole('navigation', { name: 'Monitor sections' })).getAllByRole('link');
     expect(tabs().map((t) => t.textContent)).toEqual(['Overview', 'Alerts3', 'Logs', 'Traces']);
-    const selected = () => tabs().filter((t) => t.getAttribute('aria-selected') === 'true').map((t) => t.textContent);
+    expect(within(container).queryAllByRole('tab')).toEqual([]);
+    const selected = () => tabs().filter((t) => t.getAttribute('aria-current') === 'page').map((t) => t.textContent);
     expect(selected()).toEqual(['Overview']);
     expect(pageText(container)).toMatch(/Resource history/);
 
@@ -55,13 +57,14 @@ describe('Monitor tabs', () => {
 
   it('hides the alert badge when the alerts cannot be read', async () => {
     const { container } = await renderPage('/monitor', { mode: '500' });
-    expect(within(container).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Overview', 'Alerts', 'Logs', 'Traces']);
+    const nav = within(container).getByRole('navigation', { name: 'Monitor sections' });
+    expect(within(nav).getAllByRole('link').map((t) => t.textContent)).toEqual(['Overview', 'Alerts', 'Logs', 'Traces']);
   });
 });
 
 describe('alerts polling', () => {
   it('the page shares the app-wide poll: one /api/alerts request per 30 s interval', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fakePollTimers();
     try {
       const api = createMockApi({});
       await renderPage('/monitor', { api });
@@ -499,8 +502,19 @@ describe('Log viewer', () => {
     await type(filter, 'step (1');
     expect(container.querySelector('.shell')).not.toBeNull();
     expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
-    await type(filter, 'step 1[0-9]');
+    await type(filter, '/step 1[0-9]/');
     expect(pageText(container)).toMatch(/Showing 10 of 20 lines/);
+  });
+
+  it('matches typed text literally; only /.../ is a regular expression (#287)', async () => {
+    const { container, filter } = await open();
+    // Not a regular expression unless written as one: no line contains "step 1[0-9]".
+    await type(filter, 'step 1[0-9]');
+    expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
+    // A catastrophic pattern is taken literally instead of running against every line.
+    await type(filter, '/(a+)+$/');
+    expect(container.querySelector('.shell')).not.toBeNull();
+    expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
   });
 
   it('shows log text as text, never as markup', async () => {
@@ -556,7 +570,7 @@ describe('Stack update', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = createMockApi();
     const { container } = await renderPage('/settings', { api });
-    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update All Services');
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update Images');
     await act(async () => { fireEvent.click(button); });
     await settle(api);
     const banner = container.querySelector('.stack-section .warning-banner');

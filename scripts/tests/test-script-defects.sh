@@ -278,6 +278,7 @@ VLLM_TAG=v0.99.1
 LOADOUT_API_KEY=first
 LOADOUT_API_KEY=second
 WORKSTATION_HOST=kovati.test
+ALERTMANAGER_WEBHOOK_TOKEN=old-alertmanager-token
 '
 fresh_init_repo() {
     rm -rf "$REPO/docker/.env" "$REPO"/docker/.env.bak-* "$REPO/configs/authentik/.env" \
@@ -299,6 +300,7 @@ check "a repeated key keeps its last value, once"            bash -c '[ "$(grep 
 check "generated secrets really are new"                     bash -c '! grep -qx "WEBUI_SECRET_KEY=old-webui-secret" "$0" && ! grep -q "oldlangfusepassword" "$0"' "$REPO/docker/.env"
 check "blank GHCR answers keep the old GHCR credentials"     bash -c 'grep -qx "GHCR_USER=octo" "$0" && grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0"' "$REPO/docker/.env"
 check "WORKSTATION_HOST survives"                            grep -qx 'WORKSTATION_HOST=kovati.test' "$REPO/docker/.env"
+check "ALERTMANAGER_WEBHOOK_TOKEN is new and written once (#330)" bash -c '[ "$(grep -c "^ALERTMANAGER_WEBHOOK_TOKEN=" "$0")" = 1 ] && grep -Eq "^ALERTMANAGER_WEBHOOK_TOKEN=[0-9a-f]{32}$" "$0"' "$REPO/docker/.env"
 check "no key is written twice (GENERATED_KEYS is in step)"  bash -c '[ -z "$(grep -E "^[A-Za-z_][A-Za-z0-9_]*=" "$0" | cut -d= -f1 | sort | uniq -d)" ]' "$REPO/docker/.env"
 check "the new .env is mode 600"                             bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
 check "init.sql was rendered with the new passwords"         bash -c '! grep -q "@[A-Z0-9_]*_PASSWORD@" "$0"' "$REPO/configs/postgres/init.sql"

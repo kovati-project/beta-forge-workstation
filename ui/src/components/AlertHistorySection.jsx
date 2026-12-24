@@ -8,10 +8,14 @@ export function AlertHistorySection() {
   const [alerts, setAlerts] = useState([]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
+  // When the list was read: an alert still firing is shown as firing for this
+  // long. Reading the clock during render made the render impure (#288).
+  const [loadedAt, setLoadedAt] = useState(null);
 
   useEffect(() => {
     const loadAlerts = async () => {
       const data = await getAlertHistory();
+      setLoadedAt(Date.now());
       setAlerts(data.alerts || []);
       setError(data.error || null);
       setLoading(false);
@@ -71,7 +75,7 @@ export function AlertHistorySection() {
             alerts.map((alert, idx) => {
               const color = getSeverityColor(alert.severity);
               const duration =
-                alert.duration || (Date.now() - new Date(alert.fired_at)) / 1000;
+                alert.duration || (loadedAt - new Date(alert.fired_at)) / 1000;
 
               return (
                 <tr key={idx}>

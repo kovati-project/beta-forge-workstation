@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { DotStatus } from './DotStatus';
 import { ServicesNotice } from './ServicesNotice';
+import { statusColor } from '../utils/statusColor';
 import './ServiceHealthGrid.css';
 
 // Service categories for ordering
@@ -34,13 +35,6 @@ const SERVICE_CATEGORIES = {
 // then anything not listed ("other").
 const CATEGORY_ORDER = [...new Set(Object.values(SERVICE_CATEGORIES)), 'other'];
 const categoryRank = (name) => CATEGORY_ORDER.indexOf(SERVICE_CATEGORIES[name] || 'other');
-
-function getServiceStatus(service) {
-  if (!service || !service.status) return 'gray';
-  if (service.status === 'running') return 'green';
-  if (service.status === 'starting' || service.status === 'degraded') return 'amber';
-  return 'red';
-}
 
 export function ServiceHealthGrid() {
   const { state } = useApp();
@@ -78,7 +72,7 @@ export function ServiceHealthGrid() {
             aria-label={`${name}: ${service.status || 'unknown'}. Show in Tools`}
           >
             <div className="service-tile-header">
-              <DotStatus status={getServiceStatus(service)} />
+              <DotStatus status={statusColor(service?.status)} />
               <span className="service-tile-name">{name}</span>
             </div>
             <div className="service-tile-port">
