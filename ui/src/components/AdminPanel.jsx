@@ -199,12 +199,12 @@ export function AdminPanel() {
   };
 
   const handleDeleteKey = async (name) => {
-    if (!window.confirm(`Delete API key "${name}"?`)) return;
+    if (!window.confirm(`Revoke API key "${name}"? Anything using it loses access.`)) return;
     try {
       await adminAPI.deleteKey(name);
       setApiKeys(prev => prev.filter(k => k.name !== name));
     } catch (err) {
-      setError(`Delete key failed: ${err.message}`);
+      setError(`Revoke key failed: ${err.message}`);
     }
   };
 
@@ -442,7 +442,7 @@ export function AdminPanel() {
               <span className="col-created">{k.created || '—'}</span>
               <span className="col-last">{k.last_used || 'Never'}</span>
               <span className="col-actions">
-                <button className="btn-danger-sm" onClick={() => handleDeleteKey(k.name)}>Delete</button>
+                <button className="btn-danger-sm" onClick={() => handleDeleteKey(k.name)}>Revoke</button>
               </span>
             </div>
           ))}

@@ -3,6 +3,7 @@ import { getAuthStatus, getAuthUsers, promoteUser, demoteUser, deleteUser } from
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
 import './AuthSection.css';
+import { getServiceUrl } from '../utils/serviceRegistry';
 
 export function AuthSection({ isAppliance }) {
   const [authStatus, setAuthStatus] = useState(null);
@@ -58,6 +59,10 @@ export function AuthSection({ isAppliance }) {
     }
   };
 
+  // Where Authentik is served for this browser, not localhost:9080 on the
+  // viewer's own machine (#288).
+  const authentikUrl = getServiceUrl('authentik');
+
   if (loading) {
     return <div className="auth-section loading">Loading auth config...</div>;
   }
@@ -73,9 +78,11 @@ export function AuthSection({ isAppliance }) {
             <DotStatus status={authStatus?.running ? 'green' : 'red'} />
             {authStatus?.running ? 'running' : 'stopped'} :
             {authStatus?.port || '9080'}
-            <a href="http://localhost:9080" target="_blank" rel="noopener noreferrer" className="open-link">
-              Open ↗
-            </a>
+            {authentikUrl && (
+              <a href={authentikUrl} target="_blank" rel="noopener noreferrer" className="open-link">
+                Open ↗
+              </a>
+            )}
           </span>
         </div>
       )}
@@ -92,8 +99,8 @@ export function AuthSection({ isAppliance }) {
       <div className="users-section">
         <div className="users-header">
           <span className="header-label">Users</span>
-          {!isAppliance && (
-            <a href="http://localhost:9080" target="_blank" rel="noopener noreferrer" className="add-user-btn">
+          {!isAppliance && authentikUrl && (
+            <a href={authentikUrl} target="_blank" rel="noopener noreferrer" className="add-user-btn">
               + Add User
             </a>
           )}

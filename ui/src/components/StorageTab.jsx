@@ -178,22 +178,19 @@ export function StorageTab() {
     detailName = detailParam.slice(sep + 1);
   }
 
+  // Once, while `loading` is still its initial true.
   useEffect(() => {
-    loadAll();
-  }, []);
-
-  const loadAll = async () => {
-    setLoading(true);
-    const [summary, history, cfg] = await Promise.all([
+    Promise.all([
       settle(getStorageSummary()), settle(getBackupHistory()), getBackupConfig(),
-    ]);
-    setData(summary.value ?? null);
-    setSummaryError(reasonOf(summary));
-    setBackups(history.value?.backups ?? []);
-    setHistoryError(reasonOf(history));
-    setBackupConfig(cfg);
-    setLoading(false);
-  };
+    ]).then(([summary, history, cfg]) => {
+      setData(summary.value ?? null);
+      setSummaryError(reasonOf(summary));
+      setBackups(history.value?.backups ?? []);
+      setHistoryError(reasonOf(history));
+      setBackupConfig(cfg);
+      setLoading(false);
+    });
+  }, []);
 
   // After a run: the history only, so the page does not blank out to "Loading".
   const reloadHistory = async () => {
