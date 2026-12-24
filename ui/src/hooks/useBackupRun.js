@@ -1,0 +1,52 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getBackupJob, runBackup } from '../utils/backupRun.js';
+
+export const BACKUP_CONFIRM = 'Run a backup now? It backs up volumes, service data, databases '
+  + 'and configs to the backup destination and can take several minutes.';
+
+// The state behind every "Run Backup" button: asks first, streams the run's log,
+// and keeps the log and its result ({ tone, text, items }) after it ends. If a
+// backup is already running on the server when the page opens, it follows that
+// one. `onFinished` runs after each run ends (to reload the history).
+export function useBackupRun({ onFinished } = {}) {
+  const [running, setRunning] = useState(false);
+  const [lines, setLines] = useState([]);
+  const [notice, setNotice] = useState(null);
+  const finished = useRef(onFinished);
+  useEffect(() => { finished.current = onFinished; }, [onFinished]);
+  const busy = useRef(false);
+  const alive = useRef(true);
+
+  const go = useCallback(async (attach) => {
+    if (busy.current) return;
+    busy.current = true;
+    setRunning(true);
+    setLines([]);
+    setNotice(null);
+    const result = await runBackup({
+      attach,
+      onLine: (line) => { if (alive.current) setLines((prev) => [...prev, line]); },
+    });
+    busy.current = false;
+    if (!alive.current) return;
+    setNotice(result.notice);
+    setRunning(false);
+    if (finished.current) await finished.current(result);
+  }, []);
+
+  const start = useCallback(() => {
+    if (busy.current) return;
+    if (!window.confirm(BACKUP_CONFIRM)) return;
+    go(false);
+  }, [go]);
+
+  useEffect(() => {
+    alive.current = true;
+    getBackupJob().then((job) => {
+      if (alive.current && job?.status === 'running') go(true);
+    });
+    return () => { alive.current = false; };
+  }, [go]);
+
+  return { running, lines, notice, start };
+}

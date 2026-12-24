@@ -169,8 +169,17 @@ class Launcher:
                 # Always, also after a clean exit: kill every sandbox-uid process
                 # (the snippet's process group and anything that escaped it) and
                 # wipe the scratch areas.
-                await loop.sock_sendall(self.sock, json.dumps({"op": "sweep", "id": rid}).encode())
-                sweep = await asyncio.wait_for(swept, LAUNCHER_REPLY_TIMEOUT)
+                try:
+                    await loop.sock_sendall(self.sock, json.dumps({"op": "sweep", "id": rid}).encode())
+                    sweep = await asyncio.wait_for(swept, LAUNCHER_REPLY_TIMEOUT)
+                except BaseException as e:
+                    # The sweep was not confirmed (no reply in time, the socket
+                    # failed, or this call was cancelled while waiting): the
+                    # sandbox may be dirty, and releasing the lock would let the
+                    # next run start in it. Exit now; the container restarts.
+                    print(f"sweep not confirmed ({type(e).__name__}); exiting",
+                          file=sys.stderr, flush=True)
+                    os._exit(1)
                 self.waiters.pop(("exit", rid), None)
                 self.waiters.pop(("started", rid), None)
 

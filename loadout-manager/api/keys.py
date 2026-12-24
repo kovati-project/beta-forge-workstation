@@ -3,20 +3,22 @@
 Keys are shown once, at generation. Only a SHA-256 hash and a short display
 prefix are stored, in a JSON file under the persisted /data/loadout-manager
 mount (mode 0600, written atomically). Older stores holding the raw key are
-upgraded to hashes the first time they are read.
+upgraded to hashes, and retired scope labels to ``read-only``, the first time
+they are read.
 
 verify_api_key() checks a presented key and records its use. api/access.py
 calls it when LOADOUT_REQUIRE_AUTH is on (#102).
 
 A key carries a ``scope`` (the UI's API Keys page sends one) and the scope is
 enforced by api/access.py: ``admin`` (or no scope, which is what every key
-created before scopes existed has) is a full operator credential; every other
-scope is read-only on the Loadout API, see ACCESS_FOR_SCOPE below.
+created before scopes existed has) is a full operator credential;
+``read-only`` can only read the Loadout API.
 POST /keys/bootstrap creates the first key when none exist and the caller is on
 loopback (FR-02), so turning enforcement on never requires an existing
 credential.
 """
 
+import copy
 import hashlib
 import hmac
 import ipaddress
@@ -32,6 +34,8 @@ from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+
+from .filecache import FileCache
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -51,19 +55,18 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 #              before scopes were enforced have none, so they keep working.
 #   read-only  GET/HEAD on non-admin routes only. Any write, and every admin
 #              route (even a GET, e.g. /api/secrets), is refused with 403.
-# The four inference scopes are the labels the UI's API Keys page offers. They
-# name an inference target, not a management right, so on this API they are
-# read-only: a key handed to an application that talks to a model must not be
-# able to stop the GPU stack, mint keys or delete files. (The model servers
-# themselves do not look at these labels.)
+# Scopes say nothing about the model servers: vLLM and friends take no keys.
 ACCESS_ADMIN = "admin"
 ACCESS_READ_ONLY = "read-only"
-INFERENCE_SCOPES = ("all-inference", "vllm-4gpu", "vllm-embed", "vllm-pair-a")
 ACCESS_FOR_SCOPE = {
     ACCESS_ADMIN: ACCESS_ADMIN,
     ACCESS_READ_ONLY: ACCESS_READ_ONLY,
-    **{scope: ACCESS_READ_ONLY for scope in INFERENCE_SCOPES},
 }
+# Labels the UI offered until #214. They named an inference target but only ever
+# meant read-only here. Stored keys carrying one are rewritten on load, and a
+# create request naming one still works and gets a read-only key: the same
+# access as before, so existing scripts neither break nor gain anything.
+RETIRED_SCOPES = ("all-inference", "vllm-4gpu", "vllm-embed", "vllm-pair-a")
 
 
 def access_for_scope(scope: Optional[str]) -> str:
@@ -106,24 +109,41 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+_store_cache = FileCache()
+
+
+def _read_store_file(path: str):
+    with open(path, "r") as f:
+        return json.load(f)
+
+
 def _load_keys() -> Dict:
     """Read the store, upgrading legacy entries. The caller holds _STORE_LOCK."""
     if not os.path.exists(KEYS_FILE):
         return {}
+    path = KEYS_FILE
     try:
-        with open(KEYS_FILE, "r") as f:
-            store = json.load(f)
-    except (json.JSONDecodeError, OSError):
+        # Parsed again only when the file changes: every API-key request reads
+        # the store (#274). A copy, because callers update last_used in it.
+        store = copy.deepcopy(_store_cache.get([path], lambda: _read_store_file(path)))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return {}
     if not isinstance(store, dict):
         return {}
-    # Upgrade entries written by the old version, which stored the raw key.
+    # Upgrade entries written by old versions: a stored raw key, or a retired
+    # scope label (kept as former_scope, so the operator's intent is not lost).
     upgraded = False
     for meta in store.values():
-        if isinstance(meta, dict) and "key" in meta:
+        if not isinstance(meta, dict):
+            continue
+        if "key" in meta:
             raw = meta.pop("key") or ""
             meta.setdefault("hash", _hash(raw))
             meta.setdefault("prefix", raw[:DISPLAY_PREFIX_LEN])
+            upgraded = True
+        if meta.get("scope") in RETIRED_SCOPES:
+            meta["former_scope"] = meta["scope"]
+            meta["scope"] = ACCESS_READ_ONLY
             upgraded = True
     if upgraded:
         try:
@@ -234,9 +254,13 @@ def _validate_name(name: str) -> None:
 
 
 def _validate_scope(scope: Optional[str]) -> Optional[str]:
-    """None (full access) or one of ACCESS_FOR_SCOPE. Unknown labels are refused:
-    a typo must not silently produce an admin key, or a key that can do nothing."""
+    """None (full access) or one of ACCESS_FOR_SCOPE; a retired label becomes
+    read-only. Unknown labels are refused: a typo must not silently produce an
+    admin key, or a key that can do nothing."""
     scope = (scope or "").strip() or None
+    if scope in RETIRED_SCOPES:
+        logger.warning("API key scope %r is retired; creating a read-only key instead", scope)
+        return ACCESS_READ_ONLY
     if scope is not None and scope not in ACCESS_FOR_SCOPE:
         raise HTTPException(
             status_code=400,
