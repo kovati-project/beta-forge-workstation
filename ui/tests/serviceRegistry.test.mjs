@@ -23,6 +23,10 @@ const CADDY = {
   'openhands': 'https://openhands.ai.local/',
   'langfuse': 'https://langfuse.ai.local/',
   'authentik': 'https://auth.ai.local/',
+  'comfyui': 'https://comfyui.ai.local/',
+  'invokeai': 'https://invokeai.ai.local/',
+  'kohya': 'https://kohya.ai.local/',
+  'unsloth': 'https://unsloth.ai.local/',
 };
 
 test('apps served by Caddy open at their Caddy URL', () => {
@@ -43,7 +47,7 @@ test('Caddy URLs do not depend on the page host', () => {
     assert.equal(getServiceUrl('dify'), 'https://dify.ai.local/');
     assert.equal(getServiceUrl('n8n'), 'https://ai.local/n8n/');
     // services Caddy does not serve still use the host the dashboard was opened on
-    assert.equal(getServiceUrl('comfyui'), 'http://192.168.1.102:8188');
+    assert.equal(getServiceUrl('whisper-stt'), 'http://192.168.1.102:9099');
     assert.equal(getServiceUrl('no-such-service'), null);
   } finally {
     delete globalThis.window;
@@ -57,5 +61,13 @@ test('every service in a group that has a link, has a well-formed one', () => {
       if (url === undefined) continue;   // no web page (exporters, MCP servers)
       assert.match(url, /^https?:\/\/(\{host\}(:\d+)?|[a-z.]+\.local)(\/|$)/, name);
     }
+  }
+});
+
+// Loopback-only since #257 and not served by Caddy: no link (ServiceCard hides "Open").
+test('loopback-only services have no Open link', () => {
+  for (const name of ['rembg', 'piper-tts', 'searxng', 'qdrant', 'postgres']) {
+    assert.equal(SERVICE_URLS[name], undefined, name);
+    assert.equal(getServiceUrl(name), null, name);
   }
 });

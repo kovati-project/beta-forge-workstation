@@ -119,30 +119,9 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
 # admitted by the gates), and then with the switch slot held so a switch cannot
 # run underneath it. Anything else is refused and pointed at /activate.
 #
-# One exception: services in VRAM_GATED_SERVICES (whisper-stt) belong to no
-# profile and are controlled here directly. Stop is always allowed (it only
-# frees VRAM); start is allowed when NVML shows room for the service's
-# footprint on its GPU(s), checked with the switch slot held.
-
-def _env_gb(name: str, default: float) -> float:
-    raw = os.getenv(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        value = -1.0
-    if value <= 0:
-        logger.warning("Ignoring invalid %s=%r; using %g", name, raw, default)
-        return default
-    return value
-
-
-# UI service name -> GiB of VRAM it needs free on each of its GPUs
-# (config.GPU_ASSIGNMENT) to be started. whisper-stt: faster-whisper large-v3 at
-# int8_float16 is ~1.6 GB plus working memory (compose.voice.yml); 2 GB is an
-# estimate, not a measurement. Override with WHISPER_VRAM_GB.
-VRAM_GATED_SERVICES: Dict[str, float] = {"whisper-stt": _env_gb("WHISPER_VRAM_GB", 2.0)}
+# whisper-stt is no exception (#250): it uses GPU memory, so it is a member of
+# the loadouts that include it (profiles.yaml) and is gated like the vLLM
+# services. In a loadout without it, a start is refused with the loadout list.
 
 _compose_gpu_cache: tuple = (None, frozenset())
 
@@ -213,7 +192,8 @@ def _gpu_gate(name: str):
     try:
         profiles = lm.load_profiles()
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Cannot read profiles.yaml: {e}")
+        logger.error("Cannot read profiles.yaml: %s", e)
+        raise HTTPException(status_code=503, detail="Cannot read profiles.yaml; see the loadout-manager log")
     svc = _compose_service(name)
     gpu = _gpu_services(profiles)
     if svc not in gpu and name not in gpu:
@@ -232,53 +212,6 @@ def _gpu_gate(name: str):
                     + f". {hint}."))
     if not lm._claim_switch():
         raise HTTPException(status_code=409, detail="Profile switch in progress")
-    return lm
-
-
-def _vram_refusal(name: str, telemetry: Dict) -> Optional[str]:
-    """Why ``name`` cannot start for lack of VRAM, or None. Fails closed: GPUs
-    that cannot be read are a refusal, not a pass."""
-    need = VRAM_GATED_SERVICES[name]
-    wanted = sorted(GPU_ASSIGNMENT.get(name, []))
-    if not telemetry.get("available"):
-        return (f"Cannot verify VRAM for {name}: GPU telemetry unavailable "
-                f"({telemetry.get('error')})")
-    by_index = {g["index"]: g for g in telemetry["gpus"]}
-    missing = [i for i in wanted if i not in by_index]
-    if missing:
-        return f"GPU(s) {missing} used by {name} are not visible"
-    short = [(i, by_index[i]["vram_free_gb"]) for i in wanted
-             if by_index[i]["vram_free_gb"] < need]
-    if short:
-        detail = ", ".join(f"GPU{i} {free:.1f}GB free" for i, free in short)
-        return (f"Insufficient VRAM for {name}: {detail}, {need:g}GB needed. "
-                f"The active loadout leaves no room; switch to a smaller one "
-                f"(POST /activate/<profile>) or stop it first")
-    return None
-
-
-async def _vram_gate(name: str):
-    """Start gate for a VRAM_GATED_SERVICES member. Claims the switch slot (a
-    switch cannot run underneath the start, nor start while one runs), then
-    refuses with 409 unless the GPU has room. Returns the main module for
-    _release_gate. An already-running container passes: it holds its VRAM
-    already, so free memory says nothing about it."""
-    lm = _loadout_main()
-    if lm is None:
-        raise HTTPException(status_code=503, detail="Loadout state unavailable; cannot verify GPU safety")
-    if not lm._claim_switch():
-        raise HTTPException(status_code=409, detail="Profile switch in progress")
-    try:
-        existing = _sdk_find(SERVICE_MAP[name])
-        if existing is not None and existing.status == "running":
-            return lm
-        telemetry = await asyncio.to_thread(lm.get_gpu_telemetry)
-        reason = _vram_refusal(name, telemetry)
-        if reason:
-            raise HTTPException(status_code=409, detail=reason)
-    except BaseException:
-        _release_gate(lm)
-        raise
     return lm
 
 
@@ -334,6 +267,37 @@ def _get_uptime(container) -> int:
         return 0
 
 
+# A running container is not proof the service works: whisper-stt's own
+# /health does not load a model, so it stays "healthy" while every
+# transcription fails (#246). A functional probe turns running into degraded.
+# A container younger than this may still be loading, so it is not degraded yet.
+_PROBE_GRACE_SECONDS = 30
+
+
+async def _functional_status(name: str, status: str, uptime: int):
+    """(status, detail): "running" becomes "degraded" when the service's
+    functional probe fails. Stopped and other states pass through untouched."""
+    if name != "whisper-stt" or status != "running":
+        return status, None
+    try:
+        from . import voice
+    except ImportError:
+        import api.voice as voice
+    # Whisper that is not part of the active loadout (a leftover container) is
+    # not a fault: never probed, never degraded (#250). Fails open (None) when
+    # the loadout state cannot be read, and while a switch is in progress.
+    if voice.whisper_unavailable_reason():
+        return status, None
+    try:
+        ok, detail = await voice.probe_whisper()
+    except Exception as e:  # a probe bug must not break the service list
+        logger.warning("whisper probe error: %s", e)
+        return status, None
+    if ok is False and uptime >= _PROBE_GRACE_SECONDS:
+        return "degraded", detail
+    return status, None
+
+
 @router.get("/services")
 async def list_services() -> Dict:
     """List all managed services with their status."""
@@ -352,11 +316,16 @@ async def list_services() -> Dict:
         container = by_name.get(docker_name)
         raw_status = container.status if container else "exited"
 
+        status = _status_map.get(raw_status, raw_status)
+        uptime = _get_uptime(container) if container else 0
+        status, detail = await _functional_status(svc_name, status, uptime)
+
         result[svc_name] = {
-            "status": _status_map.get(raw_status, raw_status),
+            "status": status,
+            "status_detail": detail,
             "port": PORT_MAP.get(svc_name),
             "image": container.attrs.get("Config", {}).get("Image") if container else None,
-            "uptime_seconds": _get_uptime(container) if container else 0,
+            "uptime_seconds": uptime,
             "compose_file": COMPOSE_FILES.get(svc_name),
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
         }
@@ -373,13 +342,17 @@ async def get_service(name: str) -> Dict:
     container = _get_container(name)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
+    uptime = _get_uptime(container)
+    status, detail = await _functional_status(
+        name, _status_map.get(container.status, container.status), uptime)
     return {
         "name": name,
-        "status": _status_map.get(container.status, container.status),
+        "status": status,
+        "status_detail": detail,
         "port": PORT_MAP.get(name),
         "image": container.attrs.get("Config", {}).get("Image"),
         "image_id": container.image.id,
-        "uptime_seconds": _get_uptime(container),
+        "uptime_seconds": uptime,
         "compose_file": COMPOSE_FILES.get(name),
         "gpus": GPU_ASSIGNMENT.get(name, []),
     }
@@ -396,13 +369,12 @@ def _sdk_find(docker_name: str):
 async def start_service(name: str) -> Dict:
     """Start a service via Docker SDK (fast, no path-resolution issues).
     Falls back to docker compose only when the container doesn't exist yet.
-    GPU services are refused unless they belong to the active profile
-    (whisper-stt: unless its GPU has room)."""
+    GPU services are refused unless they belong to the active profile."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = await _vram_gate(name) if name in VRAM_GATED_SERVICES else _gpu_gate(name)
+    gate = _gpu_gate(name)
     try:
         return await _start(name)
     finally:
@@ -451,9 +423,11 @@ async def _start(name: str) -> Dict:
         except HTTPException:
             raise
         except docker.errors.APIError as e:
-            raise HTTPException(status_code=500, detail=e.explanation or str(e))
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            logger.error("Starting %s failed: %s", name, e.explanation or e)
+            raise HTTPException(status_code=500, detail=f"Docker could not start {name}; see the loadout-manager log")
+        except Exception:
+            logger.exception("Starting %s failed", name)
+            raise HTTPException(status_code=500, detail=f"Could not start {name}; see the loadout-manager log")
 
     # Container has never been created — fall back to compose to create + start it.
     compose_file = COMPOSE_FILES.get(name)
@@ -477,19 +451,21 @@ async def _start(name: str) -> Dict:
             pass
 
     if rc != 0:
-        raise HTTPException(status_code=500, detail=output.strip() or f"docker compose up failed (exit {rc})")
+        logger.error("docker compose up %s failed (exit %s): %s", svc, rc, output.strip())
+        raise HTTPException(status_code=500, detail=f"docker compose up failed for {name} (exit {rc}); "
+                                                    "see the loadout-manager log")
     return {"status": "starting", "service": name}
 
 
 @router.post("/services/{name}/stop")
 async def stop_service(name: str) -> Dict:
     """Stop a service via Docker SDK. GPU services are refused unless they
-    belong to the active profile; whisper-stt is always stoppable."""
+    belong to the active profile."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = None if name in VRAM_GATED_SERVICES else _gpu_gate(name)
+    gate = _gpu_gate(name)
     try:
         return await _stop(name)
     finally:
@@ -506,9 +482,11 @@ async def _stop(name: str) -> Dict:
         await asyncio.to_thread(container.stop, timeout=10)
         return {"status": "stopping", "service": name}
     except docker.errors.APIError as e:
-        raise HTTPException(status_code=500, detail=e.explanation or str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("Stopping %s failed: %s", name, e.explanation or e)
+        raise HTTPException(status_code=500, detail=f"Docker could not stop {name}; see the loadout-manager log")
+    except Exception:
+        logger.exception("Stopping %s failed", name)
+        raise HTTPException(status_code=500, detail=f"Could not stop {name}; see the loadout-manager log")
 
 
 # Upper bound for ?n= (the UI's "Max"). Larger values are rejected with 400, not
@@ -532,8 +510,9 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
         # Blocking Docker SDK call: keep it off the event loop.
         raw = await asyncio.to_thread(lambda: container.logs(tail=n, timestamps=True))
         logs = raw.decode('utf-8', errors='ignore')
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Reading logs of %s failed", name)
+        raise HTTPException(status_code=500, detail=f"Could not read the logs of {name}; see the loadout-manager log")
     if download:
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse(

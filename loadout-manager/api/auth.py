@@ -7,10 +7,13 @@ Authentik superuser group (is_superuser), which is how Authentik itself grants
 admin rights.
 """
 
+import logging
 import os
 from typing import Dict, List
 import httpx
 from fastapi import APIRouter, HTTPException
+
+logger = logging.getLogger(__name__)
 
 try:
     from config import AUTHENTIK_URL, PORT_MAP
@@ -83,7 +86,8 @@ async def get_auth_users() -> Dict:
     except HTTPException as e:
         return _unavailable(str(e.detail))
     except Exception as e:
-        return _unavailable(f"Authentik is unreachable: {e or type(e).__name__}")
+        logger.error("Authentik is unreachable: %s", e or type(e).__name__)
+        return _unavailable("Authentik is unreachable")
     return {"available": True, "users": [_user_row(u) for u in users], "count": len(users)}
 
 
@@ -144,7 +148,9 @@ async def _guard_last_admin(client: httpx.AsyncClient, pk: int, groups: List[Dic
 
 
 def _unreachable(e: Exception) -> HTTPException:
-    return HTTPException(status_code=502, detail=f"Authentik is unreachable: {e or type(e).__name__}")
+    # The exception text names the internal Authentik URL; it goes to the log only.
+    logger.error("Authentik is unreachable: %s", e or type(e).__name__, exc_info=e)
+    return HTTPException(status_code=502, detail="Authentik is unreachable; see the loadout-manager log")
 
 
 @router.post("/auth/users/{user_id}/promote")

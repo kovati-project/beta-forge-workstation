@@ -12,7 +12,7 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "9091:9090"
+      - "127.0.0.1:9091:9090"
     # Every scrape target, loadout-manager included, is reached by container
     # name on ai-workstation (configs/prometheus/prometheus.yml), so prometheus
     # needs no host.docker.internal mapping.
@@ -78,7 +78,7 @@ services:
     # no no-new-privileges/cap_drop (#68): DCGM needs CAP_SYS_ADMIN and the
     # NVIDIA runtime hooks; accepted root exception (#43).
     ports:
-      - "9400:9400"
+      - "127.0.0.1:9400:9400"
     cap_add:
       - SYS_ADMIN
     deploy:
@@ -113,7 +113,7 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "9100:9100"
+      - "127.0.0.1:9100:9100"
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
@@ -140,7 +140,7 @@ services:
     # no no-new-privileges/cap_drop (#68): runs privileged to read host and
     # container metrics; accepted root exception (#43).
     ports:
-      - "8989:8080"
+      - "127.0.0.1:8989:8080"
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
@@ -164,7 +164,7 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "9093:9093"
+      - "127.0.0.1:9093:9093"
     volumes:
       # The directory, read-only, not the single file: loadout-manager replaces
       # alertmanager.yml by rename (PATCH /api/operations/alert-routing), and a

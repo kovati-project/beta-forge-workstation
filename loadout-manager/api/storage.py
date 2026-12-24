@@ -1,5 +1,6 @@
 """Storage and data management API endpoints."""
 
+import logging
 import os
 import shutil
 from datetime import datetime
@@ -13,6 +14,8 @@ except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 from .envfile import read_env
 from . import services as services_api
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -335,7 +338,8 @@ async def get_storage_detail(type: str, name: str) -> Dict:
                 "meta": {"object_count": len(items)},
             }
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            logger.exception("MinIO error listing bucket %s", name)
+            raise HTTPException(status_code=500, detail="MinIO request failed")
 
     elif type == "qdrant":
         try:
@@ -358,7 +362,8 @@ async def get_storage_detail(type: str, name: str) -> Dict:
                     },
                 }
         except Exception as e:
-            raise HTTPException(status_code=503, detail=f"Qdrant unavailable: {e}")
+            logger.error("Qdrant unavailable for collection %s: %s", name, e)
+            raise HTTPException(status_code=503, detail="Qdrant unavailable")
 
     elif type == "postgres":
         if not _have_psycopg2:
@@ -392,7 +397,8 @@ async def get_storage_detail(type: str, name: str) -> Dict:
                 "meta": {"table_count": len(items)},
             }
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            logger.exception("Postgres error listing database %s", name)
+            raise HTTPException(status_code=500, detail="Postgres request failed")
 
     elif type == "filesystem":
         dir_path = _under_data(name)
@@ -453,7 +459,8 @@ async def list_buckets() -> Dict:
             })
         return {"buckets": result}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("MinIO error listing buckets")
+        raise HTTPException(status_code=500, detail="MinIO request failed")
 
 
 @router.get("/storage/list")

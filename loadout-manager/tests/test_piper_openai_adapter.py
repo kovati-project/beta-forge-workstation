@@ -209,18 +209,20 @@ def test_open_webui_audio_points_at_voice_services():
     adapter = voice["piper-openai"]
     assert _env(adapter)["PORT"] == "8000"
     assert _env(adapter)["PIPER_HOST"] == "piper" and _env(adapter)["PIPER_PORT"] == "10200"
-    assert "5000:8000" in adapter["ports"]
+    assert "127.0.0.1:5000:8000" in adapter["ports"]   # loopback only (#213)
     assert any(v.endswith("/app/piper_openai.py:ro") and v.startswith("./piper-openai/")
                for v in adapter["volumes"])
 
     assert webui["AUDIO_STT_ENGINE"] == "openai"
     assert webui["AUDIO_STT_OPENAI_API_BASE_URL"] == "http://whisper:8000/v1"
     assert webui["AUDIO_STT_MODEL"] == "whisper-1"
-    assert "9099:8000" in voice["whisper"]["ports"]
+    # whisper is a loadout member (#250): it lives in compose.inference.yml
+    assert "whisper" not in voice
+    assert "9099:8000" in _compose("compose.inference.yml")["services"]["whisper"]["ports"]
 
 
 def test_whisper_model_has_one_source_of_truth():
-    whisper = _env(_compose("compose.voice.yml")["services"]["whisper"])
+    whisper = _env(_compose("compose.inference.yml")["services"]["whisper"])
     assert whisper["WHISPER__MODEL"] == "${WHISPER_MODEL:-Systran/faster-whisper-large-v3}"
     # single-underscore names are ignored by faster-whisper-server
     assert not any(k.startswith("WHISPER_") and not k.startswith("WHISPER__") for k in whisper)

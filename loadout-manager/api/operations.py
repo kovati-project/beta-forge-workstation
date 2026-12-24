@@ -7,12 +7,15 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+import logging
 import asyncio
 import httpx
 import re
 import shutil
 import os
 import tempfile
+
+logger = logging.getLogger(__name__)
 
 try:
     import yaml
@@ -202,7 +205,8 @@ async def restart_service(
     try:
         before = runtime.service_status(entry, await runtime.container_states())
     except runtime.DockerUnavailable as e:
-        raise HTTPException(status_code=503, detail=str(e))
+        logger.error("Docker unavailable: %s", e)
+        raise HTTPException(status_code=503, detail="Docker not available")
     if before["status"] == runtime.NOT_DEPLOYED:
         raise HTTPException(status_code=409,
                             detail=f"{label} has no container on this host (not deployed); "
@@ -225,8 +229,9 @@ async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
     async with _restart_lock:
         rc, out = await secrets_api._run(argv)
     if rc != 0:
+        logger.error("Recreating %s failed (exit %s): %s", label, rc, out[-500:])
         raise HTTPException(status_code=502,
-                            detail=f"Recreating {label} failed (exit {rc}): {out[-500:]}")
+                            detail=f"Recreating {label} failed (exit {rc}); see the loadout-manager log")
     try:
         after = runtime.service_status(entry, await runtime.container_states())["status"]
     except runtime.DockerUnavailable:
@@ -493,7 +498,8 @@ async def get_alert_routing():
             "inhibit_rules": config.get("inhibit_rules", []),
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to read config: {e}")
+        logger.exception("Failed to read the Alertmanager config")
+        raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")
 
 
 def _validate_alertmanager_config(config: Any) -> List[str]:
@@ -610,7 +616,8 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
                 original = f.read()
             config = yaml.safe_load(original) or {}
         except (OSError, yaml.YAMLError) as e:
-            raise HTTPException(status_code=500, detail=f"Failed to read current config: {e}")
+            logger.exception("Failed to read the Alertmanager config")
+            raise HTTPException(status_code=500, detail="Failed to read the current Alertmanager config; see the loadout-manager log")
         if not isinstance(config, dict):
             raise HTTPException(status_code=500, detail="Current config is not a YAML mapping")
 
@@ -633,7 +640,8 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)
         except OSError as e:
-            raise HTTPException(status_code=500, detail=f"Failed to write config: {e}")
+            logger.exception("Failed to write the Alertmanager config")
+            raise HTTPException(status_code=500, detail="Failed to write the Alertmanager config; see the loadout-manager log")
 
         failure = None
         try:
@@ -642,14 +650,17 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
             if not 200 <= resp.status_code < 300:
                 failure = f"Alertmanager rejected the reload (HTTP {resp.status_code}): {(resp.text or '')[:300]}"
         except Exception as e:
-            failure = f"Alertmanager could not be reloaded: {e or type(e).__name__}"
+            logger.error("Alertmanager reload failed: %s", e or type(e).__name__)
+            failure = "Alertmanager could not be reloaded (unreachable)"
 
         if failure:
             try:
                 _write_atomic(ALERTMANAGER_CONFIG, original)
                 restored = "the previous config was restored"
             except OSError as e:
-                restored = f"restoring the previous config ALSO failed ({e}); check {ALERTMANAGER_CONFIG}"
+                logger.error("Restoring the Alertmanager config failed: %s", e)
+                restored = (f"restoring the previous config ALSO failed ({e.strerror or type(e).__name__}); "
+                            f"check {ALERTMANAGER_CONFIG}")
             raise HTTPException(status_code=502, detail=f"{failure}; {restored}")
 
         return {"status": "updated", "reload_status": resp.status_code, "config_path": ALERTMANAGER_CONFIG}

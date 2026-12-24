@@ -95,7 +95,8 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     try:
         set_env_values(secrets_api.ENV_FILE, {key: body.value})
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"Failed to update .env: {e}")
+        logger.exception("Failed to update .env for %s", key)
+        raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
 
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
     services = await _recreate_services(affects) if affects else []
