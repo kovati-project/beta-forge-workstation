@@ -58,6 +58,8 @@ LOOPBACK_ONLY = {
                                "cadvisor": "8989", "alertmanager": "9093"},
     "compose.voice.yml": {"piper-openai": "5000"},
     "compose.webui.yml": {"searxng": "8080"},
+    # #329: Caddy (dify.ai.local, Authentik) and dify-web reach it by container name
+    "compose.agentic.yml": {"dify-api": "5001"},
 }
 # Deliberately on all interfaces: LAN clients use them directly (docs/security/access-model.md).
 LAN_PORTS = {"8000", "8001", "8002", "8003", "8004", "8005", "8014", "8015", "9099"}
