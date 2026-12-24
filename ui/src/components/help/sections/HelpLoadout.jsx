@@ -24,18 +24,18 @@ export function HelpLoadout() {
       <Panel title="What is a Loadout?">
         <div className="help-body">
           <p>Each loadout defines which GPUs are assigned to which stack (vLLM, Kohya, ComfyUI, etc.) and which Docker Compose services are started. Only one loadout is active at a time.</p>
-          <p>Switching a loadout stops the services in the current profile and starts the services defined in the new one. This takes 30–120 seconds depending on which containers need to start.</p>
+          <p>Switching a loadout stops the services in the current loadout and starts the services defined in the new one. This takes 30–120 seconds depending on which containers need to start.</p>
           <div className="help-warn">
             <strong>Warning:</strong> Switching a loadout while a model is actively serving requests or a training job is running will interrupt those jobs. Finish or stop any active work before switching.
           </div>
         </div>
       </Panel>
 
-      <Panel title="Available Profiles">
+      <Panel title="Available Loadouts">
         <table className="help-table">
           <thead>
             <tr>
-              <th>Profile</th>
+              <th>Loadout</th>
               <th>GPUs</th>
               <th>VRAM</th>
               <th>Best for</th>
@@ -54,7 +54,7 @@ export function HelpLoadout() {
         </table>
       </Panel>
 
-      <Panel title="How to Switch Profiles">
+      <Panel title="How to Switch Loadouts">
         <ol className="help-steps">
           <li className="help-step">
             <span className="help-step-number">1</span>
@@ -66,7 +66,7 @@ export function HelpLoadout() {
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong>Click the profile card</strong>
+              <strong>Click the loadout card</strong>
               Each card shows GPU assignment, VRAM budget, and active services. Click the card for the profile you want.
             </div>
           </li>
@@ -94,7 +94,7 @@ export function HelpLoadout() {
             <li><strong>Bridge A:</strong> GPU 0 ↔ GPU 3 (48 GB unified memory)</li>
             <li><strong>Bridge B:</strong> GPU 1 ↔ GPU 2 (48 GB unified memory)</li>
           </ul>
-          <p>When using a paired or 4-GPU profile, vLLM uses tensor parallelism across the bridged GPUs — this is faster than PCIe because NVLink has much higher bandwidth. The topology diagram on the Loadout page visualizes which GPUs are linked.</p>
+          <p>When using a paired or 4-GPU loadout, vLLM uses tensor parallelism across the bridged GPUs — this is faster than PCIe because NVLink has much higher bandwidth. The topology diagram on the Loadout page visualizes which GPUs are linked.</p>
           <div className="help-tip">
             <strong>Tip:</strong> For 34B–40B models, <span className="help-code">inference-pair-a</span> (GPU 0+3) is the optimal single-stack profile because it uses the NVLink bridge for maximum bandwidth.
           </div>

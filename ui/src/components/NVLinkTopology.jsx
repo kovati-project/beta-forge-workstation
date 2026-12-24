@@ -73,6 +73,17 @@ export function NVLinkTopology() {
     return '#00d9ff';
   };
 
+  // What a GPU is doing, in words: the colour alone does not say it (#286).
+  const gpuRole = (gpu) => (gpu.vram_used_gb < 5 ? 'idle' : getServiceType(gpu));
+
+  const describeGpu = (gpu) =>
+    `GPU ${gpu.index}: ${gpuRole(gpu)}, ${gpu.vram_used_gb.toFixed(1)} of ${gpu.vram_total_gb} GB, `
+    + `${gpu.utilization_pct}% busy, ${gpu.temp_c}°C`;
+
+  const summary = 'NVLink topology. '
+    + [...bridgeA, ...bridgeB].filter(Boolean).map(describeGpu).join('; ')
+    + '. Bridge A joins GPU 0 and 3, bridge B joins GPU 1 and 2.';
+
   const isActiveBridge = (bridgeGpus) => {
     return bridgeGpus.some((g) => g && g.vram_used_gb > 1);
   };
@@ -100,6 +111,7 @@ export function NVLinkTopology() {
 
     return (
       <g key={`gpu-${gpu.index}`}>
+        <title>{describeGpu(gpu)}</title>
         {/* GPU Box */}
         <rect
           x={x}
@@ -154,10 +166,21 @@ export function NVLinkTopology() {
           y={y + 40}
           textAnchor="middle"
           fontSize="8"
-          fill="#6b7298"
+          style={{ fill: 'var(--text3)' }}
           className="gpu-util"
         >
           {gpu.utilization_pct}% · {gpu.temp_c}°C
+        </text>
+
+        {/* Role in words, beside the box */}
+        <text
+          x={x + 84}
+          y={y + 54}
+          fontSize="8"
+          fill={colors.stroke === '#2e3560' ? '#9aa0c0' : colors.stroke}
+          className="gpu-role"
+        >
+          {gpuRole(gpu)}
         </text>
       </g>
     );
@@ -165,7 +188,7 @@ export function NVLinkTopology() {
 
   return (
     <div className="nvlink-topology">
-      <svg viewBox="0 0 680 160" className="nvlink-svg">
+      <svg viewBox="0 0 680 160" className="nvlink-svg" role="img" aria-label={summary}>
         {/* Bridge A Row */}
         {renderGpuBox(bridgeA[0], 10, 10)}
 

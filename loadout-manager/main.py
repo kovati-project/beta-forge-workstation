@@ -78,7 +78,7 @@ async def auth_middleware(request: Request, call_next):
     if denied is not None:
         return denied
 
-    appliance_mode = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
+    appliance_mode = api_access.appliance_mode()
     
     # Allow health checks and the setup status probe without auth. The Alertmanager
     # webhook is called container-to-container, never through Authentik, so it
@@ -1297,6 +1297,9 @@ def get_status():
         "last_error": state["last_error"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
+        # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
+        # the UI switches between workstation and appliance views on it.
+        "system_mode": api_access.system_mode(),
     }
 
 async def _claim_activation(profile_name: str) -> None:

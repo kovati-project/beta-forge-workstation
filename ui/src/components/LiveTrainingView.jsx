@@ -8,7 +8,7 @@ import './LiveTrainingView.css';
 
 export function LiveTrainingView({ mode, config, onStop }) {
   const { state } = useApp();
-  const { lines } = useLogStream(mode === 'text' ? 'axolotl' : 'kohya');
+  const { lines, firstSeq, containerRef } = useLogStream(mode === 'text' ? 'axolotl' : 'kohya');
   const [metrics, setMetrics] = useState({
     step: 0,
     totalSteps: config?.lora_config?.epochs || 1,
@@ -165,9 +165,9 @@ export function LiveTrainingView({ mode, config, onStop }) {
       {/* Log Output */}
       <div className="logs-section">
         <div className="logs-header">LOG OUTPUT</div>
-        <div className="live-training-logs">
+        <div className="live-training-logs" ref={containerRef}>
           {lines.map((line, idx) => (
-            <div key={idx} className="log-line">
+            <div key={firstSeq + idx} className="log-line">
               {line}
             </div>
           ))}

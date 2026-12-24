@@ -12,6 +12,7 @@ try:
 except ImportError:
     from ..config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 
+from . import access as api_access
 from . import secrets as secrets_api  # owns ENV_FILE
 from .envfile import read_env, set_env_values
 
@@ -28,6 +29,13 @@ _EXTRA_COMPOSE_FILES = {
 }
 
 MASKED = "••••••"
+
+# Settings that only take a fixed set of values; anything else is refused with
+# 400 before docker/.env is touched. An empty value (unset: the default) is
+# always accepted.
+ALLOWED_VALUES = {
+    api_access.SYSTEM_MODE_SETTING: api_access.SYSTEM_MODES,
+}
 
 
 class UpdateConfigRequest(BaseModel):
@@ -88,12 +96,6 @@ def _check_bool(value: str) -> Optional[str]:
     return None
 
 
-def _check_mode(value: str) -> Optional[str]:
-    if value.strip() not in ("", "workstation", "appliance"):
-        return "must be workstation or appliance"
-    return None
-
-
 def _check_cidrs(value: str) -> Optional[str]:
     bad = []
     for part in value.split(","):
@@ -107,24 +109,17 @@ def _check_cidrs(value: str) -> Optional[str]:
     return f"not a CIDR: {', '.join(bad)}" if bad else None
 
 
-# Per-key checks (#289). Without them a typo was saved as is and read as the
-# default: "ture" left LOADOUT_REQUIRE_AUTH off, an "Appliance" left the box in
-# workstation mode, a bad proxy CIDR was silently dropped (fail closed).
+# Per-key checks (#289), next to ALLOWED_VALUES for the fixed-choice settings.
+# Without them a typo was saved as is and read as the default: "ture" left
+# LOADOUT_REQUIRE_AUTH off, a bad proxy CIDR was silently dropped (fail closed).
 VALIDATORS: Dict[str, Callable[[str], Optional[str]]] = {
     "LOADOUT_REQUIRE_AUTH": _check_bool,
-    "KOVATI_OS_MODE": _check_mode,
     "LOADOUT_TRUSTED_PROXIES": _check_cidrs,
 }
 
 
 def _validate_value(key: str, value: str) -> None:
-    """400 for a value the key cannot take, or for the mask itself: GET
-    /config returns MASKED for a set secret, and a client that sends the form
-    back unchanged would otherwise overwrite the secret with the mask."""
-    if value == MASKED:
-        raise HTTPException(status_code=400, detail=(
-            f"{key}: that is the masked placeholder, not a value; "
-            "send the new value, or leave the field out to keep the current one"))
+    """400 for a value the key cannot take."""
     check = VALIDATORS.get(key)
     problem = check(value) if check else None
     if problem:
@@ -142,10 +137,20 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     """
     if key not in CONFIG_SCHEMA_MAP:
         raise HTTPException(status_code=400, detail=f"Unknown config key: {key}")
+    # GET returns MASKED in place of a sensitive value. Sending it back would
+    # replace the real secret with the bullets and recreate services (#288).
+    if body.value.strip() == MASKED:
+        raise HTTPException(status_code=400, detail=(
+            f"{key}: that is the masked placeholder, not a value. Type the new value."))
     _validate_value(key, body.value)
 
     if "\n" in body.value or "\r" in body.value:
         raise HTTPException(status_code=400, detail="Value must be a single line")
+    allowed = ALLOWED_VALUES.get(key)
+    if allowed is not None and body.value and body.value not in allowed:
+        raise HTTPException(status_code=400,
+                            detail=f"{key} must be one of: {', '.join(allowed)}")
+
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
     # Refused (409, nothing saved) while a profile switch runs; a switch is
     # refused while this recreates.
