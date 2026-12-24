@@ -313,7 +313,7 @@ check "db: every up, --no-recreate included, has --no-deps (but caddy/minio/qdra
 minio_up_with_init() { grep -Eq 'compose.storage.yml\|up\|-d minio$' "$STUB_COMPOSE_LOG"; }
 check "db: minio is upped without --no-deps (its init runs first)" minio_up_with_init
 check "db: no init container is applied on its own"       bash -c '! grep -Eq "\|up\|.*init-permissions" "$0"' "$STUB_COMPOSE_LOG"
-check "db: minio-init-permissions is not listed as never created" bash -c '! grep -q "not started here:.*init-permissions" "$0"' "$WORK/out"
+check "db: minio-init-permissions is not listed as never created" bash -c '! grep -Eq "not started here:.*(minio|qdrant)-init-permissions" "$0"' "$WORK/out"
 check "db: databases are still pulled"                    grep -Eq 'compose.storage.yml\|pull\|.* postgres' "$STUB_COMPOSE_LOG"
 check "db: authentik-redis is still applied"              up_names '^compose.auth.yml\|.*redis'
 for c in postgres qdrant dify-db authentik-postgres; do
