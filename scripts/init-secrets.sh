@@ -19,10 +19,10 @@
 #                                                      only add LANGFUSE_SALT (Langfuse's SALT)
 #                                                      to an existing docker/.env if it is
 #                                                      missing or empty; never rotates one
-#   bash scripts/init-secrets.sh --ensure-mcp-token    only add MCP_AUTH_TOKEN to an existing
-#                                                      docker/.env if it is missing or empty
-#                                                      (hosts set up before #138); changes
-#                                                      nothing else
+#   bash scripts/init-secrets.sh --ensure-mcp-token    only add MCP_AUTH_TOKEN and the per-server
+#                                                      MCP_{FILESYSTEM,BROWSER,CODE_EXEC,FETCH}_TOKEN
+#                                                      (#215) to an existing docker/.env where
+#                                                      missing or empty; never rotates one
 #   bash scripts/init-secrets.sh --ensure-dify-keys    only add DIFY_INNER_API_KEY,
 #                                                      DIFY_PLUGIN_DAEMON_KEY,
 #                                                      DIFY_SANDBOX_API_KEY and
@@ -376,19 +376,17 @@ ensure_mcp_token() {
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
 
-# Add the Dify keys (#244) to a docker/.env that predates them: DIFY_INNER_API_KEY
-# (dify-api <-> plugin daemon), DIFY_PLUGIN_DAEMON_KEY (dify-api -> plugin daemon)
-# and DIFY_SANDBOX_API_KEY (dify-api -> dify-sandbox), and DIFY_REDIS_PASSWORD (dify-redis
-# and its clients, #290). compose.agentic.yml passes them to Dify (empty without them;
-# dify-redis refuses to start without its password). Same rules as ensure_mcp_token: rewritten in place, an
-# existing value is NEVER replaced, values are not printed.
-ensure_dify_keys() {
+# Add each NAME that is missing or empty as a new 64-hex value. Same rules as
+# ensure_mcp_token: rewritten in place, an existing value is NEVER replaced, values
+# are not printed. Sets ADDED_KEYS=1 if anything was written.
+ensure_hex_keys() {
+    ADDED_KEYS=0
     if [[ ! -f "$ENV_FILE" ]]; then
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    local name value content added=0
-    for name in DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD; do
+    local name value content
+    for name in "$@"; do
         [[ -z "$(read_env_value "$ENV_FILE" "$name")" ]] || continue
         value=$(openssl rand -hex 32) || return 1
         [[ -n "$value" ]] || return 1
@@ -401,11 +399,41 @@ ensure_dify_keys() {
             [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
             content+="${name}=${value}"$'\n'
         fi
-        printf '%s' "$content" > "$ENV_FILE"
+        printf '%s' "$content" > "$ENV_FILE" || return 1
         log "$name generated and written to $ENV_FILE"
-        added=1
+        ADDED_KEYS=1
     done
-    (( added )) || log "Dify keys already set in $ENV_FILE"
+    return 0
+}
+
+# One token per MCP server (#215). Without them the servers fall back to the shared
+# MCP_AUTH_TOKEN, so a failure here is not fatal. MCP_ACCEPT_LEGACY_TOKEN is not
+# written: unset means the servers still accept the shared token, so clients that
+# hold it keep working across the upgrade.
+ensure_mcp_server_tokens() {
+    ensure_hex_keys MCP_FILESYSTEM_TOKEN MCP_BROWSER_TOKEN MCP_CODE_EXEC_TOKEN MCP_FETCH_TOKEN || return 1
+    if (( ! ADDED_KEYS )); then
+        log "Per-server MCP tokens already set in $ENV_FILE"
+        return 0
+    fi
+    warn "Each MCP server now has its own token (docs/runbooks/mcp-client-access.md)."
+    local accept
+    accept="$(read_env_value "$ENV_FILE" MCP_ACCEPT_LEGACY_TOKEN)"
+    case "${accept,,}" in
+        ""|1|true|yes|on)
+            warn "The shared MCP_AUTH_TOKEN still opens all four servers, so existing clients keep working."
+            warn "Move each client to its server's token, then set MCP_ACCEPT_LEGACY_TOKEN=0 in $ENV_FILE." ;;
+    esac
+}
+
+# Add the Dify keys (#244) to a docker/.env that predates them: DIFY_INNER_API_KEY
+# (dify-api <-> plugin daemon), DIFY_PLUGIN_DAEMON_KEY (dify-api -> plugin daemon)
+# and DIFY_SANDBOX_API_KEY (dify-api -> dify-sandbox), and DIFY_REDIS_PASSWORD (dify-redis
+# and its clients, #290). compose.agentic.yml passes them to Dify (empty without them;
+# dify-redis refuses to start without its password).
+ensure_dify_keys() {
+    ensure_hex_keys DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD || return 1
+    (( ADDED_KEYS )) || log "Dify keys already set in $ENV_FILE"
     return 0
 }
 
@@ -489,11 +517,13 @@ if (( ENSURE_LANGFUSE_SALT )); then
     exit $?
 fi
 if (( ENSURE_MCP_TOKEN )); then
-    # The Dify keys ride along: every caller of this flag (start-all, update,
+    # The per-server MCP tokens (#215) and the Dify keys ride along: every caller of this flag (start-all, update,
     # deploy-phase05/08) is about to bring up compose.agentic.yml, which passes them to
-    # Dify (#244). The exit status is the MCP token's alone (the MCP servers restart-loop
-    # without it): without the Dify keys only Dify is affected, so that just warns.
+    # Dify (#244). The exit status is the shared MCP token's alone (the MCP servers
+    # restart-loop without a token): without per-server tokens they fall back to it, and
+    # without the Dify keys only Dify is affected, so those just warn.
     ensure_mcp_token || exit $?
+    ensure_mcp_server_tokens || warn "The per-server MCP tokens could not be added: the servers keep using the shared MCP_AUTH_TOKEN (run: bash scripts/init-secrets.sh --ensure-mcp-token)"
     ensure_dify_keys || warn "The Dify keys could not be added: Dify's plugin daemon, code sandbox and Redis (so all of Dify) will not work until they are set (run: bash scripts/init-secrets.sh --ensure-dify-keys)"
     exit 0
 fi
@@ -579,11 +609,15 @@ fi
 # (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, VLLM_TAG, ...) would be lost with it.
 # Keep this list in step with the heredoc that writes docker/.env (the test in
 # scripts/tests/test-script-defects.sh fails on a key written twice).
-GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
+GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY MCP_AUTH_TOKEN MCP_FILESYSTEM_TOKEN MCP_BROWSER_TOKEN MCP_CODE_EXEC_TOKEN MCP_FETCH_TOKEN WORKSTATION_HOST "
 PRESERVED_LINES=""
 OLD_GHCR_USER=""
 OLD_GHCR_TOKEN=""
+# A fresh install has no client holding the shared MCP token, so it starts with the
+# per-server tokens only (#215). An existing docker/.env keeps whatever it says.
+MCP_FRESH_LINE="MCP_ACCEPT_LEGACY_TOKEN=0"
 if [[ -f "$ENV_FILE" ]]; then
+    MCP_FRESH_LINE=""
     ENV_BACKUP="$ENV_FILE.bak-$(date +%Y%m%d-%H%M%S)"
     if ! ( umask 077; cp -p "$ENV_FILE" "$ENV_BACKUP" ); then
         err "could not back up $ENV_FILE to $ENV_BACKUP - not overwriting it"
@@ -630,9 +664,14 @@ DIFY_PLUGIN_DAEMON_KEY=$(gen64)
 DIFY_SANDBOX_API_KEY=$(gen64)
 # dify-redis password (#290); hex, so it can sit in CELERY_BROKER_URL unescaped
 DIFY_REDIS_PASSWORD=$(gen64)
-# Bearer token for the four MCP servers (#138, #164); sent by loadout-manager
-# and Open WebUI. `--ensure-mcp-token` adds it to an existing docker/.env.
+# Bearer tokens for the MCP servers (#138, #164), one per server (#215), sent by
+# loadout-manager and Open WebUI; MCP_AUTH_TOKEN is the fallback for an unset one.
+# `--ensure-mcp-token` adds them to an existing docker/.env.
 MCP_AUTH_TOKEN=$(gen64)
+MCP_FILESYSTEM_TOKEN=$(gen64)
+MCP_BROWSER_TOKEN=$(gen64)
+MCP_CODE_EXEC_TOKEN=$(gen64)
+MCP_FETCH_TOKEN=$(gen64)
 DIFY_DB_PASSWORD=$(gen32)
 GF_ADMIN_PASSWORD=$(gen32)
 # Bearer secret Alertmanager sends to loadout-manager's /api/alerts/webhook (#161)
@@ -690,6 +729,11 @@ DIFY_PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
 DIFY_SANDBOX_API_KEY=${DIFY_SANDBOX_API_KEY}
 DIFY_REDIS_PASSWORD=${DIFY_REDIS_PASSWORD}
 MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+MCP_FILESYSTEM_TOKEN=${MCP_FILESYSTEM_TOKEN}
+MCP_BROWSER_TOKEN=${MCP_BROWSER_TOKEN}
+MCP_CODE_EXEC_TOKEN=${MCP_CODE_EXEC_TOKEN}
+MCP_FETCH_TOKEN=${MCP_FETCH_TOKEN}
+${MCP_FRESH_LINE}
 DIFY_DB_PASSWORD=${DIFY_DB_PASSWORD}
 GF_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
 ALERTMANAGER_WEBHOOK_TOKEN=${ALERTMANAGER_WEBHOOK_TOKEN}

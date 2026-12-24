@@ -38,6 +38,16 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* a <button>: reset the browser defaults */
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  min-width: 0;
+}
+
+.service-tile:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 1px;
 }
 
 .service-tile:hover {

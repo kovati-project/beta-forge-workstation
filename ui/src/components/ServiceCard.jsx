@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
 import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl } from '../utils/serviceRegistry';
+import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { createReplayFilter } from '../utils/logTail';
-import { ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../data/servicesMock';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -208,7 +208,13 @@ function ServiceCardInner({
   isManaged,
   onFocus,
 }) {
-  const [expanded, setExpanded] = useState(false);
+  // Opened from a Dashboard tile (#/tools?focus=<name>): this card starts
+  // expanded and is scrolled into view. Under the HashRouter the query is part
+  // of the hash, so it comes from the router, not window.location.search
+  // (always empty).
+  const [searchParams] = useSearchParams();
+  const focused = searchParams.get('focus') === serviceName;
+  const [expanded, setExpanded] = useState(focused);
   const [toggling, setToggling] = useState(false);
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
@@ -221,16 +227,15 @@ function ServiceCardInner({
     }
   }, [onFocus]);
 
-  // Auto-expand if focused
   useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const focus = urlParams.get('focus');
-    if (focus === serviceName) {
-      setExpanded(true);
-    }
-  }, [serviceName]);
+    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [focused]);
 
   const handleToggle = async (checked) => {
+    // Starting is harmless; stopping takes the service away from everyone using it.
+    if (!checked && !window.confirm(`Stop ${serviceName}? Anything using it stops working until it is started again.`)) {
+      return;
+    }
     setToggling(true);
     try {
       await onToggleService(serviceName, checked);
