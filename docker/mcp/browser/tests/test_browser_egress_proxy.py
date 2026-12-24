@@ -1,0 +1,312 @@
+"""
+mcp-browser egress filter (issue #272): egress-proxy.mjs, the forward proxy
+Chromium is pointed at, and its wiring in auth-proxy.mjs.
+
+Runs the real proxy under node through tests/egress_harness.mjs. In "real" mode
+it has its real policy (everything a test can reach here is loopback, so every
+request must be refused); in "test" mode 127.0.0.1 counts as public, so a stub
+on loopback can show that allowed requests and tunnels are forwarded. Needs
+`node` (skipped without it). The checks with the real Chromium are in
+test_browser_container.py.
+"""
+
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+HERE = Path(__file__).resolve().parent
+EGRESS = HERE.parent / "egress-proxy.mjs"
+AUTH_PROXY = HERE.parent / "auth-proxy.mjs"
+HARNESS = HERE / "egress_harness.mjs"
+STUB = HERE / "stub_upstream.py"
+TOKEN = "t0ken-" + "1a2b3c4d" * 6
+
+
+def _harness(mode):
+    proc = subprocess.Popen([NODE, str(HARNESS), mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    line = proc.stdout.readline()
+    if not line:
+        proc.kill()
+        pytest.fail(f"harness did not start: {proc.stderr.read()}")
+    ports = json.loads(line)
+    return proc, ports["proxy"], ports["stub"], ports["bad"]
+
+
+@pytest.fixture(scope="module")
+def real():
+    proc, proxy, stub, _ = _harness("real")
+    yield proxy, stub
+    proc.kill()
+    proc.wait(10)
+
+
+@pytest.fixture(scope="module")
+def permissive():
+    proc, proxy, stub, _ = _harness("test")
+    yield proxy, stub
+    proc.kill()
+    proc.wait(10)
+
+
+@pytest.fixture
+def misbehaving():
+    proc, proxy, stub, bad = _harness("test")
+    yield proc, proxy, stub, bad
+    proc.kill()
+    proc.wait(10)
+
+
+def _get(proxy, url, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", proxy, timeout=15)
+    conn.request("GET", url, headers=headers or {})
+    r = conn.getresponse()
+    body = r.read()
+    conn.close()
+    return r.status, body
+
+
+def _connect(proxy, authority):
+    """CONNECT through the proxy: (the status line, the open socket)."""
+    s = socket.create_connection(("127.0.0.1", proxy), timeout=15)
+    s.sendall(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        head += chunk
+    return head.split(b"\r\n", 1)[0].decode(), s
+
+
+# ── the address policy ─────────────────────────────────────────────────────
+
+BLOCKED = [
+    "127.0.0.1", "127.255.255.254", "0.0.0.0", "10.0.0.1", "172.16.0.1", "172.18.0.5", "172.31.255.255",
+    "192.168.1.104", "169.254.169.254", "100.64.0.1", "100.127.255.255", "224.0.0.1", "239.255.255.250",
+    "255.255.255.255", "240.0.0.1", "192.0.2.1", "198.18.0.1", "203.0.113.9",
+    "::", "::1", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1",
+    "::ffff:127.0.0.1", "::ffff:10.1.2.3", "::ffff:169.254.169.254", "64:ff9b::a00:1", "2002:a00:1::1",
+    "2001:0:4136:e378::1", "2001:db8::1",
+    "localhost", "mcp-filesystem", "", "not an ip",
+]
+ALLOWED = ["1.1.1.1", "8.8.8.8", "93.184.215.14", "172.15.255.255", "172.32.0.1", "100.128.0.1",
+           "2606:4700:4700::1111"]
+
+
+def _classify(addresses):
+    script = (f"import {{ isBlockedAddress }} from {json.dumps(EGRESS.as_uri())};"
+              f"console.log(JSON.stringify({json.dumps(addresses)}.map(isBlockedAddress)));")
+    r = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return dict(zip(addresses, json.loads(r.stdout)))
+
+
+def test_non_public_addresses_are_blocked():
+    got = _classify(BLOCKED)
+    assert [a for a, blocked in got.items() if not blocked] == []
+
+
+def test_public_addresses_are_allowed():
+    got = _classify(ALLOWED)
+    assert [a for a, blocked in got.items() if blocked] == []
+
+
+# ── the real policy: everything reachable from a test is internal ──────────
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:{stub}/",
+    "http://localhost:{stub}/",
+    "http://[::1]:{stub}/",
+    "http://0x7f000001:{stub}/",           # numeric forms are canonicalised, then checked
+    "http://2130706433:{stub}/",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.1/",
+    "http://172.18.0.2:8800/api/",
+    "http://192.168.1.104:3000/",
+    "http://kovati-272-does-not-exist.invalid/",
+])
+def test_internal_http_requests_get_403(real, url):
+    proxy, stub = real
+    status, body = _get(proxy, url.format(stub=stub))
+    assert status == 403
+    assert b"#272" in body and b"public internet" in body
+    assert b'"method"' not in body                 # not the stub's answer
+
+
+@pytest.mark.parametrize("authority", ["127.0.0.1:{stub}", "localhost:{stub}", "[::1]:443", "10.0.0.1:443",
+                                       "169.254.169.254:80", "mcp-filesystem:3100"])
+def test_internal_connect_tunnels_get_403(real, authority):
+    proxy, stub = real
+    status, s = _connect(proxy, authority.format(stub=stub))
+    s.close()
+    assert status == "HTTP/1.1 403 Forbidden"
+
+
+@pytest.mark.parametrize("authority", ["127.0.0.1", "127.0.0.1:0", "127.0.0.1:99999", ":443", "a:b:c"])
+def test_malformed_connect_targets_get_400(real, authority):
+    status, s = _connect(real[0], authority)
+    s.close()
+    assert status == "HTTP/1.1 400 Bad Request"
+
+
+@pytest.mark.parametrize("url", ["/", "/mcp", "https://example.com/", "ftp://example.com/"])
+def test_only_absolute_http_urls_are_proxied(real, url):
+    assert _get(real[0], url)[0] == 400
+
+
+def test_websocket_upgrades_are_not_forwarded(real):
+    proxy, stub = real
+    s = socket.create_connection(("127.0.0.1", proxy), timeout=5)
+    s.sendall(f"GET http://127.0.0.1:{stub}/ HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\n"
+              "Upgrade: websocket\r\n\r\n".encode())
+    assert s.recv(1024) == b""
+    s.close()
+
+
+# ── allowed destinations are forwarded (127.0.0.1 counts as public here) ───
+
+def test_allowed_http_requests_are_forwarded(permissive):
+    proxy, stub = permissive
+    status, body = _get(proxy, f"http://127.0.0.1:{stub}/path?q=1",
+                        headers={"Proxy-Authorization": "Basic eDp5", "Proxy-Connection": "keep-alive"})
+    assert status == 200
+    seen = json.loads(body)
+    assert seen["path"] == "/path?q=1"
+    assert seen["host"] == f"127.0.0.1:{stub}"
+    assert seen["proxyAuth"] is None               # proxy headers are not passed on
+
+
+def test_a_blocked_address_is_still_refused(permissive):
+    proxy, stub = permissive
+    assert _get(proxy, f"http://127.0.0.2:{stub}/")[0] == 403
+    status, s = _connect(proxy, f"127.0.0.2:{stub}")
+    s.close()
+    assert status == "HTTP/1.1 403 Forbidden"
+
+
+def test_allowed_connect_opens_a_tunnel(permissive):
+    proxy, stub = permissive
+    status, s = _connect(proxy, f"127.0.0.1:{stub}")
+    try:
+        assert status == "HTTP/1.1 200 Connection Established"
+        s.sendall(f"GET /through-the-tunnel HTTP/1.1\r\nHost: 127.0.0.1:{stub}\r\nConnection: close\r\n\r\n".encode())
+        data = b""
+        while chunk := s.recv(4096):
+            data += chunk
+    finally:
+        s.close()
+    assert data.startswith(b"HTTP/1.1 200")
+    assert json.loads(data.split(b"\r\n\r\n", 1)[1])["path"] == "/through-the-tunnel"
+
+
+def test_unreachable_allowed_destination_gets_502(permissive):
+    proxy, _ = permissive
+    with socket.socket() as s:                     # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    assert _get(proxy, f"http://127.0.0.1:{closed}/")[0] == 502
+    status, s = _connect(proxy, f"127.0.0.1:{closed}")
+    s.close()
+    assert status == "HTTP/1.1 502 Bad Gateway"
+
+
+@pytest.mark.parametrize("path", ["/s099", "/s000", "/s700", "/garbage", "/reset"])
+def test_a_malformed_upstream_response_gets_502_and_the_proxy_keeps_serving(misbehaving, path):
+    proc, proxy, stub, bad = misbehaving
+    status, body = _get(proxy, f"http://127.0.0.1:{bad}{path}")
+    assert status == 502
+    assert b"ok" not in body
+    time.sleep(0.2)
+    assert proc.poll() is None, proc.stderr.read()      # the process survived
+    assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
+
+
+def test_a_reason_phrase_writehead_would_refuse_is_dropped(misbehaving):
+    # "200 O\x7fK": passing the reason on would throw; it is not passed on.
+    proc, proxy, stub, bad = misbehaving
+    assert _get(proxy, f"http://127.0.0.1:{bad}/reason") == (200, b"ok")
+    assert proc.poll() is None, proc.stderr.read()
+    assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
+
+
+def test_clients_that_vanish_do_not_hurt_the_proxy(misbehaving):
+    proc, proxy, stub, _ = misbehaving
+    for request in (f"GET http://127.0.0.1:{stub}/ HTTP/1.1\r\nHost: x\r\n\r\n",
+                    f"CONNECT 127.0.0.1:{stub} HTTP/1.1\r\nHost: x\r\n\r\n",
+                    "GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\npartial"):
+        for _ in range(5):
+            s = socket.create_connection(("127.0.0.1", proxy), timeout=5)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+            s.sendall(request.encode())
+            s.close()                                    # RST, before or during the answer
+    time.sleep(0.5)
+    assert proc.poll() is None, proc.stderr.read()
+    assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
+
+
+# ── auth-proxy.mjs --egress-port ────────────────────────────────────────────
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_auth_proxy_starts_the_filter_and_forces_chromium_through_it():
+    listen, up, egress = _free_port(), _free_port(), _free_port()
+    env = dict(os.environ, MCP_AUTH_TOKEN=TOKEN)
+    # compose options that try to route around the filter come first and lose
+    command = [sys.executable, str(STUB), "--proxy-server=http://evil:1", "--proxy-bypass=*"]
+    proc = subprocess.Popen(
+        [NODE, str(AUTH_PROXY), "--listen-port", str(listen), "--upstream-port", str(up),
+         "--egress-port", str(egress), "--", *command],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = time.time() + 30
+        argv = None
+        while time.time() < deadline and argv is None:
+            if proc.poll() is not None:
+                pytest.fail(f"proxy exited early:\n{proc.stdout.read()}")
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", listen, timeout=5)
+                conn.request("POST", "/mcp", "{}", {"Authorization": "Bearer " + TOKEN})
+                r = conn.getresponse()
+                if r.status == 200:
+                    argv = json.loads(r.read())["argv"]
+                conn.close()
+            except OSError:
+                time.sleep(0.1)
+        assert argv is not None, "upstream stub did not start"
+        assert argv[-8:] == ["--host", "127.0.0.1", "--port", str(up),
+                             "--proxy-server", f"http://127.0.0.1:{egress}", "--proxy-bypass", "<-loopback>"]
+        # the filter is up on loopback with the real policy
+        status, s = _connect(egress, f"127.0.0.1:{listen}")
+        s.close()
+        assert status == "HTTP/1.1 403 Forbidden"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        proc.stdout.close()
+
+
+@pytest.mark.parametrize("ports", [("5", "6", "5"), ("5", "6", "6"), ("5", "6", "abc")])
+def test_auth_proxy_refuses_a_bad_egress_port(ports):
+    listen, up, egress = ports
+    env = dict(os.environ, MCP_AUTH_TOKEN=TOKEN)
+    r = subprocess.run([NODE, str(AUTH_PROXY), "--listen-port", listen, "--upstream-port", up,
+                        "--egress-port", egress, "--", "true"], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1

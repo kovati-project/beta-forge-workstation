@@ -1,14 +1,15 @@
 # Runbook: change dcgm-exporter's counters CSV
 
 **File:** `configs/dcgm/counters.csv` (mounted read-only into `dcgm-exporter` at `/etc/dcgm-exporter/counters.csv`, selected with `DCGM_EXPORTER_COLLECTORS`)  
-**Tracks:** issue #219 (`DCGM_FI_DEV_THERMAL_VIOLATION` + the `GPUThermalThrottling` alert)  
+**Tracks:** issue #219 (`DCGM_FI_DEV_THERMAL_VIOLATION` + the `GPUThermalThrottling` alert), issue #290 (`DCGM_FI_DEV_ECC_DBE_VOL_TOTAL` + `GPUECCDoublebitError`, `DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL` + `NVLinkErrors`)  
 **Applies to:** the workstation host (`adapress`)
 
 ## Read first
 
 `counters.csv` is a copy of the pinned image's `/etc/dcgm-exporter/default-counters.csv`
-(`nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04`) with one change: the
-`DCGM_FI_DEV_THERMAL_VIOLATION` line is uncommented. **A malformed CSV, or a field
+(`nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04`) with three lines
+uncommented: `DCGM_FI_DEV_THERMAL_VIOLATION` (#219), `DCGM_FI_DEV_ECC_DBE_VOL_TOTAL` and
+`DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL` (#290). **A malformed CSV, or a field
 the GPU does not support, makes dcgm-exporter fail to start, which stops ALL GPU
 metrics** (dashboards, `GPUPressure` and every other GPU alert). Always validate on
 a throwaway container before recreating the real exporter.
@@ -18,7 +19,7 @@ re-apply the change:
 
 ```bash
 docker run --rm --entrypoint cat <new-image> /etc/dcgm-exporter/default-counters.csv > /tmp/default.csv
-diff /tmp/default.csv configs/dcgm/counters.csv   # only the THERMAL_VIOLATION line may differ
+diff /tmp/default.csv configs/dcgm/counters.csv   # only the three lines above may differ
 ```
 
 ## Validate on the host (before touching the live exporter)
@@ -45,11 +46,17 @@ diff /tmp/default.csv configs/dcgm/counters.csv   # only the THERMAL_VIOLATION l
 
    ```bash
    curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_THERMAL_VIOLATION'
+   curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL'
+   curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_ECC_DBE_VOL_TOTAL'
    curl -s localhost:9401/metrics | grep -c '^DCGM_FI_DEV_GPU_TEMP'   # same GPU count
    ```
 
    If `THERMAL_VIOLATION` has no series, or the container exited, **stop**: do not
-   deploy. Remove the line or fix the CSV and repeat.
+   deploy. If the container exits or logs an error naming `ECC_DBE_VOL_TOTAL` or
+   `NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL`, comment that one line out again (each can be
+   dropped on its own) and repeat. Check ECC with `nvidia-smi -q -d ECC`: while it is
+   disabled on a card, `ECC_DBE_VOL_TOTAL` may have no series for it and
+   `GPUECCDoublebitError` cannot fire (`nvidia-smi -e 1` and a reboot enable it). Remove the line or fix the CSV and repeat.
 4. Remove the test container: `docker rm -f dcgm-exporter-test`.
 
 ## Deploy

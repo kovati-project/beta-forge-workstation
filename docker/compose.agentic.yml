@@ -18,6 +18,15 @@ services:
     volumes:
       - /data/n8n:/home/node/.n8n
       - /data/n8n-files:/files
+    healthcheck:
+      # /healthz sits at the root, outside N8N_PATH. node, not curl/wget: it is the one
+      # tool every n8n image is sure to have, whatever its base.
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:5678/healthz', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # database migrations run before the server listens (minutes after an upgrade)
+      start_period: 120s
     environment:
       - N8N_HOST=0.0.0.0
       - N8N_PORT=5678
@@ -49,7 +58,7 @@ services:
   # compose runs the same chown (init_permissions). Only chowns when the top directory
   # is not already 1001, so an already fixed volume costs nothing.
   dify-init-permissions:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine
     container_name: dify-init-permissions
     restart: "no"
     user: "0:0"
@@ -100,6 +109,7 @@ services:
       - DB_HOST=dify-db
       - DB_DATABASE=dify
       - REDIS_HOST=dify-redis
+      - REDIS_PASSWORD=${DIFY_REDIS_PASSWORD:-}
       - STORAGE_TYPE=local
       # Public address of Dify (Caddy: dify.ai.local, see Caddyfile.security).
       - CONSOLE_API_URL=https://dify.ai.local
@@ -108,7 +118,7 @@ services:
       - APP_WEB_URL=https://dify.ai.local
       - FILES_URL=https://dify.ai.local
       # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
-      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      - CELERY_BROKER_URL=redis://:${DIFY_REDIS_PASSWORD:-}@dify-redis:6379/1
       # Knowledge bases (RAG): Dify has no vector store unless one is named, so dataset
       # creation and indexing fail. The platform's Qdrant (compose.storage.yml, no API
       # key) is used. If the storage stack is down only knowledge bases fail. Indexing
@@ -126,6 +136,12 @@ services:
       # Code nodes
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
       - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+      # First-admin setup (#329): while Dify has no account, /install creates the admin
+      # for whoever gets there first. With INIT_PASSWORD set, Dify first asks for this
+      # password (/init) and refuses the setup call without it; once an admin exists it
+      # is never asked again. Dify accepts at most 30 characters (init-secrets.sh
+      # writes 30 hex). Not `${VAR:?}` (see above); empty leaves setup open, as before.
+      - INIT_PASSWORD=${DIFY_INIT_PASSWORD:-}
     networks:
       - default
       - dify-internal
@@ -133,13 +149,17 @@ services:
       dify-init-permissions:
         condition: service_completed_successfully
       dify-db:
-        condition: service_started
+        condition: service_healthy
       dify-redis:
-        condition: service_started
+        condition: service_healthy
     volumes:
       - dify-storage:/app/api/storage
+    # Loopback only (#329): published on all interfaces it bypassed Caddy's Authentik
+    # gate, and dify-api answers the first-admin setup without a login until an admin
+    # exists. Caddy and dify-web reach it by container name; the LAN goes through
+    # https://dify.ai.local, the host keeps localhost:5001 (scripts/healthcheck.sh).
     ports:
-      - "5001:5001"
+      - "127.0.0.1:5001:5001"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
       interval: 30s
@@ -168,6 +188,7 @@ services:
       - DB_HOST=dify-db
       - DB_DATABASE=dify
       - REDIS_HOST=dify-redis
+      - REDIS_PASSWORD=${DIFY_REDIS_PASSWORD:-}
       - STORAGE_TYPE=local
       - CONSOLE_API_URL=https://dify.ai.local
       - CONSOLE_WEB_URL=https://dify.ai.local
@@ -175,7 +196,7 @@ services:
       - APP_WEB_URL=https://dify.ai.local
       - FILES_URL=https://dify.ai.local
       # Celery broker and result backend (no default in Dify: unset, the worker has no queue)
-      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      - CELERY_BROKER_URL=redis://:${DIFY_REDIS_PASSWORD:-}@dify-redis:6379/1
       # Knowledge bases (RAG): Dify has no vector store unless one is named, so dataset
       # creation and indexing fail. The platform's Qdrant (compose.storage.yml, no API
       # key) is used. If the storage stack is down only knowledge bases fail. Indexing
@@ -198,9 +219,9 @@ services:
       dify-api:
         condition: service_healthy
       dify-db:
-        condition: service_started
+        condition: service_healthy
       dify-redis:
-        condition: service_started
+        condition: service_healthy
     volumes:
       - dify-storage:/app/api/storage
 
@@ -221,9 +242,12 @@ services:
       - DB_HOST=dify-db
       - DB_DATABASE=dify
       - REDIS_HOST=dify-redis
-      - CELERY_BROKER_URL=redis://dify-redis:6379/1
+      - REDIS_PASSWORD=${DIFY_REDIS_PASSWORD:-}
+      - CELERY_BROKER_URL=redis://:${DIFY_REDIS_PASSWORD:-}@dify-redis:6379/1
     depends_on:
       dify-api:
+        condition: service_healthy
+      dify-redis:
         condition: service_healthy
 
   # Plugin daemon: installs and runs Dify plugins (model providers, tools). Uses its
@@ -258,6 +282,7 @@ services:
       - DB_SSL_MODE=disable
       - REDIS_HOST=dify-redis
       - REDIS_PORT=6379
+      - REDIS_PASSWORD=${DIFY_REDIS_PASSWORD:-}
       - SERVER_PORT=5002
       - SERVER_KEY=${DIFY_PLUGIN_DAEMON_KEY}
       - DIFY_INNER_API_URL=http://dify-api:5001
@@ -275,14 +300,14 @@ services:
       dify-init-permissions:
         condition: service_completed_successfully
       dify-redis:
-        condition: service_started
+        condition: service_healthy
     volumes:
       - dify-plugin-storage:/app/storage
 
   # One-shot: create the dify_plugin database if it is missing. dify-db's init only
   # creates `dify`, and an existing dify-db volume never re-runs it.
   dify-plugin-db-init:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine
     container_name: dify-plugin-db-init
     restart: "no"
     security_opt:
@@ -290,7 +315,8 @@ services:
     cap_drop:
       - ALL
     depends_on:
-      - dify-db
+      dify-db:
+        condition: service_healthy
     environment:
       - PGPASSWORD=${DIFY_DB_PASSWORD}
     entrypoint:
@@ -373,7 +399,7 @@ services:
       - INDEXING_MAX_SEGMENTATION_TOKENS_LENGTH=4000
 
   dify-db:
-    image: postgres:15-alpine
+    image: postgres:15.20-alpine
     container_name: dify-db
     restart: unless-stopped
     security_opt:
@@ -394,9 +420,17 @@ services:
       - POSTGRES_DB=dify
     volumes:
       - dify-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dify", "-d", "dify"]
+      # The first check runs one interval after start, and dify-api waits for it.
+      interval: 10s
+      timeout: 10s
+      retries: 3
+      # crash recovery after an unclean stop can be slow; failures meanwhile do not count
+      start_period: 120s
 
   dify-redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     container_name: dify-redis
     restart: unless-stopped
     security_opt:
@@ -408,8 +442,34 @@ services:
       - CHOWN
       - SETGID
       - SETUID
+    # Password (#290): dify-redis is on the shared ai-workstation network, so without
+    # one any container there could read or rewrite Dify's queues and cache.
+    # DIFY_REDIS_PASSWORD comes from init-secrets.sh (--ensure-dify-keys adds it to an
+    # older docker/.env; --ensure-mcp-token, run by start-all.sh and update.sh, does too). Fail closed like the
+    # plugin daemon: not `${VAR:?}` (that breaks `compose config` for the whole file),
+    # the wrapper refuses to start without it. It then runs the image's own
+    # entrypoint, which chowns /data and drops to the redis user.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$$REDISCLI_AUTH" ]; then
+          echo "dify-redis: DIFY_REDIS_PASSWORD is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh --ensure-dify-keys)" >&2
+          exit 1
+        fi
+        exec docker-entrypoint.sh redis-server --requirepass "$$REDISCLI_AUTH"
+    environment:
+      # read by the wrapper above and by redis-cli in the healthcheck
+      - REDISCLI_AUTH=${DIFY_REDIS_PASSWORD:-}
     volumes:
       - dify-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 10s
+      retries: 3
+      # loading the dataset at start can be slow; failures meanwhile do not count
+      start_period: 30s
 
   # ── MCP Servers ───────────────────────────────────────────────────────────
   # All four speak MCP streamable HTTP at http://<name>:<port>/mcp (legacy SSE
@@ -437,6 +497,15 @@ services:
   #
   # Each server also checks the HTTP Host header (DNS-rebinding protection)
   # against its container name and port (plus loopback for the browser).
+  #
+  # The token does not stop the model itself: a prompt-injected page can steer
+  # it to fetch or browse internal URLs. So fetch and browser only connect to
+  # public addresses (#272): mcp-fetch's server refuses private, loopback and
+  # link-local addresses at connect time (fetch/egress_guard.py, every redirect
+  # hop included), and mcp-browser's Chromium goes through a filtering proxy
+  # in the same container (browser/egress-proxy.mjs). Container names resolve
+  # to private addresses, so neither reaches openhands, loadout-manager,
+  # Qdrant, Grafana, n8n or the LAN. Network isolation is #68.
 
   mcp-filesystem:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
@@ -481,17 +550,19 @@ services:
 
   mcp-fetch:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
-    # tag suffix means a host that still has the pre-#138 image builds the new
-    # one on `up` instead of silently running the unauthenticated one.
+    # tag suffix means a host that still has an older image builds the new
+    # one on `up` instead of silently running it: -auth for #138, -auth2 for
+    # per-server tokens (#215), -egress for the egress guard (#272).
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress
     container_name: mcp-fetch
     restart: unless-stopped
     # Not published (#138): fetch makes requests from inside the Docker
     # network, so anyone who reached it could use it as an SSRF proxy to
-    # internal services. Reached by name, with the bearer token.
+    # internal services. Reached by name, with the bearer token. Its own
+    # requests only go to public addresses (#272, see above).
     environment:
       - MCP_AUTH_TOKEN=${MCP_FETCH_TOKEN:-${MCP_AUTH_TOKEN}}
       - MCP_LEGACY_TOKEN=${MCP_AUTH_TOKEN}
@@ -517,12 +588,16 @@ services:
     # bearer token on :3101 and forwards to Playwright MCP, which it starts on
     # 127.0.0.1:3102 inside this container, so Playwright is not reachable on
     # the Docker network at all (#164). It also refuses to start without the token.
+    # The same entry point runs the egress filter (#272) on 127.0.0.1:3104 and
+    # appends --proxy-server/--proxy-bypass after these options, so Chromium
+    # only reaches public addresses; the -egress tag makes an older image rebuild.
     build: ./mcp/browser
-    image: kovati/mcp-browser:v0.0.83-auth2
+    image: kovati/mcp-browser:v0.0.83-auth2-egress
     container_name: mcp-browser
     restart: unless-stopped
-    # Not published (#164): the browser can reach anything on the Docker
-    # networks, so it is an SSRF proxy like mcp-fetch.
+    # Not published (#164): it makes requests from inside the Docker network,
+    # so it is an SSRF proxy like mcp-fetch (the egress filter, #272, keeps
+    # those requests to public addresses).
     environment:
       - MCP_AUTH_TOKEN=${MCP_BROWSER_TOKEN:-${MCP_AUTH_TOKEN}}
       - MCP_LEGACY_TOKEN=${MCP_AUTH_TOKEN}
@@ -531,6 +606,8 @@ services:
     # own sandbox needs user namespaces, which cap_drop ALL and no-new-privileges
     # rule out; the container is the sandbox instead). The proxy appends
     # `--host 127.0.0.1 --port 3102` after these options, so they cannot move it.
+    # Do not add --proxy-server/--proxy-bypass here: they are forced to the
+    # egress filter anyway, last on the command line.
     # --isolated keeps the profile in memory; nothing persists between sessions.
     # --allowed-hosts is the Host headers Playwright accepts: the name callers
     # use (the proxy forwards Host as received) and loopback, for in-container probes.

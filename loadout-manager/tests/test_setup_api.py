@@ -260,6 +260,7 @@ def test_generate_secrets_writes_strong_unique_values(api):
     assert env.pop("MCP_ACCEPT_LEGACY_TOKEN") == "0"
     assert set(body["keys"]) == set(env)
     assert len(set(env.values())) == len(env)
+    assert re.fullmatch(r"[0-9a-f]{30}", env.pop("DIFY_INIT_PASSWORD"))   # Dify's limit (#329)
     assert all(re.fullmatch(r"[A-Za-z0-9_-]{43}", v) for v in env.values())
 
 
@@ -305,6 +306,14 @@ def test_generate_secrets_never_replaces_an_existing_value(api):
     assert "POSTGRES_ADMIN_PASSWORD" in body["kept"]
     assert "POSTGRES_ADMIN_PASSWORD" not in body["secrets"]
     assert "pg-admin-old" not in str(body)
+
+
+def test_generate_secrets_keeps_the_dify_init_password_within_30_characters(api):
+    """#329: Dify accepts an INIT_PASSWORD of at most 30 characters."""
+    api.env_file.write_text("GHCR_USER=octocat\n")
+    body = api.client.post("/api/setup/generate-secrets").json()
+    assert re.fullmatch(r"[0-9a-f]{30}", body["secrets"]["DIFY_INIT_PASSWORD"])
+    assert _env(api)["DIFY_INIT_PASSWORD"] == body["secrets"]["DIFY_INIT_PASSWORD"]
 
 
 def test_generate_secrets_is_idempotent(api):

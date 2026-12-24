@@ -3,10 +3,12 @@ import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
 import './ConfigSection.css';
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
+  const { confirm } = useDialogs();
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
@@ -52,7 +54,11 @@ export function ConfigSection({ isAppliance }) {
     const { key } = entry;
     if (!canSave(entry)) return;
     if (entry.affects?.length > 0
-        && !window.confirm(`Save ${key}? This recreates ${entry.affects.join(', ')} if running; anything using them is interrupted.`)) {
+        && !(await confirm({
+          title: `Save ${key}?`,
+          message: `This recreates ${entry.affects.join(', ')} if running; anything using them is interrupted.`,
+          confirmLabel: 'Save',
+        }))) {
       return;
     }
     setSaving(key);

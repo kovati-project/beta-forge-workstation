@@ -131,8 +131,8 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:9091/api/v1/targets | python3 -m
 # DCGM — live GPU metrics snapshot
 ssh kasemo@10.10.10.2 "curl -s http://localhost:9400/metrics | grep DCGM_FI_DEV_GPU_UTIL"
 
-# Reload Prometheus config without restart
-ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:9091/-/reload"
+# Reload Prometheus config without restart (SIGHUP; the HTTP lifecycle API is off since #290)
+ssh kasemo@10.10.10.2 "docker kill -s HUP prometheus"
 
 # Restart just Grafana (e.g. after config change)
 ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.monitoring.yml restart grafana"

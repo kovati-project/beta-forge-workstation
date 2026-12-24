@@ -42,7 +42,8 @@ export default function Step4Network({ onComplete, onData }) {
           <div className="config-item">
             <h4>WireGuard Public Key</h4>
             <code>{pubkey}</code>
-            <button className="btn-small" onClick={copyPubkey}>
+            <button className="btn-small" onClick={copyPubkey}
+              aria-label={copied === 'ok' ? 'Copied WireGuard public key' : 'Copy WireGuard public key'}>
               {copied === 'ok' ? 'Copied' : 'Copy'}
             </button>
             {copied === 'failed' && (
@@ -71,10 +72,13 @@ export default function Step4Network({ onComplete, onData }) {
 
       <div className="network-form">
         <div className="form-group">
-          <label>Enable Caddy Reverse Proxy</label>
+          {/* A heading, not a <label>: it labelled nothing (#286). The checkbox's
+              own name says what it turns on. */}
+          <div className="form-group-label" aria-hidden="true">Enable Caddy Reverse Proxy</div>
           <label className="checkbox-label">
             <input
               type="checkbox"
+              aria-label="Enable Caddy reverse proxy (recommended for external access)"
               checked={enableCaddy}
               onChange={(e) => setEnableCaddy(e.target.checked)}
             />

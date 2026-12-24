@@ -2,6 +2,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
+import { confirmIfAsked } from './dialogHelpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
 const detail = "Admin only: sign in as a member of the 'authentik Admins' group or use an API key with scope 'admin'.";
@@ -15,6 +16,7 @@ async function refused(route, clicks, banner = '.error-banner') {
   for (const name of clicks) {
     const button = within(container).getAllByRole('button', { name }).find((b) => !b.disabled);
     await act(async () => { fireEvent.click(button); });
+    await confirmIfAsked(api);   // Start Backup and Restart ask in the page first (#286)
   }
   await settle(api);
   expect(api.callsTo(route)).toHaveLength(1);
@@ -24,13 +26,11 @@ async function refused(route, clicks, banner = '.error-banner') {
 describe('Operations actions refused for a non-admin', () => {
   it('Start Backup shows the server\'s reason', async () => {
     // The button runs the shared backup job (#283), which is admin-only too.
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     expect(await refused('/api/backup/run', [/Maintenance/, 'Start Backup'], '.backup-run .notice-banner'))
       .toContain(`Backup not started: ${detail}`);
   });
 
   it('Restart shows the server\'s reason', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     expect(await refused('/api/operations/restart-service', [/^Services/, 'Restart'])).toBe(detail);
   });
 });
