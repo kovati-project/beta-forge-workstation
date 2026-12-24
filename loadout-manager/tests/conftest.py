@@ -388,6 +388,18 @@ def symlinks(tmp_path):
         pytest.skip("this OS/user cannot create symlinks")
 
 
+def _no_real_docker(real):
+    """asyncio.create_subprocess_exec that never reaches the real docker CLI: a
+    docker command fails (exit 1) as it does where Docker is not available. Tests
+    that check only the auth gate call real handlers, and POST /api/setup/provision
+    would otherwise pull every image of the stack."""
+    async def create(program, *args, **kwargs):
+        if str(program) == "docker":
+            program, args = sys.executable, ("-c", "import sys; sys.exit('no docker in tests')")
+        return await real(program, *args, **kwargs)
+    return create
+
+
 @pytest.fixture
 def lm(main_module, monkeypatch, tmp_path):
     """Fresh, fully-mocked Loadout Manager harness for one test."""
@@ -413,6 +425,13 @@ def lm(main_module, monkeypatch, tmp_path):
 
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec",
+                        _no_real_docker(asyncio.create_subprocess_exec))
+    # Per test: an endpoint that writes docker/.env (generate-secrets, a config
+    # PATCH) must not leave a file later tests' compose calls would pick up.
+    from api import setup as setup_api
+    for mod in (main.secrets_api, setup_api):
+        monkeypatch.setattr(mod, "ENV_FILE", tmp_path / "env" / ".env")
 
     ws = FakeWS()
     main._ws_clients.add(ws)

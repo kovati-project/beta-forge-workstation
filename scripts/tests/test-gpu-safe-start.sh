@@ -301,7 +301,12 @@ check "db: no database is named on a recreating up"       no_db_recreated
 check "db: every recreating up has --no-deps"             all_no_deps
 # #290: langfuse and Dify wait for healthy databases; a running database without a
 # healthcheck (never recreated, #233) makes any `up` that handles dependencies fail.
-every_up_no_deps() { other_ups | grep -q . && ! other_ups | grep -qv -- '--no-deps'; }
+every_up_no_deps() {
+  local ups
+  ups=$(other_ups) || return 1
+  [ -n "$ups" ] || return 1
+  ! grep -qv -- '--no-deps' <<<"$ups"
+}
 check "db: every up, --no-recreate included, has --no-deps (but caddy/minio/qdrant)" every_up_no_deps
 # #68: minio is applied without --no-deps, so compose runs minio-init-permissions
 # first; its init is never applied on its own, and qdrant (a database) is not recreated.
