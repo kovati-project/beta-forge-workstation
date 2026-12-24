@@ -106,6 +106,47 @@ function splitAuthority(authority) {
 
 const HOP_BY_HOP = ['proxy-connection', 'proxy-authorization', 'connection', 'keep-alive', 'te', 'trailer', 'upgrade'];
 
+/** Answer 502 if nothing was sent yet, else cut the connection. */
+function badGateway(res) {
+  if (res.writableEnded) return;              // already answered (a 502 from an earlier event)
+  if (res.headersSent || res.destroyed) {
+    res.destroy();
+    return;
+  }
+  try {
+    res.writeHead(502, { 'content-type': 'text/plain', connection: 'close' });
+    res.end('mcp-browser egress proxy: upstream unreachable or invalid response\n');
+  } catch {
+    res.destroy();
+  }
+}
+
+/**
+ * Pass an upstream response on. A response Node's parser accepts can still make
+ * writeHead throw (a status below 100, a reason phrase with control characters);
+ * thrown in this callback it would end the whole process, so it is checked and
+ * caught here and answered with 502. The upstream reason phrase is not passed on.
+ */
+export function relayResponse(up, res, upstream) {
+  const status = up.statusCode;
+  if (!Number.isInteger(status) || status < 200 || status > 599) {
+    up.resume();
+    badGateway(res);
+    upstream.destroy();
+    return;
+  }
+  try {
+    res.writeHead(status, up.headers);
+  } catch {
+    up.resume();
+    badGateway(res);
+    upstream.destroy();
+    return;
+  }
+  up.on('error', () => res.destroy());
+  up.pipe(res);
+}
+
 function message(reason) {
   return `Blocked by the mcp-browser egress policy (#272): ${reason}. ` +
          'The browser may only reach public internet addresses.\n';
@@ -116,6 +157,8 @@ export function createEgressProxy({ isBlocked = isBlockedAddress, log = console.
 
   // Plain http: an absolute-URI request, forwarded to the checked address.
   async function forward(req, res) {
+    req.on('error', () => res.destroy());
+    res.on('error', () => res.destroy());
     let url;
     try {
       url = new URL(req.url);
@@ -145,19 +188,10 @@ export function createEgressProxy({ isBlocked = isBlockedAddress, log = console.
     const upstream = http.request({
       host: address, port: url.port || 80, method: req.method, path: url.pathname + url.search,
       headers, agent: false, setHost: false,
-    }, (up) => {
-      res.writeHead(up.statusCode, up.statusMessage, up.headers);
-      up.pipe(res);
-      up.on('error', () => res.destroy());
-    });
-    upstream.on('error', () => {
-      if (res.headersSent) {
-        res.destroy();
-      } else {
-        res.writeHead(502, { 'content-type': 'text/plain', connection: 'close' });
-        res.end('mcp-browser egress proxy: upstream unreachable\n');
-      }
-    });
+    }, (up) => relayResponse(up, res, upstream));
+    upstream.on('error', () => badGateway(res));
+    req.on('error', () => upstream.destroy());
+    res.on('error', () => upstream.destroy());
     res.on('close', () => upstream.destroy());
     req.pipe(upstream);
   }

@@ -162,3 +162,65 @@ def test_the_browser_still_loads_public_pages():
     text, is_error = _navigate("https://example.com/")
     assert not is_error, text
     assert "Example Domain" in text
+
+
+def _session(calls):
+    """Run ``calls(session)`` in one authenticated MCP session and return its result."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(URL, headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                return await calls(s)
+
+    return asyncio.run(asyncio.wait_for(go(), 120))
+
+
+def _text(result):
+    return "\n".join(getattr(c, "text", "") for c in result.content)
+
+
+def test_tools_that_run_code_outside_the_page_are_not_served():
+    # Code in Playwright's Node process would not go through the egress filter.
+    async def calls(s):
+        tools = {t.name for t in (await s.list_tools()).tools}
+        try:
+            res = await s.call_tool("browser_run_code_unsafe", {"code": "async (page) => 1"})
+            refused = res.isError
+        except Exception:
+            refused = True
+        return tools, refused
+
+    tools, refused = _session(calls)
+    assert "browser_navigate" in tools and "browser_evaluate" in tools   # the list is real
+    assert "browser_run_code_unsafe" not in tools
+    assert refused
+
+
+def test_file_urls_are_not_opened():
+    async def calls(s):
+        res = await s.call_tool("browser_navigate", {"url": "file:///etc/passwd"})
+        return _text(res), res.isError
+
+    text, is_error = _session(calls)
+    assert "root:" not in text
+    assert is_error or "not allowed" in text.lower() or "blocked" in text.lower(), text
+
+
+def test_a_fetch_from_a_data_page_goes_through_the_filter():
+    # A page's own requests (here from a data: URL, which has no origin to
+    # block) reach the proxy and are refused there.
+    marker = "kovati-272-data-fetch"
+
+    async def calls(s):
+        await s.call_tool("browser_navigate", {"url": f"data:text/html,<title>{marker}</title>"})
+        res = await s.call_tool("browser_evaluate", {"function": (
+            "async () => { try { await fetch('http://mcp-filesystem:3199/" + marker + "', "
+            "{mode: 'no-cors'}); return 'sent'; } catch (e) { return 'failed'; } }")})
+        return _text(res)
+
+    _session(calls)
+    logs = subprocess.run(["docker", "logs", CONTAINER], capture_output=True, text=True, timeout=30)
+    assert "egress: refused mcp-filesystem:3199" in logs.stdout + logs.stderr   # a port no other test uses

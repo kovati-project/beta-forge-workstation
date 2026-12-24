@@ -113,6 +113,11 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
   `http://` page shows "Blocked by the mcp-browser egress policy (#272)"; a
   refused `https://` page fails with `ERR_TUNNEL_CONNECTION_FAILED`. The
   container logs each refusal (`mcp-browser egress: refused ...`).
+  `browser_run_code_unsafe` is not offered: it runs code in Playwright's own
+  Node process, which does not go through the proxy
+  (`docker/mcp/browser/disable-tools.cjs` removes it when the image is built).
+  `browser_evaluate` runs in the page and stays. `file://` URLs are refused by
+  Playwright MCP itself (no `--allow-unrestricted-file-access`).
 
 Consequence: neither server can open pages served on the LAN or by other
 containers (a local wiki, Gitea, Grafana). There is no allow-list; use the

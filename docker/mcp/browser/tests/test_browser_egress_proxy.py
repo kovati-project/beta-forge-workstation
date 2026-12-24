@@ -40,12 +40,12 @@ def _harness(mode):
         proc.kill()
         pytest.fail(f"harness did not start: {proc.stderr.read()}")
     ports = json.loads(line)
-    return proc, ports["proxy"], ports["stub"]
+    return proc, ports["proxy"], ports["stub"], ports["bad"]
 
 
 @pytest.fixture(scope="module")
 def real():
-    proc, proxy, stub = _harness("real")
+    proc, proxy, stub, _ = _harness("real")
     yield proxy, stub
     proc.kill()
     proc.wait(10)
@@ -53,8 +53,16 @@ def real():
 
 @pytest.fixture(scope="module")
 def permissive():
-    proc, proxy, stub = _harness("test")
+    proc, proxy, stub, _ = _harness("test")
     yield proxy, stub
+    proc.kill()
+    proc.wait(10)
+
+
+@pytest.fixture
+def misbehaving():
+    proc, proxy, stub, bad = _harness("test")
+    yield proc, proxy, stub, bad
     proc.kill()
     proc.wait(10)
 
@@ -211,6 +219,40 @@ def test_unreachable_allowed_destination_gets_502(permissive):
     status, s = _connect(proxy, f"127.0.0.1:{closed}")
     s.close()
     assert status == "HTTP/1.1 502 Bad Gateway"
+
+
+@pytest.mark.parametrize("path", ["/s099", "/s000", "/s700", "/garbage", "/reset"])
+def test_a_malformed_upstream_response_gets_502_and_the_proxy_keeps_serving(misbehaving, path):
+    proc, proxy, stub, bad = misbehaving
+    status, body = _get(proxy, f"http://127.0.0.1:{bad}{path}")
+    assert status == 502
+    assert b"ok" not in body
+    time.sleep(0.2)
+    assert proc.poll() is None, proc.stderr.read()      # the process survived
+    assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
+
+
+def test_a_reason_phrase_writehead_would_refuse_is_dropped(misbehaving):
+    # "200 O\x7fK": passing the reason on would throw; it is not passed on.
+    proc, proxy, stub, bad = misbehaving
+    assert _get(proxy, f"http://127.0.0.1:{bad}/reason") == (200, b"ok")
+    assert proc.poll() is None, proc.stderr.read()
+    assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
+
+
+def test_clients_that_vanish_do_not_hurt_the_proxy(misbehaving):
+    proc, proxy, stub, _ = misbehaving
+    for request in (f"GET http://127.0.0.1:{stub}/ HTTP/1.1\r\nHost: x\r\n\r\n",
+                    f"CONNECT 127.0.0.1:{stub} HTTP/1.1\r\nHost: x\r\n\r\n",
+                    "GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\npartial"):
+        for _ in range(5):
+            s = socket.create_connection(("127.0.0.1", proxy), timeout=5)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+            s.sendall(request.encode())
+            s.close()                                    # RST, before or during the answer
+    time.sleep(0.5)
+    assert proc.poll() is None, proc.stderr.read()
+    assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
 
 
 # ── auth-proxy.mjs --egress-port ────────────────────────────────────────────

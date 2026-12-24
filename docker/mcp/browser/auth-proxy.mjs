@@ -147,12 +147,21 @@ export function createProxy(authorized, upstreamPort) {
     const upstream = http.request(
       { host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers, agent: false },
       (up) => {
-        res.writeHead(up.statusCode, up.statusMessage, up.headers);
+        try {
+          res.writeHead(up.statusCode, up.statusMessage, up.headers);
+        } catch {
+          // A malformed upstream response must not throw out of this callback
+          // and end the process; drop the request instead.
+          up.resume();
+          upstream.destroy();
+          res.destroy();
+          return;
+        }
         up.pipe(res);
         up.on('error', () => res.destroy());
       });
     upstream.on('error', () => {
-      if (res.headersSent) {
+      if (res.headersSent || res.destroyed) {
         res.destroy();
       } else {
         const body = '{"error":"upstream unavailable"}';
