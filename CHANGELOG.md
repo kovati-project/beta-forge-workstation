@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Security
+
+- mcp-code-exec: when the launcher did not confirm the post-run sweep in time, the timeout skipped the "sweep failed, exit" guard and released the run lock, so the next snippet could start in a sandbox whose processes had not been killed or whose scratch area had not been wiped. Any unconfirmed sweep (timeout, socket error, cancellation) now exits the server and the container restarts (#273).
+
 ### Fixed
 
 - `deploy-all.sh --from 08`, `--from 09` and `--phase 08`/`09` (and `sync-and-deploy.ps1 -Deploy -Phase 08`) ran every phase from 03 to 14, including the sudo phase 14: bash read the leading zero as octal and the range check failed open. Phase numbers are now decimal with or without the zero; a value that is not a number, outside 3-14, missing, or a `--from` after `--to` stops with a message before anything runs. `--dry-run` no longer needs Docker running. Without a terminal, a failed phase now stops the run and prints the summary instead of exiting at the prompt; `--keep-going` continues past failures (#277).
