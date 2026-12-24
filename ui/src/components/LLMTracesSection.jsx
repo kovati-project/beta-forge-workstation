@@ -39,7 +39,7 @@ export function LLMTracesSection() {
     <div className="llm-traces-section">
       <div className="section-header">
         <h3>LLM Traces</h3>
-        <span className="source">Langfuse :3002</span>
+        <span className="source">from Langfuse</span>
         <div className="filter-controls">
           <input
             type="text"
@@ -87,11 +87,11 @@ export function LLMTracesSection() {
                   <span className="toggle">{isExpanded ? '▾' : '▸'}</span>
                   <span className="time">{trace.time}</span>
                   <span className="model">{trace.model}</span>
-                  <span className="tokens">
-                    {trace.prompt_tokens?.toLocaleString()}
+                  <span className="tokens" title="Prompt tokens">
+                    {trace.prompt_tokens?.toLocaleString() ?? '—'} in
                   </span>
-                  <span className="tokens">
-                    {trace.completion_tokens?.toLocaleString()}
+                  <span className="tokens" title="Completion tokens">
+                    {trace.completion_tokens?.toLocaleString() ?? '—'} out
                   </span>
                   <span className={`latency latency-${latencyColor.slice(2)}`}>
                     {trace.latency.toFixed(2)}s
@@ -107,7 +107,7 @@ export function LLMTracesSection() {
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
                           ? trace.prompt
-                          : '██████████████████ (click to reveal)'}
+                          : '██████████████████ (hidden: press Reveal)'}
                       </span>
                       <button
                         className="reveal-btn"
