@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { useDialogs } from '../hooks/useDialogs';
+import { errorDetail } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
@@ -8,6 +10,7 @@ import './ProfileGrid.css';
 
 export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const { state, startSwitch } = useApp();
+  const { confirm, notify } = useDialogs();
   // The /activate request in flight: blocks a second click before the switch
   // state arrives (a second request would get a 409).
   const [activating, setActivating] = useState(null);
@@ -23,12 +26,16 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   }, [loadoutCount]);
 
   const handleDelete = async (profile) => {
-    if (!window.confirm(`Delete custom loadout '${profile.name}'?`)) return;
+    if (!(await confirm({
+      title: `Delete custom loadout "${profile.name}"?`,
+      confirmLabel: 'Delete',
+      danger: true,
+    }))) return;
     try {
       await deleteLoadout(profile.name);
       onChanged?.();
     } catch (e) {
-      alert(`Could not delete: ${e.message}`);
+      notify(`Could not delete: ${e.message}`, { kind: 'error' });
     }
   };
 
@@ -36,10 +43,14 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     if (activatingRef.current) return;
     // A switch stops the running loadout's services first: say so. With nothing
     // active there is nothing to lose, so no question.
-    if (state.activeProfile && !window.confirm(
-      `Switch to "${profileName}"? This stops the services of the active loadout "${state.activeProfile}" first.`)) {
+    if (state.activeProfile && !(await confirm({
+      title: `Switch to "${profileName}"?`,
+      message: `This stops the services of the active loadout "${state.activeProfile}" first.`,
+      confirmLabel: 'Switch',
+    }))) {
       return;
     }
+    if (activatingRef.current) return;
     activatingRef.current = true;
     setActivating(profileName);
     try {
@@ -57,11 +68,11 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
         startSwitch(profileName);
       } else {
         // 409s carry the reason (switch in progress, not enough VRAM, telemetry down).
-        const body = await response.json().catch(() => null);
-        alert(`Failed to activate profile${body?.detail ? `: ${body.detail}` : ''}`);
+        const detail = await errorDetail(response, `HTTP ${response.status}`);
+        notify(`Failed to activate profile: ${detail}`, { kind: 'error' });
       }
-    } catch {
-      alert('Error activating profile');
+    } catch (e) {
+      notify(`Error activating profile: ${e.message}`, { kind: 'error' });
     }
   };
 

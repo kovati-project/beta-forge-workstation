@@ -6,6 +6,7 @@ import { useState, useEffect } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
+import { useDialogs } from '../hooks/useDialogs';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
@@ -75,9 +76,15 @@ export function OperationsPanel() {
   // The same run, confirmation, log and result as the Backups and Storage pages.
   const backup = useBackupRun();
 
-  const handleImageUpdate = () => {
-    if (!window.confirm('Pull the latest images and recreate running services whose image changed? '
-      + 'GPU services are not touched.')) return;
+  const { confirm } = useDialogs();
+
+  const handleImageUpdate = async () => {
+    if (!(await confirm({
+      title: 'Update images?',
+      message: 'Pull the latest images and recreate running services whose image changed. '
+        + 'GPU services are not touched.',
+      confirmLabel: 'Update',
+    }))) return;
     return runAction(
       'update',
       () => operationsAPI.triggerImageUpdate(),
@@ -87,10 +94,10 @@ export function OperationsPanel() {
 
   const handleRestartService = async (service) => {
     const note = service === 'caddy'
-      ? '\n\nThis UI is served through Caddy: the connection will drop while it restarts. '
+      ? 'This UI is served through Caddy: the connection will drop while it restarts. '
         + 'The restart still completes; reload the page afterwards.'
-      : '';
-    if (!window.confirm(`Restart ${service}?${note}`)) return;
+      : undefined;
+    if (!(await confirm({ title: `Restart ${service}?`, message: note, confirmLabel: 'Restart' }))) return;
     await runAction(
       `restart-${service}`,
       () => operationsAPI.restartService(service),

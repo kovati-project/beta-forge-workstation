@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Btn } from './Btn';
 import {
   createAssistantConfig,
@@ -35,6 +35,8 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [servers, setServers] = useState(null);
   const [note, setNote] = useState(null);
   const [busy, setBusy] = useState(false);
+  // The guard (#286): two clicks in one tick both see busy === false.
+  const busyRef = useRef(false);
   const hosted = isHosted(provider, f.baseUrl);
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
@@ -68,8 +70,10 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   };
 
   const run = async (fn) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    try { await fn(); } catch (e) { setNote(e.message); } finally { setBusy(false); }
+    try { await fn(); } catch (e) { setNote(e.message); } finally { busyRef.current = false; setBusy(false); }
   };
 
   const test = () => run(async () => {

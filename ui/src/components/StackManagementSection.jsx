@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import { getStackImages, updateAllServices, rollbackService } from '../utils/settingsAPI';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import './StackManagementSection.css';
 
 // Start of an update stream line about a database to recreate by hand
@@ -16,6 +18,8 @@ export function StackManagementSection({ isAppliance }) {
   const [updateLines, setUpdateLines] = useState([]);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const { confirm } = useDialogs();
+  const rollingBack = useInFlight();
 
   // Databases the update pulled a new image for but never recreates (#233).
   const manualLines = updateLines
@@ -33,7 +37,12 @@ export function StackManagementSection({ isAppliance }) {
   }, []);
 
   const handleUpdateAll = async () => {
-    if (!window.confirm('Pull latest images and restart all services? Brief downtime.')) return;
+    if (updating) return;
+    if (!(await confirm({
+      title: 'Update all services?',
+      message: 'Pulls the latest images and restarts all services. Brief downtime.',
+      confirmLabel: 'Update all',
+    }))) return;
 
     setUpdating(true);
     setUpdateLines(['Starting update process...']);
@@ -67,19 +76,27 @@ export function StackManagementSection({ isAppliance }) {
   };
 
   const handleRollback = async (serviceName) => {
-    if (!window.confirm(`Roll back ${serviceName}?`)) return;
+    if (rollingBack.isBusy(serviceName)) return;
+    if (!(await confirm({
+      title: `Roll back ${serviceName}?`,
+      message: 'It is recreated from its previous image.',
+      confirmLabel: 'Roll back',
+      danger: true,
+    }))) return;
 
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await rollbackService(serviceName);
-      setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
-      const data = await getStackImages();
-      setImages(data.images || []);
-      setImagesError(data.error || null);
-    } catch (err) {
-      setError(`Rollback failed: ${err.message}`);
-    }
+    await rollingBack.run(serviceName, async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        const result = await rollbackService(serviceName);
+        setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
+        const data = await getStackImages();
+        setImages(data.images || []);
+        setImagesError(data.error || null);
+      } catch (err) {
+        setError(`Rollback failed: ${err.message}`);
+      }
+    });
   };
 
   if (loading) {
@@ -101,8 +118,8 @@ export function StackManagementSection({ isAppliance }) {
 
   return (
     <div className="stack-section">
-      {error && <div className="error-banner">{error}</div>}
-      {notice && <div className="success-banner">{notice}</div>}
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      {notice && <div className="success-banner" role="status">{notice}</div>}
       {manualLines.length > 0 && (
         <div className="warning-banner" role="alert">
           <strong>Databases not recreated, manual update needed</strong>
@@ -158,9 +175,11 @@ export function StackManagementSection({ isAppliance }) {
                     <button
                       className="rollback-btn"
                       onClick={() => handleRollback(image.service)}
+                      disabled={rollingBack.isBusy(image.service)}
                       title="Rollback to previous digest"
+                      aria-label={`Roll back ${image.service}`}
                     >
-                      RB
+                      {rollingBack.isBusy(image.service) ? '…' : 'RB'}
                     </button>
                   )}
                 </td>

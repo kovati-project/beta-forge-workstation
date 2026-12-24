@@ -3,6 +3,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
+import { confirmIfAsked } from './dialogHelpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
@@ -28,6 +29,7 @@ describe('wizard state in sessionStorage', () => {
       fireEvent.click(within(container).getByRole('button', { name: /Re-run First-Boot Wizard/ }));
     });
     await settle(api);
+    await confirmIfAsked(api);   // the in-page confirm (#286)
     expect(pageText(container)).toMatch(/Step 1: Hardware Detection/);
     expect(pageText(container)).not.toMatch(/Kovati OS is ready/);
     expect(api.callsTo('/api/setup/complete')).toEqual([]);

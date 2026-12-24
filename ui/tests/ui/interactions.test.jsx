@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FakeEventSource } from './setup.js';
 import { pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
+import { confirmIfAsked, notices } from './dialogHelpers.jsx';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -234,7 +235,8 @@ describe('API key creation', () => {
     });
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'ci-bot');
     await click(api, button(container, 'Generate Key'));
-    expect(alert).toHaveBeenCalledWith("Failed to create key: Key name 'ci-bot' already exists");
+    expect(notices()).toContain("Failed to create key: Key name 'ci-bot' already exists");
+    expect(alert).not.toHaveBeenCalled();
     expect(pageText(container)).not.toMatch(/Save Your Token/);
   });
 });
@@ -556,12 +558,12 @@ describe('Voice', () => {
 
 describe('Stack update', () => {
   it('lists the databases it did not recreate', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = createMockApi();
     const { container } = await renderPage('/settings', { api });
     const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update All Services');
     await act(async () => { fireEvent.click(button); });
     await settle(api);
+    expect(await confirmIfAsked(api)).toBe('Update all services?');
     const banner = container.querySelector('.stack-section .warning-banner');
     expect(banner.textContent).toMatch(/manual update needed/i);
     expect(banner.textContent).toMatch(/postgres holds a database/);
