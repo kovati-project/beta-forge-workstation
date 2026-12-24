@@ -1,6 +1,7 @@
 """Docker stack management API endpoints."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -513,25 +514,48 @@ async def update_all_services():
                        "try again when it finishes")
             return
         await _stack_lock.acquire()
+        # Keep profile switches out while containers are recreated (and be
+        # kept out by one): a switch tears down the stacks being updated.
+        hold = secrets_api.outside_switch("a stack update")
+        try:
+            hold.__enter__()
+        except HTTPException:
+            _stack_lock.release()
+            yield _sse("ERROR: a profile switch is in progress; try again when it finishes")
+            return
         inner = update_events()
         try:
             async for chunk in inner:
                 yield chunk
         finally:
             await inner.aclose()
-            _release_stack_lock()
+            _release_stack_lock(lambda: hold.__exit__(None, None, None))
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
-def _release_stack_lock() -> None:
-    """Release the update/rollback lock, but not while a detached apply (Caddy,
-    which outlives a dropped client) is still running: it releases when that ends."""
+@contextlib.asynccontextmanager
+async def _rollback_hold(label: str):
+    """The update/rollback lock, then the hold that keeps profile switches out
+    (409 while one runs)."""
+    async with _stack_lock:
+        with secrets_api.outside_switch(label):
+            yield
+
+
+def _release_stack_lock(also=None) -> None:
+    """Release the update/rollback lock (and run `also`, which releases the
+    switch hold), but not while a detached apply (Caddy, which outlives a
+    dropped client) is still running: it releases when that ends."""
+    def release(_t=None):
+        _stack_lock.release()
+        if also is not None:
+            also()
     pending = [t for t in _DETACHED if not t.done()]
     if pending:
-        pending[-1].add_done_callback(lambda _t: _stack_lock.release())
+        pending[-1].add_done_callback(release)
     else:
-        _stack_lock.release()
+        release()
 
 
 def _compose_project(compose_file: str) -> Optional[str]:
@@ -643,7 +667,7 @@ async def rollback_service(service: str) -> Dict:
     if _stack_lock.locked():
         raise HTTPException(status_code=409,
                             detail="A stack update or rollback is already running; try again when it finishes")
-    async with _stack_lock:
+    async with _rollback_hold(f"a stack rollback of {container}"):
         # The container that carries this name must be this compose service in this
         # project; never act on a look-alike. (Absent container: nothing to check.)
         for c_svc, c_container in [(svc, container)] + companions:

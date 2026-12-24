@@ -143,6 +143,8 @@ cat > "$STUB/curl" <<'CURLEOF'
 # STUB_STATUS=<json> is served for GET /status; STUB_CURL_FAIL=1 makes curl fail.
 # POST /stop (driver): logged as "curl POST /stop auth=yes|no"; STUB_STOP_CODE
 # (default 200) is the HTTP code, STUB_STOP_UNREACH=1 = connection refused (exit 7).
+# After a /stop, GET /status without STUB_STATUS serves STUB_STOP_STATUS
+# (default: the stop finished with no error).
 [ -n "${STUB_CURL_FAIL:-}" ] && exit 7
 url="" out="" want_code="" method=GET auth=no
 while [ $# -gt 0 ]; do
@@ -165,7 +167,11 @@ case "$url" in
     [ -n "$want_code" ] && printf '%s' "$code"
     exit 0 ;;
 esac
-[ -n "${STUB_STATUS:-}" ] && printf '%s' "$STUB_STATUS"
+if [ -n "${STUB_STATUS:-}" ]; then
+  printf '%s' "$STUB_STATUS"
+elif [[ "$url" == */status ]] && grep -q '^curl POST /stop' "$STUB_DOCKER_LOG" 2>/dev/null; then
+  printf '%s' "${STUB_STOP_STATUS:-{\"active_profile\": null, \"switching\": false, \"last_error\": null\}}"
+fi
 exit 0
 CURLEOF
 # nvidia-smi: --query-gpu=driver_version (update-system.sh check) prints 590.00;
@@ -570,6 +576,12 @@ check "driver: /stop 401: the compose stacks are still brought down" log_has 'co
 driver_run STUB_STOP_CODE=502 --force
 check "driver: --force installs despite a failed /stop"      bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
 check "driver: --force warns about it"                       out_has '--force: installing the driver although'
+driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": false, "last_error": "Stop failed: compose.inference.yml: timed out"}'
+check "driver: a stop that fails after being accepted aborts before apt" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: ...and reports the manager's last_error"     err_has 'stop failed: Stop failed: compose.inference.yml: timed out'
+driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=4
+check "driver: a stop that never finishes aborts before apt" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: ...and says it did not finish"                err_has 'did not report it finished within 4s'
 driver_run STUB_STOP_UNREACH=1
 check "driver: manager not running is only a warning"        bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
 check "driver: ...and says so"                               out_has 'Loadout Manager not reachable'

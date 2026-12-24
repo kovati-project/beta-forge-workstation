@@ -259,7 +259,25 @@ state = {
     # Why the last switch or stop did not complete, or None. Not persisted:
     # it describes this process's last attempt, not the stack's state.
     "last_error": None,
+    # Step of the switch or stop in progress (SWITCH_PHASES), None when idle.
+    # Broadcast on every change so a client can tell a long pull from a hung
+    # teardown. Not persisted.
+    "phase": None,
 }
+
+# What `phase` can be while `switching` is true.
+SWITCH_PHASES = ("pulling", "stopping", "checking_vram", "starting", "cleaning_up",
+                 "rolling_back")
+
+# Operations outside a switch that recreate or start containers (a GPU service
+# started or stopped on its own, a config change, a stack update or rollback, a
+# service restart), by label, while they run. A switch or stop is refused while
+# any is held and they are refused while a switch runs, so neither can recreate
+# containers underneath the other. They do not exclude each other (each keeps
+# its own lock) and do not raise `switching`: /status and the
+# ProfileServiceDown alert must not treat a single-service restart as a switch.
+# Not persisted. See _claim_maintenance().
+_maintenance: List[str] = []
 
 _PERSISTED_KEYS = ("active_profile", "last_switched", "running_services")
 
@@ -297,6 +315,7 @@ def load_state() -> None:
         # wedge every subsequent activate/stop behind the 409 guard.
         state["switching"] = False
         state["rotating"] = False
+        state["phase"] = None
         logger.info(f"Restored state: active_profile={state['active_profile']}")
     except Exception as e:
         logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
@@ -571,11 +590,30 @@ def _claim_switch() -> bool:
 
     A secret rotation recreates containers too, so it is mutually exclusive
     with a switch: it takes the same slot via _claim_rotation() and this
-    refuses while it is held."""
-    if state["switching"] or state["rotating"]:
+    refuses while it is held. So do the other container-recreating operations
+    (_claim_maintenance)."""
+    if state["switching"] or state["rotating"] or _maintenance:
         return False
     state["switching"] = True
     return True
+
+
+def _claim_maintenance(label: str) -> bool:
+    """Atomically register `label` (e.g. "a config update") as recreating
+    containers outside a switch. Refused while a switch or stop runs; never
+    refused by another maintenance operation. Release with
+    _release_maintenance(label)."""
+    if state["switching"]:
+        return False
+    _maintenance.append(label)
+    return True
+
+
+def _release_maintenance(label: str) -> None:
+    try:
+        _maintenance.remove(label)
+    except ValueError:
+        pass
 
 
 def _claim_rotation() -> bool:
@@ -592,8 +630,11 @@ def _release_rotation() -> None:
 
 
 def _busy_detail() -> str:
-    return ("A secret rotation is in progress" if state["rotating"]
-            else "Profile switch already in progress")
+    if state["rotating"]:
+        return "A secret rotation is in progress"
+    if _maintenance and not state["switching"]:
+        return f"{_maintenance[0][:1].upper()}{_maintenance[0][1:]} is in progress"
+    return "Profile switch already in progress"
 
 
 # ── Activation gates ─────────────────────────────────────────────────────────
@@ -682,24 +723,38 @@ def _fixed_vram_gb(profile: Dict) -> Dict[int, float]:
 
 
 def _gpu_needs(profile: Dict, wanted: List[int], by_index: Dict[int, Dict],
-               required: float) -> Dict[int, tuple]:
-    """Per wanted GPU: (GiB the profile holds there, GiB that must be free).
+               required: float, shared: List[int] = ()) -> Dict[int, tuple]:
+    """Per GPU: (GiB the profile holds there, GiB that must be free).
 
     vLLM GPUs: utilization x the card's total, plus any fixed-size service
     sharing the card (whisper), less the rounding slack.
-    Others: an even share of vram_required_gb, less the driver reserve (those
-    requirements are whole-card figures; see _check_vram)."""
+    Others in `wanted` (exclusive_gpus): an even share of vram_required_gb,
+    less the driver reserve (those requirements are whole-card figures; see
+    _check_vram).
+    `shared`: GPUs the profile's gpu_assignment uses outside `wanted`
+    (vllm-embed on GPU1 in inference-pair-a). vram_required_gb does not cover
+    them, so only what can be read is asked for: the vLLM figure, or the
+    fixed-size services alone. A shared GPU with neither is left out."""
     fractions = _vllm_gpu_fractions(profile)
     fixed = _fixed_vram_gb(profile)
     share = required / len(wanted)
     needs = {}
-    for i in wanted:
+    for i in list(wanted) + [g for g in shared if g not in wanted]:
         if i in fractions:
             held = fractions[i] * by_index[i]["vram_total_gb"] + fixed.get(i, 0.0)
             needs[i] = (held, max(0.0, held - VLLM_ROUNDING_SLACK_GB))
-        else:
+        elif i in wanted:
             needs[i] = (share, share - VRAM_RESERVE_GB_PER_GPU)
+        elif i in fixed:
+            needs[i] = (fixed[i], max(0.0, fixed[i] - VLLM_ROUNDING_SLACK_GB))
     return needs
+
+
+def _assigned_gpus(profile: Dict) -> List[int]:
+    """GPU indices named in the profile's gpu_assignment. Raises ValueError
+    (or TypeError) when one is not an integer."""
+    return sorted({int(i) for idxs in (profile.get("gpu_assignment") or {}).values()
+                   for i in idxs or []})
 
 
 def _incompatible(a: str, b: str, profiles: Dict) -> bool:
@@ -739,7 +794,12 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
     `outgoing_running`: a managed profile is still up and the switch will tear
     it (all three stacks) down before starting. Its VRAM is about to be freed,
     so current free memory says nothing; only check that the requirement can
-    fit on these GPUs at all. do_switch re-checks free memory after teardown.
+    fit on these GPUs at all. do_switch re-checks free memory after teardown,
+    and starts the outgoing profile again if that check refuses (_roll_back).
+
+    The GPUs checked are exclusive_gpus (all visible GPUs when it is empty)
+    plus any other GPU gpu_assignment puts a service on (vllm-embed on GPU1 in
+    inference-pair-a); see _gpu_needs for what each is asked for.
 
     Headroom: the requirements in profiles.yaml are whole-card figures (48 for
     two 24 GB cards, 96 for four), but an empty card never reports all of its
@@ -777,9 +837,14 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         wanted = sorted({int(i) for i in profile.get("exclusive_gpus") or []})
     except (TypeError, ValueError):
         return f"Profile '{profile_name}' has malformed exclusive_gpus"
+    try:
+        shared = [i for i in _assigned_gpus(profile) if i not in wanted]
+    except (TypeError, ValueError, AttributeError):
+        return f"Profile '{profile_name}' has malformed gpu_assignment"
     if not wanted:
         wanted = sorted(by_index)
-    missing = [i for i in wanted if i not in by_index]
+        shared = [i for i in shared if i not in wanted]
+    missing = [i for i in wanted + shared if i not in by_index]
     if missing:
         return f"GPU(s) {missing} required by '{profile_name}' are not visible"
 
@@ -788,8 +853,8 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
     # On vLLM GPUs the share is what vLLM itself asks for (its utilization x the
     # card); elsewhere the requirement is split evenly over exclusive_gpus
     # (they are exclusive, so the profile owns each one whole).
-    gpus = [by_index[i] for i in wanted]
-    needs = _gpu_needs(profile, wanted, by_index, required)
+    needs = _gpu_needs(profile, wanted, by_index, required, shared)
+    gpus = [by_index[i] for i in sorted(needs)]
     if outgoing_running:
         small = [g["index"] for g in gpus if g["vram_total_gb"] < needs[g["index"]][0]]
         if small:
@@ -918,22 +983,132 @@ async def stop_all_services() -> List[str]:
 
 
 class _SwitchAborted(Exception):
-    """The switch stopped before anything new was started."""
+    """The switch stopped; last_error gets the message as is."""
+
+
+class _StartFailed(Exception):
+    """Starting a profile failed. `running`: the cleanup failed too, so some of
+    it may still be up."""
+
+    def __init__(self, message: str, running: bool = False):
+        super().__init__(message)
+        self.running = running
+
+
+async def _set_phase(phase: Optional[str]) -> None:
+    state["phase"] = phase
+    await broadcast_state()
+
+
+async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
+                         compose_env: Optional[Dict[str, str]],
+                         rolling_back: bool = False) -> None:
+    """Start a profile with every managed stack already down: check free VRAM,
+    then `up` each compose file of `plan`. If an `up` fails, take everything
+    down again so nothing holds VRAM behind a state that says nothing runs.
+    Raises _StartFailed. `rolling_back` keeps the phase at "rolling_back"."""
+    if not rolling_back:
+        await _set_phase("checking_vram")
+    # The authoritative VRAM check: the pre-check could not see what the
+    # outgoing profile was about to free, and the scheduler path may have
+    # waited between checking and switching.
+    telemetry = await _read_gpu_telemetry(profile)
+    reason = _check_vram(profile_name, profile, telemetry, outgoing_running=False)
+    if reason:
+        raise _StartFailed(reason)
+
+    # A profile with no services (idle) has nothing to start: no `up` at all,
+    # since a bare `docker compose up` would pick up whatever compose file
+    # happens to be in the working directory.
+    if not (profile.get("services") or []):
+        return
+    if not rolling_back:
+        await _set_phase("starting")
+    try:
+        for cf, svcs in plan:
+            # No --remove-orphans: the profile's other files are separate
+            # projects now, and teardown already emptied them.
+            result = await _run_blocking(
+                _compose(cf) + ["up", "-d"] + svcs,
+                capture_output=True, text=True, timeout=UP_TIMEOUT_S,
+                env=compose_env)
+            if result.returncode != 0:
+                raise RuntimeError(f"Docker compose failed for {cf}: "
+                                   f"{(result.stderr or '').strip()[:500]}")
+    except Exception as e:
+        # `up` may have started some containers before failing (or the CLI was
+        # killed mid-start). Take them down again.
+        logger.error(f"Starting {profile_name} failed, cleaning up: {e}")
+        await _set_phase("cleaning_up")
+        leftover = await stop_all_services()
+        if leftover:
+            raise _StartFailed(f"Starting '{profile_name}' failed ({e}) and cleanup also "
+                               f"failed: {'; '.join(leftover)}", running=True)
+        raise _StartFailed(f"Starting '{profile_name}' failed: {e}")
+
+
+def _record_running(profile_name: str, profile: Dict) -> None:
+    state["active_profile"] = profile_name
+    state["running_services"] = list(profile.get("services") or [])
+    save_state()
+
+
+async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict]) -> str:
+    """After a switch failed with everything down: start the profile that was
+    running before it again, so a refused or failed switch does not leave the
+    box with nothing running. Returns what happened, for last_error. Never
+    raises."""
+    if not outgoing:
+        return "Nothing was running before the switch; nothing is running now"
+    if not isinstance(outgoing_profile, dict):
+        return (f"'{outgoing}' was running before but is no longer defined, so it was "
+                f"not restarted; nothing is running now")
+    await _set_phase("rolling_back")
+    logger.info(f"Rolling back to profile: {outgoing}")
+    try:
+        plan = _start_plan(outgoing, outgoing_profile)
+        compose_env = _profile_compose_env(outgoing, outgoing_profile)
+        await asyncio.sleep(3)  # Allow GPU memory from the failed start to release
+        await _start_profile(outgoing, outgoing_profile, plan, compose_env, rolling_back=True)
+    except _StartFailed as e:
+        if e.running:
+            _record_running(outgoing, outgoing_profile)
+            return (f"Rolling back to '{outgoing}' failed too ({e}). '{outgoing}' is "
+                    f"recorded as active because some of it may be running; /stop it")
+        return f"Rolling back to '{outgoing}' failed too ({e}); nothing is running now"
+    except Exception as e:
+        logger.error(f"Rolling back to {outgoing} failed: {e}")
+        return (f"Rolling back to '{outgoing}' failed too ({type(e).__name__}: {e}); "
+                f"nothing is running now")
+    _record_running(outgoing, outgoing_profile)
+    logger.info(f"Rolled back to profile: {outgoing}")
+    return f"Rolled back to '{outgoing}', which is running again"
 
 
 async def do_switch(profile_name: str):
     """Background task: switch to new profile. The caller has already claimed
-    the switch slot with _claim_switch(); this releases it when done."""
+    the switch slot with _claim_switch(); this releases it when done.
+
+    If the new profile cannot start once the old one is down (VRAM taken by
+    something unmanaged, a failed `up`), the old one is started again
+    (_roll_back) and last_error says both what failed and how the rollback
+    went."""
     state["switching"] = True
     state["last_error"] = None  # a new switch starts clean; failures re-set it
+    state["phase"] = None
     await broadcast_state()
+    # The profile to go back to if the new one cannot start. A profile with
+    # nothing running (idle, or nothing recorded) has nothing to restore.
+    outgoing = state["active_profile"] if state["running_services"] else None
     try:
         try:
-            profile = load_profiles()[profile_name]
+            profiles = load_profiles()
+            profile = profiles[profile_name]
         except Exception as e:
             # Nothing has been stopped yet, so the state still describes reality.
             raise _SwitchAborted(f"Cannot load profile '{profile_name}': "
                                  f"{type(e).__name__}: {e}")
+        outgoing_profile = profiles.get(outgoing) if outgoing else None
         logger.info(f"Switching to profile: {profile_name}")
 
         try:
@@ -949,6 +1124,8 @@ async def do_switch(profile_name: str):
         # download does not leave the box with nothing running. Best effort:
         # --policy missing makes this a no-op offline when images are local,
         # and if a pull really failed, `up` reports it.
+        if plan:
+            await _set_phase("pulling")
         for cf, svcs in plan:
             try:
                 pulled = await _run_blocking(
@@ -967,6 +1144,7 @@ async def do_switch(profile_name: str):
         # exist to prevent. The old profile stays recorded as active (some of
         # it may still be up, so the gates keep treating it as running) and
         # last_error says which stacks did not stop.
+        await _set_phase("stopping")
         failures = await stop_all_services()
         if failures:
             raise _SwitchAborted(
@@ -981,51 +1159,22 @@ async def do_switch(profile_name: str):
         save_state()
         await asyncio.sleep(3)  # Allow GPU memory to release
 
-        # The authoritative VRAM check: the pre-check could not see what the
-        # outgoing profile was about to free, and the scheduler path may have
-        # waited between checking and switching.
-        telemetry = await _read_gpu_telemetry(profile)
-        reason = _check_vram(profile_name, profile, telemetry, outgoing_running=False)
-        if reason:
-            raise _SwitchAborted(reason)
+        try:
+            await _start_profile(profile_name, profile, plan, compose_env)
+        except _StartFailed as e:
+            if e.running:
+                # Some of the new profile may be running and holding VRAM.
+                # Record it as active so the gates keep treating it as
+                # running, rather than claiming nothing is up; no rollback on
+                # top of it.
+                _record_running(profile_name, profile)
+                raise _SwitchAborted(f"{e}. '{profile_name}' is recorded as active "
+                                     f"because some of it may be running; /stop it")
+            logger.error(f"Switch to {profile_name} failed: {e}")
+            raise _SwitchAborted(f"Switch to '{profile_name}' failed: {e}. "
+                                 f"{await _roll_back(outgoing, outgoing_profile)}")
 
-        services = list(profile.get("services") or [])
-        if services:
-            try:
-                for cf, svcs in plan:
-                    # No --remove-orphans: the profile's other files are
-                    # separate projects now, and teardown already emptied them.
-                    result = await _run_blocking(
-                        _compose(cf) + ["up", "-d"] + svcs,
-                        capture_output=True, text=True, timeout=UP_TIMEOUT_S,
-                        env=compose_env)
-                    if result.returncode != 0:
-                        raise RuntimeError(f"Docker compose failed for {cf}: "
-                                           f"{(result.stderr or '').strip()[:500]}")
-            except Exception as e:
-                # `up` may have started some containers before failing (or the
-                # CLI was killed mid-start). Take them down again so nothing
-                # holds VRAM behind a state that says nothing is running.
-                logger.error(f"Starting {profile_name} failed, cleaning up: {e}")
-                leftover = await stop_all_services()
-                if leftover:
-                    # Some of the new profile may be running and holding VRAM.
-                    # Record it as active so the gates keep treating it as
-                    # running, rather than claiming nothing is up.
-                    state["active_profile"] = profile_name
-                    state["running_services"] = list(services)
-                    save_state()
-                    raise _SwitchAborted(
-                        f"Starting '{profile_name}' failed ({e}) and cleanup also "
-                        f"failed: {'; '.join(leftover)}. '{profile_name}' is recorded "
-                        f"as active because some of it may be running; /stop it")
-                raise
-        # A profile with no services (idle) has nothing to start: no `up` at
-        # all, since a bare `docker compose up` would pick up whatever compose
-        # file happens to be in the working directory.
-
-        state["active_profile"] = profile_name
-        state["running_services"] = list(services)
+        _record_running(profile_name, profile)
         state["last_switched"] = time.time()
         state["last_error"] = None
         save_state()
@@ -1042,6 +1191,7 @@ async def do_switch(profile_name: str):
         save_state()
     finally:
         state["switching"] = False
+        state["phase"] = None
         await broadcast_state()
 
 # ── WebSocket event stream ───────────────────────────────────────────────────
@@ -1058,6 +1208,7 @@ def _state_event() -> Dict:
         "type": "state",
         "active_profile": state["active_profile"],
         "switching": state["switching"],
+        "phase": state["phase"],
         "last_switched": state["last_switched"],
         "running_services": state["running_services"],
         "last_error": state["last_error"],
@@ -1138,6 +1289,8 @@ def get_status():
     return {
         "active_profile": state["active_profile"],
         "switching": state["switching"],
+        # Step of the switch or stop in progress (SWITCH_PHASES), or null.
+        "phase": state["phase"],
         "last_switched": state["last_switched"],
         "running_services": state["running_services"],
         "last_error": state["last_error"],
@@ -1153,7 +1306,7 @@ async def _claim_activation(profile_name: str) -> None:
     
     if profile_name not in profiles:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
-    if state["switching"] or state["rotating"]:
+    if state["switching"] or state["rotating"] or _maintenance:
         raise HTTPException(409, _busy_detail())
     
     # Incompatibility and VRAM gates (shared with the scheduler). idle
@@ -1178,13 +1331,21 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
     return {"message": f"Switching to '{profile_name}'", "status": "switching"}
 
 
-async def _stop_all_managed() -> List[str]:
-    """Stop every managed stack under the switch slot. Returns the failures
-    (empty = all stopped). Raises HTTPException(409) while a switch runs."""
-    # Hold the switch slot while stopping so an activation cannot start its
-    # `up` underneath our `down`.
+def _claim_stop() -> None:
+    """Take the switch slot for a stop, or raise HTTPException(409). Hold it
+    while stopping so an activation cannot start its `up` underneath our
+    `down`. The caller must then run do_stop(), which releases it."""
     if not _claim_switch():
         raise HTTPException(409, _busy_detail().replace("already ", ""))
+    state["last_error"] = None
+    state["phase"] = "stopping"
+
+
+async def do_stop() -> None:
+    """Background task: stop every managed stack. The caller has claimed the
+    slot with _claim_stop(); this releases it. A failure is reported through
+    last_error (and /status, /ws), as a failed switch is."""
+    await broadcast_state()
     try:
         failures = await stop_all_services()
         if failures:
@@ -1195,18 +1356,23 @@ async def _stop_all_managed() -> List[str]:
             state["running_services"] = []
             state["last_error"] = None
             save_state()
+    except Exception as e:
+        logger.error(f"Stop failed: {e}")
+        state["last_error"] = f"Stop failed: {type(e).__name__}: {e}"
     finally:
         state["switching"] = False
-    await broadcast_state()
-    return failures
+        state["phase"] = None
+        await broadcast_state()
 
 
 @app.post("/stop")
-async def stop_all():
-    """Stop all managed services."""
-    if await _stop_all_managed():
-        raise HTTPException(502, state["last_error"])
-    return {"message": "All services stopped"}
+async def stop_all(background_tasks: BackgroundTasks):
+    """Stop all managed services (background task, as /activate is: tearing
+    down three stacks can take minutes). Progress and the outcome are in
+    /status and /ws: `switching` with phase "stopping", then `last_error`."""
+    _claim_stop()
+    background_tasks.add_task(do_stop)
+    return {"message": "Stopping all services", "status": "stopping"}
 
 # ── Custom loadouts (GUI editor and assistant) ───────────────────────────────
 # Built-ins stay in profiles.yaml (read-only); see api/custom_loadouts.py.
@@ -1353,7 +1519,7 @@ class _AssistantOps:
         profiles = load_profiles()
         if name not in profiles:
             raise assistant_api.ToolRefused(f"No loadout named '{name}'")
-        if state["switching"] or state["rotating"]:
+        if state["switching"] or state["rotating"] or _maintenance:
             raise assistant_api.ToolRefused(_busy_detail())
         # Same gates as confirming will run; refusing now saves the user a click.
         reason = validate_activation(name, profiles, await _read_gpu_telemetry(profiles[name]))
@@ -1534,11 +1700,11 @@ async def assistant_confirm(body: Dict, background_tasks: BackgroundTasks):
             background_tasks.add_task(do_switch, prop["name"])
             log_event("loadout", f"user confirmed assistant-proposed switch to '{prop['name']}'")
             return {"message": f"Switching to '{prop['name']}'", "status": "switching"}
-        failures = await _stop_all_managed()
+        _claim_stop()
+        # From here do_stop owns the slot; nothing below can fail.
+        background_tasks.add_task(do_stop)
         log_event("loadout", "user confirmed assistant-proposed stop of all loadouts")
-        if failures:
-            raise HTTPException(502, state["last_error"])
-        return {"message": "All services stopped", "status": "stopped"}
+        return {"message": "Stopping all services", "status": "stopping"}
     except HTTPException as e:
         if e.status_code == 409:      # refused before anything ran: retryable
             assistant_api.restore_proposal(prop)
