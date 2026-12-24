@@ -510,7 +510,8 @@ def test_update_recreates_the_authentik_worker_right_after_the_server(stack):
     # still before Caddy, which cuts the connection
     calls = stack.exec.calls
     worker_up = next(i for i, c in enumerate(calls) if c[-2:] == ["--no-deps", "authentik-worker"])
-    caddy_up = next(i for i, c in enumerate(calls) if c[-2:] == ["--no-deps", "caddy"] and "up" in c)
+    # caddy is brought up without --no-deps, so its init container runs first (#68)
+    caddy_up = next(i for i, c in enumerate(calls) if c[-3:] == ["up", "-d", "caddy"])
     assert worker_up < caddy_up
 
 
@@ -597,6 +598,15 @@ def _db_fake(api, latest=NEW, configured=None, want_hash="h1", have_hash="h1"):
         api.exec.on(lambda a, r=ref: a[:3] == ["docker", "image", "inspect"] and a[-1] == r, lines=[latest])
 
 
+# Services that only wait for a one-shot <svc>-init-permissions (#68): `up` runs
+# without --no-deps for them, so compose runs the init first.
+INIT_BACKED = {"caddy", "minio", "qdrant"}
+
+
+def _deps(svc):
+    return "" if svc in INIT_BACKED else "--no-deps "
+
+
 def test_report_only_covers_exactly_these_databases(stack):
     assert stack.stack.REPORT_ONLY == {c: (f, s) for c, (f, s, _r) in DATABASES.items()}
 
@@ -606,14 +616,16 @@ def test_update_never_recreates_a_database_and_reports_each_one_behind(stack):
     lines = _post_update(stack)
     assert lines[-1] == "Update complete"
     ups = [(Path(c[c.index("-f") + 1]).name, c[-1]) for c in stack.exec.calls if "up" in c]
-    assert ups and all("--no-deps" in c for c in stack.exec.calls if "up" in c)
+    # every up keeps --no-deps but those of the init-backed services (#68)
+    assert ups and all("--no-deps" in c for c in stack.exec.calls
+                       if "up" in c and c[-1] not in INIT_BACKED)
     for container, (compose_file, svc, ref) in DATABASES.items():
         assert (compose_file, svc) not in ups
         assert f"✓ {container} is up to date" not in lines
         (note,) = [l for l in lines if l.startswith(f"Manual update needed: {container} ")]
         assert ref in note and "bash scripts/backup.sh volumes" in note
         assert note.endswith(f"docker compose --env-file docker/.env -f docker/{compose_file} "
-                             f"up -d --no-deps {svc}")
+                             f"up -d {_deps(svc)}{svc}")
     # the redis containers are not databases in this sense and are still applied
     assert ("compose.auth.yml", "redis") in ups
 
@@ -640,7 +652,7 @@ def test_a_changed_definition_of_a_database_is_reported_with_the_same_image(stac
         (note,) = [l for l in lines if l.startswith(f"Manual update needed: {container} ")]
         assert "definition changed" in note and "does not run" not in note
         assert "bash scripts/backup.sh volumes" in note
-        assert note.endswith(f"-f docker/{compose_file} up -d --no-deps {svc}")
+        assert note.endswith(f"-f docker/{compose_file} up -d {_deps(svc)}{svc}")
     assert not [c for c in stack.exec.calls if "up" in c and c[-1] in ("postgres", "qdrant", "dify-db")]
 
 
@@ -668,7 +680,7 @@ def test_a_database_is_never_rolled_back_even_with_an_old_record(stack, containe
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
     assert "holds a database" in detail and "bash scripts/backup.sh volumes" in detail
-    assert f"-f docker/{compose_file} up -d --no-deps {svc}" in detail
+    assert f"-f docker/{compose_file} up -d {_deps(svc)}{svc}" in detail
     assert stack.exec.calls == []
     assert f"{compose_file}:{svc}" in _stored(stack)
 
@@ -771,3 +783,31 @@ def test_authentik_postgres_is_refused_like_the_other_databases(stack):
     r = _rollback(stack, "authentik-postgres")
     assert r.status_code == 409 and "holds a database" in r.json()["detail"]
     assert stack.exec.calls == []
+
+
+# ── #68: init-backed services (caddy, minio) on update ───────────────────────
+
+def test_update_brings_caddy_and_minio_up_with_their_init_containers(stack):
+    """Both run as non-root users on files their <svc>-init-permissions hands them, so
+    the update's `up` for them has no --no-deps (compose runs the init first); every
+    other service keeps it."""
+    stack.exec.on(lambda a: "ps" in a and a[-1] in ("caddy", "minio", "grafana"), lines=["c0ffee"])
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and a[-1] == "c0ffee", lines=[f"{OLD} {REF}"])
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"
+    ups = {c[-1]: c for c in stack.exec.calls if "up" in c}
+    for svc, compose_file in (("caddy", "compose.caddy.yml"), ("minio", "compose.storage.yml")):
+        assert ups[svc][-3:] == ["up", "-d", svc] and "--no-deps" not in ups[svc]
+        assert ups[svc][ups[svc].index("-f") + 1].endswith(compose_file)
+    assert ups["grafana"][-3:] == ["-d", "--no-deps", "grafana"]
+    assert not [c for c in ups if c.endswith("-init-permissions")]
+
+
+def test_rollback_of_caddy_recreates_it_with_its_init(stack):
+    _record(stack, key=_key("caddy"), ref="caddy:2.11.9-alpine")
+    _labels(stack, container="caddy", project="ai-caddy", service="caddy")
+    _healthy_rollback(stack)
+    r = _rollback(stack, "caddy")
+    assert r.status_code == 200, r.text
+    (up,) = [c for c in stack.exec.calls if "up" in c]
+    assert up[-4:] == ["up", "-d", "--force-recreate", "caddy"] and "--no-deps" not in up

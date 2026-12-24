@@ -157,7 +157,8 @@ export function LogViewerSection() {
 
         <input
           type="text"
-          placeholder="grep filter..."
+          placeholder="grep: text or /regex/"
+          title="Shows lines containing this text. Write /pattern/ for a regular expression."
           value={grepFilter}
           onChange={(e) => setGrepFilter(e.target.value)}
           className="grep-input"

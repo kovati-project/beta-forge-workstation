@@ -353,6 +353,8 @@ if container_running dify-api; then
     check_command "Dify worker" "container_running dify-worker"
     check_command "Dify beat" "container_running dify-beat"
     check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
+    # Dify's outbound requests and code nodes go through it (#305)
+    check_command "Dify SSRF proxy" "container_running dify-ssrf-proxy"
 fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed
 if container_running dify-db; then

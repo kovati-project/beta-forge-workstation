@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
 import './ConfigSection.css';
@@ -16,14 +18,18 @@ export function ConfigSection({ isAppliance }) {
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(null);
 
-  // Once, while `loading` is still its initial true.
-  useEffect(() => {
-    getConfig().then((data) => {
-      setEntries(data.config || []);
-      setLoadError(data.error || null);
-      setLoading(false);
-    });
-  }, []);
+  // On mount, on Refresh and after a save; a late or superseded answer is
+  // dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const data = await getConfig();
+    if (!isCurrent()) return;
+    setEntries(data.config || []);
+    setLoadError(data.error || null);
+    setLoading(false);
+  });
+  const refresh = (
+    <RefreshButton row onClick={reload} refreshing={refreshing} disabled={saving !== null} what="configuration" />
+  );
 
   function startEdit(entry) {
     setEditing(entry.key);
@@ -64,8 +70,7 @@ export function ConfigSection({ isAppliance }) {
       setEditing(null);
       setDraft('');
       // Refresh to update value_set indicator
-      const data = await getConfig();
-      setEntries(data.config || []);
+      await reload();
     } catch (err) {
       setError(`Failed to save ${key}: ${err.message}`);
     } finally {
@@ -88,6 +93,7 @@ export function ConfigSection({ isAppliance }) {
   if (loadError) {
     return (
       <div className="config-section">
+        {refresh}
         <Unavailable what="configuration" reason={loadError} />
       </div>
     );
@@ -102,6 +108,7 @@ export function ConfigSection({ isAppliance }) {
 
   return (
     <div className="config-section">
+      {refresh}
       {error && <div role="alert" className="error-banner">{error}</div>}
 
       {Object.entries(grouped).map(([category, items]) => (

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { errorDetail } from '../utils/apiErrors';
 import { usePoll } from './usePoll';
@@ -6,11 +7,12 @@ export const SERVICES_POLL_MS = 10000;
 
 // Polls /api/services every 10 s (Shell mounts it once) — one request at a
 // time, paused while the tab is hidden. A failed poll keeps the last list and
-// records why; it is simply retried on the next one.
+// records why; it is simply retried on the next one. Pages read the list from
+// the app state and ask for a fresh one with `refreshServices()` from useApp().
 export function useServices() {
-  const { setServices, setServicesError } = useApp();
+  const { setServices, setServicesError, registerServicesRefresh } = useApp();
 
-  usePoll(async ({ active }) => {
+  const refresh = usePoll(async ({ active }) => {
     try {
       const response = await fetch('/api/services');
       if (!active()) return;
@@ -27,4 +29,6 @@ export function useServices() {
       setServicesError(error.message || 'GET /api/services failed');
     }
   }, SERVICES_POLL_MS);
+
+  useEffect(() => registerServicesRefresh(refresh), [registerServicesRefresh, refresh]);
 }

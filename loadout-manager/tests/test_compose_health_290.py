@@ -132,3 +132,42 @@ def test_no_major_or_minor_only_tags():
             if FLOATING.search(image):
                 floating.append(f"{f.name}:{name}={image}")
     assert floating == []
+
+
+def _dockerfile_bases(path):
+    """Base images of a Dockerfile: ARG defaults substituted, stages and scratch skipped."""
+    args, stages, bases = {}, set(), []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if len(words) >= 2 and words[0].upper() == "ARG" and "=" in words[1]:
+            k, v = words[1].split("=", 1)
+            args[k] = v.strip("\"'")
+        elif words and words[0].upper() == "FROM":
+            rest = [w for w in words[1:] if not w.startswith("--")]
+            image = re.sub(r"\$\{(\w+)(?::-([^}]*))?\}",
+                           lambda m: args.get(m.group(1), m.group(2) or ""), rest[0])
+            if image != "scratch" and image not in stages:
+                bases.append(image)
+            if len(rest) >= 3 and rest[1].upper() == "AS":
+                stages.add(rest[2])
+    return bases
+
+
+def test_dockerfile_base_images_are_not_major_or_minor_only():
+    """The images built from docker/ (the MCP servers, MinIO) start FROM exact
+    tags too: python:3.12-slim in mcp-fetch followed every Python patch (#290)."""
+    found = {}
+    for f in sorted(DOCKER.rglob("Dockerfile*")):
+        for image in _dockerfile_bases(f):
+            found[image] = f.relative_to(REPO).as_posix()
+    assert found.get("python:3.12.16-slim") == "docker/mcp/fetch/Dockerfile"
+    floating = [f"{where}={image}" for image, where in found.items()
+                if "@sha256:" not in image and FLOATING.search(image)]
+    assert floating == []
+
+
+def test_floating_rule_catches_dockerfile_shapes():
+    for image in ("python:3.12-slim", "node:24-alpine", "redis:7"):
+        assert FLOATING.search(image), image
+    for image in ("python:3.12.16-slim", "node:24.24.0-alpine", "golang:1.24.8-bookworm"):
+        assert not FLOATING.search(image), image

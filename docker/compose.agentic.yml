@@ -12,7 +12,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `node` (1000), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     ports:
       - "5678:5678"
     volumes:
@@ -82,9 +84,9 @@ services:
 
   # Dify 1.x runs as api + worker (+ web) with a plugin daemon and a code sandbox.
   # Layout and variable names follow Dify's own docker/docker-compose.yaml at the
-  # pinned tag (1.20.0). Left out: its ssrf_proxy (so dify-sandbox gets no network,
-  # see below), agent_backend / local_sandbox (the optional Dify Agent product) and
-  # its bundled vector DBs. Not verified on the host yet (#244).
+  # pinned tag (1.20.0), including its ssrf_proxy (dify-ssrf-proxy below, #305). Left
+  # out: agent_backend / local_sandbox (the optional Dify Agent product) and its
+  # bundled vector DBs. Not verified on the host yet (#244).
   # MIGRATION_ENABLED: the image's entrypoint runs `flask upgrade-db` only when it is
   # "true". Only dify-api migrates; dify-worker waits for it (depends_on healthy).
   # The three keys (DIFY_INNER_API_KEY, DIFY_PLUGIN_DAEMON_KEY, DIFY_SANDBOX_API_KEY) are
@@ -99,7 +101,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=api
       - MIGRATION_ENABLED=true
@@ -136,6 +140,12 @@ services:
       # Code nodes
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
       - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+      # Outbound requests a user or model can aim (HTTP Request node, custom and MCP
+      # tools, remote file URLs) go through dify-ssrf-proxy, which refuses every
+      # private, loopback and link-local target (#305). Dify's own connections
+      # (database, redis, qdrant, plugin daemon, sandbox) do not use it.
+      - SSRF_PROXY_HTTP_URL=http://dify-ssrf-proxy:3128
+      - SSRF_PROXY_HTTPS_URL=http://dify-ssrf-proxy:3128
       # First-admin setup (#329): while Dify has no account, /install creates the admin
       # for whoever gets there first. With INIT_PASSWORD set, Dify first asks for this
       # password (/init) and refuses the setup call without it; once an admin exists it
@@ -145,6 +155,7 @@ services:
     networks:
       - default
       - dify-internal
+      - dify-backend
     depends_on:
       dify-init-permissions:
         condition: service_completed_successfully
@@ -152,6 +163,8 @@ services:
         condition: service_healthy
       dify-redis:
         condition: service_healthy
+      dify-ssrf-proxy:
+        condition: service_started
     volumes:
       - dify-storage:/app/api/storage
     # Loopback only (#329): published on all interfaces it bypassed Caddy's Authentik
@@ -178,7 +191,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=worker
       - MIGRATION_ENABLED=false
@@ -212,9 +227,13 @@ services:
       - INNER_API_KEY_FOR_PLUGIN=${DIFY_INNER_API_KEY}
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
       - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+      # as dify-api (#305)
+      - SSRF_PROXY_HTTP_URL=http://dify-ssrf-proxy:3128
+      - SSRF_PROXY_HTTPS_URL=http://dify-ssrf-proxy:3128
     networks:
       - default
       - dify-internal
+      - dify-backend
     depends_on:
       dify-api:
         condition: service_healthy
@@ -222,6 +241,8 @@ services:
         condition: service_healthy
       dify-redis:
         condition: service_healthy
+      dify-ssrf-proxy:
+        condition: service_started
     volumes:
       - dify-storage:/app/api/storage
 
@@ -232,7 +253,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=beat
       - MIGRATION_ENABLED=false
@@ -244,6 +267,9 @@ services:
       - REDIS_HOST=dify-redis
       - REDIS_PASSWORD=${DIFY_REDIS_PASSWORD:-}
       - CELERY_BROKER_URL=redis://:${DIFY_REDIS_PASSWORD:-}@dify-redis:6379/1
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-api:
         condition: service_healthy
@@ -258,7 +284,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify`, so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     # Fail closed: an empty SERVER_KEY would let any container on the shared network
     # install plugins (arbitrary code). The key cannot be `${VAR:?}` (that breaks
     # `compose config` for the whole file), so the command checks it. Same as the image's
@@ -287,6 +315,11 @@ services:
       - SERVER_KEY=${DIFY_PLUGIN_DAEMON_KEY}
       - DIFY_INNER_API_URL=http://dify-api:5001
       - DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY}
+      # Set as Dify's compose sets them (#305). Plugin daemon 0.6.15 does not read
+      # them and passes a plugin process only HTTP(S)_PROXY, which stay unset: model
+      # provider plugins must reach vLLM and Ollama on the Docker network directly.
+      - SSRF_PROXY_HTTP_URL=http://dify-ssrf-proxy:3128
+      - SSRF_PROXY_HTTPS_URL=http://dify-ssrf-proxy:3128
       - MAX_PLUGIN_PACKAGE_SIZE=52428800
       - PLUGIN_REMOTE_INSTALLING_HOST=0.0.0.0
       - PLUGIN_REMOTE_INSTALLING_PORT=5003
@@ -294,6 +327,9 @@ services:
       - PLUGIN_STORAGE_TYPE=local
       - PLUGIN_STORAGE_LOCAL_ROOT=/app/storage
       - FORCE_VERIFYING_SIGNATURE=true
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-plugin-db-init:
         condition: service_completed_successfully
@@ -314,6 +350,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-db:
         condition: service_healthy
@@ -327,9 +366,12 @@ services:
         psql -h dify-db -U dify -d dify -Atc "select 1 from pg_database where datname='dify_plugin'" | grep -q 1 \
           || psql -h dify-db -U dify -d dify -c "create database dify_plugin"
 
-  # Code-node sandbox. It is on an internal-only network shared with dify-api and
-  # dify-worker (no route out, and not reachable from the rest of ai-workstation), and
-  # no ssrf_proxy is deployed, so code nodes also get ENABLE_NETWORK=false: no network, no pip.
+  # Code-node sandbox. It is on an internal-only network shared with dify-api,
+  # dify-worker and dify-ssrf-proxy (no route out, and not reachable from the rest of
+  # ai-workstation). Code reaches the internet only through dify-ssrf-proxy
+  # (HTTP_PROXY/HTTPS_PROXY), which refuses private targets (#305). ENABLE_NETWORK must
+  # be true: Dify 1.20 asks for network on every code run (Code, Template and Jinja2
+  # nodes), and the sandbox refuses all of them when it is false.
   # Fail closed: with an empty API_KEY the sandbox falls back to the key published in its
   # config (dify-sandbox), so the entrypoint wrapper refuses to start without one (not
   # `${VAR:?}`, which breaks `compose config` for the whole file). The image's own
@@ -338,8 +380,9 @@ services:
     image: langgenius/dify-sandbox:${DIFY_SANDBOX_TAG:-0.2.15}
     container_name: dify-sandbox
     restart: unless-stopped
-    # TODO(#68): security hardening needs on-host verification (the sandbox chroots
-    # and installs seccomp filters, so cap_drop ALL is not expected to work)
+    # No no-new-privileges/cap_drop (#68): the sandbox chroots and installs its own
+    # seccomp filters per code run, which needs root capabilities. It is contained
+    # by the network instead: dify-internal only, no route out.
     entrypoint:
       - /bin/bash
       - -c
@@ -353,10 +396,49 @@ services:
       - API_KEY=${DIFY_SANDBOX_API_KEY}
       - GIN_MODE=release
       - WORKER_TIMEOUT=15
-      - ENABLE_NETWORK=false
+      - ENABLE_NETWORK=true
+      - HTTP_PROXY=http://dify-ssrf-proxy:3128
+      - HTTPS_PROXY=http://dify-ssrf-proxy:3128
       - SANDBOX_PORT=8194
     networks:
       - dify-internal
+    depends_on:
+      dify-ssrf-proxy:
+        condition: service_started
+
+  # Dify's SSRF proxy (#305), as in Dify's own compose (ssrf_proxy, ubuntu/squid).
+  # Forwards to public internet addresses only; configs/dify/ssrf-proxy/squid.conf
+  # says what it refuses and why. On ai-workstation (its way out, and how the plugin
+  # daemon would reach it) and dify-internal (how dify-sandbox reaches it); dify-api
+  # and dify-worker are on both. Not published on the host. The image runs squid as
+  # a non-root user (584792) from the start, so squid never switches users and needs
+  # no capabilities. The root filesystem stays writable: the image's supervisor
+  # (pebble) keeps its state in /var/lib/pebble/default next to the service
+  # definition it starts squid from, so neither read_only nor a tmpfs there works.
+  # Pinned by digest: the ubuntu/squid tags are rebuilt in place.
+  dify-ssrf-proxy:
+    image: ubuntu/squid:${DIFY_SSRF_PROXY_TAG:-7.2-26.04@sha256:ce85cbfd7261f87b3679b2972e65e275cbf32676219b3bd01ba4039f1fb6fd44}
+    container_name: dify-ssrf-proxy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # The image's entrypoint is `pebble enter`; --verbose passes squid's output (its
+    # access log, see squid.conf) to the container log.
+    command: ["--verbose"]
+    volumes:
+      - ../configs/dify/ssrf-proxy/squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - default
+      - dify-internal
+    healthcheck:
+      # no curl or wget in the image; perl is there
+      test: ["CMD", "perl", "-MIO::Socket::INET", "-e", "exit(IO::Socket::INET->new(PeerAddr => '127.0.0.1:3128', Timeout => 3) ? 0 : 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   dify-web:
     image: langgenius/dify-web:${DIFY_TAG:-1.20.0}
@@ -364,7 +446,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     depends_on:
       - dify-api
     ports:
@@ -420,6 +504,10 @@ services:
       - POSTGRES_DB=dify
     volumes:
       - dify-db-data:/var/lib/postgresql/data
+    # Backend only (#68): reached by the Dify services on dify-backend, which has
+    # no route out and is not on ai-workstation. Host tools use docker exec.
+    networks:
+      - dify-backend
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "dify", "-d", "dify"]
       # The first check runs one interval after start, and dify-api waits for it.
@@ -442,8 +530,9 @@ services:
       - CHOWN
       - SETGID
       - SETUID
-    # Password (#290): dify-redis is on the shared ai-workstation network, so without
-    # one any container there could read or rewrite Dify's queues and cache.
+    # Password (#290): dify-redis was on the shared ai-workstation network, so without
+    # one any container there could read or rewrite Dify's queues and cache. It is
+    # on dify-backend only now (#68); the password stays as a second layer.
     # DIFY_REDIS_PASSWORD comes from init-secrets.sh (--ensure-dify-keys adds it to an
     # older docker/.env; --ensure-mcp-token, run by start-all.sh and update.sh, does too). Fail closed like the
     # plugin daemon: not `${VAR:?}` (that breaks `compose config` for the whole file),
@@ -463,6 +552,10 @@ services:
       - REDISCLI_AUTH=${DIFY_REDIS_PASSWORD:-}
     volumes:
       - dify-redis-data:/data
+    # Backend only (#68): reached by the Dify services on dify-backend, which has
+    # no route out and is not on ai-workstation. Host tools use docker exec.
+    networks:
+      - dify-backend
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
@@ -675,6 +768,11 @@ networks:
   default:
     name: ai-workstation
     external: true
-  # Dify's code sandbox: dify-api, dify-worker and dify-sandbox only, no route out.
+  # Dify's code sandbox: dify-api, dify-worker, dify-sandbox and dify-ssrf-proxy only,
+  # no route out.
   dify-internal:
+    internal: true
+  # Dify's database and redis (#68): dify-db and dify-redis only, plus the Dify
+  # services that use them. Nothing else on ai-workstation can reach them.
+  dify-backend:
     internal: true

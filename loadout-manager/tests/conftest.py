@@ -125,6 +125,64 @@ def _build_docker_stub() -> None:
     sys.modules["docker.errors"] = errors
 
 
+# ── real docker CLI guard (#361) ─────────────────────────────────────────────
+# FakeDocker (subprocess.run) and FakeExec/_no_real_docker (asyncio subprocesses)
+# replace docker inside the `lm`/`api` fixtures, but a test that runs without
+# them, or a new code path that spawns docker another way, would reach the real
+# CLI. On a CI runner that has a daemon, that pulled images until the disk was
+# full (#348's branch). Every subprocess goes through subprocess.Popen (run,
+# check_output, and asyncio's subprocess transport on Linux), so a docker
+# command is refused there for the whole session and recorded; the autouse
+# fixture below fails the test that did it.
+
+_DOCKER_PROGRAMS = {"docker", "docker.exe", "docker-compose", "docker-compose.exe"}
+REAL_DOCKER_CALLS = []      # argv of each refused call, until a test's teardown takes them
+
+
+def _program(args) -> str:
+    if isinstance(args, (str, bytes, os.PathLike)):
+        args = os.fsdecode(args).split()     # shell=True strings: the first word
+    args = list(args)
+    return os.fsdecode(args[0]) if args else ""
+
+
+def _is_docker(args) -> bool:
+    return Path(_program(args)).name.lower() in _DOCKER_PROGRAMS
+
+
+class _NoDockerPopen(subprocess.Popen):
+    def __init__(self, args, *a, **kw):
+        if _is_docker(args):
+            argv = [os.fsdecode(x) for x in args] if not isinstance(args, (str, bytes)) \
+                else [os.fsdecode(args)]
+            REAL_DOCKER_CALLS.append(argv)
+            # What a host without docker reports, so the code under test takes
+            # its "docker not available" path instead of running anything.
+            raise FileNotFoundError(2, "the real docker CLI is blocked in tests (conftest.py)",
+                                    _program(args))
+        super().__init__(args, *a, **kw)
+
+
+subprocess.Popen = _NoDockerPopen
+
+
+@pytest.fixture(autouse=True)
+def _no_real_docker_cli():
+    """Fail any test that tried to run the real docker CLI (#361)."""
+    REAL_DOCKER_CALLS.clear()
+    yield
+    check_no_real_docker()
+
+
+def check_no_real_docker() -> None:
+    """pytest.fail if a docker command was refused since the last check."""
+    calls = list(REAL_DOCKER_CALLS)
+    REAL_DOCKER_CALLS.clear()
+    if calls:
+        pytest.fail("the test reached the real docker CLI (refused by conftest.py): "
+                    + "; ".join(" ".join(c) for c in calls), pytrace=False)
+
+
 def _stub_if_missing(name: str) -> None:
     """Third-party deps that only api/* routers need; stub them if not installed."""
     try:
