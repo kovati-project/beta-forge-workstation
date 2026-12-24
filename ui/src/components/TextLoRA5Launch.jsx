@@ -31,11 +31,6 @@ export function TextLoRA5Launch({ onBack, config, onLaunchSuccess }) {
     }
   };
 
-  // Estimate duration (very rough)
-  const estimatedMinutes = (config.lora_config?.epochs || 3) * 50; // ~50 min per epoch
-  const hours = Math.floor(estimatedMinutes / 60);
-  const minutes = estimatedMinutes % 60;
-
   return (
     <div className="text-lora-launch">
       <div className="launch-header">READY TO LAUNCH</div>
@@ -60,15 +55,10 @@ export function TextLoRA5Launch({ onBack, config, onLaunchSuccess }) {
         </div>
 
         <div className="summary-section">
-          <div className="summary-label">GPU:</div>
-          <div className="summary-value">{config.profile} (all 4, FSDP)</div>
-        </div>
-
-        <div className="summary-section">
-          <div className="summary-label">Est. duration:</div>
-          <div className="summary-value">
-            ~{hours}h {minutes}m
-          </div>
+          {/* The loadout decides the GPUs. A fixed "(all 4, FSDP)" and a made-up
+              "~50 min per epoch" estimate were shown here (#288). */}
+          <div className="summary-label">Loadout:</div>
+          <div className="summary-value">{config.profile || '—'}</div>
         </div>
       </div>
 

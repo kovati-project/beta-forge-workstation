@@ -567,7 +567,7 @@ describe('Stack update', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const api = createMockApi();
     const { container } = await renderPage('/settings', { api });
-    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update All Services');
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update Images');
     await act(async () => { fireEvent.click(button); });
     await settle(api);
     const banner = container.querySelector('.stack-section .warning-banner');

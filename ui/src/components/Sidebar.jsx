@@ -3,6 +3,7 @@ import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { useVersion } from '../hooks/useVersion';
 import { NavItem } from './NavItem';
 import { DotStatus } from './DotStatus';
+import { PRODUCT_NAME } from '../utils/productName';
 
 export function Sidebar() {
   const { state } = useApp();
@@ -11,7 +12,7 @@ export function Sidebar() {
   // Tooltip: whatever build info the deploy recorded (GET /api/version).
   const buildInfo = [info?.build, info?.commit].filter((v) => v && v !== 'unknown');
   const buildTitle = buildInfo.length ? buildInfo.join(' · ') : undefined;
-  const productName = import.meta.env.VITE_PRODUCT_NAME || 'Kovati OS';
+  const productName = PRODUCT_NAME;
 
   // Determine uptime display
   const formatUptime = (seconds) => {

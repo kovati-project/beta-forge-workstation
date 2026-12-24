@@ -6,6 +6,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
+import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
@@ -113,8 +114,7 @@ export function OperationsPanel() {
   const backup = useBackupRun();
 
   const handleImageUpdate = () => {
-    if (!window.confirm('Pull the latest images and recreate running services whose image changed? '
-      + 'GPU services are not touched.')) return;
+    if (!window.confirm(IMAGE_UPDATE_CONFIRM)) return;
     return runAction(
       'update',
       () => operationsAPI.triggerImageUpdate(),

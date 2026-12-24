@@ -11,7 +11,7 @@ export const STATUS_POLL_SWITCHING_MS = 1000;
 // /status never stacks requests and an old answer cannot land after a newer
 // one and flip `switching` back (#287). Paused while the tab is hidden.
 export function useGpuStatus() {
-  const { state, setGpuStatus, setStatusError } = useApp();
+  const { state, setGpuStatus, setStatusError, setSystemMode } = useApp();
   const switching = state.switching;
 
   const refresh = usePoll(async ({ active }) => {
@@ -20,7 +20,13 @@ export function useGpuStatus() {
       if (!active()) return;
       if (response.ok) {
         const data = await response.json();
-        if (active()) setGpuStatus(data);
+        if (!active()) return;
+        setGpuStatus(data);
+        // KOVATI_OS_MODE as the backend applies it (#284). An older backend
+        // does not send it: keep the current mode then.
+        if (data?.system_mode === 'appliance' || data?.system_mode === 'workstation') {
+          setSystemMode(data.system_mode);
+        }
       } else {
         const detail = await errorDetail(response, `GET /status answered HTTP ${response.status}`);
         if (active()) setStatusError(detail);

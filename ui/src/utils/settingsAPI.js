@@ -125,6 +125,11 @@ export async function getStackImages() {
   }
 }
 
+// Settings > Stack and Operations > Image Update run the same POST /api/stack/update;
+// both ask the same question (#288).
+export const IMAGE_UPDATE_CONFIRM = 'Pull the latest images and recreate running services whose image changed? '
+  + 'GPU services are not touched.';
+
 export async function updateAllServices() {
   try {
     const response = await fetch('/api/stack/update', {

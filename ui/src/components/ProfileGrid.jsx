@@ -58,10 +58,10 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
       } else {
         // 409s carry the reason (switch in progress, not enough VRAM, telemetry down).
         const body = await response.json().catch(() => null);
-        alert(`Failed to activate profile${body?.detail ? `: ${body.detail}` : ''}`);
+        alert(`Failed to activate loadout${body?.detail ? `: ${body.detail}` : ''}`);
       }
     } catch {
-      alert('Error activating profile');
+      alert('Error activating loadout');
     }
   };
 
