@@ -4,6 +4,8 @@
 
 import { useState, useEffect } from 'react';
 import { adminAPI } from '../utils/adminAPI';
+import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
 import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
@@ -47,6 +49,8 @@ function GroupPicker({ groups, groupsReason, selected, onChange }) {
 
 export function AdminPanel() {
   const [tab, setTab] = useState('overview');
+  const { confirm } = useDialogs();
+  const deleting = useInFlight();
   const [status, setStatus] = useState(null);
   const [statusReason, setStatusReason] = useState(null);
   const [users, setUsers] = useState([]);
@@ -164,13 +168,19 @@ export function AdminPanel() {
   };
 
   const handleDeleteUser = async (userId, username) => {
-    if (!window.confirm(`Delete user "${username}"? This cannot be undone.`)) return;
-    try {
-      await adminAPI.deleteUser(userId);
-      setUsers(prev => prev.filter(u => u.pk !== userId));
-    } catch (err) {
-      setError(`Delete failed: ${err.message}`);
-    }
+    if (deleting.isBusy(`user:${userId}`)) return;
+    if (!(await confirm({
+      title: `Delete user "${username}"?`, message: 'This cannot be undone.',
+      confirmLabel: 'Delete', danger: true,
+    }))) return;
+    await deleting.run(`user:${userId}`, async () => {
+      try {
+        await adminAPI.deleteUser(userId);
+        setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
+      } catch (err) {
+        setError(`Delete failed: ${err.message}`);
+      }
+    });
   };
 
   const handleGenerateKey = async (e) => {
@@ -199,13 +209,19 @@ export function AdminPanel() {
   };
 
   const handleDeleteKey = async (name) => {
-    if (!window.confirm(`Revoke API key "${name}"? Anything using it loses access.`)) return;
-    try {
-      await adminAPI.deleteKey(name);
-      setApiKeys(prev => prev.filter(k => k.name !== name));
-    } catch (err) {
-      setError(`Revoke key failed: ${err.message}`);
-    }
+    if (deleting.isBusy(`key:${name}`)) return;
+    if (!(await confirm({
+      title: `Revoke API key "${name}"?`, message: 'Anything using it loses access.',
+      confirmLabel: 'Revoke', danger: true,
+    }))) return;
+    await deleting.run(`key:${name}`, async () => {
+      try {
+        await adminAPI.deleteKey(name);
+        setApiKeys(prev => prev.filter(k => k.name !== name));
+      } catch (err) {
+        setError(`Revoke key failed: ${err.message}`);
+      }
+    });
   };
 
   const authentikState = AUTHENTIK_STATES[status?.authentik]
@@ -340,9 +356,11 @@ export function AdminPanel() {
                   <button
                     className="btn-danger-sm"
                     onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
+                    disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
                     title="Delete user"
+                    aria-label={`Delete user ${user.username}`}
                   >
-                    Delete
+                    {deleting.isBusy(`user:${user.pk || user.id}`) ? 'Deleting…' : 'Delete'}
                   </button>
                 </span>
               </div>
@@ -442,7 +460,14 @@ export function AdminPanel() {
               <span className="col-created">{k.created || '—'}</span>
               <span className="col-last">{k.last_used || 'Never'}</span>
               <span className="col-actions">
-                <button className="btn-danger-sm" onClick={() => handleDeleteKey(k.name)}>Revoke</button>
+                <button
+                  className="btn-danger-sm"
+                  onClick={() => handleDeleteKey(k.name)}
+                  disabled={deleting.isBusy(`key:${k.name}`)}
+                  aria-label={`Revoke API key ${k.name}`}
+                >
+                  {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}
+                </button>
               </span>
             </div>
           ))}

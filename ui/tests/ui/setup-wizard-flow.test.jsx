@@ -4,6 +4,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
+import { confirmIfAsked } from './dialogHelpers.jsx';
 import { reply, sse } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
@@ -114,7 +115,7 @@ describe('Step 4 Copy without navigator.clipboard (plain HTTP)', () => {
       atStep(3, { profile: 'dual-stack' });
       const { container, api, con } = await renderPage('/setup', { overrides: incomplete });
       await click(api, within(container).getByRole('button', { name: /Continue/ }));
-      await click(api, within(container).getByRole('button', { name: 'Copy' }));
+      await click(api, within(container).getByRole('button', { name: 'Copy WireGuard public key' }));
       // jsdom has no execCommand('copy'): the fallback reports it instead of throwing
       expect(pageText(container)).toMatch(/Copied|Could not copy here/);
       expect(con.unexpected()).toEqual([]);
@@ -197,6 +198,7 @@ describe('first-run gate', () => {
       },
     });
     await click(api, within(container).getByRole('button', { name: /Re-run First-Boot Wizard/ }));
+    await confirmIfAsked(api);   // the in-page confirm (#286)
     expect(pageText(container)).toMatch(/Step 1: Hardware Detection/);
     await click(api, within(container).getByRole('button', { name: /Skip for now/ }));
     expect(window.location.hash).toBe('#/dashboard');
@@ -221,5 +223,18 @@ describe('first-run gate', () => {
     atStep(6, { profile: 'dual-stack' });
     const { container } = await renderPage('/setup', { overrides: incomplete });
     expect(within(container).queryByRole('button', { name: /Skip for now/ })).toBeNull();
+  });
+});
+
+describe('Step 4 labels (#286)', () => {
+  it('the Caddy checkbox and the key copy button have names', async () => {
+    atStep(3, { profile: 'dual-stack' });
+    const { container, api } = await renderPage('/setup', { overrides: incomplete });
+    const caddy = within(container).getByRole('checkbox', { name: /Enable Caddy reverse proxy/ });
+    expect(caddy.checked).toBe(true);
+    // The heading above it is not a <label> that labels nothing.
+    expect(container.querySelector('.form-group > label:not(.checkbox-label)')).toBeNull();
+    await click(api, within(container).getByRole('button', { name: /Continue/ }));
+    expect(within(container).getByRole('button', { name: 'Copy WireGuard public key' })).toBeTruthy();
   });
 });
