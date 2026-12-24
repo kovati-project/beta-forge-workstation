@@ -41,9 +41,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Upgrade notes
 
 - **API key scopes (#214).** No step is needed. Stored keys labelled `all-inference`, `vllm-4gpu`, `vllm-embed` or `vllm-pair-a` become `read-only` the next time the key store is read: same secret, same access. Scripts that still send one of those labels when creating a key get a `read-only` key; change them to send `read-only`.
-1. **Back up n8n first.** The new image migrates `/data/n8n/database.sqlite` on its first start and there is no downgrade: `bash scripts/backup.sh` and check that the `n8n` archive was written.
-2. `update.sh` (or `docker compose -f docker/compose.agentic.yml up -d n8n`) pulls `n8nio/n8n:1.123.112` and recreates n8n. Check `docker logs n8n`: the migrations, then `Editor is now accessible`, and no deprecation warning for `EXECUTIONS_PROCESS` or `N8N_RUNNERS_ENABLED`.
-3. Open each active workflow once and run the ones with a Code node, a Git node, a Form or a Webhook that returns HTML: those are the parts changed by the upgrade (task runner; bare repositories refused; Form custom HTML no longer allows `input`, `iframe`/`video`/`source` attributes are restricted since 1.98; webhook HTML responses are sandboxed by a CSP header since 1.109). Re-run the n8n → vLLM workflow (#39).
+- **n8n 1.123.112 (#271)**, in this order:
+  1. **Back up n8n first.** The new image migrates `/data/n8n/database.sqlite` on its first start and there is no downgrade: `bash scripts/backup.sh` and check that the `n8n` archive was written.
+  2. `update.sh` (or `docker compose -f docker/compose.agentic.yml up -d n8n`) pulls `n8nio/n8n:1.123.112` and recreates n8n. Check `docker logs n8n`: the migrations, then `Editor is now accessible`, and no deprecation warning for `EXECUTIONS_PROCESS` or `N8N_RUNNERS_ENABLED`.
+  3. Open each active workflow once and run the ones with a Code node, a Git node, a Form or a Webhook that returns HTML: those are the parts changed by the upgrade (task runner; bare repositories refused; Form custom HTML no longer allows `input`, `iframe`/`video`/`source` attributes are restricted since 1.98; webhook HTML responses are sandboxed by a CSP header since 1.109). Re-run the n8n → vLLM workflow (#39).
 
 ## [0.3.0] - 2026-12-23
 
