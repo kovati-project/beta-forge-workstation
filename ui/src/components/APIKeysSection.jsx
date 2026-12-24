@@ -2,15 +2,8 @@ import { useState, useEffect } from 'react';
 import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
+import { KEY_SCOPES as SCOPES } from '../utils/keyScopes';
 import './APIKeysSection.css';
-
-// Enforced by the backend (loadout-manager/api/keys.py ACCESS_FOR_SCOPE, checked
-// by tests/test_keys_api.py): `admin` is a full operator key, `read-only` is
-// GET only, no admin routes. Model servers take no keys.
-const SCOPES = [
-  { id: 'admin', label: 'Full access (admin: change anything, manage keys)' },
-  { id: 'read-only', label: 'Read-only (view status, never change)' },
-];
 
 export function APIKeysSection() {
   const [keys, setKeys] = useState([]);
@@ -185,9 +178,11 @@ export function APIKeysSection() {
       )}
 
       {generatedToken && (
-        <div className="modal-overlay" onClick={() => setGeneratedToken(null)}>
-          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <h2>⚠ Save Your Token</h2>
+        // No close on a backdrop click: the token is shown once, and a stray
+        // click would lose it for good (#269). Close is explicit.
+        <div className="modal-overlay">
+          <div className="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="token-dialog-title">
+            <h2 id="token-dialog-title">⚠ Save Your Token</h2>
             <p className="warning-text">Copy this token now — it will not be shown again.</p>
 
             <div className="token-display">{generatedToken}</div>

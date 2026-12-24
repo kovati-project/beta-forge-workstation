@@ -264,13 +264,14 @@ def test_access_for_scope_defaults_and_fails_closed(keys):
 
 
 def test_scope_ui_options_are_all_known(lm):
-    """ui/src/components/APIKeysSection.jsx offers exactly the backend's scopes."""
+    """ui/src/utils/keyScopes.js (used by both the Expose and Admin key forms since
+    #269) offers exactly the backend's scopes."""
     import re
     from pathlib import Path
     from api import keys as keys_mod
-    jsx = Path(__file__).resolve().parents[2] / "ui/src/components/APIKeysSection.jsx"
-    ids = re.findall(r"\{ id: '([^']+)', label:", jsx.read_text())
-    assert ids, "SCOPES list not found in APIKeysSection.jsx"
+    js = Path(__file__).resolve().parents[2] / "ui/src/utils/keyScopes.js"
+    ids = re.findall(r"\{ id: '([^']+)', label:", js.read_text())
+    assert ids, "KEY_SCOPES list not found in keyScopes.js"
     assert sorted(ids) == sorted(keys_mod.ACCESS_FOR_SCOPE)
 
 
