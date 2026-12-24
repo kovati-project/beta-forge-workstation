@@ -424,6 +424,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # The image's entrypoint is `pebble enter`; --verbose passes squid's output (its
+    # access log, see squid.conf) to the container log.
+    command: ["--verbose"]
     volumes:
       - ../configs/dify/ssrf-proxy/squid.conf:/etc/squid/squid.conf:ro
     networks:

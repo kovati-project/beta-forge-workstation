@@ -274,6 +274,7 @@ def test_ssrf_proxy_service_is_pinned_unpublished_and_unprivileged():
     assert "no-new-privileges:true" in svc["security_opt"]
     # not read-only: the image's pebble supervisor writes /var/lib/pebble/default
     assert "read_only" not in svc and "tmpfs" not in svc
+    assert svc["command"] == ["--verbose"]  # pebble enter: squid's log to docker logs
     assert "user" not in svc  # the image's non-root user
     assert svc["volumes"] == ["../configs/dify/ssrf-proxy/squid.conf:/etc/squid/squid.conf:ro"]
     assert set(svc["networks"]) == {"default", "dify-internal"}
