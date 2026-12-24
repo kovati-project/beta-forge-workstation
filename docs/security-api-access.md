@@ -60,6 +60,15 @@ Credentials, either one:
   including appliance mode (`KOVATI_OS_MODE=appliance`, which used to accept
   the header from anyone when enforcement was off).
 
+Appliance mode (`KOVATI_OS_MODE=appliance`) turns enforcement on exactly like
+`LOADOUT_REQUIRE_AUTH=true`. Since #284 it is read like the other settings here:
+the process environment first, then `docker/.env`, per request, so setting it on
+the Settings page applies at once (no recreate), with the same lockout-safe
+order of steps as below. Only `workstation` and `appliance` are accepted
+(`PATCH /api/config/KOVATI_OS_MODE` answers 400 otherwise; an unknown value
+hand-edited into `docker/.env` counts as `workstation`). `GET /status` reports
+the mode in effect as `system_mode`, which is what the UI switches on.
+
 ### Roles
 
 These need the admin role on top of authentication: `/api/admin/*`,
