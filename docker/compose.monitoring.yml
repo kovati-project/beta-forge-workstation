@@ -13,9 +13,11 @@ services:
       - ALL
     ports:
       - "127.0.0.1:9091:9090"
-    # Every scrape target, loadout-manager included, is reached by container
-    # name on ai-workstation (configs/prometheus/prometheus.yml), so prometheus
-    # needs no host.docker.internal mapping.
+    # Every scrape target but node-exporter is reached by container name on
+    # ai-workstation (configs/prometheus/prometheus.yml). node-exporter runs in the
+    # host's network namespace (below), so it is scraped at host.docker.internal.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ../configs/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
       - ../configs/prometheus/alerts.yml:/etc/prometheus/alerts.yml
@@ -24,7 +26,9 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
       - '--storage.tsdb.retention.time=90d'
-      - '--web.enable-lifecycle'
+      # No --web.enable-lifecycle (#290): it lets any client that reaches the API
+      # (every container on ai-workstation, anyone through Caddy) POST /-/quit.
+      # Reload the config with `docker kill -s HUP prometheus` instead.
       # Served behind Caddy at https://ai.local/prometheus/ with the prefix stripped:
       # the external URL makes Prometheus write the prefix into its redirects and
       # links; route-prefix=/ keeps /-/healthy, /metrics and the API at the root for
@@ -61,9 +65,12 @@ services:
       - GF_SERVER_ROOT_URL=https://ai.local/grafana/
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
       - GF_USERS_ALLOW_SIGN_UP=false
-      - GF_INSTALL_PLUGINS=grafana-piechart-panel,grafana-worldmap-panel
+      # No GF_INSTALL_PLUGINS (#290): the piechart and worldmap plugins it installed
+      # are deprecated Angular plugins that Grafana 12+ no longer loads, and no
+      # provisioned dashboard uses them (the built-in pie chart and geomap replace them).
     depends_on:
-      - prometheus
+      prometheus:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000/api/health"]
       interval: 30s
@@ -93,7 +100,8 @@ services:
       - DCGM_EXPORTER_KUBERNETES=false
       - DCGM_EXPORTER_COLLECTORS=/etc/dcgm-exporter/counters.csv
     volumes:
-      # default counters + DCGM_FI_DEV_THERMAL_VIOLATION enabled (#219); see
+      # default counters + THERMAL_VIOLATION (#219), ECC_DBE_VOL_TOTAL and
+      # NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL (#290) enabled; see
       # docs/runbooks/dcgm-counters.md before changing: a bad CSV stops all GPU metrics
       - ../configs/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro
     healthcheck:
@@ -112,8 +120,16 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    ports:
-      - "127.0.0.1:9100:9100"
+    # Host network and PID namespaces (#290), as node-exporter's own docs require.
+    # In a bridge network it reported the container's eth0 (NetworkInterfaceDown
+    # could never fire, network stats were the container's) and only its own
+    # processes. With network_mode: host there is no `ports:`; it listens on the
+    # host's port 9100 directly. That port is a host process now, so UFW's INPUT
+    # rules apply to it (unlike a published container port): setup-ufw.sh lists
+    # 9100 as internal, reachable from the Docker subnets only. Prometheus scrapes
+    # it at host.docker.internal:9100.
+    network_mode: host
+    pid: host
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
@@ -122,6 +138,7 @@ services:
       - '--path.procfs=/host/proc'
       - '--path.sysfs=/host/sys'
       - '--path.rootfs=/rootfs'
+      - '--web.listen-address=:9100'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
     healthcheck:
       # the image ships busybox wget, not curl. Probe `/` (landing page), not

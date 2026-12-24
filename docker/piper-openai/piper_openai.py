@@ -23,9 +23,16 @@ standard library has no MP3 encoder. Open WebUI reads the Content-Type and
 transcodes non-MP3 audio itself, so that is enough for it.
 
 `voice`: OpenAI voice names (alloy, nova, ...) and an empty value use the voice
-Piper was started with (PIPER_VOICE). Anything else is passed to Piper as a
-voice name, e.g. "en_US-ryan-high"; Piper downloads it on first use.
+Piper was started with (PIPER_VOICE). Any other name must be a voice Piper already has installed, or be
+listed in PIPER_ALLOWED_VOICES (comma-separated, e.g.
+"en_US-ryan-high,en_GB-alan-medium"; Piper downloads those on first use). Other
+names get a 400: without that check any caller could make Piper download every
+voice in its catalog (#290). GET /v1/audio/voices lists the same set.
 `speed` is accepted and ignored (Wyoming synthesize has no per-request rate).
+
+Limits (#290): request bodies over MAX_BODY_BYTES get a 413 without being read,
+and a client that stops sending is dropped after CLIENT_TIMEOUT seconds
+(Handler.timeout), so a slow or oversized request cannot hold a thread forever.
 """
 
 import io
@@ -44,6 +51,13 @@ LISTEN_HOST = os.getenv("HOST", "0.0.0.0")
 LISTEN_PORT = int(os.getenv("PORT", "8000"))
 TIMEOUT = float(os.getenv("PIPER_TIMEOUT", "60"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "4096"))
+# 4096 characters of input are at most 16 KiB of UTF-8 plus JSON escaping and the
+# other fields; 64 KiB leaves room for that and nothing like a memory exhaustion.
+MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "65536"))
+CLIENT_TIMEOUT = float(os.getenv("CLIENT_TIMEOUT", "30"))
+ALLOWED_VOICES = frozenset(
+    v.strip() for v in os.getenv("PIPER_ALLOWED_VOICES", "").split(",") if v.strip()
+)
 
 OPENAI_VOICES = {
     "alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx",
@@ -137,8 +151,14 @@ def describe():
                 "name": v.get("name"),
                 "languages": v.get("languages") or [],
                 "description": v.get("description") or "",
+                "installed": bool(v.get("installed")),
             })
     return voices
+
+
+def usable(v):
+    """A voice a request may name: installed, the default, or allowlisted."""
+    return v["installed"] or v["name"] == PIPER_VOICE or v["name"] in ALLOWED_VOICES
 
 
 def piper_alive():
@@ -170,6 +190,16 @@ def resolve_voice(voice):
         return None
     if not VOICE_NAME_RE.match(voice):
         raise ValueError(f"invalid voice name: {voice!r}")
+    if voice in ALLOWED_VOICES:
+        return voice
+    # Not allowlisted: only a voice Piper already has (no download). A describe
+    # failure is a refusal too; synthesis would fail against that Piper anyway.
+    try:
+        installed = {v["name"] for v in describe() if v["installed"]}
+    except (OSError, WyomingError):
+        installed = set()
+    if voice not in installed:
+        raise ValueError(f"voice {voice!r} is not installed and not in PIPER_ALLOWED_VOICES")
     return voice
 
 
@@ -178,6 +208,9 @@ def resolve_voice(voice):
 class Handler(BaseHTTPRequestHandler):
     server_version = "piper-openai/1.0"
     protocol_version = "HTTP/1.1"
+    # Socket timeout for every read and write on the client connection
+    # (StreamRequestHandler applies it in setup()).
+    timeout = CLIENT_TIMEOUT
 
     def log_message(self, fmt, *args):  # route access logs through logging
         log.info("%s %s", self.address_string(), fmt % args)
@@ -208,7 +241,9 @@ class Handler(BaseHTTPRequestHandler):
             ]})
         elif path == "/v1/audio/voices":
             try:
-                self._send(200, {"default": PIPER_VOICE, "voices": describe()})
+                voices = [{k: v[k] for k in ("name", "languages", "description")}
+                          for v in describe() if usable(v)]
+                self._send(200, {"default": PIPER_VOICE, "voices": voices})
             except (OSError, WyomingError) as e:
                 self._error(502, f"piper describe failed: {e}", "upstream_error")
         else:
@@ -221,6 +256,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._error(400, "invalid Content-Length")
+            return
+        if length < 0:
+            self._error(400, "invalid Content-Length")
+            return
+        if length > MAX_BODY_BYTES:
+            # Not read: close the connection instead of draining it.
+            self.close_connection = True
+            self._error(413, f"request body is larger than {MAX_BODY_BYTES} bytes")
+            return
+        try:
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("body must be a JSON object")

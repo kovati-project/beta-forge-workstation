@@ -7,7 +7,8 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 COMPOSE = REPO / "docker" / "compose.agentic.yml"
-DIFY_KEYS = ("DIFY_INNER_API_KEY", "DIFY_PLUGIN_DAEMON_KEY", "DIFY_SANDBOX_API_KEY")
+DIFY_KEYS = ("DIFY_INNER_API_KEY", "DIFY_PLUGIN_DAEMON_KEY", "DIFY_SANDBOX_API_KEY",
+             "DIFY_REDIS_PASSWORD")
 
 
 def _services():
@@ -46,7 +47,9 @@ def test_only_dify_api_migrates_and_the_celery_services_have_a_broker():
         assert env["MODE"] == mode and env["MIGRATION_ENABLED"] == "false"
     for name in ("dify-api", "dify-worker", "dify-beat"):
         # Dify has no default broker; without one the worker has no queue
-        assert _env(svcs[name])["CELERY_BROKER_URL"] == "redis://dify-redis:6379/1"
+        env = _env(svcs[name])
+        assert env["CELERY_BROKER_URL"] == "redis://:${DIFY_REDIS_PASSWORD:-}@dify-redis:6379/1"
+        assert env["REDIS_PASSWORD"] == "${DIFY_REDIS_PASSWORD:-}"
 
 
 def test_the_keys_match_on_both_sides_of_each_connection():
@@ -150,3 +153,44 @@ def test_knowledge_bases_use_the_platform_qdrant():
 def test_dify_api_is_not_marked_unhealthy_while_migrating():
     hc = _services()["dify-api"]["healthcheck"]
     assert int(hc["start_period"].rstrip("s")) >= 300 and hc["retries"] >= 10
+
+
+# ── dify-redis: password, fail closed, healthchecks (#290) ──────────────────
+
+def test_every_dify_redis_client_sends_the_password():
+    svcs = _services()
+    assert _env(svcs["dify-redis"])["REDISCLI_AUTH"] == "${DIFY_REDIS_PASSWORD:-}"
+    for name in ("dify-api", "dify-worker", "dify-beat", "dify-plugin-daemon"):
+        env = _env(svcs[name])
+        assert env["REDIS_HOST"] == "dify-redis", name
+        assert env["REDIS_PASSWORD"] == "${DIFY_REDIS_PASSWORD:-}", name
+
+
+def test_dify_redis_refuses_to_start_without_a_password():
+    svc = _services()["dify-redis"]
+    argv = svc["entrypoint"]
+    assert argv[:2] == ["/bin/sh", "-c"], argv
+    snippet = argv[2].replace("$$", "$")
+    image_entrypoint = 'exec docker-entrypoint.sh redis-server --requirepass "$REDISCLI_AUTH"'
+    assert image_entrypoint in snippet
+    snippet = snippet.replace(image_entrypoint, 'echo "started $REDISCLI_AUTH"')
+    for env in ({}, {"REDISCLI_AUTH": ""}):
+        r = subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", **env},
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and "started" not in r.stdout, env
+        assert "refusing to start" in r.stderr
+    r = subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", "REDISCLI_AUTH": "pw"},
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip() == "started pw"
+
+
+def test_dify_waits_for_healthy_db_and_redis():
+    svcs = _services()
+    for name in ("dify-db", "dify-redis"):
+        assert svcs[name].get("healthcheck"), name
+    for name in ("dify-api", "dify-worker"):
+        deps = svcs[name]["depends_on"]
+        assert deps["dify-db"]["condition"] == "service_healthy", name
+        assert deps["dify-redis"]["condition"] == "service_healthy", name
+    assert svcs["dify-plugin-daemon"]["depends_on"]["dify-redis"]["condition"] == "service_healthy"
+    assert svcs["dify-plugin-db-init"]["depends_on"]["dify-db"]["condition"] == "service_healthy"

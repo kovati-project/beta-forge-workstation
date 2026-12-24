@@ -24,9 +24,10 @@
 #                                                      (hosts set up before #138); changes
 #                                                      nothing else
 #   bash scripts/init-secrets.sh --ensure-dify-keys    only add DIFY_INNER_API_KEY,
-#                                                      DIFY_PLUGIN_DAEMON_KEY and
-#                                                      DIFY_SANDBOX_API_KEY to an existing
-#                                                      docker/.env if missing (#244); also
+#                                                      DIFY_PLUGIN_DAEMON_KEY,
+#                                                      DIFY_SANDBOX_API_KEY and
+#                                                      DIFY_REDIS_PASSWORD to an existing
+#                                                      docker/.env if missing (#244, #290); also
 #                                                      done (warn-only) by --ensure-mcp-token
 #   bash scripts/init-secrets.sh --ensure-jupyter-token
 #                                                      only add JUPYTER_TOKEN to an existing
@@ -377,8 +378,9 @@ ensure_mcp_token() {
 
 # Add the Dify keys (#244) to a docker/.env that predates them: DIFY_INNER_API_KEY
 # (dify-api <-> plugin daemon), DIFY_PLUGIN_DAEMON_KEY (dify-api -> plugin daemon)
-# and DIFY_SANDBOX_API_KEY (dify-api -> dify-sandbox). compose.agentic.yml passes them
-# to Dify (empty without them). Same rules as ensure_mcp_token: rewritten in place, an
+# and DIFY_SANDBOX_API_KEY (dify-api -> dify-sandbox), and DIFY_REDIS_PASSWORD (dify-redis
+# and its clients, #290). compose.agentic.yml passes them to Dify (empty without them;
+# dify-redis refuses to start without its password). Same rules as ensure_mcp_token: rewritten in place, an
 # existing value is NEVER replaced, values are not printed.
 ensure_dify_keys() {
     if [[ ! -f "$ENV_FILE" ]]; then
@@ -386,7 +388,7 @@ ensure_dify_keys() {
         return 1
     fi
     local name value content added=0
-    for name in DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY; do
+    for name in DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD; do
         [[ -z "$(read_env_value "$ENV_FILE" "$name")" ]] || continue
         value=$(openssl rand -hex 32) || return 1
         [[ -n "$value" ]] || return 1
@@ -492,7 +494,7 @@ if (( ENSURE_MCP_TOKEN )); then
     # Dify (#244). The exit status is the MCP token's alone (the MCP servers restart-loop
     # without it): without the Dify keys only Dify is affected, so that just warns.
     ensure_mcp_token || exit $?
-    ensure_dify_keys || warn "The Dify keys could not be added: Dify's plugin daemon and code sandbox will not work until they are set (run: bash scripts/init-secrets.sh --ensure-dify-keys)"
+    ensure_dify_keys || warn "The Dify keys could not be added: Dify's plugin daemon, code sandbox and Redis (so all of Dify) will not work until they are set (run: bash scripts/init-secrets.sh --ensure-dify-keys)"
     exit 0
 fi
 if (( ENSURE_DIFY_KEYS )); then
@@ -577,7 +579,7 @@ fi
 # (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, VLLM_TAG, ...) would be lost with it.
 # Keep this list in step with the heredoc that writes docker/.env (the test in
 # scripts/tests/test-script-defects.sh fails on a key written twice).
-GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
+GENERATED_KEYS=" GHCR_USER GHCR_TOKEN WEBUI_SECRET_KEY WEBUI_ADMIN_PASSWORD DIFY_SECRET_KEY DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_DB_PASSWORD GF_ADMIN_PASSWORD MINIO_ROOT_PASSWORD POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD LANGFUSE_NEXTAUTH_SECRET LANGFUSE_SALT LABEL_STUDIO_PASSWORD JUPYTER_TOKEN UNSLOTH_STUDIO_PASSWORD UNSLOTH_JUPYTER_PASSWORD AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY WORKSTATION_HOST "
 PRESERVED_LINES=""
 OLD_GHCR_USER=""
 OLD_GHCR_TOKEN=""
@@ -626,6 +628,8 @@ DIFY_SECRET_KEY=$(gen64)
 DIFY_INNER_API_KEY=$(gen64)
 DIFY_PLUGIN_DAEMON_KEY=$(gen64)
 DIFY_SANDBOX_API_KEY=$(gen64)
+# dify-redis password (#290); hex, so it can sit in CELERY_BROKER_URL unescaped
+DIFY_REDIS_PASSWORD=$(gen64)
 # Bearer token for the four MCP servers (#138, #164); sent by loadout-manager
 # and Open WebUI. `--ensure-mcp-token` adds it to an existing docker/.env.
 MCP_AUTH_TOKEN=$(gen64)
@@ -684,6 +688,7 @@ DIFY_SECRET_KEY=${DIFY_SECRET_KEY}
 DIFY_INNER_API_KEY=${DIFY_INNER_API_KEY}
 DIFY_PLUGIN_DAEMON_KEY=${DIFY_PLUGIN_DAEMON_KEY}
 DIFY_SANDBOX_API_KEY=${DIFY_SANDBOX_API_KEY}
+DIFY_REDIS_PASSWORD=${DIFY_REDIS_PASSWORD}
 MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
 DIFY_DB_PASSWORD=${DIFY_DB_PASSWORD}
 GF_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}

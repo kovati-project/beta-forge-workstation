@@ -1,10 +1,23 @@
 name: ai-inference
 
+# Shared by every vLLM service (#290). /health answers 200 once the engine has
+# loaded the model and the API server is up. Loading takes minutes (Qwen3.8-27B
+# about 5), hence the long start_period: failures before it ends do not count.
+# The image is a CUDA base without curl; python3 is what runs vLLM.
+x-vllm-healthcheck: &vllm-healthcheck
+  test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+  interval: 30s
+  timeout: 10s
+  retries: 5
+  start_period: 600s
+
 services:
   # The vLLM services deliberately carry no security_opt (#97) and no extra
   # /data/models + /data/checkpoints mounts (#84) yet: either change recreates
   # the running vLLM containers, and this file matches what Adapress runs. Add
   # them in a planned window and re-run the coding-agent smoke test after.
+  # (The healthcheck added in #290 also changes their config: the next `up` of a
+  # running vLLM service, e.g. a loadout switch, recreates it.)
 
   # Default stack (`docker compose up -d` with no profile): vllm-4gpu serving
   # Qwen3.8-27B on all four GPUs, plus vllm-embed. Every LLM client points at
@@ -26,6 +39,7 @@ services:
     container_name: vllm-pair-a
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8000:8000"
     volumes:
@@ -78,6 +92,7 @@ services:
     container_name: vllm-pair-b
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8001:8000"
     volumes:
@@ -169,6 +184,7 @@ services:
     container_name: vllm-4gpu
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8002:8000"
     volumes:
@@ -220,6 +236,7 @@ services:
     container_name: vllm-embed
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8003:8000"
     volumes:
@@ -266,6 +283,7 @@ services:
     container_name: vllm-huihui
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8014:8000"
     volumes:
@@ -322,6 +340,7 @@ services:
     container_name: vllm-huihui-coder
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8015:8000"
     volumes:
@@ -375,6 +394,7 @@ services:
     container_name: vllm-huihui-coder-fp8
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8005:8000"
     volumes:
@@ -424,6 +444,7 @@ services:
     container_name: vllm-huihui-fp8
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8004:8000"
     volumes:

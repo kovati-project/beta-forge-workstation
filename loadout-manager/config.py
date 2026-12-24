@@ -302,6 +302,14 @@ MANAGED_SECRETS = {
         "recreate": [("compose.agentic.yml", "dify-api"),
                      ("compose.agentic.yml", "dify-worker"),
                      ("compose.agentic.yml", "dify-sandbox")], "rotate": None},
+    "DIFY_REDIS_PASSWORD": {
+        # dify-redis (#290) and every service that talks to it
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "dify-redis"),
+                     ("compose.agentic.yml", "dify-api"),
+                     ("compose.agentic.yml", "dify-worker"),
+                     ("compose.agentic.yml", "dify-beat"),
+                     ("compose.agentic.yml", "dify-plugin-daemon")], "rotate": None},
     "ALERTMANAGER_WEBHOOK_TOKEN": {
         # Bearer secret Alertmanager presents to POST /api/alerts/webhook. The
         # loadout-manager reads docker/.env per request, so only Alertmanager (which

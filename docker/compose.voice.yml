@@ -46,7 +46,7 @@ services:
   # It owns host port 5000 (the port the repo, UFW and the UI always called
   # "Piper TTS"); before this, 5000 was mapped straight to the Wyoming socket.
   piper-openai:
-    image: python:3.12-slim
+    image: python:3.12.16-slim
     container_name: piper-openai
     restart: unless-stopped
     command: ["python", "-u", "/app/piper_openai.py"]
@@ -66,6 +66,10 @@ services:
       - PIPER_HOST=piper
       - PIPER_PORT=10200
       - PIPER_VOICE=${PIPER_VOICE:-en_US-lessac-high}
+      # Extra voices a request may name besides PIPER_VOICE and the ones Piper has
+      # already installed (comma-separated). Anything else is refused, so callers
+      # cannot make Piper download arbitrary voices (#290).
+      - PIPER_ALLOWED_VOICES=${PIPER_ALLOWED_VOICES:-}
       - PORT=8000
     depends_on:
       piper:
