@@ -31,6 +31,11 @@ from unittest.mock import MagicMock
 import pytest
 
 LM_DIR = Path(__file__).resolve().parents[1]
+
+# Tests change the fake NVML between requests; a reused read (api/gpu.py
+# cached_gpu_telemetry, #274) would leak one test's GPUs into the next.
+# tests/test_event_loop_274.py turns the cache on where it is under test.
+os.environ.setdefault("LOADOUT_GPU_TELEMETRY_TTL", "0")
 GIB = 1024 ** 3
 
 
@@ -371,7 +376,8 @@ def lm(main_module, monkeypatch, tmp_path):
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
-                      last_switched=None, running_services=[], last_error=None)
+                      last_switched=None, running_services=[], last_error=None, phase=None)
+    main._maintenance.clear()
     main._ws_clients.clear()
 
     docker = FakeDocker(main)
@@ -388,9 +394,10 @@ def lm(main_module, monkeypatch, tmp_path):
     yield h
 
     main._ws_clients.clear()
+    main._maintenance.clear()
     NVML.reset()
     main.state.update(active_profile=None, switching=False,
-                      last_switched=None, running_services=[], last_error=None)
+                      last_switched=None, running_services=[], last_error=None, phase=None)
 
 
 # ── api/* router harness ─────────────────────────────────────────────────────
@@ -511,6 +518,10 @@ def api(lm, monkeypatch, tmp_path):
     backups.mkdir(parents=True)
     monkeypatch.setattr(backup, "BACKUP_ROOT", backups)
     monkeypatch.setattr(backup, "HOST_COMPOSE_DIR", "/srv/beta-workstation/docker")
+    monkeypatch.setattr(backup, "_job", None)          # no run from an earlier test
+    monkeypatch.setattr(backup, "_job_task", None)
+    monkeypatch.setattr(setup, "_provision_job", None)
+    monkeypatch.setattr(setup, "_provision_task", None)
 
     fake_exec = FakeExec(asyncio.create_subprocess_exec)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)

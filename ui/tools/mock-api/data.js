@@ -365,8 +365,6 @@ export const mcpTest = (name) => ({
 });
 
 export const network = () => ({
-  jumpbox_ip: '10.8.0.2',
-  jumpbox_ip_configured: true,
   wireguard_connected: null,
   wireguard_peers: null,
   wireguard_reason: 'wg is not available in this container',

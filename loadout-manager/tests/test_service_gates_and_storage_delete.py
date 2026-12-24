@@ -60,7 +60,7 @@ class FakeDockerClient:
         self.list_error = None
         self.get_calls = []
 
-    def list(self, all=False):
+    def list(self, all=False, filters=None):
         if self.list_error:
             raise self.list_error
         return [c for c in self._c if all or c.status == "running"]
@@ -316,6 +316,7 @@ def test_restart_of_an_active_profile_member_is_allowed(lm, svc):
     assert start(svc.api, "vllm-pair-a").status_code == 200
     assert (c.stopped, c.started) == (1, 1)
     assert lm.state["switching"] is False              # slot released
+    assert lm.main._maintenance == []
     assert lm.state["active_profile"] == "inference-pair-a"
 
 
@@ -329,16 +330,24 @@ def test_active_member_start_is_refused_while_a_switch_runs(lm, svc):
     assert lm.state["switching"] is True               # not released by the refused call
 
 
-def test_gate_holds_the_switch_slot_during_the_call(lm, svc):
+def test_gate_keeps_switches_out_during_the_call(lm, svc):
+    """The call keeps a switch out (main._claim_maintenance) but is not a switch
+    itself: `switching` stays false, so /status does not show one and the
+    ProfileServiceDown alert is not muted (#275)."""
     lm.make_active("inference-pair-a")
     seen = []
     c = FakeContainer("vllm-pair-a")
     real_stop = c.stop
-    c.stop = lambda timeout=10: (seen.append(lm.state["switching"]), real_stop(timeout))[1]
+    c.stop = lambda timeout=10: (seen.append((lm.state["switching"], lm.main._claim_switch(),
+                                              list(lm.main._maintenance),
+                                              lm.main.expected_services())),
+                                 real_stop(timeout))[1]
     svc.install(c)
     assert stop(svc.api, "vllm-pair-a").status_code == 200
-    assert seen == [True]
+    assert seen == [(False, False, ["stopping vllm-pair-a"],
+                     lm.profiles["inference-pair-a"]["services"])]
     assert lm.state["switching"] is False
+    assert lm.main._maintenance == []
 
 
 def test_slot_is_released_when_the_start_fails(lm, svc):

@@ -8,6 +8,7 @@ consumers that are running (`docker compose restart` does not re-read .env).
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -245,6 +246,24 @@ def _claim_rotation():
     if not m._claim_rotation():
         raise HTTPException(status_code=409,
                             detail="a secret rotation is already in progress; retry when it finishes")
+
+
+@contextlib.contextmanager
+def outside_switch(label: str):
+    """Hold off profile switches and stops while `label` (e.g. "a config
+    update") recreates or starts containers, or refuse with 409 while one runs.
+    A switch tears down every managed stack; a recreate that interleaves with
+    it can bring a container back up behind the switch or be torn down half
+    way. See main._claim_maintenance. The claim is atomic: enter it with no
+    await between any check of the state and the `with`."""
+    m = _main()
+    if not m._claim_maintenance(label):
+        raise HTTPException(status_code=409,
+                            detail="a profile switch is in progress; retry when it finishes")
+    try:
+        yield
+    finally:
+        m._release_maintenance(label)
 
 
 def _require_env_file():

@@ -104,14 +104,17 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     if allowed is not None and body.value and body.value not in allowed:
         raise HTTPException(status_code=400,
                             detail=f"{key} must be one of: {', '.join(allowed)}")
-    try:
-        set_env_values(secrets_api.ENV_FILE, {key: body.value})
-    except OSError as e:
-        logger.exception("Failed to update .env for %s", key)
-        raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
 
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
-    services = await _recreate_services(affects) if affects else []
+    # Refused (409, nothing saved) while a profile switch runs; a switch is
+    # refused while this recreates.
+    with secrets_api.outside_switch(f"a config update ({key})"):
+        try:
+            set_env_values(secrets_api.ENV_FILE, {key: body.value})
+        except OSError as e:
+            logger.exception("Failed to update .env for %s", key)
+            raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
+        services = await _recreate_services(affects) if affects else []
 
     failed = [s for s in services if s["status"] == "error"]
     if failed:

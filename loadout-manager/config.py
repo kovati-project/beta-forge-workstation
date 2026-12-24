@@ -262,8 +262,10 @@ MANAGED_SECRETS = {
         "rotate": "Open WebUI uses this only to create the first admin; change the password "
                   "in Open WebUI (Settings > Account) instead."},
     "MCP_AUTH_TOKEN": {
-        # Bearer token for the four MCP servers (#138, #164). loadout-manager
-        # reads it from the mounted docker/.env on every probe, so it is not a
+        # Shared MCP bearer token (#138, #164): the fallback for a server with no
+        # token of its own and, until MCP_ACCEPT_LEGACY_TOKEN=0, accepted by all
+        # four (#215), so rotating it recreates all of them. loadout-manager
+        # reads the MCP tokens from the mounted docker/.env on every probe, so it is not a
         # consumer here (recreating the container that runs this API would
         # also kill the rotation request). Clients configured by hand, such as
         # an Open WebUI External Tools connection, must be updated by hand.
@@ -272,6 +274,23 @@ MANAGED_SECRETS = {
                      ("compose.agentic.yml", "mcp-code-exec"),
                      ("compose.agentic.yml", "mcp-filesystem"),
                      ("compose.agentic.yml", "mcp-browser"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    # One token per MCP server (#215): only that server and Open WebUI's pipe hold it.
+    "MCP_FILESYSTEM_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-filesystem"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_BROWSER_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-browser"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_CODE_EXEC_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-code-exec"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_FETCH_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-fetch"),
                      ("compose.webui.yml", "open-webui")], "rotate": None},
     "AUTHENTIK_SECRET_KEY": {
         "db_roles": [], "recreate": [],
@@ -317,6 +336,13 @@ GENERATED_SECRETS = list(MANAGED_SECRETS) + [
     "JUPYTER_TOKEN", "LABEL_STUDIO_PASSWORD",
     "UNSLOTH_STUDIO_PASSWORD", "UNSLOTH_JUPYTER_PASSWORD",
 ]
+
+# Generated like the rest, but a host without them is still complete: each MCP
+# server falls back to MCP_AUTH_TOKEN (#215), so a host set up earlier must not
+# be sent back to the setup wizard for lacking them.
+OPTIONAL_SECRETS = frozenset({
+    "MCP_FILESYSTEM_TOKEN", "MCP_BROWSER_TOKEN", "MCP_CODE_EXEC_TOKEN", "MCP_FETCH_TOKEN",
+})
 
 # Secrets that must be non-empty in docker/.env before a service can start.
 SECRETS_REQUIRED = {
