@@ -3,46 +3,24 @@
 re-read on every request (NVML, profiles.yaml, docker/.env, api_keys.json)
 are cached.
 
-The docker client, NVML and the slow probes are faked (a slow call is a
-time.sleep in the fake), so this proves the handlers keep blocking work off
-the loop and reuse reads. What it can NOT prove: real docker/NVML latency on
-the workstation.
+The docker client, NVML and the slow probes are faked. A faked blocking call is
+a LoopProbe call (tests/loop_probe.py): it only returns once the event loop has
+run while it was in progress, so a handler that runs it on the loop is caught
+without timing the loop against a wall-clock threshold (#320). What this can
+NOT prove: real docker/NVML latency on the workstation.
 """
 
 import asyncio
 import json
 import os
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
+from loop_probe import LoopProbe
 
-SLOW = 0.4          # seconds one faked blocking call takes
-MAX_GAP = 0.15      # longest the loop may be stalled while it runs
-
-
-async def _max_loop_gap(coro) -> float:
-    """Run `coro` while a heartbeat measures the longest event-loop stall."""
-    max_gap = 0.0
-    stop = False
-
-    async def heartbeat():
-        nonlocal max_gap
-        last = time.monotonic()
-        while not stop:
-            await asyncio.sleep(0.01)
-            now = time.monotonic()
-            max_gap = max(max_gap, now - last)
-            last = now
-
-    hb = asyncio.create_task(heartbeat())
-    await asyncio.sleep(0.03)
-    try:
-        await coro
-    finally:
-        stop = True
-        await hb
-    return max_gap
+WAIT = 5.0      # bound on a wait that only a broken build runs into
 
 
 def _slow_container(name="vllm-embed"):
@@ -52,12 +30,29 @@ def _slow_container(name="vllm-embed"):
 
 
 class _SlowDocker:
-    def __init__(self, *containers):
+    def __init__(self, probe, *containers):
+        self._probe = probe
         self._c = list(containers)
         self.containers = self
 
     def list(self, all=False, filters=None):
-        time.sleep(SLOW)
+        self._probe.block("docker containers.list")
+        return list(self._c)
+
+
+class _HeldDocker:
+    """containers.list() that stays in progress until the test releases it."""
+
+    def __init__(self, *containers):
+        self._c = list(containers)
+        self.containers = self
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.released = False
+
+    def list(self, all=False, filters=None):
+        self.entered.set()
+        self.released = self.release.wait(WAIT)
         return list(self._c)
 
 
@@ -66,23 +61,27 @@ class _SlowDocker:
 @pytest.mark.anyio
 async def test_status_answers_while_services_is_slow(lm, async_client, monkeypatch):
     from api import services
-    monkeypatch.setattr(services, "docker_client", _SlowDocker(_slow_container()))
+    held = _HeldDocker(_slow_container())
+    monkeypatch.setattr(services, "docker_client", held)
     monkeypatch.setitem(services.SERVICE_MAP, "vllm-embed", "vllm-embed")
 
     slow = asyncio.create_task(async_client.get("/api/services"))
-    await asyncio.sleep(0.05)
-    t0 = time.monotonic()
-    status = await async_client.get("/status")
-    took = time.monotonic() - t0
-    health = await async_client.get("/health")
+    async def entered():
+        while not held.entered.is_set():
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(entered(), WAIT)
+    # /api/services is now stuck in docker until released. Had it blocked the
+    # loop, the loop would sit in list() until WAIT runs out (held.released is
+    # then False) and only serve /status after /api/services finished.
+    status = await asyncio.wait_for(async_client.get("/status"), WAIT)
+    health = await asyncio.wait_for(async_client.get("/health"), WAIT)
     services_still_running = not slow.done()
-    r = await slow
+    held.release.set()
+    r = await asyncio.wait_for(slow, WAIT)
 
     assert status.status_code == 200 and health.status_code == 200
     assert r.status_code == 200, r.text
-    assert took < SLOW / 2, f"/status waited {took:.2f}s for /api/services"
-    # Had /api/services blocked the loop, it would have finished before
-    # /status even started.
+    assert held.released, "docker list ran on the event loop: nothing could release it"
     assert services_still_running, "/status was only served after /api/services finished"
 
 
@@ -95,27 +94,32 @@ async def test_status_answers_while_services_is_slow(lm, async_client, monkeypat
 ])
 async def test_docker_endpoints_do_not_block_the_loop(lm, async_client, monkeypatch, method, path):
     from api import services, stack
+    probe = LoopProbe(asyncio.get_running_loop())
     c = _slow_container()
     c.logs = lambda **kw: b""
-    monkeypatch.setattr(services, "docker_client", _SlowDocker(c))
-    monkeypatch.setattr(stack, "docker_client", _SlowDocker(c))
+    monkeypatch.setattr(services, "docker_client", _SlowDocker(probe, c))
+    monkeypatch.setattr(stack, "docker_client", _SlowDocker(probe, c))
     monkeypatch.setitem(services.SERVICE_MAP, "vllm-embed", "vllm-embed")
-    holder = {}
 
-    async def call():
-        holder["r"] = await async_client.request(method, path)
-
-    gap = await _max_loop_gap(call())
-    assert holder["r"].status_code == 200, holder["r"].text
-    assert gap < MAX_GAP, f"{path} blocked the event loop for {gap:.2f}s"
+    r = await async_client.request(method, path)
+    assert r.status_code == 200, r.text
+    probe.assert_loop_stayed_free()
 
 
 @pytest.mark.anyio
 async def test_storage_summary_does_not_block_the_loop(lm, async_client, monkeypatch):
     from api import storage
+    probe = LoopProbe(asyncio.get_running_loop())
+    # All three slow collectors must be in progress at once to pass this.
+    together = threading.Barrier(3, timeout=WAIT)
+    apart = []
 
     def slow(partitions):
-        time.sleep(SLOW)
+        probe.block("storage collector")
+        try:
+            together.wait()
+        except threading.BrokenBarrierError:
+            apart.append(1)
         return []
 
     for name in ("_get_minio_collections", "_get_postgres_collections",
@@ -126,35 +130,27 @@ async def test_storage_summary_does_not_block_the_loop(lm, async_client, monkeyp
     async def no_qdrant(partitions):
         return []
     monkeypatch.setattr(storage, "_get_qdrant_collections", no_qdrant)
-    holder = {}
 
-    async def call():
-        holder["r"] = await async_client.get("/api/storage/summary")
-
-    t0 = time.monotonic()
-    gap = await _max_loop_gap(call())
-    took = time.monotonic() - t0
-    assert holder["r"].status_code == 200
-    assert gap < MAX_GAP, f"/api/storage/summary blocked the loop for {gap:.2f}s"
-    assert took < 2 * SLOW, "the three slow collectors did not run concurrently"
+    r = await async_client.get("/api/storage/summary")
+    assert r.status_code == 200
+    probe.assert_loop_stayed_free()
+    assert len(probe.calls) == 3
+    assert not apart, "the three slow collectors did not run concurrently"
 
 
 @pytest.mark.anyio
 async def test_setup_probe_does_not_block_the_loop(lm, async_client, monkeypatch, gpu_names):
     from api import setup
+    probe = LoopProbe(asyncio.get_running_loop())
 
     def slow_topo():
-        time.sleep(SLOW)
+        probe.block("nvidia-smi topo")
         return []
     monkeypatch.setattr(setup, "_detect_nvlink_pairs", slow_topo)
-    holder = {}
 
-    async def call():
-        holder["r"] = await async_client.post("/api/setup/probe")
-
-    gap = await _max_loop_gap(call())
-    assert holder["r"].status_code == 200, holder["r"].text
-    assert gap < MAX_GAP, f"/api/setup/probe blocked the loop for {gap:.2f}s"
+    r = await async_client.post("/api/setup/probe")
+    assert r.status_code == 200, r.text
+    probe.assert_loop_stayed_free()
 
 
 @pytest.fixture
