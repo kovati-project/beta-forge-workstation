@@ -40,7 +40,7 @@ export function HelpTraining() {
             </tbody>
           </table>
           <div className="help-warn" style={{marginTop: 10}}>
-            <strong>Prerequisite:</strong> Switch to the required loadout before launching a training job. Training uses all GPUs in the profile — inference and image generation will not be available during training.
+            <strong>Prerequisite:</strong> Switch to the required loadout before launching a training job. Training uses all GPUs in the loadout — inference and image generation will not be available during training.
           </div>
         </div>
       </Panel>

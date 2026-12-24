@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getVectorCollections, deleteVectorCollection, reEmbedCollection } from '../utils/resourcesAPI';
 import { Unavailable } from './Unavailable';
+import { Modal } from './Modal';
+import { useDialogs } from '../hooks/useDialogs';
 import './VectorsTab.css';
 
 export function VectorsTab() {
@@ -10,6 +12,10 @@ export function VectorsTab() {
   const [reEmbedding, setReEmbedding] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [deleteInput, setDeleteInput] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  // Two clicks in one tick both see deleting=false; the ref sees the first.
+  const deletingRef = useRef(false);
+  const { notify } = useDialogs();
 
   useEffect(() => {
     loadCollections();
@@ -34,7 +40,7 @@ export function VectorsTab() {
       await reEmbedCollection(name);
       await loadCollections();
     } catch (error) {
-      alert(`Re-embed failed: ${error.message}`);
+      notify(`Re-embed of ${name} failed: ${error.message}`, { kind: 'error' });
     } finally {
       setReEmbedding(null);
     }
@@ -46,18 +52,25 @@ export function VectorsTab() {
   };
 
   const handleConfirmDelete = async () => {
-    if (deleteInput !== deleteConfirm) {
-      alert('Name does not match');
-      return;
-    }
+    // The Delete button is disabled until the name matches; Enter is the other way in.
+    if (deleteInput !== deleteConfirm || deletingRef.current) return;
 
+    deletingRef.current = true;
+    setDeleting(true);
     try {
       await deleteVectorCollection(deleteConfirm);
-      await loadCollections();
       setDeleteConfirm(null);
+      await loadCollections();
     } catch (error) {
-      alert(`Delete failed: ${error.message}`);
+      notify(`Delete of ${deleteConfirm} failed: ${error.message}`, { kind: 'error' });
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
+  };
+
+  const closeDelete = () => {
+    if (!deleting) setDeleteConfirm(null);
   };
 
   return (
@@ -90,6 +103,7 @@ export function VectorsTab() {
                     onClick={() => handleReEmbed(coll.name)}
                     disabled={reEmbedding === coll.name}
                     title="Re-embed collection"
+                    aria-label={`Re-embed ${coll.name}`}
                   >
                     {reEmbedding === coll.name ? '⟳' : '↻'}
                   </button>
@@ -97,6 +111,7 @@ export function VectorsTab() {
                     className="action-btn delete"
                     onClick={() => handleDeleteClick(coll.name)}
                     title="Delete collection"
+                    aria-label={`Delete ${coll.name}`}
                   >
                     ✕
                   </button>
@@ -108,32 +123,36 @@ export function VectorsTab() {
       )}
 
       {deleteConfirm && (
-        <div className="delete-modal" onClick={() => setDeleteConfirm(null)}>
-          <div className="delete-dialog" onClick={(e) => e.stopPropagation()}>
-            <h3>Confirm Delete</h3>
-            <p>Type the collection name to confirm deletion:</p>
-            <p className="confirm-name">{deleteConfirm}</p>
-            <input
-              type="text"
-              placeholder="Enter collection name"
-              value={deleteInput}
-              onChange={(e) => setDeleteInput(e.target.value)}
-              onKeyPress={(e) => e.key === 'Enter' && handleConfirmDelete()}
-            />
-            <div className="dialog-buttons">
-              <button className="btn-cancel" onClick={() => setDeleteConfirm(null)}>
-                Cancel
-              </button>
-              <button
-                className="btn-delete"
-                onClick={handleConfirmDelete}
-                disabled={deleteInput !== deleteConfirm}
-              >
-                Delete
-              </button>
-            </div>
+        <Modal labelledBy="vector-delete-title" onClose={closeDelete}
+               overlayClassName="delete-modal" className="delete-dialog">
+          <h3 id="vector-delete-title">Delete collection {deleteConfirm}?</h3>
+          <p id="vector-delete-help">
+            This removes every vector in it. Type the collection name to confirm:
+          </p>
+          <p className="confirm-name">{deleteConfirm}</p>
+          <input
+            type="text"
+            placeholder="Enter collection name"
+            aria-label="Collection name"
+            aria-describedby="vector-delete-help"
+            value={deleteInput}
+            onChange={(e) => setDeleteInput(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleConfirmDelete()}
+            disabled={deleting}
+          />
+          <div className="dialog-buttons">
+            <button className="btn-cancel" onClick={closeDelete} disabled={deleting}>
+              Cancel
+            </button>
+            <button
+              className="btn-delete"
+              onClick={handleConfirmDelete}
+              disabled={deleteInput !== deleteConfirm || deleting}
+            >
+              {deleting ? 'Deleting…' : 'Delete'}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

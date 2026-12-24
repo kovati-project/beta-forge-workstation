@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
-import { getContainerMetrics, getGPUMetrics, getSystemMetrics } from '../utils/monitorAPI';
+import { useState, useSyncExternalStore } from 'react';
+import { getContainerMetrics, getGPUMetrics } from '../utils/monitorAPI';
+import { systemMetricsPoll } from './useSystemMetrics';
+import { usePoll } from './usePoll';
 
 const GPU_POLL_MS = 5000;
 const HOST_POLL_MS = 15000;
@@ -8,41 +10,24 @@ const HOST_POLL_MS = 15000;
 // /api/metrics/system, cAdvisor via /api/metrics/containers). These do not depend
 // on Prometheus, so they keep working when the history graphs are unavailable.
 // Each value is null until its first answer; the API helpers return {} / [] when a
-// request fails, which the panels show as "unavailable".
+// request fails, which the panels show as "unavailable". /api/metrics/system comes
+// from the poll the sidebar already runs (useSystemMetrics), not a third one (#287).
+// Every poll here is one request at a time and pauses while the tab is hidden.
 export function useMonitorLive() {
   const [gpu, setGpu] = useState(null);
-  const [system, setSystem] = useState(null);
   const [containers, setContainers] = useState(null);
+  const sys = useSyncExternalStore(systemMetricsPoll.subscribe, systemMetricsPoll.getSnapshot);
+  const system = sys.error ? {} : sys.data;
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadGpu = async () => {
-      const data = await getGPUMetrics();
-      if (!cancelled) setGpu(data);
-    };
-    loadGpu();
-    const id = setInterval(loadGpu, GPU_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
+  usePoll(async ({ active }) => {
+    const data = await getGPUMetrics();
+    if (active()) setGpu(data);
+  }, GPU_POLL_MS);
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadHost = async () => {
-      const [sys, cont] = await Promise.all([getSystemMetrics(), getContainerMetrics()]);
-      if (cancelled) return;
-      setSystem(sys);
-      setContainers(cont);
-    };
-    loadHost();
-    const id = setInterval(loadHost, HOST_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
+  usePoll(async ({ active }) => {
+    const data = await getContainerMetrics();
+    if (active()) setContainers(data);
+  }, HOST_POLL_MS);
 
   return { gpu, system, containers };
 }

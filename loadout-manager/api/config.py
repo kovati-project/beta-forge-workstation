@@ -97,6 +97,11 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     """
     if key not in CONFIG_SCHEMA_MAP:
         raise HTTPException(status_code=400, detail=f"Unknown config key: {key}")
+    # GET returns MASKED in place of a sensitive value. Sending it back would
+    # replace the real secret with the bullets and recreate services (#288).
+    if body.value.strip() == MASKED:
+        raise HTTPException(status_code=400, detail=(
+            f"{key}: that is the masked placeholder, not a value. Type the new value."))
 
     if "\n" in body.value or "\r" in body.value:
         raise HTTPException(status_code=400, detail="Value must be a single line")

@@ -107,7 +107,7 @@ curl -X POST http://localhost:8800/activate/<active-profile>
 bash scripts/start-all.sh
 ```
 
-Services start in dependency order: storage → monitoring → auth → loadout manager → inference → UI → agentic → voice.
+Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout).
 
 ### Restart a single stack
 
