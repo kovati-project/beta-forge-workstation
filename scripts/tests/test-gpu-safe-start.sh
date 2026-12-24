@@ -283,8 +283,8 @@ check "default run never POSTs /activate"                  no_post
 # Databases are never recreated (#233): pulled, only `up --no-recreate`, reported.
 DBS="postgres qdrant dify-db authentik-postgres authentik authentik-redis"
 recreating_up() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -v -- '--no-recreate'; }
-no_db_recreated() { ! recreating_up | grep -Eq ' (postgres|qdrant|dify-db)( |$)'; }
-all_no_deps() { recreating_up | grep -q . && ! recreating_up | grep -qv -- '--no-deps'; }
+no_db_recreated() { ! grep -Eq ' (postgres|qdrant|dify-db)( |$)' < <(recreating_up); }
+all_no_deps() { grep -q . < <(recreating_up) && ! grep -qv -- '--no-deps' < <(recreating_up); }
 run update.sh STUB_CHANGED="$ALL_COMPOSE docker/compose.auth.yml" STUB_CONTAINERS="$EXISTING $DBS" \
     STUB_STATUS_JSON="$NONE" STUB_LATEST_IMAGE=sha256:new
 check "db: exits 0"                                       rc_is 0
