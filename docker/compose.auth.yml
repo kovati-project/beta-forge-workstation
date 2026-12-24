@@ -37,6 +37,9 @@ services:
       - ai-auth
 
   # ── Redis for Authentik session/cache ───────────────────────────────────
+  # Authentik 2025.10+ keeps cache, tasks and sessions in Postgres and no longer
+  # uses Redis. It stays here while hosts step up through the earlier releases
+  # (scripts/upgrade-authentik.sh), which still need it (#290).
   redis:
     image: docker.io/library/redis:7.4.12-alpine
     container_name: authentik-redis
@@ -69,7 +72,10 @@ services:
 
   # ── Authentik: Identity Provider with OAuth2/OIDC/LDAP ─────────────────
   authentik:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2025.2.4}
+    # Server and worker always run the same tag. Upgrade an existing install with
+    # scripts/upgrade-authentik.sh, one release family at a time; migrations are
+    # one-way (#290).
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.11.1}
     container_name: authentik
     restart: unless-stopped
     security_opt:
@@ -77,6 +83,8 @@ services:
     cap_drop:
       - ALL
     command: server
+    # The image sets TMPDIR=/dev/shm; upstream's compose gives it 512 MB.
+    shm_size: 512mb
     ports:
       - "9080:9000"
       - "9443:9443"
@@ -90,9 +98,14 @@ services:
       - AUTHENTIK_REDIS__PASSWORD=${AUTHENTIK_REDIS_PASSWORD}
       - AUTHENTIK_ERROR_REPORTING__ENABLED=false
       - AUTHENTIK_DISABLE_UPDATE_CHECK=true
+      # 2026.11 does not start without a Base URL (System > Settings). This only
+      # fills it in when it is empty; a value set in the Admin interface wins.
+      - AUTHENTIK_WEB__BASE_URL=${AUTHENTIK_BASE_URL:-https://auth.ai.local}
       - AUTHENTIK_LISTEN__HTTP=0.0.0.0:9000
       - AUTHENTIK_LISTEN__HTTPS=0.0.0.0:9443
     volumes:
+      # 2025.12+ stores files under /data/media; the image links /data/media to
+      # /media, so this mount serves both the older and the newer releases.
       - /data/authentik/media:/media
       - /data/authentik/custom-templates:/templates
       # Kovati blueprints (RBAC groups, #54); the worker applies them.
@@ -115,7 +128,7 @@ services:
 
   # ── Authentik worker (background tasks) ────────────────────────────────
   authentik-worker:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2025.2.4}
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.11.1}
     container_name: authentik-worker
     restart: unless-stopped
     security_opt:
@@ -123,6 +136,7 @@ services:
     cap_drop:
       - ALL
     command: worker
+    shm_size: 512mb
     environment:
       - AUTHENTIK_SECRET_KEY=${AUTHENTIK_SECRET_KEY}
       - AUTHENTIK_POSTGRESQL__HOST=authentik-postgres
@@ -132,6 +146,7 @@ services:
       - AUTHENTIK_REDIS__HOST=authentik-redis
       - AUTHENTIK_REDIS__PASSWORD=${AUTHENTIK_REDIS_PASSWORD}
       - AUTHENTIK_ERROR_REPORTING__ENABLED=false
+      - AUTHENTIK_WEB__BASE_URL=${AUTHENTIK_BASE_URL:-https://auth.ai.local}
     volumes:
       - /data/authentik/media:/media
       - /data/authentik/custom-templates:/templates
