@@ -1149,7 +1149,8 @@ async def do_switch(profile_name: str):
         if failures:
             raise _SwitchAborted(
                 f"Teardown partly failed, not starting '{profile_name}'. "
-                f"{3 - len(failures)} of 3 stacks stopped; possibly still running: "
+                f"{len(MANAGED_COMPOSE_FILES) - len(failures)} of "
+                f"{len(MANAGED_COMPOSE_FILES)} stacks stopped; possibly still running: "
                 f"{'; '.join(failures)}. '{state['active_profile']}' is still "
                 f"recorded as active until a /stop succeeds")
 

@@ -449,3 +449,56 @@ def test_harness_does_not_read_host_compose_or_env(main_module):
     for p in (secrets.ENV_FILE, access.ENV_FILE, services._ENV_FILE):
         assert scratch in Path(p).resolve().parents, p
     assert os.environ["ENV_FILE"] == str(secrets.ENV_FILE)
+
+
+# ── Counts that were hard-coded ──────────────────────────────────────────────
+
+def test_gpu_metrics_list_the_gpus_nvml_reports(lm):
+    from conftest import NVML
+    NVML.devices = [{"total_gb": 24.0, "free_gb": 24.0} for _ in range(5)]
+    body = lm.client.get("/api/metrics/gpu").json()
+    assert sorted(k for k in body if k.startswith("GPU")) == [f"GPU{i}" for i in range(5)]
+
+
+def test_gpu_metrics_keep_placeholder_slots_when_nvml_is_down(lm):
+    from conftest import NVML
+    NVML.init_error = RuntimeError("no driver")
+    body = lm.client.get("/api/metrics/gpu").json()
+    slots = [k for k in body if k.startswith("GPU")]
+    assert len(slots) == 4
+    assert all(body[k]["vram_used_gb"] is None for k in slots)
+
+
+@pytest.mark.anyio
+async def test_teardown_failure_counts_the_managed_stacks(lm, monkeypatch):
+    monkeypatch.setattr(lm.main, "MANAGED_COMPOSE_FILES",
+                        ["compose.inference.yml", "compose.training.yml"])
+    lm.make_active("inference-4gpu")
+    lm.docker.rules.append(
+        lambda c: subprocess.CompletedProcess(c.cmd, 1, "", "stuck")
+        if c.verb == "down" and "compose.training.yml" in " ".join(c.cmd) else None)
+    assert lm.main._claim_switch()
+    await lm.main.do_switch("idle")
+    assert "1 of 2 stacks stopped" in lm.state["last_error"]
+
+
+# ── setup: a hung compose check is killed ────────────────────────────────────
+
+@pytest.mark.anyio
+async def test_hung_compose_check_is_killed_and_reported(main_module, monkeypatch):
+    from api import setup
+    procs = []
+    real = asyncio.create_subprocess_exec
+
+    async def spy(*a, **kw):
+        p = await real(*a, **kw)
+        procs.append(p)
+        return p
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    monkeypatch.setattr(setup.secrets_api, "_compose",
+                        lambda cf, profile=None: [sys.executable, "-c", "import time; time.sleep(60)"])
+    monkeypatch.setattr(setup, "COMPOSE_CHECK_TIMEOUT_S", 0.5)
+    [(label, ok, detail)] = await setup._check_stack("compose.core.yml")
+    assert not ok and detail == "compose config failed: timed out after 0.5s"
+    assert procs[0].returncode is not None

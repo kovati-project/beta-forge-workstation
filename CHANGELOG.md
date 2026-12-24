@@ -63,6 +63,8 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
   - The list of skipped custom loadouts is no longer emptied under a concurrent request.
   - A Hugging Face download writes a `.downloading` marker into its directory until it finishes. A cut-off or failed download (also after a restart) is listed under `incomplete` in `GET /api/models/vllm/local`, not as a model, and cannot be activated (409).
   - The loadout-manager image has a `HEALTHCHECK` on `/health`.
+  - The setup wizard's stack check kills and reaps a `docker compose` that does not answer in 30 s and reports `timed out after 30s` (it was left running, and the message read `TimeoutError: `).
+  - `GET /api/metrics/gpu` lists the GPUs NVML reports instead of a fixed four; with NVML down it keeps four empty slots (`LOADOUT_GPU_SLOTS`). A failed teardown says how many of the managed stacks stopped instead of "of 3". Bare `except:` clauses are narrowed and the unused image-history SQLite code in `api/stack.py` is gone.
   - Tests no longer read host paths: `conftest.py` points `COMPOSE_DIR`, `ENV_FILE`, the alert history, API keys and systemd paths at a scratch directory before import, so a machine with `/compose` or `D:\compose` runs them like CI. Symlink tests skip where the user cannot create symlinks (Windows without the privilege).
 
 ### Upgrade notes
