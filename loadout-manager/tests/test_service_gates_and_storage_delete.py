@@ -622,3 +622,21 @@ def test_without_docker_the_static_rules_still_apply(api, data):
     assert data.storage.services_api.docker_client is None
     assert delete(api, "models/vllm/qwen").status_code == 403
     assert delete(api, "datasets/text/a.jsonl").status_code == 200
+
+
+def test_first_start_of_minio_runs_its_init_container(lm, svc, monkeypatch):
+    """#68: a never-created minio is brought up without --no-deps, so compose runs
+    minio-init-permissions (it hands /data/minio to the minio user) and waits for it."""
+    svc.install()
+    seen = []
+
+    async def fake_compose(compose_file, *args, profile=None):
+        seen.append((compose_file, args, profile))
+        return 0, ""
+    monkeypatch.setattr(svc.mod, "_compose", fake_compose)
+    monkeypatch.setattr(svc.mod, "_COMPOSE_DIR", Path(__file__).resolve().parents[2] / "docker")
+    with open(svc.mod._ENV_FILE, "a") as f:       # minio's required secret
+        f.write("MINIO_ROOT_PASSWORD=x\n")
+    r = start(svc.api, "minio")
+    assert r.status_code == 200, r.text
+    assert seen == [("compose.storage.yml", ("up", "-d", "minio"), None)]

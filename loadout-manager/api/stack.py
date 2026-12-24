@@ -272,7 +272,7 @@ async def _apply_service(name: str, compose_file: str):
         return [], None  # stopped: left stopped, it starts on the new image
     before = await _running_image(out.splitlines()[0])
     rc, out = await secrets_api._run(
-        secrets_api._compose(compose_file) + ["up", "-d", "--no-deps", svc],
+        secrets_api._compose(compose_file) + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc],
         env=secrets_api.active_profile_env())
     if rc != 0:
         return ([f"ERROR: {name}: up -d failed (exit {rc}): {out[-300:]}"],
@@ -330,7 +330,9 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     image_known = rc == 0 and latest.startswith("sha256:")
     image_changed = image_known and latest != image_id
     definition_changed = await _definition_changed(container, compose_file, svc)
-    command = f"docker compose --env-file docker/.env -f docker/{compose_file} up -d --no-deps {svc}"
+    # Without --no-deps for a database that waits for an init container (qdrant, #68)
+    up_args = " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc])
+    command = f"docker compose --env-file docker/.env -f docker/{compose_file} {up_args}"
     reasons = []
     if definition_changed:
         reasons.append("its definition changed (ports, environment, volumes or other settings)")
@@ -569,7 +571,8 @@ async def rollback_service(service: str) -> Dict:
                    f"volumes), read the release notes, set the older version in "
                    f"docker/{compose_file} or docker/.env, restore data written by that version if "
                    f"the newer one upgraded it, then: docker compose --env-file docker/.env "
-                   f"-f docker/{compose_file} up -d --no-deps {svc}")
+                   f"-f docker/{compose_file} "
+                   + " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc]))
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:
         raise HTTPException(
@@ -669,7 +672,8 @@ async def rollback_service(service: str) -> Dict:
                 follow.append((c_svc, c_container))
         rc, out = await secrets_api._run(
             secrets_api._compose(compose_file)
-            + ["up", "-d", "--no-deps", "--force-recreate", svc] + [c for c, _ in follow],
+            + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), "--force-recreate", svc]
+            + [c for c, _ in follow],
             env=secrets_api.active_profile_env())
         if rc != 0:
             logger.error("rollback recreate of %s failed (exit %s): %s", container, rc, out[-300:])

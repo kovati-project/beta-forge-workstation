@@ -90,7 +90,13 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Still root (#43, #68): the image keeps its models in /root/.u2net (0700, one
+    # pre-downloaded at build) and pymatting's numba JIT caches next to its own
+    # root-owned sources, so a non-root user needs U2NET_HOME, NUMBA_CACHE_DIR and a
+    # model volume first; that is not verified yet. Root without capabilities can
+    # still write the files it owns; it listens on 5000, so needs no bind capability.
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:8190:5000"
     volumes:
