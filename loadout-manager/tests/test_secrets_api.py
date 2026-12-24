@@ -444,3 +444,15 @@ def test_redact_psql_removes_literals_and_context():
     red = _redact_psql(out, "abc'def")
     assert "does not exist" in red
     assert "abc" not in red and "def" not in red and "LINE" not in red
+
+
+def test_rotating_minios_password_recreates_it_with_its_init(seeded, monkeypatch):
+    """#68: minio runs as 10900 on /data/minio that minio-init-permissions hands it, so
+    its recreate runs without --no-deps (compose runs the init first and waits)."""
+    monkeypatch.setattr(seeded.secrets, "COMPOSE_DIR", REPO / "docker")
+    _running(seeded, "minio")
+    r = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
+    assert {"service": "minio", "status": "recreated"} in r.json()["services"]
+    (up,) = seeded.exec.find("up")
+    assert up[-3:] == ["-d", "--force-recreate", "minio"] and "--no-deps" not in up
+    assert up[up.index("-f") + 1].endswith("compose.storage.yml")

@@ -47,7 +47,7 @@ jobs:
           docker image inspect "kovati/minio:${MINIO_RELEASE}" --format '{{.Size}} bytes, user="{{.Config.User}}", entrypoint={{.Config.Entrypoint}}'
 
       # #68: compose runs MinIO as 10900 with no capabilities, after
-      # storage-init-permissions hands it /data/minio. Start it through compose over a
+      # minio-init-permissions hands it /data/minio. Start it through compose over a
       # root-owned /data/minio, as deploy-phase09.sh creates it.
       - name: start minio through compose (non-root)
         env:
@@ -56,7 +56,7 @@ jobs:
           set -eux
           sudo mkdir -p /data/minio
           docker compose -f docker/compose.storage.yml up -d minio
-          docker logs storage-init-permissions
+          docker logs minio-init-permissions
           test "$(stat -c %u:%g /data/minio)" = 10900:10900
           for i in $(seq 1 60); do
             if curl -sf http://localhost:9000/minio/health/live; then
@@ -95,5 +95,5 @@ jobs:
       - name: logs on failure
         if: failure()
         run: |
-          docker logs storage-init-permissions || true
+          docker logs minio-init-permissions || true
           docker logs minio || true

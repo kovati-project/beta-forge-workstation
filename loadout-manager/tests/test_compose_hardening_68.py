@@ -74,12 +74,11 @@ def _uid(svc):
 
 
 def _init_chowns(script):
-    """(path, uid) pairs an *-init-permissions script hands over."""
-    pairs = re.findall(r"^\s*fix (\S+) (\d+)$", script, re.M)
-    if pairs:
-        return {p: int(u) for p, u in pairs}
+    """{container path: uid} an *-init-permissions script hands over."""
     m = re.search(r"for d in ([^;]+); do.*?chown -R (\d+):\2", script, re.S)
-    return {p: int(m.group(2)) for p in m.group(1).split()}
+    if m:
+        return {p: int(m.group(2)) for p in m.group(1).split()}
+    return {p: int(u) for u, p in re.findall(r"^\s*chown -R (\d+):\1 (\S+)$", script, re.M)}
 
 
 def _mounts(svc):
@@ -96,33 +95,35 @@ def test_caddy_runs_as_its_own_user_and_binds_low_ports_without_capabilities():
         "service_completed_successfully"
 
 
-def test_caddy_init_hands_every_writable_mount_to_the_caddy_user():
-    svcs = _services("compose.caddy.yml")
-    caddy, init = svcs["caddy"], svcs["caddy-init-permissions"]
-    writable = {src for dst, src in _mounts(caddy).items()
-                if not any(v.startswith(f"{src}:{dst}:ro") for v in caddy["volumes"])}
+INIT_BACKED = (("compose.caddy.yml", "caddy"), ("compose.storage.yml", "minio"),
+               ("compose.storage.yml", "qdrant"))
+
+
+@pytest.mark.parametrize("compose_file,name", INIT_BACKED)
+def test_init_hands_exactly_its_services_writable_mounts_to_its_user(compose_file, name):
+    """Each non-root service has its own init, which chowns that service's writable
+    mounts and nothing else: Qdrant's volume must not change owner when MinIO is
+    recreated, under a root Qdrant that is report-only (#233)."""
+    svcs = _services(compose_file)
+    svc, init = svcs[name], svcs[f"{name}-init-permissions"]
+    writable = {src for dst, src in _mounts(svc).items()
+                if not any(v.startswith(f"{src}:{dst}:ro") for v in svc["volumes"])}
     chowned = _init_chowns(init["entrypoint"][-1])
     init_mounts = _mounts(init)
-    assert {init_mounts[p] for p in chowned} == writable
-    assert set(chowned.values()) == {_uid(caddy)}
+    assert set(init_mounts) == set(chowned), name          # mounts only what it chowns
+    assert {init_mounts[p] for p in chowned} == writable, name
+    assert set(chowned.values()) == {_uid(svc)}, name
+    assert _uid(svc) != 0, name
     assert init["restart"] == "no" and init["network_mode"] == "none"
-    assert init["cap_add"] == ["CHOWN", "DAC_OVERRIDE"]
+    assert init["cap_drop"] == ["ALL"] and init["cap_add"] == ["CHOWN", "DAC_OVERRIDE"]
 
 
-def test_minio_and_qdrant_are_non_root_and_their_data_is_handed_over():
-    svcs = _services("compose.storage.yml")
-    init = svcs["storage-init-permissions"]
-    chowned = _init_chowns(init["entrypoint"][-1])
-    init_src = {dst: src for dst, src in _mounts(init).items()}
-    for name, data_dir in (("minio", "/data"), ("qdrant", "/qdrant/storage")):
-        svc = svcs[name]
-        assert _uid(svc) != 0, name
-        assert svc["depends_on"]["storage-init-permissions"]["condition"] == \
-            "service_completed_successfully"
-        src = _mounts(svc)[data_dir]
-        path = next(p for p, s in init_src.items() if s == src)
-        assert chowned[path] == _uid(svc), name
-    assert init["restart"] == "no" and init["network_mode"] == "none"
+@pytest.mark.parametrize("compose_file,name", INIT_BACKED)
+def test_its_init_is_the_only_dependency(compose_file, name):
+    """compose_deps.deps_flag drops --no-deps for these, so `up` must have nothing
+    else to start: their init, and only it."""
+    deps = _services(compose_file)[name]["depends_on"]
+    assert deps == {f"{name}-init-permissions": {"condition": "service_completed_successfully"}}
 
 
 def test_qdrant_uses_the_unprivileged_build():
