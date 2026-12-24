@@ -351,10 +351,15 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             log "Building MinIO image from source (cached after the first build)..."
             docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
         fi
-        # First start what is stopped and create missing dependencies without
-        # recreating anything; then recreate the non-database services only.
-        # --no-deps there, or `up` would recreate a changed database they depend on.
-        docker compose -f "$full" up -d --no-recreate "${present[@]}" \
+        # First start what is stopped without recreating anything; then recreate
+        # the non-database services only. --no-deps on every `up`: without it
+        # compose also handles the dependencies, recreating a changed database,
+        # and for a `condition: service_healthy` dependency (#290: langfuse ->
+        # postgres, Dify -> dify-db / dify-redis) it fails outright when the
+        # running database container predates its healthcheck, which is the
+        # normal state here since databases are never recreated (#233).
+        # Services never created are listed above as "not created".
+        docker compose -f "$full" up -d --no-recreate --no-deps "${present[@]}" \
             || fail "$compose_file: apply failed (${present[*]})"
         if [[ ${#targets[@]} -gt 0 ]]; then
             case "$compose_file" in

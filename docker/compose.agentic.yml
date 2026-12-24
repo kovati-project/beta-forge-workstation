@@ -416,6 +416,8 @@ services:
       interval: 10s
       timeout: 10s
       retries: 3
+      # crash recovery after an unclean stop can be slow; failures meanwhile do not count
+      start_period: 120s
 
   dify-redis:
     image: redis:7.4.12-alpine
@@ -456,6 +458,8 @@ services:
       interval: 10s
       timeout: 10s
       retries: 3
+      # loading the dataset at start can be slow; failures meanwhile do not count
+      start_period: 30s
 
   # ── MCP Servers ───────────────────────────────────────────────────────────
   # All four speak MCP streamable HTTP at http://<name>:<port>/mcp (legacy SSE
