@@ -5,7 +5,7 @@ import { act, fireEvent, render, within } from '@testing-library/react';
 import { MemoryRouter, Link, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { ErrorBoundary, PageBoundary } from '../../src/components/ErrorBoundary.jsx';
-import { captureConsole, pageText, renderPage } from './helpers.jsx';
+import { captureConsole, pageText, renderPage, settle } from './helpers.jsx';
 
 // The Help page is replaced by a component that throws; every other page is real.
 vi.mock('../../src/pages/Help.jsx', () => ({
@@ -73,6 +73,7 @@ describe('the app when a page throws', () => {
     // the sidebar still navigates, and the next page renders normally
     const nav = [...container.querySelectorAll('.sidebar a')].find((a) => a.textContent === 'Tools');
     await act(async () => { fireEvent.click(nav); });
+    await settle(api); // the Tools page is loaded lazily (#287)
     expect(container.querySelector('.main-content [role="alert"]')).toBeNull();
     expect(pageText(container.querySelector('.main-content'))).toMatch(/Service Catalog/);
     expect(api.unmocked).toEqual([]);
