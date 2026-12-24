@@ -3,6 +3,8 @@ import { getServices } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
+import { copyText } from '../utils/clipboard';
 import './OpenAIEndpointsSection.css';
 
 const OPENAI_ENDPOINTS = [
@@ -23,6 +25,7 @@ export function OpenAIEndpointsSection() {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(null);
+  const { notify } = useDialogs();
 
   useEffect(() => {
     loadServices();
@@ -42,12 +45,11 @@ export function OpenAIEndpointsSection() {
   };
 
   const handleCopy = async (url) => {
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       setCopied(url);
       setTimeout(() => setCopied(null), 2000);
-    } catch (error) {
-      console.error('Failed to copy:', error);
+    } else {
+      notify(`Could not copy ${url}. Select it in the table and copy it by hand.`, { kind: 'error' });
     }
   };
 
@@ -90,6 +92,7 @@ export function OpenAIEndpointsSection() {
                       className="copy-btn"
                       onClick={() => handleCopy(url)}
                       title="Copy URL"
+                      aria-label={`Copy ${endpoint.name} URL`}
                     >
                       {copied === url ? '✓ copied' : '📋'}
                     </button>

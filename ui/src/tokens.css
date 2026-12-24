@@ -26,7 +26,9 @@
   /* text */
   --text:      #e0e0e0;
   --text2:     #9aa0c0;
-  --text3:     #6b7298;
+  /* --text3 is at least 4.5:1 on --bg and every --surface (WCAG AA, #286);
+     it was #6b7298, 2.74:1 on --surface3. */
+  --text3:     #9198be;
 
   /* layout */
   --radius:    6px;

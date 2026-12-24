@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Btn } from './Btn';
+import { Modal } from './Modal';
 import { createLoadout, getCatalog, updateLoadout } from '../utils/loadoutAPI';
 import './LoadoutEditor.css';
 
@@ -58,70 +59,71 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
   }, [catalog]);
 
   return (
-    <div className="loadout-editor-backdrop" onClick={onClose}>
-      <div className="loadout-editor" onClick={(e) => e.stopPropagation()}>
-        <div className="loadout-editor-title">
-          {editing ? `Edit ${profile.name}` : 'New custom loadout'}
-        </div>
+    // Escape or Cancel closes; a click outside does not, or a slip of the
+    // pointer would throw away everything typed (#286).
+    <Modal labelledBy="loadout-editor-title" onClose={onClose}
+           overlayClassName="loadout-editor-backdrop" className="loadout-editor">
+      <h2 id="loadout-editor-title" className="loadout-editor-title">
+        {editing ? `Edit ${profile.name}` : 'New custom loadout'}
+      </h2>
 
-        <label className="le-field">
-          <span>Name</span>
-          <input value={name} disabled={editing} placeholder="pair-b-comfy"
-                 onChange={(e) => setName(e.target.value.toLowerCase())} />
-        </label>
-        <label className="le-field">
-          <span>Description</span>
-          <input value={description} maxLength={200}
-                 onChange={(e) => setDescription(e.target.value)} />
-        </label>
+      <label className="le-field">
+        <span>Name</span>
+        <input value={name} disabled={editing} placeholder="pair-b-comfy"
+               onChange={(e) => setName(e.target.value.toLowerCase())} />
+      </label>
+      <label className="le-field">
+        <span>Description</span>
+        <input value={description} maxLength={200}
+               onChange={(e) => setDescription(e.target.value)} />
+      </label>
 
-        <div className="le-field">
-          <span>Services</span>
-          {!catalog && !error && <div className="le-muted">Loading services…</div>}
-          {Object.entries(grouped).map(([file, entries]) => (
-            <div key={file} className="le-group">
-              <div className="le-muted">{file}</div>
-              <div className="le-services">
-                {entries.map(([svc, e]) => (
-                  <label key={svc} className={`le-service ${services.includes(svc) ? 'on' : ''}`}>
-                    <input type="checkbox" checked={services.includes(svc)}
-                           onChange={() => toggle(svc)} />
-                    {svc}
-                    <span className="le-muted">
-                      {e.gpus.length ? ` GPU ${e.gpus.join(',')}` : ' no GPU'}
-                    </span>
-                  </label>
-                ))}
-              </div>
+      <div className="le-field">
+        <span>Services</span>
+        {!catalog && !error && <div className="le-muted">Loading services…</div>}
+        {Object.entries(grouped).map(([file, entries]) => (
+          <div key={file} className="le-group">
+            <div className="le-muted">{file}</div>
+            <div className="le-services">
+              {entries.map(([svc, e]) => (
+                <label key={svc} className={`le-service ${services.includes(svc) ? 'on' : ''}`}>
+                  <input type="checkbox" checked={services.includes(svc)}
+                         onChange={() => toggle(svc)} />
+                  {svc}
+                  <span className="le-muted">
+                    {e.gpus.length ? ` GPU ${e.gpus.join(',')}` : ' no GPU'}
+                  </span>
+                </label>
+              ))}
             </div>
-          ))}
-        </div>
-
-        <div className="le-row">
-          <label className="le-field">
-            <span>VRAM required (GB)</span>
-            <input type="number" min="0" value={vram} onChange={(e) => setVram(e.target.value)} />
-          </label>
-          <label className="le-field">
-            <span>Accent</span>
-            <select value={accent} onChange={(e) => setAccent(e.target.value)}>
-              {(catalog?.accents || ['cyan']).map((a) => <option key={a}>{a}</option>)}
-            </select>
-          </label>
-        </div>
-        <div className="le-muted">
-          GPUs used: {gpus.length ? gpus.join(', ') : 'none'} (from compose)
-        </div>
-
-        {error && <pre className="le-error">{error}</pre>}
-
-        <div className="le-actions">
-          <Btn variant="gray" onClick={onClose}>Cancel</Btn>
-          <Btn variant="cyan" onClick={save} disabled={saving || !services.length || !name}>
-            {saving ? 'Saving…' : 'Save'}
-          </Btn>
-        </div>
+          </div>
+        ))}
       </div>
-    </div>
+
+      <div className="le-row">
+        <label className="le-field">
+          <span>VRAM required (GB)</span>
+          <input type="number" min="0" value={vram} onChange={(e) => setVram(e.target.value)} />
+        </label>
+        <label className="le-field">
+          <span>Accent</span>
+          <select value={accent} onChange={(e) => setAccent(e.target.value)}>
+            {(catalog?.accents || ['cyan']).map((a) => <option key={a}>{a}</option>)}
+          </select>
+        </label>
+      </div>
+      <div className="le-muted">
+        GPUs used: {gpus.length ? gpus.join(', ') : 'none'} (from compose)
+      </div>
+
+      {error && <pre className="le-error" role="alert">{error}</pre>}
+
+      <div className="le-actions">
+        <Btn variant="gray" onClick={onClose}>Cancel</Btn>
+        <Btn variant="cyan" onClick={save} disabled={saving || !services.length || !name}>
+          {saving ? 'Saving…' : 'Save'}
+        </Btn>
+      </div>
+    </Modal>
   );
 }

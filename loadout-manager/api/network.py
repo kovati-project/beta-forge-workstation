@@ -10,11 +10,7 @@ from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
 
-try:
-    from config import APPLIANCE_MODE
-except ImportError:
-    from ..config import APPLIANCE_MODE
-
+from . import access as api_access
 from . import runtime
 from . import secrets as secrets_api  # owns ENV_FILE; _run for subprocesses
 
@@ -202,7 +198,7 @@ async def get_network_config() -> Dict:
         "routes_available": routes["available"],
         "routes_reason": routes["reason"],
         "interfaces": await asyncio.to_thread(_get_network_interfaces),
-        "mode": "appliance" if APPLIANCE_MODE else "workstation",
+        "mode": api_access.system_mode(),
     }
 
 

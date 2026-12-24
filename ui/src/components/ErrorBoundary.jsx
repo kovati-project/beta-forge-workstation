@@ -2,6 +2,7 @@ import { Component } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Btn } from './Btn';
 import './ErrorBoundary.css';
+import { PRODUCT_NAME } from '../utils/productName';
 
 // Catches an error thrown while rendering its children and shows the message with a
 // reload button instead of letting React unmount the whole app (a blank page).
@@ -34,7 +35,7 @@ export class ErrorBoundary extends Component {
     return (
       <div className={`error-boundary error-boundary--${this.props.scope || 'app'}`} role="alert">
         <div className="error-boundary-title">
-          {this.props.scope === 'page' ? 'This page failed to render' : 'Kovati OS failed to render'}
+          {this.props.scope === 'page' ? 'This page failed to render' : `${PRODUCT_NAME} failed to render`}
         </div>
         <div className="error-boundary-message">{message}</div>
         <div className="error-boundary-hint">

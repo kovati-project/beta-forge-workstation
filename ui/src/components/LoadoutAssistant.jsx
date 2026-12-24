@@ -25,7 +25,7 @@ function ActionChip({ action }) {
     <div className={`la-action ${action.ok ? 'ok' : 'fail'}`}>
       {action.ok ? '✓' : '✗'} {label}
       {!action.ok && action.result?.error && (
-        <div className="la-action-error">{action.result.error}</div>
+        <div role="alert" className="la-action-error">{action.result.error}</div>
       )}
       {action.ok && action.result?.warnings?.length > 0 && (
         <div className="la-action-warn">{action.result.warnings.join(' · ')}</div>
@@ -67,7 +67,7 @@ function Proposal({ proposal, onResolved }) {
       {state.phase === 'working' && <div className="la-muted">Working…</div>}
       {state.phase === 'done' && <div className="la-action ok">✓ {state.message}</div>}
       {state.phase === 'dismissed' && <div className="la-muted">Dismissed</div>}
-      {state.phase === 'failed' && <div className="la-action-error">{state.message}</div>}
+      {state.phase === 'failed' && <div role="alert" className="la-action-error">{state.message}</div>}
     </div>
   );
 }
@@ -168,7 +168,7 @@ export function LoadoutAssistant({ onChanged }) {
           </div>
         ))}
         {busy && <div className="la-muted">Thinking…</div>}
-        {error && <div className="la-error">{error}</div>}
+        {error && <div role="alert" className="la-error">{error}</div>}
       </div>
 
       <div className="la-input">

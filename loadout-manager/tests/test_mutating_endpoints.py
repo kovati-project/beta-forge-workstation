@@ -272,6 +272,18 @@ def test_failed_recreate_is_a_502_that_says_the_value_was_saved(cfg):
     assert _env(cfg)["HUGGINGFACE_TOKEN"] == "hf_new"
 
 
+@pytest.mark.parametrize("value", ["••••••", " •••••• "])
+def test_the_masked_placeholder_is_refused_and_nothing_changes(cfg, value):
+    # GET /api/config shows sensitive values as "••••••"; sending that back
+    # must not overwrite the real token or recreate anything (#288).
+    _running(cfg, "axolotl")
+    r = _patch_config(cfg, "HUGGINGFACE_TOKEN", value)
+    assert r.status_code == 400
+    assert "masked placeholder" in r.json()["detail"]
+    assert _env(cfg)["HUGGINGFACE_TOKEN"] == "old"
+    assert _ups(cfg) == []
+
+
 def test_status_check_failure_is_a_502(cfg):
     cfg.exec.on(lambda a: "ps" in a, rc=1, lines=["cannot connect to the Docker daemon"])
     r = _patch_config(cfg, "HUGGINGFACE_TOKEN", "hf_new")

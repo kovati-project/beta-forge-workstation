@@ -60,6 +60,15 @@ Credentials, either one:
   including appliance mode (`KOVATI_OS_MODE=appliance`, which used to accept
   the header from anyone when enforcement was off).
 
+Appliance mode (`KOVATI_OS_MODE=appliance`) turns enforcement on exactly like
+`LOADOUT_REQUIRE_AUTH=true`. Since #284 it is read like the other settings here:
+the process environment first, then `docker/.env`, per request, so setting it on
+the Settings page applies at once (no recreate), with the same lockout-safe
+order of steps as below. Only `workstation` and `appliance` are accepted
+(`PATCH /api/config/KOVATI_OS_MODE` answers 400 otherwise; an unknown value
+hand-edited into `docker/.env` counts as `workstation`). `GET /status` reports
+the mode in effect as `system_mode`, which is what the UI switches on.
+
 ### Roles
 
 These need the admin role on top of authentication: `/api/admin/*`,
@@ -84,7 +93,11 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * (#302) `POST /api/training/start|stop|export`,
   `POST /api/models/vllm/activate|download`, `POST /schedule` and
   `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
-  large models and changing scheduled loadout switches.
+  large models and changing scheduled loadout switches,
+* (#328) `PATCH /api/operations/alert-routing` and `POST /api/alerts/channels/test`:
+  rewriting Alertmanager's routing and sending a notification through every
+  channel. `PATCH /api/backup/config`, `PATCH /api/network` and
+  `POST /api/models/load-lora` (501 or no-op today) are gated the same way.
 
 (The read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip

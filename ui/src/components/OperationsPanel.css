@@ -644,3 +644,13 @@
     padding-left: 1.5rem;
   }
 }
+
+.ops-header .btn-refresh {
+  margin-top: 8px;
+}
+
+.logs-table .logs-count {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text3);
+}

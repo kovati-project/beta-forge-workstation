@@ -1,0 +1,16 @@
+/* Setup page: status screens shown before the wizard (#288: were inline styles) */
+
+.setup-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.setup-status-column {
+  flex-direction: column;
+  gap: 12px;
+}
