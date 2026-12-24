@@ -227,13 +227,19 @@ describe('URLs that say what is shown', () => {
     expect(container.querySelector('.datasets-tab')).toBeNull();
   });
 
-  it('Help: the section is in the URL', async () => {
-    const { container, api } = await renderPage('/help?section=tools');
+  it('Help: the section is in the path (#/help/:section)', async () => {
+    const { container, api } = await renderPage('/help/tools');
     expect(container.querySelector('.help-section-title').textContent).toBe('Tools');
     await act(async () => { fireEvent.click(within(container.querySelector('.help-nav')).getByRole('button', { name: 'Monitor' })); });
     await settle(api);
-    expect(window.location.hash).toBe('#/help?section=monitor');
+    expect(window.location.hash).toBe('#/help/monitor');
     expect(container.querySelector('.help-section-title').textContent).toBe('Monitor');
+  });
+
+  it('Help: an old #/help?section= link opens that section at its new path', async () => {
+    const { container } = await renderPage('/help?section=tools');
+    expect(window.location.hash).toBe('#/help/tools');
+    expect(container.querySelector('.help-section-title').textContent).toBe('Tools');
   });
 });
 

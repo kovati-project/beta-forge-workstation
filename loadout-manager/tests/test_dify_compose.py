@@ -138,7 +138,7 @@ def test_sandbox_is_only_on_the_internal_network_with_its_clients():
     assert doc["networks"]["dify-internal"] == {"internal": True}
     assert list(svcs["dify-sandbox"]["networks"]) == ["dify-internal"]
     for name in ("dify-api", "dify-worker"):
-        assert set(svcs[name]["networks"]) == {"default", "dify-internal"}
+        assert set(svcs[name]["networks"]) == {"default", "dify-internal", "dify-backend"}
     on_internal = {n for n, s in svcs.items() if "dify-internal" in (s.get("networks") or [])}
     assert on_internal == {"dify-api", "dify-worker", "dify-sandbox"}
 

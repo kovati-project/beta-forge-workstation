@@ -9,7 +9,8 @@
 # The result mirrors the old upstream image where it matters to this repo:
 #   - `minio` and `mc` in /usr/bin (scripts run `docker exec minio mc ...`)
 #   - upstream's docker-entrypoint.sh, so `command: server /data ...` works
-#   - runs as root (default), so existing /data/minio ownership still works
+#   - runs as root by default; compose runs it as 10900 (#68), after
+#     minio-init-permissions hands /data/minio to that user
 #   - MC_CONFIG_DIR=/tmp/.mc, as upstream set it
 #   - curl, for the compose healthcheck
 #

@@ -238,12 +238,16 @@ def test_db_password_rotation_alters_the_role_before_touching_env(seeded):
     assert seeded.exec.find("--force-recreate", "langfuse")  # then consumer recreated
 
 
-def test_failed_alter_role_leaves_env_and_services_alone(seeded):
+def test_failed_alter_role_leaves_env_and_services_alone(seeded, caplog):
+    import logging
+    from api.secrets import ROTATION_ROLLED_BACK
     before = seeded.env_file.read_text()
     _running(seeded, "langfuse")
     seeded.exec.on(_is_psql(), rc=2, lines=['psql: error: role "langfuse" does not exist'])
-    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and "ALTER ROLE langfuse" in r.json()["detail"]
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502 and r.json()["detail"] == ROTATION_ROLLED_BACK
+    assert "ALTER ROLE langfuse" in caplog.text           # the reason is in the log (#356)
     assert "does not exist" not in r.json()["detail"]
     assert seeded.env_file.read_text() == before
     assert seeded.exec.find("up") == []
@@ -261,7 +265,9 @@ def test_second_instance_failure_reverts_the_first(seeded):
     assert "'dify-db-old'" in statements[-1][1]          # shared role put back
 
 
-def test_failed_revert_is_reported(seeded):
+def test_failed_revert_is_reported(seeded, caplog):
+    import logging
+    from api.secrets import ROTATION_NOT_ROLLED_BACK
     seeded.exec.on(_is_psql("dify-db"), rc=2, lines=["connection refused"])
     calls = {"n": 0}
 
@@ -270,8 +276,10 @@ def test_failed_revert_is_reported(seeded):
             calls["n"] += 1
             return calls["n"] == 2
     seeded.exec.on(second_shared_call_fails, rc=2, lines=["server closed the connection"])
-    detail = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()["detail"]
-    assert "could NOT restore role dify in postgres" in detail
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        detail = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()["detail"]
+    assert detail == ROTATION_NOT_ROLLED_BACK
+    assert "could NOT restore role dify in postgres" in caplog.text
 
 
 def _container(api, name, rc, lines):
@@ -289,11 +297,15 @@ def test_database_container_that_was_never_deployed_is_skipped(seeded):
     assert _env(seeded)["DIFY_DB_PASSWORD"] != "dify-db-old"
 
 
-def test_stopped_database_container_blocks_rotation(seeded):
+def test_stopped_database_container_blocks_rotation(seeded, caplog):
+    import logging
+    from api.secrets import ROTATION_DB_STOPPED
     _container(seeded, "dify-db", 0, ["false"])
     before = seeded.env_file.read_text()
-    r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and "dify-db is stopped" in r.json()["detail"]
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
+    assert r.status_code == 502 and r.json()["detail"] == ROTATION_DB_STOPPED
+    assert "dify-db is stopped" in caplog.text
     assert seeded.env_file.read_text() == before
     assert _alters(seeded) == []                  # nothing changed anywhere
 
@@ -444,3 +456,15 @@ def test_redact_psql_removes_literals_and_context():
     red = _redact_psql(out, "abc'def")
     assert "does not exist" in red
     assert "abc" not in red and "def" not in red and "LINE" not in red
+
+
+def test_rotating_minios_password_recreates_it_with_its_init(seeded, monkeypatch):
+    """#68: minio runs as 10900 on /data/minio that minio-init-permissions hands it, so
+    its recreate runs without --no-deps (compose runs the init first and waits)."""
+    monkeypatch.setattr(seeded.secrets, "COMPOSE_DIR", REPO / "docker")
+    _running(seeded, "minio")
+    r = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
+    assert {"service": "minio", "status": "recreated"} in r.json()["services"]
+    (up,) = seeded.exec.find("up")
+    assert up[-3:] == ["-d", "--force-recreate", "minio"] and "--no-deps" not in up
+    assert up[up.index("-f") + 1].endswith("compose.storage.yml")

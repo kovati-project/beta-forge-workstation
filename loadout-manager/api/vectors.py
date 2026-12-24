@@ -109,9 +109,12 @@ async def delete_collection(name: str) -> Dict:
     if response.status_code == 404:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
     if response.status_code >= 400:
+        # Qdrant's text is its own (it can name storage paths): log it (#364).
+        logger.error("Qdrant refused the delete of %s (HTTP %s): %s",
+                     name, response.status_code, response.text[:200])
         raise HTTPException(status_code=502,
-                            detail=f"Qdrant refused the delete (HTTP {response.status_code}): "
-                                   f"{response.text[:200]}")
+                            detail=f"Qdrant refused the delete (HTTP {response.status_code}); "
+                                   "see the loadout-manager log")
     try:
         deleted = response.json().get("result")
     except ValueError:

@@ -22,6 +22,7 @@ try:
     from config import MANAGED_SECRETS
 except ImportError:
     from ..config import MANAGED_SECRETS
+from . import compose_deps
 from .envfile import read_env, set_env_values
 
 logger = logging.getLogger(__name__)
@@ -38,8 +39,27 @@ HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
 
 
+# What a failed rotation returns (#356). The RotationError text names
+# containers, roles and files; it goes to the log, and the client gets one of
+# these fixed messages, chosen by what state the failure left behind.
+ROTATION_FAILED = "Secret rotation failed; see the loadout-manager log for the reason"
+ROTATION_ROLLED_BACK = ("Secret rotation failed and was rolled back, nothing was changed; "
+                        "see the loadout-manager log for the reason")
+ROTATION_DB_STOPPED = ("A database container that holds this secret is stopped; start it, "
+                       "then rotate again (the loadout-manager log names it)")
+ROTATION_NOT_ROLLED_BACK = ("Secret rotation failed and could NOT be fully rolled back: a database "
+                            "password or docker/.env may no longer match. Check the loadout-manager "
+                            "log and docs/runbooks/rotate-postgres-passwords.md (Rollback) before "
+                            "restarting anything")
+
+
 class RotationError(Exception):
-    pass
+    """``str(e)`` is the detailed reason, for the log only. ``public`` is the
+    fixed message for the response."""
+
+    def __init__(self, msg: str, public: str = ROTATION_FAILED):
+        super().__init__(msg)
+        self.public = public
 
 
 async def _run(argv: List[str], stdin: Optional[str] = None,
@@ -103,6 +123,12 @@ async def _set_role_password(container: str, user: str, db: str, role: str, valu
     return rc, _redact_psql(out, value)
 
 
+def deps_flag(compose_file: str, service: str) -> List[str]:
+    """``--no-deps`` for `up`, except for a service that only waits for one-shot init
+    containers (Caddy, MinIO, Qdrant: #68), which must run first. compose_deps.py."""
+    return compose_deps.deps_flag(COMPOSE_DIR, compose_file, service)
+
+
 def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
     """`docker compose` prefix for one compose file. ``profile`` is for services
     that sit behind a compose profile (config.SERVICE_PROFILES)."""
@@ -126,7 +152,8 @@ async def _recreate_if_running(compose_file: str, service: str,
                 "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
         return {"service": service, "status": "not running"}
-    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service],
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())
     if rc == 124:
         logger.error("recreate %s: %s", service, out[-500:])
@@ -166,7 +193,7 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
             skipped.append(role[0])
         elif container_state == "stopped":
             raise RotationError(f"{role[0]} is stopped; start it so its {role[3]} role can "
-                                f"be changed, then rotate again")
+                                f"be changed, then rotate again", public=ROTATION_DB_STOPPED)
         else:
             roles.append(role)
     changed = []
@@ -175,12 +202,14 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
         if rc != 0:
             logger.error("ALTER ROLE %s in %s failed: %s", role[3], role[0], out[-300:])
             msg = f"ALTER ROLE {role[3]} in {role[0]} failed (see the loadout-manager log)"
+            public = ROTATION_ROLLED_BACK
             for done in changed:
                 if old is None or (await _set_role_password(*done, old))[0] != 0:
                     msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
                             f"no longer matches docker/.env (see "
                             f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
-            raise RotationError(msg)
+                    public = ROTATION_NOT_ROLLED_BACK
+            raise RotationError(msg, public=public)
         changed.append(role)
     try:
         set_env_values(ENV_FILE, {key: new})
@@ -192,15 +221,18 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
             intact = read_env(ENV_FILE).get(key) == old
         except Exception:
             intact = False
+        public = ROTATION_ROLLED_BACK
         if not intact:
             msg += (f"; {ENV_FILE} could not be verified and may be damaged, check "
                     f"{key} in it before restarting anything")
+            public = ROTATION_NOT_ROLLED_BACK
         for done in changed:
             if old is None or (await _set_role_password(*done, old))[0] != 0:
                 msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
                         f"no longer matches docker/.env (see "
                         f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
-        raise RotationError(msg)
+                public = ROTATION_NOT_ROLLED_BACK
+        raise RotationError(msg, public=public)
     return skipped
 
 
@@ -281,7 +313,10 @@ def outside_switch(label: str):
 
 def _require_env_file():
     if not ENV_FILE.exists():
-        raise HTTPException(status_code=503, detail=f"{ENV_FILE} not found")
+        # The path is the one inside this container (#364): log it, do not return it.
+        logger.warning("Secrets: %s not found", ENV_FILE)
+        raise HTTPException(status_code=503, detail="The stack's .env file was not found; "
+                                                    "see the loadout-manager log")
 
 
 @router.get("/secrets")
@@ -314,7 +349,8 @@ async def rotate_secret(key: str) -> Dict:
         try:
             not_deployed = await _rotate_value(key, read_env(ENV_FILE))
         except RotationError as e:
-            raise HTTPException(status_code=502, detail=str(e))
+            logger.exception("rotating %s failed: %s", key, e)
+            raise HTTPException(status_code=502, detail=e.public)
         services = [await _recreate_if_running(f, s) for f, s in _consumers([key])]
     finally:
         _main()._release_rotation()
@@ -349,7 +385,8 @@ async def rotate_all_secrets() -> Dict:
                         not_deployed.append(container)
                 rotated.append(key)
             except RotationError as e:
-                failed.append({"key": key, "detail": str(e)})
+                logger.exception("rotating %s failed: %s", key, e)
+                failed.append({"key": key, "detail": e.public})
         services = [await _recreate_if_running(f, s) for f, s in _consumers(rotated)]
     finally:
         _main()._release_rotation()
