@@ -6,6 +6,7 @@ import { useState, useEffect } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
+import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
 import './AdminPanel.css';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
@@ -76,6 +77,8 @@ export function AdminPanel() {
 
   // Create-key form state
   const [newKeyName, setNewKeyName] = useState('');
+  // Least privilege by default; a key without a scope would be an admin key (#269).
+  const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [createdKey, setCreatedKey] = useState(null);
   const [keyFormError, setKeyFormError] = useState(null);
   const [keyFormBusy, setKeyFormBusy] = useState(false);
@@ -180,9 +183,13 @@ export function AdminPanel() {
     setKeyFormError(null);
     setCreatedKey(null);
     try {
-      const result = await adminAPI.generateKey(newKeyName.trim());
+      const result = await adminAPI.generateKey(newKeyName.trim(), newKeyScope);
       setCreatedKey(result);
-      setApiKeys(prev => [...prev, { name: result.name, created: result.created, last_used: null, prefix: result.key.slice(0, 10) + '...' }]);
+      setApiKeys(prev => [...prev, {
+        name: result.name, created: result.created, last_used: null,
+        prefix: result.key.slice(0, 10) + '...',
+        scope: result.scope ?? newKeyScope, access: keyAccess({ ...result, scope: result.scope ?? newKeyScope }),
+      }]);
       setNewKeyName('');
     } catch (err) {
       setKeyFormError(err.message);
@@ -192,12 +199,12 @@ export function AdminPanel() {
   };
 
   const handleDeleteKey = async (name) => {
-    if (!window.confirm(`Delete API key "${name}"?`)) return;
+    if (!window.confirm(`Revoke API key "${name}"? Anything using it loses access.`)) return;
     try {
       await adminAPI.deleteKey(name);
       setApiKeys(prev => prev.filter(k => k.name !== name));
     } catch (err) {
-      setError(`Delete key failed: ${err.message}`);
+      setError(`Revoke key failed: ${err.message}`);
     }
   };
 
@@ -396,9 +403,15 @@ export function AdminPanel() {
         )}
         <div className="inline-form">
           <input
-            type="text" placeholder="Key name (e.g. ci-runner)"
+            type="text" placeholder="Key name (e.g. ci-runner)" aria-label="Key name"
             value={newKeyName} onChange={e => setNewKeyName(e.target.value)}
           />
+          <select
+            aria-label="Key access" value={newKeyScope}
+            onChange={e => setNewKeyScope(e.target.value)}
+          >
+            {KEY_SCOPES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
           <button type="submit" className="btn-primary" disabled={keyFormBusy}>
             {keyFormBusy ? 'Generating…' : 'Generate'}
           </button>
@@ -410,9 +423,10 @@ export function AdminPanel() {
       ) : apiKeys.length === 0 ? (
         <p className="empty">No API keys configured.</p>
       ) : (
-        <div className="users-table">
+        <div className="users-table keys-table">
           <div className="table-header">
             <span className="col-username">Name</span>
+            <span className="col-access">Access</span>
             <span className="col-email">Key (prefix)</span>
             <span className="col-created">Created</span>
             <span className="col-last">Last Used</span>
@@ -421,11 +435,14 @@ export function AdminPanel() {
           {apiKeys.map((k) => (
             <div key={k.name} className="table-row">
               <span className="col-username">{k.name}</span>
+              <span className={`col-access access-${keyAccess(k)}`} title={k.scope ? `scope: ${k.scope}` : 'no scope (legacy key): full access'}>
+                {keyAccess(k) === 'admin' ? 'Full access' : 'Read-only'}
+              </span>
               <span className="col-email"><code>{k.prefix}</code></span>
               <span className="col-created">{k.created || '—'}</span>
               <span className="col-last">{k.last_used || 'Never'}</span>
               <span className="col-actions">
-                <button className="btn-danger-sm" onClick={() => handleDeleteKey(k.name)}>Delete</button>
+                <button className="btn-danger-sm" onClick={() => handleDeleteKey(k.name)}>Revoke</button>
               </span>
             </div>
           ))}

@@ -9,27 +9,31 @@ import './MCPServersSection.css';
 
 // None of the four is published on the host (#138, #164): they are reachable by
 // container name on the ai-workstation network, with `Authorization: Bearer
-// <MCP_AUTH_TOKEN>` from docker/.env. The token itself is never put in the UI
-// or in exported files.
+// <token>`, each server its own (`tokenVar` in docker/.env, #215). The token
+// itself is never put in the UI or in exported files.
 const MCP_SERVERS = [
   {
     name: 'mcp-filesystem',
     port: 3100,
+    tokenVar: 'MCP_FILESYSTEM_TOKEN',
     role: 'Read-only /data (documents, datasets, outputs, notebooks)',
   },
   {
     name: 'mcp-browser',
     port: 3101,
+    tokenVar: 'MCP_BROWSER_TOKEN',
     role: 'Playwright headless browsing',
   },
   {
     name: 'mcp-code-exec',
     port: 3102,
+    tokenVar: 'MCP_CODE_EXEC_TOKEN',
     role: 'Sandboxed Python execution (no network)',
   },
   {
     name: 'mcp-fetch',
     port: 3103,
+    tokenVar: 'MCP_FETCH_TOKEN',
     role: 'HTTP fetch, pages as markdown',
   },
 ];
@@ -60,7 +64,7 @@ export function MCPServersSection() {
   const getServerEntry = (server) => ({
     type: 'streamable_http',
     url: `http://${server.name}:${server.port}/mcp`,
-    headers: { Authorization: 'Bearer <MCP_AUTH_TOKEN from docker/.env>' },
+    headers: { Authorization: `Bearer <${server.tokenVar} from docker/.env>` },
   });
 
   const getConnectionString = (server) => JSON.stringify(getServerEntry(server));
@@ -205,7 +209,7 @@ export function MCPServersSection() {
                   />
                   <button
                     className={`toggle-btn ${isRunning ? 'active' : ''}`}
-                    onClick={() => handleToggle(server.name, svc?.status)}
+                    onClick={() => handleToggle(server.name, isRunning ? 'running' : 'stopped')}
                     disabled={toggling === server.name}
                     title={isRunning ? 'Stop' : 'Start'}
                     aria-label={`${server.name} running`}

@@ -1,0 +1,51 @@
+.backup-run {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.backup-run-log {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text2);
+  font-size: 9px;
+  white-space: pre-wrap;
+}
+
+.backup-run-details summary {
+  cursor: pointer;
+  color: var(--text3);
+  font-size: 9px;
+}
+
+.backup-run .notice-banner {
+  padding: 8px;
+  background: rgba(0, 217, 120, 0.1);
+  border: 1px solid var(--green, #00d978);
+  border-radius: 4px;
+  color: var(--green, #00d978);
+  font-size: 0.9rem;
+}
+
+.backup-run .notice-banner.warn {
+  background: rgba(255, 179, 71, 0.1);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.backup-run .notice-banner.fail {
+  background: rgba(255, 100, 100, 0.1);
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.backup-run .notice-list {
+  margin: 0.4rem 0 0;
+  padding-left: 1.2rem;
+}

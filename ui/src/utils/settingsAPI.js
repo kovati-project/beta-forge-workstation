@@ -46,21 +46,6 @@ export async function getNetwork() {
   }
 }
 
-export async function updateJumpboxIP(jumpboxIP) {
-  try {
-    const response = await fetch('/api/network', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jumpbox_ip: jumpboxIP }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to update jumpbox IP'));
-  } catch (error) {
-    console.error('Failed to update jumpbox IP:', error);
-    throw error;
-  }
-}
-
 // {running, port, ...}, or {unavailable: reason} when it cannot be read (not "stopped").
 export async function getAuthStatus() {
   try {
@@ -140,6 +125,11 @@ export async function getStackImages() {
   }
 }
 
+// Settings > Stack and Operations > Image Update run the same POST /api/stack/update;
+// both ask the same question (#288).
+export const IMAGE_UPDATE_CONFIRM = 'Pull the latest images and recreate running services whose image changed? '
+  + 'GPU services are not touched.';
+
 export async function updateAllServices() {
   try {
     const response = await fetch('/api/stack/update', {
@@ -193,26 +183,14 @@ export async function updateBackupSchedule(schedule) {
   }
 }
 
+// Rejects when the history cannot be read: the page says so instead of "No backups yet".
 export async function getBackupHistory() {
   try {
     const response = await fetch('/api/backup/history');
     if (response.ok) return await response.json();
-    return { backups: [] };
+    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch backup history:', error);
-    return { backups: [] };
-  }
-}
-
-export async function runBackupNow() {
-  try {
-    const response = await fetch('/api/backup/run', {
-      method: 'POST',
-    });
-    if (response.ok) return response; // Return response for streaming
-    throw new Error(await errorDetail(response, `Failed to start backup (HTTP ${response.status})`));
-  } catch (error) {
-    console.error('Failed to start backup:', error);
     throw error;
   }
 }

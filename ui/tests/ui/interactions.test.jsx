@@ -5,7 +5,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeEventSource } from './setup.js';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
@@ -64,7 +64,7 @@ describe('Monitor tabs', () => {
 
 describe('alerts polling', () => {
   it('the page shares the app-wide poll: one /api/alerts request per 30 s interval', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fakePollTimers();
     try {
       const api = createMockApi({});
       await renderPage('/monitor', { api });
@@ -194,7 +194,6 @@ describe('API key creation', () => {
   it.each([
     ['read-only', 'read-only'],
     ['admin', 'admin'],
-    ['vllm-embed', 'vllm-embed'],
   ])('sends the chosen scope (%s) with the name', async (_label, scope) => {
     const { container, api } = await openDialog();
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'ci-bot');
@@ -206,12 +205,18 @@ describe('API key creation', () => {
     expect(api.callsTo('/api/keys', 'GET')).toHaveLength(2);
   });
 
-  it('defaults to the narrow "all-inference" scope, never to admin', async () => {
+  it('offers only admin and read-only', async () => {
+    const { container } = await openDialog();
+    const options = within(container).getAllByRole('option').map((o) => o.value);
+    expect(options).toEqual(['admin', 'read-only']);
+  });
+
+  it('defaults to read-only, never to admin', async () => {
     const { container, api } = await openDialog();
-    expect(within(container).getByRole('combobox').value).toBe('all-inference');
+    expect(within(container).getByRole('combobox').value).toBe('read-only');
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'bot');
     await click(api, button(container, 'Generate Key'));
-    expect(generated(api)).toEqual([{ name: 'bot', scope: 'all-inference' }]);
+    expect(generated(api)).toEqual([{ name: 'bot', scope: 'read-only' }]);
   });
 
   it('will not generate a key without a name', async () => {
@@ -497,8 +502,19 @@ describe('Log viewer', () => {
     await type(filter, 'step (1');
     expect(container.querySelector('.shell')).not.toBeNull();
     expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
-    await type(filter, 'step 1[0-9]');
+    await type(filter, '/step 1[0-9]/');
     expect(pageText(container)).toMatch(/Showing 10 of 20 lines/);
+  });
+
+  it('matches typed text literally; only /.../ is a regular expression (#287)', async () => {
+    const { container, filter } = await open();
+    // Not a regular expression unless written as one: no line contains "step 1[0-9]".
+    await type(filter, 'step 1[0-9]');
+    expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
+    // A catastrophic pattern is taken literally instead of running against every line.
+    await type(filter, '/(a+)+$/');
+    expect(container.querySelector('.shell')).not.toBeNull();
+    expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
   });
 
   it('shows log text as text, never as markup', async () => {
@@ -546,5 +562,21 @@ describe('Voice', () => {
     expect(text).not.toMatch(/Voice init failed/);
     expect(container.querySelector('.status-badge.unavailable')).not.toBeNull();
     expect(button(container, /Start/).disabled).toBe(true);
+  });
+});
+
+describe('Stack update', () => {
+  it('lists the databases it did not recreate', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const api = createMockApi();
+    const { container } = await renderPage('/settings', { api });
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update Images');
+    await act(async () => { fireEvent.click(button); });
+    await settle(api);
+    const banner = container.querySelector('.stack-section .warning-banner');
+    expect(banner.textContent).toMatch(/manual update needed/i);
+    expect(banner.textContent).toMatch(/postgres holds a database/);
+    expect(banner.querySelectorAll('li')).toHaveLength(1);
+    expect(pageText(container)).toMatch(/Update complete\./);
   });
 });

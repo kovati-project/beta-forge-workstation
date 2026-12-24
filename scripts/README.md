@@ -1,22 +1,52 @@
 # Scripts
 
-All scripts run on the workstation (`kasemo@<WORKSTATION_HOST>`) from the project root (`~/ai-workstation/`), except `sync-to-workstation.sh` which runs on the dev machine.
+All scripts run on the workstation from the repo checkout, except `sync-and-deploy.ps1` (repo root), which runs on the Windows dev machine.
+
+## Deployment model
+
+The workstation runs from **one git checkout**:
+
+| Path | Notes |
+| ---- | ----- |
+| `/srv/src/src/beta-workstation` | the checkout; owned by `kasemo` |
+| `/home/kasemo/share/src/beta-workstation` | the same directory (`~/share` links to `/srv/src`); the runbooks use this spelling |
+
+The systemd units (`ai-workstation*.service`), the loadout-manager (`HOST_COMPOSE_DIR`) and `sync-and-deploy.ps1` all use it. It is updated with `git pull --ff-only`, by `bash scripts/update.sh` on the host or by `.\sync-and-deploy.ps1` from Windows, so changes reach the host through GitHub: push first, then pull.
+
+`~/ai-workstation` and `/home/kasemo/ai-workstation-project` are old copies; `bash scripts/host-consolidate-checkouts.sh` reports them and, with `--apply`, archives and removes them (#281).
+
+### From Windows: `sync-and-deploy.ps1`
+
+```powershell
+$env:WORKSTATION_HOST = 'kasemo@kovati.home.arpa'   # ssh target (user@host or an ~/.ssh/config alias)
+.\sync-and-deploy.ps1 -DryRun            # show the host's branch and incoming commits; change nothing
+.\sync-and-deploy.ps1                    # git pull --ff-only on the host
+.\sync-and-deploy.ps1 -Deploy -Phase 06  # pull, then bash scripts/deploy-all.sh --phase 06
+.\sync-and-deploy.ps1 -Deploy -DryRun    # list the phases deploy-all.sh would run
+```
+
+| Option | Default | |
+| ------ | ------- | - |
+| `-Host` / `-RemoteHost` | `$env:WORKSTATION_HOST` | required; ssh as the checkout's owner (`kasemo`) |
+| `-RemoteDir` | `$env:WORKSTATION_REPO_DIR`, else `/srv/src/src/beta-workstation` | |
+| `-Method Pull` | yes | `git pull --ff-only` on the host; local uncommitted changes are not deployed |
+| `-Method Archive` | | streams `git archive HEAD` into `tar -x` on the host: committed files only, never `.env`, `init.sql` or other untracked files |
+| `-Method Rsync` | | sends the working tree (needs an `rsync` on PATH); skips everything `.gitignore` lists plus host-rendered files; `-Delete` removes host files deleted locally. Files go as checked out on Windows: with `core.autocrlf=true`, files without an `eol` attribute arrive with CRLF |
+| `-Force` | | Archive and Rsync refuse a target that is a git checkout without it: copied files leave it dirty and the next `git pull` fails |
+
+Every ssh, git, tar and rsync exit code is checked; the script stops at the first failure. It writes `scripts/.deployed-commit` on the host, which `healthcheck.sh` shows.
 
 ---
 
 ## First-time deployment
 
 ```bash
-# 1. Copy repo to workstation (run from Windows — Git Bash / WSL / PowerShell)
-scp -r . kasemo@<WORKSTATION_HOST>:~/ai-workstation/
-# or
-bash scripts/sync-to-workstation.sh
-
-# 2. SSH in and run the three pre-flight steps in order
+# 1. Clone the repo on the workstation (as kasemo)
 ssh kasemo@<WORKSTATION_HOST>
-cd ~/ai-workstation
-chmod +x scripts/*.sh scripts/*.py
+git clone git@github.com:kovati-project/beta-forge-workstation.git /srv/src/src/beta-workstation
+cd /srv/src/src/beta-workstation
 
+# 2. Run the three pre-flight steps in order
 bash scripts/init-secrets.sh      # generate all secrets, patch compose files
 bash scripts/setup-storage.sh     # create /data/ directory tree (requires sudo)
 bash scripts/deploy-all.sh        # deploy phases 03–14
@@ -32,7 +62,8 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 
 | Script | Runs on | Purpose |
 | ------ | ------- | ------- |
-| `sync-to-workstation.sh` | dev machine | rsync/scp repo to workstation; chmod +x scripts |
+| `../sync-and-deploy.ps1` | dev machine (Windows) | `git pull` the host checkout (or copy with `-Method Archive`/`Rsync`), optionally run `deploy-all.sh`; see [Deployment model](#deployment-model) |
+| `host-consolidate-checkouts.sh` | workstation (as kasemo) | report stale repo copies; `--apply` archives and removes them, `--switch-main` also puts the checkout on `main` |
 | `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...) |
 | `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |

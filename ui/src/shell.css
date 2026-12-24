@@ -2,7 +2,8 @@
 
 .shell {
   display: flex;
-  height: 100vh;
+  height: 100vh;   /* fallback for browsers without dvh */
+  height: 100dvh;  /* the visible height: mobile toolbars no longer cover the bottom (#288) */
   width: 100%;
 }
 
@@ -228,12 +229,6 @@
 /* Responsive adjustments */
 
 @media (max-width: 1920px) {
-  .sidebar {
-    width: 160px;
-  }
-}
-
-@media (max-width: 1280px) {
   .sidebar {
     width: 160px;
   }

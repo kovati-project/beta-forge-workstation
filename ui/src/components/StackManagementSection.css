@@ -38,6 +38,21 @@
   font-size: 9px;
 }
 
+.warning-banner {
+  background-color: rgba(255, 179, 71, 0.1);
+  border: 1px solid var(--amber);
+  border-radius: 4px;
+  padding: 8px;
+  color: var(--amber);
+  font-size: 9px;
+}
+
+.warning-banner ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  word-break: break-word;
+}
+
 .update-all-btn {
   background-color: rgba(0, 255, 100, 0.1);
   border: 1px solid var(--green);

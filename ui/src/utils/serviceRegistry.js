@@ -37,6 +37,19 @@ export const SERVICE_GROUPS = [
   },
 ];
 
+// The groups the Tools page shows for a GET /api/services answer: each group
+// with only the services the backend reports, then "Other" for reported
+// services no group names (redis, caddy, ...), so nothing reported is hidden.
+// `count` is the number of services the groups hold, i.e. what is rendered (#287).
+export function displayGroups(services) {
+  const reported = services || {};
+  const grouped = new Set(SERVICE_GROUPS.flatMap((g) => g.services));
+  const other = Object.keys(reported).filter((n) => !grouped.has(n)).sort();
+  const groups = other.length > 0 ? [...SERVICE_GROUPS, { name: 'Other', services: other }] : SERVICE_GROUPS;
+  const count = groups.reduce((sum, g) => sum + g.services.filter((n) => reported[n]).length, 0);
+  return { groups, count };
+}
+
 // Where the dashboard's "open" button goes. Apps behind Caddy use the Caddy URL: a path
 // on https://ai.local (grafana, prometheus, n8n, jupyter, minio, label-studio) or the
 // app's own hostname when it cannot run under a prefix (webui, dify, openhands, langfuse).
