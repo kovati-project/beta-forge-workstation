@@ -5,7 +5,6 @@ import contextlib
 import json
 import logging
 import os
-import sqlite3
 import tempfile
 from datetime import datetime
 from typing import AsyncIterator, Dict, List, Optional, Tuple
@@ -29,11 +28,8 @@ router = APIRouter()
 
 try:
     docker_client = docker.from_env()
-except:
+except Exception:
     docker_client = None
-
-# SQLite for image history
-IMAGE_HISTORY_DB = "/data/image_history.db"
 
 # The image each service ran before its last update that changed it, for rollback:
 # {service: {"image_id", "image_ref", "recorded_at"}}. /data/loadout-manager is the
@@ -99,48 +95,6 @@ def _clear_previous(service: str) -> None:
     data = _load_previous()
     if data.pop(service, None) is not None:
         _write_previous(data)
-
-
-def _init_db():
-    """Initialize image history database."""
-    try:
-        conn = sqlite3.connect(IMAGE_HISTORY_DB)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS image_history (
-                service TEXT,
-                digest TEXT,
-                pulled_at TIMESTAMP,
-                is_current BOOLEAN
-            )
-        """)
-        conn.commit()
-        conn.close()
-    except:
-        pass
-
-
-def _store_image_digest(service: str, digest: str):
-    """Store image digest history."""
-    try:
-        _init_db()
-        conn = sqlite3.connect(IMAGE_HISTORY_DB)
-        
-        # Mark previous as not current
-        conn.execute(
-            "UPDATE image_history SET is_current = 0 WHERE service = ? AND is_current = 1",
-            (service,)
-        )
-        
-        # Insert new
-        conn.execute(
-            "INSERT INTO image_history (service, digest, pulled_at, is_current) VALUES (?, ?, ?, 1)",
-            (service, digest, datetime.now().isoformat())
-        )
-        
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        print(f"Failed to store image digest: {e}")
 
 
 def _image_list() -> List[Dict]:

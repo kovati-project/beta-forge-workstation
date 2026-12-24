@@ -370,6 +370,23 @@
   border-color: var(--cyan);
 }
 
+/* The radio carries the choice and the keyboard focus; the card shows it. */
+.profile-card input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.profile-card:has(input:focus-visible) {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.step-back {
+  margin-top: 1rem;
+}
+
 .profile-card h3 {
   margin: 0 0 0.5rem 0;
   color: var(--cyan);

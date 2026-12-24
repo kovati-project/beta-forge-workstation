@@ -238,11 +238,13 @@ GPU_RE='vllm-|kohya|axolotl|unsloth|jupyterlab|comfyui|invokeai|whisper'
 positional() { # positional <verb> -> "file|a b c" per matching line
     awk -F'|' -v v="$1" '$3==v{n=split($4,w," ");s="";for(i=1;i<=n;i++)if(w[i]!~/^-/)s=s" "w[i];print $2"|"s}' "$STUB_COMPOSE_LOG"
 }
-gpu_up_issued()  { positional up   | grep -Eq "$GPU_RE"; }
-gpu_pull_issued(){ positional pull | grep -Eq "$GPU_RE"; }
-bare_up_issued() { positional up   | grep -Eq '\|[[:space:]]*$'; }
-bare_pull_issued(){ positional pull | grep -Eq '\|[[:space:]]*$'; }
-up_names()   { positional up | grep -Eq "$1"; }
+# grep reads < <(...), not a pipe: under pipefail, grep -q exiting at the first
+# match could fail the pipeline with SIGPIPE (shellcheck SC2337).
+gpu_up_issued()  { grep -Eq "$GPU_RE" < <(positional up); }
+gpu_pull_issued(){ grep -Eq "$GPU_RE" < <(positional pull); }
+bare_up_issued() { grep -Eq '\|[[:space:]]*$' < <(positional up); }
+bare_pull_issued(){ grep -Eq '\|[[:space:]]*$' < <(positional pull); }
+up_names()   { grep -Eq "$1" < <(positional up); }
 posted()     { grep -q "POST .*/activate/$1\$" "$STUB_CURL_LOG"; }
 no_post()    { ! [ -s "$STUB_CURL_LOG" ]; }
 out_has()    { grep -Eq "$1" "$WORK/out" "$WORK/err"; }
@@ -281,8 +283,8 @@ check "default run never POSTs /activate"                  no_post
 # Databases are never recreated (#233): pulled, only `up --no-recreate`, reported.
 DBS="postgres qdrant dify-db authentik-postgres authentik authentik-redis"
 recreating_up() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -v -- '--no-recreate'; }
-no_db_recreated() { ! recreating_up | grep -Eq ' (postgres|qdrant|dify-db)( |$)'; }
-all_no_deps() { recreating_up | grep -q . && ! recreating_up | grep -qv -- '--no-deps'; }
+no_db_recreated() { ! grep -Eq ' (postgres|qdrant|dify-db)( |$)' < <(recreating_up); }
+all_no_deps() { grep -q . < <(recreating_up) && ! grep -qv -- '--no-deps' < <(recreating_up); }
 run update.sh STUB_CHANGED="$ALL_COMPOSE docker/compose.auth.yml" STUB_CONTAINERS="$EXISTING $DBS" \
     STUB_STATUS_JSON="$NONE" STUB_LATEST_IMAGE=sha256:new
 check "db: exits 0"                                       rc_is 0
@@ -393,7 +395,7 @@ server_tokens_generated() { [ "$(grep -E '^MCP_(FILESYSTEM|BROWSER|CODE_EXEC|FET
 # every compose up/pull saw a token, and there was at least one
 stacks_saw_token() { [ -s "$STUB_TOKEN_LOG" ] && ! grep -q '^token:0' "$STUB_TOKEN_LOG"; }
 env_unchanged() { cmp -s "$REPO/docker/.env" "$WORK/env.before"; }
-touched_stack() { positional up | grep -Eq "^$1\|" || positional pull | grep -Eq "^$1\|"; }
+touched_stack() { grep -Eq "^$1\|" < <(positional up) || grep -Eq "^$1\|" < <(positional pull); }
 export -f touched_stack
 
 # ── update.sh retries a failed run (#188) ─────────────────────────────────────
@@ -775,7 +777,7 @@ check "both serve: exits 0 and prints Deploy complete"     bash -c '[ "$RC" = 0 
 # ── deploy-phase07.sh ─────────────────────────────────────────────────────────
 echo "deploy-phase07.sh"
 TRAINING_IMAGE='{"active_profile":"training-lora-image","switching":false,"running_services":["kohya"],"gpus":[]}'
-jupyter_named() { positional up | grep -Eq '^compose.training.yml\|.*jupyterlab'; }
+jupyter_named() { grep -Eq '^compose.training.yml\|.*jupyterlab' < <(positional up); }
 export -f jupyter_named
 run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
 check "4gpu holds GPU0: exits 0"                           rc_is 0

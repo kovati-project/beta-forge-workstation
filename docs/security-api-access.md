@@ -97,9 +97,25 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * (#328) `PATCH /api/operations/alert-routing` and `POST /api/alerts/channels/test`:
   rewriting Alertmanager's routing and sending a notification through every
   channel. `PATCH /api/backup/config`, `PATCH /api/network` and
-  `POST /api/models/load-lora` (501 or no-op today) are gated the same way.
+  `POST /api/models/load-lora` (501 or no-op today) are gated the same way,
+* (#353) `POST /api/models/local/register` (links a model directory into the
+  vLLM model directory), `POST /api/mcp/test` and `POST /api/mcp/{name}/test`
+  (open an MCP session on the probed server; every write under `/api/mcp` is
+  admin) and `POST /api/operations/system-update` (501 today, gated before it
+  can do anything).
 
 (The read-only backup/stack/setup GETs stay ordinary.)
+
+Writes that stay open to any signed-in user, on purpose (#353 sweep):
+
+* `POST /api/vectors/search`: a read-only similarity query; POST only because
+  the query vector is in the request,
+* `POST /api/voice/transcribe` and `POST /api/voice/synthesize`: using the voice
+  services the active loadout already runs; nothing is stored or changed,
+* `POST /api/alerts/webhook`: Alertmanager, authenticated by its own bearer
+  token (see "Alertmanager webhook" below), not by a user,
+* `POST /api/keys/bootstrap`: answers only on loopback inside the container
+  while no key exists (see "First key and lockout safety" below).
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 

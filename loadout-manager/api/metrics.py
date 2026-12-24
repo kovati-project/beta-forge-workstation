@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import os
 import time
 from typing import Dict, Optional, Tuple
 import httpx
@@ -67,7 +68,11 @@ async def get_gpu_metrics() -> Dict:
     gpus, error = await asyncio.to_thread(_read_gpus)
     result: Dict = {}
 
-    for i in range(4):
+    # The GPUs NVML reported; when it could not be read, the slots the
+    # Monitor page expects (LOADOUT_GPU_SLOTS, default 4) with null metrics.
+    # A fixed range(4) hid a 5th GPU and invented slots on a smaller box (#289).
+    slots = sorted(gpus) if gpus else range(int(os.getenv("LOADOUT_GPU_SLOTS", "4")))
+    for i in slots:
         g = gpus.get(i)
         if g is not None:
             result[f"GPU{i}"] = {

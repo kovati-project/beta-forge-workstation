@@ -6,28 +6,37 @@ import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import './Step1Hardware.css';
 
-export default function Step1Hardware({ onComplete, onData }) {
-  const [loading, setLoading] = useState(true);
+export default function Step1Hardware({ onComplete, onData, hardware: stored }) {
+  // Back from step 2 shows what was already detected instead of probing again.
+  const [hardware, setHardware] = useState(stored || null);
+  const [loading, setLoading] = useState(!stored);
   const [error, setError] = useState(null);
-  const [hardware, setHardware] = useState(null);
+  // Retry probes again in place; it used to reload the whole page.
+  const [attempt, setAttempt] = useState(stored ? -1 : 0);
 
   useEffect(() => {
+    if (attempt < 0) return undefined;
+    let cancelled = false;
     const probe = async () => {
+      setLoading(true);
+      setError(null);
       try {
         const data = await setupAPI.probeHardware();
+        if (cancelled) return;
         setHardware(data);
         // Step 2 reads it as its `hardware` prop; spread into the wizard's data it
         // arrived as cpu/gpus/... and Step 2 crashed on `hardware.total_vram_gb`.
         onData({ hardware: data });
       } catch (err) {
-        setError(err.message);
+        if (!cancelled) setError(err.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     probe();
-  }, [onData]);
+    return () => { cancelled = true; };
+  }, [onData, attempt]);
 
   if (loading) {
     return (
@@ -47,7 +56,7 @@ export default function Step1Hardware({ onComplete, onData }) {
         <h2>Step 1: Hardware Detection</h2>
         <div className="error-box">
           <p>⚠ GPU detection failed: {error}</p>
-          <button onClick={() => window.location.reload()}>Retry</button>
+          <button onClick={() => setAttempt((n) => Math.max(n, 0) + 1)}>Retry</button>
         </div>
       </div>
     );

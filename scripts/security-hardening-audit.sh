@@ -4,7 +4,10 @@
 # Checks Docker configurations, network segmentation, secrets management
 
 set -e
-source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# The checks below read docker/, configs/ and docker/.env relative to the repo.
+cd "$REPO_ROOT"
 
 echo "=== Phase 13 Security Audit ==="
 echo ""
@@ -109,26 +112,27 @@ echo ""
 echo "Secrets Management:"
 echo ""
 
-# Check for Docker secrets
-DOCKER_SECRETS=$(docker secret ls 2>/dev/null | tail -n +2 | wc -l)
-if [ "$DOCKER_SECRETS" -gt 0 ]; then
-    check_pass "Docker secrets configured ($DOCKER_SECRETS secret(s))"
+# No Docker (Swarm) secrets check: this host runs plain compose, not Swarm, and its
+# secrets live in docker/.env (#291).
+
+# docker/.env holds every generated secret (scripts/init-secrets.sh); compose reads it.
+if [ -f "docker/.env" ]; then
+    ENV_MODE=$(stat -c %a docker/.env 2>/dev/null || stat -f %Lp docker/.env 2>/dev/null || echo "?")
+    if [ "$ENV_MODE" = "600" ]; then
+        check_pass "docker/.env exists, mode 600"
+    else
+        check_fail "docker/.env is mode $ENV_MODE, not 600 (fix: chmod 600 docker/.env)"
+    fi
 else
-    check_warn "No Docker secrets found (use: echo 'secret' | docker secret create name -)"
+    check_fail "docker/.env missing (run: bash scripts/init-secrets.sh)"
 fi
 
-# Check for .env files (should exist for auth services)
-if [ -f ".env" ]; then
-    check_pass ".env file exists (should NOT be in git)"
+# docker/.env must never be committed
+if git check-ignore -q docker/.env 2>/dev/null \
+   || { [ -f ".gitignore" ] && grep -qxF "docker/.env" .gitignore; }; then
+    check_pass "docker/.env is gitignored"
 else
-    check_warn ".env file missing (needed for Authentik POSTGRES_PASSWORD, etc)"
-fi
-
-# Check .env is gitignored
-if [ -f ".gitignore" ] && grep -q "\.env" .gitignore; then
-    check_pass ".env is gitignored"
-else
-    check_warn ".env not in .gitignore (secrets at risk!)"
+    check_fail "docker/.env is not gitignored (secrets at risk!)"
 fi
 
 echo ""

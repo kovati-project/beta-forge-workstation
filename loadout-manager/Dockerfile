@@ -29,5 +29,10 @@ COPY api/ ./api/
 # Copy React build output (built by deploy-ui.sh before docker build)
 COPY static/ ./static/
 
+# Docker marks the container unhealthy when the API stops answering (#289).
+# /health needs no credentials; 127.0.0.1 passes the Host allowlist.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8800/health', timeout=8)"
+
 # Run
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8800"]
