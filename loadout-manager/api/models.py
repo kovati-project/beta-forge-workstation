@@ -2,9 +2,12 @@
 
 import logging
 import asyncio
+import copy
 import os
 import re
+import shutil
 import threading
+from threading import Event, Lock
 from pathlib import Path
 from typing import Dict, List, Optional
 import httpx
@@ -13,6 +16,8 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
+from . import hf_download
+from .activity import log_event
 from .envfile import read_env
 
 try:
@@ -41,6 +46,10 @@ SLOT_TO_SERVICE = {
 }
 
 _download_state: dict = {}
+# Guards _download_state (the worker thread updates it per chunk) and
+# _download_cancel, the running download's cancel event.
+_download_lock = Lock()
+_download_cancel = Event()
 
 
 @router.post("/models/load-lora")
@@ -353,7 +362,7 @@ async def list_vllm_models(endpoint: Optional[str] = None) -> Dict:
     return {"object": "list", "data": models, "errors": errors}
 
 
-# Written into a download's directory before snapshot_download starts and
+# Written into a download's directory before the first file is fetched and
 # removed when it finishes. A directory that still has it is a partial download
 # (failed, or cut off by a restart): not listed as a model, not activatable (#289).
 DOWNLOADING_MARKER = ".downloading"
@@ -454,8 +463,11 @@ class DownloadRequest(BaseModel):
 
 @router.post("/models/vllm/download")
 async def download_vllm_model(req: DownloadRequest) -> Dict:
-    """Download a HuggingFace model into /data/models/vllm/<local_name>."""
-    if _download_state.get("status") == "running":
+    """Download a HuggingFace model into /data/models/vllm/<local_name>.
+
+    Runs in a thread; GET .../download/status reports its progress and
+    POST .../download/cancel stops it (#361)."""
+    if _download_state.get("status") in ("running", "cancelling"):
         raise HTTPException(status_code=409, detail="A download is already in progress")
 
     repo_id = req.repo_id.strip()
@@ -464,7 +476,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                             detail="Invalid repo_id (expected owner/name)")
 
     # Same rules as register/activate, plus: never a slot link name, and never a
-    # name that is already a symlink. snapshot_download writes THROUGH a symlink,
+    # name that is already a symlink. The download writes THROUGH a symlink,
     # so a registered model's name (or a slot's) would be overwritten in place.
     local_name = req.local_name.strip()
     if not _valid_local_name(local_name) or local_name in VLLM_SLOTS.values():
@@ -474,37 +486,126 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
         raise HTTPException(status_code=409,
                             detail=f"{local_name} is already a link; pick another name")
 
-    _download_state.clear()
-    _download_state.update({
-        "status": "running",
-        "repo_id": repo_id,
-        "local_name": local_name,
-    })
+    global _download_cancel
+    cancel = Event()
+    with _download_lock:
+        _download_cancel = cancel
+        _download_state.clear()
+        _download_state.update({
+            "status": "running",
+            "repo_id": repo_id,
+            "local_name": local_name,
+            "phase": "listing",
+            "bytes_done": 0,
+            "bytes_total": None,
+            "percent": None,
+            "files_done": 0,
+            "files_total": None,
+            "current_file": None,
+            "files": [],
+        })
 
     def _run():
+        created = not dest.exists()
         try:
             dest.mkdir(parents=True, exist_ok=True)
             (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
-            from huggingface_hub import snapshot_download
-            snapshot_download(
-                repo_id=repo_id,
-                local_dir=str(dest),
-                ignore_patterns=["*.gguf"],
-                token=_hf_token(),
-            )
+            token = _hf_token()
+            files = hf_download.list_files(repo_id, token)
+            _set_file_list(files)
+            with hf_download.client(token) as http:
+                for i, rf in enumerate(files):
+                    if cancel.is_set():
+                        raise hf_download.Cancelled()
+                    with _download_lock:
+                        _download_state["current_file"] = rf.path
+                    hf_download.fetch_file(http, repo_id, rf, dest, cancel,
+                                           lambda n, i=i: _file_progress(i, n))
+                    _file_done(i)
             (dest / DOWNLOADING_MARKER).unlink(missing_ok=True)
-            _download_state["status"] = "done"
+            _finish("done")
+            log_event("model", f"downloaded {repo_id} as {local_name}")
+        except hf_download.Cancelled:
+            # Nothing that looks finished is left behind: the partial files go,
+            # and a directory this run created goes with them. A directory that
+            # was there before keeps the marker, so it stays listed as incomplete.
+            hf_download.remove_partials(dest)
+            if created and not dest.is_symlink():
+                shutil.rmtree(dest, ignore_errors=True)
+            _finish("cancelled")
+            log_event("model", f"download of {repo_id} cancelled")
         except Exception as e:
-            _download_state["status"] = "error"
-            _download_state["error"] = str(e)
+            logger.exception("Download of %s failed", repo_id)
+            message = hf_download.describe_error(e)
+            _finish("error", error=message)
+            log_event("model", f"download of {repo_id} failed: {message}")
 
     threading.Thread(target=_run, daemon=True).start()
     return {"status": "started", "repo_id": repo_id, "local_name": local_name}
 
 
+def _set_file_list(files) -> None:
+    sizes = [f.size for f in files]
+    with _download_lock:
+        _download_state.update({
+            "phase": "downloading",
+            "files_total": len(files),
+            "bytes_total": sum(sizes) if None not in sizes else None,
+            "files": [{"path": f.path, "size": f.size, "bytes_done": 0, "done": False}
+                      for f in files],
+        })
+        _update_percent()
+
+
+def _update_percent() -> None:
+    total = _download_state.get("bytes_total")
+    _download_state["percent"] = (
+        round(100.0 * _download_state["bytes_done"] / total, 1) if total else None)
+
+
+def _file_progress(i: int, n: int) -> None:
+    with _download_lock:
+        entry = _download_state["files"][i]
+        _download_state["bytes_done"] += n - entry["bytes_done"]
+        entry["bytes_done"] = n
+        _update_percent()
+
+
+def _file_done(i: int) -> None:
+    with _download_lock:
+        _download_state["files"][i]["done"] = True
+        _download_state["files_done"] += 1
+
+
+def _finish(status: str, error: Optional[str] = None) -> None:
+    with _download_lock:
+        _download_state["status"] = status
+        _download_state["current_file"] = None
+        if error is not None:
+            _download_state["error"] = error
+
+
+@router.post("/models/vllm/download/cancel")
+async def cancel_vllm_download() -> Dict:
+    """Stop the running download. The worker stops at its next chunk, removes
+    the partial files (and the model directory, if this download created it)
+    and sets the status to ``cancelled``; poll the status to see it finish."""
+    with _download_lock:
+        if _download_state.get("status") not in ("running", "cancelling"):
+            raise HTTPException(status_code=409, detail="No download is in progress")
+        _download_state["status"] = "cancelling"
+        _download_cancel.set()
+        return {"status": "cancelling", "repo_id": _download_state.get("repo_id"),
+                "local_name": _download_state.get("local_name")}
+
+
 @router.get("/models/vllm/download/status")
 async def vllm_download_status() -> Dict:
-    """Return the current download state. The state is in memory only; after
-    a restart a cut-off download shows up in GET /models/vllm/local
-    `incomplete` (its directory keeps the .downloading marker)."""
-    return dict(_download_state)
+    """Return the current download state: ``status`` (running, cancelling,
+    done, cancelled, error), byte and file totals with ``percent``, and per
+    file ``bytes_done``. ``bytes_total``/``percent`` are null until the file
+    list is known. The state is in memory only; after a restart a cut-off
+    download shows up in GET /models/vllm/local `incomplete` (its directory
+    keeps the .downloading marker)."""
+    with _download_lock:
+        return copy.deepcopy(_download_state)

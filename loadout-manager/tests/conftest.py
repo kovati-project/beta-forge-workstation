@@ -345,6 +345,7 @@ def main_module():
     os.environ["COMPOSE_DIR"] = str(LM_DIR.parent / "docker")
     os.environ["ENV_FILE"] = str(Path(tmp) / "env" / ".env")
     os.environ["ALERT_HISTORY_PATH"] = str(Path(tmp) / "alert-history.json")
+    os.environ["ACTIVITY_LOG_PATH"] = str(Path(tmp) / "activity.jsonl")
     os.environ["API_KEYS_FILE"] = str(Path(tmp) / "api_keys.json")
     os.environ["SYSTEMD_UNIT_DIR"] = str(Path(tmp) / "systemd")
     for var in ("LOADOUT_SCHEDULE_TZ", "AUTHENTIK_TOKEN", "LOADOUT_REQUIRE_AUTH"):
@@ -432,6 +433,10 @@ def lm(main_module, monkeypatch, tmp_path):
     from api import setup as setup_api
     for mod in (main.secrets_api, setup_api):
         monkeypatch.setattr(mod, "ENV_FILE", tmp_path / "env" / ".env")
+    # Per test, like .env: events one test logs must not reach the next one's
+    # file (api/activity.py persists the feed, #361).
+    from api import activity as activity_api
+    monkeypatch.setattr(activity_api, "ACTIVITY_LOG_PATH", tmp_path / "activity.jsonl")
 
     ws = FakeWS()
     main._ws_clients.add(ws)

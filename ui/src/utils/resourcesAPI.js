@@ -86,6 +86,16 @@ export async function downloadVllmModel(repoId, localName) {
   return response.json();
 }
 
+// Asks the running download to stop. The backend answers {status: 'cancelling'};
+// the status poll then shows 'cancelled' once the partial files are gone.
+export async function cancelVllmDownload() {
+  const response = await fetch('/api/models/vllm/download/cancel', { method: 'POST' });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, 'Failed to cancel the download'));
+  }
+  return response.json();
+}
+
 // Resolves to the status object, or null when the request failed. Callers must
 // treat null as "unknown" and keep what they last knew: {} is a real answer
 // ("no download"), so returning it on a failed poll made a blip look like the
