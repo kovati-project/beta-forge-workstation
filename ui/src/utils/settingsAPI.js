@@ -178,26 +178,14 @@ export async function updateBackupSchedule(schedule) {
   }
 }
 
+// Rejects when the history cannot be read: the page says so instead of "No backups yet".
 export async function getBackupHistory() {
   try {
     const response = await fetch('/api/backup/history');
     if (response.ok) return await response.json();
-    return { backups: [] };
+    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch backup history:', error);
-    return { backups: [] };
-  }
-}
-
-export async function runBackupNow() {
-  try {
-    const response = await fetch('/api/backup/run', {
-      method: 'POST',
-    });
-    if (response.ok) return response; // Return response for streaming
-    throw new Error(await errorDetail(response, `Failed to start backup (HTTP ${response.status})`));
-  } catch (error) {
-    console.error('Failed to start backup:', error);
     throw error;
   }
 }

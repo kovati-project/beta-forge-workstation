@@ -85,3 +85,21 @@ export function getServiceUrl(serviceName) {
   if (!baseUrl) return null;
   return baseUrl.replace('{host}', window.location.hostname);
 }
+
+// Services the UI never offers a start/stop toggle for: the platform the rest
+// depends on. Names are the backend's service keys (loadout-manager/config.py
+// SERVICE_MAP); tests/test_ui_service_names.py checks they all exist there.
+// Stopping authentik (or its postgres/redis, or caddy) locks the user out of
+// every app behind Authentik, including the page that would start it again.
+export const ALWAYS_ON_SERVICES = new Set([
+  'authentik',
+  'postgres',
+  'redis',
+  'caddy',
+  'open-webui',
+  'prometheus',
+  'grafana',
+]);
+
+// Batch training jobs: they exit by design. No toggle; launch from the Training page.
+export const BATCH_SERVICES = new Set(['axolotl', 'unsloth']);

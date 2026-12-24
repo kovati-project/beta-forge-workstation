@@ -134,6 +134,8 @@ const ROUTES = [
   ['GET', '/api/backup/history', () => d.backupHistory(), () => ({ backups: [] })],
   ['PATCH', '/api/backup/config', () => reply(501, { detail: 'The backup schedule is the systemd timer on the host.' })],
   ['POST', '/api/backup/run', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
+  ['GET', '/api/backup/job', () => ({ job: null })],
+  ['GET', '/api/backup/job/stream', () => reply(404, { detail: 'No backup has been started from the API' })],
   ['DELETE', '/api/backup/:id', (r) => ({ status: 'deleted', backup_id: r.params.id })],
 
   // settings
@@ -173,6 +175,8 @@ const ROUTES = [
   // training
   ['GET', '/api/training/status', () => d.trainingStatus()],
   ['POST', '/api/training/start', () => reply(501, { detail: 'Cannot start a training job from the API.' })],
+  ['POST', '/api/training/stop', () => reply(501, { detail: 'Cannot stop a training job from the API.' })],
+  ['POST', '/api/training/export', () => reply(501, { detail: 'Cannot export a checkpoint from the API.' })],
 
   // first-boot wizard
   // A running system has finished the wizard; a test for the wizard overrides this.
