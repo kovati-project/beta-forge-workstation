@@ -1,8 +1,8 @@
 """#68: container hardening of the non-GPU services.
 
 Static checks on the compose files; nothing is started. The GPU services (vLLM,
-whisper, ComfyUI, InvokeAI, the training stack) are not covered yet: they are the
-part of #68 that is still open.
+whisper, ComfyUI, InvokeAI, the training stack) are checked in
+test_compose_hardening_gpu_68.py.
 """
 import re
 from pathlib import Path
@@ -27,9 +27,6 @@ NO_CAP_DROP = {
     "dcgm-exporter": "needs CAP_SYS_ADMIN for DCGM",
     "cadvisor": "privileged, reads host and container metrics",
     "piper": "s6-overlay supervisor; capability set not verified on the host yet",
-    # GPU services in compose.studio.yml, still open in #68
-    "comfyui": "GPU service, not done yet",
-    "invokeai": "GPU service, not done yet",
 }
 
 

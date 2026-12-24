@@ -35,7 +35,7 @@ def _served_names(cmd):
 
 def test_no_vllm_service_quantizes_on_load():
     for name, svc in _compose().items():
-        if name.startswith("vllm-"):
+        if name.startswith("vllm-") and not name.endswith("-init-permissions"):  # #68 one-shots
             assert "--quantization" not in _cmd(svc), name
 
 

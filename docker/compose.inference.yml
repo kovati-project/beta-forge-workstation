@@ -11,13 +11,60 @@ x-vllm-healthcheck: &vllm-healthcheck
   retries: 5
   start_period: 600s
 
+# Hardening shared by every vLLM service (#43, #68). The image already has a
+# `vllm` user (UID 2000, home /home/vllm, created upstream for its non-root
+# variant; checked in the v0.23.0 image config); it is run as 2000:2000, without
+# root's group. Its caches (torch.compile, Triton, FlashInfer, ~/.config/vllm)
+# go to /home/vllm in the container, as /root/.cache did before (gone on
+# recreate). Only /data/models/hf-cache is written on the host: the per-service
+# <svc>-init-permissions below hands it to 2000 first. /models is read-only.
+# The GPUs need no capability: the NVIDIA runtime injects /dev/nvidia* (0666)
+# from outside the container, and NCCL/CUDA IPC go through ipc: host as before.
+# A VLLM_TAG override must name an image that has /home/vllm (v0.23.0 does).
+x-vllm-hardening: &vllm-hardening
+  user: "2000:2000"
+  working_dir: /home/vllm
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+# One-shot (#68), one per vLLM service (`<svc>-init-permissions`, its only
+# dependency, same compose profiles): hands /data/models/hf-cache to the vllm
+# user before that service starts. Same pattern as minio-init-permissions
+# (compose.storage.yml): only chowns when something there has another owner,
+# so after the first run it is a directory walk. A loadout switch runs it
+# (`up` without --no-deps); so do the loadout-manager's single-service paths
+# (api/compose_deps.py). No network, no GPU, only CHOWN and DAC_OVERRIDE.
+x-vllm-init-permissions: &vllm-init-permissions
+  image: postgres:16.16-alpine
+  restart: "no"
+  user: "0:0"
+  network_mode: none
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+  entrypoint:
+    - sh
+    - -c
+    - |
+      set -e
+      if find /hf-cache \( ! -user 2000 -o ! -group 2000 \) | head -n 1 | grep -q .; then
+        echo "vllm-init-permissions: chown -R 2000:2000 /hf-cache"
+        chown -R 2000:2000 /hf-cache
+      fi
+  volumes:
+    - /data/models/hf-cache:/hf-cache
+
 services:
-  # The vLLM services deliberately carry no security_opt (#97) and no extra
-  # /data/models + /data/checkpoints mounts (#84) yet: either change recreates
-  # the running vLLM containers, and this file matches what Adapress runs. Add
-  # them in a planned window and re-run the coding-agent smoke test after.
-  # (The healthcheck added in #290 also changes their config: the next `up` of a
-  # running vLLM service, e.g. a loadout switch, recreates it.)
+  # The vLLM services run hardened since #68 (x-vllm-hardening above): the next
+  # loadout switch recreates them with it, so verify in a planned window and
+  # re-run the coding-agent smoke test after. The extra /data/models +
+  # /data/checkpoints mounts (#84) are still not added.
 
   # Default stack (`docker compose up -d` with no profile): vllm-4gpu serving
   # Qwen3.8-27B on all four GPUs, plus vllm-embed. Every LLM client points at
@@ -39,12 +86,13 @@ services:
     container_name: vllm-pair-a
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8000:8000"
     volumes:
-      - /data/models/vllm:/models
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/vllm:/models:ro
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
       - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
     environment:
       # GPU selection is handled by device_ids below; Docker renumbers the
@@ -52,7 +100,7 @@ services:
       # listing host indices (0,3) would hide one of them and break TP=2.
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     # Slot model: current -> huihui-qwen3.8-27b-abliterated-fp8, the pre-quantized
     # block FP8 copy of the bf16 finetune (scripts/convert-fp8-block.sh, qwen3_5
     # arch). No --quantization flag: vLLM reads the format from config.json and
@@ -86,6 +134,9 @@ services:
             - driver: nvidia
               device_ids: ['0', '3']
               capabilities: [gpu]
+    depends_on:
+      vllm-pair-a-init-permissions:
+        condition: service_completed_successfully
     profiles:
       - pair-a
 
@@ -97,18 +148,19 @@ services:
     container_name: vllm-pair-b
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8001:8000"
     volumes:
-      - /data/models/vllm:/models
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/vllm:/models:ro
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
       - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
     environment:
       # GPU selection handled by device_ids below (see pair-a note).
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     # Slot model: current-b -> huihui-qwen3.8-27b-coder390-abliterated-fp8, the
     # pre-quantized block FP8 copy (see the pair-a note: no --quantization flag,
     # 131,072 context fits at 0.92; nothing else shares GPUs 1-2 in the loadouts
@@ -137,6 +189,9 @@ services:
             - driver: nvidia
               device_ids: ['1', '2']
               capabilities: [gpu]
+    depends_on:
+      vllm-pair-b-init-permissions:
+        condition: service_completed_successfully
     profiles:
       - pair-b
 
@@ -189,12 +244,13 @@ services:
     container_name: vllm-4gpu
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8002:8000"
     volumes:
-      - /data/models/vllm:/models
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/vllm:/models:ro
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
       - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
     environment:
       # GPU selection handled by device_ids below (see pair-a note).
@@ -203,7 +259,7 @@ services:
       - CUDA_VISIBLE_DEVICES=0,3,1,2
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     command: >
       /models/large
       --served-model-name qwen3.8-27b
@@ -227,6 +283,9 @@ services:
             - driver: nvidia
               device_ids: ['0', '1', '2', '3']
               capabilities: [gpu]
+    depends_on:
+      vllm-4gpu-init-permissions:
+        condition: service_completed_successfully
     profiles:
       - 4gpu
 
@@ -241,13 +300,14 @@ services:
     container_name: vllm-embed
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8003:8000"
     volumes:
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
     environment:
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     command: >
       nomic-ai/nomic-embed-text-v1.5
       --served-model-name nomic-embed-text
@@ -265,6 +325,9 @@ services:
             - driver: nvidia
               device_ids: ['1']
               capabilities: [gpu]
+    depends_on:
+      vllm-embed-init-permissions:
+        condition: service_completed_successfully
     profiles:
       - embed
       - 4gpu
@@ -288,12 +351,13 @@ services:
     container_name: vllm-huihui
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8014:8000"
     volumes:
-      - /data/models/vllm:/models
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/vllm:/models:ro
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
       - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
     environment:
       # Same GPU order as vllm-4gpu: each tensor-parallel group is one NVLink pair.
@@ -301,7 +365,7 @@ services:
       - CUDA_VISIBLE_DEVICES=0,3,1,2
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     command: >
       /models/huihui-qwen3.8-27b-abliterated
       --served-model-name huihui-qwen3.8-27b-abliterated
@@ -326,6 +390,9 @@ services:
             - driver: nvidia
               device_ids: ['0', '1', '2', '3']
               capabilities: [gpu]
+    depends_on:
+      vllm-huihui-init-permissions:
+        condition: service_completed_successfully
     profiles:
       - huihui
 
@@ -345,12 +412,13 @@ services:
     container_name: vllm-huihui-coder
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8015:8000"
     volumes:
-      - /data/models/vllm:/models
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/vllm:/models:ro
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
       - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
     environment:
       # Same GPU order as vllm-4gpu: each tensor-parallel group is one NVLink pair.
@@ -358,7 +426,7 @@ services:
       - CUDA_VISIBLE_DEVICES=0,3,1,2
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     command: >
       /models/huihui-qwen3.8-27b-coder390-abliterated
       --served-model-name huihui-qwen3.8-27b-coder390-abliterated
@@ -383,6 +451,9 @@ services:
             - driver: nvidia
               device_ids: ['0', '1', '2', '3']
               capabilities: [gpu]
+    depends_on:
+      vllm-huihui-coder-init-permissions:
+        condition: service_completed_successfully
     profiles:
       - huihui
 
@@ -399,18 +470,19 @@ services:
     container_name: vllm-huihui-coder-fp8
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8005:8000"
     volumes:
-      - /data/models/vllm:/models
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/vllm:/models:ro
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
       - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
     environment:
       # GPU selection handled by device_ids below (one NVLink pair).
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     command: >
       /models/huihui-qwen3.8-27b-coder390-abliterated-fp8
       --served-model-name huihui-qwen3.8-27b-coder390-abliterated
@@ -432,6 +504,9 @@ services:
             - driver: nvidia
               device_ids: ['0', '3']
               capabilities: [gpu]
+    depends_on:
+      vllm-huihui-coder-fp8-init-permissions:
+        condition: service_completed_successfully
     profiles:
       - huihui-fp8
 
@@ -449,18 +524,19 @@ services:
     container_name: vllm-huihui-fp8
     restart: unless-stopped
     ipc: host
+    <<: *vllm-hardening
     healthcheck: *vllm-healthcheck
     ports:
       - "8004:8000"
     volumes:
-      - /data/models/vllm:/models
-      - /data/models/hf-cache:/root/.cache/huggingface
+      - /data/models/vllm:/models:ro
+      - /data/models/hf-cache:/home/vllm/.cache/huggingface
       - ../configs/nccl/nccl.conf:/etc/nccl.conf:ro
     environment:
       # GPU selection handled by device_ids below (one NVLink pair).
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
-      - HF_HOME=/root/.cache/huggingface
+      - HF_HOME=/home/vllm/.cache/huggingface
     command: >
       /models/huihui-qwen3.8-27b-abliterated-fp8
       --served-model-name huihui-qwen3.8-27b-abliterated
@@ -482,6 +558,62 @@ services:
             - driver: nvidia
               device_ids: ['1', '2']
               capabilities: [gpu]
+    depends_on:
+      vllm-huihui-fp8-init-permissions:
+        condition: service_completed_successfully
+    profiles:
+      - huihui-fp8
+
+  # ── One-shot init containers of the vLLM services (#68) ─────────────────────
+  # See x-vllm-init-permissions at the top. Each carries its service's compose
+  # profiles, so naming the service (a loadout switch) also enables its init,
+  # and a bare `up -d` starts neither.
+  vllm-pair-a-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-pair-a-init-permissions
+    profiles:
+      - pair-a
+
+  vllm-pair-b-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-pair-b-init-permissions
+    profiles:
+      - pair-b
+
+  vllm-4gpu-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-4gpu-init-permissions
+    profiles:
+      - 4gpu
+
+  vllm-embed-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-embed-init-permissions
+    profiles:
+      - embed
+      - 4gpu
+
+  vllm-huihui-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-huihui-init-permissions
+    profiles:
+      - huihui
+
+  vllm-huihui-coder-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-huihui-coder-init-permissions
+    profiles:
+      - huihui
+
+  vllm-huihui-coder-fp8-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-huihui-coder-fp8-init-permissions
+    profiles:
+      - huihui-fp8
+
+  vllm-huihui-fp8-init-permissions:
+    <<: *vllm-init-permissions
+    container_name: vllm-huihui-fp8-init-permissions
     profiles:
       - huihui-fp8
 
@@ -497,7 +629,16 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Still root (#43, #68): the app and its uv venv live in /root/faster-whisper-server
+    # (WORKDIR, /root is 0700) and the CMD is `uv run`, so another user cannot even
+    # reach the code without a rebuilt image. All capabilities but DAC_OVERRIDE are
+    # dropped: /data/models/whisper belongs to the host user (pull-voice-models.sh,
+    # deploy-phase02 chowns /data), and Hugging Face writes its lock files and new
+    # downloads there. The GPU needs no capability (the NVIDIA runtime injects it).
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
     # Deliberately on all interfaces (like the vLLM ports): scripts/whisper-realtime.py
     # streams to it from a client machine and Caddy has no route for it (forward auth
     # would block a script). Open item of #213: needs an owner decision (route + token,

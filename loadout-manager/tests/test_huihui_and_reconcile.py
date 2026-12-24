@@ -108,7 +108,8 @@ def test_services_sharing_a_gpu_across_profiles_are_in_incompatible_loadouts(lm)
     """If two huihui services reserve the same GPU, no loadout may list both and
     their owning loadouts must exclude each other (both directions)."""
     compose = _compose_services()
-    huihui = [n for n in compose if n.startswith("vllm-huihui")]
+    huihui = [n for n in compose if n.startswith("vllm-huihui")
+              and not n.endswith("-init-permissions")]      # one-shot, no GPU (#68)
     owner = {}
     for pname, p in lm.profiles.items():
         for svc in p.get("services", []):
