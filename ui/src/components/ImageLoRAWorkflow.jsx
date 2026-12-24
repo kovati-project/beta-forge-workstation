@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Btn } from './Btn';
 import { ProgressIndicator } from './ProgressIndicator';
+import { startTraining, TRAINING_JOBS_SUPPORTED, TRAINING_UNSUPPORTED_NOTICE } from '../utils/trainingAPI';
 import './ImageLoRAWorkflow.css';
 
 const STEPS = ['Dataset', 'Annotation', 'Config', 'GPU Assign', 'Launch'];
@@ -24,8 +25,25 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
     setStep((prev) => Math.max(1, prev - 1));
   };
 
-  const handleLaunch = () => {
-    onSuccess?.(config);
+  const [launching, setLaunching] = useState(false);
+  const [error, setError] = useState(null);
+
+  // Launch used to hand the config straight to onSuccess with no API call, which
+  // opened a live view for a job that did not exist. It now waits for the backend
+  // to confirm a job, and stays disabled while the training API cannot start one.
+  const handleLaunch = async () => {
+    if (!TRAINING_JOBS_SUPPORTED) return;
+    setLaunching(true);
+    setError(null);
+    try {
+      const trainingConfig = { engine: 'kohya', ...config };
+      const job = await startTraining(trainingConfig);
+      onSuccess?.({ ...trainingConfig, job });
+    } catch (err) {
+      setError(err.message || 'Failed to start training');
+    } finally {
+      setLaunching(false);
+    }
   };
 
   return (
@@ -138,10 +156,23 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
               <Btn variant="gray" size="sm" onClick={handleStepBack}>
                 ← Back
               </Btn>
-              <Btn variant="purple" size="sm" onClick={handleLaunch}>
-                Launch Training
+              <Btn
+                variant="purple"
+                size="sm"
+                onClick={handleLaunch}
+                disabled={launching || !TRAINING_JOBS_SUPPORTED}
+              >
+                {launching ? 'Starting...' : 'Launch Training'}
               </Btn>
             </div>
+            {!TRAINING_JOBS_SUPPORTED && (
+              <p className="training-unsupported" role="note" style={{ color: 'var(--amber)', fontSize: '10px', marginTop: '8px' }}>
+                {TRAINING_UNSUPPORTED_NOTICE}
+              </p>
+            )}
+            {error && (
+              <p role="alert" style={{ color: 'var(--red)', fontSize: '10px', marginTop: '8px' }}>{error}</p>
+            )}
           </div>
         )}
       </div>

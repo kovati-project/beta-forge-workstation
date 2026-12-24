@@ -10,7 +10,7 @@ import secrets as pysecrets
 import psutil
 import shutil
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
 from fastapi.responses import StreamingResponse
 import asyncio
@@ -20,6 +20,7 @@ try:
 except ImportError:
     from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS
 from .envfile import read_env, set_env_values
+from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
@@ -318,9 +319,12 @@ async def setup_network(request: Request) -> Dict:
     """Configure network and WireGuard.
 
     Takes a JSON body (what the wizard UI sends) or query parameters:
-    enable_caddy, and optionally jumpbox_ip and lan_ip. Values are validated as
-    IP addresses before anything is written, so nothing can inject extra lines
+    enable_caddy, and optionally lan_ip. It is validated as
+    an IP address before anything is written, so nothing can inject extra lines
     into docker/.env, and only these keys are changed in it.
+
+    jumpbox_ip (removed in #218) may still arrive from a cached older UI: it is
+    ignored, unvalidated, and the response carries a note saying so.
     """
     params: Dict = dict(request.query_params)
     if (await request.body()).strip():
@@ -332,14 +336,8 @@ async def setup_network(request: Request) -> Dict:
             raise HTTPException(status_code=400, detail="Body must be a JSON object")
         params.update(body)
 
-    # The jumpbox is optional: with none given nothing is saved (no invented
-    # default address), and the response says jumpbox_ip is null.
-    raw_jumpbox = str(params.get("jumpbox_ip") or "").strip()
-    jumpbox_ip = _ip_or_400("jumpbox_ip", raw_jumpbox) if raw_jumpbox else None
     enable_caddy = _as_bool(params.get("enable_caddy", True))
     updates = {"CADDY_ENABLED": "true" if enable_caddy else "false"}
-    if jumpbox_ip:
-        updates["JUMPBOX_IP"] = jumpbox_ip
     if params.get("lan_ip"):
         updates["KOVATI_OS_LAN_IP"] = _ip_or_400("lan_ip", params["lan_ip"])
 
@@ -351,11 +349,10 @@ async def setup_network(request: Request) -> Dict:
     except OSError as e:
         logger.exception("Network setup failed")
         raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")
-    return {
-        "jumpbox_ip": jumpbox_ip,
-        "wireguard_pubkey": pubkey,
-        "caddy_enabled": enable_caddy,
-    }
+    result = {"wireguard_pubkey": pubkey, "caddy_enabled": enable_caddy}
+    if "jumpbox_ip" in params:
+        result["note"] = "jumpbox_ip is no longer a setting: it was ignored and not saved."
+    return result
 
 
 # Stacks whose containers have to be up for the platform to work; the GPU
@@ -376,6 +373,51 @@ def _sse(line: str) -> str:
     return "data: " + line.replace("\n", " ").replace("\r", " ") + "\n\n"
 
 
+_provision_job: Optional[Job] = None   # the last image pull started from the wizard
+_provision_task: Optional["asyncio.Task"] = None
+
+
+async def _provision(job: Job) -> None:
+    files = _stack_files()
+    if not files:
+        job.finish("fail", f"✗ No compose files found in {secrets_api.COMPOSE_DIR}")
+        return
+    failed = []
+    for i, cf in enumerate(files):
+        job.add(f"Pulling {cf}...")
+        cmd = secrets_api._compose(cf) + ["--profile", "*", "pull", "--ignore-buildable"]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            tail = ""
+
+            async def drain():
+                nonlocal tail
+                async for raw in proc.stdout:
+                    line = raw.decode(errors="replace").strip()
+                    if line:
+                        tail = line
+                return await proc.wait()
+            try:
+                rc = await asyncio.wait_for(drain(), PULL_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                proc.kill()
+                rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
+        except Exception as e:
+            rc, tail = -1, f"{type(e).__name__}: {e}"
+        if rc == 0:
+            job.add(f"✓ {cf}")
+        else:
+            failed.append(cf)
+            job.add(f"✗ {cf}: {tail[:200] or f'exit {rc}'}")
+        job.add(f"Progress: {i + 1}/{len(files)}")
+    if failed:
+        job.finish("fail", f"✗ {len(failed)} of {len(files)} stacks failed to pull: "
+                           f"{', '.join(failed)}")
+    else:
+        job.finish("success", "✓ All images provisioned")
+
+
 @router.post("/setup/provision")
 async def provision_stack():
     """Pull the images of every stack (SSE stream).
@@ -385,47 +427,24 @@ async def provision_stack():
     that are built locally. Lines: "Pulling <file>...", then "✓ <file>" or
     "✗ <file>: ...", "Progress: i/n", and a final "✓ All images provisioned"
     only if every pull succeeded.
+
+    The pull is a job of its own (api/jobs.py): a client that goes away does not
+    stop it, and a POST while it runs follows that run instead of starting a
+    second one, so a reloaded wizard page picks it up. GET /api/setup/provision/job
+    describes the last run.
     """
-    async def event_generator():
-        files = _stack_files()
-        if not files:
-            yield _sse(f"✗ No compose files found in {secrets_api.COMPOSE_DIR}")
-            return
-        failed = []
-        for i, cf in enumerate(files):
-            yield _sse(f"Pulling {cf}...")
-            cmd = secrets_api._compose(cf) + ["--profile", "*", "pull", "--ignore-buildable"]
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-                tail = ""
+    global _provision_job, _provision_task
+    if _provision_job is None or not _provision_job.running:
+        _provision_job = Job()
+        _provision_task = launch(_provision_job, _provision)
+    return StreamingResponse(_provision_job.follow(), media_type="text/event-stream")
 
-                async def drain():
-                    nonlocal tail
-                    async for raw in proc.stdout:
-                        line = raw.decode(errors="replace").strip()
-                        if line:
-                            tail = line
-                    return await proc.wait()
-                try:
-                    rc = await asyncio.wait_for(drain(), PULL_TIMEOUT_S)
-                except asyncio.TimeoutError:
-                    proc.kill()
-                    rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
-            except Exception as e:
-                rc, tail = -1, f"{type(e).__name__}: {e}"
-            if rc == 0:
-                yield _sse(f"✓ {cf}")
-            else:
-                failed.append(cf)
-                yield _sse(f"✗ {cf}: {tail[:200] or f'exit {rc}'}")
-            yield _sse(f"Progress: {i + 1}/{len(files)}")
-        if failed:
-            yield _sse(f"✗ {len(failed)} of {len(files)} stacks failed to pull: {', '.join(failed)}")
-        else:
-            yield _sse("✓ All images provisioned")
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+@router.get("/setup/provision/job")
+async def get_provision_job(n: int = 200) -> Dict:
+    """The last image pull started from the wizard: status, result and the last
+    ``n`` lines. ``{"job": null}`` when none has run."""
+    return {"job": _provision_job.describe(n) if _provision_job else None}
 
 
 async def _compose_output(cf: str, args: List[str]) -> tuple:
