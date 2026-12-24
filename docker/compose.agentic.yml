@@ -16,8 +16,9 @@ services:
       - /data/n8n:/home/node/.n8n
       - /data/n8n-files:/files
     healthcheck:
-      # /healthz sits at the root, outside N8N_PATH. The image is Alpine: busybox wget, no curl.
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5678/healthz"]
+      # /healthz sits at the root, outside N8N_PATH. node, not curl/wget: it is the one
+      # tool every n8n image is sure to have, whatever its base.
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:5678/healthz', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3
