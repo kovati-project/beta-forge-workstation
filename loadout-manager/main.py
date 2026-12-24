@@ -1384,8 +1384,10 @@ async def stop_all(background_tasks: BackgroundTasks):
 def _loadout_catalog() -> Dict[str, Dict]:
     try:
         return custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
-    except Exception as e:
-        raise HTTPException(503, f"Cannot read the managed compose files: {e}")
+    except Exception:
+        # OS/YAML errors name the compose paths (#364): log them, do not return them.
+        logger.exception("Cannot read the managed compose files")
+        raise HTTPException(503, "Cannot read the managed compose files; see the loadout-manager log")
 
 
 def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict:
@@ -1413,9 +1415,9 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
-    except Exception as e:
-        logger.error(f"Custom loadout {op} '{name}' failed: {e}")
-        raise HTTPException(500, f"Could not save custom loadouts: {e}")
+    except Exception:
+        logger.exception(f"Custom loadout {op} '{name}' failed")
+        raise HTTPException(500, "Could not save custom loadouts; see the loadout-manager log")
     log_event("loadout", f"{actor} {op}d custom loadout '{name}'")
     logger.info(f"{actor} {op}d custom loadout '{name}'")
     return {"name": name, "profile": profile, "warnings": warnings}

@@ -33,8 +33,10 @@ services:
       retries: 3
       # crash recovery after an unclean stop can be slow; failures meanwhile do not count
       start_period: 120s
+    # Backend only (#68): authentik and authentik-worker reach it on ai-auth-backend,
+    # which has no route out. Caddy (on ai-auth) has no need to. Host tools use docker exec.
     networks:
-      - ai-auth
+      - ai-auth-backend
 
   # ── Redis for Authentik session/cache ───────────────────────────────────
   # Authentik 2025.10+ keeps cache, tasks and sessions in Postgres and no longer
@@ -67,8 +69,10 @@ services:
       retries: 3
       # loading the dataset at start can be slow; failures meanwhile do not count
       start_period: 30s
+    # Backend only (#68): authentik and authentik-worker reach it on ai-auth-backend,
+    # which has no route out. Caddy (on ai-auth) has no need to. Host tools use docker exec.
     networks:
-      - ai-auth
+      - ai-auth-backend
 
   # ── Authentik: Identity Provider with OAuth2/OIDC/LDAP ─────────────────
   authentik:
@@ -125,6 +129,7 @@ services:
       start_period: 60s
     networks:
       - ai-auth
+      - ai-auth-backend
 
   # ── Authentik worker (background tasks) ────────────────────────────────
   authentik-worker:
@@ -160,8 +165,15 @@ services:
         condition: service_healthy
     networks:
       - ai-auth
+      - ai-auth-backend
 
 networks:
   ai-auth:
     name: ai-auth
     driver: bridge
+  # Authentik's postgres and redis (#68). internal: no route out, and only the two
+  # Authentik services join it, so Caddy and the rest of ai-auth cannot reach them.
+  ai-auth-backend:
+    name: ai-auth-backend
+    driver: bridge
+    internal: true

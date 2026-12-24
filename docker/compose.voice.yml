@@ -15,7 +15,11 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # No cap_drop yet (#68): linuxserver images start the s6-overlay supervisor as
+    # root, which chowns /config and drops the app to abc (PUID/PGID, default 911)
+    # itself; Piper already runs as abc. Which capabilities s6 needs for that (CHOWN,
+    # SETUID/SETGID, DAC_OVERRIDE, KILL, ...) and whether linuxserver/piper supports
+    # `user:` (their non-root mode) has to be checked on the host first.
     expose:
       - "10200"
     volumes:
