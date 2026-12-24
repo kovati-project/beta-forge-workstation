@@ -54,3 +54,66 @@ jobs:
       - name: route tests
         run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py tests/test_caddy_langfuse_routes.py
         working-directory: loadout-manager
+
+  non-root:
+    # #68: compose runs Caddy as 10080 with no capabilities. Start it the way the host
+    # does (caddy-init-permissions first, over root-owned directories like the ones
+    # deploy-phase13.sh creates) with a minimal Caddyfile, and check that it binds
+    # 80/443, issues its `tls internal` certificate and writes its log as 10080.
+    name: caddy (non-root, as compose runs it)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: networks and root-owned state, like a host
+        run: |
+          set -eux
+          docker network create ai-auth
+          docker network create ai-workstation
+          docker network create --subnet 172.29.250.0/24 ai-loadout
+          sudo mkdir -p /data/caddy/certs /var/log/caddy
+          printf '%s\n' \
+            '{' \
+            '	default_sni localhost' \
+            '}' \
+            'http://:80 {' \
+            '	respond "plain ok"' \
+            '}' \
+            'https://localhost {' \
+            '	tls internal' \
+            '	respond "tls ok"' \
+            '	log {' \
+            '		output file /var/log/caddy/access.log' \
+            '	}' \
+            '}' | sudo tee /data/caddy/Caddyfile
+          sudo chmod 644 /data/caddy/Caddyfile
+      - name: compose up
+        run: |
+          set -eux
+          docker compose -f docker/compose.caddy.yml up -d
+          for i in $(seq 1 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' caddy)" = healthy ] && break
+            sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' caddy | grep -qx healthy
+      - name: runs as 10080 and serves 80/443
+        run: |
+          set -eux
+          docker exec caddy id -u | grep -qx 10080
+          # host-side owners of every process in the container (not just PID 1)
+          docker top caddy -o uid,cmd | tee top.txt
+          if awk 'NR > 1 && $1 != "10080"' top.txt | grep -q .; then exit 1; fi
+          curl -fsS http://127.0.0.1/ | grep -qx "plain ok"
+          curl -fsSk --resolve localhost:443:127.0.0.1 https://localhost/ | grep -qx "tls ok"
+          sudo test "$(sudo stat -c %u /var/log/caddy/access.log)" = 10080
+          sudo find /data/caddy/certs -name '*.crt' | grep -q .
+          test -z "$(sudo find /data/caddy/certs /var/log/caddy ! -user 10080)"
+          # Another up finds nothing to chown: the init's log gains no chown line.
+          before=$(docker logs caddy-init-permissions 2>&1 | grep -c chown || true)
+          docker compose -f docker/compose.caddy.yml up -d
+          after=$(docker logs caddy-init-permissions 2>&1 | grep -c chown || true)
+          test "$before" -ge 1 && test "$after" = "$before"
+      - name: logs on failure
+        if: failure()
+        run: |
+          docker logs caddy-init-permissions || true
+          docker logs caddy || true
