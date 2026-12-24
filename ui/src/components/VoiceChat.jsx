@@ -4,6 +4,7 @@
 
 import { useState, useEffect } from 'react';
 import { voiceAPI } from '../utils/voiceAPI';
+import { sttState } from '../utils/voiceStatus';
 import './VoiceChat.css';
 
 export function VoiceChat() {
@@ -126,13 +127,19 @@ export function VoiceChat() {
     setTranscript('');
   };
 
+  // Speech-to-text runs only in loadouts that include whisper (#250); not an error.
+  const stt = sttState(status);
+
   return (
     <div className="voice-chat-container">
       <div className="voice-header">
         <h2>Voice Chat</h2>
         <div className="voice-status">
-          <span className={`status-badge ${status?.whisper === 'ready' ? 'ready' : 'error'}`}>
-            STT: {status?.whisper === 'ready' ? 'Ready' : 'Offline'}
+          <span
+            className={`status-badge ${stt.state === 'ready' ? 'ready' : stt.state === 'unavailable' ? 'unavailable' : 'error'}`}
+            title={stt.reason || undefined}
+          >
+            STT: {stt.label}
           </span>
           <span className={`status-badge ${status?.piper === 'ready' ? 'ready' : 'error'}`}>
             TTS: {status?.piper === 'ready' ? 'Ready' : 'Offline'}
@@ -141,6 +148,11 @@ export function VoiceChat() {
       </div>
 
       {error && <div className="voice-error">{error}</div>}
+      {stt.state === 'unavailable' && (
+        <div className="voice-unavailable" role="status">
+          Speech-to-text is unavailable for the active loadout. {stt.reason}
+        </div>
+      )}
 
       <div className="voice-controls">
         <button

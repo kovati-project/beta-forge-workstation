@@ -3,7 +3,6 @@ import { useApp } from '../context/AppContext';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { Tag } from './Tag';
-import { WhisperNotice } from './WhisperNotice';
 import './ActiveLoadoutBanner.css';
 
 function formatTimeSince(timestamp) {
@@ -60,7 +59,6 @@ export function ActiveLoadoutBanner() {
           <div className="loadout-progress-bar">
             <div className="loadout-progress-fill"></div>
           </div>
-          <WhisperNotice />
         </div>
       </div>
     );
@@ -87,7 +85,6 @@ export function ActiveLoadoutBanner() {
             No active profile — select a loadout to begin
           </div>
           {lastError}
-          <WhisperNotice />
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
             Go to Loadout
           </Btn>
@@ -119,7 +116,6 @@ export function ActiveLoadoutBanner() {
 
         {lastError}
 
-        <WhisperNotice />
 
         <div className="loadout-banner-buttons">
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>

@@ -371,7 +371,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
-                      last_switched=None, running_services=[], last_error=None, whisper=None)
+                      last_switched=None, running_services=[], last_error=None)
     main._ws_clients.clear()
 
     docker = FakeDocker(main)
@@ -390,7 +390,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main._ws_clients.clear()
     NVML.reset()
     main.state.update(active_profile=None, switching=False,
-                      last_switched=None, running_services=[], last_error=None, whisper=None)
+                      last_switched=None, running_services=[], last_error=None)
 
 
 # ── api/* router harness ─────────────────────────────────────────────────────

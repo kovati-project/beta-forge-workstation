@@ -162,6 +162,13 @@ try {
         await page.click(shot.click).catch(() => problems.push(`could not click ${shot.click}`));
         await page.waitForTimeout(600);
       }
+      // steps: [{ click: selector } | { select: selector, value }], in order
+      for (const step of shot.steps || []) {
+        const target = step.click || step.select;
+        const act = step.click ? page.click(step.click) : page.selectOption(step.select, step.value);
+        await act.catch(() => problems.push(`could not ${step.click ? 'click' : 'select in'} ${target}`));
+        await page.waitForTimeout(400);
+      }
 
       // The shell scrolls inside .main-content: grow the viewport so the picture
       // shows the whole page, not the first screen.

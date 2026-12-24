@@ -95,7 +95,8 @@ def test_read_only_key_cannot_use_a_forged_admin_header(lm, enforce):
 
 def test_forward_auth_user_is_unaffected_by_scopes(lm, enforce):
     c = _client(lm, CADDY_IP)
-    assert c.post("/stop", headers={"X-Authentik-Username": "alice"}).status_code == 200
+    assert c.post("/stop", headers={"X-Authentik-Username": "alice",
+                                  "X-Authentik-Groups": "authentik Admins"}).status_code == 200
 
 
 def test_read_only_key_can_open_ws(lm, enforce):
