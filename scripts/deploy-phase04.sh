@@ -85,5 +85,5 @@ echo "      --local-dir /data/models/comfyui/checkpoints/flux1-dev --include '*.
 echo "    WARNING: FLUX.1-dev fills all 24GB of GPU0. Only use when LLM inference is idle."
 echo ""
 echo "  After downloading, install recommended custom nodes via ComfyUI Manager UI:"
-echo "    http://${WORKSTATION_HOST}:8188 → Manager → Install Missing Custom Nodes"
+echo "    https://comfyui.ai.local (or http://localhost:8188 on this machine) → Manager → Install Missing Custom Nodes"
 echo "    Recommended: Impact Pack, Efficiency Nodes, ControlNet Aux, WAS Node Suite"

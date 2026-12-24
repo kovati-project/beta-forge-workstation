@@ -13,7 +13,7 @@ services:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
     ports:
-      - "8188:8188"
+      - "127.0.0.1:8188:8188"
     volumes:
       - /data/models/comfyui/checkpoints:/opt/ComfyUI/models/checkpoints
       - /data/models/comfyui/loras:/opt/ComfyUI/models/loras
@@ -42,14 +42,14 @@ services:
   # Gated behind "studio" profile — not started by default.
   # Do NOT run simultaneously with ComfyUI on GPU0.
   invokeai:
-    image: ghcr.io/invoke-ai/invokeai:${INVOKEAI_TAG:-main-cuda@sha256:8e7dd5f9f526227c4601bce89aa40a66bf20783806841aeae1c826c067ea5526}
+    image: ghcr.io/invoke-ai/invokeai:${INVOKEAI_TAG:-v7.0.1-cuda@sha256:ac03022a5e72a8d0d8ac642d3bde7b59dd2829305c29f6fa42456c91e71baef4}
     container_name: invokeai
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - /data/models/invokeai:/invokeai/models
       - /data/outputs/invokeai:/invokeai/outputs
@@ -83,7 +83,7 @@ services:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
     ports:
-      - "8190:5000"
+      - "127.0.0.1:8190:5000"
     volumes:
       - /data/outputs/rembg:/app/output
     command: s --host 0.0.0.0 --port 5000

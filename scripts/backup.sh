@@ -30,6 +30,9 @@
 #                        MinIO sync or old-run pruning. Needs mode 'volumes'.
 #                        Used by scripts/tests/test-backup-restore-cycle.sh, which
 #                        must also set BACKUP_TEST_HOOK=brc-test (else exit 2).
+#   BACKUP_PROMETHEUS    archive the Prometheus TSDB volume (default: unset =
+#                        skip it; it is the bulk of every nightly backup and a
+#                        tar of a live TSDB is not crash-consistent)
 
 set -Eeuo pipefail
 
@@ -66,6 +69,10 @@ Usage: bash scripts/backup.sh [all|volumes|configs|models]   (default: all)
   volumes  Docker volumes, bind-mounted service data and Postgres dumps only
   configs  project configs, training configs, LoRA adapters, recent checkpoints
   models   vLLM model weights (large; never part of 'all')
+
+BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
+is the bulk of every nightly backup, and a tar of a live TSDB is not
+crash-consistent).
 
 Writes $BACKUP_ROOT/<YYYYmmdd-HHMMSS>/: one archive per source plus MANIFEST.txt.
 Exit: 0 ok, 1 something failed, 2 bad usage or missing prerequisite.
@@ -500,12 +507,23 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # to be restorable on its own.
         backup_volume "dify-db-data" "dify-db" optional
         backup_volume "dify-storage" "dify-storage" optional
+        # Installed plugins (model providers, tools; #244). Their records are in the
+        # dify_plugin database that the dump below covers (pg_dumpall).
+        backup_volume "dify-plugin-storage" "dify-plugin-storage" optional
         backup_postgres "postgres" "admin" "postgres-dump"
         backup_postgres "dify-db" "dify" "dify-db-dump"
         backup_postgres "authentik-postgres" "authentik" "authentik-db-dump"
 
-        # Observability data (can be regenerated but useful)
-        backup_volume "prometheus-data" "prometheus" optional
+        # Observability data (can be regenerated but useful). The Prometheus
+        # TSDB is skipped by default: it is the bulk of every nightly backup
+        # and a tar of a live TSDB is not crash-consistent. BACKUP_PROMETHEUS=1
+        # restores the old behaviour.
+        if [ "${BACKUP_PROMETHEUS:-}" = "1" ]; then
+            backup_volume "prometheus-data" "prometheus" optional
+        else
+            log_warn "Skipping the Prometheus TSDB (most of every nightly backup, and a tar of a live TSDB is not crash-consistent); set BACKUP_PROMETHEUS=1 to include it"
+            SKIPPED+=("SKIPPED prometheus: not archived by default (set BACKUP_PROMETHEUS=1)")
+        fi
         backup_volume "grafana-data" "grafana" optional
 
         # Vector DB (high value, slow to repopulate)

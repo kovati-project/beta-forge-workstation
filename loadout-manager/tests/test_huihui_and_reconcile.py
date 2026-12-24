@@ -25,7 +25,7 @@ def test_each_huihui_profile_starts_one_finetune_and_embeddings(lm, profile, ser
     assert r.status_code == 200, r.text
     (up,) = lm.docker.starts
     assert up.compose_files == ["compose.inference.yml"]
-    assert up.cmd[-2:] == [service, "vllm-embed"]
+    assert up.cmd[-3:] == [service, "vllm-embed", "whisper"]   # whisper: #250
     # The finetunes sit behind compose profile "huihui". Naming one on the
     # `up` command line activates it (checked on Adapress's Compose v5.2.0
     # with --dry-run), the same way vllm-pair-a/b are started.
@@ -59,7 +59,7 @@ def test_fp8_profile_starts_both_finetunes_and_embeddings(lm):
     assert r.status_code == 200, r.text
     (up,) = lm.docker.starts
     assert up.compose_files == ["compose.inference.yml"]
-    assert up.cmd[-3:] == ["vllm-huihui-coder-fp8", "vllm-huihui-fp8", "vllm-embed"]
+    assert up.cmd[-4:] == ["vllm-huihui-coder-fp8", "vllm-huihui-fp8", "vllm-embed", "whisper"]
     assert lm.state["active_profile"] == HUIHUI_FP8
 
 
@@ -234,3 +234,18 @@ def test_adopted_stack_is_not_refused_as_insufficient_vram(lm):
     # Restarting the adopted profile passes the VRAM gate.
     r = lm.activate("inference-4gpu")
     assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("with_whisper", [False, True])
+def test_reconcile_adopts_a_stack_whether_or_not_its_whisper_is_up(lm, with_whisper):
+    """#250: whisper is a loadout member that may be down (a stack started before
+    it joined the loadouts, or one stopped by hand); the stack is still adopted."""
+    _ps(lm, ["vllm-huihui-coder-fp8", "vllm-huihui-fp8", "vllm-embed"] + (["whisper"] if with_whisper else []))
+    lm.main.reconcile_state()
+    assert lm.state["active_profile"] == HUIHUI_FP8
+
+
+def test_a_lone_whisper_adopts_nothing(lm):
+    _ps(lm, ["whisper"])
+    lm.main.reconcile_state()
+    assert lm.state["active_profile"] is None
