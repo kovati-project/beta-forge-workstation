@@ -1,69 +1,92 @@
 /**
  * Step 2: Profile Selection
+ *
+ * The profile the user picks (not only the recommended one) is what the wizard
+ * stores and what Step 7 offers to start.
  */
 
 import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 
-export default function Step2Profile({ onComplete, onData, hardware }) {
+// Profiles in loadout-manager/profiles.yaml (there is no single-GPU LLM profile;
+// the old 'inference-small' card named one that does not exist).
+const PROFILES = [
+  { id: 'inference-pair-a', name: 'NVLink Pair A', desc: '32B-40B models, fast inference' },
+  { id: 'inference-pair-b', name: 'NVLink Pair B', desc: '32B-40B models, fast inference' },
+  { id: 'inference-4gpu', name: 'All 4 GPUs', desc: 'Tensor parallel 70B+ models' },
+  { id: 'dual-stack', name: 'Dual Stack', desc: 'Two simultaneous 32B models' },
+  { id: 'idle', name: 'Idle', desc: 'No model loaded; start one later from Loadout' },
+];
+
+export default function Step2Profile({ onComplete, onData, hardware, profile }) {
   const [loading, setLoading] = useState(true);
   const [recommended, setRecommended] = useState(null);
-  const [selected, setSelected] = useState(null);
+  // Coming back to this step keeps the earlier choice.
+  const [selected, setSelected] = useState(profile || null);
 
   useEffect(() => {
+    let cancelled = false;
     const recommend = async () => {
       try {
         const data = await setupAPI.recommendProfile(hardware);
+        if (cancelled) return;
         setRecommended(data.recommended);
-        setSelected(data.recommended);
-        onData({ profile: data.recommended });
+        setSelected((current) => current || data.recommended);
       } catch (err) {
         console.error('Profile recommendation failed:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     recommend();
-  }, [hardware, onData]);
+    return () => { cancelled = true; };
+  }, [hardware]);
 
-  const profiles = [
-    { id: 'inference-small', name: 'Single GPU', desc: '7B-13B models, lowest latency' },
-    { id: 'inference-pair-a', name: 'NVLink Pair A', desc: '32B-40B models, fast inference' },
-    { id: 'inference-pair-b', name: 'NVLink Pair B', desc: '32B-40B models, fast inference' },
-    { id: 'inference-4gpu', name: 'All 4 GPUs', desc: 'Tensor parallel 70B+ models' },
-    { id: 'dual-stack', name: 'Dual Stack', desc: 'Two simultaneous 32B models' },
-  ];
+  const next = () => {
+    onData({ profile: selected });
+    onComplete();
+  };
+
+  const gpus = hardware?.gpus?.length ?? 0;
 
   return (
     <div className="setup-step">
       <h2>Step 2: Recommended Profile</h2>
-      
+
       {loading ? (
         <p>Analyzing hardware...</p>
       ) : (
         <>
           <p className="step-description">
-            Based on your hardware ({hardware.total_vram_gb}GB VRAM, {hardware.gpus.length} GPU{hardware.gpus.length > 1 ? 's' : ''}),
-            we recommend:
+            {hardware
+              ? `Based on your hardware (${hardware.total_vram_gb}GB VRAM, ${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred profile. Pick the one to start with:`
+              : 'Pick the profile to start with:'}
           </p>
 
-          <div className="profiles-grid">
-            {profiles.map(p => (
-              <div
+          <div className="profiles-grid" role="radiogroup" aria-label="Profile">
+            {PROFILES.map(p => (
+              <label
                 key={p.id}
                 className={`profile-card ${p.id === recommended ? 'recommended' : ''} ${p.id === selected ? 'selected' : ''}`}
-                onClick={() => setSelected(p.id)}
               >
+                <input
+                  type="radio"
+                  name="setup-profile"
+                  value={p.id}
+                  checked={p.id === selected}
+                  onChange={() => setSelected(p.id)}
+                  aria-label={p.name}
+                />
                 {p.id === recommended && <span className="badge">★ Recommended</span>}
                 <h3>{p.name}</h3>
                 <p>{p.desc}</p>
-              </div>
+              </label>
             ))}
           </div>
 
           <div className="step-actions">
-            <button className="btn-primary" onClick={() => onComplete()}>
+            <button className="btn-primary" onClick={next} disabled={!selected}>
               Next: Secrets →
             </button>
           </div>

@@ -5,7 +5,9 @@
 import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 
-export default function Step3Secrets({ onComplete, onData }) {
+// The generated secrets live in this step's state only: they are not handed to the
+// wizard (which stored them in sessionStorage and spread them into steps 4-7).
+export default function Step3Secrets({ onComplete }) {
   const [loading, setLoading] = useState(true);
   const [secrets, setSecrets] = useState(null);
   const [checked, setChecked] = useState(false);
@@ -14,23 +16,24 @@ export default function Step3Secrets({ onComplete, onData }) {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
     const generate = async () => {
       setLoading(true);
       setError(null);
       try {
         const data = await setupAPI.generateSecrets();
-        setSecrets(data.secrets || {});
-        onData(data);
+        if (!cancelled) setSecrets(data.secrets || {});
       } catch (err) {
         console.error('Secret generation failed:', err);
-        setError(err.message || 'Secret generation failed');
+        if (!cancelled) setError(err.message || 'Secret generation failed');
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     generate();
-  }, [onData, attempt]);
+    return () => { cancelled = true; };
+  }, [attempt]);
 
   const downloadSecrets = () => {
     const content = Object.entries(secrets)
@@ -43,6 +46,7 @@ export default function Step3Secrets({ onComplete, onData }) {
     a.href = url;
     a.download = '.env.backup';
     a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
