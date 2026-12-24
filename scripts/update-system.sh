@@ -182,10 +182,16 @@ cmd_driver() {
     
     # Backup first
     log_step "Creating backup before driver update..."
-    bash "$REPO_ROOT/scripts/backup.sh" volumes &>/dev/null || {
-        log_error "Backup failed (aborting)"
+    # Output goes to a log, not /dev/null: on failure its tail says why (#291).
+    local backup_log
+    backup_log=$(mktemp "${TMPDIR:-/tmp}/update-system-backup.XXXXXX.log")
+    if ! bash "$REPO_ROOT/scripts/backup.sh" volumes > "$backup_log" 2>&1; then
+        log_error "Backup failed (aborting; nothing was stopped or installed). Last lines of its output:"
+        tail -n 20 "$backup_log" | sed 's/^/    /' >&2
+        log_error "Full log: $backup_log"
         return 1
-    }
+    fi
+    rm -f "$backup_log"
     
     # Stop GPU workloads. Everything that cannot be confirmed stopped is listed
     # in $not_stopped and decides whether the driver install goes ahead.
@@ -240,9 +246,9 @@ cmd_driver() {
         return 1
     }
     
-    log_step "Driver updated. System will reboot in 30 seconds..."
+    log_step "Driver updated. System will reboot in 30 seconds (Ctrl-C to cancel)..."
     log_step "After reboot, run: bash scripts/start-all.sh"
-    sleep 5
+    sleep 30
     
     sudo reboot
 }
@@ -371,8 +377,10 @@ cmd_model_add() {
 
     echo -e "${BLUE}=== Adding Model: $repo -> $VLLM_MODELS/$name ===${NC}"
     if ! command -v huggingface-cli &>/dev/null; then
-        log_step "Installing huggingface_hub..."
-        pip3 install -q huggingface_hub || { log_error "pip3 install huggingface_hub failed"; return 1; }
+        # A venv, not pip3 into the system Python (PEP 668 refuses that, #291).
+        # shellcheck source=lib/hf-hub.sh
+        source "$REPO_ROOT/scripts/lib/hf-hub.sh"
+        ensure_hf_hub || { log_error "could not set up huggingface_hub (see above)"; return 1; }
     fi
 
     log_step "Downloading $repo (this may take a while)..."

@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
 import './ConfigSection.css';
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
+  const { confirm } = useDialogs();
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
@@ -14,17 +16,14 @@ export function ConfigSection({ isAppliance }) {
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(null);
 
+  // Once, while `loading` is still its initial true.
   useEffect(() => {
-    loadConfig();
+    getConfig().then((data) => {
+      setEntries(data.config || []);
+      setLoadError(data.error || null);
+      setLoading(false);
+    });
   }, []);
-
-  async function loadConfig() {
-    setLoading(true);
-    const data = await getConfig();
-    setEntries(data.config || []);
-    setLoadError(data.error || null);
-    setLoading(false);
-  }
 
   function startEdit(entry) {
     setEditing(entry.key);
@@ -39,7 +38,23 @@ export function ConfigSection({ isAppliance }) {
     setShowValue(false);
   }
 
-  async function handleSave(key) {
+  // A sensitive value is never sent to the browser, so the draft starts empty:
+  // saving it as-is would write '' over the real secret (#288).
+  function canSave(entry) {
+    return !(entry.sensitive && draft.trim() === '');
+  }
+
+  async function handleSave(entry) {
+    const { key } = entry;
+    if (!canSave(entry)) return;
+    if (entry.affects?.length > 0
+        && !(await confirm({
+          title: `Save ${key}?`,
+          message: `This recreates ${entry.affects.join(', ')} if running; anything using them is interrupted.`,
+          confirmLabel: 'Save',
+        }))) {
+      return;
+    }
     setSaving(key);
     setError(null);
     try {
@@ -129,7 +144,7 @@ export function ConfigSection({ isAppliance }) {
                               placeholder={entry.sensitive ? 'Enter new value...' : 'Enter value...'}
                               autoFocus
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleSave(entry.key);
+                                if (e.key === 'Enter') handleSave(entry);
                                 if (e.key === 'Escape') cancelEdit();
                               }}
                             />
@@ -160,8 +175,9 @@ export function ConfigSection({ isAppliance }) {
                         <>
                           <button
                             className="save-btn"
-                            onClick={() => handleSave(entry.key)}
-                            disabled={isSaving}
+                            onClick={() => handleSave(entry)}
+                            disabled={isSaving || !canSave(entry)}
+                            title={canSave(entry) ? undefined : 'Type a new value first'}
                           >
                             {isSaving ? 'Saving...' : 'Save'}
                           </button>

@@ -82,6 +82,7 @@ mkdir -p "$STUB"
 #   STUB_FAIL_DOWN="f ..."  `docker compose -f <f> ... down` exits 1 for these
 #                           compose file basenames
 #   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
+#   STUB_PS="a b"           running containers (`docker ps --format '{{.Names}}'`)
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_DOCKER_LOG"
@@ -134,6 +135,7 @@ case "$1" in
       fi
     done
     exit 1 ;;
+  ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
   *) exit 0 ;;
 esac
 EOF
@@ -276,6 +278,7 @@ VLLM_TAG=v0.99.1
 LOADOUT_API_KEY=first
 LOADOUT_API_KEY=second
 WORKSTATION_HOST=kovati.test
+ALERTMANAGER_WEBHOOK_TOKEN=old-alertmanager-token
 '
 fresh_init_repo() {
     rm -rf "$REPO/docker/.env" "$REPO"/docker/.env.bak-* "$REPO/configs/authentik/.env" \
@@ -297,6 +300,7 @@ check "a repeated key keeps its last value, once"            bash -c '[ "$(grep 
 check "generated secrets really are new"                     bash -c '! grep -qx "WEBUI_SECRET_KEY=old-webui-secret" "$0" && ! grep -q "oldlangfusepassword" "$0"' "$REPO/docker/.env"
 check "blank GHCR answers keep the old GHCR credentials"     bash -c 'grep -qx "GHCR_USER=octo" "$0" && grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0"' "$REPO/docker/.env"
 check "WORKSTATION_HOST survives"                            grep -qx 'WORKSTATION_HOST=kovati.test' "$REPO/docker/.env"
+check "ALERTMANAGER_WEBHOOK_TOKEN is new and written once (#330)" bash -c '[ "$(grep -c "^ALERTMANAGER_WEBHOOK_TOKEN=" "$0")" = 1 ] && grep -Eq "^ALERTMANAGER_WEBHOOK_TOKEN=[0-9a-f]{32}$" "$0"' "$REPO/docker/.env"
 check "no key is written twice (GENERATED_KEYS is in step)"  bash -c '[ -z "$(grep -E "^[A-Za-z_][A-Za-z0-9_]*=" "$0" | cut -d= -f1 | sort | uniq -d)" ]' "$REPO/docker/.env"
 check "the new .env is mode 600"                             bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
 check "init.sql was rendered with the new passwords"         bash -c '! grep -q "@[A-Z0-9_]*_PASSWORD@" "$0"' "$REPO/configs/postgres/init.sql"
@@ -456,8 +460,8 @@ unit_ok() {
     want=$(echo "$COMPOSE_FILES" | sort)
     [ "$got" = "$want" ]
 }
-unit_tolerates_failure() { ! unit_stop_lines "$1" | grep -qv '^ExecStop=-'; }
-unit_no_merge() { ! unit_stop_lines "$1" | grep -E -q ' -f .* -f '; }
+unit_tolerates_failure() { ! grep -qv '^ExecStop=-' < <(unit_stop_lines "$1"); }
+unit_no_merge() { ! grep -E -q ' -f .* -f ' < <(unit_stop_lines "$1"); }
 unit_stop_timeout_ok() { local t; t=$(sed -n 's/^TimeoutStopSec=//p' "$1"); [ "${t:-0}" -ge 240 ]; }
 
 check "configs/systemd/ai-workstation.service: one down --profile '*' per stack" unit_ok "$REAL_ROOT/configs/systemd/ai-workstation.service"
@@ -521,6 +525,8 @@ check "never fails the caller (set -e safe)"                 rc_is 0
 # ══ deploy-phase13.sh ═════════════════════════════════════════════════════════
 echo "deploy-phase13.sh"
 printf 'X=1\n' > "$REPO/docker/.env"
+# The Authentik stack is up after `compose up` (phase 13 now fails when it is not, #291).
+export STUB_PS="authentik authentik-worker authentik-postgres authentik-redis"
 run_in "$WORK/elsewhere" '' deploy-phase13.sh
 check "runs from another cwd: exits 0"                       rc_is 0
 check "finds docker/.env from another cwd"                   out_has 'docker/.env present'
@@ -536,6 +542,12 @@ check "foreign running caddy: the refusal is shown"          err_has 'REFUSING t
 check "foreign running caddy: the phase says Caddy was not started" out_has 'Caddy not \(re\)started'
 check "foreign running caddy: caddy is not brought up"       bash -c '! grep -q "compose.caddy.yml up" "$STUB_DOCKER_LOG"'
 check "foreign running caddy: Authentik was already started" log_has 'compose.auth.yml up -d'
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_PS="authentik authentik-postgres authentik-redis"
+check "authentik-worker not running: the phase fails (#291)" rc_nonzero
+check "authentik-worker not running: it is named"            out_has 'authentik-worker not running'
+check "the ufw advice points at setup-ufw.sh (#291)"         bash -c '! grep -q "sudo ufw enable" "$0" && grep -q "setup-ufw.sh" "$0"' "$REPO/scripts/deploy-phase13.sh"
+check "PGDATA is not chmod-ed recursively (#291)"            bash -c '! grep -q "chmod -R 755 .*authentik" "$0"' "$REPO/scripts/deploy-phase13.sh"
+unset STUB_PS
 rm -f "$REPO/docker/.env"
 run_in "$WORK/elsewhere" '' deploy-phase13.sh
 check "missing docker/.env is reported from any cwd"         rc_nonzero

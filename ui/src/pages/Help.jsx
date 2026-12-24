@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import './Help.css';
 import { HelpNav } from '../components/help/HelpNav';
 import { HelpCommonTasks } from '../components/help/sections/HelpCommonTasks';
@@ -30,7 +30,12 @@ const sectionMap = {
 };
 
 export function Help() {
-  const [active, setActive] = useState('common-tasks');
+  // The section is in the URL (#/help?section=tools), so a section can be
+  // linked to, survives a reload, and Back returns to the previous one (#287).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requested = searchParams.get('section');
+  const active = requested && sectionMap[requested] ? requested : 'common-tasks';
+  const setActive = (id) => setSearchParams({ section: id });
 
   const renderSection = sectionMap[active];
 

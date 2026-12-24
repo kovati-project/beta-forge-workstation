@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getStackImages, updateAllServices, rollbackService } from '../utils/settingsAPI';
+import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
@@ -39,9 +39,9 @@ export function StackManagementSection({ isAppliance }) {
   const handleUpdateAll = async () => {
     if (updating) return;
     if (!(await confirm({
-      title: 'Update all services?',
-      message: 'Pulls the latest images and restarts all services. Brief downtime.',
-      confirmLabel: 'Update all',
+      title: 'Update images?',
+      message: IMAGE_UPDATE_CONFIRM,
+      confirmLabel: 'Update Images',
     }))) return;
 
     setUpdating(true);
@@ -134,7 +134,7 @@ export function StackManagementSection({ isAppliance }) {
         onClick={handleUpdateAll}
         disabled={updating}
       >
-        {updating ? '⟳ Updating all services...' : 'Update All Services'}
+        {updating ? '⟳ Updating images...' : 'Update Images'}
       </button>
 
       {updateLines.length > 0 && (
@@ -176,10 +176,10 @@ export function StackManagementSection({ isAppliance }) {
                       className="rollback-btn"
                       onClick={() => handleRollback(image.service)}
                       disabled={rollingBack.isBusy(image.service)}
-                      title="Rollback to previous digest"
+                      title="Roll back to the previous image"
                       aria-label={`Roll back ${image.service}`}
                     >
-                      {rollingBack.isBusy(image.service) ? '…' : 'RB'}
+                      {rollingBack.isBusy(image.service) ? 'Rolling back…' : 'Roll back'}
                     </button>
                   )}
                 </td>

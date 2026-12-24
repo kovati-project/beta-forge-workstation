@@ -209,7 +209,7 @@ export function MCPServersSection() {
                   />
                   <button
                     className={`toggle-btn ${isRunning ? 'active' : ''}`}
-                    onClick={() => handleToggle(server.name, svc?.status)}
+                    onClick={() => handleToggle(server.name, isRunning ? 'running' : 'stopped')}
                     disabled={toggling === server.name}
                     title={isRunning ? 'Stop' : 'Start'}
                     aria-label={`${server.name} running`}

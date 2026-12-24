@@ -8,6 +8,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
+COMFYUI_TIMEOUT="${PHASE04_COMFYUI_TIMEOUT:-300}"
 
 echo "=== Phase 04: Image Inference Deploy ==="
 echo ""
@@ -34,12 +37,11 @@ echo "[2/3] Starting ComfyUI and Rembg..."
 remove_orphan comfyui ai-studio
 remove_orphan rembg ai-studio
 docker compose -f "$REPO_ROOT/docker/compose.studio.yml" up -d comfyui rembg
-echo "  Waiting for ComfyUI startup (30s)..."
-sleep 30
-if curl -sf http://localhost:8188/system_stats &>/dev/null; then
+echo "  Waiting for ComfyUI (up to ${COMFYUI_TIMEOUT}s)..."
+if wait_for_url http://localhost:8188/system_stats "$COMFYUI_TIMEOUT" 5; then
     echo "  ✓ ComfyUI running"
 else
-    echo "  ✗ ComfyUI not responding — check: docker logs comfyui"
+    echo "  ✗ ComfyUI not responding after ${COMFYUI_TIMEOUT}s — check: docker logs comfyui"
     exit 1
 fi
 
@@ -52,9 +54,10 @@ else
         cd /opt/ComfyUI/custom_nodes && \
         git clone https://github.com/ltdrdata/ComfyUI-Manager && \
         pip install -q -r ComfyUI-Manager/requirements.txt
-    " && docker restart comfyui && sleep 20 \
+    " && docker restart comfyui \
+        && wait_for_url http://localhost:8188/system_stats "$COMFYUI_TIMEOUT" 5 \
         && echo "  ✓ ComfyUI Manager installed" \
-        || echo "  ✗ ComfyUI Manager install failed — check: docker logs comfyui"
+        || echo "  ✗ ComfyUI Manager install failed or ComfyUI did not come back — check: docker logs comfyui"
 fi
 
 echo ""

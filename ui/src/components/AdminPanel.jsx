@@ -211,15 +211,15 @@ export function AdminPanel() {
   const handleDeleteKey = async (name) => {
     if (deleting.isBusy(`key:${name}`)) return;
     if (!(await confirm({
-      title: `Delete API key "${name}"?`, message: 'Anything using this key loses access.',
-      confirmLabel: 'Delete', danger: true,
+      title: `Revoke API key "${name}"?`, message: 'Anything using it loses access.',
+      confirmLabel: 'Revoke', danger: true,
     }))) return;
     await deleting.run(`key:${name}`, async () => {
       try {
         await adminAPI.deleteKey(name);
         setApiKeys(prev => prev.filter(k => k.name !== name));
       } catch (err) {
-        setError(`Delete key failed: ${err.message}`);
+        setError(`Revoke key failed: ${err.message}`);
       }
     });
   };
@@ -464,9 +464,9 @@ export function AdminPanel() {
                   className="btn-danger-sm"
                   onClick={() => handleDeleteKey(k.name)}
                   disabled={deleting.isBusy(`key:${k.name}`)}
-                  aria-label={`Delete API key ${k.name}`}
+                  aria-label={`Revoke API key ${k.name}`}
                 >
-                  {deleting.isBusy(`key:${k.name}`) ? 'Deleting…' : 'Delete'}
+                  {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}
                 </button>
               </span>
             </div>

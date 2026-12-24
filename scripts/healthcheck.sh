@@ -55,7 +55,8 @@ check_service() {
     local expected_code=${3:-200}
     local method=${4:-GET}
 
-    local result=$(curl -sf -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
+    local result
+    result=$(curl -sf -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
     # Normalise a missing code (e.g. curl itself absent) to curl's own "no response" value
     result=${result:-000}
 
@@ -237,6 +238,13 @@ check_service "Authentik" "http://localhost:9080" "200|302"
 # A running container is not a serving database: ask Postgres itself.
 check_command "Authentik PostgreSQL (pg_isready)" "docker exec authentik-postgres pg_isready"
 check_command "Authentik Redis" "docker inspect -f '{{.State.Running}}' authentik-redis 2>/dev/null | grep -q true"
+# Caddy (HTTPS gateway, phase 13; optional): /.health answers without auth. -k: the
+# certificate comes from Caddy's internal CA, which this host need not trust (#291).
+if container_running caddy; then
+    check_command "Caddy (https://localhost/.health)" "curl -skf --max-time 5 -o /dev/null https://localhost:443/.health"
+else
+    echo -e "  ${YELLOW}◇${NC} Caddy (not running)"
+fi
 
 # 5. GPU Orchestration
 echo ""

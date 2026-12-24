@@ -27,17 +27,20 @@ export function APIKeysSection() {
   const nameId = useId();
   const scopeId = useId();
 
-  useEffect(() => {
-    loadKeys();
-  }, []);
-
-  const loadKeys = async () => {
-    setLoading(true);
-    const data = await getAPIKeys();
+  const showKeys = (data) => {
     setKeys(data.keys || []);
     setLoadError(data.error || null);
     setLoading(false);
   };
+
+  const loadKeys = async () => {
+    setLoading(true);
+    showKeys(await getAPIKeys());
+  };
+
+  useEffect(() => {
+    getAPIKeys().then(showKeys);
+  }, []);
 
   const handleCreateKey = async () => {
     if (!newKeyName.trim() || creatingRef.current) return;

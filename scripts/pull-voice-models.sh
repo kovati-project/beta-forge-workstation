@@ -43,13 +43,13 @@ echo "✓ Model directories ready"
 echo ""
 
 # ========== WHISPER STT MODEL ==========
-if ! python3 -c "import huggingface_hub" 2>/dev/null; then
-    echo "Installing huggingface_hub..."
-    pip3 install -q huggingface_hub
-fi
+# A venv when the system Python lacks it: pip3 into it fails on PEP 668 hosts (#291).
+# shellcheck source=lib/hf-hub.sh
+source "$REPO_ROOT/scripts/lib/hf-hub.sh"
+ensure_hf_hub || exit 1
 
 echo "Downloading Whisper model $WHISPER_MODEL into $WHISPER_HUB ..."
-HF_HUB_CACHE="$WHISPER_HUB" python3 - "$WHISPER_MODEL" <<'PY'
+HF_HUB_CACHE="$WHISPER_HUB" "$HF_PYTHON" - "$WHISPER_MODEL" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
 path = snapshot_download(repo_id=sys.argv[1])

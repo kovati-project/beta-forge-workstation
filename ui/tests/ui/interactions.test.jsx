@@ -5,7 +5,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeEventSource } from './setup.js';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import { confirmIfAsked, notices } from './dialogHelpers.jsx';
 
@@ -65,7 +65,7 @@ describe('Monitor tabs', () => {
 
 describe('alerts polling', () => {
   it('the page shares the app-wide poll: one /api/alerts request per 30 s interval', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    fakePollTimers();
     try {
       const api = createMockApi({});
       await renderPage('/monitor', { api });
@@ -504,8 +504,19 @@ describe('Log viewer', () => {
     await type(filter, 'step (1');
     expect(container.querySelector('.shell')).not.toBeNull();
     expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
-    await type(filter, 'step 1[0-9]');
+    await type(filter, '/step 1[0-9]/');
     expect(pageText(container)).toMatch(/Showing 10 of 20 lines/);
+  });
+
+  it('matches typed text literally; only /.../ is a regular expression (#287)', async () => {
+    const { container, filter } = await open();
+    // Not a regular expression unless written as one: no line contains "step 1[0-9]".
+    await type(filter, 'step 1[0-9]');
+    expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
+    // A catastrophic pattern is taken literally instead of running against every line.
+    await type(filter, '/(a+)+$/');
+    expect(container.querySelector('.shell')).not.toBeNull();
+    expect(pageText(container)).toMatch(/Showing 0 of 20 lines/);
   });
 
   it('shows log text as text, never as markup', async () => {
@@ -560,10 +571,10 @@ describe('Stack update', () => {
   it('lists the databases it did not recreate', async () => {
     const api = createMockApi();
     const { container } = await renderPage('/settings', { api });
-    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update All Services');
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update Images');
     await act(async () => { fireEvent.click(button); });
     await settle(api);
-    expect(await confirmIfAsked(api)).toBe('Update all services?');
+    expect(await confirmIfAsked(api)).toBe('Update images?');
     const banner = container.querySelector('.stack-section .warning-banner');
     expect(banner.textContent).toMatch(/manual update needed/i);
     expect(banner.textContent).toMatch(/postgres holds a database/);

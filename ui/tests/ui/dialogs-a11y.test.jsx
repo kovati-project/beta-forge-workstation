@@ -217,8 +217,8 @@ describe('Admin deletes', () => {
     const native = vi.spyOn(window, 'confirm');
     const { container, api } = await renderPage('/admin');
     await click(api, within(container).getByRole('button', { name: /^API Keys/ }));
-    await click(api, button(container, 'Delete API key legacy'));
-    await click(api, button(dialogNamed('Delete API key "legacy"?'), 'Delete'));
+    await click(api, button(container, 'Revoke API key legacy'));
+    await click(api, button(dialogNamed('Revoke API key "legacy"?'), 'Revoke'));
     expect(api.callsTo('/api/keys/legacy', 'DELETE')).toHaveLength(1);
     expect(native).not.toHaveBeenCalled();
   });
@@ -343,7 +343,8 @@ describe('Resources > Models', () => {
     const svc = restart.getAttribute('title').replace('Restart ', '');
     await click(api, restart);
     await click(api, button(dialogNamed(`Restart ${svc}?`), 'Restart'));
-    expect(notices()).toContain(`Restart of ${svc} failed: stop failed: service: belongs to another loadout`);
+    // #288 shows it next to the slots (role="alert"), where it stays.
+    expect(pageText(container)).toContain(`Restart of ${svc} failed: stop failed: service: belongs to another loadout`);
     expect(alert).not.toHaveBeenCalled();
   });
 

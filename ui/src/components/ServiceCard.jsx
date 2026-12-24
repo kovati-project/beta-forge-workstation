@@ -2,11 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
+import { statusColor, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
-import { createReplayFilter } from '../utils/logTail';
+import { appendLines, createReplayFilter } from '../utils/logTail';
 import { errorDetail } from '../utils/apiErrors';
 import './ServiceCard.css';
 
@@ -44,7 +45,7 @@ function ServiceCardExpanded({ service, serviceName }) {
         if (response.ok) {
           const data = await response.json();
           backfilled = data.logs || [];
-          if (!cancelled) setLogs(backfilled);
+          if (!cancelled) setLogs(appendLines([], backfilled, MAX_LOG_LINES));
         }
       } catch {
         if (!cancelled) setLogsError('Failed to load logs');
@@ -62,10 +63,8 @@ function ServiceCardExpanded({ service, serviceName }) {
 
       source.onmessage = (event) => {
         if (cancelled || isReplay(event.data)) return;
-        setLogs((prev) => {
-          const next = [...(prev || []), event.data];
-          return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;
-        });
+        // { seq, text } lines: each keeps its key as the window slides (#287).
+        setLogs((prev) => appendLines(prev || [], [event.data], MAX_LOG_LINES));
       };
 
       // The stream dies with the container. Fall back to the backfilled
@@ -182,9 +181,9 @@ function ServiceCardExpanded({ service, serviceName }) {
           <div className="logs-error">{logsError}</div>
         ) : logs && logs.length > 0 ? (
           <div className="logs-content">
-            {logs.map((line, idx) => (
-              <div key={idx} className="log-line">
-                {line}
+            {logs.map((line) => (
+              <div key={line.seq} className="log-line">
+                {line.text}
               </div>
             ))}
           </div>
@@ -201,7 +200,6 @@ function ServiceCardInner({
   service,
   onToggleService,
   isManaged,
-  onFocus,
 }) {
   // Opened from a Dashboard tile (#/tools?focus=<name>): this card starts
   // expanded and is scrolled into view. Under the HashRouter the query is part
@@ -215,13 +213,6 @@ function ServiceCardInner({
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
-
-  // Handle focus from dashboard click
-  useEffect(() => {
-    if (onFocus) {
-      onFocus(cardRef.current);
-    }
-  }, [onFocus]);
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
@@ -250,17 +241,6 @@ function ServiceCardInner({
     if (url) window.open(url, '_blank');
   };
 
-  const getStatusColor = (status) => {
-    if (status === 'running') return 'green';
-    if (status === 'starting' || status === 'degraded') return 'amber';
-    if (status === 'error' || status === 'stopped') return 'red';
-    return 'gray';
-  };
-
-  const getStatusLabel = (status) => {
-    return status.charAt(0).toUpperCase() + status.slice(1);
-  };
-
   return (
     <div
       className={`service-card ${expanded ? 'expanded' : ''} ${isManaged ? 'managed' : ''}`}
@@ -268,7 +248,7 @@ function ServiceCardInner({
       ref={cardRef}
     >
       <div className="service-card-row">
-        <DotStatus status={getStatusColor(service.status)} />
+        <DotStatus status={service.status} />
 
         <span className="service-name">{serviceName}</span>
 
@@ -286,8 +266,8 @@ function ServiceCardInner({
           </div>
         )}
 
-        <Tag variant={getStatusColor(service.status)}>
-          {getStatusLabel(service.status)}
+        <Tag variant={statusColor(service.status)}>
+          {statusLabel(service.status)}
         </Tag>
 
         {getServiceUrl(serviceName) && (
@@ -299,7 +279,7 @@ function ServiceCardInner({
         {isAlwaysOn ? (
           <span
             className="service-badge-system"
-            title="System service — managed independently of loadout profiles"
+            title="System service — managed independently of loadouts"
           >
             SYSTEM
           </span>
