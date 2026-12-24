@@ -325,4 +325,5 @@ echo "    2. Document exceptions (Docker socket, GPU access)"
 echo "    3. Ensure least-privilege principle applied"
 echo ""
 
-exit 0
+# Non-zero when any automated check failed, so deploy-all --validate and CI see it (#278).
+exit $(( FAILED > 0 ? 1 : 0 ))

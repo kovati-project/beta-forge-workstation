@@ -30,6 +30,11 @@ const SERVICE_CATEGORIES = {
   'loki': 'monitoring',
 };
 
+// Category display order: the order in which categories first appear above,
+// then anything not listed ("other").
+const CATEGORY_ORDER = [...new Set(Object.values(SERVICE_CATEGORIES)), 'other'];
+const categoryRank = (name) => CATEGORY_ORDER.indexOf(SERVICE_CATEGORIES[name] || 'other');
+
 function getServiceStatus(service) {
   if (!service || !service.status) return 'gray';
   if (service.status === 'running') return 'green';
@@ -46,21 +51,15 @@ export function ServiceHealthGrid() {
     
     const entries = Object.entries(state.services);
     
-    // Sort by category then name
-    return entries.sort(([nameA], [nameB]) => {
-      const catA = SERVICE_CATEGORIES[nameA] || 'other';
-      const catB = SERVICE_CATEGORIES[nameB] || 'other';
-      
-      if (catA !== catB) {
-        return Object.keys(SERVICE_CATEGORIES).indexOf(nameA) - 
-               Object.keys(SERVICE_CATEGORIES).indexOf(nameB);
-      }
-      return nameA.localeCompare(nameB);
-    });
+    // Sort by category, then name
+    return entries.sort(([nameA], [nameB]) =>
+      (categoryRank(nameA) - categoryRank(nameB)) || nameA.localeCompare(nameB));
   }, [state.services]);
 
+  // A router path, not a URL: under the HashRouter "/#/tools" was the path "/",
+  // which redirected straight back to the dashboard.
   const handleServiceClick = (serviceName) => {
-    navigate(`/#/tools?focus=${serviceName}`);
+    navigate(`/tools?focus=${encodeURIComponent(serviceName)}`);
   };
 
   return (
@@ -71,10 +70,12 @@ export function ServiceHealthGrid() {
         !state.servicesError && !state.servicesLoaded && <div className="service-grid-empty">Loading services…</div>
       ) : (
         orderedServices.map(([name, service]) => (
-          <div
+          <button
+            type="button"
             key={name}
             className="service-tile"
             onClick={() => handleServiceClick(name)}
+            aria-label={`${name}: ${service.status || 'unknown'}. Show in Tools`}
           >
             <div className="service-tile-header">
               <DotStatus status={getServiceStatus(service)} />
@@ -83,7 +84,7 @@ export function ServiceHealthGrid() {
             <div className="service-tile-port">
               {service.port ? `:${service.port}` : '—'}
             </div>
-          </div>
+          </button>
         ))
       )}
     </div>

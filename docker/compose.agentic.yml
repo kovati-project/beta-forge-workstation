@@ -4,7 +4,10 @@ services:
 
   # ── n8n: visual workflow automation ───────────────────────────────────────
   n8n:
-    image: n8nio/n8n:1.68.0
+    # Latest 1.x patch release (#271). 1.123.x is n8n's maintained 1.x line; each
+    # 1.123.N carries the security fixes backported from 2.x/3.x. Upgrading migrates
+    # the SQLite database in /data/n8n one way: back it up first (backup.sh does).
+    image: n8nio/n8n:1.123.112
     container_name: n8n
     restart: unless-stopped
     security_opt:
@@ -26,13 +29,18 @@ services:
       # Browser-facing URLs use WORKSTATION_HOST from docker/.env (#51)
       - WEBHOOK_URL=http://${WORKSTATION_HOST:-10.10.10.2}:5678/
       - DB_TYPE=sqlite
-      - EXECUTIONS_PROCESS=main
-      # LLM integration via OpenAI-compatible endpoint (vLLM, Qwen3.8-27B)
+      # Code node runs in a task runner (a child process in this container), not in
+      # the n8n main process. n8n deprecated running without runners and turns them
+      # on by default in 2.0.
+      - N8N_RUNNERS_ENABLED=true
+      # Git node: refuse bare repositories (the 2.0 default; several Git node RCE
+      # advisories). Set false only if a workflow really uses a bare repository.
+      - N8N_GIT_NODE_DISABLE_BARE_REPOS=true
+      # n8n's own AI features (assistant / AI builder). This does not point n8n at
+      # vLLM: workflows reach vLLM through an "OpenAI" credential whose Base URL is
+      # http://vllm-4gpu:8000/v1 (container name on the ai-workstation network) and
+      # whose API key is any non-empty string, used by the OpenAI Chat Model node.
       - N8N_AI_ENABLED=true
-      - N8N_AI_PROVIDER=openai
-      - N8N_AI_OPENAI_API_KEY=EMPTY
-      # Container-to-container: vllm-4gpu by name on the ai-workstation network
-      - N8N_AI_OPENAI_BASE_URL=http://vllm-4gpu:8000/v1
 
   # ── Dify: LLM app development platform ────────────────────────────────────
   # One-shot: the dify-api image and the plugin daemon run as a non-root user (uid
