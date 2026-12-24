@@ -87,7 +87,13 @@ These need the admin role on top of authentication: `/api/admin/*`,
   tools edit loadouts without a confirmation step),
 * (#216) `POST /activate/{profile}`, `POST /stop`, `POST /api/services/{name}/start|stop`
   and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
-  stopping a service and triggering a backup.
+  stopping a service and triggering a backup. The same applies to the Operations
+  page's routes for these, `POST /api/operations/backup` (the same backup run) and
+  `POST /api/operations/restart-service` (force-recreates a service),
+* (#302) `POST /api/training/start|stop|export`,
+  `POST /api/models/vllm/activate|download`, `POST /schedule` and
+  `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
+  large models and changing scheduled loadout switches.
 
 (The read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip
@@ -151,7 +157,6 @@ A key's `scope` is enforced. Create keys with `POST /api/keys` `{"name", "scope"
 |---|---|---|
 | none / `admin` | `admin` | full operator credential, every route |
 | `read-only` | `read-only` | GET/HEAD on non-admin routes only |
-| `all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a` | `read-only` | the labels the UI's API Keys page offers; they name an inference target, not a management right, so on the Loadout API they read only |
 
 A read-only key gets 403 on any POST/PUT/PATCH/DELETE and on every admin route,
 including admin GETs such as `/api/secrets` and `/api/keys` (so it cannot read
@@ -159,12 +164,21 @@ or mint credentials). It may open `/ws`. Unknown scope labels are refused with
 400 when creating a key (a typo must not become an admin key); a stored label
 the code does not know is treated as read-only.
 
+Retired labels (#214): `all-inference`, `vllm-4gpu`, `vllm-embed` and
+`vllm-pair-a` named an inference target but only ever meant read-only. A stored
+key with one is rewritten to `read-only` the next time the key store is read
+(same secret, same access; the old label is kept in the store file as
+`former_scope`). A create request that still sends one succeeds and returns a
+key with `scope: "read-only"`, and logs a warning, so existing scripts keep
+working. Update them to send `read-only`.
+
 Keys created before scopes were enforced have no scope and keep full access. The
 scope cannot be changed afterwards: revoke the key and create another. The first
 key from `bootstrap` has no scope (admin) unless `scope=` is given.
 
-Scopes do not restrict anything on the model servers (vLLM, Open WebUI); those
-do not read this key store.
+These keys are for the Loadout API only. Scopes do not restrict anything on the
+model servers (vLLM, Open WebUI); those do not read this key store, and vLLM
+takes no key at all.
 
 ### First key and lockout safety
 
