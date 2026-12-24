@@ -101,7 +101,7 @@ report_database() {
     cmd="docker compose --env-file docker/.env -f docker/$file up -d --no-deps $svc"
     # A database that waits for a one-shot <svc>-init-permissions (qdrant, #68) must be
     # recreated without --no-deps, so the init hands it its volume first.
-    if docker compose -f "$full" config --services 2>/dev/null | grep -qx -- "$svc-init-permissions"; then
+    if grep -qx -- "$svc-init-permissions" < <(docker compose -f "$full" config --services 2>/dev/null); then
         cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
     fi
     running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""

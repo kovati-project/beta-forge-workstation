@@ -1,11 +1,19 @@
 """#68: which services `up` may run without --no-deps (api/compose_deps.py)."""
 from pathlib import Path
 
+import importlib.util
+
 import pytest
 
-from api.compose_deps import deps_flag, init_dependencies
-
 DOCKER = Path(__file__).resolve().parents[2] / "docker"
+
+# Loaded from its file, not as api.compose_deps: importing the api package here, before
+# conftest's main_module fixture has stubbed pynvml and docker, breaks later tests.
+_spec = importlib.util.spec_from_file_location(
+    "compose_deps_under_test", Path(__file__).resolve().parents[1] / "api" / "compose_deps.py")
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+deps_flag, init_dependencies = _mod.deps_flag, _mod.init_dependencies
 
 
 @pytest.mark.parametrize("compose_file,service", [
