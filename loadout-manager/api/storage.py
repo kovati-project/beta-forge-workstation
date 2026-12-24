@@ -1,5 +1,6 @@
 """Storage and data management API endpoints."""
 
+import logging
 import os
 import shutil
 from datetime import datetime
@@ -13,6 +14,8 @@ except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 from .envfile import read_env
 from . import services as services_api
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -32,16 +35,33 @@ def _credential(env_key: str, dotenv_key: str, default: str = "") -> str:
 
 try:
     from minio import Minio
-    # Same credentials docker/compose.storage.yml gives the minio container.
-    minio_client = Minio(
-        MINIO_ENDPOINT,
-        access_key=os.getenv("MINIO_ACCESS_KEY", "admin"),
-        secret_key=_credential("MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD"),
-        secure=False
-    )
-except Exception as e:
+except ImportError as e:
     print(f"Warning: MinIO not available: {e}")
-    minio_client = None
+    Minio = None
+
+_minio_cache: Dict = {}
+
+
+def _minio():
+    """A MinIO client with the credentials docker/compose.storage.yml gives the
+    minio container, read now: rotating MINIO_ROOT_PASSWORD from the Secrets
+    page must not leave a client with the old password (every call failing,
+    buckets shown empty) until a restart (#285). One client per credential."""
+    if Minio is None:
+        return None
+    access = os.getenv("MINIO_ACCESS_KEY", "admin")
+    secret = _credential("MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD")
+    key = (MINIO_ENDPOINT, access, secret)
+    client = _minio_cache.get(key)
+    if client is None:
+        try:
+            client = Minio(MINIO_ENDPOINT, access_key=access, secret_key=secret, secure=False)
+        except Exception as e:
+            print(f"Warning: MinIO client could not be created: {e}")
+            return None
+        _minio_cache.clear()
+        _minio_cache[key] = client
+    return client
 
 try:
     import psutil
@@ -56,6 +76,9 @@ except ImportError:
     _have_psycopg2 = False
 
 import httpx
+from urllib.parse import quote
+
+from .vectors import _COLLECTION_RE as _QDRANT_COLLECTION_RE
 
 
 def _fmt(n: int) -> str:
@@ -142,6 +165,7 @@ def _mountpoint_for(path: str, partitions: List[Dict]) -> str:
 
 
 def _get_minio_collections(partitions: List[Dict]) -> List[Dict]:
+    minio_client = _minio()
     if not minio_client:
         return []
     try:
@@ -315,6 +339,7 @@ async def get_storage_detail(type: str, name: str) -> Dict:
     mp = _mountpoint_for(str(DATA_DIR), partitions)
 
     if type == "minio":
+        minio_client = _minio()
         if not minio_client:
             raise HTTPException(status_code=503, detail="MinIO unavailable")
         try:
@@ -335,12 +360,16 @@ async def get_storage_detail(type: str, name: str) -> Dict:
                 "meta": {"object_count": len(items)},
             }
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            logger.exception("MinIO error listing bucket %s", name)
+            raise HTTPException(status_code=500, detail="MinIO request failed")
 
     elif type == "qdrant":
+        # Same rule as api/vectors.py: the name goes into Qdrant's URL path.
+        if not _QDRANT_COLLECTION_RE.fullmatch(name):
+            raise HTTPException(status_code=400, detail=f"Invalid collection name: {name!r}")
         try:
             async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"{QDRANT_URL}/collections/{name}")
+                resp = await client.get(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
                 data = resp.json().get("result", {})
                 config = data.get("config", {}).get("params", {})
                 return {
@@ -358,7 +387,8 @@ async def get_storage_detail(type: str, name: str) -> Dict:
                     },
                 }
         except Exception as e:
-            raise HTTPException(status_code=503, detail=f"Qdrant unavailable: {e}")
+            logger.error("Qdrant unavailable for collection %s: %s", name, e)
+            raise HTTPException(status_code=503, detail="Qdrant unavailable")
 
     elif type == "postgres":
         if not _have_psycopg2:
@@ -392,7 +422,8 @@ async def get_storage_detail(type: str, name: str) -> Dict:
                 "meta": {"table_count": len(items)},
             }
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            logger.exception("Postgres error listing database %s", name)
+            raise HTTPException(status_code=500, detail="Postgres request failed")
 
     elif type == "filesystem":
         dir_path = _under_data(name)
@@ -434,6 +465,7 @@ async def get_storage_detail(type: str, name: str) -> Dict:
 @router.get("/storage/buckets")
 async def list_buckets() -> Dict:
     """List all MinIO buckets with sizes."""
+    minio_client = _minio()
     if not minio_client:
         return {"buckets": []}
     try:
@@ -453,7 +485,8 @@ async def list_buckets() -> Dict:
             })
         return {"buckets": result}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("MinIO error listing buckets")
+        raise HTTPException(status_code=500, detail="MinIO request failed")
 
 
 @router.get("/storage/list")

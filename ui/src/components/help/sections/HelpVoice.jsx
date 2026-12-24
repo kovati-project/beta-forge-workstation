@@ -15,11 +15,11 @@ export function HelpVoice() {
           <p>Both services must be running before the Voice page is functional:</p>
           <ul>
             <li><strong>Whisper STT</strong> (port 9099) — for speech-to-text transcription</li>
-            <li><strong>Piper TTS</strong> (port 5000) — for text-to-speech synthesis</li>
+            <li><strong>Piper TTS</strong> (port 5000, this machine only) — for text-to-speech synthesis</li>
           </ul>
-          <p>Go to <span className="help-code">/#/tools</span> → Voice I/O group and start both services if the status indicators on the Voice page show them as offline.</p>
+          <p>Go to <span className="help-code">/#/tools</span> → Voice I/O group and start Piper if its status indicator on the Voice page shows it as offline. Whisper cannot be started by hand: it comes with the loadout.</p>
           <div className="help-tip">
-            <strong>Tip:</strong> Whisper uses the GPU for inference. Ensure a loadout with at least one free GPU is active — Whisper runs on GPU 2 by default (<span className="help-code">WHISPER_GPU</span>), which has room under <span className="help-code">inference-4gpu</span> and the Huihui loadouts. When you switch to a loadout that leaves less room than whisper needs on that GPU (for example <span className="help-code">inference-pair-b</span>), the switch stops whisper for you and tells you; start it again from Services once you are on a loadout with room, or move it with <span className="help-code">WHISPER_GPU</span>.
+            <strong>Tip:</strong> Whisper uses GPU memory, so it is part of the loadouts: it runs on GPU 2 and starts and stops with a loadout switch. It is included in <span className="help-code">inference-4gpu</span>, <span className="help-code">inference-4gpu-large</span>, the Huihui bf16 loadouts and <span className="help-code">inference-huihui-fp8-dual</span>. In any other loadout (for example <span className="help-code">inference-pair-b</span>) the Voice page shows speech-to-text as "Not in this loadout"; switch to one of those to use it. Text-to-speech (Piper) runs on the CPU and is always available.
           </div>
         </div>
       </Panel>

@@ -2,8 +2,8 @@
 API key scopes are enforced (FR-02 follow-up, owner decision on #160).
 
 An ``admin`` key, and every legacy key without a scope, is a full operator
-credential. Any other scope (``read-only`` and the four inference labels the UI's
-API Keys page offers) may only read: it is refused on every write and on every
+credential. ``read-only`` (and any stored label retired by #214) may only read:
+it is refused on every write and on every
 admin route, with a 403 that says why. Enforcement also holds in appliance mode.
 """
 
@@ -12,8 +12,8 @@ import pytest
 from test_api_access import CADDY_IP, LAN_IP, _client, _make_key, access, enforce  # noqa: F401
 from test_api_secure_by_default import ADMIN_ONLY
 
-UI_SCOPES = ["all-inference", "vllm-4gpu", "vllm-embed", "vllm-pair-a"]
-READ_ONLY_SCOPES = ["read-only", *UI_SCOPES]
+RETIRED_SCOPES = ["all-inference", "vllm-4gpu", "vllm-embed", "vllm-pair-a"]
+READ_ONLY_SCOPES = ["read-only", *RETIRED_SCOPES]
 
 
 def _scoped_key(access, name, scope):
@@ -95,7 +95,8 @@ def test_read_only_key_cannot_use_a_forged_admin_header(lm, enforce):
 
 def test_forward_auth_user_is_unaffected_by_scopes(lm, enforce):
     c = _client(lm, CADDY_IP)
-    assert c.post("/stop", headers={"X-Authentik-Username": "alice"}).status_code == 200
+    assert c.post("/stop", headers={"X-Authentik-Username": "alice",
+                                  "X-Authentik-Groups": "authentik Admins"}).status_code == 200
 
 
 def test_read_only_key_can_open_ws(lm, enforce):
@@ -120,7 +121,7 @@ def test_list_shows_effective_access(lm, enforce):
     _scoped_key(enforce, "ro", "vllm-embed")
     keys = {k["name"]: k for k in _client(lm, LAN_IP).get("/api/keys", headers=full).json()["keys"]}
     assert keys["full"]["access"] == "admin" and keys["ro"]["access"] == "read-only"
-    assert keys["ro"]["scope"] == "vllm-embed"
+    assert keys["ro"]["scope"] == "read-only"
 
 
 def test_generated_read_only_key_is_read_only_end_to_end(lm, enforce):

@@ -1,0 +1,365 @@
+"""Hosted-model adapters for the loadout assistant: Anthropic (Messages API) and
+Amazon Bedrock (Converse API).
+
+The assistant's tool loop (api/assistant.py) keeps one canonical conversation in
+the OpenAI chat shape:
+
+    {"role": "system" | "user" | "assistant" | "tool", "content": str,
+     "tool_calls": [{"id", "type": "function", "function": {"name", "arguments": <JSON str>}}],
+     "tool_call_id": str}                       # on role "tool"
+
+and one canonical tool list ({"type": "function", "function": {name, description,
+parameters}}). An adapter here does exactly two things for its provider: translate
+that conversation and tool list into the provider's request, and translate the
+reply back into one canonical assistant message. The loop, the proposal/confirm
+flow and self-protection never see a provider-specific shape.
+
+Nothing here follows redirects, logs a request body, or puts a key into an error
+message. Errors are AssistantUnavailable (the caller maps it to HTTP 502).
+
+Bedrock endpoint: always https://bedrock-runtime.<region>.amazonaws.com, built
+from a region that matched REGION_RE. There is no way to give it a URL.
+Authentication is either a Bedrock API key (bearer token) or the standard AWS
+credential chain through boto3, signed with SigV4. boto3 is imported only when a
+Bedrock config using the credential chain is actually used.
+"""
+
+import asyncio
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
+
+import httpx
+
+ANTHROPIC_VERSION = "2023-06-01"
+ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com"
+MAX_TOKENS = 1500
+
+# us-east-1, eu-central-1, ap-southeast-2, us-gov-west-1, cn-north-1, il-central-1 ...
+REGION_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-[0-9]{1,2}$")
+# Foundation model IDs, inference-profile IDs and inference-profile/model ARNs.
+BEDROCK_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/-]{0,2047}$")
+
+
+class AssistantUnavailable(RuntimeError):
+    """The model server could not be reached or returned an unusable reply."""
+
+
+def redact(text: str, *secrets: Optional[str]) -> str:
+    """`text` with every non-empty secret replaced, for anything shown to a user."""
+    for s in secrets:
+        if s and len(s) >= 4:
+            text = text.replace(s, "***")
+    return text
+
+
+# A tool call cut off by the token limit has arguments that are not what the
+# model meant; running it, or telling the model its arguments were invalid, would
+# only mislead. Nothing has been done when this is raised.
+def _truncated() -> AssistantUnavailable:
+    return AssistantUnavailable(
+        "The model's reply hit the max_tokens limit in the middle of a tool call, so it "
+        "was not run. Ask again, or ask for a smaller change.")
+
+
+# ── Endpoints ────────────────────────────────────────────────────────────────
+
+def validate_region(region: Any) -> str:
+    if not isinstance(region, str) or not REGION_RE.fullmatch(region.strip()):
+        raise ValueError("region must be an AWS region name such as us-east-1 or eu-central-1")
+    return region.strip()
+
+
+def validate_bedrock_model(model: Any) -> str:
+    if not isinstance(model, str) or not BEDROCK_MODEL_RE.fullmatch(model.strip()):
+        raise ValueError("model must be a Bedrock model ID, inference profile ID or ARN "
+                         "(letters, digits and : . _ / - only)")
+    return model.strip()
+
+
+def bedrock_host(region: str) -> str:
+    region = validate_region(region)
+    suffix = "amazonaws.com.cn" if region.startswith("cn-") else "amazonaws.com"
+    return f"bedrock-runtime.{region}.{suffix}"
+
+
+def bedrock_url(region: str, model: str) -> str:
+    """The Converse URL. The model ID is one path segment (':' and '/' escaped)."""
+    return (f"https://{bedrock_host(region)}/model/"
+            f"{quote(validate_bedrock_model(model), safe='')}/converse")
+
+
+def anthropic_url(base_url: str, path: str) -> str:
+    base = base_url.rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    return f"{base}/v1/{path}"
+
+
+# ── Shared bits ──────────────────────────────────────────────────────────────
+
+def _parse_args(raw: Any) -> Dict:
+    try:
+        args = json.loads(raw or "{}") if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    return args if isinstance(args, dict) else {}
+
+
+def _is_error_result(content: Any) -> bool:
+    try:
+        body = json.loads(content) if isinstance(content, str) else None
+    except ValueError:
+        return False
+    return isinstance(body, dict) and "error" in body
+
+
+def _split_system(messages: List[Dict]) -> Tuple[str, List[Dict]]:
+    system = "\n\n".join(m.get("content") or "" for m in messages if m.get("role") == "system")
+    return system, [m for m in messages if m.get("role") != "system"]
+
+
+def _canonical(text: str, calls: List[Dict]) -> Dict:
+    msg: Dict[str, Any] = {"role": "assistant", "content": text}
+    if calls:
+        msg["tool_calls"] = calls
+    return msg
+
+
+def _call(i: int, call_id: Any, name: Any, args: Any) -> Dict:
+    return {"id": call_id or f"call_{i}", "type": "function",
+            "function": {"name": name or "", "arguments": json.dumps(args if isinstance(args, dict) else {})}}
+
+
+async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: float,
+                *secrets: Optional[str]) -> Dict:
+    """POST and return the JSON body of a 200; anything else is AssistantUnavailable.
+    Redirects are not followed."""
+    host = httpx.URL(url).host
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.post(url, headers=headers, content=payload)
+    except httpx.HTTPError as e:
+        raise AssistantUnavailable(redact(f"{host} unreachable: {type(e).__name__}: {e}", *secrets))
+    if r.status_code != 200:
+        raise AssistantUnavailable(redact(_error_text(r, host), *secrets))
+    try:
+        body = r.json()
+    except ValueError:
+        raise AssistantUnavailable(f"{host} returned a reply that is not JSON")
+    if not isinstance(body, dict):
+        raise AssistantUnavailable(f"{host} returned an unexpected body")
+    return body
+
+
+def _error_text(r: httpx.Response, host: str) -> str:
+    detail = ""
+    try:
+        body = r.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            detail = (err.get("message") if isinstance(err, dict) else err) or body.get("message") or ""
+    except ValueError:
+        pass
+    detail = str(detail or r.text)[:300]
+    hint = ""
+    if r.status_code in (401, 403):
+        hint = " (the key or credentials were refused)"
+    return f"{host} returned HTTP {r.status_code}{hint}: {detail}"
+
+
+# ── Anthropic: Messages API ──────────────────────────────────────────────────
+
+def anthropic_headers(cfg: Dict) -> Dict[str, str]:
+    return {"content-type": "application/json", "anthropic-version": ANTHROPIC_VERSION,
+            "x-api-key": cfg.get("api_key") or ""}
+
+
+def to_anthropic(messages: List[Dict], tools: List[Dict]) -> Dict:
+    """{system, messages, tools} for POST /v1/messages (model and limits added by the caller)."""
+    system, rest = _split_system(messages)
+    out: List[Dict] = []
+    for m in rest:
+        role = m.get("role")
+        if role == "tool":
+            block: Dict[str, Any] = {"type": "tool_result", "tool_use_id": m.get("tool_call_id", ""),
+                                     "content": m.get("content") or ""}
+            if _is_error_result(m.get("content")):
+                block["is_error"] = True
+            prev = out[-1] if out else None
+            if prev and prev["role"] == "user" and isinstance(prev["content"], list) \
+                    and all(b.get("type") == "tool_result" for b in prev["content"]):
+                prev["content"].append(block)       # all results of one turn go in one message
+            else:
+                out.append({"role": "user", "content": [block]})
+        elif role == "assistant":
+            blocks: List[Dict] = []
+            if (m.get("content") or "").strip():
+                blocks.append({"type": "text", "text": m["content"]})
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                blocks.append({"type": "tool_use", "id": tc.get("id", ""), "name": fn.get("name", ""),
+                               "input": _parse_args(fn.get("arguments"))})
+            if blocks:
+                out.append({"role": "assistant", "content": blocks})
+        elif role == "user":
+            out.append({"role": "user", "content": m.get("content") or ""})
+    body: Dict[str, Any] = {"messages": out}
+    if system:
+        body["system"] = system
+    if tools:
+        body["tools"] = [{"name": t["function"]["name"],
+                          "description": t["function"].get("description", ""),
+                          "input_schema": t["function"].get("parameters")
+                          or {"type": "object", "properties": {}}} for t in tools]
+    return body
+
+
+def from_anthropic(body: Dict) -> Dict:
+    content = body.get("content")
+    if not isinstance(content, list):
+        raise AssistantUnavailable("messages returned an unexpected body")
+    text, calls = [], []
+    for b in content:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "text" and b.get("text"):
+            text.append(b["text"])
+        elif b.get("type") == "tool_use":
+            calls.append(_call(len(calls), b.get("id"), b.get("name"), b.get("input")))
+    if calls and body.get("stop_reason") == "max_tokens":
+        raise _truncated()
+    return _canonical("\n".join(text), calls)
+
+
+async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
+    payload = {"model": cfg["model"], "max_tokens": MAX_TOKENS, **to_anthropic(messages, tools)}
+    body = await _post(anthropic_url(cfg["base_url"], "messages"), anthropic_headers(cfg),
+                       json.dumps(payload).encode(), cfg.get("timeout_s", 120), cfg.get("api_key"))
+    return from_anthropic(body)
+
+
+async def anthropic_list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
+    url = anthropic_url(cfg["base_url"], "models") + "?limit=100"
+    host = httpx.URL(url).host
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.get(url, headers=anthropic_headers(cfg))
+    except httpx.HTTPError as e:
+        raise AssistantUnavailable(redact(f"{host} unreachable: {type(e).__name__}: {e}",
+                                          cfg.get("api_key")))
+    if r.status_code != 200:
+        raise AssistantUnavailable(redact(_error_text(r, host), cfg.get("api_key")))
+    try:
+        return [m["id"] for m in r.json().get("data", []) if m.get("id")]
+    except Exception:
+        raise AssistantUnavailable(f"{host} returned an unexpected body")
+
+
+# ── Bedrock: Converse API ────────────────────────────────────────────────────
+
+def to_converse(messages: List[Dict], tools: List[Dict]) -> Dict:
+    system, rest = _split_system(messages)
+    out: List[Dict] = []
+    for m in rest:
+        role = m.get("role")
+        if role == "tool":
+            block = {"toolResult": {"toolUseId": m.get("tool_call_id", ""),
+                                    "content": [{"text": m.get("content") or "(empty)"}]}}
+            if _is_error_result(m.get("content")):
+                block["toolResult"]["status"] = "error"
+            prev = out[-1] if out else None
+            if prev and prev["role"] == "user" and all("toolResult" in b for b in prev["content"]):
+                prev["content"].append(block)
+            else:
+                out.append({"role": "user", "content": [block]})
+        elif role == "assistant":
+            blocks: List[Dict] = []
+            if (m.get("content") or "").strip():
+                blocks.append({"text": m["content"]})
+            for tc in m.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                blocks.append({"toolUse": {"toolUseId": tc.get("id", ""), "name": fn.get("name", ""),
+                                           "input": _parse_args(fn.get("arguments"))}})
+            if blocks:
+                out.append({"role": "assistant", "content": blocks})
+        elif role == "user":
+            out.append({"role": "user", "content": [{"text": m.get("content") or ""}]})
+    body: Dict[str, Any] = {"messages": out, "inferenceConfig": {"maxTokens": MAX_TOKENS}}
+    if system:
+        body["system"] = [{"text": system}]
+    if tools:
+        body["toolConfig"] = {"tools": [
+            {"toolSpec": {"name": t["function"]["name"],
+                          "description": t["function"].get("description", ""),
+                          "inputSchema": {"json": t["function"].get("parameters")
+                                          or {"type": "object", "properties": {}}}}}
+            for t in tools]}
+    return body
+
+
+def from_converse(body: Dict) -> Dict:
+    content = ((body.get("output") or {}).get("message") or {}).get("content")
+    if not isinstance(content, list):
+        raise AssistantUnavailable("converse returned an unexpected body")
+    text, calls = [], []
+    for b in content:
+        if not isinstance(b, dict):
+            continue
+        if b.get("text"):
+            text.append(b["text"])
+        elif isinstance(b.get("toolUse"), dict):
+            tu = b["toolUse"]
+            calls.append(_call(len(calls), tu.get("toolUseId"), tu.get("name"), tu.get("input")))
+    if calls and body.get("stopReason") == "max_tokens":
+        raise _truncated()
+    return _canonical("\n".join(text), calls)
+
+
+def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:
+    """Headers (incl. Authorization) for a SigV4-signed Converse POST, from the
+    standard AWS credential chain. Blocking: the chain can call the instance
+    metadata service, so callers use a thread."""
+    try:
+        import boto3
+        from botocore.auth import SigV4Auth
+        from botocore.awsrequest import AWSRequest
+    except ImportError:
+        raise AssistantUnavailable(
+            "boto3 is not installed in the loadout-manager image, so the AWS credential "
+            "chain is unavailable. Install boto3, or use a Bedrock API key instead.")
+    try:
+        creds = boto3.Session().get_credentials()
+        frozen = creds.get_frozen_credentials() if creds is not None else None
+    except Exception as e:
+        raise AssistantUnavailable(f"AWS credentials could not be loaded: {type(e).__name__}: {e}")
+    if frozen is None:
+        raise AssistantUnavailable(
+            "No AWS credentials found (environment variables, ~/.aws, or an instance role). "
+            "Provide them to the loadout-manager container, or use a Bedrock API key.")
+    req = AWSRequest(method="POST", url=url, data=payload,
+                     headers={"Content-Type": "application/json"})
+    SigV4Auth(frozen, "bedrock", region).add_auth(req)
+    return {k: str(v) for k, v in req.headers.items()}
+
+
+async def bedrock_headers(cfg: Dict, url: str, payload: bytes) -> Dict[str, str]:
+    if cfg.get("auth") == "api_key":
+        if not cfg.get("api_key"):
+            raise AssistantUnavailable("No Bedrock API key is set for this config.")
+        return {"Content-Type": "application/json", "Authorization": f"Bearer {cfg['api_key']}"}
+    return await asyncio.to_thread(_sigv4_headers, url, cfg["region"], payload)
+
+
+async def bedrock_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
+    if not cfg.get("model"):
+        raise AssistantUnavailable("Set a Bedrock model or inference profile ID for this config.")
+    try:
+        url = bedrock_url(cfg.get("region"), cfg["model"])
+    except ValueError as e:
+        raise AssistantUnavailable(str(e))
+    payload = json.dumps(to_converse(messages, tools)).encode()
+    headers = await bedrock_headers(cfg, url, payload)
+    body = await _post(url, headers, payload, cfg.get("timeout_s", 120), cfg.get("api_key"))
+    return from_converse(body)

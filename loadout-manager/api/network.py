@@ -1,5 +1,6 @@
 """Network configuration API endpoints."""
 
+import logging
 import asyncio
 import ipaddress
 import json
@@ -8,6 +9,8 @@ import socket
 from typing import Dict, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 try:
     from config import APPLIANCE_MODE
@@ -251,7 +254,8 @@ async def update_network_config(
     try:
         set_env_values(secrets_api.ENV_FILE, {"JUMPBOX_IP": ip})
     except OSError as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save JUMPBOX_IP to docker/.env: {e}")
+        logger.exception("Failed to save JUMPBOX_IP to docker/.env")
+        raise HTTPException(status_code=500, detail="Failed to save JUMPBOX_IP to docker/.env; see the loadout-manager log")
 
     return {
         "status": "saved",

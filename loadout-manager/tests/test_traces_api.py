@@ -68,7 +68,6 @@ def test_langfuse_unreachable_is_unavailable_with_reason(api, lf):
     body = r.json()
     assert body["available"] is False
     assert "unreachable" in body["reason"]
-    assert "http://langfuse.test:3000" in body["reason"]
 
 
 def test_langfuse_401_is_unavailable_not_a_bare_401(api, lf):

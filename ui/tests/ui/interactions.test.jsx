@@ -191,7 +191,6 @@ describe('API key creation', () => {
   it.each([
     ['read-only', 'read-only'],
     ['admin', 'admin'],
-    ['vllm-embed', 'vllm-embed'],
   ])('sends the chosen scope (%s) with the name', async (_label, scope) => {
     const { container, api } = await openDialog();
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'ci-bot');
@@ -203,12 +202,18 @@ describe('API key creation', () => {
     expect(api.callsTo('/api/keys', 'GET')).toHaveLength(2);
   });
 
-  it('defaults to the narrow "all-inference" scope, never to admin', async () => {
+  it('offers only admin and read-only', async () => {
+    const { container } = await openDialog();
+    const options = within(container).getAllByRole('option').map((o) => o.value);
+    expect(options).toEqual(['admin', 'read-only']);
+  });
+
+  it('defaults to read-only, never to admin', async () => {
     const { container, api } = await openDialog();
-    expect(within(container).getByRole('combobox').value).toBe('all-inference');
+    expect(within(container).getByRole('combobox').value).toBe('read-only');
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'bot');
     await click(api, button(container, 'Generate Key'));
-    expect(generated(api)).toEqual([{ name: 'bot', scope: 'all-inference' }]);
+    expect(generated(api)).toEqual([{ name: 'bot', scope: 'read-only' }]);
   });
 
   it('will not generate a key without a name', async () => {
@@ -524,5 +529,24 @@ describe('Log viewer', () => {
     expect(pageText(container)).toMatch(/Unavailable: axolotl logs/);
     expect(pageText(container)).toMatch(/Container axolotl not found/);
     expect(FakeEventSource.instances).toHaveLength(0);
+  });
+});
+
+describe('Voice', () => {
+  it('shows speech-to-text as unavailable, not as an error, when the loadout has no whisper (#250)', async () => {
+    const reason = "unavailable: not in the active loadout ('inference-pair-b'); switch to one that includes it: inference-4gpu";
+    const { container } = await renderPage('/voice', {
+      overrides: {
+        'GET /api/voice/status': () => ({ whisper: 'unavailable', whisper_reason: reason, piper: 'ready' }),
+      },
+    });
+    const text = pageText(container);
+    expect(text).toMatch(/STT: Not in this loadout/);
+    expect(text).toMatch(/TTS: Ready/);
+    expect(text).toMatch(/Speech-to-text is unavailable for the active loadout/);
+    expect(text).toContain(reason);
+    expect(text).not.toMatch(/Voice init failed/);
+    expect(container.querySelector('.status-badge.unavailable')).not.toBeNull();
+    expect(button(container, /Start/).disabled).toBe(true);
   });
 });

@@ -6,10 +6,13 @@ Endpoints for Authentik integration and admin operations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Dict, List, Optional
+import logging
 import asyncio
 import httpx
 import os
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from . import access
 from .envfile import read_env
@@ -176,10 +179,11 @@ async def get_admin_status():
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{AUTHENTIK_URL}/-/health/live/")
     except Exception as e:
+        logger.error("Authentik health check failed: %s", e or type(e).__name__)
         raise HTTPException(status_code=503, detail={
             "authentik": "unreachable",
             "url": AUTHENTIK_URL,
-            "message": f"Authentik is unreachable: {e or type(e).__name__}",
+            "message": "Authentik is unreachable",
         })
     if resp.status_code != 204:
         raise HTTPException(status_code=503, detail={
@@ -209,7 +213,8 @@ async def list_groups():
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Group listing error: {e}")
+        logger.exception("Authentik group listing failed")
+        raise HTTPException(status_code=500, detail="Group listing failed; see the loadout-manager log")
 
 
 @router.get("/admin/users")
@@ -233,7 +238,8 @@ async def list_users():
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"User listing error: {e}")
+        logger.exception("Authentik user listing failed")
+        raise HTTPException(status_code=500, detail="User listing failed; see the loadout-manager log")
 
 
 @router.get("/admin/users/{user_id}")
@@ -246,7 +252,8 @@ async def get_user(user_id: int):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Get user error: {e}")
+        logger.exception("Authentik get user %s failed", user_id)
+        raise HTTPException(status_code=500, detail="Could not read the user; see the loadout-manager log")
 
 
 @router.post("/admin/users")
@@ -296,7 +303,8 @@ async def create_user(payload: UserCreate):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Create user error: {e}")
+        logger.exception("Authentik create user failed")
+        raise HTTPException(status_code=500, detail="Could not create the user; see the loadout-manager log")
 
 
 @router.patch("/admin/users/{user_id}")
@@ -335,7 +343,8 @@ async def update_user(user_id: int, payload: UserUpdate):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Update user error: {e}")
+        logger.exception("Authentik update user %s failed", user_id)
+        raise HTTPException(status_code=500, detail="Could not update the user; see the loadout-manager log")
 
 
 @router.delete("/admin/users/{user_id}")
@@ -353,7 +362,8 @@ async def delete_user(user_id: int):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Delete user error: {e}")
+        logger.exception("Authentik delete user %s failed", user_id)
+        raise HTTPException(status_code=500, detail="Could not delete the user; see the loadout-manager log")
 
 # ── Read-only Authentik views: real data, or {"available": false, "reason": ...} ──
 #
@@ -415,8 +425,8 @@ async def list_oauth2_apps():
     except AuthentikError as e:
         return _unavailable(str(e), applications=[], count=0)
     except Exception as e:
-        return _unavailable(f"Authentik is unreachable: {e or type(e).__name__}",
-                            applications=[], count=0)
+        logger.error("Authentik is unreachable: %s", e or type(e).__name__)
+        return _unavailable("Authentik is unreachable", applications=[], count=0)
 
     apps = [{
         "name": p.get("assigned_application_name") or p.get("name"),
@@ -496,7 +506,8 @@ async def get_auth_logs(limit: int = 50):
     except AuthentikError as e:
         return _unavailable(str(e), logs=[], total=0)
     except Exception as e:
-        return _unavailable(f"Authentik is unreachable: {e or type(e).__name__}", logs=[], total=0)
+        logger.error("Authentik is unreachable: %s", e or type(e).__name__)
+        return _unavailable("Authentik is unreachable", logs=[], total=0)
 
     events = sorted((e for results, _ in pages for e in results),
                     key=lambda e: e.get("created") or "", reverse=True)[:limit]

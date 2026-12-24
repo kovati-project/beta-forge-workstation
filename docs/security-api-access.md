@@ -73,11 +73,20 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * `DELETE /api/vectors/collections/{name}` (drops a Qdrant collection and its points),
 * `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
   today, gated before they are wired to Authentik),
-* every write under `/loadouts` (custom loadouts) and `/api/assistant` (backend
-  URL and key, probing URLs, and chat, whose tools edit loadouts without a
-  confirmation step).
+* every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
+  configs and their keys, activating a config, probing URLs, and chat, whose
+  tools edit loadouts without a confirmation step),
+* (#216) `POST /activate/{profile}`, `POST /stop`, `POST /api/services/{name}/start|stop`
+  and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
+  stopping a service and triggering a backup. The same applies to the Operations
+  page's routes for these, `POST /api/operations/backup` (the same backup run) and
+  `POST /api/operations/restart-service` (force-recreates a service),
+* (#302) `POST /api/training/start|stop|export`,
+  `POST /api/models/vllm/activate|download`, `POST /schedule` and
+  `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
+  large models and changing scheduled loadout switches.
 
-(`POST /api/backup/run` and the read-only backup/stack/setup GETs stay ordinary.)
+(The read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
@@ -86,14 +95,14 @@ authentication for every `/api/setup` path there.
 * An Authentik user is admin when `X-Authentik-Groups` (group names joined with
   `|`) contains `LOADOUT_ADMIN_GROUP`, default `authentik Admins`, Authentik's
   built-in administrators group. Match is exact.
-* Other signed-in users keep everything else (switching profiles, reading
+* Other signed-in users keep everything else (reading
   storage, ...) and get 403 on the routes above.
 
 `/api/keys*` and `/api/config*` are in the admin set because a non-admin who
 could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
 otherwise escalate.
 
-### Assistant backend URL (`/api/assistant/test`, `PUT /api/assistant/config`)
+### Assistant backend URL (`/api/assistant/test`, `PUT /api/assistant/config`, `/api/assistant/configs`)
 
 `POST /api/assistant/test` sends one `GET <base_url>/models` from inside the
 loadout-manager container and returns the status or the error text. With
@@ -113,7 +122,15 @@ and a URL the test refuses cannot be saved either:
   stay allowed: a model server is normally on this machine (`localhost`,
   `host.docker.internal`, a managed container) or the LAN;
 * redirects are not followed;
-* the stored API key is only sent to the stored URL (#140).
+* the stored API key is only sent to the endpoint it was saved for (#140): a
+  changed base URL, region, provider or Bedrock authentication drops it unless
+  the same request brings a new one, and a test of an edited form uses the stored
+  key only while the endpoint is unchanged;
+* the same rules apply to every saved config (`/api/assistant/configs*`) and to
+  the Anthropic provider's base URL, which must also be `https` unless the host
+  is local, on the LAN or a single-label container name (the key travels in the
+  request). The Bedrock endpoint is never a URL: it is derived from a region that
+  matches `^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$` as `bedrock-runtime.<region>.amazonaws.com`.
 
 What this does not do: it is not an allowlist, so with enforcement off the probe
 can still tell whether a LAN host/port answers (open vs refused vs timeout).
@@ -131,7 +148,6 @@ A key's `scope` is enforced. Create keys with `POST /api/keys` `{"name", "scope"
 |---|---|---|
 | none / `admin` | `admin` | full operator credential, every route |
 | `read-only` | `read-only` | GET/HEAD on non-admin routes only |
-| `all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a` | `read-only` | the labels the UI's API Keys page offers; they name an inference target, not a management right, so on the Loadout API they read only |
 
 A read-only key gets 403 on any POST/PUT/PATCH/DELETE and on every admin route,
 including admin GETs such as `/api/secrets` and `/api/keys` (so it cannot read
@@ -139,12 +155,21 @@ or mint credentials). It may open `/ws`. Unknown scope labels are refused with
 400 when creating a key (a typo must not become an admin key); a stored label
 the code does not know is treated as read-only.
 
+Retired labels (#214): `all-inference`, `vllm-4gpu`, `vllm-embed` and
+`vllm-pair-a` named an inference target but only ever meant read-only. A stored
+key with one is rewritten to `read-only` the next time the key store is read
+(same secret, same access; the old label is kept in the store file as
+`former_scope`). A create request that still sends one succeeds and returns a
+key with `scope: "read-only"`, and logs a warning, so existing scripts keep
+working. Update them to send `read-only`.
+
 Keys created before scopes were enforced have no scope and keep full access. The
 scope cannot be changed afterwards: revoke the key and create another. The first
 key from `bootstrap` has no scope (admin) unless `scope=` is given.
 
-Scopes do not restrict anything on the model servers (vLLM, Open WebUI); those
-do not read this key store.
+These keys are for the Loadout API only. Scopes do not restrict anything on the
+model servers (vLLM, Open WebUI); those do not read this key store, and vLLM
+takes no key at all.
 
 ### First key and lockout safety
 

@@ -67,7 +67,7 @@ export async function activateProfile(profileName) {
     if (response.ok) {
       return await response.json();
     }
-    throw new Error(`Failed to activate profile ${profileName}`);
+    throw new Error(await errorDetail(response, `Failed to activate profile ${profileName}`));
   } catch (error) {
     console.error(`Failed to activate profile ${profileName}:`, error);
     throw error;

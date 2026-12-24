@@ -11,7 +11,7 @@ export function APIKeysSection() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyScope, setNewKeyScope] = useState('all-inference');
+  const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [generatedToken, setGeneratedToken] = useState(null);
   const [copied, setCopied] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -37,7 +37,7 @@ export function APIKeysSection() {
       const result = await createAPIKey(newKeyName, newKeyScope);
       setGeneratedToken(result.key);
       setNewKeyName('');
-      setNewKeyScope('all-inference');
+      setNewKeyScope('read-only');
       await loadKeys();
     } catch (error) {
       alert(`Failed to create key: ${error.message}`);

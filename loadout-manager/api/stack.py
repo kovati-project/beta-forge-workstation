@@ -179,8 +179,9 @@ async def list_stack_images() -> Dict:
             })
         
         return {"images": images}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Listing images failed")
+        raise HTTPException(status_code=500, detail="Could not list images; see the loadout-manager log")
 
 
 def _compose_service(name: str) -> str:
@@ -542,7 +543,8 @@ async def rollback_service(service: str) -> Dict:
     try:
         rec = _load_previous().get(key)
     except (OSError, ValueError) as e:
-        raise HTTPException(status_code=500, detail=f"Cannot read the recorded previous images: {e}")
+        logger.error("Cannot read the recorded previous images: %s", e)
+        raise HTTPException(status_code=500, detail="Cannot read the recorded previous images; see the loadout-manager log")
     if not rec or not rec.get("image_id") or not rec.get("image_ref"):
         raise HTTPException(
             status_code=404,
@@ -588,13 +590,16 @@ async def rollback_service(service: str) -> Dict:
             if tag_was is None or tag_was == image_id:
                 return ""
             rc_, out_ = await secrets_api._run(["docker", "tag", tag_was, image_ref])
+            if rc_ != 0:
+                logger.error("docker tag %s (restore) failed (exit %s): %s", image_ref, rc_, out_[-200:])
             return (f" {image_ref} was pointed back at the image it had before."
-                    if rc_ == 0 else f" Could not point {image_ref} back ({out_[-200:]}).")
+                    if rc_ == 0 else f" Could not point {image_ref} back (exit {rc_}).")
 
         rc, out = await secrets_api._run(["docker", "tag", image_id, image_ref])
         if rc != 0:
+            logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, out[-300:])
             raise HTTPException(status_code=502,
-                                detail=f"docker tag {image_ref} failed (exit {rc}): {out[-300:]}")
+                                detail=f"docker tag {image_ref} failed (exit {rc}); see the loadout-manager log")
         # A companion that is not running stays stopped (it starts on the re-tagged image).
         follow: List[Tuple[str, str]] = []
         for c_svc, c_container in companions:
@@ -607,10 +612,11 @@ async def rollback_service(service: str) -> Dict:
             + ["up", "-d", "--no-deps", "--force-recreate", svc] + [c for c, _ in follow],
             env=secrets_api.active_profile_env())
         if rc != 0:
+            logger.error("rollback recreate of %s failed (exit %s): %s", container, rc, out[-300:])
             raise HTTPException(
                 status_code=502,
-                detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}): "
-                       f"{out[-300:]}" + await restore_tag())
+                detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}); "
+                       f"see the loadout-manager log." + await restore_tag())
         rc, out = await secrets_api._run(
             secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
         if rc != 0 or not out:
