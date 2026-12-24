@@ -93,18 +93,15 @@ def _detect_nvlink_pairs() -> List[List[int]]:
     return _parse_nvlink_pairs(result.stdout or "")
 
 
-@router.post("/setup/probe")
-async def probe_hardware() -> Dict:
-    """Probe hardware and return configuration."""
+def _probe_gpus() -> tuple:
+    """(gpus, total_vram_gb) from NVML. Blocking. nvmlShutdown runs even when a
+    query fails, so a failed probe does not leave NVML initialised (#274)."""
+    import pynvml
+    pynvml.nvmlInit()
     try:
-        import pynvml
-        pynvml.nvmlInit()
-        
         gpus = []
-        gpu_count = pynvml.nvmlDeviceGetCount()
         total_vram = 0
-        
-        for i in range(gpu_count):
+        for i in range(pynvml.nvmlDeviceGetCount()):
             handle = pynvml.nvmlDeviceGetHandleByIndex(i)
             name = pynvml.nvmlDeviceGetName(handle)
             if isinstance(name, bytes):  # nvidia-ml-py < 12 returned bytes
@@ -112,43 +109,56 @@ async def probe_hardware() -> Dict:
             mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
             vram_gb = mem.total / 1e9
             total_vram += vram_gb
-            
             gpus.append({
                 "index": i,
                 "name": name,
                 "vram_gb": round(vram_gb, 1),
             })
-        
-        pynvml.nvmlShutdown()
-        
-        # Get system info
-        cpu_model = _read_cpu_model()
-        cores = os.cpu_count() or 1
-        ram_gb = psutil.virtual_memory().total / 1e9
-        
-        # Get storage info
-        storage_stat = shutil.disk_usage(DATA_DIR if DATA_DIR.exists() else "/")
-        
-        # Detect NVLink pairs
-        nvlink_pairs = _detect_nvlink_pairs()
-        
-        return {
-            "cpu": {
-                "model": cpu_model,
-                "cores": cores,
-                "threads": cores * 2,
-                "ram_gb": round(ram_gb, 1),
-            },
-            "gpus": gpus,
-            "nvlink_pairs": nvlink_pairs,
-            "total_vram_gb": round(total_vram, 1),
-            "storage": {
-                "data_path": str(DATA_DIR),
-                "total_gb": round(storage_stat.total / 1e9, 1),
-                "free_gb": round(storage_stat.free / 1e9, 1),
-            }
+        return gpus, total_vram
+    finally:
+        try:
+            pynvml.nvmlShutdown()
+        except Exception:
+            pass
+
+
+def _probe_blocking() -> Dict:
+    """Body of POST /setup/probe: NVML, /proc, the disk and `nvidia-smi topo`
+    (up to 10 s). Blocking; run in a worker thread (#274)."""
+    gpus, total_vram = _probe_gpus()
+
+    # os.cpu_count() counts logical CPUs (threads); the physical core count
+    # comes from psutil (None where it cannot tell).
+    threads = os.cpu_count() or 1
+    cores = psutil.cpu_count(logical=False) or threads
+    ram_gb = psutil.virtual_memory().total / 1e9
+
+    storage_stat = shutil.disk_usage(DATA_DIR if DATA_DIR.exists() else "/")
+
+    return {
+        "cpu": {
+            "model": _read_cpu_model(),
+            "cores": cores,
+            "threads": threads,
+            "ram_gb": round(ram_gb, 1),
+        },
+        "gpus": gpus,
+        "nvlink_pairs": _detect_nvlink_pairs(),
+        "total_vram_gb": round(total_vram, 1),
+        "storage": {
+            "data_path": str(DATA_DIR),
+            "total_gb": round(storage_stat.total / 1e9, 1),
+            "free_gb": round(storage_stat.free / 1e9, 1),
         }
-    except Exception as e:
+    }
+
+
+@router.post("/setup/probe")
+async def probe_hardware() -> Dict:
+    """Probe hardware and return configuration."""
+    try:
+        return await asyncio.to_thread(_probe_blocking)
+    except Exception:
         logger.exception("Hardware probe failed")
         raise HTTPException(status_code=500, detail="Hardware probe failed; see the loadout-manager log")
 

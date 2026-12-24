@@ -358,6 +358,8 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
         return real()
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
+    # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
+    monkeypatch.setattr(lm.main.gpu_api, "read_gpu_telemetry", spy)
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200

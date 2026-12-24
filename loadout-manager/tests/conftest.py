@@ -31,6 +31,11 @@ from unittest.mock import MagicMock
 import pytest
 
 LM_DIR = Path(__file__).resolve().parents[1]
+
+# Tests change the fake NVML between requests; a reused read (api/gpu.py
+# cached_gpu_telemetry, #274) would leak one test's GPUs into the next.
+# tests/test_event_loop_274.py turns the cache on where it is under test.
+os.environ.setdefault("LOADOUT_GPU_TELEMETRY_TTL", "0")
 GIB = 1024 ** 3
 
 

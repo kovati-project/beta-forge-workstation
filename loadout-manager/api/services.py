@@ -237,8 +237,16 @@ def _find_exact(containers, docker_name: str):
     return next((c for c in containers if _container_name(c) == docker_name), None)
 
 
+def _list_named(docker_name: str):
+    """Containers whose name contains docker_name (the engine's name filter is
+    a substring match; _find_exact picks the exact one). A plain list(all=True)
+    inspects every container on the host, one API call each (#274). Blocking."""
+    return docker_client.containers.list(all=True, filters={"name": docker_name})
+
+
 def _get_container(name: str):
-    """Get Docker container by service name."""
+    """Get Docker container by service name. Blocking (docker SDK): async
+    callers use asyncio.to_thread."""
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     
@@ -246,7 +254,7 @@ def _get_container(name: str):
     if not docker_name:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     
-    container = _find_exact(docker_client.containers.list(all=True), docker_name)
+    container = _find_exact(_list_named(docker_name), docker_name)
     
     if not container:
         raise HTTPException(status_code=404, detail=f"Container for {name} not found")
@@ -306,7 +314,8 @@ async def list_services() -> Dict:
     if not docker_client:
         return result
     
-    containers = docker_client.containers.list(all=True)
+    # One inspect per container: off the event loop (#274).
+    containers = await asyncio.to_thread(docker_client.containers.list, all=True)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 
@@ -339,7 +348,7 @@ async def get_service(name: str) -> Dict:
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     
-    container = _get_container(name)
+    container = await asyncio.to_thread(_get_container, name)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
     uptime = _get_uptime(container)
@@ -351,7 +360,9 @@ async def get_service(name: str) -> Dict:
         "status_detail": detail,
         "port": PORT_MAP.get(name),
         "image": container.attrs.get("Config", {}).get("Image"),
-        "image_id": container.image.id,
+        # From the inspect data: container.image is one more API call and
+        # raises ImageNotFound once the image has been pruned (#274).
+        "image_id": container.attrs.get("Image"),
         "uptime_seconds": uptime,
         "compose_file": COMPOSE_FILES.get(name),
         "gpus": GPU_ASSIGNMENT.get(name, []),
@@ -359,10 +370,11 @@ async def get_service(name: str) -> Dict:
 
 
 def _sdk_find(docker_name: str):
-    """Return the container object for docker_name, or None."""
+    """Return the container object for docker_name, or None. Blocking (docker
+    SDK): async callers use asyncio.to_thread."""
     if not docker_client:
         return None
-    return _find_exact(docker_client.containers.list(all=True), docker_name)
+    return _find_exact(_list_named(docker_name), docker_name)
 
 
 @router.post("/services/{name}/start")
@@ -405,7 +417,7 @@ async def _start(name: str) -> Dict:
         )
 
     docker_name = SERVICE_MAP[name]
-    container = _sdk_find(docker_name)
+    container = await asyncio.to_thread(_sdk_find, docker_name)
 
     if container:
         try:
@@ -440,7 +452,7 @@ async def _start(name: str) -> Dict:
     # Recover from "container name already in use" — orphan from a prior failed attempt
     if rc != 0 and "container name" in output and "already in use" in output:
         try:
-            orphan = _sdk_find(docker_name)
+            orphan = await asyncio.to_thread(_sdk_find, docker_name)
             if orphan is None:
                 raise docker.errors.NotFound(docker_name)
             if orphan.status != "running":
@@ -474,7 +486,7 @@ async def stop_service(name: str) -> Dict:
 
 async def _stop(name: str) -> Dict:
     docker_name = SERVICE_MAP[name]
-    container = _sdk_find(docker_name)
+    container = await asyncio.to_thread(_sdk_find, docker_name)
     if not container:
         raise HTTPException(status_code=404, detail=f"Container '{docker_name}' not found")
 
@@ -504,7 +516,7 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     """
     if n < 1 or n > MAX_LOG_LINES:
         raise HTTPException(status_code=400, detail=f"n must be between 1 and {MAX_LOG_LINES}")
-    container = _get_container(name)
+    container = await asyncio.to_thread(_get_container, name)
 
     try:
         # Blocking Docker SDK call: keep it off the event loop.

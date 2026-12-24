@@ -12,6 +12,7 @@ status strings (#124): /api/operations/{services,logs,diagnostics,runbook},
 """
 
 import asyncio
+import copy
 import re
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -20,6 +21,7 @@ import docker
 import yaml
 
 from . import secrets as secrets_api  # owns COMPOSE_DIR
+from .filecache import FileCache
 
 # One value per compose service that has no container: it was never created
 # on this host (or was removed), which is different from "exited".
@@ -216,9 +218,19 @@ async def docker_version() -> str:
 PROFILES_PATH = Path(__file__).resolve().parent.parent / "profiles.yaml"
 
 
-def load_profiles() -> Dict[str, Dict]:
-    """The loadouts defined in profiles.yaml; {} if the file cannot be read."""
+_profiles_cache = FileCache()
+
+
+def _read_profiles() -> Dict[str, Dict]:
     try:
         return (yaml.safe_load(PROFILES_PATH.read_text()) or {}).get("profiles") or {}
     except (OSError, yaml.YAMLError):
         return {}
+
+
+def load_profiles() -> Dict[str, Dict]:
+    """The loadouts defined in profiles.yaml; {} if the file cannot be read.
+
+    Parsed again only when the file changes: is_gpu_service() calls this once
+    per catalog entry (#274). Returns a copy the caller may modify."""
+    return copy.deepcopy(_profiles_cache.get([PROFILES_PATH], _read_profiles))

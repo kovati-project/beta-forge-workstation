@@ -17,6 +17,7 @@ loopback (FR-02), so turning enforcement on never requires an existing
 credential.
 """
 
+import copy
 import hashlib
 import hmac
 import ipaddress
@@ -32,6 +33,8 @@ from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+
+from .filecache import FileCache
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -106,14 +109,24 @@ def _hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+_store_cache = FileCache()
+
+
+def _read_store_file(path: str):
+    with open(path, "r") as f:
+        return json.load(f)
+
+
 def _load_keys() -> Dict:
     """Read the store, upgrading legacy entries. The caller holds _STORE_LOCK."""
     if not os.path.exists(KEYS_FILE):
         return {}
+    path = KEYS_FILE
     try:
-        with open(KEYS_FILE, "r") as f:
-            store = json.load(f)
-    except (json.JSONDecodeError, OSError):
+        # Parsed again only when the file changes: every API-key request reads
+        # the store (#274). A copy, because callers update last_used in it.
+        store = copy.deepcopy(_store_cache.get([path], lambda: _read_store_file(path)))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return {}
     if not isinstance(store, dict):
         return {}

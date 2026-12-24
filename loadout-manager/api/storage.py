@@ -1,5 +1,6 @@
 """Storage and data management API endpoints."""
 
+import asyncio
 import logging
 import os
 import shutil
@@ -278,11 +279,15 @@ def _under_data(path: str, *, follow_symlinks: bool = True) -> Path:
 @router.get("/storage/summary")
 async def get_storage_summary() -> Dict:
     """Get full storage summary: partitions + all collections."""
-    partitions = _get_partitions()
-    minio = _get_minio_collections(partitions)
-    qdrant = await _get_qdrant_collections(partitions)
-    postgres = _get_postgres_collections(partitions)
-    filesystem = _get_filesystem_collections(partitions)
+    # MinIO walks every object, Postgres connects, the filesystem part walks
+    # all of /data: worker threads, run alongside the (async) Qdrant query (#274).
+    partitions = await asyncio.to_thread(_get_partitions)
+    minio, qdrant, postgres, filesystem = await asyncio.gather(
+        asyncio.to_thread(_get_minio_collections, partitions),
+        _get_qdrant_collections(partitions),
+        asyncio.to_thread(_get_postgres_collections, partitions),
+        asyncio.to_thread(_get_filesystem_collections, partitions),
+    )
 
     return {
         "partitions": partitions,
@@ -295,28 +300,10 @@ async def get_storage_summary() -> Dict:
     }
 
 
-@router.get("/storage/detail")
-async def get_storage_detail(type: str, name: str) -> Dict:
-    """Get verbose detail for a specific collection."""
-    partitions = _get_partitions()
-
-    def _hardware_card(mp: str) -> Dict:
-        part = next((p for p in partitions if p["mountpoint"] == mp), None)
-        if part:
-            return {
-                "device": part["device"],
-                "mountpoint": part["mountpoint"],
-                "fstype": part["fstype"],
-                "total_human": part["total_human"],
-                "used_human": part["used_human"],
-                "free_human": part["free_human"],
-                "percent": part["percent"],
-            }
-        return {"device": "—", "mountpoint": mp or "—", "fstype": "—",
-                "total_human": "—", "used_human": "—", "free_human": "—", "percent": 0}
-
-    mp = _mountpoint_for(str(DATA_DIR), partitions)
-
+def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
+    """The MinIO, Postgres and filesystem branches of GET /storage/detail:
+    every object, a DB connection or a recursive walk. Blocking; run in a
+    worker thread (#274)."""
     if type == "minio":
         if not minio_client:
             raise HTTPException(status_code=503, detail="MinIO unavailable")
@@ -333,37 +320,13 @@ async def get_storage_detail(type: str, name: str) -> Dict:
             return {
                 "type": "minio",
                 "name": name,
-                "hardware": _hardware_card(mp),
+                "hardware": hardware,
                 "items": items,
                 "meta": {"object_count": len(items)},
             }
         except Exception as e:
             logger.exception("MinIO error listing bucket %s", name)
             raise HTTPException(status_code=500, detail="MinIO request failed")
-
-    elif type == "qdrant":
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"{QDRANT_URL}/collections/{name}")
-                data = resp.json().get("result", {})
-                config = data.get("config", {}).get("params", {})
-                return {
-                    "type": "qdrant",
-                    "name": name,
-                    "hardware": _hardware_card(mp),
-                    "items": [],
-                    "meta": {
-                        "status": data.get("status"),
-                        "points_count": data.get("points_count", 0),
-                        "segments_count": data.get("segments_count", 0),
-                        "vectors_config": config.get("vectors", None),
-                        "distance": config.get("distance", None),
-                        "on_disk_payload": config.get("on_disk_payload", None),
-                    },
-                }
-        except Exception as e:
-            logger.error("Qdrant unavailable for collection %s: %s", name, e)
-            raise HTTPException(status_code=503, detail="Qdrant unavailable")
 
     elif type == "postgres":
         if not _have_psycopg2:
@@ -392,7 +355,7 @@ async def get_storage_detail(type: str, name: str) -> Dict:
             return {
                 "type": "postgres",
                 "name": name,
-                "hardware": _hardware_card(mp),
+                "hardware": hardware,
                 "items": items,
                 "meta": {"table_count": len(items)},
             }
@@ -426,19 +389,70 @@ async def get_storage_detail(type: str, name: str) -> Dict:
             return {
                 "type": "filesystem",
                 "name": name,
-                "hardware": _hardware_card(mp),
+                "hardware": hardware,
                 "items": items,
                 "meta": {"path": str(dir_path), "item_count": len(items)},
             }
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 
-    else:
+    raise HTTPException(status_code=400, detail=f"Unknown type: {type}")
+
+
+@router.get("/storage/detail")
+async def get_storage_detail(type: str, name: str) -> Dict:
+    """Get verbose detail for a specific collection."""
+    partitions = await asyncio.to_thread(_get_partitions)
+
+    def _hardware_card(mp: str) -> Dict:
+        part = next((p for p in partitions if p["mountpoint"] == mp), None)
+        if part:
+            return {
+                "device": part["device"],
+                "mountpoint": part["mountpoint"],
+                "fstype": part["fstype"],
+                "total_human": part["total_human"],
+                "used_human": part["used_human"],
+                "free_human": part["free_human"],
+                "percent": part["percent"],
+            }
+        return {"device": "—", "mountpoint": mp or "—", "fstype": "—",
+                "total_human": "—", "used_human": "—", "free_human": "—", "percent": 0}
+
+    mp = _mountpoint_for(str(DATA_DIR), partitions)
+
+    if type == "qdrant":
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"{QDRANT_URL}/collections/{name}")
+                data = resp.json().get("result", {})
+                config = data.get("config", {}).get("params", {})
+                return {
+                    "type": "qdrant",
+                    "name": name,
+                    "hardware": _hardware_card(mp),
+                    "items": [],
+                    "meta": {
+                        "status": data.get("status"),
+                        "points_count": data.get("points_count", 0),
+                        "segments_count": data.get("segments_count", 0),
+                        "vectors_config": config.get("vectors", None),
+                        "distance": config.get("distance", None),
+                        "on_disk_payload": config.get("on_disk_payload", None),
+                    },
+                }
+        except Exception as e:
+            logger.error("Qdrant unavailable for collection %s: %s", name, e)
+            raise HTTPException(status_code=503, detail="Qdrant unavailable")
+
+
+    if type not in ("minio", "postgres", "filesystem"):
         raise HTTPException(status_code=400, detail=f"Unknown type: {type}")
+    return await asyncio.to_thread(_detail_blocking, type, name, _hardware_card(mp))
 
 
 @router.get("/storage/buckets")
-async def list_buckets() -> Dict:
+def list_buckets() -> Dict:
     """List all MinIO buckets with sizes."""
     if not minio_client:
         return {"buckets": []}
@@ -464,7 +478,7 @@ async def list_buckets() -> Dict:
 
 
 @router.get("/storage/list")
-async def list_storage(path: str = "") -> Dict:
+def list_storage(path: str = "") -> Dict:
     """List files in storage directory."""
     try:
         full_path = _under_data(path)
@@ -486,7 +500,7 @@ async def list_storage(path: str = "") -> Dict:
 
 
 @router.get("/storage/preview")
-async def preview_file(path: str, n: int = 3) -> Dict:
+def preview_file(path: str, n: int = 3) -> Dict:
     """Preview first N lines of a file."""
     try:
         full_path = _under_data(path)
@@ -595,7 +609,7 @@ def _check_deletable(full_path: Path) -> None:
 
 
 @router.delete("/storage/file")
-async def delete_file(path: str) -> Dict:
+def delete_file(path: str) -> Dict:
     """Delete a file or directory under datasets/ or outputs/
     that no running container has mounted."""
     try:

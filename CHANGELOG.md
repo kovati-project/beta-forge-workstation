@@ -10,6 +10,11 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- loadout-manager no longer stalls every request (`/status`, `/health`, `/ws`) while a slow endpoint runs (#274). The Docker SDK calls in `/api/services` (list, detail, logs, start/stop lookups) and `/api/stack/images`, the MinIO/Postgres/filesystem scans in `/api/storage/*`, the NVML reads in `/api/metrics/gpu|system`, and `/api/setup/probe` (NVML and `nvidia-smi topo`) run in worker threads; the storage summary runs its collectors concurrently. Service lookups by name use Docker's name filter instead of inspecting every container. `/api/stack/images` and `/api/services/{name}` read the image id from the container's inspect data, so a pruned image no longer turns the whole image list into a 500. `/api/setup/probe` shuts NVML down even when a query fails and reports physical cores and logical threads (it used to double the logical count).
+- Polled endpoints reuse recent reads instead of repeating them per request (#274): GPU telemetry for `/status`, `/health`, `/metrics` and `/api/metrics/*` is reused for `LOADOUT_GPU_TELEMETRY_TTL` seconds (default 1.5, `0` turns it off; the activation gates always read NVML fresh). `profiles.yaml` with the custom loadouts and compose files, `docker/.env` in the access middleware and `api_keys.json` are parsed again only when a file changes (keyed on mtime, size and inode; a file changed in the last 2 s is always re-read, so a quick rewrite is never missed).
+
 ## [0.3.0] - 2026-12-23
 
 ### Security
