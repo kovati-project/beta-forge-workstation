@@ -1,13 +1,26 @@
 """HTTP API. Every route but /health needs `Authorization: Bearer <OVERSEER_API_TOKEN>`."""
 
+import asyncio
+import hashlib
 import hmac
 from contextlib import asynccontextmanager
 from typing import Literal
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .runner import Overseer
+
+HEALTH_TIMEOUT = 3.0  # seconds for the OpenHands check; the Docker healthcheck gives /health 5
+
+
+def _digest(value: str) -> bytes:
+    # Hash first: compare_digest then sees equal-length bytes, whatever the
+    # header holds (it raises TypeError on non-ASCII str), and timing reveals
+    # neither the token nor its length. Same as docker/mcp/common/bearer_auth.py.
+    return hashlib.sha256(value.encode("utf-8", "surrogateescape")).digest()
 
 
 class NewTask(BaseModel):
@@ -34,17 +47,21 @@ def create_app(build_overseer) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         ov, token = build_overseer()
-        app.state.ov, app.state.token = ov, token
-        ov.resume()
+        app.state.ov, app.state.expected = ov, _digest(f"Bearer {token}")
+        await ov.resume()
         yield
         await ov.shutdown()
         await ov.oh.aclose()
 
     app = FastAPI(title="OpenHands overseer", lifespan=lifespan)
 
+    @app.exception_handler(httpx.HTTPError)
+    async def openhands_error(request: Request, exc: httpx.HTTPError):
+        return JSONResponse({"detail": f"OpenHands request failed: {exc!r}"}, status_code=502)
+
     def auth(request: Request) -> Overseer:
         header = request.headers.get("authorization", "")
-        if not hmac.compare_digest(header, f"Bearer {request.app.state.token}"):
+        if not hmac.compare_digest(_digest(header), request.app.state.expected):
             raise HTTPException(401, "missing or wrong bearer token")
         return request.app.state.ov
 
@@ -52,7 +69,7 @@ def create_app(build_overseer) -> FastAPI:
     async def health(request: Request):
         ov: Overseer = request.app.state.ov
         try:
-            openhands = await ov.oh.health()
+            openhands = await asyncio.wait_for(ov.oh.health(), HEALTH_TIMEOUT)
         except Exception:  # noqa: BLE001
             openhands = False
         return {"ok": True, "openhands": openhands,

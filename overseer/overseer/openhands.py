@@ -1,26 +1,42 @@
 """Thin async client for the OpenHands 0.59 REST API (the subset the overseer uses)."""
 
+import asyncio
 from typing import Any
 
 import httpx
 
 EVENT_PAGE = 100  # the events endpoint rejects larger limits
+HEALTH_TIMEOUT = 3.0  # below the 5 s Docker healthcheck timeout of /health
 
 
 class OpenHands:
-    def __init__(self, base_url: str, timeout: float = 30.0):
-        self._http = httpx.AsyncClient(base_url=base_url, timeout=timeout)
+    def __init__(self, base_url: str, timeout: float = 30.0, transport=None,
+                 retry_delays: tuple[float, ...] = (0.5, 2.0)):
+        self._http = httpx.AsyncClient(base_url=base_url, timeout=timeout, transport=transport)
+        self._retry_delays = retry_delays
 
     async def aclose(self) -> None:
         await self._http.aclose()
 
     async def _json(self, method: str, path: str, **kw) -> Any:
-        r = await self._http.request(method, path, **kw)
-        r.raise_for_status()
-        return r.json() if r.content else None
+        """One request. GETs are retried on transport errors and 5xx answers
+        (they change nothing); other methods are not, so a message is never
+        sent twice. What still fails is raised as httpx.HTTPError."""
+        delays = self._retry_delays if method == "GET" else ()
+        for attempt in range(len(delays) + 1):
+            try:
+                r = await self._http.request(method, path, **kw)
+                r.raise_for_status()
+                return r.json() if r.content else None
+            except httpx.HTTPError as e:
+                transient = isinstance(e, httpx.TransportError) or (
+                    isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500)
+                if not transient or attempt == len(delays):
+                    raise
+                await asyncio.sleep(delays[attempt])
 
     async def health(self) -> bool:
-        r = await self._http.get("/health")
+        r = await self._http.get("/health", timeout=HEALTH_TIMEOUT)
         return r.status_code == 200
 
     async def create_conversation(self, message: str, instructions: str | None = None,

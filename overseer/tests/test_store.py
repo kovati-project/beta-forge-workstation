@@ -1,0 +1,35 @@
+"""Issue #276: decisions keep their notes and are indexed by task."""
+
+
+def test_decisions_include_notes_and_are_indexed():
+    from overseer.store import Store
+    s = Store(":memory:")
+    tid = s.create_task("Some task text here.", None, None)
+    s.add_decision(tid, "c1", "supervisor", "continue", notes="progress so far")
+    assert s.decisions(tid)[0]["notes"] == "progress so far"
+    plan = " ".join(str(r[-1]) for r in s._db.execute(
+        "EXPLAIN QUERY PLAN SELECT * FROM decisions WHERE task_id = ? ORDER BY seq", (tid,)))
+    assert "decisions_task" in plan
+
+
+def test_an_older_database_gets_the_started_column(tmp_path):
+    import sqlite3
+
+    from overseer.store import Store
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE tasks (id TEXT PRIMARY KEY, created REAL NOT NULL, updated REAL NOT NULL, "
+                     "status TEXT NOT NULL, task TEXT NOT NULL, repository TEXT, branch TEXT, "
+                     "conversations TEXT NOT NULL DEFAULT '[]', conversation TEXT, "
+                     "last_event_id INTEGER NOT NULL DEFAULT -1, escalated INTEGER NOT NULL DEFAULT 0, "
+                     "reviews INTEGER NOT NULL DEFAULT 0, steers INTEGER NOT NULL DEFAULT 0, "
+                     "escalations INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', "
+                     "outcome TEXT, report TEXT);"
+                     "INSERT INTO tasks (id, created, updated, status, task) VALUES ('a', 1, 1, 'running', 'x');")
+    db.commit()
+    db.close()
+    s = Store(str(path))
+    assert s.task("a")["started"] is None
+    s.update("a", started=5.0)
+    assert s.task("a")["started"] == 5.0
+    s._db.close()

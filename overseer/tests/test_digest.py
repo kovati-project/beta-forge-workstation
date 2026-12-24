@@ -1,3 +1,5 @@
+import pytest
+
 from overseer.digest import Signals, render, scan
 
 from conftest import ev, state
@@ -67,3 +69,21 @@ def test_state_changes_update_the_agent_state():
     assert sig.agent_state == "running"
     scan([state(2, "awaiting_user_input")], sig)
     assert sig.agent_state == "awaiting_user_input"
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf /", "rm -rf /*", "rm -r -f /", "rm -fR ~", "rm -rf ~/", "rm --recursive --force /",
+    "rm -rf $HOME/*", 'rm -rf "/"', "rm -rf / ; echo done",
+    "git push", "git -C repo push origin main", "git -c user.name=x push", "git --git-dir=.git push",
+    "git --no-pager push", "cd x && git -C . -c a=b push --force",
+])
+def test_risky_command_variants_are_flagged(cmd):
+    assert scan([ev(1, "run", args={"command": cmd})]).risky, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "rm -rf /tmp/build", "rm -rf ./build", "rm -f /", "rm -rf build; ls /",
+    "git status", "git commit -m push", "git log --grep push", "git pushx",
+])
+def test_ordinary_commands_are_not_flagged(cmd):
+    assert scan([ev(1, "run", args={"command": cmd})]).risky == [], cmd

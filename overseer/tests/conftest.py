@@ -5,6 +5,7 @@ import itertools
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from overseer.config import Config
@@ -61,6 +62,9 @@ class FakeOpenHands:
         self.settings_log: list[dict] = []
         self.current_settings = {"llm_model": "openai/qwen3.8-27b", "llm_base_url": "http://vllm-4gpu:8000/v1"}
         self.fail_create = False
+        self.status: dict[str, str] = {}  # conversation status override (default RUNNING)
+        self.event_errors = 0  # the next N events_since calls raise an httpx error
+        self.fail_settings = 0  # the next N save_settings calls raise
         self.changes = [{"status": "A", "path": "hello.py"}]
         self._ids = itertools.count(1)
 
@@ -74,9 +78,12 @@ class FakeOpenHands:
         return cid
 
     async def conversation(self, cid):
-        return {"conversation_id": cid, "status": "RUNNING"}
+        return {"conversation_id": cid, "status": self.status.get(cid, "RUNNING")}
 
     async def events_since(self, cid, after_id):
+        if self.event_errors:
+            self.event_errors -= 1
+            raise httpx.ConnectError("OpenHands is restarting")
         script = self.scripts.get(cid, [])
         if script:
             self.served[cid].extend(script.pop(0))
@@ -98,6 +105,9 @@ class FakeOpenHands:
         return dict(self.current_settings)
 
     async def save_settings(self, changes):
+        if self.fail_settings:
+            self.fail_settings -= 1
+            raise httpx.ConnectError("OpenHands is restarting")
         self.settings_log.append(dict(changes))
         self.current_settings.update({k: v for k, v in changes.items() if k != "llm_api_key"})
 
