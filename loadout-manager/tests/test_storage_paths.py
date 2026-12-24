@@ -42,7 +42,7 @@ def test_preview_outside_data_is_refused(api, data, path):
     assert "hunter2" not in r.text
 
 
-def test_preview_through_a_symlink_out_of_data_is_refused(api, data):
+def test_preview_through_a_symlink_out_of_data_is_refused(api, data, symlinks):
     os.symlink(data.parent / "outside.env", data / "datasets" / "link.env")
     r = api.client.get("/api/storage/preview", params={"path": "datasets/link.env"})
     assert r.status_code == 400 and "hunter2" not in r.text
@@ -70,7 +70,7 @@ def test_delete_refuses_top_level_data_dirs(api, data):
     assert r.status_code == 400
 
 
-def test_delete_symlink_removes_link_not_target(api, data):
+def test_delete_symlink_removes_link_not_target(api, data, symlinks):
     os.symlink(data / "datasets" / "text", data / "datasets" / "current")
     r = api.client.delete("/api/storage/file", params={"path": "datasets/current"})
     assert r.status_code == 200

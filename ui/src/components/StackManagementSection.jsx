@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getStackImages, updateAllServices, rollbackService } from '../utils/settingsAPI';
+import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import './StackManagementSection.css';
@@ -33,7 +33,7 @@ export function StackManagementSection({ isAppliance }) {
   }, []);
 
   const handleUpdateAll = async () => {
-    if (!window.confirm('Pull latest images and restart all services? Brief downtime.')) return;
+    if (!window.confirm(IMAGE_UPDATE_CONFIRM)) return;
 
     setUpdating(true);
     setUpdateLines(['Starting update process...']);
@@ -117,7 +117,7 @@ export function StackManagementSection({ isAppliance }) {
         onClick={handleUpdateAll}
         disabled={updating}
       >
-        {updating ? '⟳ Updating all services...' : 'Update All Services'}
+        {updating ? '⟳ Updating images...' : 'Update Images'}
       </button>
 
       {updateLines.length > 0 && (
@@ -158,9 +158,9 @@ export function StackManagementSection({ isAppliance }) {
                     <button
                       className="rollback-btn"
                       onClick={() => handleRollback(image.service)}
-                      title="Rollback to previous digest"
+                      title="Roll back to the previous image"
                     >
-                      RB
+                      Roll back
                     </button>
                   )}
                 </td>

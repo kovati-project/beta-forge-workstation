@@ -18,9 +18,9 @@ the switch mid-flight.
 import asyncio
 import json
 import subprocess
-import time
 
 import pytest
+from loop_probe import LoopProbe
 
 ALL_COMPOSE = {"compose.inference.yml", "compose.training.yml", "compose.studio.yml"}
 
@@ -269,28 +269,22 @@ def test_stop_reports_failure_if_teardown_failed(lm, how):
 
 @pytest.mark.anyio
 async def test_event_loop_stays_responsive_during_switch(lm, async_client):
-    lm.docker.delay = 0.15  # each fake docker call blocks for 150 ms
+    """Every docker call of a switch is a LoopProbe call: it only returns once
+    the event loop has run while it was in progress, so a call made on the loop
+    (or awaited synchronously from it) is caught without a wall-clock threshold
+    (#320)."""
+    probe = LoopProbe(asyncio.get_running_loop())
 
-    max_gap = 0.0
-    stop = False
+    def probe_rule(c):
+        probe.block(" ".join(c.cmd[:2] + [c.verb or ""]))
+    lm.docker.rules.insert(0, probe_rule)
 
-    async def heartbeat():
-        nonlocal max_gap
-        last = time.monotonic()
-        while not stop:
-            await asyncio.sleep(0.01)
-            now = time.monotonic()
-            max_gap = max(max_gap, now - last)
-            last = now
-
-    hb = asyncio.create_task(heartbeat())
-    await asyncio.sleep(0.05)
     r = await async_client.post("/activate/training-unsloth")
-    stop = True
-    await hb
 
     assert r.status_code == 200
-    assert max_gap < 0.1, f"event loop was blocked for {max_gap:.2f}s during the switch"
+    assert lm.docker.starts, "the switch never reached `up`"
+    assert [c for c in lm.docker.calls if c.on_loop] == []
+    probe.assert_loop_stayed_free()
 
 
 # ── Concurrency / rejection while switching ──────────────────────────────────

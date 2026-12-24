@@ -202,18 +202,7 @@ def test_rescan_sees_models_added_out_of_band(models_api):
 
 # ── register ─────────────────────────────────────────────────────────────────
 
-def _can_symlink(tmp_path):
-    try:
-        (tmp_path / "_probe").symlink_to(tmp_path, target_is_directory=True)
-        return True
-    except OSError:
-        return False
-
-
-@pytest.fixture
-def symlinks(tmp_path):
-    if not _can_symlink(tmp_path):
-        pytest.skip("this OS/user cannot create symlinks")
+# `symlinks` (skip where symlinks cannot be created) is in conftest.py.
 
 
 def test_register_links_checkpoint_into_vllm_dir(models_api, symlinks):

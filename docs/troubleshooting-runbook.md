@@ -64,7 +64,7 @@ curl -v http://localhost:<port>
 
 **Authentik stuck on startup:**
 ```bash
-docker logs authentik-server | tail -50
+docker logs authentik | tail -50
 
 # Look for:
 # - "psycopg2.OperationalError" → PostgreSQL not running
@@ -421,8 +421,8 @@ docker port <service-name>
 nslookup ai.local
 dig ai.local
 
-# Test direct IP
-curl http://10.10.10.2:3000
+# Test the host directly (WORKSTATION_HOST from docker/.env)
+curl http://<WORKSTATION_HOST>:3000
 
 # Test via Caddy proxy (if set up)
 curl -k https://ai.local/webui
@@ -446,7 +446,7 @@ curl -k https://ai.local/webui
    ```bash
    # Add to /etc/hosts on the client (auth.ai.local serves the Authentik login,
    # see docs/runbooks/authentik-https.md)
-   echo "10.10.10.2  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local" | sudo tee -a /etc/hosts
+   echo "<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local" | sudo tee -a /etc/hosts
 
    # Or configure DNS server if available
    nslookup ai.local <dns-server>
@@ -689,17 +689,17 @@ docker exec postgres psql -U webui_user -d open_webui_db -c "SELECT id, email FR
 **Diagnosis:**
 ```bash
 # Check Authentik logs
-docker logs authentik-server | tail -50
+docker logs authentik | tail -50
 
 # Check Authentik UI
-curl -i http://localhost:9000/api/v3/tenants/
+curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is MinIO)
 ```
 
 **Fixes:**
 
 1. **Provider not configured**
    ```bash
-   # In Authentik UI (http://localhost:9000)
+   # In Authentik UI (http://localhost:9080, or https://auth.ai.local)
    # Admin → Providers → Create new OAuth2 provider
    # Set redirect URI to: https://ai.local/webui
    # Copy Client ID and Client Secret
@@ -756,7 +756,8 @@ curl http://localhost:9091/api/v1/query?query=up | jq '.data.result[] | select(.
 **Diagnosis:**
 ```bash
 # Check Prometheus can be reached from Grafana
-docker exec grafana curl -i http://prometheus:9091
+# Inside the Docker network Prometheus listens on 9090 (9091 is the host's loopback port)
+docker exec grafana wget -qO- http://prometheus:9090/-/healthy
 
 # Check if data exists in Prometheus
 curl 'http://localhost:9091/api/v1/query?query=node_cpu_seconds_total' | jq '.status'
@@ -768,14 +769,14 @@ curl 'http://localhost:9091/api/v1/query?query=node_cpu_seconds_total' | jq '.st
    ```bash
    # In Grafana UI (http://localhost:3001)
    # Admin → Configuration → Data Sources → Prometheus
-   # Set URL: http://prometheus:9091
+   # Set URL: http://prometheus:9090 (provisioned: configs/grafana/provisioning/datasources/prometheus.yml)
    # Test connection
    ```
 
 2. **Metrics not being scraped**
    ```bash
    # Verify targets in Prometheus
-   curl http://localhost:9091/targets
+   curl -s http://localhost:9091/api/v1/targets | jq '.data.activeTargets[] | {job: .labels.job, health}'
    ```
 
 ---

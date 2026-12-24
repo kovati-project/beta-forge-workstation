@@ -152,7 +152,7 @@ for img in "${IMAGES[@]}"; do
 done
 
 for img in "${!KNOWN_BROKEN[@]}"; do
-    printf '%s\n' "${IMAGES[@]}" | grep -qxF "$img" \
+    grep -qxF "$img" < <(printf '%s\n' "${IMAGES[@]}") \
         || { echo "STALE   $img is in KNOWN_BROKEN but no compose file uses it"; fail=1; }
 done
 

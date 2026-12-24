@@ -1,25 +1,34 @@
 /**
  * Step 6: Stack Validation
+ *
+ * A passed validation is remembered (`validated`), so resuming the wizard does
+ * not run every check again; "Re-run checks" does. The stream is aborted when
+ * the step unmounts.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
 
-export default function Step6Validate({ onComplete }) {
-  const [checks, setChecks] = useState([]);
-  const [status, setStatus] = useState('running'); // running | ok | failed
+export default function Step6Validate({ onComplete, onData, validated }) {
+  const [checks, setChecks] = useState(validated ? ['✓ Validation passed (earlier in this setup)'] : []);
+  const [status, setStatus] = useState(validated ? 'ok' : 'running'); // running | ok | failed
   const [passed, setPassed] = useState(0);
   const [total, setTotal] = useState(0);
+  const controller = useRef(null);
 
   const validate = useCallback(async () => {
+    controller.current?.abort();
+    const ctl = new AbortController();
+    controller.current = ctl;
     setStatus('running');
     setChecks([]);
     setPassed(0);
     setTotal(0);
     let ok = false;
     try {
-      await readSSE(await setupAPI.validateStack(), (msg) => {
+      await readSSE(await setupAPI.validateStack(ctl.signal), (msg) => {
+        if (ctl.signal.aborted) return;
         const match = msg.startsWith('Progress:') && msg.match(/(\d+)\/(\d+)/);
         if (match) {
           setPassed(parseInt(match[1]));
@@ -30,12 +39,20 @@ export default function Step6Validate({ onComplete }) {
         if (msg.startsWith('✓') || msg.startsWith('✗')) setChecks(prev => [...prev, msg].slice(-60));
       });
     } catch (err) {
+      if (ctl.signal.aborted) return;
       setChecks(prev => [...prev, `✗ Error: ${err.message}`]);
     }
+    if (ctl.signal.aborted) return;
+    onData?.({ validated: ok });
     setStatus(ok ? 'ok' : 'failed');
-  }, []);
+  }, [onData]);
 
-  useEffect(() => { validate(); }, [validate]);
+  // Start once on mount unless this setup already passed; abort on unmount.
+  const alreadyDone = useRef(validated);
+  useEffect(() => {
+    if (!alreadyDone.current) validate();
+    return () => controller.current?.abort();
+  }, [validate]);
 
   return (
     <div className="setup-step">
@@ -52,17 +69,19 @@ export default function Step6Validate({ onComplete }) {
         ))}
       </div>
 
-      <div className="validation-summary">
+      {/* Resumed after a pass: no counts from this visit to show. */}
+      {!(status === 'ok' && total === 0) && <div className="validation-summary">
         <p>{status === 'running' ? 'Checking…' : `${passed} / ${total} checks passing`}</p>
         <div className="progress-dots">
           {Array.from({ length: total }).map((_, i) => (
             <span key={i} className={i < passed ? 'dot passed' : 'dot pending'}></span>
           ))}
         </div>
-      </div>
+      </div>}
 
       {status === 'ok' && (
         <div className="step-actions">
+          <button className="btn-secondary" onClick={validate}>Re-run checks</button>
           <button className="btn-primary" onClick={() => onComplete()}>
             Next: Complete →
           </button>

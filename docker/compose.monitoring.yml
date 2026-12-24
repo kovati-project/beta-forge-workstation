@@ -123,11 +123,14 @@ services:
     # Host network and PID namespaces (#290), as node-exporter's own docs require.
     # In a bridge network it reported the container's eth0 (NetworkInterfaceDown
     # could never fire, network stats were the container's) and only its own
-    # processes. With network_mode: host there is no `ports:`; it listens on the
-    # host's port 9100 directly. That port is a host process now, so UFW's INPUT
-    # rules apply to it (unlike a published container port): setup-ufw.sh lists
-    # 9100 as internal, reachable from the Docker subnets only. Prometheus scrapes
-    # it at host.docker.internal:9100.
+    # processes. With network_mode: host there is no `ports:`, so the listen
+    # addresses below are the only thing keeping it off the LAN (no reliance on
+    # UFW): loopback, for host scripts and the healthcheck, and the docker0
+    # gateway, which is what host.docker.internal (host-gateway) resolves to, so
+    # Prometheus on ai-workstation can scrape host.docker.internal:9100. Set
+    # NODE_EXPORTER_DOCKER_GATEWAY in docker/.env if docker0 is not 172.17.0.1
+    # (`ip -4 addr show docker0`, or a custom bip / host-gateway-ip in daemon.json):
+    # node-exporter exits when it cannot bind an address.
     network_mode: host
     pid: host
     volumes:
@@ -138,7 +141,8 @@ services:
       - '--path.procfs=/host/proc'
       - '--path.sysfs=/host/sys'
       - '--path.rootfs=/rootfs'
-      - '--web.listen-address=:9100'
+      - '--web.listen-address=127.0.0.1:9100'
+      - '--web.listen-address=${NODE_EXPORTER_DOCKER_GATEWAY:-172.17.0.1}:9100'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
     healthcheck:
       # the image ships busybox wget, not curl. Probe `/` (landing page), not

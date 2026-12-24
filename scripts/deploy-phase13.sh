@@ -11,6 +11,9 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+AUTHENTIK_TIMEOUT="${PHASE13_AUTHENTIK_TIMEOUT:-300}"
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
 # deploy-all.sh, systemd and by hand from anywhere (#134).
@@ -34,7 +37,9 @@ echo ""
 # Create Authentik storage directories
 echo "Creating Authentik storage..."
 sudo mkdir -p /data/authentik/{postgres,redis,media,custom-templates}
-sudo chmod -R 755 /data/authentik
+# Not recursive: /data/authentik/postgres is PGDATA, which PostgreSQL keeps at 0700
+# (it refuses to start on a group/world-readable data directory) (#291).
+sudo chmod 755 /data/authentik
 echo "✓ Authentik directories created"
 echo ""
 
@@ -55,31 +60,29 @@ docker compose -f "$AUTH_COMPOSE" up -d
 echo "✓ Authentik services starting"
 echo ""
 
-# Wait for Authentik to initialize
-echo "Waiting for Authentik to initialize..."
-for i in {1..60}; do
-    if curl -sf http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
-        echo "✓ Authentik ready"
-        break
-    fi
-    if [ $i -eq 60 ]; then
-        echo "WARNING: Authentik might still be initializing"
-    fi
-    sleep 1
-done
+# Wait for Authentik to initialize (the first start runs its database migrations)
+echo "Waiting for Authentik to initialize (up to ${AUTHENTIK_TIMEOUT}s)..."
+if wait_for_url http://localhost:9080/-/health/live/ "$AUTHENTIK_TIMEOUT" 5; then
+    echo "✓ Authentik ready"
+else
+    echo "ERROR: Authentik is not answering on :9080 after ${AUTHENTIK_TIMEOUT}s — check: docker logs authentik"
+    exit 1
+fi
 echo ""
 
 # Verify Authentik database
-if container_running authentik-postgres; then
-    echo "✓ Authentik PostgreSQL running"
-else
-    echo "⚠ Authentik PostgreSQL starting..."
-fi
-
-if container_running authentik-redis; then
-    echo "✓ Authentik Redis running"
-else
-    echo "⚠ Authentik Redis starting..."
+AUTH_DOWN=0
+for _c in authentik-postgres authentik-redis authentik-worker; do
+    if container_running "$_c"; then
+        echo "✓ $_c running"
+    else
+        echo "✗ $_c not running — check: docker logs $_c"
+        AUTH_DOWN=1
+    fi
+done
+if [ "$AUTH_DOWN" -eq 1 ]; then
+    echo "ERROR: the Authentik stack is not fully running"
+    exit 1
 fi
 echo ""
 
@@ -182,16 +185,7 @@ else
 fi
 echo ""
 
-# Create Docker secrets for critical services (optional, if using Docker Swarm)
-echo "Docker Secrets Management:"
-echo "  To create secrets (requires Docker Swarm mode):"
-echo "    docker swarm init  # if not already initialized"
-echo "    echo 'password' | docker secret create minio_password -"
-echo "    echo 'key' | docker secret create n8n_encryption_key -"
-echo ""
-echo "  OR use .env file (simpler, recommended):"
-echo "    .env file generated with all secrets"
-echo ""
+# Secrets live in docker/.env (mode 600), written by scripts/init-secrets.sh.
 
 # Apply security hardening to existing services
 echo "Security hardening recommendations:"
@@ -208,15 +202,12 @@ echo "3. Configure Authentik applications (manual):"
 echo "   Visit http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo ""
 
-# Firewall setup instructions
+# Firewall: scripts/setup-ufw.sh adds the SSH allow rules before it enables UFW
+# (no lockout), and is a dry run unless --apply is given.
 echo "Firewall Setup:"
 echo ""
-echo "  # Enable UFW (if not already enabled)"
-echo "  sudo ufw default deny incoming"
-echo "  sudo ufw default allow outgoing"
-echo "  sudo ufw allow from 10.10.10.1 (jumpbox access)"
-echo "  sudo ufw allow from 192.168.1.0/24 to any port 22  (SSH management)"
-echo "  sudo ufw enable"
+echo "  bash scripts/setup-ufw.sh --allow-from <your management CIDR>            # dry run: prints the rules"
+echo "  sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --apply"
 echo ""
 
 echo ""
@@ -225,8 +216,8 @@ echo ""
 echo "Authentik services ready:"
 echo ""
 echo "  Authentik (admin):     http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
-echo "  PostgreSQL:            localhost:5432 (internal only)"
-echo "  Redis:                 localhost:6379 (internal only)"
+echo "  Authentik PostgreSQL:  authentik-postgres:5432 (ai-auth network only, no host port)"
+echo "  Authentik Redis:       authentik-redis:6379 (ai-auth network only, no host port)"
 echo ""
 echo "Next steps:"
 echo ""

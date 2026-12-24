@@ -56,7 +56,7 @@ def _read_cpu_model() -> str:
             for line in f:
                 if line.startswith('model name'):
                     return line.split(':', 1)[1].strip()
-    except:
+    except OSError:
         pass
     return "Unknown CPU"
 
@@ -476,11 +476,25 @@ async def get_provision_job(n: int = 200) -> Dict:
     return {"job": _provision_job.describe(n) if _provision_job else None}
 
 
+COMPOSE_CHECK_TIMEOUT_S = 30
+
+
 async def _compose_output(cf: str, args: List[str]) -> tuple:
+    """(exit code, stdout, stderr) of a read-only compose command. On timeout
+    the CLI is killed and reaped (it used to be left running) and (124, "",
+    "timed out after 30s") is returned (#289)."""
     proc = await asyncio.create_subprocess_exec(
         *(secrets_api._compose(cf) + args),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    out, err = await asyncio.wait_for(proc.communicate(), 30)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), COMPOSE_CHECK_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), 10)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            pass
+        return 124, "", f"timed out after {COMPOSE_CHECK_TIMEOUT_S}s"
     return proc.returncode, (out or b"").decode(errors="replace"), (err or b"").decode(errors="replace")
 
 
