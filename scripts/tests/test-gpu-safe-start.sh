@@ -76,6 +76,8 @@ mkdir -p "$STUB"
 #   STUB_RUNNING_HASH / STUB_WANT_HASH  compose config-hash label of the running
 #                           container / `config --hash` answer (default both h1)
 #   STUB_KOHYA_IMAGE=ref    image reported for the kohya container
+#   STUB_QDRANT_REF=ref     image reference the qdrant container was created with
+#                           (default: the one `config --images` answers)
 #   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
@@ -98,6 +100,7 @@ case "$1" in
     while [ $# -gt 0 ]; do case "$1" in --format) shift 2 ;; *) name=$1; shift ;; esac; done
     case " ${STUB_CONTAINERS:-} ${STUB_RUNNING:-} authentik " in *" $name "*) ;; *) echo "Error: No such object: $name" >&2; exit 1 ;; esac
     case "$allargs" in
+      *'{{.Image}}'*) echo sha256:old ;;
       *State.Health*) echo healthy ;;
       *config-hash*) echo "${STUB_RUNNING_HASH:-h1}" ;;
       *Labels*) echo ai-inference ;;
@@ -106,6 +109,10 @@ case "$1" in
           kohya) echo "${STUB_KOHYA_IMAGE:-ghcr.io/bmaltais/kohya-ss-gui:v26}" ;;
           langfuse) echo langfuse/langfuse:2 ;;
           n8n) echo n8nio/n8n ;;
+          # the database containers run the reference `config --images` answers
+          postgres|authentik-postgres) echo img-postgres ;;
+          qdrant) echo "${STUB_QDRANT_REF:-img-qdrant}" ;;
+          dify-db) echo img-dify-db ;;
           *) echo stub ;;
         esac ;;
     esac ;;
@@ -130,11 +137,14 @@ case "$1" in
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
-    if [ "$verb" = config ] && [ "${1:-}" = --hash ]; then
+    if [ "$verb" = config ] && [ "${1:-}" = --images ]; then
+      echo "img-$2"
+    elif [ "$verb" = config ] && [ "${1:-}" = --hash ]; then
       echo "$2 ${STUB_WANT_HASH:-h1}"
     elif [ "$verb" = config ]; then
       awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{gsub(/[: ]/,"");print}' "$file"
     fi ;;
+  image) echo "${STUB_LATEST_IMAGE:-sha256:old}" ;;
   *) exit 0 ;;
 esac
 EOF
@@ -263,10 +273,51 @@ check "vllm-4gpu and kohya are not touched at all"         bash -c '! grep -Eq "
 check "non-GPU services in GPU stacks still update (label-studio)" up_names '^compose.training.yml\|.*label-studio'
 check "non-GPU services in GPU stacks still update (rembg)" up_names '^compose.studio.yml\|.*rembg'
 check "piper (non-GPU, voice) still updates"               up_names '^compose.voice.yml\|.*piper'
-check "n8n is force-recreated as before"                   grep -q 'compose|compose.agentic.yml|up|-d --force-recreate n8n' "$STUB_COMPOSE_LOG"
+check "n8n is force-recreated as before"                   grep -q 'compose|compose.agentic.yml|up|-d --force-recreate --no-deps n8n' "$STUB_COMPOSE_LOG"
 check "tells the user the GPU config is not live yet"      out_has 'NOT restarted'
 check "prints the activate command for the active loadout" out_has 'activate/inference-4gpu'
 check "default run never POSTs /activate"                  no_post
+
+# Databases are never recreated (#233): pulled, only `up --no-recreate`, reported.
+DBS="postgres qdrant dify-db authentik-postgres authentik authentik-redis"
+recreating_up() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -v -- '--no-recreate'; }
+no_db_recreated() { ! recreating_up | grep -Eq ' (postgres|qdrant|dify-db)( |$)'; }
+all_no_deps() { recreating_up | grep -q . && ! recreating_up | grep -qv -- '--no-deps'; }
+run update.sh STUB_CHANGED="$ALL_COMPOSE docker/compose.auth.yml" STUB_CONTAINERS="$EXISTING $DBS" \
+    STUB_STATUS_JSON="$NONE" STUB_LATEST_IMAGE=sha256:new
+check "db: exits 0"                                       rc_is 0
+check "db: no database is named on a recreating up"       no_db_recreated
+check "db: every recreating up has --no-deps"             all_no_deps
+check "db: databases are still pulled"                    grep -Eq 'compose.storage.yml\|pull\|.* postgres' "$STUB_COMPOSE_LOG"
+check "db: authentik-redis is still applied"              up_names '^compose.auth.yml\|.*redis'
+for c in postgres qdrant dify-db authentik-postgres; do
+    check "db: $c behind is reported"                     out_has "Manual update needed: $c: it does not run"
+done
+check "db: the report gives the backup and the command"   out_has 'backup.sh volumes ; then: docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres'
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
+check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
+check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
+# same image, changed definition (e.g. the #257 loopback binds): reported too
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE" \
+    STUB_WANT_HASH=h2
+check "db: changed definition: exits 0"                   rc_is 0
+for c in postgres qdrant; do
+    check "db: $c with a changed definition is reported"  out_has "Manual update needed: $c: its definition changed. Back up first"
+done
+check "db: changed definition is in the final summary"    bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "qdrant: its definition changed.*-f docker/compose.storage.yml up -d --no-deps qdrant"' "$WORK/out"
+check "db: changed definition: still not recreated"       no_db_recreated
+
+check "db: an unchanged reference carries no upgrade warning" bash -c '! grep -q "image reference changed" "$0"' "$WORK/out"
+# another image reference (a new pin): the report says to read the upgrade notes
+run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE" \
+    STUB_WANT_HASH=h2 STUB_LATEST_IMAGE=sha256:new STUB_QDRANT_REF=qdrant/qdrant:v1.0.0
+check "db: a changed image reference is warned about"     out_has 'qdrant: its definition changed and it does not run the pulled image img-qdrant. The image reference changed from qdrant/qdrant:v1.0.0 to img-qdrant; read its upgrade notes first'
+check "db: the warning is in the final summary too"       bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "changed from qdrant/qdrant:v1.0.0"' "$WORK/out"
+check "db: only the changed one carries the warning"      bash -c '! grep "image reference changed" "$0" | grep -qv qdrant' "$WORK/out"
+
+# only the shared postgres exists: Authentik's is not mistaken for it
+run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="postgres" STUB_STATUS_JSON="$NONE"
+check "db: shared postgres does not count as authentik-postgres" bash -c '! positional up | grep -q . '
 
 # GPU stacks are not applied through compose even when nothing is running.
 run update.sh STUB_CHANGED="docker/compose.inference.yml docker/compose.training.yml" STUB_CONTAINERS="" STUB_RUNNING="" \
@@ -333,6 +384,8 @@ token_generated() { grep -Eq '^MCP_AUTH_TOKEN=[0-9a-f]{64}$' "$REPO/docker/.env"
 dify_keys_generated() { [ "$(grep -Ec '^DIFY_(INNER_API|PLUGIN_DAEMON|SANDBOX_API)_KEY=[0-9a-f]{64}$' "$REPO/docker/.env")" = 3 ]; }
 token_lines_is() { [ "$(grep -c '^MCP_AUTH_TOKEN=' "$REPO/docker/.env")" = "$1" ]; }
 token_kept()    { grep -qx "MCP_AUTH_TOKEN=$MCP_TOKEN_DEFAULT" "$REPO/docker/.env"; }
+# one token per MCP server (#215): all four, all different
+server_tokens_generated() { [ "$(grep -E '^MCP_(FILESYSTEM|BROWSER|CODE_EXEC|FETCH)_TOKEN=[0-9a-f]{64}$' "$REPO/docker/.env" | cut -d= -f2 | sort -u | wc -l)" = 4 ]; }
 # every compose up/pull saw a token, and there was at least one
 stacks_saw_token() { [ -s "$STUB_TOKEN_LOG" ] && ! grep -q '^token:0' "$STUB_TOKEN_LOG"; }
 env_unchanged() { cmp -s "$REPO/docker/.env" "$WORK/env.before"; }
@@ -390,11 +443,23 @@ check "no token: the other keys are untouched"             grep -q '^FOO=1$' "$R
 check "no token: it is there before any stack is applied"  stacks_saw_token
 check "no token: the MCP servers' stack is applied"        up_names '^compose.agentic.yml\|'
 check "no token: the Dify keys (#244) are added too"       dify_keys_generated
+check "no token: each MCP server gets its own (#215)"      server_tokens_generated
 check "no token: open-webui's stack is applied"            up_names '^compose.webui.yml\|'
 seed_env
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
 check "token present: it is not rotated"                   token_kept
 check "token present: exits 0"                             rc_is 0
+check "token present: each MCP server gets its own (#215)" server_tokens_generated
+check "upgrade: the shared token is not switched off"      bash -c '! grep -q "^MCP_ACCEPT_LEGACY_TOKEN=" "$0"' "$REPO/docker/.env"
+check "upgrade: says the shared token still works"         out_has 'MCP_ACCEPT_LEGACY_TOKEN=0'
+cp "$REPO/docker/.env" "$WORK/env.before"
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "second run: no MCP token is rotated"                env_unchanged
+mcp_env 'MCP_AUTH_TOKEN=tok-keep\nMCP_FETCH_TOKEN=\nMCP_BROWSER_TOKEN=browser-keep-me\n'
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "server tokens: an existing one is never replaced"   grep -qx 'MCP_BROWSER_TOKEN=browser-keep-me' "$REPO/docker/.env"
+check "server tokens: an empty one is filled in place"     bash -c '[ "$(grep -c "^MCP_FETCH_TOKEN=" "$0")" = 1 ] && grep -Eq "^MCP_FETCH_TOKEN=[0-9a-f]{64}$" "$0"' "$REPO/docker/.env"
+check "server tokens: no value is printed"                 bash -c '! grep -qE "[0-9a-f]{64}|browser-keep-me|tok-keep" "$1" "$2"' _ "$WORK/out" "$WORK/err"
 mcp_env 'FOO=1\nMCP_AUTH_TOKEN=\nBAR=2\n'
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
 check "empty token: replaced by a generated one"           token_generated
@@ -411,6 +476,7 @@ mcp_env 'MCP_AUTH_TOKEN=tok-keep\n'
 run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE" STUB_OPENSSL_FAIL=1
 check "dify keys cannot be generated: the run still exits 0" rc_is 0
 check "dify keys cannot be generated: says so"             out_has 'Dify keys could not be added'
+check "server tokens cannot be generated: says so"         out_has 'per-server MCP tokens could not be added'
 check "dify keys cannot be generated: MCP stacks still applied" up_names '^compose.agentic.yml\|'
 # Cannot be ensured: the two consumer stacks are not applied, the rest still is.
 rm -f "$REPO/docker/.env"
@@ -482,6 +548,24 @@ check "no compose.inference.yml / studio.yml command at all" bash -c '! grep -Eq
 check "label-studio (CPU) still starts"                    up_names '^compose.training.yml\|.*label-studio'
 check "whisper is not created when it does not exist"      bash -c '! positional up | grep -q whisper'
 check "piper still starts"                                 up_names '^compose.voice.yml\|.*piper'
+# #279: systemd ExecStop removes the caddy container; start-all must bring it back.
+touch "$WORK/Caddyfile"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/Caddyfile"
+check "caddy: started when the Caddyfile is deployed"      up_names '^compose.caddy.yml\|'
+check "caddy: started after the loadout manager (ai-loadout exists)" bash -c '
+    awk -F"|" "\$3==\"up\"{print \$2}" "$STUB_COMPOSE_LOG" | grep -n . | grep -E "compose\.(loadout|caddy)\.yml" |
+    awk -F: "{print \$2}" | tr "\n" " " | grep -q "^compose.loadout.yml compose.caddy.yml"'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/no-such-Caddyfile"
+check "caddy: not started before phase 13 deployed the Caddyfile" bash -c '! up_names "^compose.caddy.yml\|"'
+check "caddy: says why"                                    out_has 'Caddy not started: .*no-such-Caddyfile is not deployed'
+check "caddy: missing Caddyfile is not a failure"          rc_is 0
+printf 'CADDY_ENABLED=false\n' >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/Caddyfile"
+check "caddy: CADDY_ENABLED=false is respected"            bash -c '! up_names "^compose.caddy.yml\|"'
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" CADDYFILE="$WORK/Caddyfile" STUB_FAIL="up:compose.caddy.yml"
+check "caddy: a failed start is not fatal"                rc_is 0
+check "caddy: a failed start is reported"                  out_has 'Caddy failed to start'
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="whisper" STUB_RUNNING=""
 check "whisper is never started here, even if its container exists (#250)" bash -c '! positional up | grep -q whisper'

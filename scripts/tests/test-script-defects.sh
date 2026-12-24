@@ -143,6 +143,8 @@ cat > "$STUB/curl" <<'CURLEOF'
 # STUB_STATUS=<json> is served for GET /status; STUB_CURL_FAIL=1 makes curl fail.
 # POST /stop (driver): logged as "curl POST /stop auth=yes|no"; STUB_STOP_CODE
 # (default 200) is the HTTP code, STUB_STOP_UNREACH=1 = connection refused (exit 7).
+# After a /stop, GET /status without STUB_STATUS serves STUB_STOP_STATUS
+# (default: the stop finished with no error).
 [ -n "${STUB_CURL_FAIL:-}" ] && exit 7
 url="" out="" want_code="" method=GET auth=no
 while [ $# -gt 0 ]; do
@@ -165,7 +167,11 @@ case "$url" in
     [ -n "$want_code" ] && printf '%s' "$code"
     exit 0 ;;
 esac
-[ -n "${STUB_STATUS:-}" ] && printf '%s' "$STUB_STATUS"
+if [ -n "${STUB_STATUS:-}" ]; then
+  printf '%s' "$STUB_STATUS"
+elif [[ "$url" == */status ]] && grep -q '^curl POST /stop' "$STUB_DOCKER_LOG" 2>/dev/null; then
+  printf '%s' "${STUB_STOP_STATUS:-{\"active_profile\": null, \"switching\": false, \"last_error\": null\}}"
+fi
 exit 0
 CURLEOF
 # nvidia-smi: --query-gpu=driver_version (update-system.sh check) prints 590.00;
@@ -270,6 +276,7 @@ VLLM_TAG=v0.99.1
 LOADOUT_API_KEY=first
 LOADOUT_API_KEY=second
 WORKSTATION_HOST=kovati.test
+ALERTMANAGER_WEBHOOK_TOKEN=old-alertmanager-token
 '
 fresh_init_repo() {
     rm -rf "$REPO/docker/.env" "$REPO"/docker/.env.bak-* "$REPO/configs/authentik/.env" \
@@ -291,6 +298,7 @@ check "a repeated key keeps its last value, once"            bash -c '[ "$(grep 
 check "generated secrets really are new"                     bash -c '! grep -qx "WEBUI_SECRET_KEY=old-webui-secret" "$0" && ! grep -q "oldlangfusepassword" "$0"' "$REPO/docker/.env"
 check "blank GHCR answers keep the old GHCR credentials"     bash -c 'grep -qx "GHCR_USER=octo" "$0" && grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0"' "$REPO/docker/.env"
 check "WORKSTATION_HOST survives"                            grep -qx 'WORKSTATION_HOST=kovati.test' "$REPO/docker/.env"
+check "ALERTMANAGER_WEBHOOK_TOKEN is new and written once (#330)" bash -c '[ "$(grep -c "^ALERTMANAGER_WEBHOOK_TOKEN=" "$0")" = 1 ] && grep -Eq "^ALERTMANAGER_WEBHOOK_TOKEN=[0-9a-f]{32}$" "$0"' "$REPO/docker/.env"
 check "no key is written twice (GENERATED_KEYS is in step)"  bash -c '[ -z "$(grep -E "^[A-Za-z_][A-Za-z0-9_]*=" "$0" | cut -d= -f1 | sort | uniq -d)" ]' "$REPO/docker/.env"
 check "the new .env is mode 600"                             bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
 check "init.sql was rendered with the new passwords"         bash -c '! grep -q "@[A-Z0-9_]*_PASSWORD@" "$0"' "$REPO/configs/postgres/init.sql"
@@ -570,6 +578,12 @@ check "driver: /stop 401: the compose stacks are still brought down" log_has 'co
 driver_run STUB_STOP_CODE=502 --force
 check "driver: --force installs despite a failed /stop"      bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install -y nvidia-driver-590" "$STUB_DOCKER_LOG"'
 check "driver: --force warns about it"                       out_has '--force: installing the driver although'
+driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": false, "last_error": "Stop failed: compose.inference.yml: timed out"}'
+check "driver: a stop that fails after being accepted aborts before apt" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: ...and reports the manager's last_error"     err_has 'stop failed: Stop failed: compose.inference.yml: timed out'
+driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=4
+check "driver: a stop that never finishes aborts before apt" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
+check "driver: ...and says it did not finish"                err_has 'did not report it finished within 4s'
 driver_run STUB_STOP_UNREACH=1
 check "driver: manager not running is only a warning"        bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
 check "driver: ...and says so"                               out_has 'Loadout Manager not reachable'

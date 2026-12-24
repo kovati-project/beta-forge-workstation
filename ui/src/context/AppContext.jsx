@@ -1,4 +1,5 @@
-import React, { createContext, useReducer, useCallback } from 'react';
+import React, { createContext, useReducer, useCallback, useMemo } from 'react';
+import { keepUnchanged } from '../utils/keepUnchanged';
 
 // Create context
 export const AppContext = createContext();
@@ -7,6 +8,7 @@ export const AppContext = createContext();
 const initialState = {
   activeProfile: null,       // string | null
   switching: false,          // bool — drives 1s polling mode
+  phase: null,               // string | null — /status phase: step of the switch/stop in progress
   lastSwitched: null,        // epoch float
   runningServices: [],       // string[]
   lastError: null,           // string | null — /status last_error (failed switch/stop)
@@ -16,6 +18,8 @@ const initialState = {
   services: {},              // { [name]: { status, port, gpus, uptime, cpu, mem } }
   servicesLoaded: false,     // bool — GET /api/services has answered at least once
   servicesError: null,       // string | null — why the last GET /api/services failed (cleared by the next good poll)
+  serverServices: null,      // the last GET /api/services answer, before pendingServices is laid over it
+  pendingServices: {},       // { [name]: 'starting' | 'stopping' } — a start/stop this UI has in flight
   statusError: null,         // string | null — why the last GET /status failed (cleared by the next good poll)
   alertCount: 0,             // int — drives Monitor badge
   alerts: null,              // { active: [...], available } — firing alerts from /api/alerts; null until the first poll
@@ -26,6 +30,18 @@ const initialState = {
 // /status has confirmed it. Covers a poll that was already in flight when the
 // POST went out and still reports switching: false.
 export const SWITCH_CONFIRM_GRACE_MS = 10000;
+
+// The services list as shown: the server's answer with the status of each
+// start/stop still in flight laid over it, so a poll that answers before the
+// action finishes cannot flip "starting" back to "stopped" (#287).
+function overlayPending(services, pending) {
+  if (!services) return services;
+  const names = Object.keys(pending).filter((n) => services[n]);
+  if (names.length === 0) return services;
+  const out = { ...services };
+  for (const n of names) out[n] = { ...services[n], status: pending[n] };
+  return out;
+}
 
 // Reducer
 export function appReducer(state, action) {
@@ -42,6 +58,7 @@ export function appReducer(state, action) {
       const runningServices = pick('running_services', 'runningServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
       const lastError = pick('last_error', 'lastError');
+      const phase = p.phase;
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
 
       // Track a switch this UI started: once /status reports it, it is
@@ -57,18 +74,19 @@ export function appReducer(state, action) {
       }
       const switching = serverSwitching || Boolean(switchTarget && !switchTarget.confirmed);
 
-      return {
+      return keepUnchanged(state, {
         ...state,
         statusError: null,
         activeProfile: activeProfile !== undefined ? activeProfile : state.activeProfile,
         switching,
+        phase: phase !== undefined ? phase : state.phase,
         switchTarget,
         lastSwitched: lastSwitched !== undefined ? lastSwitched : state.lastSwitched,
         lastError: lastError !== undefined ? lastError : state.lastError,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,
-      };
+      });
     }
     case 'SWITCH_STARTED': {
       // POST /activate was accepted; the backend has already raised its
@@ -85,11 +103,34 @@ export function appReducer(state, action) {
     }
     case 'SET_SERVICES': {
       const { services } = action.payload;
+      if (!services) return state;
+      return keepUnchanged(state, {
+        ...state,
+        serverServices: services,
+        services: overlayPending(services, state.pendingServices),
+        servicesLoaded: true,
+        servicesError: null,
+      });
+    }
+    // A start/stop this UI sent: show `status` ('starting' / 'stopping') until it ends.
+    case 'SERVICE_ACTION_STARTED': {
+      const { name, status } = action.payload;
+      const pendingServices = { ...state.pendingServices, [name]: status };
       return {
         ...state,
-        services: services || state.services,
-        servicesLoaded: services ? true : state.servicesLoaded,
-        servicesError: services ? null : state.servicesError,
+        pendingServices,
+        services: overlayPending(state.serverServices || state.services, pendingServices),
+      };
+    }
+    // ... and when it has ended (either way), show what the server last said.
+    case 'SERVICE_ACTION_ENDED': {
+      if (!(action.payload in state.pendingServices)) return state;
+      const pendingServices = { ...state.pendingServices };
+      delete pendingServices[action.payload];
+      return {
+        ...state,
+        pendingServices,
+        services: overlayPending(state.serverServices || state.services, pendingServices),
       };
     }
     // A failed poll keeps the last list (if any) and records why; the next good poll clears it.
@@ -100,18 +141,21 @@ export function appReducer(state, action) {
       return state.statusError === action.payload ? state : { ...state, statusError: action.payload };
     }
     case 'SET_ALERT_COUNT': {
+      if (state.alertCount === action.payload) return state;
       return {
         ...state,
         alertCount: action.payload,
       };
     }
     case 'SET_ALERTS': {
-      return {
+      return keepUnchanged(state, {
         ...state,
         alerts: action.payload,
-      };
+      });
     }
     case 'SET_SYSTEM_MODE': {
+      // Dispatched on every /status poll: keep the same state when nothing changed.
+      if (state.systemMode === action.payload) return state;
       return {
         ...state,
         systemMode: action.payload,
@@ -168,7 +212,17 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SWITCH_STARTED', payload: profileName });
   }, []);
 
-  const value = {
+  const serviceActionStarted = useCallback((name, status) => {
+    dispatch({ type: 'SERVICE_ACTION_STARTED', payload: { name, status } });
+  }, []);
+
+  const serviceActionEnded = useCallback((name) => {
+    dispatch({ type: 'SERVICE_ACTION_ENDED', payload: name });
+  }, []);
+
+  // Memoized: a new object every render would re-render every consumer even
+  // when the state did not change (#287).
+  const value = useMemo(() => ({
     state,
     dispatch,
     setGpuStatus,
@@ -180,7 +234,12 @@ export function AppProvider({ children }) {
     setSystemMode,
     setLastSwitched,
     startSwitch,
-  };
+    serviceActionStarted,
+    serviceActionEnded,
+  }), [
+    state, setGpuStatus, setServices, setServicesError, setStatusError, setAlertCount,
+    setAlerts, setSystemMode, setLastSwitched, startSwitch, serviceActionStarted, serviceActionEnded,
+  ]);
 
   return (
     <AppContext.Provider value={value}>

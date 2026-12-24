@@ -11,6 +11,7 @@ try:
 except ImportError:
     from ..config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 
+from . import access as api_access
 from . import secrets as secrets_api  # owns ENV_FILE
 from .envfile import read_env, set_env_values
 
@@ -27,6 +28,13 @@ _EXTRA_COMPOSE_FILES = {
 }
 
 MASKED = "••••••"
+
+# Settings that only take a fixed set of values; anything else is refused with
+# 400 before docker/.env is touched. An empty value (unset: the default) is
+# always accepted.
+ALLOWED_VALUES = {
+    api_access.SYSTEM_MODE_SETTING: api_access.SYSTEM_MODES,
+}
 
 
 class UpdateConfigRequest(BaseModel):
@@ -89,17 +97,29 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     """
     if key not in CONFIG_SCHEMA_MAP:
         raise HTTPException(status_code=400, detail=f"Unknown config key: {key}")
+    # GET returns MASKED in place of a sensitive value. Sending it back would
+    # replace the real secret with the bullets and recreate services (#288).
+    if body.value.strip() == MASKED:
+        raise HTTPException(status_code=400, detail=(
+            f"{key}: that is the masked placeholder, not a value. Type the new value."))
 
     if "\n" in body.value or "\r" in body.value:
         raise HTTPException(status_code=400, detail="Value must be a single line")
-    try:
-        set_env_values(secrets_api.ENV_FILE, {key: body.value})
-    except OSError as e:
-        logger.exception("Failed to update .env for %s", key)
-        raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
+    allowed = ALLOWED_VALUES.get(key)
+    if allowed is not None and body.value and body.value not in allowed:
+        raise HTTPException(status_code=400,
+                            detail=f"{key} must be one of: {', '.join(allowed)}")
 
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
-    services = await _recreate_services(affects) if affects else []
+    # Refused (409, nothing saved) while a profile switch runs; a switch is
+    # refused while this recreates.
+    with secrets_api.outside_switch(f"a config update ({key})"):
+        try:
+            set_env_values(secrets_api.ENV_FILE, {key: body.value})
+        except OSError as e:
+            logger.exception("Failed to update .env for %s", key)
+            raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
+        services = await _recreate_services(affects) if affects else []
 
     failed = [s for s in services if s["status"] == "error"]
     if failed:

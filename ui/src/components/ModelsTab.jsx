@@ -55,7 +55,8 @@ function useVllmDownload(onDone) {
   const [dlError, setDlError]   = useState(null);
   const pollRef = useRef(null);
   const onDoneRef = useRef(onDone);
-  onDoneRef.current = onDone;
+  // Updated after render, not during it (#288 lint: react-hooks/refs).
+  useEffect(() => { onDoneRef.current = onDone; });
 
   useEffect(() => {
     // Pick up a download started before this page was opened. A failed request
@@ -122,9 +123,12 @@ function DownloadStatus({ dl }) {
 function VllmModelsSection({ refreshKey, dl }) {
   const [vllmData, setVllmData]       = useState(null);           // null until the first answer
   const [vllmError, setVllmError]     = useState(null);
+  const [loadError, setLoadError]     = useState(null);
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
+  const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
+  const [restartError, setRestartError] = useState(null);
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
@@ -153,20 +157,31 @@ function VllmModelsSection({ refreshKey, dl }) {
 
   const handleLoad = async (modelName) => {
     const slot = loadTarget[modelName] || 'pair-a';
+    const current = vllmData?.slots?.[slot];
+    // Replacing what a slot serves cuts off whoever is using it (#288).
+    if (current && current !== modelName
+        && !window.confirm(`${SLOT_LABELS[slot] || slot} is serving ${current}. Replace it with ${modelName}?`)) {
+      return;
+    }
     setActivating(slot);
+    setLoadingModel(modelName);
+    setLoadError(null);
     try {
       await activateVllmModel(slot, modelName);
       await loadVllm();
     } catch (e) {
-      console.error('Activate failed:', e);
+      setLoadError(`${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`);
     } finally {
       setActivating(null);
+      setLoadingModel(null);
     }
   };
 
   const handleRestart = async (slot) => {
     const svc = SLOT_TO_SERVICE[slot];
+    if (!window.confirm(`Restart ${svc}? The model it serves is unavailable until it has loaded again.`)) return;
     setRestarting(slot);
+    setRestartError(null);
     // A refused stop/start (409 gate, 5xx) must not look like success: show the
     // backend's detail.
     const call = async (action) => {
@@ -187,8 +202,7 @@ function VllmModelsSection({ refreshKey, dl }) {
       await new Promise(r => setTimeout(r, 1000));
       await call('start');
     } catch (e) {
-      console.error('Restart failed:', e);
-      alert(`Restart failed: ${e.message}`);
+      setRestartError(`Restart of ${svc} failed: ${e.message}`);
     } finally {
       setRestarting(null);
     }
@@ -210,6 +224,7 @@ function VllmModelsSection({ refreshKey, dl }) {
       <>
       {/* Active Slots */}
       <div className="vllm-subsection-label">Active Slots</div>
+      {restartError && <div className="error-message" role="alert">{restartError}</div>}
       <table className="models-table">
         <thead>
           <tr>
@@ -245,6 +260,7 @@ function VllmModelsSection({ refreshKey, dl }) {
 
       {/* In /data/models/vllm: downloaded or registered */}
       <div className="vllm-subsection-label">Ready for vLLM</div>
+      {loadError && <div className="error-message" role="alert">Load failed: {loadError}</div>}
       <table className="models-table">
         <thead>
           <tr>
@@ -284,7 +300,7 @@ function VllmModelsSection({ refreshKey, dl }) {
                       ))}
                     </select>
                     <Btn size="sm" disabled={activating !== null} onClick={() => handleLoad(m.name)}>
-                      Load
+                      {loadingModel === m.name ? 'Loading…' : 'Load'}
                     </Btn>
                   </div>
                 </td>

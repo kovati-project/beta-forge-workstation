@@ -306,7 +306,9 @@ def test_setup_status_stays_open_and_other_backup_stack_routes_stay_ordinary(lm,
     ("POST", "/api/backup/restore/x", True), ("DELETE", "/api/backup/x", True),
     ("DELETE", "/api/backup/x/", True),
     ("POST", "/api/backup/run", True), ("GET", "/api/backup/history", False),
-    ("PATCH", "/api/backup/config", False),
+    ("PATCH", "/api/backup/config", True), ("GET", "/api/backup/config", False),
+    ("POST", "/api/operations/backup", True), ("POST", "/api/operations/restart-service", True),
+    ("POST", "/api/operations/restart-service/", True), ("GET", "/api/operations/services", False),
     ("POST", "/api/auth/users/1/promote", True), ("POST", "/api/auth/users/1/demote", True),
     ("DELETE", "/api/auth/users/1", True), ("GET", "/api/auth/users", False),
     ("GET", "/api/auth/status", False),
@@ -421,6 +423,13 @@ def test_startup_hook_is_registered_and_warns(lm, access, caplog):
     ("POST", "/api/assistant/configs/x/activate", True), ("GET", "/api/assistant/configs", False),
     # activating and stopping are admin-only too (#216)
     ("POST", "/activate/x", True), ("POST", "/stop", True),
+    # training, vLLM model download/activate and schedule writes too (#302)
+    ("POST", "/api/training/start", True), ("POST", "/api/training/stop", True),
+    ("POST", "/api/training/export", True), ("GET", "/api/training/status", False),
+    ("POST", "/api/models/vllm/activate", True), ("POST", "/api/models/vllm/download", True),
+    ("POST", "/api/models/vllm/download/", True),
+    ("GET", "/api/models/vllm/download/status", False),
+    ("POST", "/schedule", True), ("DELETE", "/schedule/x", True), ("GET", "/schedule", False),
 ])
 def test_requires_admin_for_loadout_and_assistant_writes(access, method, path, expected):
     assert access.requires_admin(method, path) is expected

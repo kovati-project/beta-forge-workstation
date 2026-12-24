@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SERVICE_GROUPS, SERVICE_URLS, getServiceUrl } from '../src/utils/serviceRegistry.js';
+import { SERVICE_GROUPS, SERVICE_URLS, displayGroups, getServiceUrl } from '../src/utils/serviceRegistry.js';
 
 const CADDY = {
   'grafana': 'https://ai.local/grafana/',
@@ -70,4 +70,15 @@ test('loopback-only services have no Open link', () => {
     assert.equal(SERVICE_URLS[name], undefined, name);
     assert.equal(getServiceUrl(name), null, name);
   }
+});
+
+test('displayGroups puts reported services no group names under "Other" and counts what is shown (#287)', () => {
+  const { groups, count } = displayGroups({
+    'vllm-4gpu': { status: 'running' }, redis: { status: 'running' }, caddy: { status: 'running' },
+  });
+  const other = groups.find((g) => g.name === 'Other');
+  assert.deepEqual(other.services, ['caddy', 'redis']);
+  assert.equal(count, 3);   // grouped names the backend did not report are not counted
+  assert.equal(displayGroups({ 'vllm-4gpu': {} }).groups.some((g) => g.name === 'Other'), false);
+  assert.equal(displayGroups(null).count, 0);
 });

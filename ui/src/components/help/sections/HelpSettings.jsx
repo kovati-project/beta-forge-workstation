@@ -27,13 +27,12 @@ export function HelpSettings() {
         <div className="help-body">
           <p>Network configuration for external access:</p>
           <ul>
-            <li><strong>Jumpbox IP</strong> — the IP address of the external access point (if using a cloud jumpbox or VPN relay)</li>
             <li><strong>WireGuard public/private keys</strong> — VPN tunnel credentials for secure remote access</li>
             <li><strong>Caddy toggle</strong> — enable or disable the Caddy reverse proxy</li>
             <li><strong>TLS certificate info</strong> — current certificate status and expiration date</li>
           </ul>
           <div className="help-tip">
-            <strong>Tip:</strong> Changes to network settings require restarting the affected services (Caddy, WireGuard). Use Operations → Services to restart them after saving changes here.
+            <strong>Tip:</strong> To restrict management access, dry run <span className="help-code">sudo scripts/setup-ufw.sh --allow-from &lt;CIDR&gt; --docker-user</span> on the host, then add <span className="help-code">--apply</span>. Read <span className="help-code">docs/runbooks/ufw-setup.md</span> first. The firewall is not on until you apply it.
           </div>
         </div>
       </Panel>

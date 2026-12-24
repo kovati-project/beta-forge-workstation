@@ -49,13 +49,13 @@ export const setupAPI = {
     return json(res, 'Secret generation');
   },
 
-  async setupNetwork(jumpboxIp, enableCaddy) {
+  async setupNetwork(enableCaddy) {
     const res = await fetch('/api/setup/network', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...(jumpboxIp?.trim() ? { jumpbox_ip: jumpboxIp.trim() } : {}), enable_caddy: enableCaddy }),
+      body: JSON.stringify({ enable_caddy: enableCaddy }),
     });
-    // A 400 (a bad jumpbox IP, say) answers {detail}: say what the server said.
+    // An error answers {detail}: say what the server said.
     if (!res.ok) throw new Error(await errorDetail(res, `Network setup failed (HTTP ${res.status})`));
     return res.json();
   },

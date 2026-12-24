@@ -24,71 +24,36 @@ export function Settings() {
 
       <div className="settings-grid">
         <div className="left-column">
-          <Panel
-            title="Secrets"
-            icon="🔑"
-            expanded={true}
-            onToggle={() => {}}
-          >
+          <Panel title="Secrets">
             <SecretsSection isAppliance={isAppliance} />
           </Panel>
         </div>
 
         <div className="right-column">
-          <Panel
-            title="Network"
-            icon="🌐"
-            expanded={true}
-            onToggle={() => {}}
-          >
+          <Panel title="Network">
             <NetworkSection isAppliance={isAppliance} />
           </Panel>
 
-          <Panel
-            title="Auth"
-            icon="🔐"
-            expanded={true}
-            onToggle={() => {}}
-          >
+          <Panel title="Auth">
             <AuthSection isAppliance={isAppliance} />
           </Panel>
         </div>
       </div>
 
       <div className="full-width-sections">
-        <Panel
-          title="Configuration"
-          icon="⚙️"
-          expanded={true}
-          onToggle={() => {}}
-        >
+        <Panel title="Configuration">
           <ConfigSection isAppliance={isAppliance} />
         </Panel>
 
-        <Panel
-          title="Stack Management"
-          icon="📦"
-          expanded={true}
-          onToggle={() => {}}
-        >
+        <Panel title="Stack Management">
           <StackManagementSection isAppliance={isAppliance} />
         </Panel>
 
-        <Panel
-          title="Backups"
-          icon="💾"
-          expanded={true}
-          onToggle={() => {}}
-        >
+        <Panel title="Backups">
           <BackupsSection isAppliance={isAppliance} />
         </Panel>
 
-        <Panel
-          title="Platform Setup"
-          icon="🛠️"
-          expanded={true}
-          onToggle={() => {}}
-        >
+        <Panel title="Platform Setup">
           <PlatformSetupSection isAppliance={isAppliance} />
         </Panel>
       </div>

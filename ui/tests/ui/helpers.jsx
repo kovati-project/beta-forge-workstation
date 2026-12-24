@@ -57,3 +57,13 @@ export async function renderPage(route, { mode = 'normal', overrides, api = crea
 }
 
 export const pageText = (container) => container.textContent.replace(/\s+/g, ' ');
+
+// Fake the timers the pollers use (utils/poll.js chains setTimeout) so a test can
+// jump to the next poll with vi.advanceTimersByTime; the fake clock also follows
+// real time, so settle()'s short waits still end.
+export function fakePollTimers() {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    shouldAdvanceTime: true,
+  });
+}

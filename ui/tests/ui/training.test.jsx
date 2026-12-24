@@ -1,0 +1,130 @@
+// The Training workflows against a training API that cannot run jobs yet (#267):
+// /api/training/start, /stop and /export answer 501, so Launch must not switch
+// loadouts first, must not fake a live job, and Stop must not trap the user.
+import { act, fireEvent, render, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { AppProvider } from '../../src/context/AppContext';
+import { TextLoRA5Launch } from '../../src/components/TextLoRA5Launch';
+import { TextLoRA1Dataset } from '../../src/components/TextLoRA1Dataset';
+import { ImageLoRAWorkflow } from '../../src/components/ImageLoRAWorkflow';
+import { LiveTrainingView } from '../../src/components/LiveTrainingView';
+import { captureConsole, pageText, renderPage, settle } from './helpers.jsx';
+import { createMockApi } from '../../tools/mock-api/index.js';
+
+const NOTICE = /Training jobs are not supported from the UI yet/;
+
+async function mount(ui) {
+  const api = createMockApi();
+  window.fetch = api.fetch;
+  globalThis.fetch = api.fetch;
+  captureConsole();
+  const view = render(<AppProvider>{ui}</AppProvider>);
+  await settle(api);
+  return { api, ...view };
+}
+
+const click = async (api, el) => {
+  await act(async () => { fireEvent.click(el); });
+  await settle(api);
+};
+
+const textConfig = {
+  dataset: '/data/training/text/formatted/a.jsonl',
+  model: 'Qwen/Qwen2.5-7B-Instruct',
+  lora_config: { rank: 16, alpha: 32, lr: '2e-4', epochs: 3 },
+  profile: 'training-lora-text',
+};
+
+describe('Text LoRA launch', () => {
+  it('keeps Start Training disabled with a notice and never activates a loadout', async () => {
+    const onLaunchSuccess = vi.fn();
+    const { api, container } = await mount(
+      <TextLoRA5Launch config={textConfig} onBack={() => {}} onLaunchSuccess={onLaunchSuccess} />
+    );
+    expect(pageText(container)).toMatch(NOTICE);
+    const start = within(container).getByRole('button', { name: /Start Training/ });
+    expect(start.disabled).toBe(true);
+
+    await click(api, start);
+    expect(api.calls.filter((c) => c.path.startsWith('/activate'))).toEqual([]);
+    expect(api.callsTo('/api/training/start')).toEqual([]);
+    expect(onLaunchSuccess).not.toHaveBeenCalled();
+  });
+});
+
+describe('Image LoRA launch', () => {
+  it('does not report success (and so open a live view) without a backend job', async () => {
+    const onSuccess = vi.fn();
+    const { api, container } = await mount(<ImageLoRAWorkflow onSuccess={onSuccess} onBack={() => {}} />);
+    for (let i = 0; i < 4; i += 1) {
+      await click(api, within(container).getByRole('button', { name: /Continue/ }));
+    }
+    expect(pageText(container)).toMatch(NOTICE);
+    const launch = within(container).getByRole('button', { name: /Launch Training/ });
+    expect(launch.disabled).toBe(true);
+
+    await click(api, launch);
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(api.calls.filter((c) => c.path.startsWith('/activate'))).toEqual([]);
+  });
+});
+
+describe('Live training view', () => {
+  it('leaves the view when Stop gets 501 instead of showing an error forever', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const onStop = vi.fn();
+    const { api, container } = await mount(
+      <LiveTrainingView mode="text" config={{ ...textConfig, job: {} }} onStop={onStop} />
+    );
+    await click(api, within(container).getByRole('button', { name: /Stop Training/ }));
+    expect(api.callsTo('/api/training/stop', 'POST')).toHaveLength(1);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(pageText(container)).not.toMatch(/Stop failed/);
+  });
+});
+
+describe('Training page', () => {
+  it('does not poll /api/training/status (it reports containers, not jobs)', async () => {
+    const { api, container } = await renderPage('/training');
+    expect(pageText(container)).toMatch(/Choose a Training Workflow/);
+    expect(api.callsTo('/api/training/status')).toEqual([]);
+  });
+});
+
+describe('Text LoRA dataset upload', () => {
+  const upload = async (api, container, rows) => {
+    const content = rows.map((r) => JSON.stringify(r)).join('\n');
+    const file = new File([content], 'mine.jsonl', { type: 'application/jsonl' });
+    // jsdom's Blob has no text(); the component reads the file with it.
+    file.text = async () => content;
+    await act(async () => { within(container).getByRole('button', { name: /Upload .jsonl/ }).click(); });
+    const input = container.querySelector('input[type="file"]');
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    await settle(api);
+  };
+
+  it('accepts Alpaca rows with an empty input', async () => {
+    const { api, container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    await upload(api, container, [
+      { instruction: 'Say hi', input: '', output: 'hi' },
+      { instruction: 'Add', input: '1 2', output: '3' },
+    ]);
+    expect(pageText(container)).not.toMatch(/missing required fields/);
+    expect(pageText(container)).toMatch(/Say hi/);
+  });
+
+  it('still rejects a row with no input field', async () => {
+    const { api, container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    await upload(api, container, [{ instruction: 'Say hi', output: 'hi' }]);
+    expect(pageText(container)).toMatch(/Line 1: missing required fields \(input\)/);
+  });
+
+  it('does not select the bare file name as a dataset path', async () => {
+    const onNext = vi.fn();
+    const { api, container } = await mount(<TextLoRA1Dataset onNext={onNext} />);
+    await upload(api, container, [{ instruction: 'Say hi', input: 'x', output: 'hi' }]);
+    const next = within(container).getByRole('button', { name: /Next/ });
+    expect(next.disabled).toBe(true);
+    expect(pageText(container)).toMatch(/uploading is not supported yet/);
+  });
+});

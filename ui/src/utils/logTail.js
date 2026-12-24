@@ -37,17 +37,38 @@ export function createReplayFilter(shownLines) {
   };
 }
 
-// The filter box of the log viewer: a case-insensitive regular expression, or, when
-// what was typed is not a valid one (an unfinished "(" or "["), the same text taken
-// literally, so typing a pattern never throws. null for an empty filter. Global, so
-// the viewer can walk the matches to highlight them; use line.search(re) to test.
+// The filter box of the log viewer. What is typed is matched literally and
+// case-insensitively: it runs against every line on each keystroke, so a user
+// regular expression such as (a+)+$ could freeze the tab (#287). Text written
+// as /pattern/ is a regular expression, unless it is longer than
+// MAX_GREP_PATTERN, has a quantified group inside a quantified group (the shape
+// of catastrophic backtracking), or does not compile: then it too is taken
+// literally. null for an empty filter. Global, so the viewer can walk the
+// matches to highlight them; use line.search(re) to test.
+export const MAX_GREP_PATTERN = 200;
+const NESTED_QUANTIFIER = /\([^()]*[*+}][^()]*\)\s*[*+{]/;
+const literal = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+
 export function compileGrep(text) {
   if (!text) return null;
+  const m = /^\/(.+)\/$/.exec(text);
+  if (!m) return literal(text);
+  const pattern = m[1];
+  if (pattern.length > MAX_GREP_PATTERN || NESTED_QUANTIFIER.test(pattern)) return literal(text);
   try {
-    return new RegExp(text, 'gi');
+    return new RegExp(pattern, 'gi');
   } catch {
-    return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    return literal(text);
   }
+}
+
+// A sliding window of log lines with a sequence number each ({ seq, text }), so
+// a line keeps its React key while older lines drop off the front (key={idx}
+// re-rendered every line on each new one, #287). `prev` is the current window.
+export function appendLines(prev, lines, max) {
+  let seq = prev.length > 0 ? prev[prev.length - 1].seq + 1 : 0;
+  const next = prev.concat(lines.map((text) => ({ seq: seq++, text })));
+  return next.length > max ? next.slice(-max) : next;
 }
 
 // [{ text, match }] pieces of `line` split at the matches of `re` (from compileGrep).

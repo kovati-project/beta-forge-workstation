@@ -1,5 +1,6 @@
 """Storage and data management API endpoints."""
 
+import asyncio
 import logging
 import os
 import shutil
@@ -35,16 +36,33 @@ def _credential(env_key: str, dotenv_key: str, default: str = "") -> str:
 
 try:
     from minio import Minio
-    # Same credentials docker/compose.storage.yml gives the minio container.
-    minio_client = Minio(
-        MINIO_ENDPOINT,
-        access_key=os.getenv("MINIO_ACCESS_KEY", "admin"),
-        secret_key=_credential("MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD"),
-        secure=False
-    )
-except Exception as e:
+except ImportError as e:
     print(f"Warning: MinIO not available: {e}")
-    minio_client = None
+    Minio = None
+
+_minio_cache: Dict = {}
+
+
+def _minio():
+    """A MinIO client with the credentials docker/compose.storage.yml gives the
+    minio container, read now: rotating MINIO_ROOT_PASSWORD from the Secrets
+    page must not leave a client with the old password (every call failing,
+    buckets shown empty) until a restart (#285). One client per credential."""
+    if Minio is None:
+        return None
+    access = os.getenv("MINIO_ACCESS_KEY", "admin")
+    secret = _credential("MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD")
+    key = (MINIO_ENDPOINT, access, secret)
+    client = _minio_cache.get(key)
+    if client is None:
+        try:
+            client = Minio(MINIO_ENDPOINT, access_key=access, secret_key=secret, secure=False)
+        except Exception as e:
+            print(f"Warning: MinIO client could not be created: {e}")
+            return None
+        _minio_cache.clear()
+        _minio_cache[key] = client
+    return client
 
 try:
     import psutil
@@ -59,6 +77,9 @@ except ImportError:
     _have_psycopg2 = False
 
 import httpx
+from urllib.parse import quote
+
+from .vectors import _COLLECTION_RE as _QDRANT_COLLECTION_RE
 
 
 def _fmt(n: int) -> str:
@@ -145,6 +166,7 @@ def _mountpoint_for(path: str, partitions: List[Dict]) -> str:
 
 
 def _get_minio_collections(partitions: List[Dict]) -> List[Dict]:
+    minio_client = _minio()
     if not minio_client:
         return []
     try:
@@ -278,11 +300,15 @@ def _under_data(path: str, *, follow_symlinks: bool = True) -> Path:
 @router.get("/storage/summary")
 async def get_storage_summary() -> Dict:
     """Get full storage summary: partitions + all collections."""
-    partitions = _get_partitions()
-    minio = _get_minio_collections(partitions)
-    qdrant = await _get_qdrant_collections(partitions)
-    postgres = _get_postgres_collections(partitions)
-    filesystem = _get_filesystem_collections(partitions)
+    # MinIO walks every object, Postgres connects, the filesystem part walks
+    # all of /data: worker threads, run alongside the (async) Qdrant query (#274).
+    partitions = await asyncio.to_thread(_get_partitions)
+    minio, qdrant, postgres, filesystem = await asyncio.gather(
+        asyncio.to_thread(_get_minio_collections, partitions),
+        _get_qdrant_collections(partitions),
+        asyncio.to_thread(_get_postgres_collections, partitions),
+        asyncio.to_thread(_get_filesystem_collections, partitions),
+    )
 
     return {
         "partitions": partitions,
@@ -295,29 +321,12 @@ async def get_storage_summary() -> Dict:
     }
 
 
-@router.get("/storage/detail")
-async def get_storage_detail(type: str, name: str) -> Dict:
-    """Get verbose detail for a specific collection."""
-    partitions = _get_partitions()
-
-    def _hardware_card(mp: str) -> Dict:
-        part = next((p for p in partitions if p["mountpoint"] == mp), None)
-        if part:
-            return {
-                "device": part["device"],
-                "mountpoint": part["mountpoint"],
-                "fstype": part["fstype"],
-                "total_human": part["total_human"],
-                "used_human": part["used_human"],
-                "free_human": part["free_human"],
-                "percent": part["percent"],
-            }
-        return {"device": "—", "mountpoint": mp or "—", "fstype": "—",
-                "total_human": "—", "used_human": "—", "free_human": "—", "percent": 0}
-
-    mp = _mountpoint_for(str(DATA_DIR), partitions)
-
+def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
+    """The MinIO, Postgres and filesystem branches of GET /storage/detail:
+    every object, a DB connection or a recursive walk. Blocking; run in a
+    worker thread (#274)."""
     if type == "minio":
+        minio_client = _minio()
         if not minio_client:
             raise HTTPException(status_code=503, detail="MinIO unavailable")
         try:
@@ -333,37 +342,13 @@ async def get_storage_detail(type: str, name: str) -> Dict:
             return {
                 "type": "minio",
                 "name": name,
-                "hardware": _hardware_card(mp),
+                "hardware": hardware,
                 "items": items,
                 "meta": {"object_count": len(items)},
             }
         except Exception as e:
             logger.exception("MinIO error listing bucket %s", name)
             raise HTTPException(status_code=500, detail="MinIO request failed")
-
-    elif type == "qdrant":
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"{QDRANT_URL}/collections/{name}")
-                data = resp.json().get("result", {})
-                config = data.get("config", {}).get("params", {})
-                return {
-                    "type": "qdrant",
-                    "name": name,
-                    "hardware": _hardware_card(mp),
-                    "items": [],
-                    "meta": {
-                        "status": data.get("status"),
-                        "points_count": data.get("points_count", 0),
-                        "segments_count": data.get("segments_count", 0),
-                        "vectors_config": config.get("vectors", None),
-                        "distance": config.get("distance", None),
-                        "on_disk_payload": config.get("on_disk_payload", None),
-                    },
-                }
-        except Exception as e:
-            logger.error("Qdrant unavailable for collection %s: %s", name, e)
-            raise HTTPException(status_code=503, detail="Qdrant unavailable")
 
     elif type == "postgres":
         if not _have_psycopg2:
@@ -392,7 +377,7 @@ async def get_storage_detail(type: str, name: str) -> Dict:
             return {
                 "type": "postgres",
                 "name": name,
-                "hardware": _hardware_card(mp),
+                "hardware": hardware,
                 "items": items,
                 "meta": {"table_count": len(items)},
             }
@@ -426,20 +411,77 @@ async def get_storage_detail(type: str, name: str) -> Dict:
             return {
                 "type": "filesystem",
                 "name": name,
-                "hardware": _hardware_card(mp),
+                "hardware": hardware,
                 "items": items,
                 "meta": {"path": str(dir_path), "item_count": len(items)},
             }
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+        except Exception:
+            # The text names host paths; it goes to the log only (#317).
+            logger.exception("Cannot read storage directory %s", name)
+            raise HTTPException(status_code=500, detail="Cannot read the storage directory")
 
-    else:
+    raise HTTPException(status_code=400, detail=f"Unknown type: {type}")
+
+
+@router.get("/storage/detail")
+async def get_storage_detail(type: str, name: str) -> Dict:
+    """Get verbose detail for a specific collection."""
+    partitions = await asyncio.to_thread(_get_partitions)
+
+    def _hardware_card(mp: str) -> Dict:
+        part = next((p for p in partitions if p["mountpoint"] == mp), None)
+        if part:
+            return {
+                "device": part["device"],
+                "mountpoint": part["mountpoint"],
+                "fstype": part["fstype"],
+                "total_human": part["total_human"],
+                "used_human": part["used_human"],
+                "free_human": part["free_human"],
+                "percent": part["percent"],
+            }
+        return {"device": "—", "mountpoint": mp or "—", "fstype": "—",
+                "total_human": "—", "used_human": "—", "free_human": "—", "percent": 0}
+
+    mp = _mountpoint_for(str(DATA_DIR), partitions)
+
+    if type == "qdrant":
+        # Same rule as api/vectors.py: the name goes into Qdrant's URL path.
+        if not _QDRANT_COLLECTION_RE.fullmatch(name):
+            raise HTTPException(status_code=400, detail=f"Invalid collection name: {name!r}")
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
+                data = resp.json().get("result", {})
+                config = data.get("config", {}).get("params", {})
+                return {
+                    "type": "qdrant",
+                    "name": name,
+                    "hardware": _hardware_card(mp),
+                    "items": [],
+                    "meta": {
+                        "status": data.get("status"),
+                        "points_count": data.get("points_count", 0),
+                        "segments_count": data.get("segments_count", 0),
+                        "vectors_config": config.get("vectors", None),
+                        "distance": config.get("distance", None),
+                        "on_disk_payload": config.get("on_disk_payload", None),
+                    },
+                }
+        except Exception as e:
+            logger.error("Qdrant unavailable for collection %s: %s", name, e)
+            raise HTTPException(status_code=503, detail="Qdrant unavailable")
+
+
+    if type not in ("minio", "postgres", "filesystem"):
         raise HTTPException(status_code=400, detail=f"Unknown type: {type}")
+    return await asyncio.to_thread(_detail_blocking, type, name, _hardware_card(mp))
 
 
 @router.get("/storage/buckets")
-async def list_buckets() -> Dict:
+def list_buckets() -> Dict:
     """List all MinIO buckets with sizes."""
+    minio_client = _minio()
     if not minio_client:
         return {"buckets": []}
     try:
@@ -464,7 +506,7 @@ async def list_buckets() -> Dict:
 
 
 @router.get("/storage/list")
-async def list_storage(path: str = "") -> Dict:
+def list_storage(path: str = "") -> Dict:
     """List files in storage directory."""
     try:
         full_path = _under_data(path)
@@ -481,12 +523,13 @@ async def list_storage(path: str = "") -> Dict:
         return {"files": files, "path": str(full_path)}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Cannot list storage path %r", path)
+        raise HTTPException(status_code=500, detail="Cannot list the directory")
 
 
 @router.get("/storage/preview")
-async def preview_file(path: str, n: int = 3) -> Dict:
+def preview_file(path: str, n: int = 3) -> Dict:
     """Preview first N lines of a file."""
     try:
         full_path = _under_data(path)
@@ -503,8 +546,9 @@ async def preview_file(path: str, n: int = 3) -> Dict:
         return {"path": path, "lines": lines, "total_lines": i + 1}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Cannot preview storage file %r", path)
+        raise HTTPException(status_code=500, detail="Cannot read the file")
 
 
 # DELETE /storage/file is the dataset/output file manager (DatasetsTab). It may
@@ -583,9 +627,11 @@ def _check_deletable(full_path: Path) -> None:
 
     try:
         mounts = _running_mount_sources()
-    except Exception as e:
+    except Exception:
+        # The Docker error can name the daemon socket or host (#317).
+        logger.exception("Cannot list running containers' mounts; refusing delete of %s", full_path)
         raise HTTPException(status_code=503,
-                            detail=f"Cannot check running containers' mounts, refusing to delete: {e}")
+                            detail="Cannot check running containers' mounts, refusing to delete")
     for name, src in mounts:
         # inside a mounted directory, or an ancestor containing one
         if _is_within(full_path, src) or _is_within(src, full_path):
@@ -595,7 +641,7 @@ def _check_deletable(full_path: Path) -> None:
 
 
 @router.delete("/storage/file")
-async def delete_file(path: str) -> Dict:
+def delete_file(path: str) -> Dict:
     """Delete a file or directory under datasets/ or outputs/
     that no running container has mounted."""
     try:
@@ -612,5 +658,6 @@ async def delete_file(path: str) -> Dict:
         return {"status": "deleted", "path": path}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Cannot delete storage path %r", path)
+        raise HTTPException(status_code=500, detail="Cannot delete the file")

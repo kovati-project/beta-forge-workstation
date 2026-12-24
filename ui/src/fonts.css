@@ -1,0 +1,27 @@
+/* JetBrains Mono, served with the UI (#288). It came from Google Fonts, which
+   fails on an offline LAN appliance and tells Google about every visit.
+   SIL Open Font License 1.1: src/assets/fonts/OFL.txt. */
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./assets/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('./assets/fonts/JetBrainsMono-Medium.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('./assets/fonts/JetBrainsMono-SemiBold.woff2') format('woff2');
+}

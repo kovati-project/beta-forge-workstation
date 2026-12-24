@@ -58,7 +58,7 @@ export function ActivityFeed() {
     <Panel title="ACTIVITY">
       <div className="activity-feed">
         {error && (
-          <div className="activity-error">⚠ API unreachable — retrying…</div>
+          <div role="status" className="activity-error">⚠ API unreachable — retrying…</div>
         )}
         {events.length === 0 ? (
           <div className="activity-empty">No recent activity</div>
