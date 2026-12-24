@@ -79,9 +79,14 @@ export function Sidebar() {
       </div>
 
       <div className="sidebar-footer">
-        <div className="sidebar-footer-item">
-          <DotStatus status="green" />
-          <span>{gpuSummary}</span>
+        {/* Backend reachability from the /status poll: the dot was always green (#287). */}
+        <div
+          className="sidebar-footer-item"
+          aria-live="polite"
+          title={state.statusError ? `Backend unreachable: ${state.statusError}` : undefined}
+        >
+          <DotStatus status={state.statusError ? 'red' : 'green'} />
+          <span>{state.statusError ? 'Backend unreachable' : gpuSummary}</span>
         </div>
         <div className="sidebar-footer-item">
           uptime {formatUptime(metrics?.uptime_seconds)}
