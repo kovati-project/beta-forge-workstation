@@ -13,6 +13,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Fixed
 
 - `deploy-all.sh --from 08`, `--from 09` and `--phase 08`/`09` (and `sync-and-deploy.ps1 -Deploy -Phase 08`) ran every phase from 03 to 14, including the sudo phase 14: bash read the leading zero as octal and the range check failed open. Phase numbers are now decimal with or without the zero; a value that is not a number, outside 3-14, missing, or a `--from` after `--to` stops with a message before anything runs. `--dry-run` no longer needs Docker running. Without a terminal, a failed phase now stops the run and prints the summary instead of exiting at the prompt; `--keep-going` continues past failures (#277).
+- `deploy-all.sh --validate` never validated phases 03-08: `validate-phase03.sh` to `08.sh` counted with `((PASS++))` under `set -e`, which ends the script at the first check (a post-increment from 0 has status 1), so only one check ran and no summary printed. They now run every check and print the summary. `validate-phase13.sh` and `security-hardening-audit.sh` exited 0 even with failed checks; they now exit 1. `deploy-all.sh` lists phases whose validation failed in the summary and exits 1 (#278).
 
 ## [0.3.0] - 2026-12-23
 
