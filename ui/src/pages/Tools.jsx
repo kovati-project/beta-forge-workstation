@@ -7,22 +7,11 @@ import { errorDetail } from '../utils/apiErrors';
 import './Tools.css';
 
 export function Tools() {
-  const { state, setServices, serviceActionStarted, serviceActionEnded } = useApp();
+  // refreshServices() asks the app's /api/services poll for the list now
+  // (after a start/stop) instead of a request of this page's own (#287). It
+  // never throws: a failed poll keeps the list and records why.
+  const { state, refreshServices, serviceActionStarted, serviceActionEnded } = useApp();
   const [error, setError] = useState(null);
-
-  // Ask for the list now (after a start/stop). Never throws: on failure the
-  // next regular poll brings it.
-  const refreshServices = useCallback(async () => {
-    try {
-      const servicesResponse = await fetch('/api/services');
-      if (servicesResponse.ok) {
-        const data = await servicesResponse.json();
-        setServices({ services: data });
-      }
-    } catch {
-      // keep the list we have
-    }
-  }, [setServices]);
 
   const handleToggleService = useCallback(
     async (serviceName, shouldStart) => {

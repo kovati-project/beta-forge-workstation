@@ -93,3 +93,36 @@ clients (loadout-manager `/api/mcp/servers`, Open WebUI's MCP pipe,
   still applies: only `mcp-browser` also accepts `localhost`/`127.0.0.1`; for
   the others the client must send `Host: mcp-<name>:<port>`.
 - Treat a client config that holds a token like `docker/.env`.
+
+## What `mcp-fetch` and `mcp-browser` can reach (#272)
+
+The token keeps other clients out, but not the model: a page the model reads
+can tell it to fetch or open an internal URL. So both servers only connect to
+**public internet addresses**. Private (RFC1918, Docker networks), loopback,
+link-local (`169.254.169.254` cloud metadata), CGNAT, multicast and reserved
+addresses are refused, and so is any host name that resolves to one, which
+covers every container name (`openhands`, `loadout-manager`, `qdrant`,
+`grafana`, `n8n`, ...) and every host on the LAN, the workstation included.
+
+- `mcp-fetch`: `docker/mcp/fetch/egress_guard.py`, loaded into the fetch
+  server's venv, checks each TCP connection at connect time, on the address
+  it is about to use, so redirect hops and DNS rebinding are covered. A refused
+  URL comes back as a fetch error (for most URLs, as the robots.txt fetch
+  failing "due to a connection issue").
+- `mcp-browser`: Chromium is forced through `docker/mcp/browser/egress-proxy.mjs`
+  (loopback port 3104 inside the container; `--proxy-server` and
+  `--proxy-bypass` are appended after the compose options). Page loads,
+  fetch/XHR, redirects, https and WebSockets all go through it. A refused
+  `http://` page shows "Blocked by the mcp-browser egress policy (#272)"; a
+  refused `https://` page fails with `ERR_TUNNEL_CONNECTION_FAILED`. The
+  container logs each refusal (`mcp-browser egress: refused ...`).
+  `browser_run_code_unsafe` is not offered: it runs code in Playwright's own
+  Node process, which does not go through the proxy
+  (`docker/mcp/browser/disable-tools.cjs` removes it when the image is built).
+  `browser_evaluate` runs in the page and stays. `file://` URLs are refused by
+  Playwright MCP itself (no `--allow-unrestricted-file-access`).
+
+Consequence: neither server can open pages served on the LAN or by other
+containers (a local wiki, Gitea, Grafana). There is no allow-list; use the
+service's own client for those. Not covered: WebRTC in the browser (UDP, not
+proxied); network-level isolation of these two containers is tracked in #68.

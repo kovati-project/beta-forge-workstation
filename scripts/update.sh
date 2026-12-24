@@ -99,6 +99,11 @@ report_database() {
     file=$(basename "$full")
     container=$(container_of "$file" "$svc")
     cmd="docker compose --env-file docker/.env -f docker/$file up -d --no-deps $svc"
+    # A database that waits for a one-shot <svc>-init-permissions (qdrant, #68) must be
+    # recreated without --no-deps, so the init hands it its volume first.
+    if grep -qx -- "$svc-init-permissions" < <(docker compose -f "$full" config --services 2>/dev/null); then
+        cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
+    fi
     running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
     ref=$(docker compose -f "$full" config --images "$svc" 2>/dev/null | tail -n1) || ref=""
     latest=""
@@ -325,6 +330,10 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ') || all_defined=""
         new_services=()
         for svc in $all_defined; do
+            # an init one-shot runs with its service (#68), it is not a service to start
+            if [[ "$svc" == *-init-permissions && " $all_defined " == *" ${svc%-init-permissions} "* ]]; then
+                continue
+            fi
             grep -qx -- "$svc" <<< "$existing" || new_services+=("$svc")
         done
 
@@ -335,7 +344,21 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         if [[ ${#new_services[@]} -gt 0 ]]; then
             warn "$compose_file: not created, so not started here: ${new_services[*]}"
         fi
-        present=("${targets[@]}" "${databases[@]}")
+        # A service with a one-shot <svc>-init-permissions (caddy, minio, qdrant: #68)
+        # runs as a non-root user on files that init hands it, so it is brought up
+        # without --no-deps (compose then runs the init and waits for it; it is the
+        # only dependency they have) and the init itself is not applied on its own.
+        with_init=()
+        kept=()
+        for svc in "${targets[@]}"; do
+            if [[ " $all_defined " == *" $svc-init-permissions "* ]]; then
+                with_init+=("$svc")
+            elif [[ "$svc" != *-init-permissions || " $all_defined " != *" ${svc%-init-permissions} "* ]]; then
+                kept+=("$svc")
+            fi
+        done
+        targets=("${kept[@]}")
+        present=("${targets[@]}" "${with_init[@]}" "${databases[@]}")
         if [[ ${#present[@]} -eq 0 ]]; then
             log "$compose_file: no existing non-GPU services to apply"
             continue
@@ -359,8 +382,15 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         # running database container predates its healthcheck, which is the
         # normal state here since databases are never recreated (#233).
         # Services never created are listed above as "not created".
-        docker compose -f "$full" up -d --no-recreate --no-deps "${present[@]}" \
-            || fail "$compose_file: apply failed (${present[*]})"
+        plain=("${targets[@]}" "${databases[@]}")
+        if [[ ${#plain[@]} -gt 0 ]]; then
+            docker compose -f "$full" up -d --no-recreate --no-deps "${plain[@]}" \
+                || fail "$compose_file: apply failed (${plain[*]})"
+        fi
+        if [[ ${#with_init[@]} -gt 0 ]]; then
+            docker compose -f "$full" up -d "${with_init[@]}" \
+                || fail "$compose_file: apply failed (${with_init[*]})"
+        fi
         if [[ ${#targets[@]} -gt 0 ]]; then
             case "$compose_file" in
                 compose.agentic.yml)

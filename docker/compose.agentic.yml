@@ -12,7 +12,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `node` (1000), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     ports:
       - "5678:5678"
     volumes:
@@ -99,7 +101,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=api
       - MIGRATION_ENABLED=true
@@ -151,6 +155,7 @@ services:
     networks:
       - default
       - dify-internal
+      - dify-backend
     depends_on:
       dify-init-permissions:
         condition: service_completed_successfully
@@ -186,7 +191,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=worker
       - MIGRATION_ENABLED=false
@@ -226,6 +233,7 @@ services:
     networks:
       - default
       - dify-internal
+      - dify-backend
     depends_on:
       dify-api:
         condition: service_healthy
@@ -245,7 +253,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=beat
       - MIGRATION_ENABLED=false
@@ -257,6 +267,9 @@ services:
       - REDIS_HOST=dify-redis
       - REDIS_PASSWORD=${DIFY_REDIS_PASSWORD:-}
       - CELERY_BROKER_URL=redis://:${DIFY_REDIS_PASSWORD:-}@dify-redis:6379/1
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-api:
         condition: service_healthy
@@ -271,7 +284,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify`, so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     # Fail closed: an empty SERVER_KEY would let any container on the shared network
     # install plugins (arbitrary code). The key cannot be `${VAR:?}` (that breaks
     # `compose config` for the whole file), so the command checks it. Same as the image's
@@ -312,6 +327,9 @@ services:
       - PLUGIN_STORAGE_TYPE=local
       - PLUGIN_STORAGE_LOCAL_ROOT=/app/storage
       - FORCE_VERIFYING_SIGNATURE=true
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-plugin-db-init:
         condition: service_completed_successfully
@@ -332,6 +350,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-db:
         condition: service_healthy
@@ -359,8 +380,9 @@ services:
     image: langgenius/dify-sandbox:${DIFY_SANDBOX_TAG:-0.2.15}
     container_name: dify-sandbox
     restart: unless-stopped
-    # TODO(#68): security hardening needs on-host verification (the sandbox chroots
-    # and installs seccomp filters, so cap_drop ALL is not expected to work)
+    # No no-new-privileges/cap_drop (#68): the sandbox chroots and installs its own
+    # seccomp filters per code run, which needs root capabilities. It is contained
+    # by the network instead: dify-internal only, no route out.
     entrypoint:
       - /bin/bash
       - -c
@@ -424,7 +446,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     depends_on:
       - dify-api
     ports:
@@ -480,6 +504,10 @@ services:
       - POSTGRES_DB=dify
     volumes:
       - dify-db-data:/var/lib/postgresql/data
+    # Backend only (#68): reached by the Dify services on dify-backend, which has
+    # no route out and is not on ai-workstation. Host tools use docker exec.
+    networks:
+      - dify-backend
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "dify", "-d", "dify"]
       # The first check runs one interval after start, and dify-api waits for it.
@@ -502,8 +530,9 @@ services:
       - CHOWN
       - SETGID
       - SETUID
-    # Password (#290): dify-redis is on the shared ai-workstation network, so without
-    # one any container there could read or rewrite Dify's queues and cache.
+    # Password (#290): dify-redis was on the shared ai-workstation network, so without
+    # one any container there could read or rewrite Dify's queues and cache. It is
+    # on dify-backend only now (#68); the password stays as a second layer.
     # DIFY_REDIS_PASSWORD comes from init-secrets.sh (--ensure-dify-keys adds it to an
     # older docker/.env; --ensure-mcp-token, run by start-all.sh and update.sh, does too). Fail closed like the
     # plugin daemon: not `${VAR:?}` (that breaks `compose config` for the whole file),
@@ -523,6 +552,10 @@ services:
       - REDISCLI_AUTH=${DIFY_REDIS_PASSWORD:-}
     volumes:
       - dify-redis-data:/data
+    # Backend only (#68): reached by the Dify services on dify-backend, which has
+    # no route out and is not on ai-workstation. Host tools use docker exec.
+    networks:
+      - dify-backend
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
@@ -557,6 +590,15 @@ services:
   #
   # Each server also checks the HTTP Host header (DNS-rebinding protection)
   # against its container name and port (plus loopback for the browser).
+  #
+  # The token does not stop the model itself: a prompt-injected page can steer
+  # it to fetch or browse internal URLs. So fetch and browser only connect to
+  # public addresses (#272): mcp-fetch's server refuses private, loopback and
+  # link-local addresses at connect time (fetch/egress_guard.py, every redirect
+  # hop included), and mcp-browser's Chromium goes through a filtering proxy
+  # in the same container (browser/egress-proxy.mjs). Container names resolve
+  # to private addresses, so neither reaches openhands, loadout-manager,
+  # Qdrant, Grafana, n8n or the LAN. Network isolation is #68.
 
   mcp-filesystem:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
@@ -601,17 +643,19 @@ services:
 
   mcp-fetch:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
-    # tag suffix means a host that still has the pre-#138 image builds the new
-    # one on `up` instead of silently running the unauthenticated one.
+    # tag suffix means a host that still has an older image builds the new
+    # one on `up` instead of silently running it: -auth for #138, -auth2 for
+    # per-server tokens (#215), -egress for the egress guard (#272).
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress
     container_name: mcp-fetch
     restart: unless-stopped
     # Not published (#138): fetch makes requests from inside the Docker
     # network, so anyone who reached it could use it as an SSRF proxy to
-    # internal services. Reached by name, with the bearer token.
+    # internal services. Reached by name, with the bearer token. Its own
+    # requests only go to public addresses (#272, see above).
     environment:
       - MCP_AUTH_TOKEN=${MCP_FETCH_TOKEN:-${MCP_AUTH_TOKEN}}
       - MCP_LEGACY_TOKEN=${MCP_AUTH_TOKEN}
@@ -637,12 +681,16 @@ services:
     # bearer token on :3101 and forwards to Playwright MCP, which it starts on
     # 127.0.0.1:3102 inside this container, so Playwright is not reachable on
     # the Docker network at all (#164). It also refuses to start without the token.
+    # The same entry point runs the egress filter (#272) on 127.0.0.1:3104 and
+    # appends --proxy-server/--proxy-bypass after these options, so Chromium
+    # only reaches public addresses; the -egress tag makes an older image rebuild.
     build: ./mcp/browser
-    image: kovati/mcp-browser:v0.0.83-auth2
+    image: kovati/mcp-browser:v0.0.83-auth2-egress
     container_name: mcp-browser
     restart: unless-stopped
-    # Not published (#164): the browser can reach anything on the Docker
-    # networks, so it is an SSRF proxy like mcp-fetch.
+    # Not published (#164): it makes requests from inside the Docker network,
+    # so it is an SSRF proxy like mcp-fetch (the egress filter, #272, keeps
+    # those requests to public addresses).
     environment:
       - MCP_AUTH_TOKEN=${MCP_BROWSER_TOKEN:-${MCP_AUTH_TOKEN}}
       - MCP_LEGACY_TOKEN=${MCP_AUTH_TOKEN}
@@ -651,6 +699,8 @@ services:
     # own sandbox needs user namespaces, which cap_drop ALL and no-new-privileges
     # rule out; the container is the sandbox instead). The proxy appends
     # `--host 127.0.0.1 --port 3102` after these options, so they cannot move it.
+    # Do not add --proxy-server/--proxy-bypass here: they are forced to the
+    # egress filter anyway, last on the command line.
     # --isolated keeps the profile in memory; nothing persists between sessions.
     # --allowed-hosts is the Host headers Playwright accepts: the name callers
     # use (the proxy forwards Host as received) and loopback, for in-container probes.
@@ -721,4 +771,8 @@ networks:
   # Dify's code sandbox: dify-api, dify-worker, dify-sandbox and dify-ssrf-proxy only,
   # no route out.
   dify-internal:
+    internal: true
+  # Dify's database and redis (#68): dify-db and dify-redis only, plus the Dify
+  # services that use them. Nothing else on ai-workstation can reach them.
+  dify-backend:
     internal: true

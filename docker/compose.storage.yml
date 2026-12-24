@@ -15,6 +15,11 @@ services:
     image: kovati/minio:RELEASE.2025-10-15T17-29-55Z
     container_name: minio
     restart: unless-stopped
+    # Non-root (#43, #68): 10900 is a dedicated UID with no host account; the image
+    # still defaults to root, so this is set here and needs no rebuild. /data/minio
+    # is chowned to it by minio-init-permissions below. `docker exec minio mc ...`
+    # runs as 10900 too; mc keeps its aliases in /tmp/.mc (MC_CONFIG_DIR).
+    user: "10900:10900"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -32,6 +37,9 @@ services:
       # Caddy; the console writes it into its page). Direct :9001 keeps working.
       - MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/
     command: server /data --console-address ":9001"
+    depends_on:
+      minio-init-permissions:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 30s
@@ -40,9 +48,13 @@ services:
 
   # ── Qdrant: vector database ────────────────────────────────────────────────
   qdrant:
-    image: qdrant/qdrant:${QDRANT_TAG:-v1.20.2}
+    # The -unprivileged build of the same release (#43, #68): its files are owned by,
+    # and it runs as, qdrant (1000:1000). A QDRANT_TAG override in docker/.env must
+    # name an -unprivileged tag too. The volume is chowned by qdrant-init-permissions.
+    image: qdrant/qdrant:${QDRANT_TAG:-v1.20.2-unprivileged}
     container_name: qdrant
     restart: unless-stopped
+    user: "1000:1000"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -56,6 +68,9 @@ services:
       - QDRANT__SERVICE__HTTP_PORT=6333
       - QDRANT__SERVICE__GRPC_PORT=6334
       - QDRANT__LOG_LEVEL=INFO
+    depends_on:
+      qdrant-init-permissions:
+        condition: service_completed_successfully
     healthcheck:
       # The image ships neither curl nor wget; probe /healthz over bash's /dev/tcp.
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
@@ -149,6 +164,68 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+
+  # One-shot (#68): hands /data/minio to the minio user (10900) before minio starts.
+  # MinIO ran as root before, so an existing install's files are root-owned, and
+  # deploy-phase09.sh creates /data/minio with sudo. Only chowns when something there
+  # has another owner, so a fixed install costs one directory walk. minio waits for
+  # it (depends_on): bring minio up WITHOUT --no-deps, or this does not run (the
+  # loadout-manager and update.sh do, api/compose_deps.py). Same pattern as
+  # dify-init-permissions (compose.agentic.yml).
+  minio-init-permissions:
+    image: postgres:16.16-alpine
+    container_name: minio-init-permissions
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        if find /minio-data \( ! -user 10900 -o ! -group 10900 \) | head -n 1 | grep -q .; then
+          echo "minio-init-permissions: chown -R 10900:10900 /minio-data"
+          chown -R 10900:10900 /minio-data
+        fi
+    volumes:
+      - /data/minio:/minio-data
+
+  # One-shot (#68): the same for the qdrant-data volume and the qdrant user (1000).
+  # A separate init from MinIO's on purpose: Qdrant is report-only (#233), so a root
+  # Qdrant from before this change keeps running until someone recreates it, and its
+  # volume must not change owner under it. This runs only when qdrant itself is
+  # created or recreated (without --no-deps), right before the non-root Qdrant starts.
+  qdrant-init-permissions:
+    image: postgres:16.16-alpine
+    container_name: qdrant-init-permissions
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        if find /qdrant-data \( ! -user 1000 -o ! -group 1000 \) | head -n 1 | grep -q .; then
+          echo "qdrant-init-permissions: chown -R 1000:1000 /qdrant-data"
+          chown -R 1000:1000 /qdrant-data
+        fi
+    volumes:
+      - qdrant-data:/qdrant-data
 
 volumes:
   qdrant-data:

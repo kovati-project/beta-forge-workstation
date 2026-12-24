@@ -2,12 +2,14 @@
  * Admin Panel - Authentication & Security Management
  */
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
 import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
 import './AdminPanel.css';
 
@@ -87,37 +89,36 @@ export function AdminPanel() {
   const [keyFormError, setKeyFormError] = useState(null);
   const [keyFormBusy, setKeyFormBusy] = useState(false);
 
-  useEffect(() => {
-    const init = async () => {
-      const [st, us, gr, ap, po, lo, ke] = await Promise.all([
-        settle(adminAPI.getStatus()),
-        settle(adminAPI.listUsers()),
-        settle(adminAPI.listGroups()),
-        settle(adminAPI.listOAuth2Apps()),
-        settle(adminAPI.getSecurityPolicies()),
-        settle(adminAPI.getAuthLogs()),
-        settle(adminAPI.listKeys()),
-      ]);
+  // On mount and on Refresh; an answer that arrives after the page was left,
+  // or after a newer load started, is dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const [st, us, gr, ap, po, lo, ke] = await Promise.all([
+      settle(adminAPI.getStatus()),
+      settle(adminAPI.listUsers()),
+      settle(adminAPI.listGroups()),
+      settle(adminAPI.listOAuth2Apps()),
+      settle(adminAPI.getSecurityPolicies()),
+      settle(adminAPI.getAuthLogs()),
+      settle(adminAPI.listKeys()),
+    ]);
+    if (!isCurrent()) return;
 
-      setStatus(st.value ?? null);
-      setStatusReason(st.reason ?? null);
-      setUsers(us.value?.users || []);
-      setUsersReason(reasonOf(us));
-      setGroups(gr.value?.groups || []);
-      setGroupsReason(reasonOf(gr));
-      setApps(ap.value?.applications || []);
-      setAppsReason(reasonOf(ap));
-      setPolicies(reasonOf(po) ? null : po.value);
-      setPoliciesReason(reasonOf(po));
-      setLogs(lo.value?.logs || []);
-      setLogsReason(reasonOf(lo));
-      setApiKeys(ke.value?.keys || []);
-      setKeysReason(reasonOf(ke));
-      setLoading(false);
-    };
-
-    init();
-  }, []);
+    setStatus(st.value ?? null);
+    setStatusReason(st.reason ?? null);
+    setUsers(us.value?.users || []);
+    setUsersReason(reasonOf(us));
+    setGroups(gr.value?.groups || []);
+    setGroupsReason(reasonOf(gr));
+    setApps(ap.value?.applications || []);
+    setAppsReason(reasonOf(ap));
+    setPolicies(reasonOf(po) ? null : po.value);
+    setPoliciesReason(reasonOf(po));
+    setLogs(lo.value?.logs || []);
+    setLogsReason(reasonOf(lo));
+    setApiKeys(ke.value?.keys || []);
+    setKeysReason(reasonOf(ke));
+    setLoading(false);
+  });
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
@@ -596,6 +597,7 @@ export function AdminPanel() {
     <div className="admin-container">
       <div className="admin-header">
         <h1>Admin & Security</h1>
+        <RefreshButton onClick={reload} refreshing={refreshing} what="admin data" />
         {error && <div role="alert" className="error-banner">{error}</div>}
       </div>
 
