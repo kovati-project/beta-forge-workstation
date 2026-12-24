@@ -78,7 +78,13 @@ These need the admin role on top of authentication: `/api/admin/*`,
   tools edit loadouts without a confirmation step),
 * (#216) `POST /activate/{profile}`, `POST /stop`, `POST /api/services/{name}/start|stop`
   and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
-  stopping a service and triggering a backup.
+  stopping a service and triggering a backup. The same applies to the Operations
+  page's routes for these, `POST /api/operations/backup` (the same backup run) and
+  `POST /api/operations/restart-service` (force-recreates a service),
+* (#302) `POST /api/training/start|stop|export`,
+  `POST /api/models/vllm/activate|download`, `POST /schedule` and
+  `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
+  large models and changing scheduled loadout switches.
 
 (The read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip
