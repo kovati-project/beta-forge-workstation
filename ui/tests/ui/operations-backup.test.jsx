@@ -4,6 +4,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
+import { confirmIfAsked } from './dialogHelpers.jsx';
 import { reply, sse } from '../../tools/mock-api/index.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -17,19 +18,21 @@ const FAILED_RUN = {
 };
 
 async function startBackup(overrides, { confirm = true } = {}) {
-  const ask = vi.spyOn(window, 'confirm').mockReturnValue(confirm);
+  const native = vi.spyOn(window, 'confirm');
   const view = await renderPage('/operations', { overrides });
   const { container, api } = view;
   await act(async () => { fireEvent.click(within(container).getByRole('button', { name: /Maintenance/ })); });
   await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Start Backup' })); });
   await settle(api);
-  return { ...view, ask, banner: container.querySelector('.backup-run .notice-banner') };
+  const asked = await confirmIfAsked(api, { yes: confirm });
+  expect(native).not.toHaveBeenCalled();
+  return { ...view, asked, banner: container.querySelector('.backup-run .notice-banner') };
 }
 
 describe('Start Backup result (Operations)', () => {
   it('says "completed with N skipped" and lists them when the run skipped items', async () => {
-    const { banner, api, ask } = await startBackup();   // the mock's latest run skipped two sources
-    expect(ask).toHaveBeenCalledTimes(1);
+    const { banner, api, asked } = await startBackup();   // the mock's latest run skipped two sources
+    expect(asked).toBe('Run a backup now?');
     expect(api.callsTo('/api/backup/run', 'POST')).toHaveLength(1);
     expect(banner.className).toMatch(/\bwarn\b/);
     const text = pageText(banner);
@@ -75,11 +78,11 @@ describe('Start Backup result (Operations)', () => {
 
 describe('Run Backup Now (Settings > Backups)', () => {
   async function run(overrides) {
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const { container, api } = await renderPage('/settings', { overrides });
     const section = container.querySelector('.backups-section');
     await act(async () => { fireEvent.click(within(section).getByRole('button', { name: 'Run Backup Now' })); });
     await settle(api);
+    await confirmIfAsked(api);
     return { section, api };
   }
 
@@ -126,12 +129,13 @@ describe('Run Backup Now (Settings > Backups)', () => {
 
 describe('Run Backup Now (Resources > Storage)', () => {
   it('asks first and shows the failure instead of an alert', async () => {
-    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const native = vi.spyOn(window, 'confirm');
     const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
     const { container, api } = await renderPage('/resources?tab=storage', { overrides: FAILED_RUN });
     await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Run Backup Now' })); });
     await settle(api);
-    expect(ask).toHaveBeenCalledTimes(1);
+    expect(await confirmIfAsked(api)).toBe('Run a backup now?');
+    expect(native).not.toHaveBeenCalled();
     expect(alert).not.toHaveBeenCalled();
     const banner = container.querySelector('.backup-run .notice-banner');
     expect(banner.className).toMatch(/\bfail\b/);

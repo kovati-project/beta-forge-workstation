@@ -59,7 +59,7 @@ describe('Expose > API Keys token dialog (#269)', () => {
     await click(api, within(container).getByRole('button', { name: 'Generate Key' }));
     expect(pageText(container)).toMatch(/Save Your Token/);
 
-    const tokenOverlay = [...container.querySelectorAll('.modal-overlay')]
+    const tokenOverlay = [...container.querySelectorAll('.modal-backdrop')]
       .find((o) => /Save Your Token/.test(o.textContent));
     await click(api, tokenOverlay);
     expect(pageText(container)).toMatch(/Save Your Token/);

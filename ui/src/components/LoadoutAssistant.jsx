@@ -38,8 +38,11 @@ function ActionChip({ action }) {
 // comes from the server's record of the proposal, and only this button runs it.
 function Proposal({ proposal, onResolved }) {
   const [state, setState] = useState({ phase: 'pending', message: null });
+  const workingRef = useRef(false);  // two clicks in one tick both see 'pending'
 
   const confirm = async () => {
+    if (workingRef.current) return;
+    workingRef.current = true;
     setState({ phase: 'working', message: null });
     try {
       const r = await confirmAssistantAction(proposal.id);
@@ -47,6 +50,8 @@ function Proposal({ proposal, onResolved }) {
       onResolved(true);
     } catch (e) {
       setState({ phase: 'failed', message: e.message });
+    } finally {
+      workingRef.current = false;
     }
   };
 
@@ -78,6 +83,7 @@ export function LoadoutAssistant({ onChanged }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);  // Enter + click in one tick both see busy === false
   const [error, setError] = useState(null);
   const logRef = useRef(null);
 
@@ -100,7 +106,8 @@ export function LoadoutAssistant({ onChanged }) {
 
   const send = async () => {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busyRef.current) return;
+    busyRef.current = true;
     const next = [...messages, { role: 'user', content: text }];
     setMessages(next);
     setInput('');
@@ -114,6 +121,7 @@ export function LoadoutAssistant({ onChanged }) {
     } catch (e) {
       setError(e.message);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };

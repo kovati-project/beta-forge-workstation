@@ -3,6 +3,7 @@ import { act, fireEvent, render, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
+import { confirmIfAsked, openDialog } from './dialogHelpers.jsx';
 import * as d from '../../tools/mock-api/data.js';
 import { DotStatus } from '../../src/components/DotStatus';
 import { IMAGE_UPDATE_CONFIRM } from '../../src/utils/settingsAPI';
@@ -60,29 +61,28 @@ describe('Settings > Configuration', () => {
   });
 
   it('asks before a save that recreates services, and sends nothing when declined', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const { container, api } = await renderPage('/settings');
     await click(api, within(row(container, 'HF_TOKEN')).getByText('Edit'));
     await act(async () => {
       fireEvent.change(row(container, 'HF_TOKEN').querySelector('input'), { target: { value: 'hf_new' } });
     });
     await click(api, buttonByText(row(container, 'HF_TOKEN'), 'Save'));
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/recreates vllm-4gpu/));
+    expect(openDialog('Save HF_TOKEN?').textContent).toMatch(/recreates vllm-4gpu/);
+    await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/config/HF_TOKEN', 'PATCH')).toHaveLength(0);
 
-    confirm.mockReturnValue(true);
     await click(api, buttonByText(row(container, 'HF_TOKEN'), 'Save'));
+    await confirmIfAsked(api);
     const sent = api.callsTo('/api/config/HF_TOKEN', 'PATCH');
     expect(sent).toHaveLength(1);
     expect(sent[0].body).toEqual({ value: 'hf_new' });
   });
 
   it('saves a setting that affects nothing without asking', async () => {
-    const confirm = vi.spyOn(window, 'confirm');
     const { container, api } = await renderPage('/settings');
     await click(api, within(row(container, 'WORKSTATION_HOST')).getByText('Edit'));
     await click(api, buttonByText(row(container, 'WORKSTATION_HOST'), 'Save'));
-    expect(confirm).not.toHaveBeenCalled();
+    expect(openDialog()).toBeNull();
     expect(api.callsTo('/api/config/WORKSTATION_HOST', 'PATCH')).toHaveLength(1);
   });
 });
@@ -98,41 +98,40 @@ describe('Settings > Auth', () => {
 
 describe('Settings > Stack', () => {
   it('labels the rollback "Roll back" and asks the same question as Operations', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const { container, api } = await renderPage('/settings');
     expect(buttonByText(container.querySelector('.stack-section'), 'Roll back')).toBeTruthy();
     await click(api, buttonByText(container, 'Update Images'));
     // OperationsPanel asks with the same constant.
-    expect(confirm).toHaveBeenCalledWith(IMAGE_UPDATE_CONFIRM);
+    expect(openDialog('Update images?').textContent).toContain(IMAGE_UPDATE_CONFIRM);
+    await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/stack/update', 'POST')).toHaveLength(0);
   });
 });
 
 describe('Resources > Models', () => {
   it('asks before replacing the model a slot is serving, and loads nothing when declined', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const { container, api } = await renderPage('/resources');
     // huihui-qwen3-coder → Pair A, which serves qwen3.8-27b.
     const row = [...container.querySelectorAll('.models-table tr')]
       .find((r) => r.textContent.includes('huihui-qwen3-coder') && r.querySelector('.load-row'));
     await click(api, row.querySelector('.load-row button'));
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/Pair A is serving qwen3\.8-27b/));
+    expect(openDialog().textContent).toMatch(/Pair A is serving qwen3\.8-27b/);
+    await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/models/vllm/activate', 'POST')).toHaveLength(0);
   });
 
   it('asks before a restart and shows a failure on the page, not in an alert', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
     const { container, api } = await renderPage('/resources', {
       overrides: { 'POST /api/services/vllm-pair-a/stop': () => reply(409, { detail: 'a loadout switch is running' }) },
     });
     const restart = container.querySelector('.restart-btn');
     await click(api, restart);
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/^Restart vllm-pair-a\?/));
+    expect(await confirmIfAsked(api, { yes: false })).toBe('Restart vllm-pair-a?');
     expect(api.callsTo('/api/services/vllm-pair-a/stop', 'POST')).toHaveLength(0);
 
-    confirm.mockReturnValue(true);
     await click(api, restart);
+    await confirmIfAsked(api);
     expect(alert).not.toHaveBeenCalled();
     expect(pageText(container)).toMatch(/Restart of vllm-pair-a failed: stop failed: a loadout switch is running/);
   });

@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { useDialogs } from '../hooks/useDialogs';
+import { errorDetail } from '../utils/apiErrors';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { Tag } from './Tag';
@@ -37,29 +39,34 @@ const PHASE_TEXT = {
 export function ActiveLoadoutBanner() {
   const navigate = useNavigate();
   const { state } = useApp();
+  const { confirm, notify } = useDialogs();
   const [stopping, setStopping] = useState(false);
   // A ref, not the state: two clicks in one tick both see the old state.
   const stoppingRef = useRef(false);
 
   const handleStopAll = async () => {
     if (stoppingRef.current) return;
-    const confirmed = window.confirm(
-      `Stop all services of the active loadout${state.activeProfile ? ` "${state.activeProfile}"` : ''}?`);
-    if (confirmed) {
-      stoppingRef.current = true;
-      setStopping(true);
-      try {
-        const response = await fetch('/stop', { method: 'POST' });
-        if (!response.ok) {
-          const body = await response.json().catch(() => null);
-          alert(`Failed to stop services${body?.detail ? `: ${body.detail}` : ''}`);
-        }
-      } catch (error) {
-        alert(`Error stopping services: ${error.message}`);
-      } finally {
-        stoppingRef.current = false;
-        setStopping(false);
+    const name = state.activeProfile ? ` "${state.activeProfile}"` : '';
+    const confirmed = await confirm({
+      title: `Stop all services of the active loadout${name}?`,
+      message: 'Anything using them stops working until a loadout is started again.',
+      confirmLabel: 'Stop all',
+      danger: true,
+    });
+    if (!confirmed || stoppingRef.current) return;
+    stoppingRef.current = true;
+    setStopping(true);
+    try {
+      const response = await fetch('/stop', { method: 'POST' });
+      if (!response.ok) {
+        const detail = await errorDetail(response, `HTTP ${response.status}`);
+        notify(`Failed to stop services: ${detail}`, { kind: 'error' });
       }
+    } catch (error) {
+      notify(`Error stopping services: ${error.message}`, { kind: 'error' });
+    } finally {
+      stoppingRef.current = false;
+      setStopping(false);
     }
   };
 

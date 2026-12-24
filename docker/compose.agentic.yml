@@ -140,6 +140,12 @@ services:
       # Code nodes
       - CODE_EXECUTION_ENDPOINT=http://dify-sandbox:8194
       - CODE_EXECUTION_API_KEY=${DIFY_SANDBOX_API_KEY}
+      # First-admin setup (#329): while Dify has no account, /install creates the admin
+      # for whoever gets there first. With INIT_PASSWORD set, Dify first asks for this
+      # password (/init) and refuses the setup call without it; once an admin exists it
+      # is never asked again. Dify accepts at most 30 characters (init-secrets.sh
+      # writes 30 hex). Not `${VAR:?}` (see above); empty leaves setup open, as before.
+      - INIT_PASSWORD=${DIFY_INIT_PASSWORD:-}
     networks:
       - default
       - dify-internal
@@ -153,8 +159,12 @@ services:
         condition: service_healthy
     volumes:
       - dify-storage:/app/api/storage
+    # Loopback only (#329): published on all interfaces it bypassed Caddy's Authentik
+    # gate, and dify-api answers the first-admin setup without a login until an admin
+    # exists. Caddy and dify-web reach it by container name; the LAN goes through
+    # https://dify.ai.local, the host keeps localhost:5001 (scripts/healthcheck.sh).
     ports:
-      - "5001:5001"
+      - "127.0.0.1:5001:5001"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
       interval: 30s

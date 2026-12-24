@@ -8,7 +8,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 COMPOSE = REPO / "docker" / "compose.agentic.yml"
 DIFY_KEYS = ("DIFY_INNER_API_KEY", "DIFY_PLUGIN_DAEMON_KEY", "DIFY_SANDBOX_API_KEY",
-             "DIFY_REDIS_PASSWORD")
+             "DIFY_REDIS_PASSWORD", "DIFY_INIT_PASSWORD")
 
 
 def _services():
@@ -194,3 +194,61 @@ def test_dify_waits_for_healthy_db_and_redis():
         assert deps["dify-redis"]["condition"] == "service_healthy", name
     assert svcs["dify-plugin-daemon"]["depends_on"]["dify-redis"]["condition"] == "service_healthy"
     assert svcs["dify-plugin-db-init"]["depends_on"]["dify-db"]["condition"] == "service_healthy"
+
+
+# ── first-admin setup and exposure (#329) ───────────────────────────────────
+
+import shutil  # noqa: E402
+
+import pytest  # noqa: E402
+
+
+def test_dify_api_asks_for_the_init_password_before_the_first_admin():
+    svcs = _services()
+    assert _env(svcs["dify-api"])["INIT_PASSWORD"] == "${DIFY_INIT_PASSWORD:-}"
+    # setup is served by dify-api only; the others must not carry the secret
+    for name in ("dify-worker", "dify-beat", "dify-web", "dify-plugin-daemon"):
+        assert "INIT_PASSWORD" not in _env(svcs[name]), name
+
+
+def test_dify_api_is_published_on_loopback_only():
+    assert _services()["dify-api"]["ports"] == ["127.0.0.1:5001:5001"]
+
+
+def test_init_password_generators_stay_within_difys_30_characters():
+    script = (REPO / "scripts" / "init-secrets.sh").read_text(encoding="utf-8")
+    assert re.search(r"^DIFY_INIT_PASSWORD=\$\(gen30\)$", script, re.M)
+    assert re.search(r"^gen30\(\)\s*\{ gen32 \| cut -c1-30; \}$", script, re.M)
+    assert "HEX_KEY_BYTES=15 ensure_hex_keys DIFY_INIT_PASSWORD" in script
+    from config import GENERATED_SECRETS, MANAGED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    assert "DIFY_INIT_PASSWORD" in GENERATED_SECRETS and "DIFY_INIT_PASSWORD" in OPTIONAL_SECRETS
+    assert MANAGED_SECRETS["DIFY_INIT_PASSWORD"]["rotate"]      # never rotated (token_urlsafe(32) is 43)
+    assert 2 * SECRET_HEX_BYTES["DIFY_INIT_PASSWORD"] <= 30
+
+
+@pytest.fixture
+def tree(tmp_path):
+    if not shutil.which("openssl") or not shutil.which("bash"):
+        pytest.skip("needs bash and openssl")
+    (tmp_path / "scripts" / "lib").mkdir(parents=True)
+    (tmp_path / "docker").mkdir()
+    shutil.copy(REPO / "scripts" / "init-secrets.sh", tmp_path / "scripts")
+    shutil.copy(REPO / "scripts" / "lib" / "workstation-host.sh", tmp_path / "scripts" / "lib")
+    return tmp_path
+
+
+def test_ensure_dify_keys_adds_a_30_hex_init_password_and_keeps_existing(tree):
+    env = tree / "docker" / ".env"
+    env.write_text("A=1\nDIFY_REDIS_PASSWORD=keep\n")
+    r = subprocess.run(["bash", str(tree / "scripts" / "init-secrets.sh"), "--ensure-dify-keys"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    values = dict(l.split("=", 1) for l in env.read_text().splitlines())
+    assert values["A"] == "1" and values["DIFY_REDIS_PASSWORD"] == "keep"
+    assert re.fullmatch(r"[0-9a-f]{30}", values["DIFY_INIT_PASSWORD"])
+    assert re.fullmatch(r"[0-9a-f]{64}", values["DIFY_INNER_API_KEY"])
+    assert values["DIFY_INIT_PASSWORD"] not in r.stdout + r.stderr       # never printed
+    before = env.read_text()
+    r = subprocess.run(["bash", str(tree / "scripts" / "init-secrets.sh"), "--ensure-dify-keys"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and env.read_text() == before               # never rotated

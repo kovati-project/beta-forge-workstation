@@ -326,6 +326,13 @@ MANAGED_SECRETS = {
                      ("compose.agentic.yml", "dify-worker"),
                      ("compose.agentic.yml", "dify-beat"),
                      ("compose.agentic.yml", "dify-plugin-daemon")], "rotate": None},
+    "DIFY_INIT_PASSWORD": {
+        # Dify asks for it (/init) before its first-admin setup (#329). Once an admin
+        # exists Dify never asks again, and a rotated value would be token_urlsafe(32),
+        # longer than the 30 characters Dify accepts, so it is not rotated.
+        "db_roles": [], "recreate": [],
+        "rotate": "Dify only asks for this before its first admin exists; to change it, "
+                  "edit docker/.env (at most 30 characters) and recreate dify-api."},
     "ALERTMANAGER_WEBHOOK_TOKEN": {
         # Bearer secret Alertmanager presents to POST /api/alerts/webhook. The
         # loadout-manager reads docker/.env per request, so only Alertmanager (which
@@ -345,11 +352,18 @@ GENERATED_SECRETS = list(MANAGED_SECRETS) + [
     "UNSLOTH_STUDIO_PASSWORD", "UNSLOTH_JUPYTER_PASSWORD",
 ]
 
+# Generated secrets that must be shorter than the default token_urlsafe(32) (43
+# characters): key -> bytes for secrets.token_hex (2 characters per byte). Dify
+# accepts an INIT_PASSWORD of at most 30 characters; a longer one can never be typed.
+SECRET_HEX_BYTES = {"DIFY_INIT_PASSWORD": 15}
+
 # Generated like the rest, but a host without them is still complete: each MCP
 # server falls back to MCP_AUTH_TOKEN (#215), so a host set up earlier must not
 # be sent back to the setup wizard for lacking them.
 OPTIONAL_SECRETS = frozenset({
     "MCP_FILESYSTEM_TOKEN", "MCP_BROWSER_TOKEN", "MCP_CODE_EXEC_TOKEN", "MCP_FETCH_TOKEN",
+    # Unset, Dify's first-admin setup is only behind Authentik, as before #329.
+    "DIFY_INIT_PASSWORD",
 })
 
 # Secrets that must be non-empty in docker/.env before a service can start.

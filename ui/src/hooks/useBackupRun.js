@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getBackupJob, runBackup } from '../utils/backupRun.js';
+import { useDialogs } from './useDialogs.js';
 
-export const BACKUP_CONFIRM = 'Run a backup now? It backs up volumes, service data, databases '
+export const BACKUP_CONFIRM_TITLE = 'Run a backup now?';
+export const BACKUP_CONFIRM = 'It backs up volumes, service data, databases '
   + 'and configs to the backup destination and can take several minutes.';
 
 // The state behind every "Run Backup" button: asks first, streams the run's log,
@@ -16,6 +18,7 @@ export function useBackupRun({ onFinished } = {}) {
   useEffect(() => { finished.current = onFinished; }, [onFinished]);
   const busy = useRef(false);
   const alive = useRef(true);
+  const { confirm } = useDialogs();
 
   const go = useCallback(async (attach) => {
     if (busy.current) return;
@@ -34,11 +37,11 @@ export function useBackupRun({ onFinished } = {}) {
     if (finished.current) await finished.current(result);
   }, []);
 
-  const start = useCallback(() => {
+  const start = useCallback(async () => {
     if (busy.current) return;
-    if (!window.confirm(BACKUP_CONFIRM)) return;
+    if (!(await confirm({ title: BACKUP_CONFIRM_TITLE, message: BACKUP_CONFIRM, confirmLabel: 'Run backup' }))) return;
     go(false);
-  }, [go]);
+  }, [go, confirm]);
 
   useEffect(() => {
     alive.current = true;
