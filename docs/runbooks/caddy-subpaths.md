@@ -130,6 +130,12 @@ never have reached the browser. Caddy now proxies exactly that path (`handle /re
 forward auth, no prefix strip) to n8n. It is not `/rest/*`: n8n's REST API stays under
 `/n8n/rest/`, behind the same forward auth, and `https://ai.local/rest/settings` is still 404.
 
+Since #271 n8n is pinned to 1.123.112. Its editor template no longer loads `sentry.js` (it
+loads `/n8n/static/base-path.js` and `/n8n/static/posthog.init.js`, both under `N8N_PATH`), so
+the `/rest/sentry.js` route is no longer requested by the editor. It is left in place: it only
+reaches n8n behind forward auth. The rest of this runbook was verified with n8n 1.68.0; the
+subpath has not been re-checked with 1.123.112 (host check in the #271 PR).
+
 Things that moved as a side effect:
 
 * **Jupyter's direct port** is `http://<host>:8888/jupyter/`; `/` is a 404 with a `base_url`.

@@ -56,7 +56,8 @@ services:
       - DOCKER_HOST=unix:///var/run/docker.sock
       - COMPOSE_DIR=/compose
       - ENV_FILE=/compose/.env
-      - HOST_COMPOSE_DIR=${REPO_ROOT:-/home/kasemo/ai-workstation-project}/docker
+      # Host path of the repo checkout (#281); the deploy scripts export REPO_ROOT.
+      - HOST_COMPOSE_DIR=${REPO_ROOT:-/home/kasemo/share/src/beta-workstation}/docker
       # Alertmanager by container name over ai-workstation (GET /api/alerts);
       # Alertmanager posts back to http://loadout-manager:8800/api/alerts/webhook.
       - ALERTMANAGER_URL=http://alertmanager:9093

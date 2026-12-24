@@ -1,207 +1,347 @@
-# AI Workstation — Sync and Deploy
-# Copies project files to the workstation, then runs deployment over SSH.
+# AI Workstation - Sync and Deploy
+# Brings the workstation's repo checkout up to date, then optionally runs
+# scripts/deploy-all.sh there over SSH.
 #
-# Usage (from repo root in PowerShell):
-#   .\sync-and-deploy.ps1                        # sync only
-#   .\sync-and-deploy.ps1 -Deploy                # sync + deploy all phases
-#   .\sync-and-deploy.ps1 -Deploy -From 08       # sync + deploy from phase 08
-#   .\sync-and-deploy.ps1 -Deploy -Phase 13      # sync + deploy phase 13 only
-#   .\sync-and-deploy.ps1 -Deploy -Validate      # sync + deploy with validation
-#   .\sync-and-deploy.ps1 -SyncOnly -DryRun      # preview sync, no transfer
+# Deployment model (#281): the host runs from ONE git checkout,
+#   /srv/src/src/beta-workstation   (= /home/kasemo/share/src/beta-workstation)
+# and it is updated with `git pull` (the same as scripts/update.sh). The systemd
+# units, the loadout-manager (HOST_COMPOSE_DIR) and the runbooks all use it.
+# The default -Method Pull only asks that checkout to fast-forward, so push your
+# commits to GitHub first.
+#
+# -Method Archive / Rsync copy files instead, for a target that is NOT a git
+# checkout (e.g. a scratch directory given with -RemoteDir). Copying into the
+# git checkout leaves it dirty and breaks the next `git pull`, so both refuse a
+# target that has .git unless -Force is given.
+#
+# Usage (from the repo root in PowerShell):
+#   $env:WORKSTATION_HOST = 'kasemo@kovati.home.arpa'   # or an ~/.ssh/config alias
+#   .\sync-and-deploy.ps1                          # host: git pull --ff-only
+#   .\sync-and-deploy.ps1 -DryRun                  # show what would happen, change nothing
+#   .\sync-and-deploy.ps1 -Deploy                  # pull + deploy all phases
+#   .\sync-and-deploy.ps1 -Deploy -From 08         # pull + deploy from phase 08
+#   .\sync-and-deploy.ps1 -Deploy -Phase 13        # pull + deploy phase 13 only
+#   .\sync-and-deploy.ps1 -Deploy -DryRun          # list the phases deploy-all.sh would run
+#   .\sync-and-deploy.ps1 -Host adapress -RemoteDir /tmp/bw-test -Method Archive
+#
+# Options:
+#   -RemoteHost (alias -Host)  ssh target; default $env:WORKSTATION_HOST (required)
+#   -RemoteDir                 checkout on the host; default $env:WORKSTATION_REPO_DIR,
+#                              else /srv/src/src/beta-workstation
+#   -Method Pull|Archive|Rsync Pull (default): git pull --ff-only on the host.
+#                              Archive: stream `git archive HEAD` into `tar -x` (committed
+#                              files only; never ships .env or other untracked files).
+#                              Rsync: the working tree, uncommitted changes included.
+#   -Delete                    Rsync only: delete host files that are gone locally
+#                              (excluded paths are never deleted).
+#   -Force                     allow Archive/Rsync into a git checkout.
 
+[CmdletBinding()]
 param(
+    [Alias('Host')]
+    [string]$RemoteHost = $env:WORKSTATION_HOST,
+    [string]$RemoteDir  = $(if ($env:WORKSTATION_REPO_DIR) { $env:WORKSTATION_REPO_DIR } else { '/srv/src/src/beta-workstation' }),
+    [ValidateSet('Pull', 'Archive', 'Rsync')]
+    [string]$Method = 'Pull',
     [switch]$Deploy,
     [switch]$SyncOnly,
     [switch]$Validate,
     [switch]$DryRun,
-    [string]$From    = "",
-    [string]$To      = "",
-    [string]$Phase   = ""
+    [switch]$Delete,
+    [switch]$Force,
+    [ValidatePattern('^(\d{2})?$')]
+    [string]$From  = "",
+    [ValidatePattern('^(\d{2})?$')]
+    [string]$To    = "",
+    [ValidatePattern('^(\d{2})?$')]
+    [string]$Phase = ""
 )
 
 $ErrorActionPreference = "Stop"
+$RepoRoot = $PSScriptRoot   # directory containing this script
 
-$Host_      = "kasemo@10.10.10.2"
-$RemoteDir  = "~/ai-workstation"
-$RepoRoot   = $PSScriptRoot   # directory containing this script
+# Deploy stamp: records which commit is deployed so scripts/healthcheck.sh can show
+# it and warn when the host is behind. Ignored by git (.gitignore).
+$StampRel = "scripts/.deployed-commit"
 
-# Deploy stamp: records which commit was synced so scripts/healthcheck.sh can show
-# it and warn when the host is behind. Lives under scripts/ because both rsync
-# (whole tree) and the scp fallback (docker scripts configs loadout-manager) copy it,
-# and no entry in the exclude list below matches it. It is written just before the
-# sync and removed locally afterwards so it never shows up in `git status`.
-$StampRel   = "scripts/.deployed-commit"
-$StampPath  = Join-Path $RepoRoot "scripts\.deployed-commit"
+if (-not $RemoteHost) {
+    throw ("No workstation given. Pass -Host <ssh target> or set `$env:WORKSTATION_HOST " +
+           "(e.g. 'kasemo@kovati.home.arpa' or an alias from ~/.ssh/config).")
+}
+if ($RemoteHost -match "[\s'`"]" -or $RemoteHost.StartsWith('-')) {
+    throw "Invalid -Host '$RemoteHost'."
+}
+if ($RemoteDir -match "['`"\r\n]" -or -not ($RemoteDir.StartsWith('/') -or $RemoteDir.StartsWith('~/'))) {
+    throw "Invalid -RemoteDir '$RemoteDir': give an absolute path or ~/path without quotes."
+}
+if ($Delete -and $Method -ne 'Rsync') { throw "-Delete only applies to -Method Rsync." }
 
-function New-DeployStampText {
-    param([string]$Root, [string]$ExcludeRel)
+# -- Helpers -------------------------------------------------------------------
 
-    # Native git stderr must not become a terminating error under -Stop.
+# Single-quote a path for the remote shell; a leading ~/ becomes ${HOME}/.
+function ConvertTo-ShPath {
+    param([string]$Path)
+    if ($Path.StartsWith('~/')) { return '${HOME}/' + "'" + $Path.Substring(2) + "'" }
+    return "'" + $Path + "'"
+}
+$Dir = ConvertTo-ShPath $RemoteDir
+
+# Run a shell command on the host. Throws on a non-zero exit unless -AllowFail,
+# and returns the exit code, or with -Capture the output. Remote commands must not
+# contain double quotes: Windows PowerShell 5.1 mangles them for native programs.
+function Invoke-Remote {
+    param([string]$Command, [switch]$AllowFail, [switch]$Capture)
+    if ($Command.Contains('"')) { throw "internal: remote command contains a double quote: $Command" }
+    # Remote stderr (git progress, warnings) must not become a terminating error.
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $full   = "unknown"
-        $short  = "unknown"
-        $branch = "unknown"
-        $dirty  = "unknown"
-
-        $gitCmd = Get-Command git -ErrorAction SilentlyContinue
-        if ($gitCmd) {
-            $out = & git -C $Root rev-parse HEAD 2>$null
-            if ($LASTEXITCODE -eq 0 -and $out) { $full = ("$out").Trim() }
-
-            $out = & git -C $Root rev-parse --short HEAD 2>$null
-            if ($LASTEXITCODE -eq 0 -and $out) { $short = ("$out").Trim() }
-
-            $out = & git -C $Root rev-parse --abbrev-ref HEAD 2>$null
-            if ($LASTEXITCODE -eq 0 -and $out) {
-                $branch = ("$out").Trim()
-                if ($branch -eq "HEAD") { $branch = "(detached)" }
-            }
-
-            # Uncommitted = modified, staged or untracked files (all of which rsync
-            # would ship). The stamp file itself is excluded so a leftover stamp
-            # cannot make the tree look dirty.
-            $status = & git -C $Root status --porcelain -- . ":(exclude)$ExcludeRel" 2>$null
-            if ($LASTEXITCODE -eq 0) {
-                if ($status) { $dirty = "true" } else { $dirty = "false" }
-            }
-        }
-
-        $stamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        $lines = @(
-            "short=$short",
-            "full=$full",
-            "branch=$branch",
-            "timestamp=$stamp",
-            "dirty=$dirty"
-        )
-        return (($lines -join "`n") + "`n")
-    }
-    finally {
-        $ErrorActionPreference = $prevEap
-    }
+        if ($Capture) { $out = & ssh $RemoteHost $Command }
+        else          { & ssh $RemoteHost $Command | Out-Host }
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prevEap }
+    if ($code -ne 0 -and -not $AllowFail) { throw "ssh $RemoteHost failed (exit $code): $Command" }
+    if ($Capture) { return (@($out) -join "`n") }
+    return $code
 }
 
-# ── Sync ──────────────────────────────────────────────────────────────────────
+function Invoke-Git {
+    param([string[]]$GitArgs)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = & git -C $RepoRoot @GitArgs 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return ("$out").Trim()
+    } finally { $ErrorActionPreference = $prevEap }
+}
+
+function Get-DeployStampText {
+    param([string]$Dirty)
+    $full   = Invoke-Git @('rev-parse', 'HEAD');               if (-not $full)   { $full = 'unknown' }
+    $short  = Invoke-Git @('rev-parse', '--short', 'HEAD');    if (-not $short)  { $short = 'unknown' }
+    $branch = Invoke-Git @('rev-parse', '--abbrev-ref', 'HEAD'); if (-not $branch) { $branch = 'unknown' }
+    if ($branch -eq 'HEAD') { $branch = '(detached)' }
+    $stamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    return "short=$short`nfull=$full`nbranch=$branch`ntimestamp=$stamp`ndirty=$Dirty`n"
+}
+
+# Write the stamp on the host (base64 avoids every quoting problem).
+function Write-RemoteStamp {
+    param([string]$Text)
+    $b64 = [Convert]::ToBase64String((New-Object System.Text.UTF8Encoding($false)).GetBytes($Text))
+    Invoke-Remote "set -e; echo $b64 | base64 -d > $Dir/$StampRel" | Out-Null
+    foreach ($l in ($Text -split "`n")) { if ($l) { Write-Host "  $l" } }
+}
+
+# Stream `git archive HEAD` into `ssh host tar -x` without passing the bytes through
+# the PowerShell pipeline (which would re-encode them).
+function Send-GitArchive {
+    $git = New-Object System.Diagnostics.ProcessStartInfo
+    $git.FileName = (Get-Command git).Source
+    # core.autocrlf=false: ship the blobs as committed (LF), not as a Windows checkout.
+    $git.Arguments = "-C `"$RepoRoot`" -c core.autocrlf=false -c core.eol=lf archive --format=tar HEAD"
+    $git.UseShellExecute = $false
+    $git.RedirectStandardOutput = $true
+
+    $ssh = New-Object System.Diagnostics.ProcessStartInfo
+    $ssh.FileName = (Get-Command ssh).Source
+    $ssh.Arguments = "$RemoteHost `"tar -x -f - -C $Dir`""
+    $ssh.UseShellExecute = $false
+    $ssh.RedirectStandardInput = $true
+
+    $gp = [System.Diagnostics.Process]::Start($git)
+    $sp = [System.Diagnostics.Process]::Start($ssh)
+    try {
+        $gp.StandardOutput.BaseStream.CopyTo($sp.StandardInput.BaseStream)
+    } finally {
+        $sp.StandardInput.Close()
+    }
+    $gp.WaitForExit(); $sp.WaitForExit()
+    if ($gp.ExitCode -ne 0) { throw "git archive failed (exit $($gp.ExitCode))" }
+    if ($sp.ExitCode -ne 0) { throw "ssh tar -x failed (exit $($sp.ExitCode))" }
+}
+
+# -- Sync ----------------------------------------------------------------------
 Write-Host ""
 Write-Host "=== Sync to workstation ===" -ForegroundColor Blue
 Write-Host "Source:      $RepoRoot"
-Write-Host "Destination: ${Host_}:${RemoteDir}"
-if ($DryRun) { Write-Host "Mode:        DRY RUN" -ForegroundColor Yellow }
+Write-Host "Destination: ${RemoteHost}:${RemoteDir}"
+Write-Host "Method:      $Method"
+if ($DryRun) { Write-Host "Mode:        DRY RUN (nothing is changed)" -ForegroundColor Yellow }
 Write-Host ""
 
-# Write the deploy stamp (LF line endings, UTF-8 without BOM so bash can parse it).
-# Written even for -DryRun so the rsync preview lists it; removed again in `finally`.
-$stampText = New-DeployStampText -Root $RepoRoot -ExcludeRel $StampRel
-[System.IO.File]::WriteAllText($StampPath, $stampText, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "Deploy stamp ($StampRel):"
-foreach ($stampLine in ($stampText -split "`n")) {
-    if ($stampLine -ne "") { Write-Host "  $stampLine" }
-}
-if ($stampText -match "dirty=true") {
-    Write-Host "  WARNING: uncommitted changes are being deployed" -ForegroundColor Yellow
-}
-Write-Host ""
+$localHead = Invoke-Git @('rev-parse', 'HEAD')
+$dirtyOut  = Invoke-Git @('status', '--porcelain', '--', '.', ":(exclude)$StampRel")
+$localDirty = [bool]$dirtyOut
 
-try {
+# Does the target exist, and is it a git checkout?
+$probe = Invoke-Remote -Capture "if [ -d $Dir/.git ]; then echo git; elif [ -d $Dir ]; then echo dir; else echo none; fi"
+$targetKind = ("$probe").Trim()
+Write-Host "Target:      $targetKind"
 
-# Build rsync command
-$rsyncArgs = @(
-    "-avz",
-    "--exclude=.git/",
-    "--exclude=*.pyc",
-    "--exclude=__pycache__/",
-    "--exclude=.env",
-    "--exclude=*.env",
-    "--exclude=plan/",
-    "--exclude=distro/",
-    "--exclude=node_modules/",
-    "--exclude=.pytest_cache/",
-    "--exclude=*.egg-info/",
-    # Rendered on the host by scripts/init-secrets.sh (holds real DB passwords);
-    # never overwrite the host's copy with a local one.
-    "--exclude=/configs/postgres/init.sql"
-)
-
-if ($DryRun) { $rsyncArgs += "--dry-run" }
-
-$rsyncArgs += @("${RepoRoot}/", "${Host_}:${RemoteDir}/")
-
-# Prefer rsync, fall back to scp
-$rsyncCmd = Get-Command rsync -ErrorAction SilentlyContinue
-$scpCmd   = Get-Command scp   -ErrorAction SilentlyContinue
-$rsyncBin = if ($rsyncCmd) { $rsyncCmd.Source } else { $null }
-$scpBin   = if ($scpCmd)   { $scpCmd.Source   } else { $null }
-
-if ($rsyncBin) {
-    Write-Host "Using rsync..."
-    & $rsyncBin @rsyncArgs
-    if ($LASTEXITCODE -ne 0) { throw "rsync failed (exit $LASTEXITCODE)" }
-} elseif ($scpBin) {
-    if ($DryRun) {
-        Write-Host "[dry-run] Would run: scp -r docker scripts configs loadout-manager ${Host_}:${RemoteDir}/"
-    } else {
-        Write-Host "rsync not found - using scp..."
-        & $scpBin -r docker scripts configs loadout-manager "${Host_}:${RemoteDir}/"
-        if ($LASTEXITCODE -ne 0) { throw "scp failed (exit $LASTEXITCODE)" }
+switch ($Method) {
+    'Pull' {
+        if ($targetKind -ne 'git') {
+            throw "$RemoteDir on $RemoteHost is not a git checkout; see scripts/README.md (Deployment model)."
+        }
+        if ($localDirty) {
+            Write-Host "WARNING: local uncommitted changes are NOT deployed by -Method Pull" -ForegroundColor Yellow
+        }
+        $g = "git -C $Dir"
+        if ((Invoke-Remote -AllowFail "$g rev-parse --git-dir >/dev/null") -ne 0) {
+            throw ("git cannot use $RemoteDir as this ssh user (see the error above). " +
+                   "Connect as the checkout's owner, e.g. -Host kasemo@<workstation>.")
+        }
+        Write-Host "Host checkout:"
+        Invoke-Remote "$g status -sb | head -n 20" | Out-Null
+        if ($DryRun) {
+            Write-Host ""
+            Write-Host "[dry-run] Would run on host: git -C $RemoteDir pull --ff-only"
+            Invoke-Remote ("$g fetch --dry-run; " +
+                "if $g rev-parse @{u} >/dev/null 2>&1; then echo '  incoming commits (as of the last fetch on the host):'; $g log --oneline HEAD..@{u} | head -n 30; " +
+                "else echo '  no upstream branch: git pull would fail (see scripts/host-consolidate-checkouts.sh)'; fi") -AllowFail | Out-Null
+        } else {
+            Write-Host ""
+            Write-Host "git pull --ff-only on host..."
+            Invoke-Remote "set -e; $g pull --ff-only" | Out-Null
+            $remoteHead = ("$(Invoke-Remote -Capture "$g rev-parse HEAD")").Trim()
+            Write-Host "Host HEAD:   $remoteHead"
+            if ($localHead -and $remoteHead -ne $localHead) {
+                Write-Host "NOTE: host HEAD differs from local HEAD ($localHead). Push your commits, or check the host's branch." -ForegroundColor Yellow
+            }
+            Write-Host "Deploy stamp ($StampRel):"
+            Invoke-Remote ("set -e; cd $Dir; " +
+                "printf 'short=%s\nfull=%s\nbranch=%s\ntimestamp=%s\ndirty=%s\n' " +
+                "`$(git rev-parse --short HEAD) `$(git rev-parse HEAD) `$(git rev-parse --abbrev-ref HEAD) " +
+                "`$(date -u +%Y-%m-%dT%H:%M:%SZ) `$(if git diff --quiet HEAD; then echo false; else echo true; fi) " +
+                "> $StampRel; sed 's/^/  /' $StampRel") | Out-Null
+        }
     }
-} else {
-    throw "Neither rsync nor scp found. Install Git for Windows (includes both) or OpenSSH."
-}
 
-if (-not $DryRun) {
-    # Make scripts executable on workstation
-    Write-Host ""
-    Write-Host "Setting permissions..."
-    ssh $Host_ "find ${RemoteDir}/scripts -name '*.sh' -o -name '*.py' | xargs dos2unix -q 2>/dev/null; chmod +x ${RemoteDir}/scripts/*.sh ${RemoteDir}/scripts/*.py 2>/dev/null; echo '  + chmod +x / dos2unix scripts/*'"
-}
+    'Archive' {
+        if ($targetKind -eq 'git' -and -not $Force) {
+            throw "$RemoteDir is a git checkout: unpack an archive into it only with -Force (it will leave it dirty for git pull)."
+        }
+        if ($localDirty) {
+            Write-Host "NOTE: only committed files (HEAD $localHead) are sent; uncommitted changes are not." -ForegroundColor Yellow
+        }
+        if ($DryRun) {
+            Write-Host "[dry-run] Would run: git archive --format=tar HEAD | ssh $RemoteHost tar -x -f - -C $RemoteDir"
+            $n = (& git -C $RepoRoot ls-tree -r --name-only HEAD | Measure-Object).Count
+            Write-Host "[dry-run] $n tracked files at HEAD; untracked and ignored files (docker/.env, init.sql, ...) are never sent."
+        } else {
+            Invoke-Remote "mkdir -p $Dir" | Out-Null
+            Write-Host "Streaming git archive HEAD..."
+            Send-GitArchive
+            Write-Host "Deploy stamp ($StampRel):"
+            Write-RemoteStamp (Get-DeployStampText -Dirty 'false')
+        }
+    }
 
-}
-finally {
-    # Keep the working tree clean: the stamp only needs to exist during the transfer.
-    if (Test-Path -LiteralPath $StampPath) {
-        Remove-Item -LiteralPath $StampPath -Force -ErrorAction SilentlyContinue
+    'Rsync' {
+        if ($targetKind -eq 'git' -and -not $Force) {
+            throw "$RemoteDir is a git checkout: rsync into it only with -Force (it will leave it dirty for git pull)."
+        }
+        $rsyncCmd = Get-Command rsync -ErrorAction SilentlyContinue
+        if (-not $rsyncCmd) { throw "rsync not found; use -Method Pull (default) or -Method Archive." }
+
+        $rsyncArgs = @(
+            "-rlptvz", "--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r",
+            # Never send or delete what git ignores (.env files, build output, caches).
+            "--filter=:- .gitignore",
+            "--exclude=.git/",
+            "--exclude=*.pyc",
+            "--exclude=__pycache__/",
+            "--exclude=.env",
+            "--exclude=*.env",
+            "--exclude=.env.bak-*",
+            "--exclude=*.bak-*",
+            "--exclude=plan/",
+            "--exclude=distro/",
+            "--exclude=node_modules/",
+            "--exclude=.pytest_cache/",
+            "--exclude=*.egg-info/",
+            "--exclude=.playwright-mcp/",
+            "--exclude=.copilot-bridge/",
+            "--exclude=.claude/",
+            # Rendered or built on the host; never overwrite (or delete) the host's copy.
+            "--exclude=/configs/postgres/init.sql",
+            "--exclude=/configs/searxng/settings.yml",
+            "--exclude=/loadout-manager/static/",
+            "--exclude=/scripts/.deployed-commit",
+            "--exclude=/scripts/.last-applied-commit"
+        )
+        if ($Delete) { $rsyncArgs += "--delete" }
+        if ($DryRun) { $rsyncArgs += "--dry-run" }
+        # A relative source: a Windows path such as D:\... would be read as host:path.
+        $rsyncArgs += @("./", "${RemoteHost}:${RemoteDir}/")
+
+        Push-Location $RepoRoot
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & $rsyncCmd.Source @rsyncArgs
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $prevEap; Pop-Location }
+        if ($code -ne 0) { throw "rsync failed (exit $code)" }
+
+        if (-not $DryRun) {
+            # Windows has no exec bit; git archive and git pull keep it, rsync does not.
+            Write-Host "Setting exec bits on scripts..."
+            Invoke-Remote "set -e; cd $Dir; chmod +x scripts/*.sh scripts/*.py" | Out-Null
+            Write-Host "Deploy stamp ($StampRel):"
+            Write-RemoteStamp (Get-DeployStampText -Dirty $(if ($localDirty) { 'true' } else { 'false' }))
+            if ($localDirty) { Write-Host "  WARNING: uncommitted changes were deployed" -ForegroundColor Yellow }
+        }
     }
 }
 
 Write-Host ""
-Write-Host "Sync complete." -ForegroundColor Green
+if ($DryRun) { Write-Host "Sync dry run complete." -ForegroundColor Green }
+else         { Write-Host "Sync complete." -ForegroundColor Green }
 
-# ── Deploy (optional) ─────────────────────────────────────────────────────────
-if (-not $Deploy -and -not $SyncOnly) {
-    Write-Host ""
-    Write-Host "Files synced. To deploy:"
-    Write-Host "  .\sync-and-deploy.ps1 -Deploy"
-    Write-Host "  .\sync-and-deploy.ps1 -Deploy -From 03"
-    Write-Host "  ssh $Host_ 'cd ~/ai-workstation && bash scripts/deploy-all.sh'"
-    Write-Host ""
-    exit 0
-}
-
-if ($SyncOnly -or $DryRun) { exit 0 }
-
-# Build deploy-all.sh arguments
+# -- Deploy (optional) ---------------------------------------------------------
 $deployArgs = ""
-if ($Phase  -ne "") { $deployArgs += " --phase $Phase" }
+if ($Phase -ne "") { $deployArgs += " --phase $Phase" }
 else {
     if ($From -ne "") { $deployArgs += " --from $From" }
     if ($To   -ne "") { $deployArgs += " --to $To" }
 }
 if ($Validate) { $deployArgs += " --validate" }
 
-$remoteCmd = "cd ~/ai-workstation && bash scripts/deploy-all.sh$deployArgs"
+if (-not $Deploy -or $SyncOnly) {
+    Write-Host ""
+    Write-Host "To deploy:"
+    Write-Host "  .\sync-and-deploy.ps1 -Deploy [-From 08] [-Phase 13] [-Validate]"
+    Write-Host "  ssh $RemoteHost 'cd $RemoteDir && bash scripts/deploy-all.sh'"
+    Write-Host ""
+    exit 0
+}
 
+if ($DryRun) {
+    Write-Host ""
+    Write-Host "=== Remote deploy (dry run) ===" -ForegroundColor Blue
+    Write-Host "[dry-run] Would run on host: cd $RemoteDir && bash scripts/deploy-all.sh$deployArgs"
+    Write-Host "[dry-run] Phases (deploy-all.sh --dry-run, executes nothing):"
+    $code = Invoke-Remote "cd $Dir && bash scripts/deploy-all.sh$deployArgs --dry-run" -AllowFail
+    exit $code
+}
+
+$remoteCmd = "cd $Dir && bash scripts/deploy-all.sh$deployArgs"
 Write-Host ""
 Write-Host "=== Remote deploy ===" -ForegroundColor Blue
 Write-Host "Running on workstation: $remoteCmd"
 Write-Host ""
 
-ssh -t $Host_ $remoteCmd
-if ($LASTEXITCODE -ne 0) {
+# Not through Invoke-Remote: ssh -t needs the console, not a pipe.
+$ErrorActionPreference = "Continue"
+& ssh -t $RemoteHost $remoteCmd
+$code = $LASTEXITCODE
+if ($code -ne 0) {
     Write-Host ""
-    Write-Host "Deployment finished with errors. Check output above." -ForegroundColor Red
-    exit $LASTEXITCODE
+    Write-Host "Deployment finished with errors (exit $code). Check output above." -ForegroundColor Red
+    exit $code
 }
 
 Write-Host ""

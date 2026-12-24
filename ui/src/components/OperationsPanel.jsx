@@ -5,7 +5,8 @@
 import { useState, useEffect } from 'react';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
-import { backupResultNotice } from '../utils/backupStatus';
+import { useBackupRun } from '../hooks/useBackupRun';
+import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
 import './OperationsPanel.css';
 
@@ -71,11 +72,8 @@ export function OperationsPanel() {
     }
   };
 
-  const handleBackup = () => runAction(
-    'backup',
-    () => operationsAPI.triggerBackup(),
-    (result) => backupResultNotice(result.run)
-  );
+  // The same run, confirmation, log and result as the Backups and Storage pages.
+  const backup = useBackupRun();
 
   const handleImageUpdate = () => {
     if (!window.confirm('Pull the latest images and recreate running services whose image changed? '
@@ -271,11 +269,12 @@ export function OperationsPanel() {
           <p>Back up volumes, service data, databases and configs (not model weights) to /data/backups.</p>
           <button
             className="btn-action"
-            onClick={handleBackup}
-            disabled={actionInProgress === 'backup'}
+            onClick={backup.start}
+            disabled={backup.running}
           >
-            {actionInProgress === 'backup' ? 'Backing up...' : 'Start Backup'}
+            {backup.running ? 'Backing up...' : 'Start Backup'}
           </button>
+          <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />
         </div>
 
         <div className="maintenance-card">

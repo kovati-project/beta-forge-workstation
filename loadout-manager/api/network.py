@@ -2,13 +2,11 @@
 
 import logging
 import asyncio
-import ipaddress
 import json
 import os
 import socket
 from typing import Dict, Optional
-from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +17,6 @@ except ImportError:
 
 from . import runtime
 from . import secrets as secrets_api  # owns ENV_FILE; _run for subprocesses
-from .envfile import read_env, set_env_values
 
 router = APIRouter()
 
@@ -29,18 +26,6 @@ router = APIRouter()
 # would let any container rewrite the proxy's config with no authentication. So
 # it is read from inside the container with `docker exec`.
 CADDY_SERVERS_URL = "http://127.0.0.1:2019/config/apps/http/servers/"
-
-
-def _jumpbox_ip() -> Optional[str]:
-    """JUMPBOX_IP from docker/.env (where PATCH /network and the setup wizard
-    save it), else the JUMPBOX_IP environment variable. None when neither is
-    set: there is no default address to report. Read per call so a saved value
-    shows without recreating loadout-manager."""
-    try:
-        saved = read_env(secrets_api.ENV_FILE).get("JUMPBOX_IP")
-    except OSError:
-        saved = None
-    return saved or os.getenv("JUMPBOX_IP") or None
 
 
 async def _get_wireguard_status() -> Dict:
@@ -200,16 +185,13 @@ async def _caddy_routes(caddy: Dict) -> Dict:
 
 @router.get("/network")
 async def get_network_config() -> Dict:
-    """Network configuration as it is now: JUMPBOX_IP (docker/.env), the Caddy
+    """Network configuration as it is now: the Caddy
     container state from Docker, the routes Caddy is configured to serve (read
     from its admin API), WireGuard from `wg`, and the interfaces psutil sees. Anything that cannot be determined is null with a reason, not a guess."""
     wg = await _get_wireguard_status()
     caddy = await _caddy_state()
     routes = await _caddy_routes(caddy)
-    jumpbox_ip = _jumpbox_ip()
     return {
-        "jumpbox_ip": jumpbox_ip,
-        "jumpbox_ip_configured": jumpbox_ip is not None,
         "wireguard_connected": wg["connected"],
         "wireguard_peers": wg["peers"],
         "wireguard_reason": wg["reason"],
@@ -224,44 +206,19 @@ async def get_network_config() -> Dict:
     }
 
 
-class NetworkUpdate(BaseModel):
-    jumpbox_ip: Optional[str] = None
-
-
 @router.patch("/network")
-async def update_network_config(
-    body: Optional[NetworkUpdate] = None,
-    jumpbox_ip: Optional[str] = Query(None),
-) -> Dict:
-    """Set the jumpbox IP: validate it and save it to docker/.env.
-
-    Takes the JSON body the UI sends ({"jumpbox_ip": ...}) or a query parameter.
-    The value is recorded and shown back (GET /api/network), but nothing in the
-    stack consumes it: the Caddyfile has no reference to it, no compose file
-    passes it to a container, and the firewall rules are set by scripts, not by
-    this value. So no service is reloaded and the response says `applied: false`
-    rather than claiming an effect. A missing or invalid address is a 400 and a
-    failed write is a 500.
+async def update_network_config() -> Dict:
+    """Kept only for UI bundles from before #218, cached in a browser, which
+    still send {"jumpbox_ip": ...}. There is no network setting to change: the
+    request is not read, nothing is saved, and the note says so (those bundles
+    show it because `applied` is false).
     """
-    raw = body.jumpbox_ip if body and body.jumpbox_ip is not None else jumpbox_ip
-    if raw is None or not raw.strip():
-        raise HTTPException(status_code=400, detail="jumpbox_ip is required")
-    try:
-        ip = str(ipaddress.ip_address(raw.strip()))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="jumpbox_ip is not an IP address")
-
-    try:
-        set_env_values(secrets_api.ENV_FILE, {"JUMPBOX_IP": ip})
-    except OSError as e:
-        logger.exception("Failed to save JUMPBOX_IP to docker/.env")
-        raise HTTPException(status_code=500, detail="Failed to save JUMPBOX_IP to docker/.env; see the loadout-manager log")
-
     return {
-        "status": "saved",
-        "jumpbox_ip": ip,
-        "persisted": True,
+        "status": "ignored",
+        "persisted": False,
         "applied": False,
-        "note": "Saved to docker/.env and shown here. No service reads this value yet, "
-                "so nothing was reloaded and no routing or firewall rule changed.",
+        "note": "The jumpbox IP setting was removed: nothing was saved. Reload the page. "
+                "To restrict management access, dry run "
+                "`sudo scripts/setup-ufw.sh --allow-from <CIDR> --docker-user`, then add --apply "
+                "(docs/runbooks/ufw-setup.md).",
     }

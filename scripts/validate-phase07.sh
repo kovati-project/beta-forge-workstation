@@ -11,16 +11,16 @@ check() {
     local desc="$1"; shift
     if eval "$@" &>/dev/null; then
         echo -e "${GREEN}✓${NC} $desc"
-        ((PASS++))
+        PASS=$((PASS + 1))
     else
         echo -e "${RED}✗${NC} $desc"
-        ((FAIL++))
+        FAIL=$((FAIL + 1))
     fi
 }
 
 warn() {
     echo -e "${YELLOW}?${NC} $1 — manual verification needed"
-    ((WARN++))
+    WARN=$((WARN + 1))
 }
 
 echo "=== Phase 07 Validation ==="

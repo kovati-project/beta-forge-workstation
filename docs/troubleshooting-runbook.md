@@ -508,6 +508,34 @@ docker exec n8n npm run start
    # Re-save any that show errors
    ```
 
+### n8n LLM nodes can't reach vLLM
+
+n8n reads no environment variable for an LLM endpoint (the old `N8N_AI_OPENAI_*` lines in
+`compose.agentic.yml` were never read and were removed in #271). Workflows reach vLLM through a
+credential:
+
+1. In n8n, **Credentials → New → OpenAI**: API key any non-empty string (vLLM does not check it
+   unless started with `--api-key`), **Base URL** `http://vllm-4gpu:8000/v1`.
+2. Use it in an **OpenAI Chat Model** node (or the OpenAI node), model name as served by vLLM
+   (`curl -s http://localhost:8000/v1/models`).
+3. A loadout with `vllm-4gpu` must be active; with another loadout the name does not resolve.
+
+```bash
+# From inside the n8n container
+docker exec n8n wget -qO- http://vllm-4gpu:8000/v1/models
+```
+
+### n8n after an upgrade
+
+n8n migrates its SQLite database (`/data/n8n/database.sqlite`) on the first start of a newer
+image, one way. Back up first (`bash scripts/backup.sh` archives `/data/n8n`); to roll back,
+restore that archive with the old image tag. `docker logs n8n` should show the migrations and
+then `Editor is now accessible`. Since #271 the Code node runs in a task runner
+(`N8N_RUNNERS_ENABLED=true`), a separate process inside the container. If a Code node that
+worked before now fails, check its error in the execution and n8n's task-runner docs
+(https://docs.n8n.io/hosting/configuration/task-runners/); setting the variable to `false` in
+`docker/compose.agentic.yml` and recreating n8n goes back to the old behaviour.
+
 ### OpenHands Can't Access Docker
 
 **Symptom:** `docker: permission denied while trying to connect` or container creation fails
