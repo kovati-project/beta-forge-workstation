@@ -84,13 +84,17 @@ def test_rotation_refused_while_switching(seeded, lm, path):
     assert _alters(seeded) == [] and seeded.exec.find("up") == []
 
 
-def test_env_write_failure_rolls_the_role_back(seeded, monkeypatch):
+def test_env_write_failure_rolls_the_role_back(seeded, monkeypatch, caplog):
+    import logging
     def boom(*a, **k):
         raise OSError(30, "Read-only file system")
     monkeypatch.setattr(seeded.secrets, "set_env_values", boom)
     before = seeded.env_file.read_text()
-    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and "Read-only file system" in r.json()["detail"]
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    # fixed words in the response, the OS reason in the log (#356)
+    assert r.status_code == 502 and r.json()["detail"] == seeded.secrets.ROTATION_ROLLED_BACK
+    assert "Read-only file system" in caplog.text
     assert seeded.env_file.read_text() == before
     statements = _alters(seeded)
     assert len(statements) == 2
@@ -161,7 +165,8 @@ def test_failed_restore_after_env_write_failure_is_reported(seeded, monkeypatch)
     seeded.exec.on(lambda a: "psql" in a, effect=fail_restore)
     r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
     assert r.status_code == 502
-    assert "could NOT restore" in r.json()["detail"]
+    # the response says so in fixed words; the role name is in the log (#356)
+    assert r.json()["detail"] == seeded.secrets.ROTATION_NOT_ROLLED_BACK
 
 
 def test_set_env_values_puts_the_file_back_when_the_write_fails(tmp_path, monkeypatch):
