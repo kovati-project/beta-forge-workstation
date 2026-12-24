@@ -13,6 +13,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Security
 
 - mcp-code-exec: when the launcher did not confirm the post-run sweep in time, the timeout skipped the "sweep failed, exit" guard and released the run lock, so the next snippet could start in a sandbox whose processes had not been killed or whose scratch area had not been wiped. Any unconfirmed sweep (timeout, socket error, cancellation) now exits the server and the container restarts (#273).
+- Tools: Authentik had an ordinary start/stop toggle, so one click could stop SSO and lock the user out of every app behind it (including this UI behind Caddy). The UI's always-on list used `authentik-server` and `postgresql`, not the backend's `authentik` and `postgres`. The list now uses the backend names and also covers `redis` and `caddy`, and a test checks every name against `SERVICE_MAP`. Stopping any service asks first, switching away from an active loadout asks first (it stops that loadout's services), and Activate and Stop All ignore a second click while the request runs (it used to get a 409) (#270).
 
 ### Fixed
 
