@@ -104,10 +104,22 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 
 ## Operating notes
 
+- Tasks run one at a time, in the order they were submitted: every OpenHands
+  conversation shares `/data/openhands/workspace`, so two at once would edit
+  the same files and mix their changes. The others wait with status `queued`;
+  stopping a queued task ends it at once.
 - State lives in `/data/openhands/overseer/overseer.db` (SQLite: tasks and
   every decision). After a restart, the overseer resumes watching tasks that
-  were still running; activity between the last decision and the restart is
-  not in the next digest, but it is in OpenHands' own conversation history.
+  were still running (before the queued ones). It replays the conversation's
+  events, so the next digest holds everything since the last decision.
+- If OpenHands stops answering, the overseer backs off and retries; a task
+  fails after 5 failed polls in a row.
+- If OpenHands is unavailable when a task's conversation starts (no
+  connection, timeout, 5xx or 429), the overseer retries: 10 s, then doubling,
+  at most 6 attempts or 20 minutes. The task stays `queued` and keeps its place
+  in the queue; each retry shows as a `start_retry` decision. A 4xx answer fails
+  the task at once. A stop during the wait takes effect within 3 s. Once
+  OpenHands is back, the next task gets its own attempts.
 - Logs: `docker logs -f openhands-overseer`.
 
 ## Bedrock mode
@@ -178,7 +190,10 @@ also blocks its own new conversations:
    at most) as OpenHands' model and API key,
 3. starts the handoff conversation and waits for it to be running,
 4. restores `openai/qwen3.8-27b`, the vLLM URL and `LOCAL_LLM_API_KEY`, even
-   if step 3 failed.
+   if step 3 failed (and stops the handoff conversation if it never started).
+   The swap is recorded in the database first, so if the overseer dies between
+   steps 2 and 4, it restores the local settings on its next start, before
+   any task starts a conversation.
 
 The sharp edge: a conversation someone starts in the OpenHands UI during those
 few seconds also gets the Bedrock model. And if an escalated conversation is

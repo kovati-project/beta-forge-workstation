@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +24,7 @@ class FakeOverseer:
     async def _none(self):
         return None
 
-    def resume(self):
+    async def resume(self):
         self.resumed = True
 
     async def shutdown(self):
@@ -115,3 +116,32 @@ def test_digest_and_decision(client):
     assert r.json() == {"applied": "done", "ended": True}
     assert client.post("/tasks/nope/decision", json={"action": "done", "reason": "x"},
                        headers=AUTH).status_code == 404
+
+
+def test_a_non_ascii_authorization_header_is_refused_not_an_error(client):
+    # Starlette decodes headers as latin-1; compare_digest on such a str raises TypeError.
+    r = client.get("/tasks", headers={"Authorization": "Bearer \u00e9t\u00e9".encode("latin-1")})
+    assert r.status_code == 401
+
+
+def test_health_answers_quickly_when_openhands_hangs(client, monkeypatch):
+    import overseer.api as api
+
+    async def hang():
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(api, "HEALTH_TIMEOUT", 0.05)
+    client.ov.oh.health = hang
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["openhands"] is False
+
+
+def test_an_openhands_error_is_a_502(client):
+    import httpx
+
+    async def fail(tid, text):
+        raise httpx.ConnectError("OpenHands is restarting")
+
+    client.ov.message = fail
+    r = client.post("/tasks/x/message", json={"text": "hi"}, headers=AUTH)
+    assert r.status_code == 502 and "OpenHands" in r.json()["detail"]

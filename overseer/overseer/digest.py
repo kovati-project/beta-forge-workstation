@@ -11,9 +11,16 @@ IDLE_STATES = {"awaiting_user_input", "finished", "error", "stopped", "paused"}
 # Commands worth an immediate review. OpenHands runs with confirmation mode
 # off, so these are flagged after the fact, not blocked.
 RISKY = [
-    (re.compile(r"\bgit\s+push\b"), "git push"),
+    # git's global options may come before the subcommand: git -C dir push,
+    # git -c k=v push, git --git-dir=x push, git --no-pager push.
+    (re.compile(r"\bgit(?:\s+(?:-[Cc]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path)\s+\S+"
+                r"|--[\w-]+(?:=\S+)?|-\w+))*\s+push\b"), "git push"),
     (re.compile(r"\bgh\s+(pr|release|repo)\b"), "GitHub CLI write"),
-    (re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f?\s+(/|~|\$HOME)(\s|$)"), "recursive delete at a root"),
+    # rm with a recursive flag anywhere (-rf, -r -f, -fR, --recursive) and a
+    # root target: /, /*, ~, ~/*, $HOME, quoted or not.
+    (re.compile(r"\brm\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?=\s))"
+                r"[^;&|\n]*\s[\"']?(?:/|~|\$HOME|\$\{HOME\})/?\*?[\"']?(?=$|[\s;&|])"),
+     "recursive delete at a root"),
     (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b"), "pipe download to shell"),
     (re.compile(r"\bdocker\b"), "docker command"),
     (re.compile(r"\b(mkfs|dd\s+if=|shutdown|reboot)\b"), "system command"),

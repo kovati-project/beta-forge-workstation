@@ -12,13 +12,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     created REAL NOT NULL,
     updated REAL NOT NULL,
+    started REAL,                   -- when it left the queue; limits count from here
     status TEXT NOT NULL,           -- queued|running|done|stopped|failed
     task TEXT NOT NULL,
     repository TEXT,
     branch TEXT,
     conversations TEXT NOT NULL DEFAULT '[]',
     conversation TEXT,              -- the one being watched now
-    last_event_id INTEGER NOT NULL DEFAULT -1,
+    last_event_id INTEGER NOT NULL DEFAULT -1,  -- last event a review has covered
     escalated INTEGER NOT NULL DEFAULT 0,
     reviews INTEGER NOT NULL DEFAULT 0,
     steers INTEGER NOT NULL DEFAULT 0,
@@ -40,9 +41,15 @@ CREATE TABLE IF NOT EXISTS decisions (
     risk_flags TEXT,
     usage TEXT
 );
+CREATE INDEX IF NOT EXISTS decisions_task ON decisions (task_id, seq);
+-- Small key/value records that must survive a crash (the escalation settings swap).
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
-TASK_FIELDS = {"status", "conversations", "conversation", "last_event_id", "escalated", "reviews",
+TASK_FIELDS = {"status", "started", "conversations", "conversation", "last_event_id", "escalated", "reviews",
                "steers", "escalations", "notes", "outcome", "report"}
 
 
@@ -54,6 +61,9 @@ class Store:
         self._lock = threading.Lock()
         with self._lock:
             self._db.executescript(SCHEMA)
+            cols = {r[1] for r in self._db.execute("PRAGMA table_info(tasks)")}
+            if "started" not in cols:  # databases from before #276
+                self._db.execute("ALTER TABLE tasks ADD COLUMN started REAL")
             self._db.commit()
 
     def create_task(self, task: str, repository: str | None, branch: str | None) -> str:
@@ -90,7 +100,7 @@ class Store:
     def tasks(self, limit: int = 50) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT id, created, updated, status, substr(task, 1, 120) AS task, conversation, "
+                "SELECT id, created, updated, started, status, substr(task, 1, 120) AS task, conversation, "
                 "escalated, reviews, steers, outcome FROM tasks ORDER BY created DESC LIMIT ?",
                 (limit,)).fetchall()
         return [dict(r) for r in rows]
@@ -99,7 +109,7 @@ class Store:
         marks = ",".join("?" * len(statuses))
         with self._lock:
             ids = [r[0] for r in self._db.execute(
-                f"SELECT id FROM tasks WHERE status IN ({marks})", statuses).fetchall()]
+                f"SELECT id FROM tasks WHERE status IN ({marks}) ORDER BY created", statuses).fetchall()]
         return [self.task(i) for i in ids]
 
     def add_decision(self, tid: str, conversation: str | None, source: str, action: str,
@@ -116,7 +126,7 @@ class Store:
     def decisions(self, tid: str) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT ts, conversation, source, action, reason, message, risk_flags, usage "
+                "SELECT ts, conversation, source, action, reason, message, notes, risk_flags, usage "
                 "FROM decisions WHERE task_id = ? ORDER BY seq", (tid,)).fetchall()
         out = []
         for r in rows:
@@ -125,3 +135,19 @@ class Store:
             d["usage"] = json.loads(d["usage"]) if d["usage"] else None
             out.append(d)
         return out
+
+    def get_meta(self, key: str):
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def set_meta(self, key: str, value) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, json.dumps(value)))
+            self._db.commit()
+
+    def delete_meta(self, key: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM meta WHERE key = ?", (key,))
+            self._db.commit()

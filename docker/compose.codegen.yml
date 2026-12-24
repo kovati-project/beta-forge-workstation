@@ -69,8 +69,11 @@ services:
     # Naming the service (deploy-phase11.sh does) activates the profile.
     profiles:
       - overseer
+    # Healthy, not just started: resume() reads every running task's
+    # conversation as soon as the overseer is up.
     depends_on:
-      - openhands
+      openhands:
+        condition: service_healthy
     ports:
       - "3004:8080"
     volumes:
