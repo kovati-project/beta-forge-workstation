@@ -48,6 +48,9 @@ export const SERVICE_GROUPS = [
 // for the apps below: use <host>:<port> by hand if Caddy is down).
 // tests/serviceRegistry.test.mjs and loadout-manager/tests/test_caddyfile_routes.py keep
 // this table and configs/caddy/Caddyfile.security in step.
+// No entry = no Open button (ServiceCard): rembg, piper-tts, searxng, qdrant and postgres
+// are bound to 127.0.0.1 since #257 and Caddy does not serve them, so a {host}:port link
+// would be dead from a LAN browser (#304).
 export const SERVICE_URLS = {
   'vllm-pair-a': 'http://{host}:8000',
   'vllm-pair-b': 'http://{host}:8001',
@@ -57,25 +60,20 @@ export const SERVICE_URLS = {
   'vllm-huihui-coder': 'http://{host}:8015',
   'vllm-huihui-fp8': 'http://{host}:8004',
   'vllm-huihui-coder-fp8': 'http://{host}:8005',
-  'comfyui': 'http://{host}:8188',
-  'invokeai': 'http://{host}:9090',
-  'rembg': 'http://{host}:5000',
-  'kohya': 'http://{host}:7860',
+  'comfyui': 'https://comfyui.ai.local/',          // own Caddy host; port 8188 is loopback only (#213)
+  'invokeai': 'https://invokeai.ai.local/',          // own Caddy host; port 9090 is loopback only (#213)
+  'kohya': 'https://kohya.ai.local/',                // own Caddy host; port 7860 is loopback only (#213)
   'axolotl': 'http://{host}:6006',
-  'unsloth': 'http://{host}:8889',
+  'unsloth': 'https://unsloth.ai.local/',            // Unsloth Studio, own Caddy host; ports 8501/8889 are loopback only (#213)
   'label-studio': 'https://ai.local/label-studio/',   // HOST has a prefix; the direct port's pages link to it
   'jupyterlab': 'https://ai.local/jupyter/',          // base_url=/jupyter (direct: :8888/jupyter/)
   'n8n': 'https://ai.local/n8n/',                     // N8N_PATH=/n8n/ (direct: :5678)
   'dify': 'https://dify.ai.local/',                   // cannot run under a prefix; own Caddy host
   'openhands': 'https://openhands.ai.local/',         // cannot run under a prefix; own Caddy host
   'whisper-stt': 'http://{host}:9099',
-  'piper-tts': 'http://{host}:5000',
   'open-webui': 'https://webui.ai.local/',            // cannot run under a prefix; own Caddy host
-  'searxng': 'http://{host}:8888',
   'minio': 'https://ai.local/minio/',                 // the console; :9000 is the S3 API and Caddy does not proxy it
   'minio-console': 'https://ai.local/minio/',         // MINIO_BROWSER_REDIRECT_URL (direct: :9001)
-  'qdrant': 'http://{host}:6333',
-  'postgres': 'http://{host}:5432',
   'langfuse': 'https://langfuse.ai.local/',           // NEXTAUTH_URL is that host; own Caddy host
   'prometheus': 'https://ai.local/prometheus/',       // external-url (direct: :9091/query)
   'grafana': 'https://ai.local/grafana/',             // root_url + serve_from_sub_path (direct: :3001 redirects here)

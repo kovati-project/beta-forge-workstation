@@ -41,6 +41,7 @@ source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
+source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -181,6 +182,14 @@ fi
 # Langfuse is affected) and says so.
 if ! ensure_langfuse_salt; then
     warn "LANGFUSE_SALT could not be ensured: Langfuse will refuse to start until it is set (run: bash scripts/init-secrets.sh --ensure-langfuse-salt)"
+fi
+
+# ── 4e. Pre-flight: WEBUI_ADMIN_PASSWORD (#245) ──────────────────────────────
+# With it, Open WebUI creates its admin at start while it has no users; without it the
+# first visitor to :3000 becomes admin. Added when missing, never rotated. compose.webui.yml
+# starts without it, so a failure only warns.
+if ! ensure_webui_admin; then
+    warn "WEBUI_ADMIN_PASSWORD could not be ensured: the first visitor to Open WebUI becomes admin (run: bash scripts/init-secrets.sh --ensure-webui-admin)"
 fi
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────

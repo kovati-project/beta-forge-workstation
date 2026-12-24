@@ -28,18 +28,28 @@ LAN client -> workstation:<published port> -> service     (no gate)
 - Ph01 (`ai.local` DNS / reverse-proxy layer) was skipped, and Caddy forward-auth
   (Ph13, #50) does not yet cover everything. Clients therefore connect to each
   service directly on its published host port.
-- Every `ports:` entry in `docker/compose.*.yml` binds `0.0.0.0`, with one
-  exception: OpenHands `:3003` is bound to `127.0.0.1` (#192; it holds the Docker
-  socket and has no login, so it is reached at `https://openhands.ai.local`
-  behind forward auth). The MCP servers are not published at all (#163, #173).
-  A loopback or single-address bind shows up as `ok` in `--check`. A `0.0.0.0`
-  port is reachable from anything that can route to the host, unless a firewall
-  rule stops it. With UFW off, nothing does.
-- Many of those services have no authentication of their own:
+- Most `ports:` entries in `docker/compose.*.yml` still bind `0.0.0.0`. Loopback
+  (`127.0.0.1:`) binds: OpenHands `:3003` (#192; Docker socket, no login, reached at
+  `https://openhands.ai.local`), and since #213 ComfyUI `:8188`, InvokeAI `:9090`, rembg
+  `:8190`, Kohya `:7860`, Unsloth `:8501` / `:8889`, Qdrant `:6333/6334`, Postgres `:5432`,
+  Prometheus `:9091`, Alertmanager `:9093`, cAdvisor `:8989`, dcgm-exporter `:9400`,
+  node-exporter `:9100`, Piper `:5000` and SearXNG `:8080`. The browser UIs among them are
+  reached through Caddy (`comfyui.ai.local`, `invokeai.ai.local`, `kohya.ai.local`,
+  `unsloth.ai.local`, Prometheus under `ai.local/prometheus/`); the rest are used by other
+  containers (container name, unaffected) or by host scripts on `localhost`. Unsloth's
+  JupyterLab `:8889` has no Caddy route: reach it with an SSH tunnel. The MCP servers are
+  not published at all (#163, #173). A loopback or single-address bind shows up as `ok` in
+  `--check`. A `0.0.0.0` port is reachable from anything that can route to the host,
+  unless a firewall rule stops it. With UFW off, nothing does.
+  Still on `0.0.0.0` on purpose, because LAN clients use them directly: vLLM
+  `:8000-8005`, `:8014-8015` (Continue / Copilot; no `--api-key`, owner decision open) and
+  Whisper `:9099` (`scripts/whisper-realtime.py` streams to it from a client machine; Caddy
+  forward auth would block a script). #213 stays open for those.
+- Some services still reachable on the LAN have no authentication of their own:
   loadout-manager `:8800` (holds the Docker socket; API enforcement exists but
-  is off until `LOADOUT_REQUIRE_AUTH=true`), Qdrant `:6333/6334`,
-  vLLM `:8000-8005` and `:8014-8015` (no `--api-key`), Prometheus `:9091`, Alertmanager `:9093`,
-  MinIO and exporters.
+  is off until `LOADOUT_REQUIRE_AUTH=true`), vLLM `:8000-8005` and `:8014-8015`
+  (no `--api-key`) and Whisper `:9099`. (Qdrant, Prometheus, Alertmanager and the
+  exporters were such services until #213 bound them to loopback.)
 - The four MCP servers do have their own check: a bearer token
   (`MCP_AUTH_TOKEN`, 401 without it), and they are reachable only over the
   `ai-workstation` Docker network by container name
@@ -55,7 +65,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 |---|---|---|
 | UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
-| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager, dify-api, searxng) | #68, FR-08 | deliberately deferred: rewrites every compose file |
+| Internal-only services published on `0.0.0.0` (dify-api; Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213) | #68, FR-08, #213 | dify-api open |
 | Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
 | vLLM backends have no `--api-key` | FR-08 | open |
 | Caddy/Authentik forward-auth incomplete | #50 | open |
@@ -85,8 +95,8 @@ Two mitigations:
    `"5432:5432"` to `"127.0.0.1:5432:5432"`, or removing `ports:` for services
    only other containers use, removes the exposure at the source and does not
    depend on firewall state. It requires editing every compose file and
-   recreating services, so it is intentionally not part of the UFW work. The
-   compose port binds are unchanged by this change.
+   recreating services, so it is intentionally not part of the UFW work. Done for
+   the services listed above (#213); the rest are still `0.0.0.0`.
 
 Use both eventually: the firewall is the safety net, the bind is the control.
 

@@ -250,91 +250,40 @@ def test_gpu_stop_outside_the_active_profile_is_refused(lm, svc):
     assert c.stopped == 0
 
 
-# whisper-stt is in no profile; loadout-manager controls it directly: stop is
-# always allowed, start needs room for its footprint on its GPU (config
-# GPU_ASSIGNMENT["whisper-stt"], services.VRAM_GATED_SERVICES).
+# whisper-stt uses GPU memory, so it is gated like any other GPU service (#250):
+# only a member of the active loadout may be started or stopped by hand.
 
-def _whisper_gpu():
-    import config
-    return config.GPU_ASSIGNMENT["whisper-stt"][0]
-
-
-def _free(lm, gpu, free_gb):
-    levels = [24.0] * 4
-    levels[gpu] = free_gb
-    lm.set_free(levels)
-
-
-def test_whisper_stop_is_allowed_with_no_active_profile(lm, svc):
-    c = FakeContainer("whisper")
-    svc.install(c)
-    assert stop(svc.api, "whisper-stt").status_code == 200
-    assert c.stopped == 1
-    assert lm.state["switching"] is False
-
-
-def test_whisper_stop_is_allowed_whatever_the_loadout_and_vram(lm, svc):
-    lm.make_active("inference-4gpu")
-    _free(lm, _whisper_gpu(), 0.1)
-    c = FakeContainer("whisper")
-    svc.install(c)
-    assert stop(svc.api, "whisper-stt").status_code == 200
-    assert c.stopped == 1
-
-
-def test_whisper_stop_is_allowed_while_a_switch_runs(lm, svc):
-    lm.state["switching"] = True
-    c = FakeContainer("whisper")
-    svc.install(c)
-    assert stop(svc.api, "whisper-stt").status_code == 200
-    assert lm.state["switching"] is True            # not released by a call that never held it
-
-
-@pytest.mark.parametrize("active", [None, "inference-pair-a", "inference-4gpu"])
-def test_whisper_start_is_allowed_when_its_gpu_has_room(lm, svc, active):
+@pytest.mark.parametrize("active", [None, "inference-pair-a", "inference-pair-b", "idle"])
+def test_whisper_outside_the_active_loadout_is_refused(lm, svc, active):
     if active:
         lm.make_active(active)
-    _free(lm, _whisper_gpu(), 3.5)                  # what 0.82 vLLM leaves
-    c = FakeContainer("whisper", "exited")
-    svc.install(c)
-    r = start(svc.api, "whisper-stt")
-    assert r.status_code == 200, r.text
-    assert c.started == 1
-    assert lm.state["switching"] is False
-    assert lm.state["active_profile"] == active
-
-
-def test_whisper_start_is_refused_when_its_gpu_is_full(lm, svc):
-    _free(lm, _whisper_gpu(), 1.0)
     c = FakeContainer("whisper", "exited")
     svc.install(c)
     r = start(svc.api, "whisper-stt")
     assert r.status_code == 409, r.text
-    assert f"GPU{_whisper_gpu()}" in r.json()["detail"]
-    assert "/activate" in r.json()["detail"]
+    assert "/activate" in r.json()["detail"] and "inference-4gpu" in r.json()["detail"]
     assert c.started == 0
+    running = FakeContainer("whisper")
+    svc.install(running)
+    assert stop(svc.api, "whisper-stt").status_code == 409
+    assert running.stopped == 0
     assert lm.state["switching"] is False
 
 
-def test_whisper_start_only_looks_at_its_own_gpu(lm, svc):
-    gpu = _whisper_gpu()
-    lm.set_free([0.0 if i != gpu else 10.0 for i in range(4)])
+@pytest.mark.parametrize("active", ["inference-4gpu", "inference-huihui-4gpu",
+                                    "inference-huihui-coder-4gpu", "inference-huihui-fp8-dual"])
+def test_whisper_in_the_active_loadout_can_be_restarted(lm, svc, active):
+    lm.make_active(active)
     c = FakeContainer("whisper", "exited")
     svc.install(c)
     assert start(svc.api, "whisper-stt").status_code == 200
-
-
-def test_whisper_start_fails_closed_without_telemetry(lm, svc):
-    lm.telemetry_down()
-    c = FakeContainer("whisper", "exited")
-    svc.install(c)
-    r = start(svc.api, "whisper-stt")
-    assert r.status_code == 409 and "telemetry" in r.json()["detail"]
-    assert c.started == 0
-    assert lm.state["switching"] is False
+    assert c.started == 1 and lm.state["switching"] is False
+    assert stop(svc.api, "whisper-stt").status_code == 200
+    assert c.stopped == 1
 
 
 def test_whisper_start_is_refused_while_a_switch_runs(lm, svc):
+    lm.make_active("inference-4gpu")
     lm.state["switching"] = True
     c = FakeContainer("whisper", "exited")
     svc.install(c)
@@ -343,37 +292,19 @@ def test_whisper_start_is_refused_while_a_switch_runs(lm, svc):
     assert lm.state["switching"] is True
 
 
-def test_whisper_start_of_a_running_container_is_not_refused_for_its_own_vram(lm, svc):
-    _free(lm, _whisper_gpu(), 0.5)                  # whisper itself holds the rest
-    c = FakeContainer("whisper", "running")
-    svc.install(c)
-    assert start(svc.api, "whisper-stt").status_code == 200
-    assert lm.state["switching"] is False
-
-
-def test_whisper_start_holds_the_switch_slot_and_releases_it_on_failure(lm, svc):
+def test_whisper_is_created_from_the_inference_file_behind_its_compose_profile(lm, svc, monkeypatch):
+    """A missing container is created through compose: the inference file and
+    the `whisper` profile (a bare `up` never creates a GPU service)."""
+    lm.make_active("inference-4gpu")
+    svc.install()
     seen = []
-    c = FakeContainer("whisper", "exited")
-    real_start = c.start
-    c.start = lambda: (seen.append(lm.state["switching"]), real_start())[1]
-    svc.install(c)
+
+    async def fake_compose(compose_file, *args, profile=None):
+        seen.append((compose_file, args, profile))
+        return 0, ""
+    monkeypatch.setattr(svc.mod, "_compose", fake_compose)
     assert start(svc.api, "whisper-stt").status_code == 200
-    assert seen == [True] and lm.state["switching"] is False
-
-    c2 = FakeContainer("whisper", "exited")
-    c2.fail_start = RuntimeError("boom")
-    svc.install(c2)
-    assert start(svc.api, "whisper-stt").status_code == 500
-    assert lm.state["switching"] is False
-
-
-def test_whisper_footprint_is_overridable_and_validated(monkeypatch, svc):
-    assert svc.mod._env_gb("WHISPER_VRAM_GB_TEST", 2.0) == 2.0
-    monkeypatch.setenv("WHISPER_VRAM_GB_TEST", "4.5")
-    assert svc.mod._env_gb("WHISPER_VRAM_GB_TEST", 2.0) == 4.5
-    for bad in ("abc", "0", "-1"):
-        monkeypatch.setenv("WHISPER_VRAM_GB_TEST", bad)
-        assert svc.mod._env_gb("WHISPER_VRAM_GB_TEST", 2.0) == 2.0
+    assert seen == [("compose.inference.yml", ("up", "-d", "--no-deps", "whisper"), "whisper")]
 
 
 def test_restart_of_an_active_profile_member_is_allowed(lm, svc):
