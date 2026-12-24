@@ -53,7 +53,8 @@ SUBDOMAIN_REDIRECTS = {
     "/openhands": "https://openhands.ai.local",
     "/langfuse": "https://langfuse.ai.local",
 }
-HOST_SITES = ("webui.ai.local", "dify.ai.local", "openhands.ai.local", "langfuse.ai.local")
+HOST_SITES = ("webui.ai.local", "dify.ai.local", "openhands.ai.local", "langfuse.ai.local",
+              "comfyui.ai.local", "invokeai.ai.local", "kohya.ai.local", "unsloth.ai.local")
 
 
 def test_route_table_was_parsed():
@@ -168,6 +169,17 @@ def test_openhands_has_its_own_host():
     assert "reverse_proxy openhands:3000" in site
 
 
+@pytest.mark.parametrize("host,upstream", [
+    ("comfyui.ai.local", "comfyui:8188"), ("invokeai.ai.local", "invokeai:9090"),
+    ("kohya.ai.local", "kohya:7860"), ("unsloth.ai.local", "unsloth:8000"),
+])
+def test_gpu_uis_with_loopback_ports_have_a_forward_auth_host(host, upstream):
+    """#213: their host ports are loopback only, so this site is the way in from the LAN."""
+    site = _block(CADDYFILE, host)
+    assert f"reverse_proxy {upstream}" in site
+    assert "import authentik_forward_auth" in site
+
+
 def test_langfuse_has_its_own_host_and_nextauth_url_matches():
     site = _block(CADDYFILE, "langfuse.ai.local")
     assert "reverse_proxy langfuse:3000" in site
@@ -275,7 +287,9 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert "import authentik_forward_auth" in _block(DIFY, "\thandle")
     assert not re.search(r"^\timport authentik_forward_auth", DIFY, re.M)
     assert DIFY.index("handle @dify_service_api") < DIFY.index("handle @dify_api")
-    assert DIFY.count("reverse_proxy dify-api:5001") == 2 and "dify-web:3000" in DIFY
+    # service API bypass, /triggers+/mcp bypass, gated api; /e/ goes to the plugin daemon; web app last
+    assert DIFY.count("reverse_proxy dify-api:5001") == 3 and "dify-web:3000" in DIFY
+    assert "reverse_proxy dify-plugin-daemon:5002" in DIFY
 
 
 # ── n8n: the one root-absolute URL in its page, /rest/sentry.js ───────────────
@@ -418,7 +432,7 @@ SITE_ADDRESSES = set(re.findall(r"^([a-z0-9.]+\.local)(?:, [a-z.]+)? \{", CADDYF
 
 
 def test_registry_was_parsed():
-    assert REGISTRY_URLS["comfyui"] == "http://{host}:8188"
+    assert REGISTRY_URLS["whisper-stt"] == "http://{host}:9099"
     assert {"grafana", "n8n", "dify", "open-webui", "authentik"} <= set(REGISTRY_URLS)
     assert {"ai.local", "webui.ai.local", "dify.ai.local", "auth.ai.local"} <= SITE_ADDRESSES
 
@@ -442,6 +456,7 @@ def test_dashboard_links_to_caddy_apps_use_a_host_and_path_caddy_serves():
 @pytest.mark.parametrize("name", [
     "grafana", "prometheus", "n8n", "jupyterlab", "minio", "minio-console", "label-studio",
     "open-webui", "dify", "openhands", "langfuse", "authentik",
+    "comfyui", "invokeai", "kohya", "unsloth",
 ])
 def test_dashboard_links_for_apps_behind_caddy_are_not_direct_ports(name):
     assert REGISTRY_URLS[name].startswith("https://") and "{host}" not in REGISTRY_URLS[name], name

@@ -16,7 +16,7 @@ echo "=== Phase 06: Loadout Manager Deploy ==="
 echo ""
 
 # ── 1. Verify files ───────────────────────────────────────────────────────────
-echo "[1/4] Verifying loadout manager files..."
+echo "[1/5] Verifying loadout manager files..."
 for f in profiles.yaml main.py requirements.txt Dockerfile; do
     if [[ ! -f "$LM_DIR/$f" ]]; then
         echo "  ✗ Missing: $LM_DIR/$f"
@@ -26,7 +26,7 @@ done
 echo "  ✓ All files present"
 
 # ── 2. Verify compose files ───────────────────────────────────────────────────
-echo "[2/4] Verifying docker compose files..."
+echo "[2/5] Verifying docker compose files..."
 for cf in compose.inference.yml compose.training.yml compose.studio.yml; do
     if [[ ! -f "$REPO_ROOT/docker/$cf" ]]; then
         echo "  ✗ Missing: $REPO_ROOT/docker/$cf (required by loadout profiles)"
@@ -38,12 +38,23 @@ echo "  ✓ All compose files present"
 # State dir for the persisted active profile (bind-mounted by compose.loadout.yml)
 sudo mkdir -p /data/loadout-manager
 
-# ── 3. Build and start ────────────────────────────────────────────────────────
-echo "[3/4] Building loadout manager image..."
+# ── 3. Build the UI ───────────────────────────────────────────────────────────
+# The image COPYs loadout-manager/static/, the Vite build of ui/. static/ is not
+# in git, so without this step a first deploy serves no UI on :8800 (#280).
+echo "[3/5] Building the UI..."
+bash "$REPO_ROOT/scripts/deploy-ui.sh" --build-only
+if [[ ! -f "$LM_DIR/static/index.html" ]]; then
+    echo "  ✗ $LM_DIR/static/index.html is missing after the UI build; not building an image without a UI"
+    exit 1
+fi
+echo "  ✓ UI built"
+
+# ── 4. Build and start ────────────────────────────────────────────────────────
+echo "[4/5] Building loadout manager image..."
 docker build -f "$LM_DIR/Dockerfile" -t loadout-manager:latest "$LM_DIR"
 echo "  ✓ Image built"
 
-echo "[4/4] Starting loadout manager..."
+echo "[5/5] Starting loadout manager..."
 remove_orphan loadout-manager ai-loadout-mgr
 # ai-loadout has a pinned subnet now (#161): stop here, before anything is stopped,
 # if the network on this host still has the old one.
@@ -52,14 +63,23 @@ check_loadout_network || exit 1
 # reaches the alert webhook over it); create it if this runs before deploy-all.
 docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
 docker compose -f "$REPO_ROOT/docker/compose.loadout.yml" up -d
-echo "  Waiting for startup (5s)..."
-sleep 5
+echo "  Waiting for /health (up to 60s)..."
+healthy=false
+for _ in $(seq 1 30); do
+    if curl -sf http://localhost:8800/health &>/dev/null; then healthy=true; break; fi
+    sleep 2
+done
 
-if curl -sf http://localhost:8800/health &>/dev/null; then
+if $healthy; then
     echo "  ✓ Loadout Manager running at http://${WORKSTATION_HOST}:8800"
 else
-    echo "  ✗ Not responding — check: docker logs loadout-manager"
+    echo "  ✗ Not responding after 60s — check: docker logs loadout-manager"
     exit 1
+fi
+if curl -sf http://localhost:8800/ 2>/dev/null | grep -q '<div id="root">'; then
+    echo "  ✓ UI served at http://${WORKSTATION_HOST}:8800/"
+else
+    echo "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
 fi
 
 echo ""
@@ -69,7 +89,7 @@ echo "Available profiles:"
 curl -s http://localhost:8800/loadouts | jq -r '.[] | .description' | sed 's/^/  - /'
 echo ""
 echo "Test activation (example):"
-echo "  curl -X POST http://localhost:8800/activate/inference-small"
+echo "  curl -X POST http://localhost:8800/activate/inference-4gpu"
 echo ""
 echo "Monitor switching:"
 echo "  watch -n 1 'curl -s http://localhost:8800/status | jq'"

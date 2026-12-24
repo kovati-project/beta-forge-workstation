@@ -15,7 +15,7 @@ const OPENAI_ENDPOINTS = [
   { name: 'vllm-huihui-fp8', port: 8004, path: '/v1' },
   { name: 'vllm-huihui-coder-fp8', port: 8005, path: '/v1' },
   { name: 'whisper-stt', port: 9099, path: '/v1/audio' },
-  { name: 'piper-tts', port: 5000, path: '/v1/audio/speech' },
+  // piper-tts (5000) is published on 127.0.0.1 only since #213; Open WebUI uses piper-openai:8000.
 ];
 
 export function OpenAIEndpointsSection() {

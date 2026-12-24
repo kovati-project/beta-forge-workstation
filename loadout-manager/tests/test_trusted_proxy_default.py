@@ -64,7 +64,7 @@ def test_local_process_cannot_forge_identity(lm, enforce, source):
 
 def test_caddy_can_still_vouch(lm, enforce):
     c = _client(lm, CADDY_IP)
-    assert c.post("/stop", headers=ALICE).status_code == 200
+    assert c.post("/stop", headers=ADMIN).status_code == 200
     assert c.get("/api/secrets", headers=ALICE).status_code == 403          # not admin
     assert c.get("/api/secrets", headers=ADMIN).status_code != 403          # admin group
 

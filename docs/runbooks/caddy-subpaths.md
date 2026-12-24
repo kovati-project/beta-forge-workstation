@@ -169,11 +169,13 @@ simply do not work until steps 1 and 2.
 
 1. **DNS / hosts on every client:**
    ```text
-   <workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local
+   <workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local
    ```
    The certificates for the new names come from the same Caddy internal CA as `ai.local`.
    (`openhands.ai.local` and `langfuse.ai.local` are the additions of the second round; a
-   client that already has the first four only needs those two.)
+   client that already has the first four only needs those two. `comfyui`, `invokeai`,
+   `kohya` and `unsloth` `.ai.local` are the third round, #213: their host ports are bound to
+   loopback, so these names are the only way in from the LAN.)
 
 2. **Authentik: one login for `ai.local` and its subdomains.** The forward-auth proxy
    provider is in *single application* mode with external host `https://ai.local`, so it
