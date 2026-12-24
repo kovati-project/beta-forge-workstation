@@ -415,8 +415,10 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 "items": items,
                 "meta": {"path": str(dir_path), "item_count": len(items)},
             }
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+        except Exception:
+            # The text names host paths; it goes to the log only (#317).
+            logger.exception("Cannot read storage directory %s", name)
+            raise HTTPException(status_code=500, detail="Cannot read the storage directory")
 
     raise HTTPException(status_code=400, detail=f"Unknown type: {type}")
 
@@ -521,8 +523,9 @@ def list_storage(path: str = "") -> Dict:
         return {"files": files, "path": str(full_path)}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Cannot list storage path %r", path)
+        raise HTTPException(status_code=500, detail="Cannot list the directory")
 
 
 @router.get("/storage/preview")
@@ -543,8 +546,9 @@ def preview_file(path: str, n: int = 3) -> Dict:
         return {"path": path, "lines": lines, "total_lines": i + 1}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Cannot preview storage file %r", path)
+        raise HTTPException(status_code=500, detail="Cannot read the file")
 
 
 # DELETE /storage/file is the dataset/output file manager (DatasetsTab). It may
@@ -623,9 +627,11 @@ def _check_deletable(full_path: Path) -> None:
 
     try:
         mounts = _running_mount_sources()
-    except Exception as e:
+    except Exception:
+        # The Docker error can name the daemon socket or host (#317).
+        logger.exception("Cannot list running containers' mounts; refusing delete of %s", full_path)
         raise HTTPException(status_code=503,
-                            detail=f"Cannot check running containers' mounts, refusing to delete: {e}")
+                            detail="Cannot check running containers' mounts, refusing to delete")
     for name, src in mounts:
         # inside a mounted directory, or an ancestor containing one
         if _is_within(full_path, src) or _is_within(src, full_path):
@@ -652,5 +658,6 @@ def delete_file(path: str) -> Dict:
         return {"status": "deleted", "path": path}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Cannot delete storage path %r", path)
+        raise HTTPException(status_code=500, detail="Cannot delete the file")

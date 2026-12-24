@@ -11,6 +11,7 @@ try:
 except ImportError:
     from ..config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 
+from . import access as api_access
 from . import secrets as secrets_api  # owns ENV_FILE
 from .envfile import read_env, set_env_values
 
@@ -27,6 +28,13 @@ _EXTRA_COMPOSE_FILES = {
 }
 
 MASKED = "••••••"
+
+# Settings that only take a fixed set of values; anything else is refused with
+# 400 before docker/.env is touched. An empty value (unset: the default) is
+# always accepted.
+ALLOWED_VALUES = {
+    api_access.SYSTEM_MODE_SETTING: api_access.SYSTEM_MODES,
+}
 
 
 class UpdateConfigRequest(BaseModel):
@@ -92,6 +100,11 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
 
     if "\n" in body.value or "\r" in body.value:
         raise HTTPException(status_code=400, detail="Value must be a single line")
+    allowed = ALLOWED_VALUES.get(key)
+    if allowed is not None and body.value and body.value not in allowed:
+        raise HTTPException(status_code=400,
+                            detail=f"{key} must be one of: {', '.join(allowed)}")
+
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
     # Refused (409, nothing saved) while a profile switch runs; a switch is
     # refused while this recreates.

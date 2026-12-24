@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { errorDetail } from '../utils/apiErrors';
 
 export function useGpuStatus() {
-  const { state, setGpuStatus, setLastSwitched, setStatusError } = useApp();
+  const { state, setGpuStatus, setLastSwitched, setStatusError, setSystemMode } = useApp();
   const intervalRef = useRef(null);
 
   useEffect(() => {
@@ -13,6 +13,11 @@ export function useGpuStatus() {
         if (response.ok) {
           const data = await response.json();
           setGpuStatus(data);
+          // KOVATI_OS_MODE as the backend applies it (#284). An older backend
+          // does not send it: keep the current mode then.
+          if (data?.system_mode === 'appliance' || data?.system_mode === 'workstation') {
+            setSystemMode(data.system_mode);
+          }
         } else {
           setStatusError(await errorDetail(response, `GET /status answered HTTP ${response.status}`));
         }
@@ -34,5 +39,5 @@ export function useGpuStatus() {
         clearInterval(intervalRef.current);
       }
     };
-  }, [state.switching, setGpuStatus, setLastSwitched, setStatusError]);
+  }, [state.switching, setGpuStatus, setLastSwitched, setStatusError, setSystemMode]);
 }
