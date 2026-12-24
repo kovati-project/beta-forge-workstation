@@ -6,6 +6,7 @@ import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { createReplayFilter } from '../utils/logTail';
+import { errorDetail } from '../utils/apiErrors';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -95,14 +96,7 @@ function ServiceCardExpanded({ service, serviceName }) {
     try {
       const response = await fetch(`/api/services/${serviceName}/logs?n=${exportLines}`);
       if (!response.ok) {
-        let detail = `HTTP ${response.status}`;
-        try {
-          const body = await response.json();
-          if (body && body.detail) detail = body.detail;
-        } catch {
-          // non-JSON error body; keep the status text
-        }
-        throw new Error(detail);
+        throw new Error(await errorDetail(response, `HTTP ${response.status}`));
       }
       const data = await response.json();
       const lines = data.logs || [];
@@ -315,12 +309,15 @@ function ServiceCardInner({
             disabled={isManaged || toggling}
             onChange={handleToggle}
             title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : ''}
+            aria-label={`${serviceName} running`}
           />
         )}
 
         <button
           className="service-expand-btn"
           onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
+          aria-label={`${serviceName} details`}
         >
           {expanded ? '▾' : '▸'}
         </button>

@@ -162,3 +162,15 @@ describe('landmarks', () => {
     expect(window.location.hash).toBe('#/dashboard');
   });
 });
+
+describe('service card controls', () => {
+  it('the start/stop switch and the details button have names and state', async () => {
+    const { container, api } = await renderPage('/tools');
+    const sw = within(container).getByRole('switch', { name: 'vllm-pair-a running' });
+    expect(sw.getAttribute('type')).toBe('checkbox');
+    const details = within(container).getByRole('button', { name: 'vllm-4gpu details' });
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    await click(api, details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+  });
+});
