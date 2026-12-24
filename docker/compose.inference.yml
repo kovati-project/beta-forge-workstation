@@ -39,9 +39,15 @@ services:
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
       - HF_HOME=/root/.cache/huggingface
-    # Slot model (2026-11-24): huihui-qwen3.8-27b-abliterated, a bf16 Qwen3.8-27B finetune
-    # (qwen3_5 arch). --quantization fp8 converts it on load (~28 GB, ~14 GB/GPU),
-    # leaving room for 128k context. Flags match vllm-4gpu (same model family).
+    # Slot model: current -> huihui-qwen3.8-27b-abliterated-fp8, the pre-quantized
+    # block FP8 copy of the bf16 finetune (scripts/convert-fp8-block.sh, qwen3_5
+    # arch). No --quantization flag: vLLM reads the format from config.json and
+    # Marlin FP8 loads it on these A5500s, like vllm-huihui*-fp8 below
+    # (~14.3 GiB weights per GPU at TP=2; 0.92 leaves a ~184k-token KV cache,
+    # so 131,072 context fits). On-load --quantization fp8 cannot load this
+    # family here (#185, docs/runbooks/fp8-block-conversion.md), and bf16 at
+    # TP=2 is ~27 GB of weights per 24 GB card (vllm-huihui: ~13.5 GB/GPU over
+    # four). So the slot needs a pre-quantized model or a bf16 one of ~14B or less.
     # The first served name follows the model; current-model stays as an alias
     # for old clients. If the slot symlink is repointed in the loadout manager,
     # update the served name here too.
@@ -49,7 +55,6 @@ services:
       /models/current
       --served-model-name huihui-qwen3.8-27b-abliterated current-model
       --tensor-parallel-size 2
-      --quantization fp8
       --max-model-len 131072
       --gpu-memory-utilization 0.92
       --max-num-seqs 16
@@ -89,9 +94,10 @@ services:
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
       - HF_HOME=/root/.cache/huggingface
-    # Slot model (2026-11-24): huihui-qwen3.8-27b-coder390-abliterated, a bf16 Qwen3.8-27B finetune
-    # (qwen3_5 arch). --quantization fp8 converts it on load (~28 GB, ~14 GB/GPU),
-    # leaving room for 128k context. Flags match vllm-4gpu (same model family).
+    # Slot model: current-b -> huihui-qwen3.8-27b-coder390-abliterated-fp8, the
+    # pre-quantized block FP8 copy (see the pair-a note: no --quantization flag,
+    # 131,072 context fits at 0.92; nothing else shares GPUs 1-2 in the loadouts
+    # that start this service).
     # The first served name follows the model; current-model-b stays as an alias
     # for old clients. If the slot symlink is repointed in the loadout manager,
     # update the served name here too.
@@ -99,7 +105,6 @@ services:
       /models/current-b
       --served-model-name huihui-qwen3.8-27b-coder390-abliterated current-model-b
       --tensor-parallel-size 2
-      --quantization fp8
       --max-model-len 131072
       --gpu-memory-utilization 0.92
       --max-num-seqs 16
