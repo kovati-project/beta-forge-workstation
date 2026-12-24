@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenHands overseer (on `feat/openhands-overseer`, #276): tasks run one at a time in submission order, since every conversation shares `/workspace`; time spent queued doesn't count against the runtime limit. When OpenHands is unavailable while a task's conversation starts (no connection, timeout, 5xx, 429), the overseer retries with exponential backoff (10 s doubling, at most 6 attempts or 20 minutes) and the task stays `queued`, so an outage no longer fails every queued task in turn; a 4xx fails it at once, and a stop takes effect within 3 s of the backoff. While a task is watched, OpenHands errors are retried with backoff, and the task fails after 5 failed polls in a row. Resume rebuilds the run's state from the conversation's events; the escalation settings swap is restored after a crash; conversations that fail to start are stopped; non-ASCII auth headers get 401, not 500; `/health` bounds its OpenHands check to 3 s; the overseer waits for OpenHands to be healthy. (PR #335)
+
 ## [0.3.0] - 2026-12-23
 
 ### Security

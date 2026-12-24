@@ -339,3 +339,104 @@ async def test_time_spent_queued_does_not_count_against_the_runtime_limit(harnes
     t = ov.store.task(second)
     assert t["status"] == "done"  # its 10+ minutes in the queue did not count
     assert t["started"] - t["created"] >= 600
+
+
+# ── OpenHands unavailable while a task's conversation starts ────────────────
+
+def http_status(code: int) -> httpx.HTTPStatusError:
+    req = httpx.Request("POST", "http://oh/api/conversations")
+    return httpx.HTTPStatusError(f"{code}", request=req, response=httpx.Response(code, request=req))
+
+
+async def test_an_outage_at_start_is_retried_and_the_task_runs(harness):
+    from overseer.runner import CREATE_BACKOFF
+    ov, oh, _, clock = harness([decision("done")], scripts=[[WORK, FINISH]])
+    oh.create_errors = [httpx.ConnectError("refused"), http_status(503), http_status(429)]
+    statuses = []
+    create = oh.create_conversation
+
+    async def watch(*a, **kw):
+        statuses.append(ov.store.task(tid)["status"])
+        return await create(*a, **kw)
+
+    oh.create_conversation = watch
+    start = clock()
+    tid = ov.submit("Create hello.py that prints hello, with a test.")
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    t = ov.store.task(tid)
+    assert t["status"] == "done" and oh.create_attempts == 4
+    assert statuses == ["queued"] * 4  # never marked failed (or running) while retrying
+    assert clock() - start >= CREATE_BACKOFF * (1 + 2 + 4)  # exponential backoff
+    assert [d["action"] for d in ov.store.decisions(tid)].count("start_retry") == 3
+
+
+async def test_a_persistent_outage_fails_the_task_after_the_bound_and_the_next_gets_its_own_attempts(harness):
+    from overseer.runner import CREATE_ATTEMPTS
+    ov, oh, _, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
+    oh.create_errors = [http_status(503)] * CREATE_ATTEMPTS  # OpenHands is back for the second task
+    first = ov.submit("First task, during the outage.")
+    second = ov.submit("Second task, queued behind it.")
+    await asyncio.wait_for(ov.runs[first].handle, timeout=5)
+    t = ov.store.task(first)
+    assert t["status"] == "failed"
+    assert f"OpenHands unavailable: could not start a conversation after {CREATE_ATTEMPTS} attempts" in t["outcome"]
+    assert "503" in t["outcome"]
+    await asyncio.wait_for(ov.runs[second].handle, timeout=5)
+    assert ov.store.task(second)["status"] == "done"
+    assert oh.create_attempts == CREATE_ATTEMPTS + 1
+
+
+async def test_the_next_task_is_not_failed_instantly_after_an_outage(harness):
+    from overseer.runner import CREATE_ATTEMPTS
+    ov, oh, _, _ = harness([])
+    oh.create_errors = [httpx.ConnectError("refused")] * (2 * CREATE_ATTEMPTS)
+    first = ov.submit("First task, during the outage.")
+    second = ov.submit("Second task, also during the outage.")
+    await asyncio.wait_for(ov.runs[first].handle, timeout=5)
+    await asyncio.wait_for(ov.runs[second].handle, timeout=5)
+    assert oh.create_attempts == 2 * CREATE_ATTEMPTS  # each task made its own attempts
+    for tid in (first, second):
+        assert "OpenHands unavailable" in ov.store.task(tid)["outcome"]
+
+
+async def test_a_4xx_at_start_fails_the_task_at_once(harness):
+    ov, oh, _, _ = harness([])
+    oh.create_errors = [http_status(400)]
+    _, t = await run_task(ov)
+    assert t["status"] == "failed" and "400" in t["outcome"]
+    assert oh.create_attempts == 1
+
+
+async def test_stop_during_the_start_backoff(harness):
+    from overseer.runner import STOP_CHECK_SECONDS
+    ov, oh, _, clock = harness([])
+    oh.create_errors = [httpx.ConnectError("refused")] * 10
+    tid = ov.submit("Create hello.py that prints hello, with a test.")
+    while oh.create_attempts < 1:
+        await asyncio.sleep(0)
+    await spin(3)
+    assert not ov.lock.locked()  # the global lock is not held across the backoff
+    stopped_at = clock()
+    assert await ov.stop_task(tid)
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    t = ov.store.task(tid)
+    assert t["status"] == "stopped" and t["outcome"] == "stopped by operator"
+    assert clock() - stopped_at <= STOP_CHECK_SECONDS
+    assert oh.create_attempts == 1
+
+
+async def test_a_conversation_created_before_a_transient_error_is_stopped_then_retried(harness):
+    ov, oh, _, _ = harness([decision("done")], scripts=[[], [WORK, FINISH]])
+    status = oh.conversation
+    calls = {"n": 0}
+
+    async def flaky(cid):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ReadTimeout("slow")
+        return await status(cid)
+
+    oh.conversation = flaky
+    _, t = await run_task(ov)
+    assert t["status"] == "done" and t["conversations"] == ["c2"]
+    assert oh.stopped[0] == "c1"  # the half-started one did not leak

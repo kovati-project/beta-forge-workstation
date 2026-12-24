@@ -114,6 +114,12 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   events, so the next digest holds everything since the last decision.
 - If OpenHands stops answering, the overseer backs off and retries; a task
   fails after 5 failed polls in a row.
+- If OpenHands is unavailable when a task's conversation starts (no
+  connection, timeout, 5xx or 429), the overseer retries: 10 s, then doubling,
+  at most 6 attempts or 20 minutes. The task stays `queued` and keeps its place
+  in the queue; each retry shows as a `start_retry` decision. A 4xx answer fails
+  the task at once. A stop during the wait takes effect within 3 s. Once
+  OpenHands is back, the next task gets its own attempts.
 - Logs: `docker logs -f openhands-overseer`.
 
 ## Bedrock mode

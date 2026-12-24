@@ -35,6 +35,15 @@ START_TIMEOUT = 180  # seconds for a new conversation to reach RUNNING
 # the task only after this many polls in a row have failed.
 MAX_OPENHANDS_ERRORS = 5
 OPENHANDS_BACKOFF_MAX = 300  # seconds between polls at most while OpenHands is failing
+# Starting a task's conversation while OpenHands is down (restart, 5xx, 429,
+# connection refused): retry with exponential backoff instead of failing the
+# task, so an outage doesn't fail every queued task in turn. Give up after
+# this many attempts or this long, whichever comes first.
+CREATE_ATTEMPTS = 6
+CREATE_BACKOFF = 10       # seconds before the 2nd attempt; doubles each time
+CREATE_BACKOFF_MAX = 300
+CREATE_DEADLINE = 1200    # seconds from the first attempt
+STOP_CHECK_SECONDS = 3    # a stop takes effect within this long during a backoff
 # A settings swap for escalation in progress: recorded before OpenHands' saved
 # settings change, so a crash in the middle is undone on the next start.
 SWAP_KEY = "settings_swap"
@@ -42,6 +51,16 @@ SWAP_KEY = "settings_swap"
 
 class StopRequested(Exception):
     """The operator stopped the task while its conversation was starting."""
+
+
+def is_transient(e: BaseException) -> bool:
+    """An OpenHands error worth retrying: no connection, a timeout, a 5xx or a 429."""
+    if isinstance(e, httpx.TransportError):
+        return True
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        return code >= 500 or code == 429
+    return False
 
 
 class Overseer:
@@ -249,6 +268,34 @@ class TaskRun:
             log.warning("could not stop conversation %s", cid)
 
     async def _create(self, message: str, repository=None, branch=None) -> str:
+        """Start the task's conversation, retrying while OpenHands is unavailable.
+        The task keeps its place (the slot) and stays `queued`; `lock` is held
+        only for each attempt, not across the backoff."""
+        deadline = self.ov.clock() + CREATE_DEADLINE
+        delay = CREATE_BACKOFF
+        for attempt in range(1, CREATE_ATTEMPTS + 1):
+            if self.stop_reason:
+                raise StopRequested()
+            try:
+                return await self._create_once(message, repository, branch)
+            except httpx.HTTPError as e:
+                if not is_transient(e):
+                    raise
+                out_of_time = self.ov.clock() + delay > deadline
+                if attempt == CREATE_ATTEMPTS or out_of_time:
+                    raise RuntimeError(
+                        f"OpenHands unavailable: could not start a conversation after {attempt} "
+                        f"attempts over {self.ov.clock() - (deadline - CREATE_DEADLINE):.0f}s "
+                        f"(last error: {e!r})") from e
+                log.warning("task %s: OpenHands unavailable (attempt %d/%d), retrying in %ss: %r",
+                            self.tid, attempt, CREATE_ATTEMPTS, delay, e)
+                self.store.add_decision(self.tid, None, "error", "start_retry",
+                                        reason=f"attempt {attempt}: {e!r}"[:500])
+                await self._sleep_unless_stopped(delay)
+                delay = min(delay * 2, CREATE_BACKOFF_MAX)
+        raise AssertionError("unreachable")
+
+    async def _create_once(self, message: str, repository=None, branch=None) -> str:
         async with self.ov.lock:
             cid = await self.oh.create_conversation(message, AGENT_INSTRUCTIONS, repository, branch)
             try:
@@ -257,6 +304,15 @@ class TaskRun:
                 await self._stop_quietly(cid)
                 raise
         return cid
+
+    async def _sleep_unless_stopped(self, seconds: float) -> None:
+        end = self.ov.clock() + seconds
+        while (left := end - self.ov.clock()) > 0:
+            if self.stop_reason:
+                raise StopRequested()
+            await self.ov.sleep(min(STOP_CHECK_SECONDS, left))
+        if self.stop_reason:
+            raise StopRequested()
 
     async def _wait_running(self, cid: str) -> None:
         deadline = self.ov.clock() + START_TIMEOUT

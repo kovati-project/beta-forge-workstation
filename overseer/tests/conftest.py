@@ -62,6 +62,8 @@ class FakeOpenHands:
         self.settings_log: list[dict] = []
         self.current_settings = {"llm_model": "openai/qwen3.8-27b", "llm_base_url": "http://vllm-4gpu:8000/v1"}
         self.fail_create = False
+        self.create_errors: list[Exception] = []  # raised by the next create_conversation calls
+        self.create_attempts = 0
         self.status: dict[str, str] = {}  # conversation status override (default RUNNING)
         self.event_errors = 0  # the next N events_since calls raise an httpx error
         self.fail_settings = 0  # the next N save_settings calls raise
@@ -69,6 +71,9 @@ class FakeOpenHands:
         self._ids = itertools.count(1)
 
     async def create_conversation(self, message, instructions=None, repository=None, branch=None):
+        self.create_attempts += 1
+        if self.create_errors:
+            raise self.create_errors.pop(0)
         if self.fail_create:
             raise RuntimeError("create failed")
         cid = f"c{next(self._ids)}"
