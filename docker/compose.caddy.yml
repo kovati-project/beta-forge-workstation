@@ -16,7 +16,7 @@ services:
   # All three networks must exist before starting caddy: ai-auth (compose.auth.yml),
   # ai-workstation (scripts/migrate-network.sh), ai-loadout (compose.loadout.yml).
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     container_name: caddy
     restart: unless-stopped
     security_opt:
