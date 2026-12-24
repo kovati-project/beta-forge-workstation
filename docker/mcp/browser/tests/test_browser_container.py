@@ -118,7 +118,9 @@ def test_playwright_host_check_still_applies_behind_the_proxy():
 # mcp-filesystem is up on the same network in CI; without the filter the
 # browser would get its 401 JSON (and the loopback URLs the proxy's own 401).
 
-def _navigate(url):
+def _navigate(url, *, body=False):
+    """(tool text, isError); with body=True also the page's innerText (this Playwright MCP
+    writes the snapshot to a file, so the tool text carries the status but not the page)."""
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
 
@@ -127,7 +129,11 @@ def _navigate(url):
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 nav = await s.call_tool("browser_navigate", {"url": url})
-                return "\n".join(getattr(c, "text", "") for c in nav.content), nav.isError
+                text = "\n".join(getattr(c, "text", "") for c in nav.content)
+                if not body:
+                    return text, nav.isError
+                ev = await s.call_tool("browser_evaluate", {"function": "() => document.body.innerText"})
+                return text, nav.isError, "\n".join(getattr(c, "text", "") for c in ev.content)
 
     return asyncio.run(asyncio.wait_for(go(), 120))
 
@@ -139,9 +145,10 @@ def _navigate(url):
     "http://169.254.169.254/latest/meta-data/",
 ])
 def test_the_browser_cannot_load_internal_http_urls(url):
-    text, _ = _navigate(url)
-    assert "egress policy (#272)" in text, text
-    assert "unauthorized" not in text
+    text, _, page = _navigate(url, body=True)
+    assert "HTTP status: 403" in text, text
+    assert "egress policy (#272)" in page, page      # the proxy's refusal, not the target's answer
+    assert "unauthorized" not in page
 
 
 def test_the_browser_cannot_open_internal_https_or_websocket_tunnels():
