@@ -194,7 +194,6 @@ describe('API key creation', () => {
   it.each([
     ['read-only', 'read-only'],
     ['admin', 'admin'],
-    ['vllm-embed', 'vllm-embed'],
   ])('sends the chosen scope (%s) with the name', async (_label, scope) => {
     const { container, api } = await openDialog();
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'ci-bot');
@@ -206,12 +205,18 @@ describe('API key creation', () => {
     expect(api.callsTo('/api/keys', 'GET')).toHaveLength(2);
   });
 
-  it('defaults to the narrow "all-inference" scope, never to admin', async () => {
+  it('offers only admin and read-only', async () => {
+    const { container } = await openDialog();
+    const options = within(container).getAllByRole('option').map((o) => o.value);
+    expect(options).toEqual(['admin', 'read-only']);
+  });
+
+  it('defaults to read-only, never to admin', async () => {
     const { container, api } = await openDialog();
-    expect(within(container).getByRole('combobox').value).toBe('all-inference');
+    expect(within(container).getByRole('combobox').value).toBe('read-only');
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'bot');
     await click(api, button(container, 'Generate Key'));
-    expect(generated(api)).toEqual([{ name: 'bot', scope: 'all-inference' }]);
+    expect(generated(api)).toEqual([{ name: 'bot', scope: 'read-only' }]);
   });
 
   it('will not generate a key without a name', async () => {
@@ -546,5 +551,21 @@ describe('Voice', () => {
     expect(text).not.toMatch(/Voice init failed/);
     expect(container.querySelector('.status-badge.unavailable')).not.toBeNull();
     expect(button(container, /Start/).disabled).toBe(true);
+  });
+});
+
+describe('Stack update', () => {
+  it('lists the databases it did not recreate', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const api = createMockApi();
+    const { container } = await renderPage('/settings', { api });
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Update All Services');
+    await act(async () => { fireEvent.click(button); });
+    await settle(api);
+    const banner = container.querySelector('.stack-section .warning-banner');
+    expect(banner.textContent).toMatch(/manual update needed/i);
+    expect(banner.textContent).toMatch(/postgres holds a database/);
+    expect(banner.querySelectorAll('li')).toHaveLength(1);
+    expect(pageText(container)).toMatch(/Update complete\./);
   });
 });

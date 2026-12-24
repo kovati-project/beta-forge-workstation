@@ -1,5 +1,4 @@
-import { useState, useEffect } from 'react';
-import { useTrainingStatus } from '../hooks/useTraining';
+import { useState } from 'react';
 import { TrainingModeSelector } from '../components/TrainingModeSelector';
 import { TextLoRAWorkflow } from '../components/TextLoRAWorkflow';
 import { ImageLoRAWorkflow } from '../components/ImageLoRAWorkflow';
@@ -10,22 +9,17 @@ export function Training() {
   const [mode, setMode] = useState(null); // 'text' | 'image' | null
   const [isLive, setIsLive] = useState(false);
   const [currentConfig, setCurrentConfig] = useState(null);
-  const { status } = useTrainingStatus();
-
-  // Check if training is active on mount
-  useEffect(() => {
-    if (status?.running) {
-      setIsLive(true);
-      setMode(status.engine === 'axolotl' ? 'text' : 'image');
-      setCurrentConfig(status.config);
-    }
-  }, [status?.running]);
+  // No status poll: /api/training/status reports container states, not jobs, so
+  // there is nothing to resume a live view from.
 
   const handleModeSelect = (selectedMode) => {
     setMode(selectedMode);
   };
 
+  // Only a job the backend confirmed (config.job, the start response) opens the
+  // live view; without one there is nothing to watch or stop.
   const handleWorkflowSuccess = (config) => {
+    if (!config?.job) return;
     setCurrentConfig(config);
     setIsLive(true);
   };

@@ -226,8 +226,11 @@ async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
     profile = entry["profiles"][0] if entry["profiles"] else None
     argv = secrets_api._compose(entry["compose_file"], profile) \
         + ["up", "-d", "--no-deps", "--force-recreate", label]
-    async with _restart_lock:
-        rc, out = await secrets_api._run(argv)
+    # A switch tears down the managed stacks; recreating one of their
+    # services at the same time is refused, in both directions.
+    with secrets_api.outside_switch(f"restarting {label}"):
+        async with _restart_lock:
+            rc, out = await secrets_api._run(argv)
     if rc != 0:
         logger.error("Recreating %s failed (exit %s): %s", label, rc, out[-500:])
         raise HTTPException(status_code=502,

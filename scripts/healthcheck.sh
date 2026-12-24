@@ -132,7 +132,7 @@ check_command() {
 
 # Print the deploy stamp and warn (never fail) if it is missing, stale or dirty.
 # Stale = stamp commit differs from the local git HEAD; only checkable when a
-# .git is present (rsync excludes .git/, so a synced host usually has none).
+# .git is present (the git checkout has one; an Archive/Rsync copy does not).
 check_deploy_stamp() {
     echo -e "${BLUE}Deployment:${NC}"
 

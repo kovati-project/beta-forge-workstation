@@ -6,8 +6,10 @@
 # MCP_AUTH_TOKEN, and open-webui (compose.webui.yml) sends it as the bearer
 # token. A docker/.env written before #138 has none, so a plain `up` of those
 # stacks puts the servers into a restart loop. scripts/init-secrets.sh
-# --ensure-mcp-token adds the token when it is missing or empty and changes
-# nothing else; it is idempotent and never rotates an existing token.
+# --ensure-mcp-token adds the token when it is missing or empty; it is
+# idempotent and never rotates an existing token. It also adds the per-server
+# tokens (#215); those are optional (the servers fall back to MCP_AUTH_TOKEN), so
+# failing to add them only warns.
 #
 # ensure_mcp_token returns 0 when the token is present afterwards, and 1 (with a
 # message on stderr saying what to do) when it could not be ensured: no

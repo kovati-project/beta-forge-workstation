@@ -1,6 +1,6 @@
 # Phase 08 — Agentic Workflows & MCP
 
-**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`), MCP fetch (`:3103`). The four MCP servers are not published on the host: Docker network only, bearer token `MCP_AUTH_TOKEN`  
+**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`), MCP fetch (`:3103`). The four MCP servers are not published on the host: Docker network only, one bearer token per server (`MCP_<SERVER>_TOKEN`, docs/runbooks/mcp-client-access.md)  
 **Optional:** Dify (`:3010`, profile: `dify`)  
 **Compose file:** `docker/compose.agentic.yml`  
 **Scripts:** `setup-phase08.sh`, `deploy-phase08.sh`, `validate-phase08.sh`

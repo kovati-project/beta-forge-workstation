@@ -8,6 +8,7 @@ later requests that do not carry that session id.
 """
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -15,10 +16,14 @@ import pytest
 SESSION = "sess-123"
 TOKEN = "mcp-token-0123456789abcdef"
 AUTH_PORTS = {3100, 3101, 3102, 3103}   # all four servers require the bearer token (#138, #164)
+OWN_VARS = {3100: "MCP_FILESYSTEM_TOKEN", 3101: "MCP_BROWSER_TOKEN",
+            3102: "MCP_CODE_EXEC_TOKEN", 3103: "MCP_FETCH_TOKEN"}
+OWN = {port: f"own-token-{port}-0123456789abcdef" for port in OWN_VARS}   # per server (#215)
 
 
 class FakeMCP:
     def __init__(self, json_response=False, down=()):
+        self.tokens = dict.fromkeys(AUTH_PORTS, TOKEN)   # port -> the token it accepts
         self.json_response = json_response
         self.down = set(down)
         self.calls = []
@@ -31,7 +36,7 @@ class FakeMCP:
             raise httpx.ConnectError("refused", request=request)
         self.hosts[port] = request.url.host
         self.authorization.setdefault(port, []).append(request.headers.get("authorization"))
-        if port in AUTH_PORTS and request.headers.get("authorization") != f"Bearer {TOKEN}":
+        if port in AUTH_PORTS and request.headers.get("authorization") != f"Bearer {self.tokens[port]}":
             return httpx.Response(401, json={"error": "unauthorized"})
         if request.url.path != "/mcp":
             return httpx.Response(404)
@@ -73,7 +78,8 @@ def env_file(tmp_path, monkeypatch):
     path = tmp_path / ".env"
     path.write_text(f"OTHER=1\nMCP_AUTH_TOKEN={TOKEN}\n")
     monkeypatch.setattr(mod, "ENV_FILE", path)
-    monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
+    for var in ("MCP_AUTH_TOKEN", *OWN_VARS.values()):
+        monkeypatch.delenv(var, raising=False)
     return path
 
 
@@ -193,6 +199,64 @@ def test_unreadable_env_file_does_not_break_the_probe(lm, mcp, env_file, monkeyp
     monkeypatch.setattr(mod, "read_env", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
     monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
     assert lm.client.post("/api/mcp/fetch/test").status_code == 200
+
+
+# ── one token per server (#215) ──────────────────────────────────────────────
+
+def test_each_server_is_sent_its_own_token_only(lm, mcp, env_file):
+    mcp.tokens = dict(OWN)
+    env_file.write_text(f"MCP_AUTH_TOKEN={TOKEN}\n"
+                        + "".join(f"{OWN_VARS[p]}={OWN[p]}\n" for p in OWN))
+    body = lm.client.get("/api/mcp/servers").json()
+    assert body["summary"]["up"] == 4
+    for port, seen in mcp.authorization.items():
+        assert set(seen) == {f"Bearer {OWN[port]}"}
+    text = json.dumps(body)
+    assert TOKEN not in text and not any(t in text for t in OWN.values())
+
+
+@pytest.mark.parametrize("line", ["", "MCP_FETCH_TOKEN=\n"])
+def test_unset_or_empty_server_token_falls_back_to_the_shared_one(lm, mcp, env_file, line):
+    env_file.write_text(f"MCP_AUTH_TOKEN={TOKEN}\n{line}")
+    assert lm.client.post("/api/mcp/fetch/test").status_code == 200
+
+
+def test_shared_token_in_the_file_beats_a_stale_one_in_the_environment(lm, mcp, env_file, monkeypatch):
+    monkeypatch.setenv("MCP_FETCH_TOKEN", "stale-token-0123456789abcdef")
+    assert lm.client.post("/api/mcp/fetch/test").status_code == 200
+
+
+def test_401_names_the_variable_that_was_sent(lm, mcp, env_file):
+    env_file.write_text(f"MCP_AUTH_TOKEN={TOKEN}\nMCP_FETCH_TOKEN={OWN[3103]}\n")
+    detail = lm.client.post("/api/mcp/fetch/test").json()["detail"]
+    assert "MCP_FETCH_TOKEN" in detail and OWN[3103] not in detail
+
+
+def _pipe():
+    """configs/open-webui/mcp-pipe.py (its file name is not importable)."""
+    import importlib.util
+    pytest.importorskip("requests")
+    path = Path(__file__).resolve().parents[2] / "configs" / "open-webui" / "mcp-pipe.py"
+    spec = importlib.util.spec_from_file_location("mcp_pipe", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_open_webui_pipe_sends_each_server_its_own_token(monkeypatch):
+    mod = _pipe()
+    pipe = mod.Pipe()
+    pipe.valves.mcp_servers = dict.fromkeys(mod.MCP_ENDPOINTS, True)
+    variables = {"filesystem": "MCP_FILESYSTEM_TOKEN", "browser": "MCP_BROWSER_TOKEN",
+                 "code_exec": "MCP_CODE_EXEC_TOKEN", "fetch": "MCP_FETCH_TOKEN"}
+    monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
+    for var in variables.values():
+        monkeypatch.delenv(var, raising=False)
+    assert {pipe._client(s).token for s in variables} == {TOKEN}          # fallback
+    for server, var in variables.items():
+        monkeypatch.setenv(var, f"own-{server}-token-0123456789")
+    for server in variables:
+        assert pipe._client(server).token == f"own-{server}-token-0123456789"
 
 
 def test_mcp_host_template_addresses_servers_by_container_name(lm, mcp, monkeypatch):

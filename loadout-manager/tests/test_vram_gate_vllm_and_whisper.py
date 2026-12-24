@@ -12,6 +12,8 @@
 Nothing here talks to docker or a GPU: docker and NVML are replaced by fakes.
 """
 
+import math
+
 import pytest
 from fastapi import HTTPException
 
@@ -90,13 +92,20 @@ def test_every_vllm_gpu_in_a_profile_gets_a_derived_requirement(lm):
 def free_at_boundary(h, name, delta):
     """Free VRAM per GPU with every derived GPU `delta` GiB off the least vLLM
     accepts (utilization x card, less the rounding slack). GPUs the profile does
-    not claim report 0 (they must not count); its non-vLLM GPUs are fully free."""
+    not claim (exclusive_gpus or gpu_assignment) report 0 (they must not
+    count); its non-vLLM GPUs are fully free."""
     p = h.profiles[name]
     fractions = EXPECTED_FRACTIONS[name]
-    own = {int(i) for i in p["exclusive_gpus"]}
+    own = {int(i) for i in p["exclusive_gpus"]} | {
+        int(i) for gpus in (p.get("gpu_assignment") or {}).values() for i in gpus}
     fixed = h.main._fixed_vram_gb(p)
+    # NVML figures reach the gate rounded to 0.1 GiB, so the least a card can
+    # report and be accepted is that figure rounded up to the next 0.1
+    # (vllm-embed's 1.92 - 0.1 on GPU1 would round down to 1.8).
     return [0 if i not in own
-            else (fractions[i] * CARD + fixed.get(i, 0.0) - h.main.VLLM_ROUNDING_SLACK_GB + delta) if i in fractions
+            else (math.ceil(round((fractions[i] * CARD + fixed.get(i, 0.0)
+                                   - h.main.VLLM_ROUNDING_SLACK_GB) * 10, 6)) / 10 + delta)
+            if i in fractions
             else CARD
             for i in range(4)]
 
