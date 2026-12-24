@@ -13,9 +13,6 @@ CONFIG_DIR = BASE_DIR / "configs"
 DATA_DIR = Path("/data")
 STATIC_DIR = BASE_DIR / "loadout-manager" / "static"
 
-# Environment
-APPLIANCE_MODE = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
-
 # Service discovery
 SERVICE_MAP = {
     "vllm-pair-a": "vllm-pair-a",
@@ -402,7 +399,7 @@ CONFIG_SCHEMA = [
     ("Access",          "AUTHENTIK_TOKEN",       "Authentik API token (Directory > Tokens, intent API) for user and group management", True, []),
     ("Access",          "LANGFUSE_PUBLIC_KEY",   "Langfuse project public key (Langfuse UI > project settings > API Keys) for the LLM Traces panel; applies immediately, no restart", True, []),
     ("Access",          "LANGFUSE_SECRET_KEY",   "Langfuse project secret key (same place; shown once) for the LLM Traces panel; applies immediately, no restart", True, []),
-    ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance",                 False, []),
+    ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance. Appliance turns on API authentication like LOADOUT_REQUIRE_AUTH=true and applies immediately, no restart; create an API key or sign in through Authentik first (docs/security-api-access.md)", False, []),
     ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for the Loadout API (true/false). Everything except health, status, telemetry reads and the UI files is protected. Create a key first (docs/security-api-access.md)", False, []),
     ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username / X-Authentik-Groups headers are trusted. Default: Caddy's fixed address on ai-loadout only (CADDY_LOADOUT_IP, 172.29.250.254/32)", False, []),
     ("System",          "LOADOUT_ADMIN_GROUP",   "Authentik group allowed to use /api/admin, /api/secrets, /api/keys, /api/config and delete storage files (default 'authentik Admins'); API keys with scope admin (or no scope) count as admin, other scopes are read-only", False, []),

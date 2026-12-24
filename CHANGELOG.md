@@ -10,6 +10,14 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- Appliance mode is detected (#284). `KOVATI_OS_MODE` is read like `LOADOUT_REQUIRE_AUTH`: the process environment first, then `docker/.env`, per request, so changing it on the Settings page applies at once (it used to be read only from the container environment, which `compose.loadout.yml` does not pass, so the setting did nothing). `GET /status` reports it as `system_mode` and the UI dispatches it (`SET_SYSTEM_MODE` was never dispatched, so Settings always showed `[workstation]` and the sidebar never showed "Managed Appliance"); `GET /api/network`'s `mode` uses the same value. `PATCH /api/config/KOVATI_OS_MODE` accepts only `workstation`, `appliance` or empty (400 otherwise); an unknown value in `docker/.env` counts as `workstation`.
+
+### Upgrade notes
+
+- If `docker/.env` already has `KOVATI_OS_MODE=appliance`, API authentication is enforced after this update (it was ignored before, because the container never saw the value): create an API key or confirm Authentik sign-in through `https://ai.local/loadout/` first, or set it to `workstation`. See `docs/security-api-access.md`.
+
 ## [0.3.0] - 2026-12-23
 
 ### Security
