@@ -4,7 +4,8 @@ import { startPoll } from '../utils/poll';
 // Run `tick({ active })` now and then every `intervalMs` while mounted (see
 // utils/poll.js: one request at a time, paused while the tab is hidden, late
 // answers droppable with `active()`). The latest `tick` and `intervalMs` are
-// used without restarting the loop. Returns `refresh()`, which polls now.
+// used without restarting the loop. Returns `refresh()`, which polls now and
+// resolves once that poll has ended (at once if the poller is gone).
 export function usePoll(tick, intervalMs) {
   const tickRef = useRef(tick);
   const intervalRef = useRef(intervalMs);
@@ -24,5 +25,5 @@ export function usePoll(tick, intervalMs) {
     };
   }, []);
 
-  return useCallback(() => pollerRef.current?.poke(), []);
+  return useCallback(() => pollerRef.current?.poke() ?? Promise.resolve(), []);
 }

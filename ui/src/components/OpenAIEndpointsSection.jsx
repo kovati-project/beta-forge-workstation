@@ -1,9 +1,10 @@
-import { useState, useEffect } from 'react';
-import { getServices } from '../utils/exposeAPI';
+import { useState } from 'react';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { RefreshButton } from './RefreshButton';
 import { useDialogs } from '../hooks/useDialogs';
+import { useSharedServices } from '../hooks/useSharedServices';
 import { copyText } from '../utils/clipboard';
 import './OpenAIEndpointsSection.css';
 
@@ -21,23 +22,10 @@ const OPENAI_ENDPOINTS = [
 ];
 
 export function OpenAIEndpointsSection() {
-  const [services, setServices] = useState({});
-  const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(true);
+  // The app's /api/services poll, not a request of this panel's own (#287).
+  const { services, loading, error, staleReason, refresh, refreshing } = useSharedServices();
   const [copied, setCopied] = useState(null);
   const { notify } = useDialogs();
-
-  useEffect(() => {
-    loadServices();
-  }, []);
-
-  const loadServices = async () => {
-    setLoading(true);
-    const result = await getServices();
-    setServices(result.services);
-    setError(result.error);
-    setLoading(false);
-  };
 
   const getURL = (endpoint) => {
     const host = window.location.hostname;
@@ -55,6 +43,8 @@ export function OpenAIEndpointsSection() {
 
   return (
     <div className="openai-section">
+      <RefreshButton row onClick={refresh} refreshing={refreshing} what="endpoint status" />
+      {staleReason && <Unavailable what="endpoint status" reason={staleReason} />}
       {loading ? (
         <div className="loading">Loading endpoints...</div>
       ) : error ? (
