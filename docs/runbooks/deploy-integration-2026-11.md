@@ -151,13 +151,20 @@ dcp ai-monitoring compose.monitoring.yml up -d --no-deps \
     prometheus grafana alertmanager node-exporter cadvisor dcgm-exporter
 
 # d. voice (piper-openai is new: the OpenAI TTS adapter in front of Piper)
-dcp ai-voice compose.voice.yml up -d --no-deps whisper piper piper-openai
+# whisper is no longer here: it is part of the loadouts (#250). Remove the old one first:
+docker rm -f whisper 2>/dev/null || true   # only if it is in project ai-voice
+dcp ai-voice compose.voice.yml up -d --no-deps piper piper-openai
 
 # e. web UI (Open WebUI now stores RAG vectors in the shared Qdrant)
 dcp ai-webui compose.webui.yml up -d --no-deps searxng open-webui
 
 # f. agentic (n8n and Dify now point at vllm-4gpu by container name)
-dcp ai-agentic compose.agentic.yml up -d --no-deps n8n dify-api dify-db dify-redis
+dcp ai-agentic compose.agentic.yml up -d --no-deps n8n dify-db dify-redis
+# Dify (#244) needs its helper containers and the three keys in docker/.env, so no --no-deps.
+# Knowledge bases (RAG) additionally need Qdrant (step b, storage) running and an embedding
+# plugin configured in Dify; the plugin daemon and sandbox exit at start if their key is empty.
+bash scripts/init-secrets.sh --ensure-dify-keys
+dcp ai-agentic compose.agentic.yml up -d dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox
 
 # g. studio and training: only what runs today (NOT kohya)
 dcp ai-studio   compose.studio.yml   up -d --no-deps comfyui rembg

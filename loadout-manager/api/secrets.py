@@ -10,6 +10,7 @@ consumers that are running (`docker compose restart` does not re-read .env).
 import asyncio
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -63,15 +64,34 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
     return proc.returncode, (out or b"").decode(errors="replace").strip()
 
 
+_PASSWORD_LITERAL = re.compile(r"(PASSWORD\s+)'.*", re.IGNORECASE)
+_PSQL_CONTEXT = re.compile(r"^(LINE \d+:|\s*\^\s*$)")
+
+
+def _redact_psql(out: str, *values: str) -> str:
+    """psql echoes the failing statement (`LINE 1: ... PASSWORD '<new>'`), so its
+    output is not safe to log or return as is. Drop the echoed context lines,
+    blank any PASSWORD literal (to the end of its line, in case psql cut the
+    closing quote), and blank the given password values wherever they appear."""
+    lines = [l for l in out.splitlines() if not _PSQL_CONTEXT.match(l)]
+    text = _PASSWORD_LITERAL.sub(r"\1'***'", "\n".join(lines))
+    for v in values:
+        if v:
+            text = text.replace(v.replace("'", "''"), "***").replace(v, "***")
+    return text
+
+
 async def _set_role_password(container: str, user: str, db: str, role: str, value: str):
     """ALTER ROLE inside the database container. The statement goes in on stdin
-    so the password never appears in argv (`ps`, docker events, logs)."""
+    so the password never appears in argv (`ps`, docker events, logs). The
+    output is redacted (see _redact_psql) because psql echoes the statement."""
     literal = value.replace("'", "''")
     sql = f"ALTER ROLE \"{role}\" WITH PASSWORD '{literal}';\n"
-    return await _run(
+    rc, out = await _run(
         ["docker", "exec", "-i", container, "psql", "-U", user, "-d", db,
          "-v", "ON_ERROR_STOP=1", "-q"],
         stdin=sql)
+    return rc, _redact_psql(out, value)
 
 
 def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
@@ -92,14 +112,17 @@ async def _recreate_if_running(compose_file: str, service: str,
     left stopped; it reads the new value whenever it is next started."""
     rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
-        return {"service": service, "status": "error", "detail": out[-500:]}
+        logger.error("compose ps %s failed (exit %s): %s", service, rc, out[-500:])
+        return {"service": service, "status": "error",
+                "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
         return {"service": service, "status": "not running"}
     rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service],
                          env=active_profile_env())
     if rc != 0:
         logger.error("recreate %s failed: %s", service, out[-500:])
-        return {"service": service, "status": "error", "detail": out[-500:]}
+        return {"service": service, "status": "error",
+                "detail": f"docker compose up failed (exit {rc}); see the loadout-manager log"}
     return {"service": service, "status": "recreated"}
 
 
@@ -136,7 +159,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     for role in roles:
         rc, out = await _set_role_password(*role, new)
         if rc != 0:
-            msg = f"ALTER ROLE {role[3]} in {role[0]} failed: {out[-300:]}"
+            logger.error("ALTER ROLE %s in %s failed: %s", role[3], role[0], out[-300:])
+            msg = f"ALTER ROLE {role[3]} in {role[0]} failed (see the loadout-manager log)"
             for done in changed:
                 if old is None or (await _set_role_password(*done, old))[0] != 0:
                     msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
@@ -147,7 +171,9 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     try:
         set_env_values(ENV_FILE, {key: new})
     except Exception as e:
-        msg = f"writing {ENV_FILE} failed: {e}"
+        logger.error("writing %s failed: %s", ENV_FILE, e)
+        # strerror is the OS reason ("Read-only file system"): actionable, no addresses
+        msg = f"writing {ENV_FILE} failed: {getattr(e, 'strerror', None) or type(e).__name__}"
         try:
             intact = read_env(ENV_FILE).get(key) == old
         except Exception:

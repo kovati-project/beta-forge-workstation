@@ -443,7 +443,9 @@ def test_vllm_models_503_with_reason_when_nothing_is_reachable(models_api, monke
     r = models_api.client.get("/api/models/vllm/models")
     assert r.status_code == 503
     assert "vllm-pair-a" in r.json()["detail"]
-    assert "Temporary failure in name resolution" in r.json()["detail"]
+    # the exception text names the host; only its type reaches the client
+    assert "ConnectError" in r.json()["detail"]
+    assert "Temporary failure in name resolution" not in r.json()["detail"]
 
 
 def test_vllm_models_explicit_endpoint_still_works_and_unknown_is_400(models_api, monkeypatch):

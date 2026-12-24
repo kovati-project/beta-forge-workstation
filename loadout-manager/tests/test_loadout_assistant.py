@@ -68,6 +68,52 @@ def test_resolve_self(lm, url, runs_on, expected):
     assert a.resolve_self({"base_url": url, "runs_on": runs_on}, catalog)["service"] == expected
 
 
+@pytest.mark.parametrize("host", [
+    "127.1", "0x7f.0.0.1", "0177.0.0.1", "2130706433", "0x7f000001", "127.0.1",
+    "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "[::1]", "localhost.",
+])
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_resolve_self_sees_through_loopback_spellings(lm, host, scheme):
+    a = lm.main.assistant_api
+    catalog = lm.main._loadout_catalog()
+    for provider in ("openai", "anthropic"):
+        cfg = {"provider": provider, "base_url": f"{scheme}://{host}:8002", "runs_on": "auto"}
+        assert not a.is_hosted(cfg)
+        if host.startswith(("[::1", "localhost")):
+            continue                      # ::1 is local, but its port mapping is the same code path
+        assert a.resolve_self(cfg, catalog)["service"] == "vllm-4gpu"
+
+
+@pytest.mark.parametrize("host,private", [
+    ("127.1", True), ("0x7f.0.0.1", True), ("0177.0.0.1", True), ("[::ffff:10.0.0.5]", True), ("[fd12::1]", True), ("[2606:4700::1111]", False),
+    ("0xa9.0.0.1", False), ("8.8.8.8", False), ("0x08080808", False),
+    ("1.2.3.4.example.com", False), ("10.example.com", False), ("api.anthropic.com", False),
+])
+def test_anthropic_host_classification_uses_the_os_ipv4_reading(lm, host, private):
+    a = lm.main.assistant_api
+    assert a.is_hosted({"provider": "anthropic", "base_url": f"https://{host}"}) is (not private)
+    if private:
+        assert a.normalize_anthropic_url(f"http://{host}:8000") == f"http://{host}:8000"
+    else:
+        with pytest.raises(ValueError):
+            a.normalize_anthropic_url(f"http://{host}")
+
+
+@pytest.mark.parametrize("host", ["169.254.169.254", "169.254.1.1", "0xa9fea9fe", "[fe80::1]",
+                                  "[::ffff:169.254.1.1]"])
+def test_link_local_is_neither_local_nor_http_allowed(lm, host):
+    a = lm.main.assistant_api
+    assert a.is_hosted({"provider": "anthropic", "base_url": f"https://{host}"})
+    with pytest.raises(ValueError):
+        a.normalize_anthropic_url(f"http://{host}")
+
+
+def test_canonical_host_leaves_names_alone(lm):
+    c = lm.main.assistant_api.canonical_host
+    assert c("vllm-4gpu") == "vllm-4gpu" and c("1.2.3.4 evil") == "1.2.3.4 evil"
+    assert c("[::FFFF:127.0.0.1]") == "127.0.0.1" and c("fe80::1%eth0") == "fe80::1"
+
+
 def test_default_backend_is_local_qwen_and_cannot_switch(lm):
     cfg = lm.client.get("/api/assistant/config").json()
     assert cfg["base_url"] == "http://vllm-4gpu:8000/v1"

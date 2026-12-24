@@ -257,12 +257,6 @@ state = {
     # Why the last switch or stop did not complete, or None. Not persisted:
     # it describes this process's last attempt, not the stack's state.
     "last_error": None,
-    # What the last switch did to whisper-stt (it is outside the managed stacks,
-    # but a switch stops it when it needs its VRAM, and restarts it where there
-    # is room), or None when the switch left it alone. Not persisted. Shape:
-    # {"action": "stopped" | "restarted" | "left_stopped", "gpu", "held_gb",
-    #  "source": "measured" | "estimated", "message"}.
-    "whisper": None,
 }
 
 _PERSISTED_KEYS = ("active_profile", "last_switched", "running_services")
@@ -318,7 +312,8 @@ def reconcile_state() -> None:
     incompatibility gate cannot see it, and the VRAM gate counts its memory as
     unmanaged, so every GPU profile is refused as "Insufficient VRAM".
 
-    A profile is a candidate when all of its services are running. Other
+    A profile is a candidate when all of its services are running, except
+    config.OPTIONAL_LOADOUT_SERVICES (whisper may be down). Other
     managed services may run next to it (comfyui, rembg and label-studio run
     beside vllm-4gpu on Adapress), so an exact match is too strict. The
     candidate is adopted when its services include every other candidate's
@@ -342,8 +337,9 @@ def reconcile_state() -> None:
     live = set(out.stdout.split()) & managed
     if not live:
         return
+    optional = config.OPTIONAL_LOADOUT_SERVICES
     candidates = {n: set(p["services"]) for n, p in profiles.items()
-                  if p.get("services") and set(p["services"]) <= live}
+                  if p.get("services") and set(p["services"]) - optional <= live}
     widest = [n for n, s in candidates.items()
               if all(o <= s for o in candidates.values())]
     if len(widest) > 1:
@@ -359,7 +355,7 @@ def reconcile_state() -> None:
         return
     name = widest[0]
     state["active_profile"] = name
-    state["running_services"] = list(profiles[name]["services"])
+    state["running_services"] = [s for s in profiles[name]["services"] if s in live]
     save_state()
     logger.info(f"reconcile: adopted already-running profile {name}")
 
@@ -598,18 +594,6 @@ VRAM_RESERVE_GB_PER_GPU = _vram_reserve_per_gpu()
 # keeps a card that vLLM would accept from being refused by the rounding alone.
 VLLM_ROUNDING_SLACK_GB = 0.1
 
-# whisper-stt (compose.voice.yml) is outside MANAGED_COMPOSE_FILES: a teardown
-# never stops it, but the manager may stop and start it itself (api/services.py)
-# when a switch needs the VRAM it holds. One footprint figure and one GPU source
-# for the whole app: services.VRAM_GATED_SERVICES["whisper-stt"] (WHISPER_VRAM_GB,
-# default 2.0, an estimate) and config.GPU_ASSIGNMENT["whisper-stt"] (WHISPER_GPU).
-# The footprint is the busy figure (model loaded; it unloads after 300 s idle).
-WHISPER = "whisper-stt"
-# whisper may stay up beside a profile only if, once its model is loaded, at
-# least this much is still free on the card: 1 GiB is the GPUVRAMCritical alert
-# threshold (configs/prometheus/alerts.yml), so coexisting never pages.
-WHISPER_HEADROOM_GB = 1.0
-
 _UTILIZATION_RE = re.compile(r"--gpu-memory-utilization[ =]+(\d*\.?\d+)(?=\s|$)")
 
 
@@ -634,10 +618,13 @@ def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
     vram_required_gb. Services sharing a card add up (vllm-embed's 0.08 next to
     vllm-huihui-coder's 0.84).
 
-    Only GPUs where every assigned service is a vLLM service with a readable
-    utilization are returned. Anything else (training, ComfyUI, an unreadable
-    compose file, a ${VAR} utilization) is left out and the caller falls back
-    to vram_required_gb. Never raises."""
+    Services in config.FIXED_VRAM_GB (whisper: no utilization flag) are not
+    counted here; see _fixed_vram_gb.
+
+    Only GPUs where every other assigned service is a vLLM service with a
+    readable utilization are returned. Anything else (training, ComfyUI, an
+    unreadable compose file, a ${VAR} utilization) is left out and the caller
+    falls back to vram_required_gb. Never raises."""
     try:
         assigned = profile.get("gpu_assignment") or {}
         utilization: Dict[str, Optional[float]] = {}
@@ -648,6 +635,8 @@ def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
                     utilization[svc] = _command_utilization((spec or {}).get("command"))
         per_gpu: Dict[int, List[Optional[float]]] = {}
         for svc, idxs in assigned.items():
+            if svc in config.FIXED_VRAM_GB:
+                continue
             for idx in idxs or []:
                 per_gpu.setdefault(int(idx), []).append(utilization.get(svc))
         return {g: sum(us) for g, us in per_gpu.items() if all(u is not None for u in us)}
@@ -656,109 +645,37 @@ def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
         return {}
 
 
+def _fixed_vram_gb(profile: Dict) -> Dict[int, float]:
+    """GPU index -> GiB held by the profile's fixed-size services there (whisper,
+    config.FIXED_VRAM_GB). Added to the vLLM figure on that GPU, so the gate
+    asks for room for them too."""
+    out: Dict[int, float] = {}
+    for svc, idxs in (profile.get("gpu_assignment") or {}).items():
+        if svc in config.FIXED_VRAM_GB:
+            for idx in idxs or []:
+                out[int(idx)] = out.get(int(idx), 0.0) + config.FIXED_VRAM_GB[svc]
+    return out
+
+
 def _gpu_needs(profile: Dict, wanted: List[int], by_index: Dict[int, Dict],
                required: float) -> Dict[int, tuple]:
     """Per wanted GPU: (GiB the profile holds there, GiB that must be free).
 
-    vLLM GPUs: utilization x the card's total, less the rounding slack.
+    vLLM GPUs: utilization x the card's total, plus any fixed-size service
+    sharing the card (whisper), less the rounding slack.
     Others: an even share of vram_required_gb, less the driver reserve (those
     requirements are whole-card figures; see _check_vram)."""
     fractions = _vllm_gpu_fractions(profile)
+    fixed = _fixed_vram_gb(profile)
     share = required / len(wanted)
     needs = {}
     for i in wanted:
         if i in fractions:
-            held = fractions[i] * by_index[i]["vram_total_gb"]
+            held = fractions[i] * by_index[i]["vram_total_gb"] + fixed.get(i, 0.0)
             needs[i] = (held, max(0.0, held - VLLM_ROUNDING_SLACK_GB))
         else:
             needs[i] = (share, share - VRAM_RESERVE_GB_PER_GPU)
     return needs
-
-
-def _whisper_footprint_gb() -> float:
-    return services_api.VRAM_GATED_SERVICES[WHISPER]
-
-
-def _whisper_probe(profile: Dict, by_index: Dict[int, Dict]) -> Optional[Dict]:
-    """The running whisper container, when it sits on a GPU the profile claims:
-    {"gpu", "held_gb", "source"}. held_gb is what NVML attributes to the
-    container's process (source "measured") or, when that cannot be matched, the
-    configured footprint (source "estimated"): the VRAM stopping it frees.
-    None when it is not running, not on the profile's GPUs, or docker cannot be
-    asked. Blocking (docker SDK, NVML); call from a worker thread. Never raises."""
-    try:
-        if not profile.get("services"):
-            return None
-        wanted = {int(i) for i in profile.get("exclusive_gpus") or []} or set(by_index)
-        gpus = [g for g in config.GPU_ASSIGNMENT.get(WHISPER, []) if g in wanted and g in by_index]
-        if not gpus:
-            return None
-        container = services_api._sdk_find(config.SERVICE_MAP[WHISPER])
-        if container is None or getattr(container, "status", None) != "running":
-            return None
-        gpu = gpus[0]
-        pid = ((getattr(container, "attrs", None) or {}).get("State") or {}).get("Pid")
-        measured = gpu_api.process_vram_gb(gpu, pid) if isinstance(pid, int) and pid > 0 else None
-        if measured is None:
-            return {"gpu": gpu, "held_gb": _whisper_footprint_gb(), "source": "estimated"}
-        return {"gpu": gpu, "held_gb": measured, "source": "measured"}
-    except Exception as e:
-        logger.warning(f"Cannot look up the whisper container: {e}")
-        return None
-
-
-def _whisper_verdict(profile_name: str, profile: Dict, telemetry: Dict) -> Optional[Dict]:
-    """Whether a running whisper has to be stopped for `profile`, or None when
-    it is not running on a GPU the profile claims.
-
-    {"gpu", "held_gb", "source", "leaves_gb", "stop": bool, "room": bool, "reason"}.
-    `room`: the profile leaves the card at least whisper's footprint plus
-    WHISPER_HEADROOM_GB (whichever of footprint and measured holding is larger),
-    so whisper can sit beside it and load its model. `stop`: not `room`, or the
-    card does not have what the profile needs free right now (a vLLM start
-    refuses unless utilization x card is free, and whisper's holding counts
-    against that). Pure arithmetic on `telemetry`; no I/O."""
-    w = telemetry.get("whisper")
-    if not w or not telemetry.get("available"):
-        return None
-    try:
-        by_index = {g["index"]: g for g in telemetry["gpus"]}
-        card = by_index[w["gpu"]]
-        wanted = sorted({int(i) for i in profile.get("exclusive_gpus") or []}) or sorted(by_index)
-        required = profile.get("vram_required_gb")
-        required = float(required) if required is not None else 0.0
-        hold, need_free = _gpu_needs(profile, wanted, by_index, required)[w["gpu"]]
-    except Exception:
-        return None
-    leaves = card["vram_total_gb"] - hold
-    footprint = max(w["held_gb"], _whisper_footprint_gb())
-    room = leaves >= footprint + WHISPER_HEADROOM_GB
-    blocks = card["vram_free_gb"] < need_free
-    if not room:
-        reason = (f"'{profile_name}' leaves {leaves:.1f}GB on GPU{w['gpu']} "
-                  f"and whisper needs about {footprint:.1f}GB plus {WHISPER_HEADROOM_GB:g}GB headroom")
-    elif blocks:
-        reason = (f"GPU{w['gpu']} has {card['vram_free_gb']:.1f}GB free and the target needs "
-                  f"{need_free:.1f}GB; whisper holds {w['held_gb']:.1f}GB of it")
-    else:
-        reason = ""
-    return {**w, "leaves_gb": leaves, "room": room, "stop": (not room) or blocks, "reason": reason}
-
-
-def _whisper_reclaim(profile_name: str, profile: Dict, telemetry: Dict) -> Dict[int, float]:
-    """GPU -> GiB a switch to `profile` frees by stopping whisper, for the
-    activation gate: free VRAM that is only short because of whisper is not a
-    reason to refuse. Empty when whisper is not involved."""
-    verdict = _whisper_verdict(profile_name, profile, telemetry)
-    return {verdict["gpu"]: verdict["held_gb"]} if verdict and verdict["stop"] else {}
-
-
-def _holder_note(gpu: int, verdict: Optional[Dict]) -> str:
-    """Refusal detail when whisper is running on `gpu`, or ""."""
-    if not verdict or verdict["gpu"] != gpu:
-        return ""
-    return (f"; whisper is running on GPU{gpu} and holds ~{verdict['held_gb']:.1f}GB "
-            f"({verdict['source']}); the switch stops it when needed, and even then this GPU is short")
 
 
 def _incompatible(a: str, b: str, profiles: Dict) -> bool:
@@ -813,12 +730,6 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
     if utilization x card is free, so that is the requirement there (0.82 on a
     24 GB card is 19.7 GB, not the 22 GB an even share of 88 would ask for),
     and it needs no driver reserve: see _gpu_needs.
-
-    whisper (`telemetry["whisper"]`, set by _gate_telemetry when it is running on
-    one of the profile's GPUs) is stoppable by the manager, so it never makes
-    this refuse by itself: what stopping it frees is credited to free VRAM, and
-    do_switch stops it when the switch needs that (see _whisper_verdict). The
-    refusal only names it when the GPU is short even with whisper gone.
     """
     raw = profile.get("vram_required_gb")
     try:
@@ -862,20 +773,16 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
             return (f"Insufficient VRAM: GPU(s) {small} hold less than the "
                     f"{share:.1f}GB per GPU that '{profile_name}' needs "
                     f"({required:g}GB over GPUs {wanted})")
-        # Free memory now says nothing (the outgoing profile is about to go), and
-        # whisper is handled by do_switch after teardown, so nothing to refuse on.
+        # Free memory now says nothing (the outgoing profile is about to go).
         return None
-    verdict = _whisper_verdict(profile_name, profile, telemetry)
-    reclaim = _whisper_reclaim(profile_name, profile, telemetry)
     short = [(g["index"], g["vram_free_gb"]) for g in gpus
-             if g["vram_free_gb"] + reclaim.get(g["index"], 0.0) < needs[g["index"]][1]]
+             if g["vram_free_gb"] < needs[g["index"]][1]]
     if short:
         detail = ", ".join(f"GPU{i} {free:.1f}GB free (needs {needs[i][1]:.1f})"
                            for i, free in short)
         return (f"Insufficient VRAM: {detail} for '{profile_name}' "
                 f"(vLLM GPUs: utilization x card; others: {required:g}GB over "
-                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GB driver reserve each)"
-                + "".join(_holder_note(i, verdict) for i, _ in short))
+                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GB driver reserve each)")
     return None
 
 
@@ -904,14 +811,10 @@ def validate_activation(profile_name: str, profiles: Dict,
 
 
 def _gate_telemetry(profile: Optional[Dict] = None) -> Dict:
-    """get_gpu_telemetry() plus `whisper` for the activation gates: the whisper
-    container when it is running on a GPU of the target profile, with what it
-    holds there (see _whisper_probe). Blocking."""
-    telemetry = get_gpu_telemetry()
-    telemetry["whisper"] = (
-        _whisper_probe(profile, {g["index"]: g for g in telemetry["gpus"]})
-        if profile is not None and telemetry["available"] else None)
-    return telemetry
+    """get_gpu_telemetry() for the activation gates. Blocking. `profile` is the
+    one about to be activated (unused: every GPU service is a loadout member
+    now, so teardown frees everything the gate counts)."""
+    return get_gpu_telemetry()
 
 
 async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
@@ -925,6 +828,33 @@ async def _run_blocking(*args, **kwargs):
     """subprocess.run in a worker thread. docker compose calls take up to
     minutes; on the event loop they would stall /status, /health and /ws."""
     return await asyncio.to_thread(subprocess.run, *args, **kwargs)
+
+
+LEGACY_WHISPER_PROJECT = "ai-voice"
+
+
+def _remove_legacy_whisper() -> Optional[str]:
+    """Remove a `whisper` container left by compose.voice.yml (project ai-voice),
+    where whisper lived before #250: it sits outside every loadout, holds GPU
+    memory and would clash with the loadout's own `whisper` (same container
+    name). A whisper created from compose.inference.yml (project ai-inference)
+    is left to the stack teardown. Returns an error description, or None.
+    Blocking (docker SDK); call from a worker thread."""
+    try:
+        container = services_api._sdk_find(config.SERVICE_MAP["whisper-stt"])
+        if container is None:
+            return None
+        labels = (getattr(container, "labels", None)
+                  or (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {})
+        if labels.get("com.docker.compose.project") != LEGACY_WHISPER_PROJECT:
+            return None
+        container.remove(force=True)
+        logger.info("Removed the legacy whisper container (project ai-voice); whisper now "
+                    "starts with the loadouts that include it")
+        return None
+    except Exception as e:
+        logger.error(f"Cannot remove the legacy whisper container: {e}")
+        return f"legacy whisper container (ai-voice): {e}"
 
 
 async def stop_all_services() -> List[str]:
@@ -957,68 +887,10 @@ async def stop_all_services() -> List[str]:
             failures.append(f"{cf}: exit {result.returncode}: {err}")
         else:
             logger.info(f"Stopped {cf}")
+    legacy = await asyncio.to_thread(_remove_legacy_whisper)
+    if legacy:
+        failures.append(legacy)
     return failures
-
-
-async def _stop_whisper_for(profile_name: str, verdict: Dict) -> None:
-    """Stop whisper-stt because `profile_name` needs its VRAM, and record it in
-    state["whisper"] (surfaced by /status and the event stream). Uses the same
-    stop as POST /services/whisper-stt/stop; the switch slot is already held.
-    Raises _SwitchAborted if it cannot be stopped: starting the profile would
-    then fail on memory."""
-    try:
-        await services_api._stop(WHISPER)
-    except HTTPException as e:
-        if e.status_code != 404:   # 404: no such container, so nothing holds VRAM
-            raise _SwitchAborted(f"'{profile_name}' needs the VRAM whisper holds on "
-                                 f"GPU{verdict['gpu']} but whisper could not be stopped: {e.detail}")
-    state["whisper"] = {
-        "action": "stopped", "gpu": verdict["gpu"],
-        "held_gb": round(verdict["held_gb"], 2), "source": verdict["source"],
-        "message": f"Stopped whisper-stt to make room for '{profile_name}': {verdict['reason']}",
-    }
-    log_event("whisper", state["whisper"]["message"])
-    logger.info(state["whisper"]["message"])
-    await broadcast_state()
-
-
-async def _restart_whisper_after(profile_name: str, verdict: Dict) -> None:
-    """After a successful switch that stopped whisper: start it again when the
-    new profile leaves room beside it, otherwise leave it stopped and say so."""
-    w = state["whisper"]
-    if verdict["room"]:
-        try:
-            await services_api._start(WHISPER)
-            w.update(action="restarted", message=f"Stopped whisper-stt during the switch to "
-                     f"'{profile_name}' and started it again: it leaves {verdict['leaves_gb']:.1f}GB "
-                     f"on GPU{verdict['gpu']}")
-        except Exception as e:
-            detail = getattr(e, "detail", None) or str(e)
-            w.update(action="left_stopped", message=f"Stopped whisper-stt during the switch to "
-                     f"'{profile_name}'; restarting it failed ({detail}). Start it from Services.")
-    else:
-        w.update(action="left_stopped", message=f"whisper-stt was stopped and stays stopped: "
-                 f"'{profile_name}' leaves {verdict['leaves_gb']:.1f}GB on GPU{verdict['gpu']}, "
-                 f"less than whisper needs (~{max(verdict['held_gb'], _whisper_footprint_gb()):.1f}GB "
-                 f"plus {WHISPER_HEADROOM_GB:g}GB headroom). Start it from Services after switching "
-                 f"to a loadout with room, or move it with WHISPER_GPU.")
-    log_event("whisper", w["message"])
-    logger.info(w["message"])
-
-
-def _whisper_left_by_failed_switch(profile_name: str) -> None:
-    """A switch that stopped whisper-stt and then aborted or failed never reaches
-    _restart_whisper_after: record that whisper is still down, so /status does not
-    keep saying "stopped for this switch" beside a last_error. No-op when the
-    switch did not stop whisper."""
-    w = state["whisper"]
-    if not w or w.get("action") != "stopped":
-        return
-    w.update(action="left_stopped",
-             message=f"Stopped whisper-stt for the switch to '{profile_name}'; the switch "
-                     f"failed, so whisper was not restarted. Start it from Services.")
-    log_event("whisper", w["message"])
-    logger.info(w["message"])
 
 
 class _SwitchAborted(Exception):
@@ -1030,8 +902,6 @@ async def do_switch(profile_name: str):
     the switch slot with _claim_switch(); this releases it when done."""
     state["switching"] = True
     state["last_error"] = None  # a new switch starts clean; failures re-set it
-    state["whisper"] = None
-    whisper_verdict = None
     await broadcast_state()
     try:
         try:
@@ -1091,14 +961,6 @@ async def do_switch(profile_name: str):
         # outgoing profile was about to free, and the scheduler path may have
         # waited between checking and switching.
         telemetry = await _read_gpu_telemetry(profile)
-        # whisper-stt is not part of any stack, so teardown left it up. Stop it
-        # if this profile needs the VRAM it holds (or leaves it no room to load
-        # its model); leave it alone if there is room beside the profile.
-        whisper_verdict = _whisper_verdict(profile_name, profile, telemetry)
-        if whisper_verdict and whisper_verdict["stop"]:
-            await _stop_whisper_for(profile_name, whisper_verdict)
-            await asyncio.sleep(3)  # Allow its VRAM to release
-            telemetry = await _read_gpu_telemetry(profile)
         reason = _check_vram(profile_name, profile, telemetry, outgoing_running=False)
         if reason:
             raise _SwitchAborted(reason)
@@ -1144,19 +1006,15 @@ async def do_switch(profile_name: str):
         state["last_error"] = None
         save_state()
         logger.info(f"Successfully activated profile: {profile_name}")
-        if state["whisper"] and state["whisper"]["action"] == "stopped":
-            await _restart_whisper_after(profile_name, whisper_verdict)
 
     except _SwitchAborted as e:
         logger.error(f"Profile switch aborted: {e}")
         state["last_error"] = str(e)
-        _whisper_left_by_failed_switch(profile_name)
     except Exception as e:
         logger.error(f"Profile switch failed: {e}")
         state["active_profile"] = None
         state["running_services"] = []
         state["last_error"] = f"Switch to '{profile_name}' failed: {e}"
-        _whisper_left_by_failed_switch(profile_name)
         save_state()
     finally:
         state["switching"] = False
@@ -1179,7 +1037,6 @@ def _state_event() -> Dict:
         "last_switched": state["last_switched"],
         "running_services": state["running_services"],
         "last_error": state["last_error"],
-        "whisper": state["whisper"],
     }
 
 
@@ -1260,7 +1117,6 @@ def get_status():
         "last_switched": state["last_switched"],
         "running_services": state["running_services"],
         "last_error": state["last_error"],
-        "whisper": state["whisper"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
     }
@@ -1419,7 +1275,15 @@ class _AssistantOps:
     """The real operations behind the assistant's tools (api/assistant.py).
 
     Reads and loadout edits run directly. Activating and stopping only record a
-    proposal; POST /api/assistant/confirm runs it once the user has confirmed."""
+    proposal; POST /api/assistant/confirm runs it once the user has confirmed.
+
+    `hosted`: the model is a hosted provider (Anthropic, Bedrock), so what the
+    tools return leaves this machine. Loadout names, descriptions, services and
+    GPU numbers are the intent; a failure message can carry docker output, so
+    only its first line goes out."""
+
+    def __init__(self, hosted: bool = False):
+        self.hosted = hosted
 
     def list_loadouts(self) -> List[Dict]:
         return [{"name": n, **{k: v for k, v in p.items()
@@ -1433,11 +1297,16 @@ class _AssistantOps:
         return {
             "active_loadout": state["active_profile"],
             "switching": state["switching"],
-            "last_error": state["last_error"],
+            "last_error": self._outbound(state["last_error"]),
             "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
                       "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
             "gpu_telemetry_available": telemetry["available"],
         }
+
+    def _outbound(self, text: Optional[str]) -> Optional[str]:
+        if not self.hosted or not text:
+            return text
+        return text.splitlines()[0][:160]
 
     def write(self, op: str, name: str, spec: Dict) -> Dict:
         if not isinstance(name, str):
@@ -1485,25 +1354,79 @@ def _assistant_state(cfg: Dict) -> Dict:
     refusal = assistant_api.switch_refusal(me, catalog)
     return {**assistant_api.public_config(cfg), "self": me,
             "can_switch": refusal is None, "switch_refusal": refusal,
-            "managed_services": sorted(catalog)}
+            "managed_services": sorted(catalog),
+            "providers": list(assistant_api.PROVIDERS),
+            "configs": assistant_api.config_summaries()}
+
+
+def _config_errors(fn):
+    """Run fn(); map the config store's errors to HTTP statuses."""
+    try:
+        return fn()
+    except assistant_api.UnknownConfig as e:
+        raise HTTPException(404, str(e))
+    except assistant_api.ConfigConflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.get("/api/assistant/config")
 def get_assistant_config():
-    return _assistant_state(assistant_api.load_config())
+    """The active config (the key as `api_key_set` only) and a summary of all."""
+    return _assistant_state(_config_errors(assistant_api.load_config))
 
 
 @app.put("/api/assistant/config")
 def put_assistant_config(body: Dict):
-    try:
-        if isinstance(body.get("base_url"), str):
-            # Same rule as /api/assistant/test: a backend URL must be one the
-            # probe would accept. A plain def, so the DNS lookup is off the loop.
-            assistant_api.check_target(assistant_api.normalize_base_url(body["base_url"]))
-        cfg = assistant_api.save_config(body, sorted(_loadout_catalog()))
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    log_event("loadout", f"assistant backend set to {cfg['base_url']}")
+    """Edit the active config. Plain defs: the URL target check resolves names."""
+    cfg = _config_errors(lambda: assistant_api.save_config(body, sorted(_loadout_catalog())))
+    log_event("loadout", f"assistant config '{cfg['name']}' set to "
+                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    return _assistant_state(cfg)
+
+
+@app.get("/api/assistant/configs")
+def list_assistant_configs():
+    return {"active": assistant_api.load_store()["active"],
+            "configs": assistant_api.config_summaries(),
+            "providers": list(assistant_api.PROVIDERS)}
+
+
+@app.post("/api/assistant/configs")
+def create_assistant_config(body: Dict):
+    """Create a named config: {name, provider?, ...fields, activate?}."""
+    body = dict(body)
+    name, activate = body.pop("name", None), bool(body.pop("activate", False))
+    cfg = _config_errors(lambda: assistant_api.create_config(
+        name, body, sorted(_loadout_catalog()), activate=activate))
+    log_event("loadout", f"assistant config '{name}' created ({cfg['provider']})")
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.put("/api/assistant/configs/{name}")
+def update_assistant_config(name: str, body: Dict):
+    cfg = _config_errors(lambda: assistant_api.save_config(
+        body, sorted(_loadout_catalog()), name=name))
+    log_event("loadout", f"assistant config '{name}' set to "
+                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.delete("/api/assistant/configs/{name}")
+def delete_assistant_config(name: str):
+    _config_errors(lambda: assistant_api.delete_config(name))
+    log_event("loadout", f"assistant config '{name}' deleted")
+    return _assistant_state(assistant_api.load_config())
+
+
+@app.post("/api/assistant/configs/{name}/activate")
+def activate_assistant_config(name: str):
+    """Make a saved config the one the assistant uses. Any pending proposal is
+    kept: confirming re-checks self-protection against the config active then."""
+    cfg = _config_errors(lambda: assistant_api.activate_config(name))
+    log_event("loadout", f"assistant config '{name}' activated "
+                         f"({cfg['provider']} {assistant_api.describe_endpoint(cfg)})")
     return _assistant_state(cfg)
 
 
@@ -1513,29 +1436,40 @@ async def discover_assistant_backends():
     return {"servers": await assistant_api.discover_local()}
 
 
+async def _test_assistant(name: Optional[str], body: Optional[Dict]):
+    """Try a saved config, with any fields in `body` laid over it (an edited form
+    that is not saved yet). Nothing is saved.
+
+    A stored key is only ever sent to the endpoint it was saved for: the same
+    rule as saving, so a changed URL, region, provider or Bedrock auth is tried
+    with the key in the request, if any, and otherwise with none. Falling back
+    to the stored key would hand it to whatever host was typed."""
+    services = sorted(_loadout_catalog())
+    try:
+        cfg = await asyncio.to_thread(
+            assistant_api.build_candidate, body or {}, services, name)
+    except assistant_api.UnknownConfig as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    shown = {"provider": cfg["provider"], "endpoint": assistant_api.describe_endpoint(cfg),
+             "base_url": cfg.get("base_url")}
+    try:
+        models = await assistant_api.probe(cfg)
+        return {"ok": True, **shown, "models": models}
+    except assistant_api.AssistantUnavailable as e:
+        return {"ok": False, **shown, "error": str(e)}
+
+
 @app.post("/api/assistant/test")
 async def test_assistant_backend(body: Optional[Dict] = None):
-    """List the models of the configured backend, or of body.base_url.
+    """Test the active config, or the active config with body's fields applied."""
+    return await _test_assistant(None, body)
 
-    The stored API key is only ever sent to the stored base_url. A different
-    URL is tried with the key in the request, if any, and otherwise with none:
-    falling back to the stored key would hand it to whatever host was typed."""
-    cfg = assistant_api.load_config()
-    if body and body.get("base_url"):
-        try:
-            url = assistant_api.normalize_base_url(body["base_url"])
-            await assistant_api.acheck_target(url)
-        except ValueError as e:
-            raise HTTPException(422, str(e))
-        key = body.get("api_key")
-        if not isinstance(key, str) or not key.strip():
-            key = cfg["api_key"] if url == cfg["base_url"] else ""
-        cfg = {**cfg, "base_url": url, "api_key": key.strip()}
-    try:
-        return {"ok": True, "base_url": cfg["base_url"],
-                "models": await assistant_api.list_models(cfg)}
-    except assistant_api.AssistantUnavailable as e:
-        return {"ok": False, "base_url": cfg["base_url"], "error": str(e)}
+
+@app.post("/api/assistant/configs/{name}/test")
+async def test_assistant_config(name: str, body: Optional[Dict] = None):
+    return await _test_assistant(name, body)
 
 
 @app.post("/api/assistant/chat")
@@ -1546,7 +1480,8 @@ async def assistant_chat(body: Dict):
     cfg = assistant_api.load_config()
     catalog = _loadout_catalog()
     try:
-        return await assistant_api.chat(body.get("messages"), cfg, _AssistantOps(),
+        return await assistant_api.chat(body.get("messages"), cfg,
+                                        _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
                                         catalog, custom_loadouts.GPU_COUNT,
                                         custom_loadouts.CARD_VRAM_GB)
     except ValueError as e:

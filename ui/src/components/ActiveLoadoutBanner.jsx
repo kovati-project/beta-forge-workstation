@@ -1,9 +1,9 @@
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { Tag } from './Tag';
-import { WhisperNotice } from './WhisperNotice';
 import './ActiveLoadoutBanner.css';
 
 function formatTimeSince(timestamp) {
@@ -27,10 +27,17 @@ function formatTimeSince(timestamp) {
 export function ActiveLoadoutBanner() {
   const navigate = useNavigate();
   const { state } = useApp();
+  const [stopping, setStopping] = useState(false);
+  // A ref, not the state: two clicks in one tick both see the old state.
+  const stoppingRef = useRef(false);
 
   const handleStopAll = async () => {
-    const confirmed = window.confirm('Stop all running services?');
+    if (stoppingRef.current) return;
+    const confirmed = window.confirm(
+      `Stop all services of the active loadout${state.activeProfile ? ` "${state.activeProfile}"` : ''}?`);
     if (confirmed) {
+      stoppingRef.current = true;
+      setStopping(true);
       try {
         const response = await fetch('/stop', { method: 'POST' });
         if (!response.ok) {
@@ -39,6 +46,9 @@ export function ActiveLoadoutBanner() {
         }
       } catch (error) {
         alert(`Error stopping services: ${error.message}`);
+      } finally {
+        stoppingRef.current = false;
+        setStopping(false);
       }
     }
   };
@@ -60,7 +70,6 @@ export function ActiveLoadoutBanner() {
           <div className="loadout-progress-bar">
             <div className="loadout-progress-fill"></div>
           </div>
-          <WhisperNotice />
         </div>
       </div>
     );
@@ -87,7 +96,6 @@ export function ActiveLoadoutBanner() {
             No active profile — select a loadout to begin
           </div>
           {lastError}
-          <WhisperNotice />
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
             Go to Loadout
           </Btn>
@@ -119,14 +127,13 @@ export function ActiveLoadoutBanner() {
 
         {lastError}
 
-        <WhisperNotice />
 
         <div className="loadout-banner-buttons">
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
             Switch Profile →
           </Btn>
-          <Btn variant="red" onClick={handleStopAll}>
-            Stop All
+          <Btn variant="red" onClick={handleStopAll} disabled={stopping}>
+            {stopping ? 'Stopping…' : 'Stop All'}
           </Btn>
         </div>
       </div>

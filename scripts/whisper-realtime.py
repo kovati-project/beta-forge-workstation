@@ -126,7 +126,8 @@ async def transcribe_realtime():
     
     except ConnectionRefusedError:
         print(f"ERROR: Could not connect to Whisper WebSocket at {WHISPER_WS}")
-        print("Make sure Whisper service is running: docker compose -f docker/compose.voice.yml ps")
+        print("Make sure Whisper is running: it only runs in loadouts that include it "
+              "(docker ps --filter name=whisper; switch loadout in the Loadout Manager)")
     except Exception as e:
         print(f"ERROR: {e}")
     finally:

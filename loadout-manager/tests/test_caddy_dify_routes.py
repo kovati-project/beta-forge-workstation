@@ -23,15 +23,16 @@ SESSION = {"Cookie": "session=ok"}
 
 @pytest.fixture(scope="module")
 def site():
-    api, web = Upstream("dify-api"), Upstream("dify-web")
-    with CaddySite([HOST], {"dify-api": api, "dify-web": web}) as c:
-        c.api, c.web = api, web
+    api, web, plugin = Upstream("dify-api"), Upstream("dify-web"), Upstream("dify-plugin-daemon")
+    with CaddySite([HOST], {"dify-api": api, "dify-web": web, "dify-plugin-daemon": plugin}) as c:
+        c.api, c.web, c.plugin = api, web, plugin
         yield c
 
 
 def _get(site, path, headers=None):
     site.api.seen.clear()
     site.web.seen.clear()
+    site.plugin.seen.clear()
     return site.request(HOST, path, headers)
 
 
@@ -58,7 +59,7 @@ def test_keyed_service_api_requests_reach_dify_api_without_a_session(site, path)
 def test_traversal_and_encoded_variants_do_not_get_the_bypass(site, path):
     status, body, _ = _get(site, path, BEARER)
     assert status == 401, (path, status, body)
-    assert site.api.seen == [] and site.web.seen == [], f"{path} reached an upstream without a session"
+    assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == [], f"{path} reached an upstream without a session"
 
 
 @pytest.mark.parametrize("path", [
@@ -103,3 +104,58 @@ def test_forward_auth_identity_is_set_by_caddy_not_the_client_on_gated_routes(si
     assert status == 200
     seen = site.api.seen[0]["headers"]
     assert seen["x-authentik-username"] == "alice" and seen["x-authentik-groups"] == "staff"
+
+
+# --- /e/ (plugin endpoints), /triggers (webhook triggers), /mcp (Dify MCP server) ---
+# Called by external systems with no Authentik session and no Dify Bearer key, so they
+# skip forward auth on a plain path alone. Targets as in Dify 1.20.0's nginx config.
+
+@pytest.mark.parametrize("path,upstream", [
+    ("/e/3f9a1c2d-hook", "dify-plugin-daemon"), ("/e/abc123/sub/path.v2", "dify-plugin-daemon"),
+    ("/e/abc123/?x=1&y=../..", "dify-plugin-daemon"),
+    ("/triggers/webhook/0a1b2c3d", "dify-api"), ("/triggers/webhook-debug/0a1b2c3d", "dify-api"),
+    ("/triggers/plugin/0a1b2c3d", "dify-api"), ("/triggers", "dify-api"),
+    ("/mcp/server/abc123/mcp", "dify-api"), ("/mcp", "dify-api"),
+])
+def test_external_callback_routes_reach_their_upstream_without_a_session_or_key(site, path, upstream):
+    status, body, _ = _get(site, path)
+    assert status == 200 and body["upstream"] == upstream, (path, status, body)
+    assert body["path"] == path
+
+
+def test_plugin_endpoint_gets_the_hook_url_header_and_no_client_identity(site):
+    forged = {"X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins",
+              "X-Authentik-Email": "root@example.com", "Dify-Hook-Url": "http://evil.example/"}
+    status, _, _ = _get(site, "/e/abc123/cb?z=1", forged)
+    assert status == 200
+    seen = site.plugin.seen[0]["headers"]
+    assert not any(h.startswith("x-authentik-") for h in seen), seen
+    # the harness serves plain http on a high port ({host} has no port); production is https on 443
+    assert seen["dify-hook-url"] == f"http://{HOST}/e/abc123/cb?z=1"
+
+
+@pytest.mark.parametrize("path", ["/triggers/webhook/x", "/mcp/server/x/mcp"])
+def test_hook_routes_strip_client_supplied_authentik_headers(site, path):
+    status, _, _ = _get(site, path, {"X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins"})
+    assert status == 200
+    assert not any(h.startswith("x-authentik-") for h in site.api.seen[0]["headers"])
+
+
+@pytest.mark.parametrize("path", [
+    "/e/../console/api/setup", "/e/x/../../console/api/setup", "/e//x", "//e/x", "/e/%2e%2e/console",
+    "/e/x%2f..%2fconsole", "/e/a\\..\\console", "/e/a;/../console", "/E/x", "/e", "/e/", "/ex/y", "/e%2fx",
+    "/triggers/../console/api/setup", "/triggers/%2e%2e/console", "/triggers//x", "/triggers/x%2f..%2fconsole",
+    "/triggersx/y", "/Triggers/x",
+    "/mcp/../console/api/setup", "/mcp/%2e%2e/console", "/mcp//x", "/mcpx/y", "/MCP/x",
+])
+def test_traversal_and_encoded_variants_of_the_callback_routes_need_a_session(site, path):
+    status, body, _ = _get(site, path)
+    assert status == 401, (path, status, body)
+    assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == []
+
+
+def test_a_signed_in_user_still_reaches_the_callback_routes_and_odd_paths(site):
+    for path, upstream in [("/e/abc/x", "dify-plugin-daemon"), ("/triggers/webhook/x", "dify-api"),
+                           ("/mcp/server/x/mcp", "dify-api"), ("/e/../console/api/x", "dify-api")]:
+        status, body, _ = _get(site, path, SESSION)
+        assert status == 200 and body["upstream"] == upstream, (path, status, body)

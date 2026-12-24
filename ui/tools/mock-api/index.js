@@ -19,6 +19,7 @@
 // `api.unmocked`, so a page that calls an endpoint the backend does not have is visible.
 
 import * as d from './data.js';
+import * as assistant from './assistant.js';
 
 export const MODES = ['normal', 'unavailable', 'network', '401', '500'];
 
@@ -59,10 +60,20 @@ const ROUTES = [
   ['GET', '/api/activity', (r) => d.activity({ now: r.now }), () => ({ events: [] })],
 
   // loadout assistant
-  ['GET', '/api/assistant/config', () => d.assistantConfig()],
-  ['PUT', '/api/assistant/config', () => d.assistantConfig()],
+  // The saved configs are stateful per mock instance (tools/mock-api/assistant.js).
+  ['GET', '/api/assistant/config', (r) => assistant.state(r.store)],
+  ['PUT', '/api/assistant/config', (r) => assistant.update(r.store, assistant.state(r.store).name, r.body)],
+  ['GET', '/api/assistant/configs', (r) => {
+    const st = assistant.state(r.store);
+    return { active: st.name, configs: st.configs, providers: st.providers };
+  }],
+  ['POST', '/api/assistant/configs', (r) => assistant.create(r.store, r.body)],
+  ['PUT', '/api/assistant/configs/:name', (r) => assistant.update(r.store, r.params.name, r.body)],
+  ['DELETE', '/api/assistant/configs/:name', (r) => assistant.remove(r.store, r.params.name)],
+  ['POST', '/api/assistant/configs/:name/activate', (r) => assistant.activate(r.store, r.params.name)],
+  ['POST', '/api/assistant/configs/:name/test', (r) => assistant.test(r.store, r.params.name, r.body)],
   ['GET', '/api/assistant/discover', () => d.assistantDiscover(), () => ({ servers: [] })],
-  ['POST', '/api/assistant/test', () => ({ ok: true, base_url: 'http://vllm-4gpu:8000/v1', models: ['qwen3.8-27b'] })],
+  ['POST', '/api/assistant/test', (r) => assistant.test(r.store, null, r.body)],
   ['POST', '/api/assistant/chat', () => d.assistantChat()],
   ['POST', '/api/assistant/confirm', () => ({ message: "Switching to 'inference-pair-a'", status: 'switching' })],
   ['POST', '/api/assistant/dismiss', () => ({ dismissed: true })],
@@ -188,6 +199,7 @@ const ROUTES = [
 export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now() } = {}) {
   if (!MODES.includes(mode)) throw new Error(`unknown mock API mode: ${mode}`);
   const state = { mode };
+  const store = {};       // per-instance state for the stateful mocks (assistant configs)
   const calls = [];       // { method, path, query, body }
   const unmocked = [];    // "METHOD /path" with no route
   let inflight = 0;
@@ -197,7 +209,7 @@ export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now(
     const path = url.pathname;
     let body = bodyText;
     try { body = bodyText ? JSON.parse(bodyText) : undefined; } catch { /* leave as text (FormData etc.) */ }
-    const req = { method, path, query: url.searchParams, body, now, params: {} };
+    const req = { method, path, query: url.searchParams, body, now, params: {}, store };
     calls.push({ method, path, query: url.search, body });
 
     if (state.mode === 'network') throw new TypeError('Failed to fetch');
