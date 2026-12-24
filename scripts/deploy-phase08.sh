@@ -83,4 +83,4 @@ echo "  4. Build first workflow: Health Monitor (check Loadout Manager every 5 m
 echo ""
 echo "Optional: Deploy Dify"
 echo "  docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-db dify-redis"
-echo "  Access at http://${WORKSTATION_HOST}:3010"
+echo "  Then create the Dify admin at once: https://dify.ai.local/install asks for DIFY_INIT_PASSWORD (docker/.env) first (#329)"

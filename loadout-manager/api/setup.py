@@ -16,9 +16,9 @@ from fastapi.responses import StreamingResponse
 import asyncio
 
 try:
-    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS
+    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
-    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS
+    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 from .envfile import read_env, set_env_values
 from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
@@ -215,7 +215,9 @@ async def generate_secrets() -> Dict:
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         existing = read_env(ENV_FILE)
-        new = {k: pysecrets.token_urlsafe(32) for k in GENERATED_SECRETS if not existing.get(k)}
+        new = {k: pysecrets.token_hex(SECRET_HEX_BYTES[k]) if k in SECRET_HEX_BYTES
+               else pysecrets.token_urlsafe(32)
+               for k in GENERATED_SECRETS if not existing.get(k)}
         if new:
             writes = dict(new)
             if all(k in new for k in _MCP_TOKENS) and not existing.get("MCP_ACCEPT_LEGACY_TOKEN"):
