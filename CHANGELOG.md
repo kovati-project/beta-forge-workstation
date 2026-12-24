@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- Backups: a failed run no longer looks like success, and the three Run Backup buttons behave the same (#283). Settings > Backups, Resources > Storage and Operations > Maintenance now share one hook (`useBackupRun`): each asks first, streams the log, and keeps the log and a result banner after the run ("Backup complete", "completed with N skipped", the failure line, or "Backup not started: ..." on a 409). Settings > Backups used to drop the progress panel at the end with no result, and Storage used an `alert` for errors and said nothing on success. A failed `GET /api/backup/history` now shows as unavailable, not as "No backups yet", and the "Browse ↗" link (it led to the dashboard) is gone. On the API, a backup run is now a job on the server (`api/jobs.py`) instead of part of the request: a client that disconnects no longer releases the lock while the helper container keeps running, so the next run is not refused with "name already in use". `GET /api/backup/job` gives the last run's status, result and log tail, and `GET /api/backup/job/stream` replays and follows it; a page opened during a run attaches to it. A helper container left from before an API restart is reported as "a backup started earlier is still running" with the `docker logs` command. The setup wizard's image pull (`POST /api/setup/provision`) is a job the same way: it is not cut off when the tab closes, a POST while it runs follows that run instead of starting a second pull, and `GET /api/setup/provision/job` describes it.
+
 ## [0.3.0] - 2026-12-23
 
 ### Security

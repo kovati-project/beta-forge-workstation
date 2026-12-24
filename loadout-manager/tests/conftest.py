@@ -511,6 +511,10 @@ def api(lm, monkeypatch, tmp_path):
     backups.mkdir(parents=True)
     monkeypatch.setattr(backup, "BACKUP_ROOT", backups)
     monkeypatch.setattr(backup, "HOST_COMPOSE_DIR", "/srv/beta-workstation/docker")
+    monkeypatch.setattr(backup, "_job", None)          # no run from an earlier test
+    monkeypatch.setattr(backup, "_job_task", None)
+    monkeypatch.setattr(setup, "_provision_job", None)
+    monkeypatch.setattr(setup, "_provision_task", None)
 
     fake_exec = FakeExec(asyncio.create_subprocess_exec)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
