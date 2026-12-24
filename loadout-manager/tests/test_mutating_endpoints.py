@@ -267,7 +267,8 @@ def test_failed_recreate_is_a_502_that_says_the_value_was_saved(cfg):
     assert r.status_code == 502
     detail = r.json()["detail"]
     assert "saved" in detail and "not applied" in detail
-    assert "axolotl" in detail and "boom" in detail
+    assert "axolotl" in detail and "exit 1" in detail
+    assert "boom" not in detail          # docker output goes to the log
     assert _env(cfg)["HUGGINGFACE_TOKEN"] == "hf_new"
 
 
@@ -275,7 +276,8 @@ def test_status_check_failure_is_a_502(cfg):
     cfg.exec.on(lambda a: "ps" in a, rc=1, lines=["cannot connect to the Docker daemon"])
     r = _patch_config(cfg, "HUGGINGFACE_TOKEN", "hf_new")
     assert r.status_code == 502
-    assert "cannot connect" in r.json()["detail"]
+    assert "ps failed (exit 1)" in r.json()["detail"]
+    assert "cannot connect" not in r.json()["detail"]
 
 
 def test_setting_with_no_affected_services_runs_nothing(cfg):
@@ -457,10 +459,11 @@ def test_write_goes_through_a_rename_so_a_reader_never_sees_a_partial_file(am, m
 
 def test_failed_write_is_500_and_leaves_the_original_and_no_temp_file(am, monkeypatch):
     def boom(src, dst):
-        raise OSError("read-only file system")
+        raise OSError(30, "Read-only file system")
     monkeypatch.setattr(os, "replace", boom)
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
-    assert r.status_code == 500 and "read-only" in r.json()["detail"]
+    assert r.status_code == 500 and "Failed to write" in r.json()["detail"]
+    assert "Read-only" not in r.json()["detail"]
     assert am.path.read_text() == am.original
     assert _leftovers(am) == []
     assert am.fake.calls == []
@@ -519,7 +522,8 @@ def test_unreachable_alertmanager_is_reported_and_the_old_config_restored(am):
     am.fake.error = httpx.ConnectError("name resolution failed")
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     assert r.status_code == 502
-    assert "name resolution failed" in r.json()["detail"]
+    assert "unreachable" in r.json()["detail"]
+    assert "name resolution failed" not in r.json()["detail"]
     assert am.path.read_text() == am.original
 
 
@@ -531,13 +535,13 @@ def test_failed_restore_is_reported_too(am, monkeypatch):
     def flaky(src, dst):
         n["calls"] += 1
         if n["calls"] == 2:       # the restore
-            raise OSError("disk full")
+            raise OSError(28, "No space left on device")
         real(src, dst)
 
     monkeypatch.setattr(os, "replace", flaky)
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     assert r.status_code == 502
-    assert "ALSO failed" in r.json()["detail"] and "disk full" in r.json()["detail"]
+    assert "ALSO failed" in r.json()["detail"] and "No space left" in r.json()["detail"]
 
 
 def test_missing_config_is_404(am):
@@ -644,7 +648,8 @@ def test_unreachable_authentik_is_503_not_200_error(adm):
     r = adm.client.get("/api/admin/status")
     assert r.status_code == 503
     d = r.json()["detail"]
-    assert d["authentik"] == "unreachable" and "connection refused" in d["message"]
+    assert d["authentik"] == "unreachable" and d["message"] == "Authentik is unreachable"
+    assert "connection refused" not in d["message"]
 
 
 def test_unready_authentik_is_503_with_its_status(adm):

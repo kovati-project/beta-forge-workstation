@@ -507,6 +507,9 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # to be restorable on its own.
         backup_volume "dify-db-data" "dify-db" optional
         backup_volume "dify-storage" "dify-storage" optional
+        # Installed plugins (model providers, tools; #244). Their records are in the
+        # dify_plugin database that the dump below covers (pg_dumpall).
+        backup_volume "dify-plugin-storage" "dify-plugin-storage" optional
         backup_postgres "postgres" "admin" "postgres-dump"
         backup_postgres "dify-db" "dify" "dify-db-dump"
         backup_postgres "authentik-postgres" "authentik" "authentik-db-dump"

@@ -2,19 +2,31 @@
 Voice API — Whisper STT & Piper TTS integration
 Endpoints for speech-to-text and text-to-speech
 
-Backends (docker/compose.voice.yml):
-  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (host port 9099)
+Backends:
+  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (host port 9099).
+               It uses GPU memory, so it is part of the loadouts (docker/
+               compose.inference.yml, profiles.yaml) and only runs while the
+               active loadout includes it (#250).
   PIPER_URL    piper-openai, an OpenAI-compatible /v1/audio/speech adapter in
-               front of the Wyoming-only piper container (host port 5000)
+               front of the Wyoming-only piper container (host port 5000;
+               docker/compose.voice.yml, CPU, always on)
 """
 
-from typing import Optional
+import asyncio
+import io
+import logging
+import re
+import time
+import wave
+from typing import Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, File, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 import httpx
 import os
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["voice"])
 
@@ -32,12 +44,45 @@ class SynthesizeRequest(BaseModel):
     voice: Optional[str] = None
 
 
+WHISPER_SERVICE = "whisper"  # compose service name in profiles.yaml
+
+
+def whisper_unavailable_reason() -> Optional[str]:
+    """Why speech-to-text cannot work for a reason that is not a fault, or None
+    when the active loadout includes whisper (whether or not it is up yet).
+    Fails open (None) when the loadout state cannot be read, so a manager
+    problem shows up as the usual "unreachable" error, not a false 'unavailable'."""
+    try:
+        import main
+        active = main.state["active_profile"]
+        profiles = main.load_profiles()
+    except Exception:
+        return None
+    if main.state.get("switching"):
+        return None
+    owners = sorted(n for n, p in profiles.items() if WHISPER_SERVICE in ((p or {}).get("services") or []))
+    if active and WHISPER_SERVICE in ((profiles.get(active) or {}).get("services") or []):
+        return None
+    where = f"not in the active loadout ('{active}')" if active else "no loadout is active"
+    return f"unavailable: {where}" + (f"; switch to one that includes it: {', '.join(owners)}" if owners else "")
+
+
+def _require_whisper_loadout() -> None:
+    """409 (not a 502 'unreachable') when the active loadout has no whisper."""
+    reason = whisper_unavailable_reason()
+    if reason:
+        raise HTTPException(status_code=409, detail=f"Whisper {reason}")
+
+
 def _upstream_detail(name: str, resp: httpx.Response) -> str:
-    return f"{name} returned HTTP {resp.status_code}: {resp.text[:200]}"
+    # The body can name internal hosts and paths: log it, do not return it (#317).
+    logger.error("%s returned HTTP %s: %s", name, resp.status_code, resp.text[:200])
+    return f"{name} returned HTTP {resp.status_code}"
 
 
 def _unreachable(name: str, e: Exception) -> HTTPException:
-    return HTTPException(status_code=502, detail=f"{name} unreachable: {str(e) or type(e).__name__}")
+    logger.error("%s unreachable: %s", name, str(e) or type(e).__name__, exc_info=e)
+    return HTTPException(status_code=502, detail=f"{name} unreachable")
 
 
 @router.get("/voice/status")
@@ -47,19 +92,28 @@ async def get_voice_status():
         "whisper": None,
         "piper": None,
     }
+    # A loadout without whisper is a normal state, not an error: report it as
+    # "unavailable" with the reason, and do not let it turn the response into 503.
+    unavailable = whisper_unavailable_reason()
+    if unavailable:
+        results["whisper"] = "unavailable"
+        results["whisper_reason"] = unavailable
 
     async with httpx.AsyncClient(timeout=3.0) as client:
         # /health is local to the server; /v1/models queries the Hugging Face
         # Hub in faster-whisper-server and can exceed the 3s timeout.
         # piper-openai's /health is 200 only when the Wyoming port answers.
         for name, url in (("whisper", WHISPER_URL), ("piper", PIPER_URL)):
+            if name == "whisper" and unavailable:
+                continue
             try:
                 resp = await client.get(f"{url}/health")
                 results[name] = "ready" if resp.status_code == 200 else f"error: HTTP {resp.status_code}"
             except Exception as e:
-                results[name] = f"error: {str(e) or type(e).__name__}"
+                logger.error("%s health check failed: %s", name, str(e) or type(e).__name__, exc_info=True)
+                results[name] = "error: unreachable"
 
-    if results["whisper"] != "ready" or results["piper"] != "ready":
+    if results["whisper"] not in ("ready", "unavailable") or results["piper"] != "ready":
         raise HTTPException(status_code=503, detail={"message": "Voice services not ready", **results})
 
     return results
@@ -68,6 +122,7 @@ async def get_voice_status():
 @router.post("/voice/transcribe")
 async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
+    _require_whisper_loadout()
     audio_data = await file.read()
     files = {"file": (file.filename or "audio.wav", audio_data,
                       file.content_type or "application/octet-stream")}
@@ -79,7 +134,9 @@ async def transcribe_audio(file: UploadFile = File(...)):
         raise _unreachable("Whisper", e)
 
     if resp.status_code != 200:
+        record_transcription(False, resp.text[:200])  # body is matched, never returned
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
+    record_transcription(True)
     return resp.json()
 
 
@@ -149,6 +206,7 @@ async def list_models():
     Hugging Face Hub models by download count, which is not what is running.
     A model loads on first request and unloads after WHISPER__TTL (300 s).
     """
+    _require_whisper_loadout()
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{WHISPER_URL}/api/ps")
@@ -157,3 +215,161 @@ async def list_models():
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
     return {"default": WHISPER_MODEL_ALIAS, "loaded": resp.json().get("models", [])}
+
+
+# -- functional probe ---------------------------------------------------------
+# The container's /health does not load a model, so a whisper that cannot reach
+# CUDA still reports healthy (#246). The probe must not make things worse:
+# faster-whisper-server loads the model on demand and unloads it after
+# WHISPER__TTL (300 s), so a probe that transcribes on every poll would keep
+# ~2 GB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
+#
+#   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
+#      degraded.
+#   2. A real transcription of 0.5 s of silence only when /api/ps shows a model
+#      already loaded (the probe adds no load). After a success it runs at most
+#      once per PROBE_TTL_SECONDS, longer than the model TTL, so a healthy probe
+#      alone cannot keep the model resident. After a failed or undecided probe it
+#      retries every PROBE_RETRY_SECONDS (shorter than the model TTL), so while a
+#      loaded model keeps failing the probe may keep it resident until it recovers.
+#   3. Real /voice/transcribe outcomes count as probes: a success proves health
+#      and a CUDA/model-load failure marks degraded, with nothing loaded by us.
+#   4. Model not loaded and no recent outcome: healthy-idle. Whisper loads on
+#      demand, so there is nothing to verify without loading it.
+#
+# The check runs as one shared background task. Callers wait at most
+# BLOCK_BUDGET_SECONDS for it and otherwise get the last known result, so the
+# services list never blocks on whisper and polls cannot pile up on it.
+CHECK_TTL_SECONDS = 30.0
+PROBE_TTL_SECONDS = 600.0
+# A failed or undecided transcription verdict is re-checked after this long. It is
+# short because a restart that fixes a CUDA fault is not seen by /voice/transcribe
+# when clients (Open WebUI) bypass it, so a failure must not outlive the fix by
+# the full PROBE_TTL_SECONDS.
+PROBE_RETRY_SECONDS = 120.0
+PS_TIMEOUT_SECONDS = 3.0
+PROBE_TIMEOUT_SECONDS = 8.0
+BLOCK_BUDGET_SECONDS = 2.0
+PENDING = (None, "whisper probe pending")
+
+_probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
+_transcription: dict = {"at": 0.0, "result": None, "ttl": 0.0}  # last transcription outcome
+_inflight: dict = {"task": None, "loop": None}
+
+# A failed real transcription only counts against whisper when it looks like a
+# GPU/model fault; bad audio from a user must not mark the service degraded.
+_FAULT_RE = re.compile(r"cuda|out of memory|cublas|cudnn|failed to load|load model", re.I)
+
+
+def _now() -> float:
+    return time.monotonic()  # a seam for tests; patching time.monotonic stalls asyncio
+
+
+def _silent_wav(seconds: float = 0.5, rate: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(seconds * rate))
+    return buf.getvalue()
+
+
+def record_transcription(ok: bool, detail: str = "") -> None:
+    """Feed a real /voice/transcribe outcome to the probe (see 3. above)."""
+    if not ok and not _FAULT_RE.search(detail):
+        return
+    if not ok:
+        logger.error("whisper transcription fault: %s", detail)
+    _transcription.update(at=_now(), result=(ok, "" if ok else "transcription failed (GPU or model fault)"),
+                          ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
+
+
+def _fresh(entry: dict, ttl: float, now: float) -> bool:
+    return entry["result"] is not None and now - entry["at"] < ttl
+
+
+async def _models_loaded(client: httpx.AsyncClient):
+    """(loaded, verdict): verdict is None when /api/ps answered, else a result."""
+    try:
+        resp = await client.get(f"{WHISPER_URL}/api/ps", timeout=PS_TIMEOUT_SECONDS)
+    except httpx.TimeoutException:
+        return False, (None, "whisper /api/ps timed out")
+    except httpx.HTTPError as e:
+        logger.error("whisper /api/ps unreachable: %s", str(e) or type(e).__name__, exc_info=True)
+        return False, (False, "whisper unreachable")
+    if resp.status_code in (404, 405):
+        return False, (None, "whisper has no /api/ps; cannot check without loading a model")
+    if resp.status_code != 200:
+        logger.error("whisper /api/ps failed: HTTP %s: %s", resp.status_code, resp.text[:120])
+        return False, (False, f"whisper /api/ps failed: HTTP {resp.status_code}")
+    try:
+        return bool(resp.json().get("models")), None
+    except ValueError:
+        return False, (None, "whisper /api/ps returned invalid JSON")
+
+
+async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], str]:
+    # Silence must be a 200: in faster-whisper-server v0.5.0 (src/.../routers/stt.py)
+    # empty audio yields no segments and a 200 {"text": ""}, with vad_filter off by
+    # default, so any non-200 here is a real fault.
+    files = {"file": ("probe.wav", _silent_wav(), "audio/wav")}
+    try:
+        resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
+                                 data={"model": WHISPER_MODEL_ALIAS}, timeout=PROBE_TIMEOUT_SECONDS)
+    except httpx.TimeoutException:
+        return None, "transcription probe timed out"
+    except httpx.HTTPError as e:
+        logger.error("transcription probe failed: %s", str(e) or type(e).__name__, exc_info=True)
+        return False, "transcription probe failed"
+    if resp.status_code == 200:
+        return True, ""
+    logger.error("transcription probe failed: HTTP %s: %s", resp.status_code, resp.text[:120])
+    return False, f"transcription probe failed: HTTP {resp.status_code}"
+
+
+async def _check() -> Tuple[Optional[bool], str]:
+    async with httpx.AsyncClient() as client:
+        loaded, verdict = await _models_loaded(client)
+        if verdict is not None:
+            return verdict
+        now = _now()
+        if _fresh(_transcription, _transcription["ttl"], now):
+            return _transcription["result"]
+        if not loaded:
+            return True, "idle: model not loaded (loads on demand)"
+        result = await _transcribe_probe(client)
+        _transcription.update(at=_now(), result=result,
+                              ttl=PROBE_TTL_SECONDS if result[0] else PROBE_RETRY_SECONDS)
+        return result
+
+
+async def _run_check() -> Tuple[Optional[bool], str]:
+    try:
+        result = await _check()
+    except Exception as e:  # never let a probe bug escape the shared task
+        logger.exception("whisper probe error")
+        result = (None, "whisper probe error")
+    # undecided results are cached too: a timeout must not trigger a new check
+    # on every poll.
+    _probe_cache.update(at=_now(), result=result)
+    return result
+
+
+async def probe_whisper() -> Tuple[Optional[bool], str]:
+    """(ok, detail). ok is None when undecided (timeout, probe pending). Never
+    waits longer than BLOCK_BUDGET_SECONDS; a stale or pending answer is the
+    last known result. At most one check runs at a time."""
+    now = _now()
+    if _fresh(_probe_cache, CHECK_TTL_SECONDS, now):
+        return _probe_cache["result"]
+    loop = asyncio.get_running_loop()
+    task = _inflight["task"]
+    # a task bound to another (closed) event loop can never finish: replace it
+    if task is None or task.done() or _inflight["loop"] is not loop:
+        task = _inflight["task"] = asyncio.create_task(_run_check())
+        _inflight["loop"] = loop
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), BLOCK_BUDGET_SECONDS)
+    except asyncio.TimeoutError:
+        return _probe_cache["result"] or PENDING

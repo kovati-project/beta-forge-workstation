@@ -86,11 +86,11 @@ def test_rotation_refused_while_switching(seeded, lm, path):
 
 def test_env_write_failure_rolls_the_role_back(seeded, monkeypatch):
     def boom(*a, **k):
-        raise OSError("read-only file system")
+        raise OSError(30, "Read-only file system")
     monkeypatch.setattr(seeded.secrets, "set_env_values", boom)
     before = seeded.env_file.read_text()
     r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and "read-only" in r.json()["detail"]
+    assert r.status_code == 502 and "Read-only file system" in r.json()["detail"]
     assert seeded.env_file.read_text() == before
     statements = _alters(seeded)
     assert len(statements) == 2

@@ -43,7 +43,7 @@ Every route is rendered in four situations (normal, unavailable, and the three f
 
 ### Interactions (`tests/ui/interactions.test.jsx`)
 
-Monitor tab routing and the 1h-24h range selector (and that it is remembered); the loadout assistant's Confirm / Dismiss card; API key creation sending `name` and `scope`; the Alert Channels "Send test" button; "completed with N skipped" backups; Tools toggles; the setup wizard (probes once, step 2 gets the hardware); the log viewer (real response shape, stream replay, half-typed regex, no HTML injection).
+Monitor tab routing and the 1h-24h range selector (and that it is remembered); the loadout assistant's Confirm / Dismiss card and its saved configs (provider forms, activate, create, test, delete; keys never shown; the mock keeps them in `tools/mock-api/assistant.js`, per mock instance); API key creation sending `name` and `scope`; the Alert Channels "Send test" button; "completed with N skipped" backups; Tools toggles; the setup wizard (probes once, step 2 gets the hardware); the log viewer (real response shape, stream replay, half-typed regex, no HTML injection).
 
 ## Screenshots (`npm run screenshots`)
 
