@@ -10,6 +10,21 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Security
+
+- n8n is upgraded from 1.68.0 to 1.123.112, the latest 1.x release (#271). 1.68.0 is affected by n8n's published critical advisories, among them unauthenticated file access through form/webhook request handling (CVE-2026-21858, GHSA-v4pr-fm98-w9pg, fixed in 1.121.0), expression injection leading to RCE (CVE-2025-68613, GHSA-v98v-ff95-f3cp, fixed in 1.122.0), unauthenticated expression evaluation through the Form node (CVE-2026-27493, fixed in 1.123.22) and prototype pollution in the XML webhook body parser leading to RCE (CVE-2026-42231, fixed in 1.123.32); 1.123.112 also carries the fixes n8n published on 2026-12-23. Some advisories are fixed only in 2.x/3.x (for example the Pyodide Python Code node, CVE-2025-68668, and the legacy Code node file access, CVE-2025-68697, both fixed in 2.0.0); moving to n8n 2.x is a separate change. Port 5678 is still published on all interfaces (#213).
+- n8n: the Code node runs in a task runner (`N8N_RUNNERS_ENABLED=true`, n8n's recommendation and its 2.0 default) instead of the n8n main process, and the Git node refuses bare repositories (`N8N_GIT_NODE_DISABLE_BARE_REPOS=true`, the 2.0 default) (#271).
+
+### Removed
+
+- n8n: `EXECUTIONS_PROCESS=main` (removed in n8n 1.0; only produced a deprecation warning), and `N8N_AI_PROVIDER`, `N8N_AI_OPENAI_API_KEY` and `N8N_AI_OPENAI_BASE_URL`, which n8n never read. Workflows reach vLLM through an OpenAI credential with Base URL `http://vllm-4gpu:8000/v1`, as before; `docs/troubleshooting-runbook.md` now describes that setup. `N8N_AI_ENABLED` stays (#271).
+
+### Upgrade notes
+
+1. **Back up n8n first.** The new image migrates `/data/n8n/database.sqlite` on its first start and there is no downgrade: `bash scripts/backup.sh` and check that the `n8n` archive was written.
+2. `update.sh` (or `docker compose -f docker/compose.agentic.yml up -d n8n`) pulls `n8nio/n8n:1.123.112` and recreates n8n. Check `docker logs n8n`: the migrations, then `Editor is now accessible`, and no deprecation warning for `EXECUTIONS_PROCESS` or `N8N_RUNNERS_ENABLED`.
+3. Open each active workflow once and run the ones with a Code node, a Git node, a Form or a Webhook that returns HTML: those are the parts changed by the upgrade (task runner; bare repositories refused; Form custom HTML no longer allows `input`, `iframe`/`video`/`source` attributes are restricted since 1.98; webhook HTML responses are sandboxed by a CSP header since 1.109). Re-run the n8n → vLLM workflow (#39).
+
 ## [0.3.0] - 2026-12-23
 
 ### Security
