@@ -60,7 +60,7 @@ curl -s localhost:9400/metrics | grep -c '^DCGM_FI_DEV_THERMAL_VIOLATION'
 ```
 
 Prometheus must be recreated/reloaded so it loads the enabled `GPUThermalThrottling`
-rule; check `http://localhost:9090/rules`. Confirm the other GPU metrics
+rule; check `http://localhost:9091/rules`. Confirm the other GPU metrics
 (`DCGM_FI_DEV_GPU_TEMP`, ...) are still flowing and the dcgm-exporter target is up.
 
 ## Roll back

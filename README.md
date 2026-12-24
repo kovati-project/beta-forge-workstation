@@ -48,6 +48,8 @@ bash scripts/deploy-all.sh         # deploy phases 03–14
 
 `deploy-all.sh` won't run until secrets and `/data/` exist.
 
+Phase 06 builds the web UI (`ui/`, with Node.js from phase 02) into `loadout-manager/static/` before it builds the loadout-manager image; after a UI-only change, `bash scripts/deploy-ui.sh` rebuilds and restarts just that.
+
 ### deploy-all.sh flags
 
 ```bash

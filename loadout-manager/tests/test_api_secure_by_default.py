@@ -423,6 +423,13 @@ def test_startup_hook_is_registered_and_warns(lm, access, caplog):
     ("POST", "/api/assistant/configs/x/activate", True), ("GET", "/api/assistant/configs", False),
     # activating and stopping are admin-only too (#216)
     ("POST", "/activate/x", True), ("POST", "/stop", True),
+    # training, vLLM model download/activate and schedule writes too (#302)
+    ("POST", "/api/training/start", True), ("POST", "/api/training/stop", True),
+    ("POST", "/api/training/export", True), ("GET", "/api/training/status", False),
+    ("POST", "/api/models/vllm/activate", True), ("POST", "/api/models/vllm/download", True),
+    ("POST", "/api/models/vllm/download/", True),
+    ("GET", "/api/models/vllm/download/status", False),
+    ("POST", "/schedule", True), ("DELETE", "/schedule/x", True), ("GET", "/schedule", False),
 ])
 def test_requires_admin_for_loadout_and_assistant_writes(access, method, path, expected):
     assert access.requires_admin(method, path) is expected
