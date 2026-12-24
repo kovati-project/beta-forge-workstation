@@ -7,6 +7,9 @@ name: mcp-code-exec sandbox
 # no container, then the auth and attack tests against the built images.
 # mcp-filesystem and mcp-browser are built and started too; the browser sits
 # behind docker/mcp/browser/auth-proxy.mjs (Playwright MCP has no auth option).
+# Egress (#272): the browser's filtering proxy and mcp-fetch's egress guard are
+# unit-tested, then checked against the real images (internal URLs refused,
+# public pages still load).
 
 on:
   pull_request:
@@ -47,7 +50,8 @@ jobs:
           node --version
           python -m pytest -v docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
             docker/mcp/code-exec/tests/test_sweep.py \
-            docker/mcp/browser/tests/test_browser_auth_proxy.py docker/mcp/filesystem/tests
+            docker/mcp/browser/tests/test_browser_auth_proxy.py docker/mcp/browser/tests/test_browser_egress_proxy.py \
+            docker/mcp/filesystem/tests
 
       # Note: in a `run:` script (bash -e) a failing `! cmd` that is not the last
       # line does NOT stop the step, so negative checks use `if cmd; then ...; exit 1`.
@@ -109,7 +113,7 @@ jobs:
         run: |
           docker run --rm --network ai-workstation -e T="$MCP_AUTH_TOKEN" \
             -v "$PWD/docker/mcp/browser/tests/network_probe.js:/probe.js:ro" \
-            --entrypoint node kovati/mcp-browser:v0.0.83-auth2 /probe.js
+            --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress /probe.js
 
       - name: mcp-fetch image starts with the token and refuses without it
         run: |
@@ -128,6 +132,22 @@ jobs:
           test "$(code '')" = 401
           test "$(code wrong-token-wrong-token)" = 401
           test "$(code "$MCP_AUTH_TOKEN")" = 200
+
+      - name: mcp-fetch reaches public pages only (#272)
+        run: |
+          # The fetch server's venv refuses a container on the network...
+          docker exec mcp-fetch /opt/fetch/bin/python -c "
+          import socket
+          try:
+              socket.create_connection(('mcp-filesystem', 3100), 5)
+          except PermissionError as e:
+              print('refused:', e)
+          else:
+              raise SystemExit('the fetch venv reached mcp-filesystem')"
+          # ...that the unguarded proxy venv reaches (so the refusal is the guard's)
+          docker exec mcp-fetch /opt/mcp-proxy/bin/python -c "import socket; socket.create_connection(('mcp-filesystem', 3100), 5).close()"
+          # and the real fetch tool: internal URL fails, a public page loads
+          docker exec -i -e T="$MCP_AUTH_TOKEN" mcp-fetch /opt/mcp-proxy/bin/python - < docker/mcp/fetch/tests/fetch_probe.py
 
       - name: container still healthy after the attacks
         run: |
@@ -148,7 +168,7 @@ jobs:
             MCP_ACCEPT_LEGACY_TOKEN=$legacy $COMPOSE up -d mcp-filesystem mcp-browser mcp-code-exec mcp-fetch
             docker run --rm -i --network ai-workstation -e LEGACY=$legacy -e MCP_AUTH_TOKEN \
               -e MCP_FILESYSTEM_TOKEN -e MCP_BROWSER_TOKEN -e MCP_CODE_EXEC_TOKEN -e MCP_FETCH_TOKEN \
-              --entrypoint node kovati/mcp-browser:v0.0.83-auth2 - < docker/mcp/browser/tests/token_probe.js
+              --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress - < docker/mcp/browser/tests/token_probe.js
           done
 
       - name: logs
