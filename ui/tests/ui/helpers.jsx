@@ -28,14 +28,16 @@ export function captureConsole() {
   };
 }
 
-// Wait until no request is in flight and no new one has been made for a few ticks.
+// Wait until no request is in flight and no new one has been made for a few
+// ticks, and no page is still loading its code (App.jsx loads pages lazily).
 export async function settle(api, { ticks = 4, limitMs = 5000 } = {}) {
   const deadline = Date.now() + limitMs;
   let last = -1;
   let stable = 0;
+  const pageLoading = () => document.querySelector('.page-loading') !== null;
   while (Date.now() < deadline) {
     await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
-    if (api.inflight === 0 && api.calls.length === last) {
+    if (api.inflight === 0 && api.calls.length === last && !pageLoading()) {
       stable += 1;
       if (stable >= ticks) return;
     } else {

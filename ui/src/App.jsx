@@ -1,21 +1,31 @@
+import { lazy, Suspense } from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Shell } from './components/Shell';
 import { ErrorBoundary, PageBoundary } from './components/ErrorBoundary';
 import { Dashboard } from './pages/Dashboard';
-import { Loadout } from './pages/Loadout';
-import { Tools } from './pages/Tools';
-import { Training } from './pages/Training';
-import { Resources } from './pages/Resources';
-import { Expose } from './pages/Expose';
-import { Monitor } from './pages/Monitor';
-import { Settings } from './pages/Settings';
-import { Voice } from './pages/Voice';
-import { Admin } from './pages/Admin';
-import { Operations } from './pages/Operations';
-import { Help } from './pages/Help';
-import { Setup } from './pages/Setup';
 import { DialogProvider } from './components/Dialogs';
 import { FirstRunGate } from './components/FirstRunGate';
+
+// Every page but the Dashboard (where the app opens) is its own chunk, loaded
+// the first time it is opened (#287). The pages use named exports.
+const page = (load, name) => lazy(() => load().then((m) => ({ default: m[name] })));
+const Loadout = page(() => import('./pages/Loadout'), 'Loadout');
+const Tools = page(() => import('./pages/Tools'), 'Tools');
+const Training = page(() => import('./pages/Training'), 'Training');
+const Resources = page(() => import('./pages/Resources'), 'Resources');
+const Expose = page(() => import('./pages/Expose'), 'Expose');
+const Monitor = page(() => import('./pages/Monitor'), 'Monitor');
+const Settings = page(() => import('./pages/Settings'), 'Settings');
+const Voice = page(() => import('./pages/Voice'), 'Voice');
+const Admin = page(() => import('./pages/Admin'), 'Admin');
+const Operations = page(() => import('./pages/Operations'), 'Operations');
+const Help = page(() => import('./pages/Help'), 'Help');
+const Setup = page(() => import('./pages/Setup'), 'Setup');
+
+// Shown while a page's chunk loads (a moment, once per page).
+function PageLoading() {
+  return <div className="page-loading" role="status">Loading…</div>;
+}
 
 export function App() {
   return (
@@ -23,28 +33,37 @@ export function App() {
       <DialogProvider>
         <HashRouter>
           <Routes>
-            <Route path="/setup" element={<Setup />} />
+            <Route
+              path="/setup"
+              element={
+                <Suspense fallback={<PageLoading />}>
+                  <Setup />
+                </Suspense>
+              }
+            />
             <Route
               path="/*"
               element={
                 <FirstRunGate>
                   <Shell>
                     <PageBoundary>
-                      <Routes>
-                        <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                        <Route path="/dashboard" element={<Dashboard />} />
-                        <Route path="/loadout" element={<Loadout />} />
-                        <Route path="/tools" element={<Tools />} />
-                        <Route path="/training" element={<Training />} />
-                        <Route path="/resources" element={<Resources />} />
-                        <Route path="/expose" element={<Expose />} />
-                        <Route path="/monitor/:tab?" element={<Monitor />} />
-                        <Route path="/settings" element={<Settings />} />
-                        <Route path="/voice" element={<Voice />} />
-                        <Route path="/admin" element={<Admin />} />
-                        <Route path="/operations" element={<Operations />} />
-                        <Route path="/help" element={<Help />} />
-                      </Routes>
+                      <Suspense fallback={<PageLoading />}>
+                        <Routes>
+                          <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                          <Route path="/dashboard" element={<Dashboard />} />
+                          <Route path="/loadout" element={<Loadout />} />
+                          <Route path="/tools" element={<Tools />} />
+                          <Route path="/training" element={<Training />} />
+                          <Route path="/resources" element={<Resources />} />
+                          <Route path="/expose" element={<Expose />} />
+                          <Route path="/monitor/:tab?" element={<Monitor />} />
+                          <Route path="/settings" element={<Settings />} />
+                          <Route path="/voice" element={<Voice />} />
+                          <Route path="/admin" element={<Admin />} />
+                          <Route path="/operations" element={<Operations />} />
+                          <Route path="/help/:section?" element={<Help />} />
+                        </Routes>
+                      </Suspense>
                     </PageBoundary>
                   </Shell>
                 </FirstRunGate>

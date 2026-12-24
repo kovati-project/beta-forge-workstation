@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import './StackManagementSection.css';
@@ -22,15 +24,15 @@ export function StackManagementSection({ isAppliance }) {
     .filter((line) => line.startsWith(MANUAL_PREFIX))
     .map((line) => line.slice(MANUAL_PREFIX.length));
 
-  useEffect(() => {
-    const loadImages = async () => {
-      const data = await getStackImages();
-      setImages(data.images || []);
-      setImagesError(data.error || null);
-      setLoading(false);
-    };
-    loadImages();
-  }, []);
+  // On mount, on Refresh and after an update; a late or superseded answer is
+  // dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const data = await getStackImages();
+    if (!isCurrent()) return;
+    setImages(data.images || []);
+    setImagesError(data.error || null);
+    setLoading(false);
+  });
 
   const handleUpdateAll = async () => {
     if (!window.confirm(IMAGE_UPDATE_CONFIRM)) return;
@@ -56,9 +58,7 @@ export function StackManagementSection({ isAppliance }) {
       }
 
       // Reload images, whatever the outcome: some services may have been updated
-      const data = await getStackImages();
-      setImages(data.images || []);
-      setImagesError(data.error || null);
+      await reload();
     } catch (err) {
       setError(`Update failed: ${err.message}`);
     } finally {
@@ -119,6 +119,8 @@ export function StackManagementSection({ isAppliance }) {
       >
         {updating ? '⟳ Updating images...' : 'Update Images'}
       </button>
+      {' '}
+      <RefreshButton onClick={reload} refreshing={refreshing} disabled={updating} what="image list" />
 
       {updateLines.length > 0 && (
         <div className="update-progress">
