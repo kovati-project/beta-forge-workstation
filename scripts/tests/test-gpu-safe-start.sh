@@ -292,7 +292,7 @@ check "db: no database is named on a recreating up"       no_db_recreated
 check "db: every recreating up has --no-deps"             all_no_deps
 # #290: langfuse and Dify wait for healthy databases; a running database without a
 # healthcheck (never recreated, #233) makes any `up` that handles dependencies fail.
-every_up_no_deps() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -q . && ! grep '|up|' "$STUB_COMPOSE_LOG" | grep -qv -- '--no-deps'; }
+every_up_no_deps() { grep -q '|up|' "$STUB_COMPOSE_LOG" && ! grep -qv -- '--no-deps' < <(grep '|up|' "$STUB_COMPOSE_LOG"); }
 check "db: every up, --no-recreate included, has --no-deps" every_up_no_deps
 check "db: databases are still pulled"                    grep -Eq 'compose.storage.yml\|pull\|.* postgres' "$STUB_COMPOSE_LOG"
 check "db: authentik-redis is still applied"              up_names '^compose.auth.yml\|.*redis'
