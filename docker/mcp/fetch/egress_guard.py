@@ -1,0 +1,105 @@
+"""
+Egress guard for mcp-server-fetch (issue #272).
+
+mcp-fetch sits on ai-workstation, where it can reach openhands, the
+loadout-manager, Qdrant, Grafana, n8n and the host's LAN. The model decides
+what to fetch, and a prompt-injected page can steer it, so the bearer token on
+the MCP port does not help: the caller is the model.
+
+The image installs this module into the fetch server's venv with a ``.pth``
+line, so it is loaded at interpreter start, before mcp-server-fetch imports
+anything. It wraps ``socket.socket.connect`` (and ``connect_ex``): every TCP
+connection the process opens, whatever library opens it (httpx for pages and
+robots.txt, each redirect hop, anything else), is checked against the address
+it is about to connect to, and refused unless that address is public. Checking
+at connect time, on the resolved address, also covers redirects to private
+hosts and DNS rebinding (a name that resolved to a public address for one
+request and to a private one for the next).
+
+Refused: private (RFC1918, unique local), loopback, link-local (and cloud
+metadata), CGNAT, multicast, reserved and documentation ranges, and the IPv6
+forms that carry an IPv4 address (NAT64, 6to4, Teredo; an IPv4-mapped address
+is judged as the IPv4 address it carries). Container names
+resolve to the Docker networks' private addresses, so they are refused too.
+Unix sockets and other families are not affected. Stdlib only.
+"""
+
+import errno
+import ipaddress
+import socket
+
+_EMBEDS_IPV4 = [ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16")]
+_INET = (socket.AF_INET, socket.AF_INET6)
+
+
+def is_blocked(host: str) -> bool:
+    """True unless ``host`` is a public unicast IP address (anything that is not an IP is blocked)."""
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return True
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return is_blocked(str(ip.ipv4_mapped))
+        if any(ip in net for net in _EMBEDS_IPV4):
+            return True
+    return not ip.is_global or ip.is_multicast
+
+
+def _refusal(host) -> PermissionError:
+    return PermissionError(
+        errno.EACCES,
+        f"mcp-fetch egress policy (#272): refusing to connect to {host}, a private, loopback or link-local "
+        "address; only public internet addresses can be fetched")
+
+
+def _checked(sock, address):
+    """The address to connect to, or PermissionError. A host name is resolved here, and every
+    address it resolves to must be public; the connection then goes to the address that was checked."""
+    if sock.family not in _INET or not isinstance(address, tuple) or not address:
+        return address
+    host, rest = address[0], address[1:]
+    try:
+        ipaddress.ip_address(str(host).split("%", 1)[0])
+        literal = True
+    except ValueError:
+        literal = False
+    if literal:
+        if is_blocked(str(host)):
+            raise _refusal(host)
+        return address
+    infos = socket.getaddrinfo(host, rest[0] if rest else None, sock.family, sock.type)
+    addresses = [info[4][0] for info in infos]
+    if not addresses or any(is_blocked(a) for a in addresses):
+        raise _refusal(host)
+    return (addresses[0], *rest)
+
+
+_connect = socket.socket.connect
+_connect_ex = socket.socket.connect_ex
+
+
+def _guarded_connect(self, address):
+    return _connect(self, _checked(self, address))
+
+
+def _guarded_connect_ex(self, address):
+    try:
+        address = _checked(self, address)
+    except PermissionError as exc:
+        return exc.errno
+    return _connect_ex(self, address)
+
+
+def install():
+    socket.socket.connect = _guarded_connect
+    socket.socket.connect_ex = _guarded_connect_ex
+
+
+def uninstall():
+    """For the tests, which import this module into a process that needs loopback."""
+    socket.socket.connect = _connect
+    socket.socket.connect_ex = _connect_ex
+
+
+install()
