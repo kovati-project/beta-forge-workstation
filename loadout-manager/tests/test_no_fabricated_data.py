@@ -347,19 +347,6 @@ def _net(api):
     return r.json()
 
 
-def test_jumpbox_ip_is_unset_not_a_default(dk, monkeypatch):
-    monkeypatch.delenv("JUMPBOX_IP", raising=False)
-    body = _net(dk)
-    assert body["jumpbox_ip"] is None and body["jumpbox_ip_configured"] is False
-
-
-def test_jumpbox_ip_from_env_and_docker_env_file(dk, monkeypatch):
-    monkeypatch.setenv("JUMPBOX_IP", "10.20.0.1")
-    assert _net(dk)["jumpbox_ip"] == "10.20.0.1"
-    dk.env_file.write_text("JUMPBOX_IP=10.20.0.7\n")
-    assert _net(dk)["jumpbox_ip"] == "10.20.0.7"                    # the saved value wins
-
-
 def test_interfaces_are_the_ones_psutil_reports(dk, monkeypatch):
     _fake_psutil(monkeypatch,
                  {"lo": [_Addr("127.0.0.1")], "docker0": [_Addr("172.17.0.1")],

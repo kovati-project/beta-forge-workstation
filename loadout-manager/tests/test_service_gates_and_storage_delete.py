@@ -60,7 +60,7 @@ class FakeDockerClient:
         self.list_error = None
         self.get_calls = []
 
-    def list(self, all=False):
+    def list(self, all=False, filters=None):
         if self.list_error:
             raise self.list_error
         return [c for c in self._c if all or c.status == "running"]

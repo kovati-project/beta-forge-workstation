@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 import subprocess
 import yaml
 import asyncio
+import copy
 import json
 import re
 import time
@@ -29,7 +30,8 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
-from api.gpu import read_gpu_telemetry
+from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
+from api.filecache import FileCache
 from api import secrets as secrets_api
 from api import services as services_api
 from api import gpu as gpu_api
@@ -396,11 +398,29 @@ def load_builtin_profiles() -> Dict:
     return profiles
 
 
-def load_profiles() -> Dict:
-    """Built-in loadouts plus the custom ones (api/custom_loadouts.py). A bad
-    custom file never hides the built-ins."""
+_profiles_cache = FileCache()
+
+
+def _profile_sources() -> List[Path]:
+    """Every file load_profiles() reads: profiles.yaml, the custom loadouts
+    file and the managed compose files (read when custom loadouts exist)."""
+    return ([CONFIG_PATH, Path(custom_loadouts.CUSTOM_PATH)]
+            + [Path(secrets_api.COMPOSE_DIR) / f for f in MANAGED_COMPOSE_FILES])
+
+
+def _load_profiles_uncached() -> Dict:
     return custom_loadouts.merge(load_builtin_profiles(), secrets_api.COMPOSE_DIR,
                                  MANAGED_COMPOSE_FILES)
+
+
+def load_profiles() -> Dict:
+    """Built-in loadouts plus the custom ones (api/custom_loadouts.py). A bad
+    custom file never hides the built-ins.
+
+    Re-parsed only when one of its files changes (api/filecache.py): /status,
+    /loadouts and the gates call this on every request (#274). Returns a copy
+    the caller may modify."""
+    return copy.deepcopy(_profiles_cache.get(_profile_sources(), _load_profiles_uncached))
 
 # ── GPU telemetry ────────────────────────────────────────────────────────────
 # The NVML reader itself lives in api/gpu.py (shared with api/metrics.py); this
@@ -540,9 +560,13 @@ def _annotate_gpus(gpus: List[Dict]) -> None:
             g["service_type"] = types.pop() if len(types) == 1 else None
 
 
-def get_gpu_telemetry() -> Dict:
-    """read_gpu_telemetry() plus topology/claim annotations on each GPU."""
-    telemetry = read_gpu_telemetry()
+def get_gpu_telemetry(cached: bool = False) -> Dict:
+    """read_gpu_telemetry() plus topology/claim annotations on each GPU.
+
+    ``cached=True`` reuses a read up to LOADOUT_GPU_TELEMETRY_TTL seconds old
+    (api/gpu.py, #274): for the polled, display-only endpoints. The activation
+    gates use the default, a fresh read."""
+    telemetry = cached_gpu_telemetry() if cached else read_gpu_telemetry()
     _annotate_gpus(telemetry["gpus"])
     return telemetry
 
@@ -1261,7 +1285,7 @@ def get_status():
     when NVML could not be read; `gpus` is then [] because there is no data,
     not because the hardware is idle.
     """
-    telemetry = get_gpu_telemetry()
+    telemetry = get_gpu_telemetry(cached=True)
     return {
         "active_profile": state["active_profile"],
         "switching": state["switching"],
@@ -1459,7 +1483,7 @@ class _AssistantOps:
                 for n, p in list_loadouts().items()]
 
     def status(self) -> Dict:
-        telemetry = get_gpu_telemetry()
+        telemetry = get_gpu_telemetry(cached=True)
         return {
             "active_loadout": state["active_profile"],
             "switching": state["switching"],
@@ -1697,7 +1721,7 @@ def assistant_dismiss(body: Dict):
 def health():
     """Health check with GPU info. `status` reflects the API process only;
     GPU availability is reported separately in `gpu_telemetry`."""
-    telemetry = get_gpu_telemetry()
+    telemetry = get_gpu_telemetry(cached=True)
     return {"status": "ok", "gpus": telemetry["gpus"],
             "gpu_telemetry": _telemetry_summary(telemetry)}
 
@@ -1758,7 +1782,7 @@ def render_metrics() -> str:
            "1 for each service (container name) the active profile should be running.",
            [({"profile": active, "service": svc}, 1) for svc in expected_services()])
 
-    telemetry = read_gpu_telemetry()
+    telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]
     metric("loadout_gpu_telemetry_available", "1 if NVML could be read.",
            [({}, 1 if telemetry["available"] else 0)])

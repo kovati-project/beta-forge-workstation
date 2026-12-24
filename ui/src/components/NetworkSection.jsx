@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getNetwork, updateJumpboxIP } from '../utils/settingsAPI';
+import { getNetwork } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
 import './NetworkSection.css';
@@ -7,42 +7,14 @@ import './NetworkSection.css';
 export function NetworkSection({ isAppliance }) {
   const [network, setNetwork] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [editingIP, setEditingIP] = useState(false);
-  const [tempIP, setTempIP] = useState('');
-  const [error, setError] = useState(null);
-  const [notice, setNotice] = useState(null);
-
   useEffect(() => {
     const loadNetwork = async () => {
       const data = await getNetwork();
       setNetwork(data);
-      setTempIP(data.jumpbox_ip || '');
       setLoading(false);
     };
     loadNetwork();
   }, []);
-
-  const handleEditIP = () => {
-    setTempIP(network.jumpbox_ip || '');
-    setEditingIP(true);
-  };
-
-  const handleSaveIP = async () => {
-    try {
-      const result = await updateJumpboxIP(tempIP);
-      setNetwork((prev) => ({ ...prev, jumpbox_ip: result?.jumpbox_ip || tempIP }));
-      setEditingIP(false);
-      setError(null);
-      // The server says when a saved value changed nothing at runtime.
-      setNotice(result?.applied === false ? result.note : null);
-    } catch (err) {
-      setError(`Failed to update jumpbox IP: ${err.message}`);
-    }
-  };
-
-  const handleCancelIP = () => {
-    setEditingIP(false);
-  };
 
   if (loading) {
     return <div className="network-section loading">Loading network config...</div>;
@@ -70,38 +42,6 @@ export function NetworkSection({ isAppliance }) {
 
   return (
     <div className="network-section">
-      {error && <div className="error-banner">{error}</div>}
-      {notice && <div className="info-banner">{notice}</div>}
-
-      <div className="config-item">
-        <span className="label">Jumpbox IP</span>
-        {editingIP ? (
-          <div className="edit-mode">
-            <input
-              type="text"
-              value={tempIP}
-              onChange={(e) => setTempIP(e.target.value)}
-              className="ip-input"
-            />
-            <button className="save-btn" onClick={handleSaveIP}>
-              Save
-            </button>
-            <button className="cancel-btn" onClick={handleCancelIP}>
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <div className="view-mode">
-            <span className="value">{network.jumpbox_ip || 'not configured'}</span>
-            {!isAppliance && (
-              <button className="edit-btn" onClick={handleEditIP}>
-                Edit
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
       <div className="config-item">
         <span className="label">WireGuard</span>
         <span className="status">

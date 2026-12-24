@@ -8,6 +8,11 @@
 #                           exist; GPU services are never started or recreated
 #   Scripts changed       → logged (takes effect on next run)
 #
+# Database containers (DB_SERVICES below) are never recreated (#233): their image
+# is pulled, and when it or their compose definition differs from the running
+# container the run says so, with the
+# commands to back up and recreate by hand. Same list as POST /api/stack/update.
+#
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
 # #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
@@ -68,6 +73,68 @@ GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-hui
  vllm-huihui-fp8 vllm-huihui-coder-fp8 \
  kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
 is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
+
+# Database containers, as <compose file>:<compose service>. Never recreated here.
+# Keep in step with REPORT_ONLY in loadout-manager/api/stack.py (a test checks it).
+DB_SERVICES=" compose.storage.yml:postgres compose.storage.yml:qdrant \
+ compose.auth.yml:postgres compose.agentic.yml:dify-db "
+is_db_service() { [[ "$DB_SERVICES" == *" $1:$2 "* ]]; }   # <compose file> <service>
+
+# The container name of a compose service; it differs from the service name only
+# in compose.auth.yml (`postgres` is also the shared database's container name).
+container_of() { # <compose file> <service>
+    case "$1:$2" in
+        compose.auth.yml:postgres) echo authentik-postgres ;;
+        compose.auth.yml:redis)    echo authentik-redis ;;
+        *)                         echo "$2" ;;
+    esac
+}
+
+MANUAL=()   # databases to recreate by hand, repeated in the summary
+
+# report_database <compose file path> <service>: say whether the database container
+# is behind (other image, or changed definition) and how to apply it.
+report_database() {
+    local full="$1" svc="$2" file container running running_ref ref latest want have cmd reason="" changed=""
+    file=$(basename "$full")
+    container=$(container_of "$file" "$svc")
+    cmd="docker compose --env-file docker/.env -f docker/$file up -d --no-deps $svc"
+    running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
+    ref=$(docker compose -f "$full" config --images "$svc" 2>/dev/null | tail -n1) || ref=""
+    latest=""
+    if [[ -n "$ref" ]]; then
+        latest=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || latest=""
+    fi
+    # the definition (ports, environment, volumes, ...) against the one the
+    # container was created with
+    want=$(docker compose -f "$full" config --hash "$svc" 2>/dev/null | awk -v s="$svc" '$1==s{print $2}') || want=""
+    have=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container" 2>/dev/null) || have=""
+    if [[ -n "$want" && -n "$have" && "$want" != "$have" ]]; then
+        reason="its definition changed"
+    fi
+    if [[ -n "$running" && -n "$latest" && "$running" != "$latest" ]]; then
+        reason="${reason:+$reason and }it does not run the pulled image $ref"
+    fi
+    if [[ -n "$reason" ]]; then
+        # another reference (a new pin), not just a newer pull of the same tag
+        running_ref=$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null) || running_ref=""
+        if [[ -n "$ref" && -n "$running_ref" && "$ref" != "$running_ref" ]]; then
+            changed=" The image reference changed from $running_ref to $ref; read its upgrade notes first, a new major version can need more than a recreate (Postgres: dump and restore)."
+        fi
+        MANUAL+=("$container: $reason.$changed Back up first: bash scripts/backup.sh volumes ; then: $cmd")
+        warn "Manual update needed: ${MANUAL[-1]}"
+    elif [[ -z "$running" || -z "$latest" || -z "$want" || -z "$have" ]]; then
+        warn "$file: $container was not recreated (database), and whether it is current could not be checked. To apply after a backup: $cmd"
+    fi
+}
+
+print_manual() {
+    [[ ${#MANUAL[@]} -gt 0 ]] || return 0
+    warn "Databases are never recreated by this script. Manual update needed:"
+    local m
+    for m in "${MANUAL[@]}"; do warn "  $m"; done
+    echo ""
+}
 
 # ── 1. Pull latest code ───────────────────────────────────────────────────────
 echo ""
@@ -221,8 +288,7 @@ existing_services() {
     all=$(docker compose -f "$full" --profile '*' config --services) || return 1
     existing=$(docker ps -a --format '{{.Names}}') || return 1
     for svc in $all; do
-        # every service in these files sets container_name to its own name
-        if grep -qx -- "$svc" <<< "$existing"; then echo "$svc"; fi
+        if grep -qx -- "$(container_of "$(basename "$full")" "$svc")" <<< "$existing"; then echo "$svc"; fi
     done
 }
 
@@ -245,10 +311,13 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             fail "$compose_file: could not list services (docker compose / docker ps failed)"
             continue
         fi
-        targets=()
+        targets=()      # pulled, started if stopped, and recreated if changed
+        databases=()    # pulled and started if stopped, never recreated
         skipped_gpu=()
         for svc in $existing; do
-            if is_gpu_service "$svc"; then skipped_gpu+=("$svc"); else targets+=("$svc"); fi
+            if is_gpu_service "$svc"; then skipped_gpu+=("$svc")
+            elif is_db_service "$compose_file" "$svc"; then databases+=("$svc")
+            else targets+=("$svc"); fi
         done
         # Services in the file that were never created, for the notice below.
         # Only for the notice: a failure here must not abort the run (set -e)
@@ -266,36 +335,49 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         if [[ ${#new_services[@]} -gt 0 ]]; then
             warn "$compose_file: not created, so not started here: ${new_services[*]}"
         fi
-        if [[ ${#targets[@]} -eq 0 ]]; then
+        present=("${targets[@]}" "${databases[@]}")
+        if [[ ${#present[@]} -eq 0 ]]; then
             log "$compose_file: no existing non-GPU services to apply"
             continue
         fi
 
-        log "Pulling images for $compose_file (${targets[*]})..."
+        log "Pulling images for $compose_file (${present[*]})..."
         # --ignore-buildable: locally built images (e.g. minio) have nothing to pull
-        docker compose -f "$full" pull --quiet --ignore-buildable "${targets[@]}" \
-            || fail "$compose_file: image pull failed (${targets[*]})"
+        docker compose -f "$full" pull --quiet --ignore-buildable "${present[@]}" \
+            || fail "$compose_file: image pull failed (${present[*]})"
 
-        log "Applying $compose_file (${targets[*]})..."
-        case "$compose_file" in
-            compose.agentic.yml)
-                # Force-recreate n8n in case its image changed
-                if [[ " ${targets[*]} " == *" n8n "* ]]; then
-                    docker compose -f "$full" up -d --force-recreate n8n \
-                        || fail "$compose_file: n8n recreate failed"
-                fi
-                ;;
-            compose.storage.yml)
-                log "Building MinIO image from source (cached after the first build)..."
-                docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
-                if [[ " ${targets[*]} " == *" langfuse "* ]]; then
-                    docker compose -f "$full" up -d --force-recreate langfuse \
-                        || fail "$compose_file: langfuse recreate failed"
-                fi
-                ;;
-        esac
-        docker compose -f "$full" up -d "${targets[@]}" \
-            || fail "$compose_file: apply failed (${targets[*]})"
+        log "Applying $compose_file (${present[*]})..."
+        if [[ "$compose_file" == compose.storage.yml ]]; then
+            log "Building MinIO image from source (cached after the first build)..."
+            docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
+        fi
+        # First start what is stopped and create missing dependencies without
+        # recreating anything; then recreate the non-database services only.
+        # --no-deps there, or `up` would recreate a changed database they depend on.
+        docker compose -f "$full" up -d --no-recreate "${present[@]}" \
+            || fail "$compose_file: apply failed (${present[*]})"
+        if [[ ${#targets[@]} -gt 0 ]]; then
+            case "$compose_file" in
+                compose.agentic.yml)
+                    # Force-recreate n8n in case its image changed
+                    if [[ " ${targets[*]} " == *" n8n "* ]]; then
+                        docker compose -f "$full" up -d --force-recreate --no-deps n8n \
+                            || fail "$compose_file: n8n recreate failed"
+                    fi
+                    ;;
+                compose.storage.yml)
+                    if [[ " ${targets[*]} " == *" langfuse "* ]]; then
+                        docker compose -f "$full" up -d --force-recreate --no-deps langfuse \
+                            || fail "$compose_file: langfuse recreate failed"
+                    fi
+                    ;;
+            esac
+            docker compose -f "$full" up -d --no-deps "${targets[@]}" \
+                || fail "$compose_file: apply failed (${targets[*]})"
+        fi
+        for svc in "${databases[@]}"; do
+            report_database "$full" "$svc"
+        done
     done
 
     # ── GPU stacks: never `up`. Re-activate through the manager, or say how. ──
@@ -336,6 +418,7 @@ if [[ ${#FAILURES[@]} -gt 0 ]]; then
     echo ""
     for f in "${FAILURES[@]}"; do err "$f"; done
     echo ""
+    print_manual
     # No record yet: remember where this run started, so the next run retries it
     # instead of reporting "Already up to date" (an existing record is kept).
     [[ -e "$STATE_FILE" ]] || echo "$FROM" > "$STATE_FILE" 2>/dev/null || true
@@ -351,5 +434,6 @@ echo -e "${GREEN}╚════════════════════
 echo ""
 log "Commit: $(git log --oneline -1)"
 echo ""
+print_manual
 echo "  UI:   http://${WORKSTATION_HOST}:8800"
 echo ""

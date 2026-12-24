@@ -29,16 +29,17 @@ Full port reference: [plan/PROJECT_PLAN.md](plan/PROJECT_PLAN.md#key-ports-refer
 
 ## First-time deploy
 
-Run from this repo root on **Windows**:
+The workstation runs from one git checkout, `/srv/src/src/beta-workstation`
+(also reached as `/home/kasemo/share/src/beta-workstation`), updated with `git pull`.
+See [scripts/README.md](scripts/README.md#deployment-model).
 
-```powershell
-# 1. Sync repo to workstation
-.\sync-and-deploy.ps1
-
-# 2. SSH in and run first-time setup
+```bash
+# 1. Clone the repo on the workstation (as kasemo)
 ssh kasemo@<WORKSTATION_HOST>
-cd ~/ai-workstation
-chmod +x scripts/*.sh scripts/*.py
+git clone git@github.com:kovati-project/beta-forge-workstation.git /srv/src/src/beta-workstation
+cd /srv/src/src/beta-workstation
+
+# 2. First-time setup
 
 bash scripts/init-secrets.sh       # generate all secrets
 sudo bash scripts/setup-storage.sh # create /data/ directory tree
@@ -47,6 +48,8 @@ bash scripts/deploy-all.sh         # deploy phases 03–14
 ```
 
 `deploy-all.sh` won't run until secrets and `/data/` exist.
+
+Phase 06 builds the web UI (`ui/`, with Node.js from phase 02) into `loadout-manager/static/` before it builds the loadout-manager image; after a UI-only change, `bash scripts/deploy-ui.sh` rebuilds and restarts just that.
 
 ### deploy-all.sh flags
 
@@ -65,21 +68,23 @@ bash scripts/deploy-all.sh --dry-run          # list phases without executing
 
 ### Sync a code change from Windows
 
+Push the change to GitHub first; the script runs `git pull --ff-only` in the host checkout.
+
 ```powershell
-# Sync only (no deploy)
+$env:WORKSTATION_HOST = 'kasemo@kovati.home.arpa'   # ssh target
+
+# Pull only (no deploy); -DryRun shows the incoming commits and changes nothing
 .\sync-and-deploy.ps1
 
-# Sync and redeploy a specific phase
+# Pull and redeploy a specific phase
 .\sync-and-deploy.ps1 -Deploy -Phase 06
 ```
-
-The sync excludes `plan/`, `.git/`, `.env`, and `node_modules/`.
 
 ### Apply changes directly on the server
 
 ```bash
 ssh kasemo@<WORKSTATION_HOST>
-cd ~/ai-workstation
+cd /srv/src/src/beta-workstation
 
 # Redeploy a single phase
 bash scripts/deploy-phase06.sh
