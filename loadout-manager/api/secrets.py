@@ -61,7 +61,15 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
             proc.communicate(stdin.encode() if stdin is not None else None), COMMAND_TIMEOUT)
     except asyncio.TimeoutError:
         proc.kill()
-        return 124, f"timed out after {COMMAND_TIMEOUT}s"
+        # Reap it: without the wait the killed CLI stays a zombie and its
+        # transport is left for the event loop to clean up (#289).
+        try:
+            await asyncio.wait_for(proc.wait(), 10)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            pass
+        # Killing the CLI does not stop what it asked the Docker daemon to do.
+        return 124, (f"timed out after {COMMAND_TIMEOUT}s; the docker operation "
+                     f"may still complete")
     return proc.returncode, (out or b"").decode(errors="replace").strip()
 
 
@@ -120,6 +128,11 @@ async def _recreate_if_running(compose_file: str, service: str,
         return {"service": service, "status": "not running"}
     rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service],
                          env=active_profile_env())
+    if rc == 124:
+        logger.error("recreate %s: %s", service, out[-500:])
+        return {"service": service, "status": "error",
+                "detail": f"docker compose up timed out after {COMMAND_TIMEOUT}s; the recreate "
+                          f"may still complete (check the service before retrying)"}
     if rc != 0:
         logger.error("recreate %s failed: %s", service, out[-500:])
         return {"service": service, "status": "error",

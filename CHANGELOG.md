@@ -51,6 +51,19 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - `docker compose` calls made by `POST /api/services/{name}/start|stop` have a timeout (`LOADOUT_UP_TIMEOUT`, default 300 s): a hung compose or a long image pull no longer holds the request and blocks every switch (#275).
 - A GPU service started or stopped on its own no longer shows as a loadout switch in `/status` and no longer mutes the ProfileServiceDown alert meanwhile (#275).
 - Config changes (`PATCH /api/config/{key}`), stack updates and rollbacks, service restarts and switches/stops now exclude each other: each is refused with 409 (the stack update with an error line) while the other runs, instead of recreating containers in the middle of a switch (#275).
+- Loadout-manager correctness and consistency fixes (Refs #289):
+  - Scheduler: times are stored normalized (`7:00` is saved as `07:00`; before, it never matched and the entry never fired), and entries saved before this are fixed when loaded. `days` refuses booleans and is de-duplicated. `last_status` is `running` while the switch runs, then `fired` or `failed` with the switch's own error, so a switch that failed no longer reads as fired. Times are host-local: `compose.loadout.yml` mounts `/etc/localtime` (the container used UTC), `LOADOUT_SCHEDULE_TZ` (an IANA name) overrides it, and `GET /schedule` returns `timezone`. Recreate loadout-manager to pick up the mount.
+  - Settings: `PATCH /api/config/{key}` checks `LOADOUT_REQUIRE_AUTH` (true/false), `KOVATI_OS_MODE` (workstation/appliance) and `LOADOUT_TRUSTED_PROXIES` (CIDRs) and answers 400 without saving a bad value. Sending the `••••••` mask back is refused instead of saving the mask over the secret.
+  - The Authentik token is read from `docker/.env` first, as for Langfuse, so a token changed or cleared on the Settings page applies without recreating loadout-manager.
+  - A command that times out during a secret rotation or config recreate is killed and reaped, and the message says the recreate may still complete.
+  - `POST /api/voice/transcribe` refuses uploads over 25 MB (`VOICE_MAX_UPLOAD_MB`) with 413 instead of reading them into memory.
+  - `POST /api/vectors/search`: `limit` must be 1-100 (422), the Qdrant call has a 30 s timeout, an unknown collection is 404 and a Qdrant failure is 502 (was 500).
+  - `GET /api/alerts` with Alertmanager down no longer shows firing alerts not refreshed for 8 hours (`ALERT_FIRING_STALE_HOURS`; Alertmanager re-sends at most every 4 h), and every alert carries `source` (`alertmanager` or `history`). Firing records whose resolve never arrived age out of the history after 7 days like resolved ones.
+  - `GET /api/activity` clamps `n` (a negative `n` returned the oldest entries).
+  - The list of skipped custom loadouts is no longer emptied under a concurrent request.
+  - A Hugging Face download writes a `.downloading` marker into its directory until it finishes. A cut-off or failed download (also after a restart) is listed under `incomplete` in `GET /api/models/vllm/local`, not as a model, and cannot be activated (409).
+  - The loadout-manager image has a `HEALTHCHECK` on `/health`.
+  - Tests no longer read host paths: `conftest.py` points `COMPOSE_DIR`, `ENV_FILE`, the alert history, API keys and systemd paths at a scratch directory before import, so a machine with `/compose` or `D:\compose` runs them like CI. Symlink tests skip where the user cannot create symlinks (Windows without the privilege).
 
 ### Upgrade notes
 
@@ -62,6 +75,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - #218: nothing to do. A `JUMPBOX_IP=` line in `docker/.env` is no longer read; delete it if you like. It never restricted anything: to limit access, dry run `sudo scripts/setup-ufw.sh --allow-from <CIDR> --docker-user`, then add `--apply` (see [docs/runbooks/ufw-setup.md](docs/runbooks/ufw-setup.md); the firewall has not been applied on the live host yet).
 - #233 (databases are report-only): a changed image, port, environment or volume setting of `postgres`, `qdrant`, `dify-db` or `authentik-postgres` is no longer applied by Update stack or `scripts/update.sh`; both say which one is behind (`update.sh` only for compose files that changed in that run). Back up (`bash scripts/backup.sh volumes`), then `docker compose --env-file docker/.env -f docker/compose.<file>.yml up -d --no-deps <service>` (storage: `postgres`, `qdrant`; auth: `postgres`; agentic: `dify-db`). This includes the #213 loopback binds of Postgres and Qdrant if they are not applied yet.
 - #215 (per-server MCP tokens): `update.sh` adds the four tokens to `docker/.env` (existing values are never changed), builds the new MCP images and recreates the servers and Open WebUI; clients that use `MCP_AUTH_TOKEN` keep working. Then, to separate the servers: give each client its server's token (re-paste `configs/open-webui/mcp-pipe.py` in Open WebUI; update any External Tools connection), set `MCP_ACCEPT_LEGACY_TOKEN=0` and recreate the MCP servers (docs/runbooks/mcp-client-access.md). If you upgrade without `update.sh`, recreate `mcp-code-exec` by hand if you run it: `start-all.sh` does not.
+- #289: recreate loadout-manager (`docker compose -f docker/compose.loadout.yml up -d loadout-manager`) so it mounts `/etc/localtime` and schedule entries fire in host-local time; until then they fire in UTC as before. Set `LOADOUT_SCHEDULE_TZ` in `docker/.env` to use another zone.
 
 ## [0.3.0] - 2026-12-23
 

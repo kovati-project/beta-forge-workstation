@@ -480,7 +480,8 @@ def test_get_alerts_proxies_active_alertmanager_alerts(notify, stub_alertmanager
     assert r.status_code == 200
     assert r.json() == [{"name": "GPUCriticalTemperature", "severity": "critical",
                          "summary": "GPU 2 CRITICAL temperature", "description": "GPU 2 CRITICAL temperature",
-                         "instance": "dcgm:9400", "starts_at": "2026-11-28T10:00:00Z"}]
+                         "instance": "dcgm:9400", "starts_at": "2026-11-28T10:00:00Z",
+                         "source": "alertmanager"}]
     [req] = stub_alertmanager
     assert req.url.path == "/api/v2/alerts"
     assert dict(req.url.params) == {"active": "true", "silenced": "false", "inhibited": "false"}

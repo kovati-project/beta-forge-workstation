@@ -1817,11 +1817,73 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     """Remember what happened the last time `entry` came due, so a refused
     run is visible in GET /schedule instead of looking like it fired.
     Policy: a refused entry is marked failed, not retried; it runs again at
-    its next scheduled time."""
-    entry["last_status"] = status          # "fired" | "failed"
+    its next scheduled time.
+
+    status: "running" while the switch it started is in progress, then
+    "fired" (the profile came up) or "failed" (refused, or the switch itself
+    failed; last_error says why). See _record_switch_outcome."""
+    entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()
     save_schedule()
+
+
+def _record_switch_outcome(entry: Dict, profile: str) -> None:
+    """Done-callback of a scheduled switch: record what the switch did, not
+    just that it was started (#289). do_switch never raises; its outcome is
+    in state."""
+    if state["active_profile"] == profile and not state.get("last_error"):
+        _record_result(entry, "fired")
+    else:
+        _record_result(entry, "failed",
+                       state.get("last_error") or f"switch to '{profile}' did not complete")
+
+
+# Time zone the HH:MM of every entry is in. LOADOUT_SCHEDULE_TZ (an IANA name,
+# e.g. "Europe/Berlin") when set; otherwise the container's local time, which
+# follows the host because compose.loadout.yml mounts /etc/localtime (#289).
+# Without either, a container runs on UTC and "07:00" fires at 07:00 UTC.
+def _schedule_tz():
+    name = os.environ.get("LOADOUT_SCHEDULE_TZ", "").strip()
+    if not name:
+        return None
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception as e:
+        logger.warning(f"Ignoring LOADOUT_SCHEDULE_TZ={name!r} ({e}); using local time")
+        return None
+
+
+def _schedule_now():
+    """The current time in the schedule's time zone (see _schedule_tz)."""
+    tz = _schedule_tz()
+    return datetime.now(tz) if tz else datetime.now()
+
+
+def _schedule_tz_label() -> str:
+    """e.g. "Europe/Berlin (UTC+01:00)" or "CET (UTC+01:00)", for GET /schedule."""
+    now = _schedule_now()
+    if now.tzinfo is None:
+        now = now.astimezone()
+    offset = now.utcoffset()
+    minutes = int(offset.total_seconds() // 60) if offset is not None else 0
+    sign = "+" if minutes >= 0 else "-"
+    minutes = abs(minutes)
+    name = str(_schedule_tz() or now.tzname() or "local")
+    return f"{name} (UTC{sign}{minutes // 60:02d}:{minutes % 60:02d})"
+
+
+def _normalize_time(at) -> Optional[str]:
+    """ "7:00" -> "07:00"; None when `at` is not a 24h H:MM / HH:MM string.
+    Entries are compared as strings with strftime("%H:%M"), so a stored "7:00"
+    would never match."""
+    if not isinstance(at, str) or not re.fullmatch(r"\d{1,2}:\d{2}", at.strip()):
+        return None
+    try:
+        return datetime.strptime(at.strip(), "%H:%M").strftime("%H:%M")
+    except ValueError:
+        return None
 
 
 def load_schedule() -> None:
@@ -1832,6 +1894,14 @@ def load_schedule() -> None:
         with open(SCHEDULE_PATH) as f:
             loaded = json.load(f)
         schedule = loaded if isinstance(loaded, list) else []
+        # Entries saved before times were normalized ("7:00") never matched.
+        for entry in schedule:
+            if isinstance(entry, dict) and _normalize_time(entry.get("time")):
+                entry["time"] = _normalize_time(entry.get("time"))
+            # A switch still "running" when the process stopped never finished.
+            if isinstance(entry, dict) and entry.get("last_status") == "running":
+                entry["last_status"] = "failed"
+                entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
         logger.info(f"Loaded {len(schedule)} schedule entries")
     except Exception as e:
         logger.warning(f"Ignoring unreadable schedule {SCHEDULE_PATH}: {e}")
@@ -1870,7 +1940,7 @@ async def scheduler_loop() -> None:
     """Check every 30s for entries due to fire."""
     while True:
         try:
-            now = datetime.now()
+            now = _schedule_now()
             for entry in list(schedule):
                 if not _entry_due(entry, now):
                     continue
@@ -1893,10 +1963,12 @@ async def scheduler_loop() -> None:
                     _record_result(entry, "failed", "refused: switch already in progress")
                     continue
                 logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                _record_result(entry, "fired")
+                _record_result(entry, "running")
                 task = asyncio.create_task(do_switch(profile))
                 _switch_tasks.add(task)
                 task.add_done_callback(_switch_tasks.discard)
+                task.add_done_callback(
+                    lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -1905,7 +1977,7 @@ async def scheduler_loop() -> None:
 
 @app.get("/schedule")
 async def list_schedule():
-    return {"schedule": schedule}
+    return {"schedule": schedule, "timezone": _schedule_tz_label()}
 
 
 @app.post("/schedule")
@@ -1916,15 +1988,17 @@ async def add_schedule(entry: Dict):
         raise HTTPException(400, "profile and time are required")
     if profile not in load_profiles():
         raise HTTPException(404, f"Unknown profile '{profile}'")
-    try:
-        datetime.strptime(at, "%H:%M")
-    except ValueError:
+    at = _normalize_time(at)
+    if at is None:
         raise HTTPException(400, "time must be HH:MM (24h)")
     days = entry.get("days")
     if days is not None:
+        # bool is an int subclass: True/False would pass as 1/0.
         if not isinstance(days, list) or any(
-                not isinstance(d, int) or d < 0 or d > 6 for d in days):
+                isinstance(d, bool) or not isinstance(d, int) or d < 0 or d > 6
+                for d in days):
             raise HTTPException(400, "days must be a list of ints 0-6 (Mon=0)")
+        days = sorted(set(days))
 
     new = {
         "id": f"sch-{int(time.time() * 1000)}",

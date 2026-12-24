@@ -1,7 +1,8 @@
 """User-configurable settings API endpoints."""
 
+import ipaddress
 import logging
-from typing import Dict, List
+from typing import Callable, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -78,6 +79,58 @@ async def get_config() -> Dict:
     return {"config": result}
 
 
+_BOOL_VALUES = {"", "1", "0", "true", "false", "yes", "no", "on", "off"}
+
+
+def _check_bool(value: str) -> Optional[str]:
+    if value.strip().lower() not in _BOOL_VALUES:
+        return "must be true or false"
+    return None
+
+
+def _check_mode(value: str) -> Optional[str]:
+    if value.strip() not in ("", "workstation", "appliance"):
+        return "must be workstation or appliance"
+    return None
+
+
+def _check_cidrs(value: str) -> Optional[str]:
+    bad = []
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            bad.append(part)
+    return f"not a CIDR: {', '.join(bad)}" if bad else None
+
+
+# Per-key checks (#289). Without them a typo was saved as is and read as the
+# default: "ture" left LOADOUT_REQUIRE_AUTH off, an "Appliance" left the box in
+# workstation mode, a bad proxy CIDR was silently dropped (fail closed).
+VALIDATORS: Dict[str, Callable[[str], Optional[str]]] = {
+    "LOADOUT_REQUIRE_AUTH": _check_bool,
+    "KOVATI_OS_MODE": _check_mode,
+    "LOADOUT_TRUSTED_PROXIES": _check_cidrs,
+}
+
+
+def _validate_value(key: str, value: str) -> None:
+    """400 for a value the key cannot take, or for the mask itself: GET
+    /config returns MASKED for a set secret, and a client that sends the form
+    back unchanged would otherwise overwrite the secret with the mask."""
+    if value == MASKED:
+        raise HTTPException(status_code=400, detail=(
+            f"{key}: that is the masked placeholder, not a value; "
+            "send the new value, or leave the field out to keep the current one"))
+    check = VALIDATORS.get(key)
+    problem = check(value) if check else None
+    if problem:
+        raise HTTPException(status_code=400, detail=f"{key} {problem}")
+
+
 @router.patch("/config/{key}")
 async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     """Update a single user-configurable setting and apply it.
@@ -89,6 +142,7 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     """
     if key not in CONFIG_SCHEMA_MAP:
         raise HTTPException(status_code=400, detail=f"Unknown config key: {key}")
+    _validate_value(key, body.value)
 
     if "\n" in body.value or "\r" in body.value:
         raise HTTPException(status_code=400, detail="Value must be a single line")
