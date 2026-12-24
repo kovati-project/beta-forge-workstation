@@ -12,7 +12,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `node` (1000), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     ports:
       - "5678:5678"
     volumes:
@@ -99,7 +101,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=api
       - MIGRATION_ENABLED=true
@@ -145,6 +149,7 @@ services:
     networks:
       - default
       - dify-internal
+      - dify-backend
     depends_on:
       dify-init-permissions:
         condition: service_completed_successfully
@@ -178,7 +183,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=worker
       - MIGRATION_ENABLED=false
@@ -215,6 +222,7 @@ services:
     networks:
       - default
       - dify-internal
+      - dify-backend
     depends_on:
       dify-api:
         condition: service_healthy
@@ -232,7 +240,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     environment:
       - MODE=beat
       - MIGRATION_ENABLED=false
@@ -244,6 +254,9 @@ services:
       - REDIS_HOST=dify-redis
       - REDIS_PASSWORD=${DIFY_REDIS_PASSWORD:-}
       - CELERY_BROKER_URL=redis://:${DIFY_REDIS_PASSWORD:-}@dify-redis:6379/1
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-api:
         condition: service_healthy
@@ -258,7 +271,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify`, so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     # Fail closed: an empty SERVER_KEY would let any container on the shared network
     # install plugins (arbitrary code). The key cannot be `${VAR:?}` (that breaks
     # `compose config` for the whole file), so the command checks it. Same as the image's
@@ -294,6 +309,9 @@ services:
       - PLUGIN_STORAGE_TYPE=local
       - PLUGIN_STORAGE_LOCAL_ROOT=/app/storage
       - FORCE_VERIFYING_SIGNATURE=true
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-plugin-db-init:
         condition: service_completed_successfully
@@ -314,6 +332,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - default
+      - dify-backend
     depends_on:
       dify-db:
         condition: service_healthy
@@ -338,8 +359,9 @@ services:
     image: langgenius/dify-sandbox:${DIFY_SANDBOX_TAG:-0.2.15}
     container_name: dify-sandbox
     restart: unless-stopped
-    # TODO(#68): security hardening needs on-host verification (the sandbox chroots
-    # and installs seccomp filters, so cap_drop ALL is not expected to work)
+    # No no-new-privileges/cap_drop (#68): the sandbox chroots and installs its own
+    # seccomp filters per code run, which needs root capabilities. It is contained
+    # by the network instead: dify-internal only, no route out.
     entrypoint:
       - /bin/bash
       - -c
@@ -364,7 +386,9 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # The image runs as `dify` (1001), so it needs no capabilities (#68).
+    cap_drop:
+      - ALL
     depends_on:
       - dify-api
     ports:
@@ -420,6 +444,10 @@ services:
       - POSTGRES_DB=dify
     volumes:
       - dify-db-data:/var/lib/postgresql/data
+    # Backend only (#68): reached by the Dify services on dify-backend, which has
+    # no route out and is not on ai-workstation. Host tools use docker exec.
+    networks:
+      - dify-backend
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "dify", "-d", "dify"]
       # The first check runs one interval after start, and dify-api waits for it.
@@ -442,8 +470,9 @@ services:
       - CHOWN
       - SETGID
       - SETUID
-    # Password (#290): dify-redis is on the shared ai-workstation network, so without
-    # one any container there could read or rewrite Dify's queues and cache.
+    # Password (#290): dify-redis was on the shared ai-workstation network, so without
+    # one any container there could read or rewrite Dify's queues and cache. It is
+    # on dify-backend only now (#68); the password stays as a second layer.
     # DIFY_REDIS_PASSWORD comes from init-secrets.sh (--ensure-dify-keys adds it to an
     # older docker/.env; --ensure-mcp-token, run by start-all.sh and update.sh, does too). Fail closed like the
     # plugin daemon: not `${VAR:?}` (that breaks `compose config` for the whole file),
@@ -463,6 +492,10 @@ services:
       - REDISCLI_AUTH=${DIFY_REDIS_PASSWORD:-}
     volumes:
       - dify-redis-data:/data
+    # Backend only (#68): reached by the Dify services on dify-backend, which has
+    # no route out and is not on ai-workstation. Host tools use docker exec.
+    networks:
+      - dify-backend
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
@@ -677,4 +710,8 @@ networks:
     external: true
   # Dify's code sandbox: dify-api, dify-worker and dify-sandbox only, no route out.
   dify-internal:
+    internal: true
+  # Dify's database and redis (#68): dify-db and dify-redis only, plus the Dify
+  # services that use them. Nothing else on ai-workstation can reach them.
+  dify-backend:
     internal: true

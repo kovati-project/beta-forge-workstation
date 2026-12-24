@@ -225,7 +225,7 @@ async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
     label = entry["name"]
     profile = entry["profiles"][0] if entry["profiles"] else None
     argv = secrets_api._compose(entry["compose_file"], profile) \
-        + ["up", "-d", "--no-deps", "--force-recreate", label]
+        + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label), "--force-recreate", label]
     # A switch tears down the managed stacks; recreating one of their
     # services at the same time is refused, in both directions.
     with secrets_api.outside_switch(f"restarting {label}"):

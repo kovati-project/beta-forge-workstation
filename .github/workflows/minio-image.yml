@@ -46,12 +46,18 @@ jobs:
           docker compose -f docker/compose.storage.yml build minio
           docker image inspect "kovati/minio:${MINIO_RELEASE}" --format '{{.Size}} bytes, user="{{.Config.User}}", entrypoint={{.Config.Entrypoint}}'
 
-      - name: start minio (same command as compose)
+      # #68: compose runs MinIO as 10900 with no capabilities, after
+      # minio-init-permissions hands it /data/minio. Start it through compose over a
+      # root-owned /data/minio, as deploy-phase09.sh creates it.
+      - name: start minio through compose (non-root)
+        env:
+          MINIO_ROOT_PASSWORD: ${{ env.ROOT_PASSWORD }}
         run: |
-          docker run -d --name minio \
-            -e MINIO_ROOT_USER="$ROOT_USER" -e MINIO_ROOT_PASSWORD="$ROOT_PASSWORD" \
-            -p 9000:9000 -p 9001:9001 \
-            "kovati/minio:${MINIO_RELEASE}" server /data --console-address ":9001"
+          set -eux
+          sudo mkdir -p /data/minio
+          docker compose -f docker/compose.storage.yml up -d minio
+          docker logs minio-init-permissions
+          test "$(stat -c %u:%g /data/minio)" = 10900:10900
           for i in $(seq 1 60); do
             if curl -sf http://localhost:9000/minio/health/live; then
               echo "healthy after ${i}s"; exit 0
@@ -64,7 +70,8 @@ jobs:
       - name: tools and pinned versions
         run: |
           set -eux
-          docker exec minio id -u | grep -qx 0
+          docker exec minio id -u | grep -qx 10900
+          test -z "$(sudo find /data/minio ! -user 10900)"
           docker exec minio sh -c 'command -v curl'
           docker exec minio curl -f http://localhost:9000/minio/health/live
           docker exec minio minio --version | tee minio-version.txt
@@ -87,4 +94,6 @@ jobs:
 
       - name: logs on failure
         if: failure()
-        run: docker logs minio || true
+        run: |
+          docker logs minio-init-permissions || true
+          docker logs minio || true

@@ -7,6 +7,8 @@
 //   scheduled; when it becomes visible again it polls at once.
 // - `poke()` polls now (e.g. after a write, or when the interval should
 //   shorten); if a request is in flight it polls again as soon as it ends.
+//   It resolves once a poll that started after it has ended, so a caller can
+//   wait for an answer newer than its write.
 // - After `stop()` the loop schedules nothing, and `tick` can ask `active()`
 //   before it applies an answer, so a response that arrives after unmount (or
 //   after the poller was replaced) is dropped.
@@ -17,6 +19,7 @@ export function startPoll(tick, intervalMs, { doc = globalThis.document } = {}) 
   let running = false;
   let again = false;
   let timer = null;
+  let waiting = []; // poke()s not yet served by a poll that started after them
 
   const hidden = () => doc?.visibilityState === 'hidden';
   const active = () => !stopped;
@@ -42,15 +45,20 @@ export function startPoll(tick, intervalMs, { doc = globalThis.document } = {}) 
     }
     running = true;
     again = false;
+    const served = waiting;
+    waiting = [];
     try {
       await tick({ active });
     } catch {
       // A tick reports its own failures; a throw must not end the loop.
     } finally {
       running = false;
+      served.forEach((resolve) => resolve());
     }
     if (stopped) return;
-    if (again && !hidden()) {
+    // `again` is a poke() made during that poll: it is served even while the
+    // tab is hidden (someone asked for it).
+    if (again) {
       clear();
       run();
     } else {
@@ -77,17 +85,21 @@ export function startPoll(tick, intervalMs, { doc = globalThis.document } = {}) 
 
   return {
     poke() {
-      if (stopped) return;
+      if (stopped) return Promise.resolve();
+      const done = new Promise((resolve) => waiting.push(resolve));
       if (running) {
         again = true;
-        return;
+      } else {
+        clear();
+        run();
       }
-      clear();
-      run();
+      return done;
     },
     stop() {
       stopped = true;
       clear();
+      waiting.forEach((resolve) => resolve());
+      waiting = [];
       doc?.removeEventListener?.('visibilitychange', onVisibility);
     },
     active,

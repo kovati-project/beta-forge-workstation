@@ -9,7 +9,12 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Still root (#43, #68): the image only takes a UID at build time (ARG UID=0),
+    # HOME is root's /root, and Tools/Functions pip-install their requirements into
+    # the root-owned site-packages at runtime, which a non-root user cannot do. Root
+    # without capabilities can still write everything it owns (/app, the data volume).
+    cap_drop:
+      - ALL
     ports:
       - "3000:8080"
     volumes:
