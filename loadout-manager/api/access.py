@@ -46,7 +46,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -54,6 +54,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
 from .envfile import read_env
+from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
 
 logger = logging.getLogger(__name__)
@@ -167,11 +168,22 @@ _TRUE = {"1", "true", "yes", "on"}
 Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
 
+_env_cache = FileCache()
+
+
+def _env_file_values() -> Dict[str, str]:
+    """docker/.env, parsed again only when it changes. The middleware reads
+    several settings per request, static assets included (#274). Raises
+    OSError like read_env. Callers must not modify the result."""
+    path = Path(ENV_FILE)
+    return _env_cache.get([path], lambda: read_env(path))
+
+
 def _setting(key: str, default: str) -> str:
     value = os.environ.get(key)
     if value is None:
         try:
-            value = read_env(ENV_FILE).get(key)
+            value = _env_file_values().get(key)
         except OSError:
             value = None
     value = (value or "").strip().strip('"').strip("'")

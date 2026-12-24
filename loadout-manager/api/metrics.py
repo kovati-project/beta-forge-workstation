@@ -1,5 +1,6 @@
 """Metrics and monitoring API endpoints."""
 
+import asyncio
 import logging
 import math
 import time
@@ -13,7 +14,7 @@ try:
 except ImportError:
     from ..config import PROMETHEUS_URL
 from . import runtime
-from .gpu import read_gpu_telemetry
+from .gpu import cached_gpu_telemetry
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -25,12 +26,13 @@ psutil.cpu_percent(percpu=True)
 
 
 def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
-    """Read NVML via the shared reader (api/gpu.py). Returns ({gpu_index: metrics}, error).
+    """Read NVML via the shared reader (api/gpu.py), reused for a second or
+    two; blocking on a miss, so async callers use asyncio.to_thread (#274). Returns ({gpu_index: metrics}, error).
 
     error is None when the GPUs were read; otherwise the reader's error string
     and the dict is empty.
     """
-    telemetry = read_gpu_telemetry()
+    telemetry = cached_gpu_telemetry()
     gpus = {
         g["index"]: {
             "vram_used_gb":  g["vram_used_gb"],
@@ -62,7 +64,7 @@ async def get_gpu_metrics() -> Dict:
     could not, `error` says why and every GPU reports null metrics rather than
     zeros.
     """
-    gpus, error = _read_gpus()
+    gpus, error = await asyncio.to_thread(_read_gpus)
     result: Dict = {}
 
     for i in range(4):
@@ -101,7 +103,7 @@ async def get_system_metrics() -> Dict:
     except Exception:
         disk = psutil.disk_usage("/")
 
-    vram_used_gb = _nvml_gpu_vram_used_gb()
+    vram_used_gb = await asyncio.to_thread(_nvml_gpu_vram_used_gb)
 
     # No sampling window: interval=None reports usage since the last call (the
     # counters were primed at import), so the async handler never stalls the

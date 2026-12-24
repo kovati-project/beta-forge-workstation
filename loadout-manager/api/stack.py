@@ -142,45 +142,51 @@ def _store_image_digest(service: str, digest: str):
         print(f"Failed to store image digest: {e}")
 
 
+def _image_list() -> List[Dict]:
+    """Blocking body of GET /stack/images (docker SDK + the previous-image file)."""
+    try:
+        previous = _load_previous()
+    except (OSError, ValueError):
+        previous = {}
+    images = []
+    seen = set()
+    for container in docker_client.containers.list(all=True):
+        # The reference the container was started with (e.g. v0.23.0), not
+        # tags[0], which is arbitrary when one image id carries many tags (#135)
+        ref = container.attrs.get("Config", {}).get("Image") or "unknown"
+        # The image id from the container's own inspect data: container.image
+        # is one more API call per container, and raises ImageNotFound (a 500
+        # for the whole list) once the image has been pruned (#274).
+        image_id = container.attrs.get("Image")
+        key = (ref, image_id)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        try:
+            entry = runtime.find_service(container.name)
+        except Exception:
+            entry = None
+        rec = (previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
+        if entry and (entry["compose_file"], entry["name"]) in REPORT_ONLY.values():
+            rec = {}
+        images.append({
+            "service": container.name,
+            "image": ref,
+            "digest": image_id,
+            "previous_digest": rec.get("image_id"),
+        })
+    return images
+
+
 @router.get("/stack/images")
 async def list_stack_images() -> Dict:
     """List current Docker images and their digests."""
     if not docker_client:
         return {"images": []}
-    
     try:
-        images = []
-        try:
-            previous = _load_previous()
-        except (OSError, ValueError):
-            previous = {}
-        containers = docker_client.containers.list(all=True)
-        
-        seen = set()
-        for container in containers:
-            # The reference the container was started with (e.g. v0.23.0), not
-            # tags[0], which is arbitrary when one image id carries many tags (#135)
-            ref = container.attrs.get("Config", {}).get("Image") or "unknown"
-            key = (ref, container.image.id)
-            if key in seen:
-                continue
-            seen.add(key)
-
-            try:
-                entry = runtime.find_service(container.name)
-            except Exception:
-                entry = None
-            rec = (previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
-            if entry and (entry["compose_file"], entry["name"]) in REPORT_ONLY.values():
-                rec = {}
-            images.append({
-                "service": container.name,
-                "image": ref,
-                "digest": container.image.id,
-                "previous_digest": rec.get("image_id"),
-            })
-        
-        return {"images": images}
+        # One inspect per container: off the event loop (#274).
+        return {"images": await asyncio.to_thread(_image_list)}
     except Exception:
         logger.exception("Listing images failed")
         raise HTTPException(status_code=500, detail="Could not list images; see the loadout-manager log")
