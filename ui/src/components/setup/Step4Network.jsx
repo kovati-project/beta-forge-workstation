@@ -12,6 +12,32 @@ export default function Step4Network({ onComplete, onData }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
+  const [copied, setCopied] = useState(null); // null | 'ok' | 'failed'
+
+  // navigator.clipboard only exists in a secure context (HTTPS or localhost): over
+  // plain HTTP from another machine it is undefined and calling it threw.
+  const copyPubkey = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(pubkey);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = pubkey;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+        area.remove();
+        if (!ok) throw new Error('copy refused');
+      }
+      setCopied('ok');
+    } catch {
+      setCopied('failed');
+    }
+  };
+
   const handleSetup = async () => {
     setLoading(true);
     setError(null);
@@ -42,9 +68,12 @@ export default function Step4Network({ onComplete, onData }) {
           <div className="config-item">
             <h4>WireGuard Public Key</h4>
             <code>{pubkey}</code>
-            <button className="btn-small" onClick={() => navigator.clipboard.writeText(pubkey)}>
-              Copy
+            <button className="btn-small" onClick={copyPubkey}>
+              {copied === 'ok' ? 'Copied' : 'Copy'}
             </button>
+            {copied === 'failed' && (
+              <p className="detail" role="status">Could not copy here; select the key and copy it by hand.</p>
+            )}
           </div>
 
           <div className="config-item">

@@ -4,13 +4,22 @@
 
 import { errorDetail } from './apiErrors.js';
 
-// The wizard keeps its step and what the steps returned (including the plaintext secrets
-// it generated) in sessionStorage so a reload resumes. Both must be dropped when the
-// wizard is finished and when it is started over, or a re-run restores the last step
-// (step 7 marks the wizard complete again) and the secrets stay in the tab.
-export const WIZARD_STORAGE_KEYS = ['setup_step', 'setup_data'];
+// The wizard keeps its step, the steps it finished and what the steps returned in
+// sessionStorage so a reload resumes. All of it must be dropped when the wizard is
+// finished and when it is started over, or a re-run restores the last step (step 7
+// marks the wizard complete again).
+export const WIZARD_STORAGE_KEYS = ['setup_step', 'setup_data', 'setup_completed'];
 export function clearWizardState() {
   for (const key of WIZARD_STORAGE_KEYS) sessionStorage.removeItem(key);
+}
+
+// Fields of the secret-generation answer. The plaintext secrets stay in Step 3's own
+// state: they are never stored, and a tab that stored them before is cleaned on load.
+export const SECRET_FIELDS = ['secrets', 'keys', 'kept', 'file'];
+export function withoutSecrets(data) {
+  const clean = { ...(data || {}) };
+  for (const key of SECRET_FIELDS) delete clean[key];
+  return clean;
 }
 
 // A non-2xx answer ({detail} from FastAPI) is an error, not data: the wizard
@@ -51,12 +60,13 @@ export const setupAPI = {
     return res.json();
   },
 
-  async provisionStack() {
-    return fetch('/api/setup/provision', { method: 'POST' });
+  // `signal` aborts the stream when the step unmounts (Back, leaving the page).
+  async provisionStack(signal) {
+    return fetch('/api/setup/provision', { method: 'POST', signal });
   },
 
-  async validateStack() {
-    return fetch('/api/setup/validate', { method: 'POST' });
+  async validateStack(signal) {
+    return fetch('/api/setup/validate', { method: 'POST', signal });
   },
 
   async markComplete() {
@@ -67,6 +77,17 @@ export const setupAPI = {
   async getStatus() {
     const res = await fetch('/api/setup/status');
     return json(res, 'Setup status');
+  },
+
+  // What is really running, for the Complete screen (not an invented summary).
+  async getLoadoutStatus() {
+    const res = await fetch('/status');
+    return json(res, 'Reading the stack status');
+  },
+
+  async activateProfile(name) {
+    const res = await fetch(`/activate/${encodeURIComponent(name)}`, { method: 'POST' });
+    return json(res, `Starting ${name}`);
   },
 
   async deleteCompletionFlag() {
