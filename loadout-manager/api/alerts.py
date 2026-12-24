@@ -43,6 +43,12 @@ ALERT_HISTORY_PATH = Path(os.getenv(
     "ALERT_HISTORY_PATH", "/data/loadout-manager/alert-history.json"))
 HISTORY_DAYS = 7
 HISTORY_MAX = 500
+# Alertmanager re-sends a firing alert every repeat_interval (4h at most in
+# configs/prometheus/alertmanager.yml) and sends "resolved" once. A firing
+# record not refreshed for longer than this is presumed over (the resolve was
+# missed, e.g. while loadout-manager was down) and is left out of the
+# Alertmanager-down fallback of GET /alerts (#289).
+FIRING_STALE_AFTER = timedelta(hours=float(os.getenv("ALERT_FIRING_STALE_HOURS", "8")))
 
 # key ("<fingerprint>:<startsAt>") -> record. One record per alert occurrence:
 # Alertmanager re-sends a firing alert every repeat_interval, which updates the
@@ -143,8 +149,11 @@ def _prune(now: datetime) -> None:
     for key, rec in list(_history.items()):
         if rec["status"] == "resolved":
             last = _parse_ts(rec.get("resolved_at")) or _parse_ts(rec.get("last_seen"))
-            if last and last < cutoff:
-                del _history[key]
+        else:
+            # A firing record whose resolve never arrived ages out too (#289).
+            last = _parse_ts(rec.get("last_seen"))
+        if last and last < cutoff:
+            del _history[key]
     if len(_history) > HISTORY_MAX:
         oldest = sorted(_history, key=lambda k: _history[k]["last_seen"])
         for key in oldest[: len(_history) - HISTORY_MAX]:
@@ -223,6 +232,7 @@ async def _fetch_alertmanager() -> Optional[List[Dict]]:
                         "description": _describe(a.get("labels", {}), a.get("annotations", {})),
                         "instance": a.get("labels", {}).get("instance", ""),
                         "starts_at": a.get("startsAt", ""),
+                        "source": "alertmanager",
                     }
                     for a in r.json()
                 ]
@@ -238,11 +248,14 @@ async def get_alerts() -> List[Dict]:
     """Return currently firing alerts.
 
     Asks Alertmanager first; if it is unreachable, falls back to the alerts the
-    webhook last recorded as firing.
+    webhook last recorded as firing and has seen within FIRING_STALE_AFTER.
+    Each alert says where it came from: "source" is "alertmanager" (live) or
+    "history" (the fallback, which may be out of date).
     """
     live = await _fetch_alertmanager()
     if live is not None:
         return live
+    fresh_since = datetime.now(timezone.utc) - FIRING_STALE_AFTER
     return [
         {
             "name": r["name"],
@@ -251,8 +264,12 @@ async def get_alerts() -> List[Dict]:
             "description": r["description"],
             "instance": r["instance"],
             "starts_at": r["fired_at"],
+            "source": "history",
+            "last_seen": r.get("last_seen"),
         }
-        for r in history() if r["status"] == "firing"
+        for r in history()
+        if r["status"] == "firing"
+        and (_parse_ts(r.get("last_seen")) or fresh_since) >= fresh_since
     ]
 
 

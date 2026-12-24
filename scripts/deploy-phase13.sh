@@ -112,15 +112,15 @@ if [ -f "$CADDY_SRC" ]; then
     fi
 
     # Refuse to deploy a config Caddy would reject (only when the image is already local)
-    if docker image inspect caddy:2-alpine &> /dev/null; then
-        if docker run --rm -v "$CADDY_SRC:/etc/caddy/Caddyfile:ro" caddy:2-alpine             caddy validate --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
+    if docker image inspect caddy:2.11.9-alpine &> /dev/null; then
+        if docker run --rm -v "$CADDY_SRC:/etc/caddy/Caddyfile:ro" caddy:2.11.9-alpine             caddy validate --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
             echo "✓ Caddyfile.security validates"
         else
             echo "ERROR: Caddyfile.security failed 'caddy validate' — not deploying"
             exit 1
         fi
     else
-        echo "NOTE: caddy:2-alpine image not present locally — skipping Caddyfile validation"
+        echo "NOTE: caddy:2.11.9-alpine image not present locally — skipping Caddyfile validation"
     fi
 
     if [ -f "$CADDY_DEST" ] && sudo cmp -s "$CADDY_SRC" "$CADDY_DEST"; then

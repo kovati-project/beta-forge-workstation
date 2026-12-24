@@ -3,14 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { getPlatformSetup } from '../utils/settingsAPI';
 import { setupAPI, clearWizardState } from '../utils/setupAPI';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
 import './PlatformSetupSection.css';
 
 // What the confirmation says. Checked against api/setup.py: DELETE /api/setup/completion-flag
 // removes the completion marker (and the older copy of it) and writes a "reset" marker, nothing
 // else. What the wizard does once it is open is described too, because that is where the risk is.
+const RERUN_WIZARD_TITLE = 'Re-open the first-boot wizard?';
 const RERUN_WIZARD_CONFIRMATION = [
-  'Re-open the first-boot wizard?',
-  '',
   'This only deletes the setup completion marker so the wizard shows again. It does not delete or change any secret, configuration file, data or running service.',
   '',
   'The wizard itself, if you go through it:',
@@ -27,9 +27,13 @@ export function PlatformSetupSection({ isAppliance }) {
   const [loading, setLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState(null);
+  const { confirm } = useDialogs();
 
   const handleRerun = async () => {
-    if (!window.confirm(RERUN_WIZARD_CONFIRMATION)) return;
+    if (resetting) return;
+    if (!(await confirm({
+      title: RERUN_WIZARD_TITLE, message: RERUN_WIZARD_CONFIRMATION, confirmLabel: 'Re-open wizard',
+    }))) return;
     setResetting(true);
     setResetError(null);
     try {

@@ -290,6 +290,14 @@ run update.sh STUB_CHANGED="$ALL_COMPOSE docker/compose.auth.yml" STUB_CONTAINER
 check "db: exits 0"                                       rc_is 0
 check "db: no database is named on a recreating up"       no_db_recreated
 check "db: every recreating up has --no-deps"             all_no_deps
+# #290: langfuse and Dify wait for healthy databases; a running database without a
+# healthcheck (never recreated, #233) makes any `up` that handles dependencies fail.
+every_up_no_deps() {
+  local ups
+  ups=$(grep '|up|' "$STUB_COMPOSE_LOG") || return 1
+  ! grep -qv -- '--no-deps' <<<"$ups"
+}
+check "db: every up, --no-recreate included, has --no-deps" every_up_no_deps
 check "db: databases are still pulled"                    grep -Eq 'compose.storage.yml\|pull\|.* postgres' "$STUB_COMPOSE_LOG"
 check "db: authentik-redis is still applied"              up_names '^compose.auth.yml\|.*redis'
 for c in postgres qdrant dify-db authentik-postgres; do

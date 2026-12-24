@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Btn } from './Btn';
 import { getStorageList } from '../utils/trainingAPI';
 import { alpacaRowProblem } from '../utils/alpaca';
+import { errorDetail } from '../utils/apiErrors';
 import './TextLoRA1Dataset.css';
 
 const DATASET_DIR = '/data/training/text/formatted';
@@ -44,14 +45,8 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         `/api/storage/preview?path=${encodeURIComponent(path)}&n=3`
       );
       if (!response.ok) {
-        let detail = `HTTP ${response.status}`;
-        try {
-          const body = await response.json();
-          if (body && body.detail) detail = body.detail;
-        } catch {
-          // non-JSON error body; keep the status text
-        }
-        setError(`Failed to load preview: ${detail}`);
+        // A validation error's detail is an array: errorDetail makes it readable.
+        setError(`Failed to load preview: ${await errorDetail(response, `HTTP ${response.status}`)}`);
         return;
       }
       const data = await response.json();
@@ -111,12 +106,14 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
       <div className="dataset-mode-tabs">
         <button
           className={`mode-tab ${mode === 'upload' ? 'active' : ''}`}
+          aria-pressed={mode === 'upload'}
           onClick={() => setMode('upload')}
         >
           ○ Upload .jsonl file
         </button>
         <button
           className={`mode-tab ${mode === 'browse' ? 'active' : ''}`}
+          aria-pressed={mode === 'browse'}
           onClick={() => setMode('browse')}
         >
           ● Browse /data/training/text/formatted/
@@ -152,7 +149,18 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
                     className={`file-row ${selected === filePath(file) ? 'selected' : ''}`}
                     onClick={() => handleFileSelect(file)}
                   >
-                    <td>{file.name}</td>
+                    <td>
+                      {/* The row is clickable with a mouse; the button is the
+                          keyboard and screen-reader way to pick the file (#286). */}
+                      <button
+                        type="button"
+                        className="file-pick"
+                        aria-pressed={selected === filePath(file)}
+                        onClick={(e) => { e.stopPropagation(); handleFileSelect(file); }}
+                      >
+                        {file.name}
+                      </button>
+                    </td>
                     <td>{file.records?.toLocaleString() || '—'}</td>
                     <td>{file.modified || '—'}</td>
                   </tr>
@@ -163,7 +171,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         </div>
       )}
 
-      {error && <div className="error-message">{error}</div>}
+      {error && <div className="error-message" role="alert">{error}</div>}
 
       {preview.length > 0 && (
         <div className="preview-section">

@@ -71,7 +71,11 @@ function CollectionTable({ type, columns, rows, onSelect }) {
             {columns.map((c) => (
               <td key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</td>
             ))}
-            <td className="col-arrow">›</td>
+            <td className="col-arrow">
+              {/* The row is clickable with a mouse; this is the keyboard and
+                  screen-reader way in (#286). The row handles the click. */}
+              <button type="button" className="row-open" aria-label={`Open ${row.name}`}>›</button>
+            </td>
           </tr>
         ))}
       </tbody>

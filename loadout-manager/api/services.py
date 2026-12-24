@@ -302,7 +302,7 @@ def _get_uptime(container) -> int:
             container.attrs['State']['StartedAt'].replace('Z', '+00:00')
         )
         return int((datetime.now(started.tzinfo) - started).total_seconds())
-    except:
+    except (KeyError, TypeError, ValueError, AttributeError):
         return 0
 
 

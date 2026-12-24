@@ -52,10 +52,14 @@ LOOPBACK_ONLY = {
     "compose.studio.yml": {"comfyui": "8188", "invokeai": "9090", "rembg": "8190"},
     "compose.training.yml": {"kohya": "7860", "unsloth": ("8501", "8889")},
     "compose.storage.yml": {"qdrant": ("6333", "6334"), "postgres": "5432"},
-    "compose.monitoring.yml": {"prometheus": "9091", "dcgm-exporter": "9400", "node-exporter": "9100",
+    # node-exporter is not here since #290: it runs in the host network namespace
+    # (no `ports:`), see test_node_exporter_is_a_host_process below.
+    "compose.monitoring.yml": {"prometheus": "9091", "dcgm-exporter": "9400",
                                "cadvisor": "8989", "alertmanager": "9093"},
     "compose.voice.yml": {"piper-openai": "5000"},
     "compose.webui.yml": {"searxng": "8080"},
+    # #329: Caddy (dify.ai.local, Authentik) and dify-web reach it by container name
+    "compose.agentic.yml": {"dify-api": "5001"},
 }
 # Deliberately on all interfaces: LAN clients use them directly (docs/security/access-model.md).
 LAN_PORTS = {"8000", "8001", "8002", "8003", "8004", "8005", "8014", "8015", "9099"}
@@ -82,3 +86,16 @@ def test_vllm_and_whisper_ports_stay_on_the_lan():
     assert "whisper" in inf and "9099:8000" in inf["whisper"]
     assert "whisper" not in _published("compose.voice.yml")
     assert seen == LAN_PORTS
+
+
+def test_node_exporter_is_a_host_process_on_loopback_and_docker0_only():
+    """#290: node-exporter needs the host's network namespace to report the host's
+    NICs, so it has no `ports:` and its listen addresses are what keeps it off the
+    LAN (UFW is not relied on): loopback and the docker0 gateway, which is where
+    host.docker.internal (host-gateway) points for Prometheus. Never all interfaces."""
+    doc = yaml.safe_load((DOCKER / "compose.monitoring.yml").read_text(encoding="utf-8"))
+    ne = doc["services"]["node-exporter"]
+    assert ne.get("network_mode") == "host" and "ports" not in ne
+    listen = [a.split("=", 1)[1] for a in ne["command"] if a.startswith("--web.listen-address=")]
+    assert listen == ["127.0.0.1:9100", "${NODE_EXPORTER_DOCKER_GATEWAY:-172.17.0.1}:9100"]
+    assert "host.docker.internal:host-gateway" in doc["services"]["prometheus"]["extra_hosts"]

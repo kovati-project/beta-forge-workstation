@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
+import { useDialogs } from '../hooks/useDialogs';
 import { statusColor, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
@@ -208,6 +209,7 @@ function ServiceCardInner({
   const focused = searchParams.get('focus') === serviceName;
   const [expanded, setExpanded] = useState(focused);
   const [toggling, setToggling] = useState(false);
+  const { confirm } = useDialogs();
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
@@ -218,7 +220,12 @@ function ServiceCardInner({
 
   const handleToggle = async (checked) => {
     // Starting is harmless; stopping takes the service away from everyone using it.
-    if (!checked && !window.confirm(`Stop ${serviceName}? Anything using it stops working until it is started again.`)) {
+    if (!checked && !(await confirm({
+      title: `Stop ${serviceName}?`,
+      message: 'Anything using it stops working until it is started again.',
+      confirmLabel: 'Stop',
+      danger: true,
+    }))) {
       return;
     }
     setToggling(true);
