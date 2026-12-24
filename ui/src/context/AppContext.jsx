@@ -115,6 +115,8 @@ export function appReducer(state, action) {
       };
     }
     case 'SET_SYSTEM_MODE': {
+      // Dispatched on every /status poll: keep the same state when nothing changed.
+      if (state.systemMode === action.payload) return state;
       return {
         ...state,
         systemMode: action.payload,

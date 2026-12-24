@@ -152,6 +152,13 @@ For another converted model, copy one of those services in
 `docker/compose.inference.yml`: point it at the `-fp8` directory, and don't
 pass `--quantization fp8` or `--dtype bfloat16`.
 
+Or serve it from a pair slot: `vllm-pair-a` / `vllm-pair-b` run the same flags
+as `vllm-huihui-coder-fp8` with no `--quantization` (#185), so pointing the slot
+at the `-fp8` directory is enough (Models page, `POST /api/models/vllm/activate`
+or `ln -sfn <name>-fp8 /data/models/vllm/current`). Their `--served-model-name`
+assumes `current` holds the base copy and `current-b` the Coder390 copy; update
+it if you point a slot at something else.
+
 Measured 2026-11-28 (vLLM 0.23.0), both copies running at once:
 
 | Pair | `--gpu-memory-utilization` | Weights / GPU | KV cache | Max context that fits |
