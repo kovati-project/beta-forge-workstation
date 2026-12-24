@@ -52,6 +52,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - `docker compose` calls made by `POST /api/services/{name}/start|stop` have a timeout (`LOADOUT_UP_TIMEOUT`, default 300 s): a hung compose or a long image pull no longer holds the request and blocks every switch (#275).
 - A GPU service started or stopped on its own no longer shows as a loadout switch in `/status` and no longer mutes the ProfileServiceDown alert meanwhile (#275).
 - Config changes (`PATCH /api/config/{key}`), stack updates and rollbacks, service restarts and switches/stops now exclude each other: each is refused with 409 (the stack update with an error line) while the other runs, instead of recreating containers in the middle of a switch (#275).
+- A full re-run of `scripts/init-secrets.sh` over an existing `docker/.env` wrote `ALERTMANAGER_WEBHOOK_TOKEN` twice: the new value, then the old one carried over below it, so the old token stayed in effect. The key is now in the list of keys the script generates, so it is written once, with the new value (#330).
 
 ### Upgrade notes
 
