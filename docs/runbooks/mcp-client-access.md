@@ -71,10 +71,13 @@ configured by hand outside this repo now get "connection refused". The in-repo
 clients (loadout-manager `/api/mcp/servers`, Open WebUI's MCP pipe,
 `validate-phase08.sh`) already use container names plus the right token.
 
-- **Dify / OpenHands / other containers:** attach the container to the
+- **OpenHands / other containers:** attach the container to the
   `ai-workstation` network and use `http://mcp-<name>:<port>/mcp` with the
   header `Authorization: Bearer <that server's token>`. The server also checks
   the Host header, so use the container name and port, not an IP.
+- **Dify:** not possible. Dify sends its MCP tool connections through
+  `dify-ssrf-proxy`, which refuses every private address, container names
+  included (#305).
 - **An IDE or agent on a laptop:** do not publish the ports on the LAN. Add a
   compose override on the workstation that publishes loopback only, then reach
   it through an SSH tunnel:
