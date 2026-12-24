@@ -81,7 +81,7 @@ ui      3000   tcp  mgmt  Open WebUI
 ui      3001   tcp  mgmt  Grafana
 ui      3002   tcp  mgmt  Langfuse
 # ui      3003   tcp  mgmt  OpenHands
-ui      3010   tcp  mgmt  Dify Web
+# ui      3010   tcp  mgmt  Dify Web
 ui      5678   tcp  mgmt  n8n
 # ui      7860   tcp  mgmt  Kohya_ss
 ui      8081   tcp  mgmt  Label Studio
@@ -124,7 +124,8 @@ data    9000   tcp  mgmt  MinIO S3 API
 # OpenHands, Kohya, ComfyUI, Unsloth, InvokeAI, Piper, Rembg, Qdrant and Prometheus are
 # reached through Caddy (https://<name>.ai.local) or from the host itself.
 # The "# ui/api/data/mon" lines above with those names are kept only as a record.
-# Dify API (5001) too since #329: reached through Caddy at https://dify.ai.local.
+# Dify API (5001) too since #329, and Dify Web (3010) since #369: reached through
+# Caddy at https://dify.ai.local.
 # agent   5001   tcp  mgmt  Dify API
 
 # --- OFF by default: internal plumbing, no reason to expose to the LAN --------
