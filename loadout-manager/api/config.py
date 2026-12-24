@@ -92,14 +92,16 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
 
     if "\n" in body.value or "\r" in body.value:
         raise HTTPException(status_code=400, detail="Value must be a single line")
-    try:
-        set_env_values(secrets_api.ENV_FILE, {key: body.value})
-    except OSError as e:
-        logger.exception("Failed to update .env for %s", key)
-        raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
-
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
-    services = await _recreate_services(affects) if affects else []
+    # Refused (409, nothing saved) while a profile switch runs; a switch is
+    # refused while this recreates.
+    with secrets_api.outside_switch(f"a config update ({key})"):
+        try:
+            set_env_values(secrets_api.ENV_FILE, {key: body.value})
+        except OSError as e:
+            logger.exception("Failed to update .env for %s", key)
+            raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
+        services = await _recreate_services(affects) if affects else []
 
     failed = [s for s in services if s["status"] == "error"]
     if failed:

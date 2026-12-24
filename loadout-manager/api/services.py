@@ -42,6 +42,22 @@ _HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 _ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
 
 
+def _timeout_seconds(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, str(default))))
+    except ValueError:
+        logger.warning("Ignoring invalid %s; using %s", name, default)
+        return default
+
+
+# Upper bound for one `docker compose` call made from a request. A start of a
+# container that was never created runs `compose up -d`, which may pull a
+# multi-GB image; without a bound a hung compose kept the request, and the
+# slot that keeps switches out, forever. Same variable and default as the
+# switch's `up` (main.UP_TIMEOUT_S).
+COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
+
+
 def _missing_secrets(service_name: str) -> list:
     """Return list of required-but-missing secret keys for a service."""
     required = SECRETS_REQUIRED.get(service_name, [])
@@ -101,7 +117,16 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         stderr=asyncio.subprocess.STDOUT,
         env=_active_profile_env() if subcommand == "up" else None,
     )
-    stdout, _ = await proc.communicate()
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), 10)
+        except asyncio.TimeoutError:
+            pass
+        logger.error("compose %s %s timed out after %ss", subcommand, compose_file, COMPOSE_TIMEOUT_S)
+        return 124, f"timed out after {COMPOSE_TIMEOUT_S}s"
     output = stdout.decode(errors="replace") if stdout else ""
     for line in output.splitlines():
         logger.info("compose[%s]: %s", subcommand, line)
@@ -116,8 +141,11 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
 # vllm-4gpu while a pair is active OOMs and leaves state wrong. So a service
 # that uses GPUs is only touched here when it already belongs to the active
 # profile (the ModelsTab "Restart Service" button: same VRAM footprint, already
-# admitted by the gates), and then with the switch slot held so a switch cannot
-# run underneath it. Anything else is refused and pointed at /activate.
+# admitted by the gates), and then registered with main._claim_maintenance so a
+# switch cannot run underneath it. That is not the switch slot itself: a
+# single-service start is not a switch, so /status does not report
+# `switching` and the ProfileServiceDown alert is not muted meanwhile. Anything
+# else is refused and pointed at /activate.
 #
 # whisper-stt is no exception (#250): it uses GPU memory, so it is a member of
 # the loadouts that include it (profiles.yaml) and is gated like the vLLM
@@ -182,10 +210,11 @@ def _loadout_main():
         return None
 
 
-def _gpu_gate(name: str):
+def _gpu_gate(name: str, action: str):
     """Refuse (409) a GPU service outside the active profile, or while a switch
-    is running. Returns the main module when the switch slot was claimed (the
-    caller must release it with _release_gate), None for a non-GPU service."""
+    is running. Returns (main module, label) when the operation was registered
+    with main._claim_maintenance (the caller must release it with
+    _release_gate), None for a non-GPU service."""
     lm = _loadout_main()
     if lm is None:
         raise HTTPException(status_code=503, detail="Loadout state unavailable; cannot verify GPU safety")
@@ -210,14 +239,16 @@ def _gpu_gate(name: str):
             detail=(f"{name} uses GPUs and is only managed through loadouts"
                     + (f" (active profile: {active})" if active else " (no active profile)")
                     + f". {hint}."))
-    if not lm._claim_switch():
+    label = f"{action} {name}"
+    if not lm._claim_maintenance(label):
         raise HTTPException(status_code=409, detail="Profile switch in progress")
-    return lm
+    return lm, label
 
 
-def _release_gate(lm) -> None:
-    if lm is not None:
-        lm.state["switching"] = False
+def _release_gate(gate) -> None:
+    if gate is not None:
+        lm, label = gate
+        lm._release_maintenance(label)
 
 
 def _container_name(c) -> str:
@@ -374,7 +405,7 @@ async def start_service(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = _gpu_gate(name)
+    gate = _gpu_gate(name, "starting")
     try:
         return await _start(name)
     finally:
@@ -465,7 +496,7 @@ async def stop_service(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = _gpu_gate(name)
+    gate = _gpu_gate(name, "stopping")
     try:
         return await _stop(name)
     finally:

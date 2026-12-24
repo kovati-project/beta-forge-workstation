@@ -104,7 +104,11 @@ def test_ws_events_bracket_the_transition(lm):
     lm.make_active("inference-pair-b")
     lm.activate("training-unsloth")
     ev = lm.ws.events
-    assert [e["switching"] for e in ev] == [True, False]
+    # Raised in the first event, lowered only in the last; the events between
+    # report each step (#275).
+    assert [e["switching"] for e in ev] == [True] * (len(ev) - 1) + [False]
+    assert [e["phase"] for e in ev] == [None, "pulling", "stopping", "checking_vram",
+                                        "starting", None]
     # Opening event: flag raised. Closing event: flag lowered, new profile visible.
     assert ev[-1]["active_profile"] == "training-unsloth"
     assert ev[-1]["running_services"] == ["unsloth"]
@@ -251,9 +255,13 @@ def test_stop_reports_failure_if_teardown_failed(lm, how):
         lm.docker.raise_on("down", subprocess.TimeoutExpired("docker", 60))
     lm.make_active("inference-pair-b")
     r = lm.client.post("/stop")
-    assert r.status_code >= 500
+    # Accepted and run in the background (#275); the failure is reported the
+    # way a failed switch is: last_error in /status and /ws.
+    assert r.status_code == 200 and r.json()["status"] == "stopping"
     assert lm.state["active_profile"] == "inference-pair-b"
-    assert lm.state["last_error"]
+    assert lm.state["last_error"].startswith("Stop failed")
+    assert lm.client.get("/status").json()["last_error"] == lm.state["last_error"]
+    assert lm.ws.events[-1]["last_error"] == lm.state["last_error"]
     assert lm.state["switching"] is False
 
 
@@ -382,9 +390,10 @@ def test_stop_releases_the_switch_slot_even_if_stopping_fails(lm, monkeypatch):
     async def boom():
         raise RuntimeError("docker socket gone")
     monkeypatch.setattr(lm.main, "stop_all_services", boom)
-    with pytest.raises(RuntimeError):
-        lm.client.post("/stop")
+    lm.client.post("/stop")
     assert lm.state["switching"] is False
+    assert lm.state["phase"] is None
+    assert "docker socket gone" in lm.state["last_error"]
 
 
 # ── Edge cases ───────────────────────────────────────────────────────────────

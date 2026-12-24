@@ -7,6 +7,7 @@ export const AppContext = createContext();
 const initialState = {
   activeProfile: null,       // string | null
   switching: false,          // bool — drives 1s polling mode
+  phase: null,               // string | null — /status phase: step of the switch/stop in progress
   lastSwitched: null,        // epoch float
   runningServices: [],       // string[]
   lastError: null,           // string | null — /status last_error (failed switch/stop)
@@ -42,6 +43,7 @@ export function appReducer(state, action) {
       const runningServices = pick('running_services', 'runningServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
       const lastError = pick('last_error', 'lastError');
+      const phase = p.phase;
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
 
       // Track a switch this UI started: once /status reports it, it is
@@ -62,6 +64,7 @@ export function appReducer(state, action) {
         statusError: null,
         activeProfile: activeProfile !== undefined ? activeProfile : state.activeProfile,
         switching,
+        phase: phase !== undefined ? phase : state.phase,
         switchTarget,
         lastSwitched: lastSwitched !== undefined ? lastSwitched : state.lastSwitched,
         lastError: lastError !== undefined ? lastError : state.lastError,

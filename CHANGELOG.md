@@ -10,6 +10,19 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- A loadout switch that fails after the running loadout was torn down no longer leaves nothing running (#275). When the new loadout is refused by the VRAM check after teardown (memory held by something unmanaged) or its `up` fails, the loadout-manager starts the previous loadout again; `last_error` says what failed and whether the rollback worked. No rollback is attempted on top of a failed cleanup (some of the new loadout may still be up; it stays recorded as active, as before).
+- The activation VRAM check also covers GPUs that `gpu_assignment` uses outside `exclusive_gpus` (vllm-embed on GPU1 in `inference-pair-a`), so a full GPU there is refused: at `/activate` when no loadout is running, otherwise by the check after teardown, which now rolls back (#275).
+- `docker compose` calls made by `POST /api/services/{name}/start|stop` have a timeout (`LOADOUT_UP_TIMEOUT`, default 300 s): a hung compose or a long image pull no longer holds the request and blocks every switch (#275).
+- A GPU service started or stopped on its own no longer shows as a loadout switch in `/status` and no longer mutes the ProfileServiceDown alert meanwhile (#275).
+- Config changes (`PATCH /api/config/{key}`), stack updates and rollbacks, service restarts and switches/stops now exclude each other: each is refused with 409 (the stack update with an error line) while the other runs, instead of recreating containers in the middle of a switch (#275).
+
+### Changed
+
+- `POST /stop` runs in the background, like `/activate`: it answers 200 `{"status": "stopping"}` at once and broadcasts on `/ws` straight away; a stop that fails is reported in `last_error` (`/status`, `/ws`) instead of a 502. The assistant's confirmed stop works the same way. `scripts/lib/loadout-state.sh` (`loadout_stop`, used by `update-system.sh driver`) waits for the stop to finish (`LOADOUT_STOP_WAIT`, default 420 s) and still aborts on a failed stop (#275).
+- `/status` and `/ws` events carry `phase`, the step a switch or stop is on (`pulling`, `stopping`, `checking_vram`, `starting`, `cleaning_up`, `rolling_back`; null when idle), broadcast at each step; the UI banner shows it (#275).
+
 ## [0.3.0] - 2026-12-23
 
 ### Security
