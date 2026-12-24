@@ -286,6 +286,8 @@ MUTATING = [
     ("POST", "/api/models/vllm/download"),
     ("POST", "/schedule"),
     ("DELETE", "/schedule/x"),
+    ("POST", "/api/operations/backup"),
+    ("POST", "/api/operations/restart-service"),
 ]
 _USER = {"X-Authentik-Username": "alice"}
 _ADMIN = {**_USER, "X-Authentik-Groups": "authentik Admins"}
@@ -327,3 +329,4 @@ def test_requires_admin_mutating_policy(access):
     assert not access.requires_admin("GET", "/api/training/status")
     assert not access.requires_admin("GET", "/api/models/vllm/download/status")
     assert not access.requires_admin("GET", "/api/models/vllm/local")
+    assert not access.requires_admin("GET", "/api/operations/services")
