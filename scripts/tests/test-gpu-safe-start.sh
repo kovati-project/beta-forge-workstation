@@ -283,8 +283,17 @@ check "default run never POSTs /activate"                  no_post
 # Databases are never recreated (#233): pulled, only `up --no-recreate`, reported.
 DBS="postgres qdrant dify-db authentik-postgres authentik authentik-redis"
 recreating_up() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -v -- '--no-recreate'; }
+# #68: caddy, minio and qdrant wait for a one-shot <svc>-init-permissions, so they are
+# brought up WITHOUT --no-deps (compose runs the init first). Every other up keeps it.
+INIT_SVC_RE='(caddy|minio|qdrant)'
+only_init_svcs() { # stdin: compose.log up lines -> those naming only init-backed services
+    awk -F'|' -v re="^$INIT_SVC_RE\$" '{n=split($4,w," ");k=0;m=0;for(i=1;i<=n;i++)if(w[i]!~/^-/){k++;if(w[i]~re)m++}if(k>0&&k==m)print}'
+}
+other_ups() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -vxF -f <(grep '|up|' "$STUB_COMPOSE_LOG" | only_init_svcs) || true; }
+export INIT_SVC_RE
+export -f only_init_svcs
 no_db_recreated() { ! grep -Eq ' (postgres|qdrant|dify-db)( |$)' < <(recreating_up); }
-all_no_deps() { grep -q . < <(recreating_up) && ! grep -qv -- '--no-deps' < <(recreating_up); }
+all_no_deps() { grep -q . < <(recreating_up) && ! grep -qv -- '--no-deps' < <(recreating_up | grep -vxF -f <(recreating_up | only_init_svcs; echo '#none#')); }
 run update.sh STUB_CHANGED="$ALL_COMPOSE docker/compose.auth.yml" STUB_CONTAINERS="$EXISTING $DBS" \
     STUB_STATUS_JSON="$NONE" STUB_LATEST_IMAGE=sha256:new
 check "db: exits 0"                                       rc_is 0
@@ -292,8 +301,14 @@ check "db: no database is named on a recreating up"       no_db_recreated
 check "db: every recreating up has --no-deps"             all_no_deps
 # #290: langfuse and Dify wait for healthy databases; a running database without a
 # healthcheck (never recreated, #233) makes any `up` that handles dependencies fail.
-every_up_no_deps() { grep '|up|' "$STUB_COMPOSE_LOG" | grep -q . && ! grep '|up|' "$STUB_COMPOSE_LOG" | grep -qv -- '--no-deps'; }
-check "db: every up, --no-recreate included, has --no-deps" every_up_no_deps
+every_up_no_deps() { other_ups | grep -q . && ! other_ups | grep -qv -- '--no-deps'; }
+check "db: every up, --no-recreate included, has --no-deps (but caddy/minio/qdrant)" every_up_no_deps
+# #68: minio is applied without --no-deps, so compose runs minio-init-permissions
+# first; its init is never applied on its own, and qdrant (a database) is not recreated.
+minio_up_with_init() { grep -Eq 'compose.storage.yml\|up\|-d minio$' "$STUB_COMPOSE_LOG"; }
+check "db: minio is upped without --no-deps (its init runs first)" minio_up_with_init
+check "db: no init container is applied on its own"       bash -c '! grep -Eq "\|up\|.*init-permissions" "$0"' "$STUB_COMPOSE_LOG"
+check "db: minio-init-permissions is not listed as never created" bash -c '! grep -q "not started here:.*init-permissions" "$0"' "$WORK/out"
 check "db: databases are still pulled"                    grep -Eq 'compose.storage.yml\|pull\|.* postgres' "$STUB_COMPOSE_LOG"
 check "db: authentik-redis is still applied"              up_names '^compose.auth.yml\|.*redis'
 for c in postgres qdrant dify-db authentik-postgres; do
@@ -310,7 +325,9 @@ check "db: changed definition: exits 0"                   rc_is 0
 for c in postgres qdrant; do
     check "db: $c with a changed definition is reported"  out_has "Manual update needed: $c: its definition changed. Back up first"
 done
-check "db: changed definition is in the final summary"    bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "qdrant: its definition changed.*-f docker/compose.storage.yml up -d --no-deps qdrant"' "$WORK/out"
+check "db: changed definition is in the final summary"    bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "qdrant: its definition changed.*-f docker/compose.storage.yml up -d qdrant"' "$WORK/out"
+check "db: postgres keeps --no-deps in its command"       out_has 'compose.storage.yml up -d --no-deps postgres'
+check "db: qdrant's command has no --no-deps (#68: its init must run)" bash -c '! grep -q "up -d --no-deps qdrant" "$0"' "$WORK/out"
 check "db: changed definition: still not recreated"       no_db_recreated
 
 check "db: an unchanged reference carries no upgrade warning" bash -c '! grep -q "image reference changed" "$0"' "$WORK/out"

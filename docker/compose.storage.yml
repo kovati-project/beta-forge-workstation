@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
     # Non-root (#43, #68): 10900 is a dedicated UID with no host account; the image
     # still defaults to root, so this is set here and needs no rebuild. /data/minio
-    # is chowned to it by storage-init-permissions below. `docker exec minio mc ...`
+    # is chowned to it by minio-init-permissions below. `docker exec minio mc ...`
     # runs as 10900 too; mc keeps its aliases in /tmp/.mc (MC_CONFIG_DIR).
     user: "10900:10900"
     security_opt:
@@ -38,7 +38,7 @@ services:
       - MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/
     command: server /data --console-address ":9001"
     depends_on:
-      storage-init-permissions:
+      minio-init-permissions:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
@@ -50,7 +50,7 @@ services:
   qdrant:
     # The -unprivileged build of the same release (#43, #68): its files are owned by,
     # and it runs as, qdrant (1000:1000). A QDRANT_TAG override in docker/.env must
-    # name an -unprivileged tag too. The volume is chowned by storage-init-permissions.
+    # name an -unprivileged tag too. The volume is chowned by qdrant-init-permissions.
     image: qdrant/qdrant:${QDRANT_TAG:-v1.20.2-unprivileged}
     container_name: qdrant
     restart: unless-stopped
@@ -69,7 +69,7 @@ services:
       - QDRANT__SERVICE__GRPC_PORT=6334
       - QDRANT__LOG_LEVEL=INFO
     depends_on:
-      storage-init-permissions:
+      qdrant-init-permissions:
         condition: service_completed_successfully
     healthcheck:
       # The image ships neither curl nor wget; probe /healthz over bash's /dev/tcp.
@@ -165,14 +165,14 @@ services:
       timeout: 10s
       retries: 3
 
-  # One-shot (#68): hands MinIO's and Qdrant's data to their non-root users before
-  # they start: /data/minio to 10900 and the qdrant-data volume to 1000. Both ran as
-  # root before, so an existing install's files are root-owned, and deploy-phase09.sh
-  # creates /data/minio with sudo. Only chowns a tree when something in it has the
-  # wrong owner, so a fixed install costs one directory walk. Same pattern as dify-init-permissions (compose.agentic.yml).
-  storage-init-permissions:
+  # One-shot (#68): hands /data/minio to the minio user (10900) before minio starts. It ran as
+  # root before, so an existing install's files are root-owned, and deploy-phase09.sh creates /data/minio with sudo. Only chowns
+  # when something there has another owner, so a fixed install costs one directory
+  # walk. minio waits for it (depends_on), so it runs whenever minio is created or
+  # recreated, and only then. Same pattern as dify-init-permissions (compose.agentic.yml).
+  minio-init-permissions:
     image: postgres:16.16-alpine
-    container_name: storage-init-permissions
+    container_name: minio-init-permissions
     restart: "no"
     user: "0:0"
     network_mode: none
@@ -188,16 +188,176 @@ services:
       - -c
       - |
         set -e
-        fix() {
-          if find "$$1" \( ! -user "$$2" -o ! -group "$$2" \) | head -n 1 | grep -q .; then
-            echo "storage-init-permissions: chown -R $$2:$$2 $$1"
-            chown -R "$$2:$$2" "$$1"
-          fi
-        }
-        fix /minio-data 10900
-        fix /qdrant-data 1000
+        if find /minio-data \( ! -user 10900 -o ! -group 10900 \) | head -n 1 | grep -q .; then
+          echo "minio-init-permissions: chown -R 10900:10900 /minio-data"
+          chown -R 10900:10900 /minio-data
+        fi
     volumes:
       - /data/minio:/minio-data
+
+  # One-shot (#68): hands the qdrant-data volume to the qdrant user (1000) before
+  # qdrant starts. Only chowns when something there has another owner. A separate
+  # init from MinIO's on purpose: Qdrant is report-only (#233), so a root Qdrant from
+  # before this change keeps running until someone recreates it, and its volume must
+  # not change owner under it. qdrant waits for this (depends_on), so it runs when
+  # qdrant itself is created or recreated, right before the non-root Qdrant starts.
+  # Recreate qdrant WITHOUT --no-deps, or this does not run.
+  qdrant-init-permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      # The image ships neither curl nor wget; probe /healthz over bash's /dev/tcp.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ── Postgres: shared relational store (Langfuse, n8n, Dify) ────────────────
+  postgres:
+    image: postgres:16.16-alpine
+    container_name: postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # entrypoint chowns PGDATA as root (DAC_OVERRIDE to traverse an existing
+    # 0700 data dir, FOWNER for its chmods), then drops to postgres via su-exec
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../configs/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    environment:
+      - POSTGRES_USER=admin
+      - POSTGRES_PASSWORD=${POSTGRES_ADMIN_PASSWORD}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "admin", "-d", "postgres"]
+      # The first check runs one interval after start, and langfuse waits for it.
+      interval: 10s
+      timeout: 10s
+      retries: 3
+      # crash recovery after an unclean stop can be slow; failures meanwhile do not count
+      start_period: 120s
+
+  # ── Langfuse: prompt versioning and eval tracking ────────────────────────
+  langfuse:
+    image: langfuse/langfuse:2.95.11
+    container_name: langfuse
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "3002:3000"
+    environment:
+      - DATABASE_URL=postgresql://langfuse:${LANGFUSE_DB_PASSWORD}@postgres:5432/langfuse
+      - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET}
+      # Required by langfuse:2 and used for the fast hash of API secret keys. No default.
+      # The interpolation stays non-fatal on purpose: compose evaluates it for the WHOLE file
+      # (shared postgres, minio, qdrant too), so a missing value must not break those. The
+      # check is in this service's command below. Fix: --ensure-langfuse-salt (never rotates).
+      - SALT=${LANGFUSE_SALT:-}
+      # Must be the URL the *browser* uses to reach Langfuse (NextAuth builds
+      # sign-in callback URLs from it). Langfuse cannot run under a path prefix
+      # (Next.js basePath is compile-time), so Caddy serves it on its own host,
+      # https://langfuse.ai.local (see docs/runbooks/caddy-subpaths.md). Sign-in on
+      # the published port 3002 redirects there; to use that port instead (no Caddy),
+      # set LANGFUSE_URL=http://<WORKSTATION_HOST>:3002 in docker/.env.
+      - NEXTAUTH_URL=${LANGFUSE_URL:-https://langfuse.ai.local}
+      - LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES=true
+    # Refuse to start with a clear message when the salt is empty; only this service is
+    # affected. (langfuse:2 itself rejects an empty SALT too, with "A strong Salt is
+    # required", but at the first import of its env module, not necessarily at start.)
+    # The image's entrypoint (migrations, then exec of this command) is unchanged; the node
+    # line is the image's own default command. The restart policy retries with growing
+    # delays until the salt exists.
+    command:
+      - sh
+      - -c
+      - |
+        if [ -z "$$SALT" ]; then
+          echo "ERROR: SALT is empty (LANGFUSE_SALT is not set in docker/.env); refusing to start Langfuse." >&2
+          echo "Run: bash scripts/init-secrets.sh --ensure-langfuse-salt  (it never replaces an existing value)" >&2
+          exit 1
+        fi
+        exec node ./web/server.js --keepAliveTimeout 110000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # One-shot (#68): hands /data/minio to the minio user (10900) before minio starts. It ran as
+  # root before, so an existing install's files are root-owned, and deploy-phase09.sh creates /data/minio with sudo. Only chowns
+  # when something there has another owner, so a fixed install costs one directory
+  # walk. minio waits for it (depends_on), so it runs whenever minio is created or
+  # recreated, and only then. Same pattern as dify-init-permissions (compose.agentic.yml).
+  minio-init-permissions:
+    image: postgres:16.16-alpine
+    container_name: minio-init-permissions
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        if find /minio-data \( ! -user 10900 -o ! -group 10900 \) | head -n 1 | grep -q .; then
+          echo "minio-init-permissions: chown -R 10900:10900 /minio-data"
+          chown -R 10900:10900 /minio-data
+        fi
+    volumes:
+      - /data/minio:/minio-data
+
+  # One-shot (#68): hands the qdrant-data volume to the qdrant user (1000) before qdrant starts. It ran as
+  # root before, so an existing install's files are root-owned (it is a separate init from MinIO's on purpose: Qdrant is report-only, #233,
+  # so its data must change owner only when the -unprivileged Qdrant replaces the old
+  # root one, never under a still-running root Qdrant). Only chowns
+  # when something there has another owner, so a fixed install costs one directory
+  # walk. qdrant waits for it (depends_on), so it runs whenever qdrant is created or
+  # recreated, and only then. Same pattern as dify-init-permissions (compose.agentic.yml).
+  qdrant-init-permissions:
+    image: postgres:16.16-alpine
+    container_name: qdrant-init-permissions
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        if find /qdrant-data \( ! -user 1000 -o ! -group 1000 \) | head -n 1 | grep -q .; then
+          echo "qdrant-init-permissions: chown -R 1000:1000 /qdrant-data"
+          chown -R 1000:1000 /qdrant-data
+        fi
+    volumes:
       - qdrant-data:/qdrant-data
 
 volumes:

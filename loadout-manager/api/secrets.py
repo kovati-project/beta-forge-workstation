@@ -22,6 +22,7 @@ try:
     from config import MANAGED_SECRETS
 except ImportError:
     from ..config import MANAGED_SECRETS
+from . import compose_deps
 from .envfile import read_env, set_env_values
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,12 @@ async def _set_role_password(container: str, user: str, db: str, role: str, valu
     return rc, _redact_psql(out, value)
 
 
+def deps_flag(compose_file: str, service: str) -> List[str]:
+    """``--no-deps`` for `up`, except for a service that only waits for one-shot init
+    containers (Caddy, MinIO, Qdrant: #68), which must run first. compose_deps.py."""
+    return compose_deps.deps_flag(COMPOSE_DIR, compose_file, service)
+
+
 def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
     """`docker compose` prefix for one compose file. ``profile`` is for services
     that sit behind a compose profile (config.SERVICE_PROFILES)."""
@@ -126,7 +133,8 @@ async def _recreate_if_running(compose_file: str, service: str,
                 "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
         return {"service": service, "status": "not running"}
-    rc, out = await _run(_compose(compose_file, profile) + ["up", "-d", "--no-deps", "--force-recreate", service],
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())
     if rc == 124:
         logger.error("recreate %s: %s", service, out[-500:])

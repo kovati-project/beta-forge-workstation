@@ -24,6 +24,8 @@ except ImportError:
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                           BATCH_SERVICES, SECRETS_REQUIRED)
 
+from .compose_deps import deps_flag  # noqa: E402
+
 router = APIRouter()
 
 # Compose files are mounted at /compose inside the container (docker/ dir).
@@ -478,7 +480,9 @@ async def _start(name: str) -> Dict:
         raise HTTPException(status_code=400, detail=f"No compose file for {name}")
     svc = _compose_service(name)
     profile = SERVICE_PROFILES.get(name)
-    rc, output = await _compose(compose_file, "up", "-d", "--no-deps", svc, profile=profile)
+    # --no-deps, except for a service that waits for a one-shot init container (#68)
+    deps = deps_flag(_COMPOSE_DIR, compose_file, svc)
+    rc, output = await _compose(compose_file, "up", "-d", *deps, svc, profile=profile)
 
     # Recover from "container name already in use" — orphan from a prior failed attempt
     if rc != 0 and "container name" in output and "already in use" in output:
@@ -489,7 +493,7 @@ async def _start(name: str) -> Dict:
             if orphan.status != "running":
                 await asyncio.to_thread(orphan.remove, force=True)
                 logger.warning("Removed orphan container %s, retrying compose up", docker_name)
-                rc, output = await _compose(compose_file, "up", "-d", "--no-deps", svc, profile=profile)
+                rc, output = await _compose(compose_file, "up", "-d", *deps, svc, profile=profile)
         except docker.errors.NotFound:
             pass
 
