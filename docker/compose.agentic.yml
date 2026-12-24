@@ -411,7 +411,10 @@ services:
   # says what it refuses and why. On ai-workstation (its way out, and how the plugin
   # daemon would reach it) and dify-internal (how dify-sandbox reaches it); dify-api
   # and dify-worker are on both. Not published on the host. The image runs squid as
-  # a non-root user, so it needs no capabilities; the root filesystem is read-only.
+  # a non-root user (584792) from the start, so squid never switches users and needs
+  # no capabilities. The root filesystem stays writable: the image's supervisor
+  # (pebble) keeps its state in /var/lib/pebble/default next to the service
+  # definition it starts squid from, so neither read_only nor a tmpfs there works.
   # Pinned by digest: the ubuntu/squid tags are rebuilt in place.
   dify-ssrf-proxy:
     image: ubuntu/squid:${DIFY_SSRF_PROXY_TAG:-7.2-26.04@sha256:ce85cbfd7261f87b3679b2972e65e275cbf32676219b3bd01ba4039f1fb6fd44}
@@ -421,12 +424,6 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    read_only: true
-    tmpfs:
-      - /run:size=8m
-      - /tmp:size=16m
-      - /var/log/squid:size=16m
-      - /var/spool/squid:size=16m
     volumes:
       - ../configs/dify/ssrf-proxy/squid.conf:/etc/squid/squid.conf:ro
     networks:

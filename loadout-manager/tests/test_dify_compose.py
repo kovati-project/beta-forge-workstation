@@ -272,7 +272,8 @@ def test_ssrf_proxy_service_is_pinned_unpublished_and_unprivileged():
     assert "ports" not in svc and "expose" not in svc
     assert svc["cap_drop"] == ["ALL"] and "cap_add" not in svc
     assert "no-new-privileges:true" in svc["security_opt"]
-    assert svc["read_only"] is True
+    # not read-only: the image's pebble supervisor writes /var/lib/pebble/default
+    assert "read_only" not in svc and "tmpfs" not in svc
     assert "user" not in svc  # the image's non-root user
     assert svc["volumes"] == ["../configs/dify/ssrf-proxy/squid.conf:/etc/squid/squid.conf:ro"]
     assert set(svc["networks"]) == {"default", "dify-internal"}
