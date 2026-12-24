@@ -49,6 +49,21 @@
   border-color: var(--red);
 }
 
+.status-badge.unavailable {
+  background: rgba(255, 193, 7, 0.1);
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.voice-unavailable {
+  padding: 0.75rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--amber);
+  border-radius: 4px;
+  background: rgba(255, 193, 7, 0.08);
+  font-size: 0.85rem;
+}
+
 /* Error Message */
 .voice-error {
   padding: 0.75rem;

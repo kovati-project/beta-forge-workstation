@@ -1,0 +1,137 @@
+// Stateful mock of the loadout assistant's saved configs (main.py /api/assistant/*).
+// The state lives in the mock API instance (`store`), so one test or screenshot
+// run sees its own creates, edits and activations, and nothing leaks between runs.
+// Like the backend, it never returns an API key: `api_key_set` only.
+
+import { isHosted } from '../../src/utils/assistantProviders.js';
+
+const fail = (status, detail) => ({ __reply: true, status, body: { detail } });
+
+const MANAGED = ['axolotl', 'comfyui', 'vllm-4gpu', 'vllm-embed', 'vllm-pair-a'];
+const NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+const REGION = /^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$/;
+const COMMON = ['provider', 'model', 'api_key', 'runs_on', 'timeout_s'];
+const FIELDS = { openai: ['base_url'], anthropic: ['base_url'], bedrock: ['region', 'auth'] };
+
+const defaults = (provider) => ({
+  provider, model: '', api_key: '', runs_on: 'auto', timeout_s: 120,
+  ...(provider === 'openai' ? { base_url: 'http://vllm-4gpu:8000/v1' } : {}),
+  ...(provider === 'anthropic' ? { base_url: 'https://api.anthropic.com' } : {}),
+  ...(provider === 'bedrock' ? { region: '', auth: 'aws' } : {}),
+});
+
+// What the real API holds after the first install plus two hosted configs.
+function init() {
+  return {
+    active: 'default',
+    configs: {
+      default: { ...defaults('openai'), model: 'qwen3.8-27b' },
+      claude: { ...defaults('anthropic'), model: 'claude-sonnet-5-5', api_key: 'sk-ant-mock' },
+      bedrock: { ...defaults('bedrock'), region: 'us-east-1', auth: 'api_key', api_key: 'mock-bedrock-key',
+        model: 'us.anthropic.claude-sonnet-5-5-v1:0' },
+    },
+  };
+}
+
+const store = (s) => (s.assistant ??= init());
+
+const endpoint = (c) => (c.provider === 'bedrock' ? (c.region ? `bedrock-runtime.${c.region}.amazonaws.com` : '') : c.base_url);
+
+const publicConfig = (name, c) => {
+  const { api_key: key, ...rest } = c;
+  return { name, ...rest, api_key_set: !!key, hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c) };
+};
+
+function self(c) {
+  if (isHosted(c.provider, c.base_url)) return { service: null, reason: `${c.provider} is a hosted provider, not a managed service` };
+  const m = /\/\/(vllm-[a-z0-9-]+)[:/]/.exec(c.base_url);
+  return m ? { service: m[1], reason: `${m[1]} is the managed container ${m[1]}` } : { service: null, reason: 'not a managed service' };
+}
+
+const REFUSAL = (svc) => `Refused: the assistant is served by '${svc}' (compose.inference.yml). Every loadout switch or stop takes down all managed stacks, which would stop the assistant itself.`;
+
+export function state(s, name) {
+  const st = store(s);
+  const n = name || st.active;
+  const c = st.configs[n];
+  const me = self(c);
+  return {
+    ...publicConfig(n, c), self: me, can_switch: !me.service, switch_refusal: me.service ? REFUSAL(me.service) : null,
+    managed_services: MANAGED, providers: ['openai', 'anthropic', 'bedrock'],
+    configs: Object.entries(st.configs).sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([k, v]) => ({ ...publicConfig(k, v), active: k === st.active })),
+  };
+}
+
+const endpointId = (c) => (c.provider === 'bedrock' ? ['bedrock', c.region, c.auth] : [c.provider, c.base_url]).join('|');
+
+// Same rules as api/assistant.py _merge, trimmed to what the UI can get wrong.
+function merge(base, update) {
+  const provider = update.provider ?? base.provider;
+  if (!FIELDS[provider]) return { error: 'provider must be one of openai, anthropic, bedrock' };
+  const c = provider === base.provider ? { ...base } : { ...defaults(provider), runs_on: base.runs_on, timeout_s: base.timeout_s };
+  const unknown = Object.keys(update).filter((k) => !COMMON.includes(k) && !FIELDS[provider].includes(k));
+  if (unknown.length) return { error: `unknown setting(s) ${JSON.stringify(unknown)} for provider '${provider}'` };
+  c.provider = provider;
+  for (const k of [...COMMON, ...FIELDS[provider]]) {
+    if (k in update && update[k] !== null) c[k] = typeof update[k] === 'string' ? update[k].trim() : update[k];
+  }
+  if (provider === 'bedrock') {
+    if (!REGION.test(c.region || '')) return { error: 'region must be an AWS region name such as us-east-1 or eu-central-1' };
+    if (c.auth === 'aws') c.api_key = '';
+  }
+  if (endpointId(c) !== endpointId(base) && (update.api_key ?? null) === null) c.api_key = '';
+  return { cfg: c };
+}
+
+export function create(s, body) {
+  const st = store(s);
+  const { name, activate, ...rest } = body || {};
+  if (typeof name !== 'string' || !NAME.test(name)) return fail(422, 'name must be 1-40 characters: lowercase letters, digits, \'.\', \'_\' or \'-\', starting with a letter or digit');
+  if (st.configs[name]) return fail(409, `A config named '${name}' already exists`);
+  const { cfg, error } = merge(defaults('openai'), rest);
+  if (error) return fail(422, error);
+  st.configs[name] = cfg;
+  if (activate) st.active = name;
+  return state(s);
+}
+
+export function update(s, name, body) {
+  const st = store(s);
+  if (!st.configs[name]) return fail(404, `No saved config named '${name}'`);
+  const { cfg, error } = merge(st.configs[name], body || {});
+  if (error) return fail(422, error);
+  st.configs[name] = cfg;
+  return state(s);
+}
+
+export function remove(s, name) {
+  const st = store(s);
+  if (!st.configs[name]) return fail(404, `No saved config named '${name}'`);
+  if (name === st.active) return fail(409, `'${name}' is the active config; activate another one first`);
+  delete st.configs[name];
+  return state(s);
+}
+
+export function activate(s, name) {
+  const st = store(s);
+  if (!st.configs[name]) return fail(404, `No saved config named '${name}'`);
+  st.active = name;
+  return state(s);
+}
+
+// Test: the saved config with the form's fields laid over it; nothing is saved.
+export function test(s, name, body) {
+  const st = store(s);
+  const n = name || st.active;
+  if (!st.configs[n]) return fail(404, `No saved config named '${n}'`);
+  const { cfg, error } = merge(st.configs[n], body || {});
+  if (error) return fail(422, error);
+  const shown = { provider: cfg.provider, endpoint: endpoint(cfg), base_url: cfg.base_url ?? null };
+  if (cfg.provider === 'bedrock') {
+    if (!cfg.model) return { ok: false, ...shown, error: 'Enter a model or inference profile ID to test Bedrock: the test sends one short message to it' };
+    return { ok: true, ...shown, models: [cfg.model] };
+  }
+  if (cfg.provider === 'anthropic') return { ok: true, ...shown, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] };
+  return { ok: true, ...shown, models: ['qwen3.8-27b'] };
+}

@@ -73,11 +73,14 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * `DELETE /api/vectors/collections/{name}` (drops a Qdrant collection and its points),
 * `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
   today, gated before they are wired to Authentik),
-* every write under `/loadouts` (custom loadouts) and `/api/assistant` (backend
-  URL and key, probing URLs, and chat, whose tools edit loadouts without a
-  confirmation step).
+* every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
+  configs and their keys, activating a config, probing URLs, and chat, whose
+  tools edit loadouts without a confirmation step),
+* (#216) `POST /activate/{profile}`, `POST /stop`, `POST /api/services/{name}/start|stop`
+  and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
+  stopping a service and triggering a backup.
 
-(`POST /api/backup/run` and the read-only backup/stack/setup GETs stay ordinary.)
+(The read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
@@ -86,14 +89,14 @@ authentication for every `/api/setup` path there.
 * An Authentik user is admin when `X-Authentik-Groups` (group names joined with
   `|`) contains `LOADOUT_ADMIN_GROUP`, default `authentik Admins`, Authentik's
   built-in administrators group. Match is exact.
-* Other signed-in users keep everything else (switching profiles, reading
+* Other signed-in users keep everything else (reading
   storage, ...) and get 403 on the routes above.
 
 `/api/keys*` and `/api/config*` are in the admin set because a non-admin who
 could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
 otherwise escalate.
 
-### Assistant backend URL (`/api/assistant/test`, `PUT /api/assistant/config`)
+### Assistant backend URL (`/api/assistant/test`, `PUT /api/assistant/config`, `/api/assistant/configs`)
 
 `POST /api/assistant/test` sends one `GET <base_url>/models` from inside the
 loadout-manager container and returns the status or the error text. With
@@ -113,7 +116,15 @@ and a URL the test refuses cannot be saved either:
   stay allowed: a model server is normally on this machine (`localhost`,
   `host.docker.internal`, a managed container) or the LAN;
 * redirects are not followed;
-* the stored API key is only sent to the stored URL (#140).
+* the stored API key is only sent to the endpoint it was saved for (#140): a
+  changed base URL, region, provider or Bedrock authentication drops it unless
+  the same request brings a new one, and a test of an edited form uses the stored
+  key only while the endpoint is unchanged;
+* the same rules apply to every saved config (`/api/assistant/configs*`) and to
+  the Anthropic provider's base URL, which must also be `https` unless the host
+  is local, on the LAN or a single-label container name (the key travels in the
+  request). The Bedrock endpoint is never a URL: it is derived from a region that
+  matches `^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$` as `bedrock-runtime.<region>.amazonaws.com`.
 
 What this does not do: it is not an allowlist, so with enforcement off the probe
 can still tell whether a LAN host/port answers (open vs refused vs timeout).

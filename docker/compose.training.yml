@@ -16,7 +16,7 @@ services:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
     ports:
-      - "7860:7860"
+      - "127.0.0.1:7860:7860"
     volumes:
       - /data/datasets/images:/dataset
       - /data/models/comfyui/loras:/output/loras
@@ -92,8 +92,8 @@ services:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
     ports:
-      - "8501:8000"   # Unsloth Studio (host port unchanged from before #95)
-      - "8889:8888"   # JupyterLab
+      - "127.0.0.1:8501:8000"   # Unsloth Studio (host port unchanged from before #95)
+      - "127.0.0.1:8889:8888"   # JupyterLab
     volumes:
       - /data/unsloth/workspace:/workspace
       - /data/unsloth/studio:/opt/unsloth-studio

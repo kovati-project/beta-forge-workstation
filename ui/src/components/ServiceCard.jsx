@@ -286,9 +286,11 @@ function ServiceCardInner({
           {getStatusLabel(service.status)}
         </Tag>
 
-        <Btn variant="gray" size="sm" onClick={handleOpen}>
-          Open ↗
-        </Btn>
+        {getServiceUrl(serviceName) && (
+          <Btn variant="gray" size="sm" onClick={handleOpen}>
+            Open ↗
+          </Btn>
+        )}
 
         {isAlwaysOn ? (
           <span
