@@ -94,6 +94,16 @@ def test_status_true_when_configured_by_scripts(api, monkeypatch):
     assert r["complete"] is True and r["source"] == "derived"
 
 
+def test_missing_per_server_mcp_tokens_do_not_reopen_the_wizard(api, monkeypatch):
+    """#215: a host set up before them still works (the servers use MCP_AUTH_TOKEN)."""
+    from config import GENERATED_SECRETS, OPTIONAL_SECRETS
+    _script_configured(api, monkeypatch)
+    api.env_file.write_text("".join(f"{k}=v-{k}\n" for k in GENERATED_SECRETS if k not in OPTIONAL_SECRETS))
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "derived"
+    assert "✓ Secrets" in api.client.post("/api/setup/validate").text
+
+
 def test_status_false_with_secrets_but_no_profile(api, monkeypatch):
     _script_configured(api, monkeypatch, profile=False)
     assert api.client.get("/api/setup/status").json()["complete"] is False
@@ -247,6 +257,7 @@ def test_every_recommendation_is_a_real_profile(api, lm):
 def test_generate_secrets_writes_strong_unique_values(api):
     body = api.client.post("/api/setup/generate-secrets").json()
     env = _env(api)
+    assert env.pop("MCP_ACCEPT_LEGACY_TOKEN") == "0"
     assert set(body["keys"]) == set(env)
     assert len(set(env.values())) == len(env)
     assert all(re.fullmatch(r"[A-Za-z0-9_-]{43}", v) for v in env.values())
@@ -311,6 +322,27 @@ def test_generate_secrets_fills_empty_values(api):
     assert "LANGFUSE_DB_PASSWORD" in body["keys"]
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", _env(api)["LANGFUSE_DB_PASSWORD"])
     assert api.env_file.read_text().count("LANGFUSE_DB_PASSWORD=") == 1
+
+
+@pytest.mark.parametrize("before, after", [
+    # No MCP token yet: a fresh install, so the shared token is switched off.
+    (None, "0"),
+    ("GHCR_USER=octocat\n", "0"),
+    ("MCP_AUTH_TOKEN=\nMCP_ACCEPT_LEGACY_TOKEN=\n", "0"),
+    # An explicit value is never changed.
+    ("MCP_ACCEPT_LEGACY_TOKEN=1\n", "1"),
+    ("MCP_ACCEPT_LEGACY_TOKEN=0\n", "0"),
+    # A client may hold an existing token: an upgraded host keeps accepting it.
+    ("MCP_AUTH_TOKEN=shared-old\n", None),
+    ("MCP_FETCH_TOKEN=fetch-old\n", None),
+])
+def test_generate_secrets_legacy_mcp_token_flag(api, before, after):
+    if before is not None:
+        api.env_file.write_text(before)
+    body = api.client.post("/api/setup/generate-secrets").json()
+    assert _env(api).get("MCP_ACCEPT_LEGACY_TOKEN") == after
+    assert "MCP_ACCEPT_LEGACY_TOKEN" not in body["secrets"]
+    assert api.env_file.read_text().count("MCP_ACCEPT_LEGACY_TOKEN=") == (after is not None)
 
 
 # ── formerly defects (SET-4..SET-8) ─────────────────────────────────────────

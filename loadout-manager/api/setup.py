@@ -16,9 +16,9 @@ from fastapi.responses import StreamingResponse
 import asyncio
 
 try:
-    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS
+    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS
 except ImportError:
-    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS
+    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS
 from .envfile import read_env, set_env_values
 from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
@@ -42,6 +42,11 @@ LEGACY_SETUP_COMPLETE_FLAG = DATA_DIR / ".kovati-setup-complete"
 SETUP_RESET_FLAG = DATA_DIR / "loadout-manager" / ".kovati-setup-reset"
 # The loadout manager's persisted state (main.py STATE_PATH, same env var).
 STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/state.json"))
+
+
+def _missing_secrets(env: Dict[str, str]) -> List[str]:
+    """Generated secrets a working host has to have and docker/.env lacks."""
+    return [k for k in GENERATED_SECRETS if k not in OPTIONAL_SECRETS and not env.get(k)]
 
 
 def _read_cpu_model() -> str:
@@ -189,6 +194,11 @@ async def recommend_profile(hardware: Dict) -> Dict:
     }
 
 
+# The shared MCP token and the per-server ones (#215).
+_MCP_TOKENS = ("MCP_AUTH_TOKEN", "MCP_FILESYSTEM_TOKEN", "MCP_BROWSER_TOKEN",
+               "MCP_CODE_EXEC_TOKEN", "MCP_FETCH_TOKEN")
+
+
 @router.post("/setup/generate-secrets")
 async def generate_secrets() -> Dict:
     """Generate every platform secret that docker/.env does not have yet.
@@ -197,13 +207,20 @@ async def generate_secrets() -> Dict:
     (a running stack's databases keep their passwords), and every other entry
     in the file is kept. Only the newly generated values are returned, once,
     so the wizard can show or download them.
+
+    When there was no MCP token at all, no client can be holding the shared
+    one, so MCP_ACCEPT_LEGACY_TOKEN=0 is written too, as init-secrets.sh does
+    on a fresh install. A value already set is never changed.
     """
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         existing = read_env(ENV_FILE)
         new = {k: pysecrets.token_urlsafe(32) for k in GENERATED_SECRETS if not existing.get(k)}
         if new:
-            set_env_values(ENV_FILE, new)
+            writes = dict(new)
+            if all(k in new for k in _MCP_TOKENS) and not existing.get("MCP_ACCEPT_LEGACY_TOKEN"):
+                writes["MCP_ACCEPT_LEGACY_TOKEN"] = "0"
+            set_env_values(ENV_FILE, writes)
         return {
             "keys": list(new),
             "secrets": new,
@@ -523,7 +540,7 @@ async def validate_stack():
         passed = total = 0
         yield _sse("Checking secrets...")
         env = read_env(ENV_FILE)
-        missing = [k for k in GENERATED_SECRETS if not env.get(k)]
+        missing = _missing_secrets(env)
         total += 1
         if missing:
             yield _sse(f"✗ Secrets: {len(missing)} not set (run Generate secrets)")
@@ -590,7 +607,7 @@ def _setup_state() -> tuple:
         env = read_env(ENV_FILE)
     except OSError:
         return False, "none"
-    if all(env.get(k) for k in GENERATED_SECRETS) and _has_profile_state():
+    if not _missing_secrets(env) and _has_profile_state():
         return True, "derived"
     return False, "none"
 

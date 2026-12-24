@@ -58,11 +58,12 @@ LAN client -> workstation:<published port> -> service     (no gate)
   is off until `LOADOUT_REQUIRE_AUTH=true`), vLLM `:8000-8005` and `:8014-8015`
   (no `--api-key`) and Whisper `:9099`. (Qdrant, Prometheus, Alertmanager and the
   exporters were such services until #213 bound them to loopback.)
-- The four MCP servers do have their own check: a bearer token
-  (`MCP_AUTH_TOKEN`, 401 without it), and they are reachable only over the
+- The four MCP servers do have their own check: a bearer token each
+  (`MCP_<SERVER>_TOKEN`, 401 without it), and they are reachable only over the
   `ai-workstation` Docker network by container name
-  ([../runbooks/mcp-client-access.md](../runbooks/mcp-client-access.md)). One
-  token covers all four.
+  ([../runbooks/mcp-client-access.md](../runbooks/mcp-client-access.md)). On a
+  host upgraded from the single token, the shared `MCP_AUTH_TOKEN` also opens all
+  four until `MCP_ACCEPT_LEGACY_TOKEN=0` (#215).
 - Caddy fronts a subset (see `configs/caddy/Caddyfile.security`). For those
   services the direct port is a bypass of forward-auth, which is why the
   `--check` report lists them as exposures.
