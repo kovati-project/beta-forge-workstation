@@ -1,5 +1,6 @@
+# The runtime lock (exact pins, see requirements.txt) plus the test tools.
 -r requirements.txt
-pytest>=8.0
+pytest==9.2.0
 httpx>=0.27
 # anyio's pytest plugin (used for the async concurrency tests) ships with
 # starlette/fastapi's dependency tree; listed so the requirement is explicit.
