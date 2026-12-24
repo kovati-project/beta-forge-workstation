@@ -10,6 +10,14 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Security
+
+- `mcp-fetch` and `mcp-browser` only connect to public internet addresses (#272). They sit on `ai-workstation`, and a prompt-injected page could steer the model to internal services (`openhands`, which holds the Docker socket, `loadout-manager`, Qdrant, Grafana, n8n) or the LAN; the bearer token does not help there, because the caller is the model. The fetch server's venv now loads `docker/mcp/fetch/egress_guard.py`, which refuses every TCP connection to a private, loopback, link-local (cloud metadata), CGNAT, multicast or reserved address at connect time, so redirect hops and DNS rebinding are covered. Chromium in `mcp-browser` is forced through `docker/mcp/browser/egress-proxy.mjs`, a forward proxy inside the container that applies the same policy to page loads, fetch/XHR, redirects, https and WebSockets (`--proxy-server`/`--proxy-bypass` are appended after the compose options; Playwright's `--blocked-origins` is not a security boundary and was not used). Container names resolve to private addresses, so they are refused too. Pages on the LAN or in other containers can no longer be fetched or browsed; there is no allow-list. WebRTC in the browser is not covered; network isolation stays with #68. See `docs/runbooks/mcp-client-access.md`.
+
+### Upgrade notes
+
+- The images are retagged `kovati/mcp-fetch:2026.10.28-egress` and `kovati/mcp-browser:v0.0.83-egress`, so `docker compose -f docker/compose.agentic.yml up -d mcp-fetch mcp-browser` builds them (no `--build` needed); the old `-auth` images can be removed afterwards.
+
 ## [0.3.0] - 2026-12-23
 
 ### Security

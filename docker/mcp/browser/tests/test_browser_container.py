@@ -112,3 +112,46 @@ def test_playwright_host_check_still_applies_behind_the_proxy():
     with pytest.raises(urllib.error.HTTPError) as err:
         urllib.request.urlopen(req, timeout=30)
     assert err.value.code == 403
+
+
+# ── egress (#272): Chromium only reaches public addresses ──────────────────
+# mcp-filesystem is up on the same network in CI; without the filter the
+# browser would get its 401 JSON (and the loopback URLs the proxy's own 401).
+
+def _navigate(url):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(URL, headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                nav = await s.call_tool("browser_navigate", {"url": url})
+                return "\n".join(getattr(c, "text", "") for c in nav.content), nav.isError
+
+    return asyncio.run(asyncio.wait_for(go(), 120))
+
+
+@pytest.mark.parametrize("url", [
+    "http://mcp-filesystem:3100/mcp",          # another container, by name
+    "http://127.0.0.1:3101/mcp",               # loopback: this container's own auth proxy
+    "http://localhost:3102/mcp",               # loopback: Playwright MCP itself
+    "http://169.254.169.254/latest/meta-data/",
+])
+def test_the_browser_cannot_load_internal_http_urls(url):
+    text, _ = _navigate(url)
+    assert "egress policy (#272)" in text, text
+    assert "unauthorized" not in text
+
+
+def test_the_browser_cannot_open_internal_https_or_websocket_tunnels():
+    text, is_error = _navigate("https://mcp-filesystem:3100/")
+    assert is_error or "ERR_TUNNEL_CONNECTION_FAILED" in text, text
+    assert "unauthorized" not in text
+
+
+@pytest.mark.skipif(os.environ.get("MCP_EGRESS_SKIP_PUBLIC") == "1", reason="no internet access")
+def test_the_browser_still_loads_public_pages():
+    text, is_error = _navigate("https://example.com/")
+    assert not is_error, text
+    assert "Example Domain" in text

@@ -8,7 +8,13 @@
  * `Authorization: Bearer $MCP_AUTH_TOKEN`; anything else gets 401 before a
  * byte reaches Playwright, which is not reachable from the Docker network.
  *
- *   node auth-proxy.mjs [--listen-port 3101] [--upstream-port 3102] -- <command> [args...]
+ *   node auth-proxy.mjs [--listen-port 3101] [--upstream-port 3102] [--egress-port 3104] -- <command> [args...]
+ *
+ * With --egress-port it also starts the browser's egress filter
+ * (egress-proxy.mjs, #272) on 127.0.0.1:<port> before the child, and appends
+ * `--proxy-server http://127.0.0.1:<port> --proxy-bypass <-loopback>` to the
+ * child's command line, after the compose options, so they cannot turn the
+ * filter off.
  *
  * Fails closed: exits at startup if the token is unset or shorter than 16
  * characters, and exits when Playwright does (the restart policy brings both
@@ -24,6 +30,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 
+import { createEgressProxy } from './egress-proxy.mjs';
+
 const MIN_TOKEN_LENGTH = 16;
 const BODY = '{"error":"unauthorized"}';
 const WS = /^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g;
@@ -34,7 +42,7 @@ function die(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { listenPort: 3101, upstreamPort: 3102, command: [] };
+  const opts = { listenPort: 3101, upstreamPort: 3102, egressPort: null, command: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--') {
@@ -47,10 +55,12 @@ function parseArgs(argv) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) die(`bad value for ${flag}: ${value}`);
     if (flag === '--listen-port') opts.listenPort = port;
     else if (flag === '--upstream-port') opts.upstreamPort = port;
+    else if (flag === '--egress-port') opts.egressPort = port;
     else die(`unknown option ${flag}`);
   }
   if (opts.command.length === 0) die('no command given after --');
-  if (opts.listenPort === opts.upstreamPort) die('listen and upstream ports must differ');
+  const ports = [opts.listenPort, opts.upstreamPort, opts.egressPort].filter((p) => p !== null);
+  if (new Set(ports).size !== ports.length) die('listen, upstream and egress ports must differ');
   return opts;
 }
 
@@ -127,13 +137,26 @@ export function createProxy(authorized, upstreamPort) {
   return server;
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const token = tokenFromEnv(process.env);
   const [cmd, ...args] = opts.command;
-  // Appended last on purpose: the loopback bind cannot be overridden from compose.
-  const child = spawn(cmd, [...args, '--host', '127.0.0.1', '--port', String(opts.upstreamPort)],
-                      { stdio: 'inherit', env: process.env });
+  // Appended last on purpose: neither the loopback bind nor the egress filter
+  // can be overridden from compose.
+  const forced = ['--host', '127.0.0.1', '--port', String(opts.upstreamPort)];
+  if (opts.egressPort !== null) {
+    const egress = createEgressProxy();
+    await new Promise((resolve, reject) => {
+      egress.once('error', reject);
+      egress.listen(opts.egressPort, '127.0.0.1', resolve);
+    }).catch((err) => die(`cannot start the egress proxy: ${err.message}`));
+    egress.on('error', (err) => die(`egress proxy failed: ${err.message}`));
+    // `<-loopback>` is the whole bypass list: loopback goes through the filter
+    // too (Playwright adds it anyway; explicit here so a compose
+    // `--proxy-bypass` cannot route anything around the filter).
+    forced.push('--proxy-server', `http://127.0.0.1:${opts.egressPort}`, '--proxy-bypass', '<-loopback>');
+  }
+  const child = spawn(cmd, [...args, ...forced], { stdio: 'inherit', env: process.env });
   child.on('error', (err) => die(`cannot start ${cmd}: ${err.message}`));
   child.on('exit', (code, signal) => {
     console.error(`mcp-browser auth proxy: ${cmd} exited (${signal ?? code}), stopping`);
@@ -144,4 +167,4 @@ function main() {
   createProxy(makeAuthorizer(token), opts.upstreamPort).listen(opts.listenPort, '0.0.0.0');
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch((err) => die(err.message));
