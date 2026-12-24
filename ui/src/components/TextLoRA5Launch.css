@@ -65,3 +65,13 @@
   gap: 8px;
   margin-top: 12px;
 }
+
+.launch-notice {
+  background-color: var(--amber-dim);
+  border: 1px solid var(--amber);
+  border-radius: 4px;
+  padding: 10px 12px;
+  font-size: 9px;
+  color: var(--amber);
+  margin-bottom: 12px;
+}

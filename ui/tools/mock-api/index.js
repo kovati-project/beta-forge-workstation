@@ -176,6 +176,8 @@ const ROUTES = [
   // training
   ['GET', '/api/training/status', () => d.trainingStatus()],
   ['POST', '/api/training/start', () => reply(501, { detail: 'Cannot start a training job from the API.' })],
+  ['POST', '/api/training/stop', () => reply(501, { detail: 'Cannot stop a training job from the API.' })],
+  ['POST', '/api/training/export', () => reply(501, { detail: 'Cannot export a checkpoint from the API.' })],
 
   // first-boot wizard
   // A running system has finished the wizard; a test for the wizard overrides this.
