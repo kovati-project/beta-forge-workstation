@@ -1,8 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { getAuthStatus, getAuthUsers, promoteUser, demoteUser, deleteUser } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { RefreshButton } from './RefreshButton';
 import './AuthSection.css';
 import { getServiceUrl } from '../utils/serviceRegistry';
 
@@ -15,17 +17,16 @@ export function AuthSection({ isAppliance }) {
   const busyRef = useRef(false);
   const { confirm, notify } = useDialogs();
 
-  useEffect(() => {
-    const loadAuth = async () => {
-      const status = await getAuthStatus();
-      const usersData = await getAuthUsers();
-      setAuthStatus(status);
-      setUsers(usersData.users || []);
-      setUsersReason(usersData.available === false ? usersData.reason : null);
-      setLoading(false);
-    };
-    loadAuth();
-  }, []);
+  // On mount, on Refresh and after a change; a late or superseded answer is
+  // dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const [status, usersData] = await Promise.all([getAuthStatus(), getAuthUsers()]);
+    if (!isCurrent()) return;
+    setAuthStatus(status);
+    setUsers(usersData.users || []);
+    setUsersReason(usersData.available === false ? usersData.reason : null);
+    setLoading(false);
+  });
 
   // Promote, demote and delete: ask first (naming the user), one change at a
   // time, failures shown on the page (#286).
@@ -52,9 +53,7 @@ export function AuthSection({ isAppliance }) {
     setBusy(user.id);
     try {
       await run(user.id);
-      const usersData = await getAuthUsers();
-      setUsers(usersData.users || []);
-      setUsersReason(usersData.available === false ? usersData.reason : null);
+      await reload();
     } catch (err) {
       notify(`Could not ${action} ${user.username}: ${err.message}`, { kind: 'error' });
     } finally {
@@ -73,6 +72,7 @@ export function AuthSection({ isAppliance }) {
 
   return (
     <div className="auth-section">
+      <RefreshButton row onClick={reload} refreshing={refreshing} disabled={busy !== null} what="auth status and users" />
       {authStatus?.unavailable ? (
         <Unavailable what="Authentik status" reason={authStatus.unavailable} />
       ) : (

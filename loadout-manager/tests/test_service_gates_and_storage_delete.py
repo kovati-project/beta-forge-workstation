@@ -359,6 +359,48 @@ def test_slot_is_released_when_the_start_fails(lm, svc):
     assert lm.state["switching"] is False
 
 
+def test_slot_is_released_when_compose_hangs(lm, svc, monkeypatch):
+    """#289/#361: the container does not exist, so the start goes through
+    services._compose, and that `docker compose up` never returns. The call
+    times out, the process is killed, and the GPU gate's hold is released, so
+    the next switch is not refused forever."""
+    import asyncio
+    lm.make_active("inference-pair-a")
+    svc.install()                                    # no container: compose creates it
+    during = []
+
+    class Hung:
+        returncode = None
+        killed = False
+
+        async def communicate(self):
+            during.append((list(lm.main._maintenance), lm.main._claim_switch()))
+            await asyncio.sleep(3600)
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self):
+            return -9
+
+    proc = Hung()
+
+    async def fake_exec(*argv, **kwargs):
+        return proc
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(svc.mod, "COMPOSE_TIMEOUT_S", 0.05)
+
+    r = start(svc.api, "vllm-pair-a")
+    assert r.status_code == 500 and "exit 124" in r.json()["detail"]
+    assert proc.killed
+    assert during == [(["starting vllm-pair-a"], False)]    # held while compose ran
+    assert lm.main._maintenance == []                       # ...and released after
+    assert lm.state["switching"] is False
+    assert lm.activate("idle").status_code == 200
+    assert lm.state["active_profile"] == "idle"
+
+
 def test_non_gpu_services_are_untouched_by_the_gate(lm, svc):
     lm.make_active("inference-pair-a")
     for name, cname in [("postgres", "postgres"), ("open-webui", "open-webui")]:

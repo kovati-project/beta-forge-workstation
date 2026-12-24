@@ -1,4 +1,4 @@
-import React, { createContext, useReducer, useCallback, useMemo } from 'react';
+import React, { createContext, useReducer, useCallback, useMemo, useRef } from 'react';
 import { keepUnchanged } from '../utils/keepUnchanged';
 
 // Create context
@@ -220,6 +220,22 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SERVICE_ACTION_ENDED', payload: name });
   }, []);
 
+  // The /api/services poll (useServices, mounted once by Shell) registers its
+  // refresh here, so a page that needs the list now (after a start/stop, or a
+  // Refresh) asks that poll instead of fetching the list again (#287).
+  // refreshServices() resolves once a poll started after the call has ended.
+  const servicesRefresh = useRef(null);
+  const registerServicesRefresh = useCallback((refresh) => {
+    servicesRefresh.current = refresh;
+    return () => {
+      if (servicesRefresh.current === refresh) servicesRefresh.current = null;
+    };
+  }, []);
+  const refreshServices = useCallback(
+    () => (servicesRefresh.current ? servicesRefresh.current() : Promise.resolve()),
+    [],
+  );
+
   // Memoized: a new object every render would re-render every consumer even
   // when the state did not change (#287).
   const value = useMemo(() => ({
@@ -236,9 +252,12 @@ export function AppProvider({ children }) {
     startSwitch,
     serviceActionStarted,
     serviceActionEnded,
+    registerServicesRefresh,
+    refreshServices,
   }), [
     state, setGpuStatus, setServices, setServicesError, setStatusError, setAlertCount,
     setAlerts, setSystemMode, setLastSwitched, startSwitch, serviceActionStarted, serviceActionEnded,
+    registerServicesRefresh, refreshServices,
   ]);
 
   return (

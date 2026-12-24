@@ -1,20 +1,25 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getNetwork } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
 import './NetworkSection.css';
+
+// WireGuard peers and Caddy come and go without anything done in this UI, so
+// the panel polls (paused while the tab is hidden) as well as having Refresh.
+const NETWORK_POLL_MS = 30000;
 
 export function NetworkSection({ isAppliance }) {
   const [network, setNetwork] = useState(null);
   const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    const loadNetwork = async () => {
-      const data = await getNetwork();
-      setNetwork(data);
-      setLoading(false);
-    };
-    loadNetwork();
-  }, []);
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const data = await getNetwork();
+    if (!isCurrent()) return;
+    setNetwork(data);
+    setLoading(false);
+  }, { pollMs: NETWORK_POLL_MS });
+  const refresh = <RefreshButton row onClick={reload} refreshing={refreshing} what="network status" />;
 
   if (loading) {
     return <div className="network-section loading">Loading network config...</div>;
@@ -23,6 +28,7 @@ export function NetworkSection({ isAppliance }) {
   if (!network || network.unavailable) {
     return (
       <div className="network-section">
+        {refresh}
         <Unavailable what="network configuration" reason={network?.unavailable || 'no data returned'} />
       </div>
     );
@@ -42,6 +48,7 @@ export function NetworkSection({ isAppliance }) {
 
   return (
     <div className="network-section">
+      {refresh}
       <div className="config-item">
         <span className="label">WireGuard</span>
         <span className="status">

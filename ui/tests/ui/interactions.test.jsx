@@ -402,7 +402,7 @@ describe('Expose reads /api/services as the backend sends it', () => {
 describe('Log viewer', () => {
   const open = async (opts) => {
     const view = await renderPage('/monitor/logs', opts);
-    return { ...view, filter: within(view.container).getByPlaceholderText('grep filter...') };
+    return { ...view, filter: within(view.container).getByPlaceholderText('grep: text or /regex/') };
   };
 
   it('reads {logs: [...]} from the API and follows the stream', async () => {

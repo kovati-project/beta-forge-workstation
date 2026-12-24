@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - run: pip install pytest
       # The Caddy binary from the same image the compose file runs. The tests start it
       # on loopback with stand-in upstreams (loadout-manager/tests/caddy_harness.py).
