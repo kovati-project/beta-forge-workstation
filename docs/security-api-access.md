@@ -93,7 +93,11 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * (#302) `POST /api/training/start|stop|export`,
   `POST /api/models/vllm/activate|download`, `POST /schedule` and
   `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
-  large models and changing scheduled loadout switches.
+  large models and changing scheduled loadout switches,
+* (#328) `PATCH /api/operations/alert-routing` and `POST /api/alerts/channels/test`:
+  rewriting Alertmanager's routing and sending a notification through every
+  channel. `PATCH /api/backup/config`, `PATCH /api/network` and
+  `POST /api/models/load-lora` (501 or no-op today) are gated the same way.
 
 (The read-only backup/stack/setup GETs stay ordinary.)
 In appliance mode the setup writes are gated too: `main.py` used to skip
