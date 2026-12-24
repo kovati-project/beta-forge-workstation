@@ -9,6 +9,9 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_containers (#291)
+AGENTIC_TIMEOUT="${PHASE08_TIMEOUT:-120}"
 
 echo "=== Phase 08: Agentic Workflows & MCP Deploy ==="
 echo ""
@@ -49,8 +52,9 @@ done
 # --build: the MCP images are built locally from docker/mcp/* (pinned versions)
 docker compose -f "$REPO_ROOT/docker/compose.agentic.yml" "${PROFILE_ARGS[@]}" up -d --build \
   "${SERVICES[@]}"
-echo "  Waiting for startup (15s)..."
-sleep 15
+echo "  Waiting for the containers and n8n (up to ${AGENTIC_TIMEOUT}s)..."
+wait_for_containers "$AGENTIC_TIMEOUT" "${SERVICES[@]}" || true
+wait_for_url http://localhost:5678/healthz "$AGENTIC_TIMEOUT" 3 || true
 
 # ── 4. Verify startup ─────────────────────────────────────────────────────────
 echo "[4/4] Verifying services..."
@@ -64,6 +68,18 @@ for svc in "${SERVICES[@]}"; do
         echo "  ✗ $svc not running — check: docker logs $svc"
     fi
 done
+if curl -sf --max-time 5 -o /dev/null http://localhost:5678/healthz; then
+    echo "  ✓ n8n answering on :5678"
+    N8N_UP=1
+else
+    echo "  ✗ n8n not answering on :5678/healthz — check: docker logs n8n"
+    N8N_UP=0
+fi
+if (( READY < ${#SERVICES[@]} || N8N_UP == 0 )); then
+    echo ""
+    echo "=== Phase 08 FAILED: ${READY}/${#SERVICES[@]} services running (the containers are left as they are) ===" >&2
+    exit 1
+fi
 
 echo ""
 echo "=== Deploy complete ==="

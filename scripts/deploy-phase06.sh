@@ -76,7 +76,7 @@ else
     echo "  ✗ Not responding after 60s — check: docker logs loadout-manager"
     exit 1
 fi
-if curl -sf http://localhost:8800/ 2>/dev/null | grep -q '<div id="root">'; then
+if grep -q '<div id="root">' <<< "$(curl -sf http://localhost:8800/ 2>/dev/null || true)"; then
     echo "  ✓ UI served at http://${WORKSTATION_HOST}:8800/"
 else
     echo "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
