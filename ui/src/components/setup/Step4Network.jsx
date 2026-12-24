@@ -4,6 +4,7 @@
 
 import { useState } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
+import { copyText } from '../../utils/clipboard';
 
 export default function Step4Network({ onComplete, onData }) {
   const [enableCaddy, setEnableCaddy] = useState(true);
@@ -13,29 +14,8 @@ export default function Step4Network({ onComplete, onData }) {
 
   const [copied, setCopied] = useState(null); // null | 'ok' | 'failed'
 
-  // navigator.clipboard only exists in a secure context (HTTPS or localhost): over
-  // plain HTTP from another machine it is undefined and calling it threw.
-  const copyPubkey = async () => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(pubkey);
-      } else {
-        const area = document.createElement('textarea');
-        area.value = pubkey;
-        area.setAttribute('readonly', '');
-        area.style.position = 'fixed';
-        area.style.opacity = '0';
-        document.body.appendChild(area);
-        area.select();
-        const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
-        area.remove();
-        if (!ok) throw new Error('copy refused');
-      }
-      setCopied('ok');
-    } catch {
-      setCopied('failed');
-    }
-  };
+  // copyText falls back when navigator.clipboard is undefined (plain HTTP); it used to throw.
+  const copyPubkey = async () => setCopied((await copyText(pubkey)) ? 'ok' : 'failed');
 
   const handleSetup = async () => {
     setLoading(true);

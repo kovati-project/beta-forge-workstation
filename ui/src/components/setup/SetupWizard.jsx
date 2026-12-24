@@ -3,7 +3,8 @@
  */
 
 import { useState, useCallback } from 'react';
-import { withoutSecrets } from '../../utils/setupAPI';
+import { useNavigate } from 'react-router-dom';
+import { withoutSecrets, markGateDone } from '../../utils/setupAPI';
 import ProgressBar from './ProgressBar';
 import Step1Hardware from './Step1Hardware';
 import Step2Profile from './Step2Profile';
@@ -34,6 +35,7 @@ function readJSON(key, fallback) {
 }
 
 export default function SetupWizard() {
+  const navigate = useNavigate();
   // Restore state from sessionStorage in the initial state, not in an effect: the effect
   // rendered step 1 first, which probed the hardware (and stored the result) even when the
   // wizard resumed on a later step.
@@ -83,6 +85,14 @@ export default function SetupWizard() {
   const CurrentStepComponent = STEPS[currentStep].component;
   // No Back from the first step, nor from Complete (setup is already marked done there).
   const canGoBack = currentStep > 0 && currentStep < STEPS.length - 1;
+  const canExit = currentStep < STEPS.length - 1;
+
+  // Leave without marking setup complete. The steps done so far stay in this tab, so
+  // opening /setup again resumes; the first-run gate stops redirecting for the session.
+  const exit = () => {
+    markGateDone();
+    navigate('/dashboard');
+  };
 
   return (
     <div className="setup-wizard-container">
@@ -95,11 +105,18 @@ export default function SetupWizard() {
           onData={handleStepData}
           {...stepData}
         />
-        {canGoBack && (
+        {(canGoBack || canExit) && (
           <div className="step-actions step-back">
-            <button className="btn-secondary" onClick={() => goTo(currentStep - 1)}>
-              ← Back: {STEPS[currentStep - 1].name}
-            </button>
+            {canGoBack && (
+              <button className="btn-secondary" onClick={() => goTo(currentStep - 1)}>
+                ← Back: {STEPS[currentStep - 1].name}
+              </button>
+            )}
+            {canExit && (
+              <button className="btn-secondary" onClick={exit}>
+                Skip for now: exit to dashboard
+              </button>
+            )}
           </div>
         )}
       </div>

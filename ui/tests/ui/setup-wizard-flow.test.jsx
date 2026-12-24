@@ -2,7 +2,7 @@
 // sessionStorage, has Back, resumes steps 5/6 without starting over, shows the real stack status on
 // Complete (with Retry when completing fails), and a new install is sent to /setup.
 import { act, fireEvent, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
 import { reply, sse } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
@@ -156,10 +156,55 @@ describe('Step 7: Complete', () => {
 });
 
 describe('first-run gate', () => {
-  it('sends a new install to /setup', async () => {
+  it('sends a new install to /setup on the first page of the session', async () => {
     const { container } = await renderPage('/dashboard', { overrides: incomplete });
     expect(window.location.hash).toBe('#/setup');
     expect(pageText(container)).toMatch(/Step 1: Hardware Detection/);
+  });
+
+  it('"Skip for now" leaves the wizard without marking setup complete, and it stays left', async () => {
+    const { container, api } = await renderPage('/dashboard', { overrides: incomplete });
+    expect(window.location.hash).toBe('#/setup');
+    await click(api, within(container).getByRole('button', { name: /Skip for now/ }));
+    expect(window.location.hash).toBe('#/dashboard');
+    expect(api.callsTo('/api/setup/complete')).toEqual([]);
+    // later navigation is not sent back to the wizard
+    await act(async () => { window.location.hash = '#/settings'; });
+    await settle(api);
+    await act(async () => { window.location.hash = '#/dashboard'; });
+    await settle(api);
+    expect(window.location.hash).toBe('#/dashboard');
+    expect(pageText(container)).not.toMatch(/Hardware Detection/);
+  });
+
+  it('checks only once per session: a later page load is not redirected', async () => {
+    const { unmount } = await renderPage('/dashboard', { overrides: incomplete });
+    expect(window.location.hash).toBe('#/setup');
+    unmount();
+    // the same tab loads the app again (reload) on another page
+    const { api } = await renderPage('/loadout', { overrides: incomplete });
+    expect(window.location.hash).toBe('#/loadout');
+    expect(api.callsTo('/api/setup/status')).toEqual([]);
+  });
+
+  it('a re-run from Settings can be left', async () => {
+    let reset = false;
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { container, api } = await renderPage('/settings', {
+      overrides: {
+        'DELETE /api/setup/completion-flag': () => { reset = true; return { status: 'deleted' }; },
+        'GET /api/setup/status': () => ({ complete: !reset, source: reset ? 'reset' : 'flag', flag_path: '/data/.setup-complete' }),
+      },
+    });
+    await click(api, within(container).getByRole('button', { name: /Re-run First-Boot Wizard/ }));
+    expect(pageText(container)).toMatch(/Step 1: Hardware Detection/);
+    await click(api, within(container).getByRole('button', { name: /Skip for now/ }));
+    expect(window.location.hash).toBe('#/dashboard');
+    await act(async () => { window.location.hash = '#/settings'; });
+    await settle(api);
+    expect(window.location.hash).toBe('#/settings');
+    expect(pageText(container)).not.toMatch(/Hardware Detection/);
+    confirm.mockRestore();
   });
 
   it('leaves a set-up install on its page', async () => {
@@ -170,5 +215,11 @@ describe('first-run gate', () => {
   it('does not block the app when the status cannot be read', async () => {
     await renderPage('/dashboard', { overrides: { 'GET /api/setup/status': () => reply(500, { detail: 'boom' }) } });
     expect(window.location.hash).toBe('#/dashboard');
+  });
+
+  it('no exit on Complete (setup is already marked done there)', async () => {
+    atStep(6, { profile: 'dual-stack' });
+    const { container } = await renderPage('/setup', { overrides: incomplete });
+    expect(within(container).queryByRole('button', { name: /Skip for now/ })).toBeNull();
   });
 });

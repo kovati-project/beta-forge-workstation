@@ -13,6 +13,18 @@ export function clearWizardState() {
   for (const key of WIZARD_STORAGE_KEYS) sessionStorage.removeItem(key);
 }
 
+// First-run gate (components/FirstRunGate.jsx): set once the gate has checked in this
+// session, or once the user left the wizard; from then on the gate never redirects, so
+// the wizard can always be left. Deliberately not in WIZARD_STORAGE_KEYS: finishing or
+// re-running the wizard must not re-arm the gate and trap the user in it.
+export const GATE_KEY = 'setup_gate_done';
+export function isGateDone() {
+  try { return sessionStorage.getItem(GATE_KEY) === '1'; } catch { return false; }
+}
+export function markGateDone() {
+  try { sessionStorage.setItem(GATE_KEY, '1'); } catch { /* storage off: the gate checks again */ }
+}
+
 // Fields of the secret-generation answer. The plaintext secrets stay in Step 3's own
 // state: they are never stored, and a tab that stored them before is cleaned on load.
 export const SECRET_FIELDS = ['secrets', 'keys', 'kept', 'file'];
