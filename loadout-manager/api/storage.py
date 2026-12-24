@@ -293,7 +293,7 @@ def _under_data(path: str, *, follow_symlinks: bool = True) -> Path:
     candidate = Path(os.path.normpath(DATA_DIR / path))
     real = candidate.resolve() if follow_symlinks else candidate.parent.resolve() / candidate.name
     if real != root and root not in real.parents:
-        raise HTTPException(status_code=400, detail=f"Path is outside {DATA_DIR}")
+        raise HTTPException(status_code=400, detail="Path is outside the data directory")
     return real
 
 
@@ -635,9 +635,12 @@ def _check_deletable(full_path: Path) -> None:
     for name, src in mounts:
         # inside a mounted directory, or an ancestor containing one
         if _is_within(full_path, src) or _is_within(src, full_path):
+            # src is a host path (#364): log it, name only the container.
+            logger.warning("Delete of %s refused: %s is mounted into running container %s",
+                           full_path, src, name)
             raise HTTPException(
                 status_code=409,
-                detail=f"In use: {src} is mounted into running container {name}. Stop it first.")
+                detail=f"In use: the path is mounted into running container {name}. Stop it first.")
 
 
 @router.delete("/storage/file")

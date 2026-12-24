@@ -13,6 +13,7 @@ MANIFEST.txt carries the manual restore steps.
 """
 
 import asyncio
+import logging
 import os
 import re
 from datetime import datetime
@@ -24,6 +25,8 @@ from fastapi.responses import StreamingResponse
 
 from .jobs import Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -259,8 +262,8 @@ async def follow_backup_job():
 async def restore_backup(backup_id: str):
     raise HTTPException(
         status_code=501,
-        detail="Restore is not available from the API. Follow the restore steps in "
-               f"{BACKUP_ROOT}/<run>/MANIFEST.txt, stopping the affected services first.")
+        detail="Restore is not available from the API. Follow the restore steps in the run's "
+               "MANIFEST.txt (in the backup root on the host), stopping the affected services first.")
 
 
 @router.delete("/backup/{backup_id}")
@@ -280,6 +283,9 @@ async def delete_backup(backup_id: str) -> Dict:
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     out, _ = await proc.communicate()
     if proc.returncode != 0:
-        raise HTTPException(status_code=500, detail=f"Delete failed: "
-                                                    f"{(out or b'').decode(errors='replace')[-300:]}")
+        # The helper's output names host paths (#364): log it, do not return it.
+        logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
+                     (out or b"").decode(errors="replace")[-300:])
+        raise HTTPException(status_code=500, detail=f"Deleting backup {backup_id} failed; "
+                                                    "see the loadout-manager log")
     return {"status": "deleted", "backup_id": backup_id}

@@ -289,7 +289,8 @@ async def register_local_model(req: RegisterRequest) -> Dict:
 
     link = VLLM_MODEL_DIR / name
     if link.exists() or link.is_symlink():
-        raise HTTPException(status_code=409, detail=f"{name} already exists in {VLLM_MODEL_DIR}")
+        logger.info("Register refused: %s already exists", link)
+        raise HTTPException(status_code=409, detail=f"{name} already exists in the vLLM model directory")
     try:
         VLLM_MODEL_DIR.mkdir(parents=True, exist_ok=True)
         link.symlink_to(src, target_is_directory=True)

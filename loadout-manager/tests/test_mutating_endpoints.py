@@ -15,6 +15,7 @@ command lines and the error handling. They can NOT prove that a real
 the rewritten file; both need a check on the host (see the PR).
 """
 
+import logging
 import os
 import re
 import stat
@@ -496,13 +497,16 @@ def test_receivers_and_route_can_change_together(am):
     assert yaml.safe_load(am.path.read_text())["receivers"] == [{"name": "only"}]
 
 
-def test_alertmanager_rejecting_the_reload_restores_the_old_config(am):
+def test_alertmanager_rejecting_the_reload_restores_the_old_config(am, caplog):
     am.fake.status = 500
     am.fake.body = "failed to reload config: yaml: unmarshal errors"
-    r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
+    with caplog.at_level(logging.ERROR, logger="api.operations"):
+        r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     assert r.status_code == 502
     detail = r.json()["detail"]
-    assert "rejected" in detail and "unmarshal" in detail and "restored" in detail
+    # Alertmanager's text can name its config path: logged, not returned (#364)
+    assert "rejected" in detail and "restored" in detail and "unmarshal" not in detail
+    assert "unmarshal" in caplog.text
     assert am.path.read_text() == am.original
     assert _leftovers(am) == []
 
