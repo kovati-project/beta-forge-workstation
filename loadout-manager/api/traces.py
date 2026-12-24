@@ -1,5 +1,6 @@
 """LLM trace and observability API endpoints."""
 
+import logging
 import os
 from typing import Dict, Optional
 import httpx
@@ -12,6 +13,8 @@ except ImportError:
 
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
 from .envfile import read_env
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -122,7 +125,7 @@ async def get_traces(
     except HTTPException:
         raise
     except httpx.HTTPError as e:
+        logger.error("Langfuse is unreachable at %s: %s: %s", LANGFUSE_URL, type(e).__name__, e)
         return _unavailable(
-            f"Langfuse is unreachable at {LANGFUSE_URL} ({type(e).__name__}: {e}); "
-            "check that the langfuse container is running"
+            "Langfuse is unreachable; check that the langfuse container is running"
         )

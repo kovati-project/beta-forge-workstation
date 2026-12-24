@@ -13,13 +13,14 @@ WAV = b"RIFF\x24\x00\x00\x00WAVEfmt fake"
 
 
 @pytest.fixture
-def upstream(main_module, monkeypatch):
+def upstream(lm, main_module, monkeypatch):
     """Route voice.py's outbound HTTP to a handler; record every request."""
     # Imported here, not at module level: importing the `api` package pulls in
     # api/gpu.py (the shared NVML reader), which must see conftest's pynvml stub
     # that main_module installs. A collection-time import binds the real pynvml
     # for the whole session and breaks the GPU gate tests.
     from api import voice
+    lm.make_active("inference-4gpu")      # a loadout that includes whisper (#250)
     seen = []
     routes = {}
     real = httpx.AsyncClient
@@ -73,7 +74,7 @@ def test_transcribe_upstream_error_is_502(api, upstream):
     r = api.client.post("/api/voice/transcribe",
                         files={"file": ("clip.wav", WAV, "audio/wav")})
     assert r.status_code == 502
-    assert "cuda oom" in r.json()["detail"]
+    assert r.json()["detail"] == "Whisper returned HTTP 500"  # body is logged, not returned (#317)
 
 
 def test_synthesize_accepts_ui_json_body_and_calls_openai_speech(api, upstream):
@@ -156,3 +157,50 @@ def test_models_reports_loaded_not_hub_listing(api, upstream):
     assert r.status_code == 200
     assert r.json() == {"default": "whisper-1", "loaded": ["Systran/faster-whisper-large-v3"]}
     assert [str(q.url) for q in upstream.seen] == ["http://whisper.test/api/ps"]
+
+
+# ── whisper is a loadout member (#250): unavailable, not an error ───────────
+
+@pytest.mark.parametrize("active", ["inference-pair-b", "image-studio", "idle", None])
+def test_status_says_unavailable_when_the_loadout_has_no_whisper(api, upstream, lm, active):
+    lm.state["active_profile"] = active
+    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(200)
+    r = api.client.get("/api/voice/status")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["whisper"] == "unavailable"
+    assert body["piper"] == "ready"
+    assert "unavailable" in body["whisper_reason"]
+    assert (f"'{active}'" in body["whisper_reason"]) if active else ("no loadout" in body["whisper_reason"])
+    assert "inference-4gpu" in body["whisper_reason"]            # names loadouts that have it
+    assert not [s for s in upstream.seen if "whisper.test" in str(s.url)]   # never probed
+
+
+def test_status_is_still_503_when_piper_is_down_and_whisper_unavailable(api, upstream, lm):
+    lm.state["active_profile"] = "inference-pair-b"
+    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(503)
+    r = api.client.get("/api/voice/status")
+    assert r.status_code == 503
+    assert r.json()["detail"]["whisper"] == "unavailable"
+
+
+def test_transcribe_and_models_are_409_outside_a_whisper_loadout(api, upstream, lm):
+    lm.state["active_profile"] = "inference-pair-b"
+    r = api.client.post("/api/voice/transcribe", files={"file": ("clip.wav", WAV, "audio/wav")})
+    assert r.status_code == 409 and "not in the active loadout" in r.json()["detail"]
+    assert api.client.get("/api/voice/models").status_code == 409
+    assert upstream.seen == []
+
+
+def test_a_down_whisper_in_its_own_loadout_is_still_an_error(api, upstream):
+    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(200)
+    r = api.client.get("/api/voice/status")           # no fake for whisper: 404
+    assert r.status_code == 503
+    assert r.json()["detail"]["whisper"].startswith("error")
+
+
+def test_tts_does_not_depend_on_the_loadout(api, upstream, lm):
+    lm.state["active_profile"] = None
+    upstream.routes[("POST", "http://piper.test/v1/audio/speech")] = httpx.Response(200, content=WAV)
+    r = api.client.post("/api/voice/synthesize", json={"text": "hi"})
+    assert r.status_code == 200

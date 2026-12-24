@@ -35,6 +35,26 @@ export const getAssistantConfig = () => call('/api/assistant/config');
 export const saveAssistantConfig = (cfg) =>
   call('/api/assistant/config', { method: 'PUT', body: JSON.stringify(cfg) });
 
+// Saved configs (one active). Every one of these answers with the assistant's
+// current state, the active config plus the `configs` list; no key is ever in it.
+const configUrl = (name) => `/api/assistant/configs/${encodeURIComponent(name)}`;
+
+export const createAssistantConfig = (cfg) =>
+  call('/api/assistant/configs', { method: 'POST', body: JSON.stringify(cfg) });
+
+export const updateAssistantConfig = (name, cfg) =>
+  call(configUrl(name), { method: 'PUT', body: JSON.stringify(cfg) });
+
+export const deleteAssistantConfig = (name) => call(configUrl(name), { method: 'DELETE' });
+
+export const activateAssistantConfig = (name) => call(`${configUrl(name)}/activate`, { method: 'POST' });
+
+// Try a saved config with the form's unsaved fields laid over it (name null = the
+// active one, or a config that does not exist yet). Saves nothing.
+export const testAssistantConfig = (name, cfg) =>
+  call(name ? `${configUrl(name)}/test` : '/api/assistant/test',
+    { method: 'POST', body: JSON.stringify(cfg || {}) });
+
 export const discoverAssistantServers = () => call('/api/assistant/discover');
 
 export const testAssistantBackend = (cfg) =>

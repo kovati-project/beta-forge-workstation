@@ -80,7 +80,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Use voice transcription (speech-to-text)',
-      desc: 'Ensure Whisper STT is running, then record audio from your browser microphone.',
+      desc: 'Activate a loadout that includes Whisper (inference-4gpu or a Huihui loadout), then record audio from your browser microphone.',
       section: 'voice',
       tags: [{ label: '/#/voice', color: 'purple' }],
     },

@@ -50,7 +50,7 @@ check "InvokeAI NOT running (correct — profiled)" "! container_running invokea
 
 # Manual checks
 echo ""
-warn "ComfyUI web UI loads at http://${WORKSTATION_HOST}:8188"
+warn "ComfyUI web UI loads at https://comfyui.ai.local (or http://localhost:8188 on this machine)"
 warn "Checkpoint visible in ComfyUI model list (refresh browser)"
 warn "Test generation completes — queue a simple txt2img and check /data/outputs/comfyui/"
 warn "GPU0 VRAM shows 8–12GB during SDXL generation — check: nvidia-smi"

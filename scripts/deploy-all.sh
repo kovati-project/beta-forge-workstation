@@ -9,7 +9,10 @@
 #   bash scripts/deploy-all.sh --phase 13             # single phase
 #   bash scripts/deploy-all.sh --validate             # run validate-phaseNN.sh after each deploy
 #   bash scripts/deploy-all.sh --dry-run              # list phases that would run, no exec
+#   bash scripts/deploy-all.sh --keep-going           # on a failed phase, continue without asking
 #
+# Phase numbers may be written with or without a leading zero (08 = 8).
+# Without a terminal, a failed phase stops the run unless --keep-going is given.
 # Phase 14 (systemd setup) calls sudo — run with a user that has sudo access.
 
 set -euo pipefail
@@ -34,20 +37,45 @@ SKIPPED_PHASES=()
 VALIDATION_FAILED=()
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
+# phase_number <option> <value>: the value as a decimal phase number. "08" is 8:
+# bash arithmetic would read a leading zero as octal, and 08/09 are not octal.
+phase_number() {
+    local opt=$1 val=${2:-}
+    if [[ -z "$val" ]]; then
+        echo "ERROR: $opt needs a phase number (3-14)" >&2; exit 1
+    fi
+    if [[ ! "$val" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: $opt: '$val' is not a phase number (3-14)" >&2; exit 1
+    fi
+    val=$((10#$val))
+    if (( val < 3 || val > 14 )); then
+        echo "ERROR: $opt: phase $val does not exist (phases are 3-14)" >&2; exit 1
+    fi
+    echo "$val"
+}
+
+KEEP_GOING=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --from)       FROM_PHASE="$2"; shift 2 ;;
-        --to)         TO_PHASE="$2";   shift 2 ;;
-        --phase)      SINGLE_PHASE="$2"; FROM_PHASE="$2"; TO_PHASE="$2"; shift 2 ;;
+        --from)       FROM_PHASE=$(phase_number "$1" "${2:-}"); shift 2 ;;
+        --to)         TO_PHASE=$(phase_number "$1" "${2:-}");   shift 2 ;;
+        --phase)      SINGLE_PHASE=$(phase_number "$1" "${2:-}")
+                      FROM_PHASE=$SINGLE_PHASE; TO_PHASE=$SINGLE_PHASE; shift 2 ;;
         --validate)   VALIDATE=true;   shift ;;
         --dry-run)    DRY_RUN=true;    shift ;;
+        --keep-going) KEEP_GOING=true; shift ;;
         --help|-h)
-            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
-        *) echo "Unknown option: $1"; exit 1 ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
+
+if (( FROM_PHASE > TO_PHASE )); then
+    echo "ERROR: --from $FROM_PHASE is after --to $TO_PHASE; nothing to run" >&2
+    exit 1
+fi
 
 # ── Phase definitions ─────────────────────────────────────────────────────────
 # Each entry: "phase_number|display_name|deploy_script|notes"
@@ -99,7 +127,7 @@ echo "Phase range:  $FROM_PHASE – $TO_PHASE"
 [[ "$DRY_RUN"  == true ]]  && echo -e "${YELLOW}Mode:         DRY RUN${NC}"
 echo ""
 
-if ! docker info &>/dev/null; then
+if [[ "$DRY_RUN" == false ]] && ! docker info &>/dev/null; then
     err "Docker is not running. Start Docker first."
     exit 1
 fi
@@ -198,7 +226,16 @@ for entry in "${PHASES[@]}"; do
         err "Phase $num FAILED (exit $EXIT_CODE)"
         FAILED_PHASES+=("$num ($name)")
         echo ""
-        read -rp "Phase $num failed. Continue to next phase? [y/N] " CONTINUE
+        if [[ "$KEEP_GOING" == true ]]; then
+            warn "--keep-going: continuing with the next phase"
+            continue
+        fi
+        CONTINUE=n
+        if [[ -t 0 ]]; then
+            read -rp "Phase $num failed. Continue to next phase? [y/N] " CONTINUE || CONTINUE=n
+        else
+            warn "No terminal to ask; stopping (use --keep-going to continue past failures)"
+        fi
         [[ "${CONTINUE,,}" != "y" ]] && break
     fi
 done
