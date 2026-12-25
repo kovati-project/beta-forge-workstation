@@ -482,20 +482,42 @@ check "...not READY"                                      lacks 'Phase 10 READY'
 check "...exits 1"                                        rc_is 1
 check "...the other one is only noted"                    says 'not in the active loadout (expected): vllm-pair-a'
 check "no such container: says to run it again"           says 'then run this again'
-# inspect.<container> is what `docker inspect` says: "<status> <health>"
-echo 'running starting' > "$WWW/inspect.vllm-4gpu"
+# inspect.<container> is what `docker inspect` says: "<restarts> <status> <health>"
+echo '0 running starting' > "$WWW/inspect.vllm-4gpu"
 run 10
 check "still loading: a warning"                          says '⊘ Gated targets of the active loadout still loading: vllm-4gpu (run this again)'
 check "still loading: exits 0"                            rc_is 0
 check "still loading: the service's container is asked"   log_has 'docker inspect --type container .* vllm-4gpu$'
 check "...and not the one outside the loadout"            log_lacks 'docker inspect .* vllm-pair-a$'
-for state in 'running unhealthy' 'exited unhealthy' 'exited starting' 'restarting starting' 'running healthy' 'running '; do
+for state in '0 running unhealthy' '0 exited unhealthy' '0 exited starting' '0 restarting starting' '0 running '; do
     echo "$state" > "$WWW/inspect.vllm-4gpu"
     run 10
     check "container '$state': fails"                     says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
     check "container '$state': exits 1"                   rc_is 1
 done
-rm "$WWW/inspect.vllm-4gpu"
+for state in '7 running starting' '7 restarting starting'; do
+    echo "$state" > "$WWW/inspect.vllm-4gpu"
+    run 10
+    check "crash loop '$state': fails"                    says '✗ vllm-4gpu keeps restarting (7 restarts) — check docker logs vllm-4gpu'
+    check "crash loop '$state': not called loading"       lacks 'still loading'
+    check "crash loop '$state': exits 1"                  rc_is 1
+done
+# healthy but down: one scrape interval, then one more look
+echo '0 running healthy' > "$WWW/inspect.vllm-4gpu"
+run 10 PHASE10_SCRAPE_WAIT=0
+check "healthy, still down after a scrape: fails"         says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+check "...exits 1"                                        rc_is 1
+check "...looked twice, no more"                          test "$(grep -c 'api/v1/targets' "$LOG")" -eq 2
+check "...with the wait overridden"                       log_has '^sleep 0$'
+run 10
+check "the wait is prometheus.yml's scrape_interval"      log_has '^sleep 15$'
+targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
+sed 's/"health":"down"/"health":"up"/g' "$WWW/targets" > "$WWW/targets.later"
+run 10 PHASE10_SCRAPE_WAIT=0
+check "healthy, up after the next scrape: passes"         rc_is 0
+check "...and says so"                                    says 'vllm-4gpu: up after the next scrape'
+rm "$WWW/targets.later" "$WWW/inspect.vllm-4gpu"
+targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
 run 10
 check "container missing: fails"                          says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
 check "container missing: exits 1"                        rc_is 1

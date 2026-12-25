@@ -175,6 +175,7 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
             check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (a loadout switch is in progress; run this again)"
         else
             EXPECTED_DOWN=""; EXPECTED_LOADING=""; EXPECTED_UNSCRAPED=""; NOT_EXPECTED=""
+            CRASH_LOOPS=""; HEALTHY_DOWN=""
             while IFS=$'\t' read -r job service health; do
                 if ! grep -Eq "^loadout_service_expected\{.*service=\"$service\"" <<< "$METRICS"; then
                     NOT_EXPECTED+=" $job"
@@ -182,16 +183,48 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
                     # The switch is over once the containers are up; a model
                     # takes minutes more to load, with the healthcheck still
                     # "starting". The service label is the container name.
-                    state=$(docker inspect --type container --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$service" 2>/dev/null) || state=""
-                    if [ "$state" = "running starting" ]; then
-                        EXPECTED_LOADING+=" $job"
-                    else
-                        EXPECTED_DOWN+=" $job"
-                    fi
+                    # A crash loop (restart: unless-stopped) is mostly seen
+                    # "running starting" too: only RestartCount tells them
+                    # apart, and a loadout switch recreates the container at 0.
+                    inspected=$(docker inspect --type container --format '{{.RestartCount}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$service" 2>/dev/null) || inspected=""
+                    read -r restarts status healthcheck <<< "$inspected" || true
+                    case "$status $healthcheck" in
+                        "running starting"|"restarting "*)
+                            if [ "$restarts" != 0 ]; then
+                                CRASH_LOOPS+="$service $restarts"$'\n'
+                            elif [ "$status" = running ]; then
+                                EXPECTED_LOADING+=" $job"
+                            else
+                                EXPECTED_DOWN+=" $job"
+                            fi ;;
+                        "running healthy") HEALTHY_DOWN+=" $job" ;;
+                        *) EXPECTED_DOWN+=" $job" ;;
+                    esac
                 else
                     EXPECTED_UNSCRAPED+=" $job"
                 fi
             done <<< "$GATED"
+            # A model that has just become healthy reads as down until the next
+            # scrape: wait one scrape interval and look once more.
+            if [ -n "$HEALTHY_DOWN" ]; then
+                interval=$(awk '$1 == "scrape_interval:" { sub(/s$/, "", $2); print $2; exit }' \
+                    "$(dirname "${BASH_SOURCE[0]}")/../configs/prometheus/prometheus.yml" 2>/dev/null) || interval=""
+                [[ "$interval" =~ ^[0-9]+$ ]] || interval=15
+                sleep "${PHASE10_SCRAPE_WAIT:-$interval}"
+                read_targets
+                for job in $HEALTHY_DOWN; do
+                    if jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
+                            <<< "$TARGETS" > /dev/null 2>&1; then
+                        echo "  $job: up after the next scrape"
+                    else
+                        EXPECTED_DOWN+=" $job"
+                    fi
+                done
+            fi
+            while read -r service restarts; do
+                [ -n "$service" ] || continue
+                check_fail "$service keeps restarting ($restarts restarts) — check docker logs $service"
+            done <<< "$CRASH_LOOPS"
             if [ -n "$EXPECTED_DOWN" ]; then
                 check_fail "Gated targets down that the active loadout should be running:$EXPECTED_DOWN (check: docker logs <container>, then run this again)"
             fi
