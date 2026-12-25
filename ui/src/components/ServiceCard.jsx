@@ -89,21 +89,21 @@ function ServiceCardExpanded({ service, serviceName }) {
 
   // Pull a deeper tail than the panel shows and hand it to the browser as a
   // file. The inline view is capped at 500 lines; an export is for the cases
-  // where you need the whole thing somewhere else.
+  // where you need the whole thing somewhere else. It takes ?download=1, the raw
+  // (redacted) text: the JSON lines drop what a carriage return overwrote (#480).
   const handleExport = async () => {
     setExporting(true);
     setExportError(null);
     try {
-      const response = await fetch(`/api/services/${serviceName}/logs?n=${exportLines}`);
+      const response = await fetch(`/api/services/${serviceName}/logs?n=${exportLines}&download=1`);
       if (!response.ok) {
         throw new Error(await errorDetail(response, `HTTP ${response.status}`));
       }
-      const data = await response.json();
-      const lines = data.logs || [];
-      if (lines.length === 0) throw new Error('No log lines returned');
+      const text = await response.text();
+      if (!text) throw new Error('No log lines returned');
 
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      const blob = new Blob([lines.join('\n') + '\n'], {
+      const blob = new Blob([text], {
         type: 'text/plain;charset=utf-8',
       });
       const url = URL.createObjectURL(blob);

@@ -40,6 +40,10 @@ const FAILURES = {
   500: () => error(500, 'Internal server error; see the loadout-manager log'),
 };
 
+const logsReply = (r, body) => (r.query.get('download')
+  ? { __reply: true, status: 200, contentType: 'text/plain; charset=utf-8', text: body.logs.map((l) => `${l}\n`).join('') }
+  : body);
+
 // path template -> RegExp; ":name" matches one segment.
 function compile(path) {
   const names = [];
@@ -88,7 +92,8 @@ const ROUTES = [
   ['GET', '/api/services', () => d.services(), () => error(503, d.DOCKER_UNAVAILABLE)],
   ['POST', '/api/services/:name/start', (r) => ({ name: r.params.name, status: 'starting' })],
   ['POST', '/api/services/:name/stop', (r) => ({ name: r.params.name, status: 'stopping' })],
-  ['GET', '/api/services/:name/logs', () => d.logLines(), () => ({ logs: [] })],
+  // ?download=1 is the same lines as a text/plain attachment.
+  ['GET', '/api/services/:name/logs', (r) => logsReply(r, d.logLines()), (r) => logsReply(r, { logs: [] })],
   ['GET', '/api/services/:name/logs/stream', () => sse(['2026-11-29T11:00:00.000000000Z INFO stream line one'])],
 
   // monitor
