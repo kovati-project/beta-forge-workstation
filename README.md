@@ -189,8 +189,11 @@ that model family; check them before pointing `large` elsewhere.
 ### Update NVIDIA drivers
 
 ```bash
+bash scripts/update-system.sh driver latest --dry-run   # print the package, change nothing
 bash scripts/update-system.sh driver latest
 ```
+
+The installed kernel module flavour (open or proprietary) is kept; `--open` or `--proprietary` changes it. Blackwell and newer GPUs (RTX 50xx, RTX PRO Blackwell, B-series) only work with the open modules, so the proprietary flavour is refused while one is in the machine. With no driver installed, the proprietary flavour is chosen unless such a GPU is present.
 
 This stops GPU services, upgrades the driver, and reboots. It aborts before installing anything if the GPU services cannot be confirmed stopped (a refused or failed `/stop`, a failed `compose down`, or a process still on a GPU); add `--force` to install anyway. If the loadout manager enforces auth, set `LOADOUT_API_KEY` (environment or `docker/.env`). After reboot: `bash scripts/start-all.sh`.
 

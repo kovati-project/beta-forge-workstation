@@ -46,7 +46,11 @@ ${YELLOW}Usage:${NC}
   bash scripts/update-system.sh <command> [args]
 
 ${YELLOW}Commands:${NC}
-  driver [VERSION] [--force]  Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum).
+  driver [VERSION] [--open|--proprietary] [--dry-run] [--force]
+                         Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum).
+                         Keeps the installed kernel module flavour (open or proprietary)
+                         unless --open / --proprietary says otherwise; Blackwell and newer
+                         GPUs need open. --dry-run prints the package and changes nothing.
                          Aborts before installing if GPU services cannot be confirmed stopped
   images [--all-profiles] [FILE]
                          Pull images for the active loadout's services plus the
@@ -59,6 +63,7 @@ ${YELLOW}Commands:${NC}
 
 ${YELLOW}Examples:${NC}
   bash scripts/update-system.sh driver latest
+  bash scripts/update-system.sh driver 595 --dry-run
   bash scripts/update-system.sh images
   bash scripts/update-system.sh images --all-profiles
   bash scripts/update-system.sh images compose.inference.yml
@@ -136,8 +141,108 @@ cmd_check() {
     [ "$failed" = 0 ] || { log_error "Update check incomplete: see the errors above"; return 1; }
 }
 
+# NVIDIA kernel module flavour: open or proprietary. Paths overridable for tests.
+NVIDIA_PROC_VERSION="${NVIDIA_PROC_VERSION:-/proc/driver/nvidia/version}"
+NVIDIA_PCI_DIR="${NVIDIA_PCI_DIR:-/sys/bus/pci/devices}"
+
+# Which flavour is installed. Sets:
+#   NV_FLAVOUR  open | proprietary | mixed | "" (nothing found)
+#   NV_SOURCE   what said so, for messages
+#   NV_LOADED   flavour of the loaded module, or ""
+#   NV_BRANCH   highest installed branch of that flavour, or ""
+#   NV_SERVER   "-server" if that package is a server build, else ""
+# The nvidia-driver-* (or nvidia-open) metapackages decide; a headless install
+# has only dkms/headless packages; then the loaded module, which also breaks a
+# tie. linux-modules-nvidia-* counts only when there is nothing else and one of
+# them is -open: old kernels' modules of the other flavour stay installed after
+# a change, so with both it is "mixed".
+nvidia_detect_installed() {
+    local installed names="" tier name line
+    local open_re='-open(-dkms)?$|^nvidia-open(-[0-9]+)?$'
+    NV_FLAVOUR="" NV_SOURCE="" NV_LOADED="" NV_BRANCH="" NV_SERVER=""
+
+    if line=$(grep -m1 '^NVRM version:' "$NVIDIA_PROC_VERSION" 2>/dev/null); then
+        case "$line" in
+            *"Open Kernel Module"*) NV_LOADED=open ;;
+            *"Kernel Module"*) NV_LOADED=proprietary ;;
+        esac
+    fi
+
+    # Second status letter: every state with files on disk, so a half-done install
+    # (a failed DKMS build leaves iF / iU) still counts. Not "n" (not installed)
+    # or "c" (only config files left).
+    installed=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'nvidia-*' 'linux-modules-nvidia-*' 2>/dev/null \
+        | awk '$1 ~ /^.[iUFHWt]/ {print $2}')
+    for tier in \
+        '^nvidia-(driver-[0-9]+(-server)?(-open)?|open(-[0-9]+)?)$' \
+        '^nvidia-((headless(-no-dkms)?|dkms)-[0-9]+(-server)?(-open)?|kernel(-open)?-dkms)$'; do
+        names=$(grep -E -- "$tier" <<< "$installed")
+        [ -z "$names" ] || break
+    done
+    if [ -z "$names" ] && [ -z "$NV_LOADED" ]; then
+        names=$(grep -E '^linux-modules-nvidia-' <<< "$installed")
+        if grep -Eq -- '-open-' <<< "$names"; then
+            # Drop the kernel suffix, so these read like the other packages.
+            names=$(sed -E 's/-open-.*/-open/' <<< "$names" | LC_ALL=C sort -u)
+        else
+            names=""
+        fi
+    fi
+
+    if [ -z "$names" ]; then
+        NV_FLAVOUR=$NV_LOADED
+        [ -z "$NV_LOADED" ] || NV_SOURCE="loaded kernel module"
+        return 0
+    fi
+    NV_SOURCE="installed: $(echo $names)"
+    if ! grep -Eq -- "$open_re" <<< "$names"; then
+        NV_FLAVOUR=proprietary
+    elif ! grep -Evq -- "$open_re" <<< "$names"; then
+        NV_FLAVOUR=open
+    else
+        NV_FLAVOUR=${NV_LOADED:-mixed}
+        case "$NV_FLAVOUR" in
+            open) names=$(grep -E -- "$open_re" <<< "$names") ;;
+            proprietary) names=$(grep -Ev -- "$open_re" <<< "$names") ;;
+        esac
+    fi
+    for name in $names; do
+        [[ "$name" =~ -([0-9]+)(-server)?(-open)?$ ]] || continue
+        if (( BASH_REMATCH[1] > ${NV_BRANCH:-0} )); then
+            NV_BRANCH=${BASH_REMATCH[1]}
+            NV_SERVER=${BASH_REMATCH[2]}
+        fi
+    done
+}
+
+# NVIDIA GPUs in the machine: NV_GPU_COUNT, in NV_OPEN_ONLY_GPUS those that
+# only the open modules drive, and in NV_PRE_TURING_GPUS those they do not
+# support (IDs below 0x1E00). Read from PCI IDs in sysfs, so it works when the
+# driver does not (the proprietary one does not even bring a Blackwell card up
+# for nvidia-smi). Blackwell and newer device IDs are 0x2900 and up; older GPUs
+# end below that. (Grace Hopper also needs open, but is ARM-only: not covered.)
+nvidia_scan_gpus() {
+    local dev vendor class id
+    NV_GPU_COUNT=0
+    NV_OPEN_ONLY_GPUS=()
+    NV_PRE_TURING_GPUS=()
+    for dev in "$NVIDIA_PCI_DIR"/*; do
+        read -r vendor 2>/dev/null < "$dev/vendor" || continue
+        [ "$vendor" = 0x10de ] || continue
+        read -r class 2>/dev/null < "$dev/class" || continue
+        [[ "$class" == 0x03* ]] || continue   # display / 3D, not the audio function
+        read -r id 2>/dev/null < "$dev/device" || continue
+        [[ "$id" =~ ^0x[0-9a-fA-F]+$ ]] || continue
+        NV_GPU_COUNT=$((NV_GPU_COUNT + 1))
+        (( id < 0x2900 )) || NV_OPEN_ONLY_GPUS+=("${dev##*/} [10de:${id#0x}]")
+        (( id >= 0x1E00 )) || NV_PRE_TURING_GPUS+=("${dev##*/} [10de:${id#0x}]")
+    done
+}
+
 # Update NVIDIA driver.
-# Usage: driver [VERSION] [--force]
+# Usage: driver [VERSION] [--open|--proprietary] [--dry-run] [--force]
+# The installed module flavour is kept unless an option names one, and the
+# proprietary flavour is refused while a GPU needs the open modules.
 # The driver is installed and the machine rebooted only after every GPU service
 # is confirmed stopped: the loadout-manager /stop answered 2xx (or is not
 # running at all), `compose down` succeeded for every stack that can hold a GPU
@@ -145,10 +250,17 @@ cmd_check() {
 # Otherwise it aborts before `apt`; --force goes on anyway (the reboot ends the
 # stragglers, but a driver install under a busy GPU can fail or wedge).
 cmd_driver() {
-    local version="latest" force=0 arg
+    local version="latest" force=0 dry_run=0 want="" arg
     for arg in "$@"; do
         case "$arg" in
             --force) force=1 ;;
+            --dry-run) dry_run=1 ;;
+            --open|--proprietary)
+                if [ -n "$want" ] && [ "$want" != "${arg#--}" ]; then
+                    log_error "--open and --proprietary exclude each other"
+                    return 1
+                fi
+                want=${arg#--} ;;
             -*) log_error "Unknown option for driver: $arg"; return 1 ;;
             "") ;;
             *) version="$arg" ;;
@@ -156,28 +268,94 @@ cmd_driver() {
     done
 
     echo -e "${BLUE}=== NVIDIA Driver Update ===${NC}"
-    
-    local package="nvidia-driver-$version"
+
+    nvidia_detect_installed
+    nvidia_scan_gpus
+    log_step "Installed driver flavour: ${NV_FLAVOUR:-none found}${NV_SOURCE:+ ($NV_SOURCE)}"
+
+    local listed=""
     if [ "$version" = "latest" ]; then
         log_step "Finding latest NVIDIA driver..."
         # apt's lines end in "[upgradable from: ...]"; the package name is what
-        # precedes the first "/" (#407). It is installed under that whole name,
-        # so an -open or -server driver is not swapped for another flavour.
-        # Several branches listed: the highest.
-        package=$(apt list --upgradable 2>/dev/null | cut -d/ -f1 \
+        # precedes the first "/" (#407). Only the branch is taken from it (and,
+        # with nothing installed to go by, the variant). Several listed: the highest.
+        listed=$(apt list --upgradable 2>/dev/null | cut -d/ -f1 \
             | grep -E '^nvidia-driver-[0-9]+(-server)?(-open)?$' | LC_ALL=C sort -t- -k3,3n | tail -n 1)
-        if [ -z "$package" ]; then
+        if [ -n "$listed" ]; then
+            version=${listed#nvidia-driver-}
+            version=${version%%-*}
+        elif [ -n "$want" ] && [ "$want" != "$NV_FLAVOUR" ]; then
+            # Nothing newer, but a flavour change was asked for: same branch.
+            if [ -z "$NV_BRANCH" ]; then
+                log_error "Cannot tell the installed driver branch; give it: driver <VERSION> --$want"
+                return 1
+            fi
+            version=$NV_BRANCH
+        else
             log_warn "Already on latest driver (as of the last 'sudo apt update')"
+            if [ "$NV_FLAVOUR" = proprietary ] && [ ${#NV_OPEN_ONLY_GPUS[@]} -gt 0 ]; then
+                log_warn "But a GPU here needs the open kernel modules (${NV_OPEN_ONLY_GPUS[*]}): run driver latest --open"
+            fi
             return 0
         fi
-        version=${package#nvidia-driver-}
-        version=${version%%-*}
     fi
     
     # vLLM's pinned image is built on CUDA 13.0, which needs driver >= 580.
     if [[ ! "$version" =~ ^[0-9]+$ ]] || (( version < 580 )); then
         log_error "Driver version must be a branch number >= 580 (got '$version'); vLLM needs CUDA 13.0"
         return 1
+    fi
+
+    local flavour="$want"
+    if [ -z "$flavour" ]; then
+        case "$NV_FLAVOUR" in
+            open|proprietary) flavour=$NV_FLAVOUR ;;
+            mixed)
+                log_error "Both open and proprietary driver packages are installed and no module is loaded"
+                log_error "to tell which is in use: pass --open or --proprietary"
+                return 1 ;;
+            *)
+                flavour=proprietary
+                if [ ${#NV_OPEN_ONLY_GPUS[@]} -gt 0 ] || [[ "$listed" == *-open ]]; then
+                    flavour=open
+                fi
+                log_warn "No installed NVIDIA driver found: choosing the $flavour flavour (--open / --proprietary override)" ;;
+        esac
+    fi
+    # A -server driver stays a -server driver, whatever the flavour.
+    local server=$NV_SERVER
+    if [ -z "$NV_BRANCH" ] && [[ "$listed" == *-server* ]]; then server=-server; fi
+    local package="nvidia-driver-$version$server"
+    [ "$flavour" != open ] || package="$package-open"
+
+    if [ "$flavour" = proprietary ]; then
+        if [ ${#NV_OPEN_ONLY_GPUS[@]} -gt 0 ]; then
+            log_error "Refusing to install $package: these GPUs are Blackwell or newer and work only with the open kernel modules:"
+            printf '  - %s\n' "${NV_OPEN_ONLY_GPUS[@]}" >&2
+            log_error "Nothing was changed. Re-run with --open."
+            return 1
+        fi
+        if [ "$NV_GPU_COUNT" = 0 ]; then
+            log_warn "NO NVIDIA GPU FOUND in $NVIDIA_PCI_DIR: cannot check that the proprietary modules support your GPUs."
+            log_warn "Blackwell (RTX 50xx, RTX PRO Blackwell, B-series) and newer need --open."
+        fi
+    fi
+    if [ "$flavour" = open ] && [ ${#NV_PRE_TURING_GPUS[@]} -gt 0 ]; then
+        log_warn "The open kernel modules support Turing and newer only; these GPUs will not work with them:"
+        log_warn "  ${NV_PRE_TURING_GPUS[*]}"
+    fi
+    if [ -n "$NV_LOADED" ] && [ -n "$NV_FLAVOUR" ] && [ "$NV_LOADED" != "$NV_FLAVOUR" ]; then
+        log_warn "The loaded module is $NV_LOADED but the installed packages are $NV_FLAVOUR (no reboot since a change?)"
+    fi
+    if [ -n "$NV_FLAVOUR" ] && [ "$NV_FLAVOUR" != mixed ] && [ "$flavour" != "$NV_FLAVOUR" ]; then
+        log_warn "SWITCHING kernel modules from $NV_FLAVOUR to $flavour: apt replaces the $NV_FLAVOUR driver"
+    fi
+
+    if [ "$dry_run" = 1 ]; then
+        log_step "Package that would be installed: $package"
+        log_step "Dry run, nothing changed. Without --dry-run: back up the volumes, stop the loadout and GPU stacks,"
+        log_step "run 'sudo apt update' and 'sudo apt install -y $package', then reboot."
+        return 0
     fi
 
     log_warn "This will install $package, stop all GPU services and reboot the system"
@@ -267,7 +445,7 @@ cmd_driver() {
     fi
     
     # Update driver
-    log_step "Updating NVIDIA driver to version $version..."
+    log_step "Updating NVIDIA driver to version $version ($package)..."
     sudo apt update
     sudo apt install -y "$package" || {
         log_error "Driver installation failed"
