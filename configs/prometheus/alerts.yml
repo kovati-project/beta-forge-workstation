@@ -471,14 +471,18 @@ groups:
           summary: "No successful backup for more than 26 hours"
           description: "No backup run has succeeded in the last 26 hours. Check the timer (`systemctl list-timers ai-workstation-backup.timer`) and `journalctl -u ai-workstation-backup`."
 
-      # No finished run to read (never ran, wrong BACKUP_ROOT, unreadable): the two
-      # alerts above have nothing to look at then, which must not read as healthy.
+      # No finished run to read (never ran, wrong BACKUP_ROOT, unreadable), or a
+      # scraped loadout-manager with no such series at all (an older build still
+      # running after the rules were deployed, a renamed metric): the two alerts
+      # above have nothing to look at then, which must not read as healthy.
       - alert: BackupNoData
-        expr: loadout_backup_data_available == 0
+        expr: |
+          loadout_backup_data_available == 0
+            or (up{job="loadout-manager"} == 1 unless on(job, instance) loadout_backup_data_available)
         for: 15m
         labels:
           severity: warning
           component: backup
         annotations:
           summary: "No backup data to read"
-          description: "loadout-manager found no finished backup run under /data/backups, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh) or check the loadout-manager log."
+          description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."

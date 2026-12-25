@@ -182,3 +182,79 @@ def test_metric_lines_have_the_form_healthcheck_sh_reads(api):
     for name in ("data_available", "last_run_success", "last_run_age_seconds",
                  "last_success_age_seconds"):
         assert re.search(rf"^loadout_backup_{name} [0-9]+$", text, re.M), name
+
+
+def _deny(api, monkeypatch, *run_ids):
+    describe = api.backup._describe
+
+    def denied(run):
+        if run.name in run_ids:
+            raise PermissionError(13, "Permission denied", str(run))
+        return describe(run)
+
+    monkeypatch.setattr(api.backup, "_describe", denied)
+
+
+def test_an_unreadable_old_run_does_not_hide_the_last_failure(api, monkeypatch, caplog):
+    _run(api, "20261001-020000", 49)
+    _run(api, "20261002-020000", 25)
+    _run(api, "20261003-020000", 1, failed=["qdrant"])
+    _deny(api, monkeypatch, "20261001-020000")
+    h = _health(api)
+    assert (h["data_available"], h["last_run_status"], h["failed"]) == (True, "fail", True)
+    assert h["last_success_age_seconds"] == 25 * HOUR
+    assert h["unreadable_runs"] == 1
+    assert "1 skipped" in caplog.text
+
+
+def test_a_run_that_cannot_be_stat_ed_is_counted_and_the_rest_judged(api, monkeypatch):
+    _run(api, "20261001-020000", 30)
+    _run(api, "20261002-020000", 1, failed=["qdrant"])
+    is_dir = type(api.backups).is_dir
+
+    def denied(path, **kw):
+        if path.name == "20261001-020000":
+            raise PermissionError(13, "Permission denied", str(path))
+        return is_dir(path, **kw)
+
+    monkeypatch.setattr(type(api.backups), "is_dir", denied)
+    _deny(api, monkeypatch, "20261001-020000")
+    h = _health(api)
+    assert (h["failed"], h["unreadable_runs"]) == (True, 1)
+
+
+def test_an_unreadable_run_is_listed_as_such_and_does_not_break_the_page(api, monkeypatch):
+    now = int(time.time())
+    _run(api, "20261001-020000", 30, now=now)
+    _run(api, "20261002-020000", 1, now=now)
+    _deny(api, monkeypatch, "20261001-020000")
+    cfg = api.client.get("/api/backup/config")
+    assert cfg.status_code == 200 and cfg.json()["last_backup"]["status"] == "success"
+    history = api.client.get("/api/backup/history")
+    assert history.status_code == 200
+    assert [r["status"] for r in history.json()["backups"]] == ["success", "unreadable"]
+
+
+def test_a_run_deleted_while_listing_is_left_out(api, monkeypatch):
+    _run(api, "20261001-020000", 30)
+    _run(api, "20261002-020000", 1)
+    describe = api.backup._describe
+
+    def gone(run):
+        if run.name == "20261002-020000":
+            raise FileNotFoundError(run)
+        return describe(run)
+
+    monkeypatch.setattr(api.backup, "_describe", gone)
+    history = api.client.get("/api/backup/history")
+    assert [r["id"] for r in history.json()["backups"]] == ["20261001-020000"]
+
+
+def test_last_backup_and_history_go_by_when_runs_ran_not_by_name(api):
+    """A run started from the API is named in UTC, the timer's in the host's time."""
+    now = int(time.time())
+    _run(api, "20261002-040000", 8, now=now)                     # from the API, evening before
+    _run(api, "20261002-033000", 1, now=now, failed=["qdrant"])  # the nightly one after it
+    assert api.client.get("/api/backup/config").json()["last_backup"]["status"] == "fail"
+    history = api.client.get("/api/backup/history?n=1").json()["backups"]
+    assert [r["id"] for r in history] == ["20261002-033000"]
