@@ -150,13 +150,27 @@ Document each exception explicitly in compose comments.
 # Supermicro default: admin / admin  ← change immediately
 
 # Via ipmitool from jumpbox:
-ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user set password 1 <new-password>
+# 1. Look up the admin account's user id. It is often 2 (id 1 is often the
+#    anonymous/NULL user), but do not assume: read it from the list.
+ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user list 1
+ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user set password <user-id> <new-password>
 
-# Disable IPMI cipher suite 0 (no-auth vulnerability)
-ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
-  raw 0x06 0x40 0x01 0x01 0x00
+# 2. Disable IPMI cipher suite 0 (no-auth vulnerability).
+#    Read the current settings: "RMCP+ Cipher Suites" lists the suite ids and
+#    "Cipher Suite Priv Max" has one character per suite, in the same order
+#    (X = disabled). The channel is often 1; check your board's manual.
+ipmitool -I lanplus -H <bmc-ip> -U admin -P <new-password> lan print <channel>
+#    Copy that string, put X at each position to disable (the first position is
+#    normally suite 0) and write it back:
+ipmitool -I lanplus -H <bmc-ip> -U admin -P <new-password> \
+  lan set <channel> cipher_privs <privlist>
+#    Verify. BMC vendors differ: if the string did not change, check your
+#    board's manual.
+ipmitool -I lanplus -H <bmc-ip> -U admin -P <new-password> lan print <channel>
 
-# Enable only specific cipher suites (17 = AES-128-CBC with HMAC-SHA256)
+# 3. Enable only the suites you need (17 = HMAC-SHA256 with AES-128-CBC), the
+#    same way. Keep the suite your own client connects with enabled, or you
+#    lose IPMI-over-LAN access.
 # Disable unused BMC services in web UI:
 #   - Disable Telnet
 #   - Disable IKVM if not needed
