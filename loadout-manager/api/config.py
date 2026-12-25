@@ -14,7 +14,7 @@ except ImportError:
 
 from . import access as api_access
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import read_env, set_env_values
+from .envfile import EnvFileError, EnvValueError, read_env, set_env_values
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -153,6 +153,10 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
             set_env_values(secrets_api.ENV_FILE, {key: body.value})
+        except EnvFileError as e:          # names keys and lines only, never a value
+            logger.error("config %s: %s", key, e)
+            raise HTTPException(status_code=400 if isinstance(e, EnvValueError) else 409,
+                                detail=str(e))
         except OSError as e:
             logger.exception("Failed to update .env for %s", key)
             raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")

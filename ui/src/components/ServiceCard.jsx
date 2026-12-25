@@ -197,6 +197,9 @@ function ServiceCardInner({
   const focused = searchParams.get('focus') === serviceName;
   const [expanded, setExpanded] = useState(focused);
   const [toggling, setToggling] = useState(false);
+  // Set by a start/stop, cleared when focus leaves the switch: an opted-out
+  // service is unavailable once stopped, and the switch must still keep focus.
+  const [holdFocus, setHoldFocus] = useState(false);
   const { confirm } = useDialogs();
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
@@ -205,6 +208,7 @@ function ServiceCardInner({
   const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
   const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
+  const managedId = isManaged ? `svc-${serviceName}-managed` : undefined;
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
@@ -221,11 +225,17 @@ function ServiceCardInner({
       return;
     }
     setToggling(true);
+    setHoldFocus(true);
     try {
       await onToggleService(serviceName, checked);
     } finally {
       setToggling(false);
     }
+  };
+
+  const handleToggleBlur = (e) => {
+    // Switching to another window also fires blur, but focus stays on the switch.
+    if (document.activeElement !== e.target) setHoldFocus(false);
   };
 
   const handleOpen = () => {
@@ -302,10 +312,13 @@ function ServiceCardInner({
             <Toggle
               checked={service.status === 'running'}
               disabled={isManaged || toggling || startRefused}
+              keepFocus={toggling || holdFocus}
+              busy={toggling}
               onChange={handleToggle}
+              onBlur={handleToggleBlur}
               title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : service.disabled_reason || ''}
               aria-label={`${serviceName} running`}
-              aria-describedby={reasonId}
+              aria-describedby={[reasonId, managedId].filter(Boolean).join(' ') || undefined}
             />
           </>
         )}
@@ -321,21 +334,19 @@ function ServiceCardInner({
       </div>
 
       {service.disabled_reason && (
-        <div className="service-opt-out-reason" id={reasonId}>
+        <div className="service-reason" id={reasonId}>
           Opted out: {service.disabled_reason}
+        </div>
+      )}
+
+      {isManaged && (
+        <div className="service-reason" id={managedId}>
+          Managed by loadout {service.managed_by_loadout}. Switch loadout to change.
         </div>
       )}
 
       {expanded && (
         <ServiceCardExpanded service={service} serviceName={serviceName} />
-      )}
-
-      {isManaged && (
-        <div className="service-managed-tooltip">
-          Managed by loadout {service.managed_by_loadout}
-          <br />
-          Switch loadout to change
-        </div>
       )}
     </div>
   );
