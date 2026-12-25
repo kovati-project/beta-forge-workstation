@@ -2,6 +2,7 @@ import { useState, useCallback, useMemo } from 'react';
 import { useApp } from '../context/useApp';
 import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
+import { LiveStatus } from '../components/LiveStatus';
 import { displayGroups } from '../utils/serviceRegistry';
 import { apiError, busyText } from '../utils/apiErrors';
 import { withService } from '../utils/serviceActions';
@@ -60,15 +61,24 @@ export function Tools() {
         </span>
       </div>
 
-      <ServicesNotice />
+      <ServicesNotice className="tools-notice" />
 
-      {error && (
-        <div className={error.busy ? 'tools-busy' : 'tools-error'} role={error.busy ? 'status' : 'alert'}>
+      {error && !error.busy && (
+        <div className="tools-error" role="alert">
           <span className="error-icon" aria-hidden="true">⚠</span>
-          <span className={error.busy ? 'busy-message' : 'error-message'}>{error.text}</span>
-          <button onClick={() => setError(null)} aria-label={error.busy ? 'Dismiss notice' : 'Dismiss error'}>×</button>
+          <span className="error-message">{error.text}</span>
+          <button onClick={() => setError(null)} aria-label="Dismiss error">×</button>
         </div>
       )}
+      <LiveStatus className="tools-busy">
+        {error?.busy && (
+          <>
+            <span className="error-icon" aria-hidden="true">⚠</span>
+            <span className="busy-message">{error.text}</span>
+            <button onClick={() => setError(null)} aria-label="Dismiss notice">×</button>
+          </>
+        )}
+      </LiveStatus>
 
       <div className="tools-groups">
         {groups.map((group) => (

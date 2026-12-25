@@ -375,29 +375,63 @@ env_file_assigns() {
     [[ -n "$found" ]]
 }
 
+# _env_file_restore COPY FILE: the command that finishes a write from the copy kept of it.
+# `test -s` first: run a second time, after COPY is gone, a bare `cat COPY > FILE` would
+# empty FILE, which the shell opens before cat finds nothing to read.
+_env_file_restore() { printf 'test -s %q && cat %q > %q && rm %q' "$1" "$1" "$2" "$1"; }
+
+# env_file_complete FILE: fails, saying what to do, while a write of FILE by env_file_write
+# is unfinished: a FILE.bak-write-* that differs from FILE. FILE may then be cut short, so
+# nothing may be added to it or applied from it. Every script that does either calls this
+# first; read-only status checks do not. A copy equal to FILE is left over from a write
+# stopped after the copy (or restored by hand): it is removed. Never prints a content.
+env_file_complete() {
+    local file=$1 copy newest="" restore
+    [[ "$file" == /* ]] || file=$PWD/$file
+    for copy in "$file".bak-write-*; do
+        [[ -f "$copy" ]] || continue
+        if cmp -s "$copy" "$file"; then
+            rm -f "$copy" 2>/dev/null || true
+            continue
+        fi
+        [[ -n "$newest" && ! "$copy" -nt "$newest" ]] || newest=$copy
+    done
+    [[ -n "$newest" ]] || return 0
+    restore=$(_env_file_restore "$newest" "$file")
+    # a file that is gone is created by the command: not readable by others
+    [[ -e "$file" ]] || restore="(umask 077; $restore)"
+    printf '[!] %s: a write of it did not finish, so it may be cut short or empty.\n    The content that was being written is kept in %s (mode 600).\n    Nothing is added to it or started from it until this is resolved. Compare the two\n    (both hold secrets). To finish that write:\n      %s\n    If %s is already as you want it (repaired or edited since), remove the copy instead:\n      rm %q\n' \
+        "$file" "$newest" "$restore" "$file" "$newest" >&2
+    return 1
+}
+
 # env_file_write FILE CONTENT: replaces what FILE holds with CONTENT (no newline added),
 # through the same inode (docker/.env is bind-mounted as a single file, so no mv). CONTENT
-# is first written to a mode 600 file next to FILE; if that fails (disk full), FILE is not
-# touched. If the copy over FILE then fails, that file is kept, its path and the command to
-# restore it are printed, ENV_FILE_DAMAGED is set and it returns 1. It is removed on
-# success. Its .env.bak-* name is gitignored and not synced. Never prints CONTENT.
+# is first written to a mode 600 FILE.bak-new-*; if that fails (disk full), FILE is not
+# touched. Only the complete file is renamed to FILE.bak-write-*, so a run that is killed
+# never leaves a partial one under that name. If the copy over FILE then fails, it is kept,
+# its path and the command to restore it are printed, ENV_FILE_DAMAGED is set and it
+# returns 1. It is removed on success. Refused while an earlier write is unfinished
+# (env_file_complete). The .bak-* names are gitignored and not synced. Never prints CONTENT.
 env_file_write() {
-    local file=$1 tmp
+    local file=$1 new tmp
     # checked first: a copy over an unwritable file fails with nothing lost
     [[ -f "$file" && -w "$file" ]] \
         || { printf '[!] %s: not a writable file - not written\n' "$file" >&2; return 1; }
-    tmp=$(umask 077; mktemp "$file.bak-write-XXXXXX") \
+    env_file_complete "$file" || return 1
+    new=$(umask 077; mktemp "$file.bak-new-XXXXXX") \
         || { printf '[!] %s: cannot create a file next to it - not written\n' "$file" >&2; return 1; }
-    if ! printf '%s' "$2" > "$tmp"; then
-        rm -f "$tmp"
+    tmp=$file.bak-write-${new##*.bak-new-}
+    if ! { printf '%s' "$2" > "$new" && mv -f "$new" "$tmp"; }; then
+        rm -f "$new"
         printf '[!] %s: could not write the new content next to it (disk full?) - not written\n' "$file" >&2
         return 1
     fi
     if ! cat "$tmp" > "$file"; then
         ENV_FILE_DAMAGED=1
         [[ "$file" == /* ]] || file=$PWD/$file tmp=$PWD/$tmp
-        printf '[!] %s: writing it failed; it may now be cut short or empty.\n    The complete new content is kept in %s (mode 600).\n    Fix the cause (disk full?), then restore it with:\n      cat %q > %q && rm %q\n' \
-            "$file" "$tmp" "$tmp" "$file" "$tmp" >&2
+        printf '[!] %s: writing it failed; it may now be cut short or empty.\n    The complete new content is kept in %s (mode 600).\n    Fix the cause (disk full?), then restore it with:\n      %s\n' \
+            "$file" "$tmp" "$(_env_file_restore "$tmp" "$file")" >&2
         return 1
     fi
     rm -f "$tmp"

@@ -232,7 +232,7 @@ export function StackManagementSection({ isAppliance }) {
                 {pageActionProgress(rollbacks, 'rollback', image.service) && (
                   <tr className="rollback-progress">
                     <td colSpan="4">
-                      <div role="status">{pageActionProgress(rollbacks, 'rollback', image.service)}</div>
+                      {pageActionProgress(rollbacks, 'rollback', image.service)}
                     </td>
                   </tr>
                 )}
@@ -242,6 +242,14 @@ export function StackManagementSection({ isAppliance }) {
         </tbody>
       </table>
       )}
+
+      {/* Says the progress lines shown in the table. A region in a row of its own
+          would arrive with its text, and an empty row would take space. */}
+      <div role="status" aria-atomic="false" className="rollback-announcer live-empty">
+        {announce && images.map(({ service }) => (
+          <div key={service}>{pageActionProgress(rollbacks, 'rollback', service)}</div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -58,14 +58,14 @@ db_role_probe() {
 }
 
 # db_role_state ENV_FILE CONTAINER ROLE KEY:
-#   absent | stopped (the container) | no-env | unset | unreadable (docker/.env)
+#   absent | stopped (the container) | no-env | read-failed | unset | unreadable (docker/.env)
 #   | ok | rejected | no-auth | error (the login)
 db_role_state() {
     local running password
     running=$(docker inspect -f '{{.State.Running}}' "$2" 2>/dev/null) || { echo absent; return 0; }
     [[ "$running" == true ]] || { echo stopped; return 0; }
     [[ -r "$1" ]] || { echo no-env; return 0; }
-    password=$(db_role_env_value "$1" "$4")
+    password=$(db_role_env_value "$1" "$4") || { echo read-failed; return 0; }
     [[ -n "$password" ]] || { echo unset; return 0; }
     db_role_password_readable "$password" || { echo unreadable; return 0; }
     db_role_probe "$2" "$3" "$password"
@@ -78,6 +78,7 @@ db_role_reason() {
         unset)      echo "$2 is not set in docker/.env" ;;
         unreadable) echo "not tested: $2 has characters other than A-Z a-z 0-9 . _ ~ -" ;;
         no-env)     echo "not tested: docker/.env is not readable" ;;
+        read-failed) echo "not tested: could not read $2 from docker/.env" ;;
         no-auth)    echo "not tested: the server asked for no password on its network address" ;;
         *)          echo "not tested: could not connect (see docker logs)" ;;
     esac
