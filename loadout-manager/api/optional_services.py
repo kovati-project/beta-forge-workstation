@@ -72,7 +72,7 @@ def disabled_services_or_none(env_file: Path) -> Optional[FrozenSet[str]]:
 def no_longer_opted_out_reason(service: str) -> str:
     """For a service a loadout was started without that is no longer listed."""
     return (f"{service} was skipped at the last switch; it's no longer opted out — "
-            f"start it or re-activate the loadout")
+            f"start it, or stop the loadout and activate it again")
 
 
 def unverifiable_reason(loadout: str, services: Iterable[str],

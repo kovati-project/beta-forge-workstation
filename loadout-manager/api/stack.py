@@ -9,7 +9,7 @@ import re
 import tempfile
 from datetime import datetime
 from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import StreamingResponse
 import docker
 import yaml
@@ -24,6 +24,7 @@ except ImportError:
 from . import db_gate
 from . import service_locks
 from . import optional_services  # DISABLED_SERVICES
+from . import progress
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
 from .db_gate import REPORT_ONLY  # the database containers, never recreated (#233)
@@ -460,8 +461,8 @@ async def update_all_services():
        service whose database or Redis is not running and healthy (after up to
        DB_WAIT_TIMEOUT seconds, with progress lines while it waits) is left as it is
        and named as an error. GPU and profile services are
-       skipped with a message: the loadout brings them up, so activate the
-       current loadout again to move them onto the new images.
+       skipped with a message: the loadout brings them up, so stop the current
+       loadout and activate it again to move them onto the new images.
 
     The response is a stream, so it is HTTP 200 once it starts; the last line
     says whether anything failed ("Update finished with N error(s)").
@@ -498,8 +499,8 @@ async def update_all_services():
 
             skipped = [n for n, f in UPDATE_FILES.items() if f in pulled and _is_gpu_service(n)]
             if skipped:
-                yield _sse("Skipped GPU/loadout services (the loadout brings them up; activate the "
-                           "current loadout again to run them on the new images): "
+                yield _sse("Skipped GPU/loadout services (the loadout brings them up; stop the current "
+                           "loadout and activate it again to run them on the new images): "
                            + ", ".join(sorted(skipped)))
 
             databases = set(REPORT_ONLY.values())
@@ -634,7 +635,7 @@ _LABELS_FORMAT = ('{{index .Config.Labels "com.docker.compose.project"}}|'
 
 
 @router.post("/stack/rollback/{service}")
-async def rollback_service(service: str) -> Dict:
+async def rollback_service(service: str, request: Request = None) -> Dict:
     """Put a service back on the image it ran before the last update that changed it.
 
     ``service`` is what the UI lists: a container name (or a compose service
@@ -661,7 +662,15 @@ async def rollback_service(service: str) -> Dict:
     host (pruned), when the named container belongs to a different compose
     project or service than resolved, and while an update is running; 502 when
     docker or compose fails or the outcome does not verify.
+
+    With ``Accept: text/event-stream``, a wait for a database is streamed as
+    progress lines, then the outcome (api/progress.py).
     """
+    return await progress.respond(request, lambda report: _rollback(service, report))
+
+
+async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
+    """Body of POST /stack/rollback/{service}."""
     try:
         entry = runtime.find_service(service)   # a container name wins over a service name
     except Exception:
@@ -698,7 +707,7 @@ async def rollback_service(service: str) -> Dict:
         raise HTTPException(
             status_code=409,
             detail=f"{container} is a GPU/loadout service; the active loadout owns it. Roll back its "
-                   f"image on the host, then activate the loadout again")
+                   f"image on the host, then stop the loadout and activate it again")
     key = _key(compose_file, svc)
     # companions that must follow this service onto the previous image (the worker of
     # a server): (compose service, container)
@@ -734,7 +743,9 @@ async def rollback_service(service: str) -> Dict:
     async with _rollback_hold(f"a stack rollback of {container}",
                               [container] + [c for _, c in companions]):
         # first, so a refusal leaves the tag and the containers as they are
-        blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc)
+        blocked = await progress.wait_for_databases(
+            secrets_api.COMPOSE_DIR, compose_file, svc, report,
+            f"What {container} depends on is healthy; rolling it back…")
         if blocked:
             raise HTTPException(status_code=409,
                                 detail=f"{container} was not rolled back, {db_gate.why_held(blocked)}")

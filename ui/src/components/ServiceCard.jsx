@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
+import { useServiceProgress } from '../hooks/useServiceProgress';
 import { statusColor, statusDetail, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
@@ -204,6 +205,7 @@ function ServiceCardInner({
   // still keep focus.
   const [holdFocus, setHoldFocus] = useState(false);
   const { confirm } = useDialogs();
+  const waitingFor = useServiceProgress(serviceName);
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
@@ -338,6 +340,12 @@ function ServiceCardInner({
           {expanded ? '▾' : '▸'}
         </button>
       </div>
+
+      {waitingFor && (
+        <div className="service-reason" role="status">
+          {waitingFor}
+        </div>
+      )}
 
       {service.disabled_reason && (
         <div className="service-reason" id={reasonId}>

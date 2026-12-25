@@ -31,6 +31,8 @@ export function OperationsPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
+  // Per container: what a restart in flight is waiting for (a database).
+  const [restartProgress, setRestartProgress] = useState({});
   const [notice, setNotice] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -136,12 +138,14 @@ export function OperationsPanel() {
         + 'The restart still completes; reload the page afterwards.'
       : undefined;
     if (!(await confirm({ title: `Restart ${service}?`, message: note, confirmLabel: 'Restart' }))) return;
+    const showProgress = (line) => setRestartProgress((prev) => ({ ...prev, [service]: line }));
     await runAction(
       `restart-${service}`,
-      () => operationsAPI.restartService(service),
+      () => operationsAPI.restartService(service, showProgress),
       // note: a database container is restarted, not recreated
       (r) => [`${r.service} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ')
     );
+    showProgress(null);
     // Show the status Docker reports now, whether or not the restart worked.
     try {
       const serviceData = await operationsAPI.getServices();
@@ -236,7 +240,11 @@ export function OperationsPanel() {
         <Unavailable what="service status" reason={servicesReason} />
       ) : (
         <div className="services-grid">
-          {services.map((svc) => (
+          {services.map((svc) => {
+            const waitingFor = restartProgress[svc.container];
+            // still busy when a restart of another service has started meanwhile
+            const restarting = Boolean(waitingFor) || actionInProgress === `restart-${svc.container}`;
+            return (
             <div key={svc.container} className="service-card">
               <div className="service-header">
                 <h3>{svc.name}</h3>
@@ -247,14 +255,16 @@ export function OperationsPanel() {
                 className="btn-restart"
                 onClick={() => handleRestartService(svc.container)}
                 disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
-                  || actionInProgress === `restart-${svc.container}`}
+                  || restarting}
                 title={svc.gpu ? 'GPU services belong to the active loadout; activate a loadout instead'
                   : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
               >
-                {actionInProgress === `restart-${svc.container}` ? 'Restarting...' : 'Restart'}
+                {restarting ? 'Restarting...' : 'Restart'}
               </button>
+              {waitingFor && <p className="restart-progress" role="status">{waitingFor}</p>}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -330,8 +340,8 @@ export function OperationsPanel() {
         <div className="maintenance-card">
           <h3>Image Update</h3>
           <p>Pull the latest container images and recreate the running services that changed.
-            GPU services are not touched; activate the loadout again for those. OS and driver
-            updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
+            GPU services are not touched; for those, stop the loadout and activate it again. OS
+            and driver updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
           <button
             className="btn-action btn-update"
             onClick={handleImageUpdate}

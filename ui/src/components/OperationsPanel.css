@@ -275,6 +275,13 @@
   cursor: not-allowed;
 }
 
+.restart-progress {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
 /* Diagnostics */
 .diagnostics-summary {
   padding: 1rem;

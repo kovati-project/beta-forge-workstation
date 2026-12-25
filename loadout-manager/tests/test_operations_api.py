@@ -254,7 +254,7 @@ def test_restart_finishes_even_if_the_client_disconnects_mid_request(dk, monkeyp
     dk.host.add("caddy", "running")
     finished = []
 
-    async def slow_recreate(entry, previous_status):
+    async def slow_recreate(entry, previous_status, report=None):
         await gate.wait()
         finished.append(entry["name"])
         return {"status": "restarted", "service": entry["name"]}
