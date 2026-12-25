@@ -246,6 +246,10 @@
 
 .help-step-body strong {
   color: var(--text);
+}
+
+/* A step's heading. Any other <strong> in a step stays inline in its sentence. */
+.help-step-title {
   display: block;
   margin-bottom: 2px;
 }

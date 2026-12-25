@@ -64,21 +64,21 @@ export function HelpTools() {
           <li className="help-step">
             <span className="help-step-number">1</span>
             <div className="help-step-body">
-              <strong>Find the service</strong>
+              <strong className="help-step-title">Find the service</strong>
               Services are grouped by function. Scroll down or look for the group name (e.g., Text Inference, Agentic).
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong>Click Start or Stop</strong>
+              <strong className="help-step-title">Click Start or Stop</strong>
               Each service card has a toggle button. The UI optimistically updates the status immediately while the backend confirms the change.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
-              <strong>Wait for status confirmation</strong>
+              <strong className="help-step-title">Wait for status confirmation</strong>
               The status dot changes: amber = starting/stopping, green = running, gray = stopped. If it stays amber for more than 30 seconds, check Operations → Diagnostics.
             </div>
           </li>
