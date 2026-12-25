@@ -70,9 +70,9 @@ done
 # after a backup. A missing one is created.
 up_keeping_databases compose.auth.yml
 report_kept_databases compose.auth.yml
-# Authentik and its worker are not started then (redis is).
+# Authentik and its worker are not started then (also when redis is not healthy).
 if [ "${START_FAILED:-0}" -eq 1 ]; then
-    echo "ERROR: authentik-postgres is not healthy; fix it and re-run this script"
+    echo "ERROR: $UNHEALTHY_DBS is not healthy; fix it and re-run this script"
     exit 1
 fi
 echo "✓ Authentik services starting"

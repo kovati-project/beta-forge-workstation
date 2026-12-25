@@ -131,6 +131,8 @@ case "$1" in
       for v in ${STUB_VOLUMES:-}; do echo "$v"; done
     fi ;;
   inspect)
+    # the health probe of lib/databases.sh: the databases and redis are healthy
+    case "$*" in *State.Restarting*) echo "healthy true false t0"; exit 0 ;; esac
     # STUB_ORPHANS="name:project:running ..." (running = true|false)
     name="" fmt=""
     for a in "${@:2}"; do case "$a" in --format|-*) ;; *Labels*|*State.Running*|*Config.Image*) ;; *) name=$a ;; esac; done
