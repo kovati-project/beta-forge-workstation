@@ -186,7 +186,7 @@ Open WebUI account gets that account, **also after its owner has linked it**.
 - In **System > Settings**, **Allow users to change email** is off (Authentik's
   default), or a user could set yours.
 
-Turn it off again as soon as the existing users have linked (step 6).
+Turn it off again as soon as the existing users have linked (step 7).
 
 ### 2. [SECRETS] Authentik: provider and application
 
@@ -216,8 +216,18 @@ In `https://auth.ai.local/if/admin/`:
 
 Open WebUI fetches the discovery document and the token from the same
 `https://auth.ai.local` your browser uses. It needs the name (set in step 5) and
-Caddy's internal root certificate. Put a bundle of the image's public CAs plus that
-root into the `open-webui` volume (a certificate is not a secret):
+Caddy's internal root certificate.
+
+**Side effect of `WEBUI_OIDC_HOST`:** it **removes the name `host.docker.internal`**
+from Open WebUI (the one `extra_hosts` entry then names `auth.ai.local` instead).
+Connections, Tools or Functions saved in the admin UI that use that name stop
+working. Look for it first (**Admin Panel > Settings**, the connection and tool
+pages; **Workspace > Tools** and **Admin Panel > Functions**) and put the address it
+stood for instead, normally `172.17.0.1`:
+`docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'`.
+
+Put a bundle of the image's public CAs plus Caddy's root into the `open-webui` volume
+(a certificate is not a secret):
 
 ```bash
 cd ~/share/src/beta-workstation      # the repo checkout on the host
@@ -239,10 +249,12 @@ docker exec open-webui curl -s --cacert /app/backend/data/oidc-ca-bundle.pem \
 # expect JSON whose "issuer" and endpoints all start with https://auth.ai.local/
 ```
 
-The bundle replaces the container's trust store for Python, which is why it holds
-the public CAs too (web search and downloads keep working). Repeat this step if
-Caddy's CA is ever recreated, and now and then after an Open WebUI image upgrade so
-the public CAs stay current.
+The bundle is used through `SSL_CERT_FILE`, which replaces the default trust store of
+Python's `ssl` module. `httpx` (the OIDC sign-in) and `aiohttp` use that default, so
+the bundle holds the public CAs too and their other HTTPS calls keep working.
+`requests` is not affected: it keeps its own `certifi` roots, and does not trust
+Caddy's root. Repeat this step if Caddy's CA is ever recreated, and now and then
+after an Open WebUI image upgrade so the public CAs stay current.
 
 ### 4. Back up
 
@@ -252,7 +264,8 @@ bash scripts/backup.sh      # includes the open-webui volume, where the accounts
 
 ### 5. [SECRETS] Set the keys and recreate Open WebUI
 
-Add to `docker/.env` (mode 600; `docker/.env.example` describes each key):
+Add to `docker/.env` (mode 600; `docker/.env.example` describes each key).
+`WEBUI_OIDC_HOST` removes `host.docker.internal` from Open WebUI (step 3):
 
 ```text
 WEBUI_OIDC_CLIENT_ID=<client id>
@@ -285,9 +298,20 @@ docker compose -f docker/compose.webui.yml up -d open-webui
 docker logs open-webui 2>&1 | grep -iE 'oauth|oidc|ssl' | tail -20   # if a sign-in fails
 ```
 
-When every existing account has signed in once, comment out
-`WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL` (linked accounts stay linked) and recreate.
-Do not leave it on (step 1).
+### 7. Turn email merge off
+
+Do this once every existing account has signed in through Authentik. Do not leave
+merge on (step 1).
+
+1. Comment out `WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL` in `docker/.env`.
+2. `docker compose -f docker/compose.webui.yml up -d open-webui`
+3. Sign in with **Continue with Authentik** once more: linked accounts stay linked.
+
+An existing account that had not signed in by then cannot use SSO until merge is on
+again; its password login still works.
+
+### New accounts (optional)
+
 Set `WEBUI_OIDC_ENABLE_SIGNUP=true` only if new Authentik users should get accounts
 on their first sign-in. They get the **Default User Role** (**Admin Panel >
 Settings > General**; compose seeds `user`, which is active at once, no approval).
@@ -296,8 +320,8 @@ Settings > General**; compose seeds `user`, which is active at once, no approval
 
 The bundle lives in the `open-webui` volume. After the volume is recreated, or
 restored from a backup taken before step 3, the file is gone while
-`WEBUI_OIDC_CA_BUNDLE` still names it: HTTPS calls from Open WebUI fail, and it may
-not start. Comment out `WEBUI_OIDC_CA_BUNDLE`, recreate
+`WEBUI_OIDC_CA_BUNDLE` still names it: the SSO sign-in and other `httpx`/`aiohttp`
+HTTPS calls fail, and Open WebUI may not start. Comment out `WEBUI_OIDC_CA_BUNDLE`, recreate
 (`docker compose -f docker/compose.webui.yml up -d open-webui`), repeat step 3, then
 set the key again and recreate once more.
 
