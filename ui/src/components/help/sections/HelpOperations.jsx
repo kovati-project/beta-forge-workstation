@@ -85,7 +85,7 @@ export function HelpOperations() {
           <p>Action cards for administrative operations:</p>
           <ul>
             <li><strong>System Backup</strong> — starts a full backup (volumes, service data, databases and configs, not model weights) and shows its output on the card.</li>
-            <li><strong>Image Update</strong> — pulls the container images and recreates the running services that changed. OS packages and driver updates run on the host.</li>
+            <li><strong>Image Update</strong> — pulls the container images and recreates the running services that changed. GPU services and databases are not recreated. OS packages and driver updates run on the host.</li>
             <li><strong>Run Diagnostics</strong> — shortcut to the Diagnostics tab.</li>
             <li><strong>Documentation</strong> — shortcut to the Runbook tab.</li>
           </ul>
@@ -97,8 +97,7 @@ export function HelpOperations() {
 
       <Panel title="Logs Tab">
         <div className="help-body">
-          <p>A time-ordered log of operation events (not container logs — use Monitor → Log Viewer for those). Events recorded here include service starts/stops, backup triggers, update completions, and diagnostic runs.</p>
-          <p>Filter by severity: <strong>INFO</strong> (normal operations), <strong>WARN</strong> (potential issues), <strong>ERROR</strong> (failures requiring attention).</p>
+          <p>The newest log lines of one container, with time, level and message. Choose the container under <strong>Service</strong>. For live logs use Monitor → Log Viewer.</p>
         </div>
       </Panel>
     </div>
