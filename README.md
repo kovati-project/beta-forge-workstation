@@ -241,9 +241,9 @@ steps, roles and CSRF rules.
 ## Backup and recovery
 
 ```bash
-bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
-bash scripts/backup.sh configs     # configs only (fast)
-BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
+sudo bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
+sudo bash scripts/backup.sh configs     # configs only (fast)
+sudo BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
 ```
 
 Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
@@ -364,7 +364,7 @@ Quick triage:
 ```bash
 bash scripts/healthcheck.sh        # identify failing services
 docker logs <container>            # check error output
-docker compose -f docker/compose.<stack>.yml config  # validate compose config
+docker compose -f docker/compose.<stack>.yml config --quiet  # validate compose config (without --quiet it prints every secret)
 ```
 
 Common fixes:
@@ -372,7 +372,7 @@ Common fixes:
 | Symptom | Fix |
 |---|---|
 | Docker not running | `sudo systemctl start docker` |
-| Port already in use | `docker ps -a` then `docker rm <id>` |
+| Port already in use | `sudo ss -ltnp \| grep :<port>` shows what holds it; `docker stop <name>` if it is a container you don't need |
 | GPU not visible | `nvidia-smi` — if fails, reboot and check driver |
 | Secrets missing | `bash scripts/init-secrets.sh` |
 | `/data/` missing | `sudo bash scripts/setup-storage.sh` |
