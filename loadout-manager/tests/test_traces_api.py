@@ -116,7 +116,7 @@ def test_compose_passes_keys_and_in_network_url():
     repo = Path(__file__).resolve().parents[2]
     env = yaml.safe_load((repo / "docker/compose.loadout.yml").read_text())[
         "services"]["loadout-manager"]["environment"]
-    assert "LANGFUSE_URL=http://langfuse:3000" in env
+    assert "LOADOUT_LANGFUSE_URL=http://langfuse:3000" in env
     assert "LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}" in env
     assert "LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}" in env
     example = (repo / "docker/.env.example").read_text().splitlines()

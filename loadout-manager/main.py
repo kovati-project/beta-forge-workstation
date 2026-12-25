@@ -196,7 +196,7 @@ def _profile_compose_env(profile_name: str, profile: Dict) -> Optional[Dict[str,
     if not overrides:
         return None
     logger.info(f"Profile '{profile_name}' compose environment: {overrides}")
-    return {**os.environ, **overrides}
+    return {**(secrets_api.compose_env() or os.environ), **overrides}
 
 
 def active_profile_compose_env() -> Optional[Dict[str, str]]:
@@ -915,7 +915,9 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
 
 async def _run_blocking(*args, **kwargs):
     """subprocess.run in a worker thread. docker compose calls take up to
-    minutes; on the event loop they would stall /status, /health and /ws."""
+    minutes; on the event loop they would stall /status, /health and /ws.
+    Only for `docker compose`: its env= is filled in by secrets_api.compose_env."""
+    kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
     return await asyncio.to_thread(subprocess.run, *args, **kwargs)
 
 
