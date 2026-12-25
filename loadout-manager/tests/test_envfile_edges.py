@@ -446,3 +446,24 @@ def test_rotate_all_reports_the_reference_and_rotates_the_rest(api):
     assert body["failed"] == [{"key": "LANGFUSE_DB_PASSWORD",
                                "detail": api.secrets.ROTATION_ENV_REFERENCE}]
     assert "LANGFUSE_DB_PASSWORD=${A}\n" in api.env_file.read_text()
+
+
+# ── escapes only compose resolves (#531 review) ─────────────────────────────
+
+@pytest.mark.parametrize("value", [
+    rb'"fake\apw"', rb'"fake\bpw"', rb'"fake\fpw"', rb'"fake\vpw"', rb'"fake\0101pw"',
+    rb'"fake\\\apw" # c'])
+def test_rotation_refuses_a_database_password_with_such_an_escape(api, value):
+    content = b"LANGFUSE_DB_PASSWORD=" + value + b"\n"
+    r = _rotate(api, content)
+    assert r.status_code == 409
+    assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_ESCAPE
+    assert "fake" not in r.text
+    assert api.env_file.read_bytes() == content
+    assert api.exec.procs == []
+
+
+@pytest.mark.parametrize("value", [
+    rb"fake\apw", rb"'fake\apw'", rb'"fake\\apw"', rb'"fake\tpw"', rb'"fake\xpw"'])
+def test_an_escape_read_as_compose_reads_it_is_rotated(api, value):
+    assert _rotate(api, b"LANGFUSE_DB_PASSWORD=" + value + b"\n").status_code == 200

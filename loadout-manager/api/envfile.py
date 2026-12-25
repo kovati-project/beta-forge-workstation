@@ -158,17 +158,49 @@ def _check_readable(lines: List[str], entries: List[_Entry]) -> None:
                     f"nothing was written.")
 
 
-def reference_line(path: Path, key: str) -> Optional[int]:
-    """The line of the assignment compose takes for ``key`` if that value refers to
-    a variable, which read_env() returns as written; else None."""
+def _assignment(path: Path, key: str) -> Optional[Tuple[int, str]]:
+    """(line number, text) of the statement compose takes ``key`` from, else None."""
     if not path.exists():
         return None
     lines = read_text(path).removeprefix(_BOM).split("\n")
     for entry in reversed(_entries(lines).entries):
         if key in entry.names:
-            statement = "\n".join(lines[entry.first:entry.last + 1])
-            found = any(name == key for name, _, _ in _references(statement))
-            return entry.first + 1 if found else None
+            return entry.first + 1, "\n".join(lines[entry.first:entry.last + 1])
+    return None
+
+
+def reference_line(path: Path, key: str) -> Optional[int]:
+    """The line of the assignment compose takes for ``key`` if that value refers to
+    a variable, which read_env() returns as written; else None."""
+    found = _assignment(path, key)
+    if found and any(name == key for name, _, _ in _references(found[1])):
+        return found[0]
+    return None
+
+
+# The escapes compose resolves between double quotes and _value() leaves as
+# written: BEL, backspace, form feed, vertical tab and octal `\0...`.
+_UNREAD_ESCAPES = frozenset("abfv0")
+
+
+def escape_line(path: Path, key: str) -> Optional[int]:
+    """The line of the assignment compose takes for ``key`` if that value is in
+    double quotes and has an escape read_env() does not resolve; else None."""
+    found = _assignment(path, key)
+    if not found:
+        return None
+    line, rest = found
+    while assign := _ASSIGN.match(rest):
+        name, rest = assign.group(1), rest[assign.end():]
+        quote = rest[:1]
+        closing = _CLOSING[quote].match(rest, 1) if quote in _CLOSING else None
+        if not closing:
+            return None
+        # in pairs, so the `a` of `\\a` is no escape
+        escapes = re.findall(r"\\(.)", rest[1:closing.end() - 1], re.S)
+        if name == key and quote == '"' and _UNREAD_ESCAPES.intersection(escapes):
+            return line
+        rest = rest[closing.end():]
     return None
 
 

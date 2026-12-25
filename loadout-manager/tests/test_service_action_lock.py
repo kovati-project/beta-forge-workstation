@@ -483,8 +483,28 @@ async def test_recreate_after_a_change_holds_back_a_service_that_stays_busy(api,
     assert by["redis"]["status"] == by["authentik"]["status"] == api.secrets.HELD_BACK
     assert by["redis"]["detail"].startswith("not recreated, a start was still in progress on it")
     assert "authentik-redis, which it depends on, was not recreated" in by["authentik"]["detail"]
+    assert "recreate authentik-redis first and only then authentik" in by["authentik"]["detail"]
     assert not [c for c in api.exec.calls if "up" in c]
     assert service_locks.current("authentik-redis") == "a start"
+    release()
+
+
+async def test_a_busy_consumer_of_a_stale_redis_is_told_to_recreate_redis_first(api, monkeypatch):
+    """#534's order also in the message for a service that stayed busy."""
+    from api import service_locks
+    release = service_locks.claim("a stop", "authentik")
+
+    async def sleep(seconds):
+        pass
+
+    async def old_password(container):
+        return container == "authentik-redis"
+    monkeypatch.setattr(service_locks, "_sleep", sleep)
+    monkeypatch.setattr(api.secrets, "_has_old_password", old_password)
+    (result,) = await api.secrets.recreate_consumers([("compose.auth.yml", "authentik", None)])
+    assert result["status"] == api.secrets.HELD_BACK
+    assert "a stop was still in progress on it" in result["detail"]
+    assert "recreate authentik-redis first and only then authentik" in result["detail"]
     release()
 
 
