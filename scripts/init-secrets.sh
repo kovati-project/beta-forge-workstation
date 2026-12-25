@@ -51,11 +51,14 @@
 #                                                      Changes running databases; docker/.env and
 #                                                      containers are left alone
 #
-# The --ensure-* modes and --render-postgres-init edit whole lines of docker/.env. They
-# refuse, leaving the key unwritten, when that would lose or change something else: its line
-# assigns a second key or starts a value over several lines, compose reads it from a place
-# the scripts do not (a second assignment on a line, `KEY: value`), or a quote is never
-# closed (env_file_can_edit, lib/env-file.sh).
+# The --ensure-* modes and --render-postgres-init edit whole lines of docker/.env. A key
+# that compose already reads a value for from a place the scripts do not (a second
+# assignment on a line, `KEY: value`) is left alone by --ensure-*, with a warning (exit 0).
+# A key that needs a value is not written when that would lose or change something else:
+# its line assigns a second key or starts a value over several lines, or compose reads an
+# empty one from such a place. Exit 3 then: fix the named line by hand. Exit 4: a quote is
+# never closed, so compose cannot read the file (env_file_can_edit, lib/env-file.sh).
+# --render-postgres-init refuses a value it cannot read the same way, also when not empty.
 #
 # Writes:  docker/.env          (loaded automatically by all compose files; mode 600
 #                                  from the start: it is created with umask 077)
@@ -197,6 +200,12 @@ render_postgres_init() {
         DIFY_DB_PASSWORD=$(read_env_value "$ENV_FILE" DIFY_DB_PASSWORD)
         N8N_DB_PASSWORD=$(read_env_value "$ENV_FILE" N8N_DB_PASSWORD)
         if [[ -z "$LANGFUSE_DB_PASSWORD" || -z "$DIFY_DB_PASSWORD" ]]; then
+            local key line
+            for key in LANGFUSE_DB_PASSWORD DIFY_DB_PASSWORD; do
+                [[ -z "${!key}" ]] && line=$(env_file_compose_line "$ENV_FILE" "$key") || continue
+                err "$key is set on line $line of $ENV_FILE, where this script does not read it - put it on its own KEY=value line (do not regenerate the secrets)"
+                return 3
+            done
             err "LANGFUSE_DB_PASSWORD / DIFY_DB_PASSWORD missing from $ENV_FILE — run: bash scripts/init-secrets.sh"
             return 1
         fi
@@ -204,7 +213,7 @@ render_postgres_init() {
             # docker/.env generated before N8N_DB_PASSWORD existed. n8n runs on
             # SQLite so nothing consumes this role password; persist a fresh one
             # so it is at least recoverable.
-            env_file_can_edit "$ENV_FILE" N8N_DB_PASSWORD append || return 1
+            env_file_can_edit "$ENV_FILE" N8N_DB_PASSWORD append || return $?
             N8N_DB_PASSWORD=$(openssl rand -hex 16)
             [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE"
             printf 'N8N_DB_PASSWORD=%s\n' "$N8N_DB_PASSWORD" >> "$ENV_FILE"
@@ -299,6 +308,14 @@ render_searxng_settings() {
     log "$dst rendered from template (base_url host: ${WORKSTATION_HOST})"
 }
 
+# For a KEY the reader finds empty: true, with a warning, if compose does read a value for
+# it (a second assignment on a line, `KEY: value`). It is set; writing one would replace it.
+set_for_compose_only() {
+    local line
+    line=$(env_file_compose_line "$ENV_FILE" "$1") || return 1
+    warn "$1 is set for compose on line $line of $ENV_FILE, but not on a KEY=value line of its own - nothing written for it. The host scripts do not read it there: put it on its own line."
+}
+
 # Upgrade path for hosts whose docker/.env predates ALERTMANAGER_WEBHOOK_TOKEN (#161):
 # add just that key, keep every other line byte-for-byte, never print the value.
 ensure_webhook_token() {
@@ -311,7 +328,8 @@ ensure_webhook_token() {
         log "$key already set in $ENV_FILE - leaving it"
         return 0
     fi
-    env_file_can_edit "$ENV_FILE" "$key" || return 1
+    ! set_for_compose_only "$key" || return 0
+    env_file_can_edit "$ENV_FILE" "$key" || return $?
     local token
     token=$(openssl rand -hex 16)
     local assigns
@@ -350,7 +368,8 @@ ensure_langfuse_salt() {
         log "LANGFUSE_SALT already set in $ENV_FILE"
         return 0
     fi
-    env_file_can_edit "$ENV_FILE" LANGFUSE_SALT || return 1
+    ! set_for_compose_only LANGFUSE_SALT || return 0
+    env_file_can_edit "$ENV_FILE" LANGFUSE_SALT || return $?
     local salt content assigns
     salt=$(openssl rand -hex 32) || return 1
     [[ -n "$salt" ]] || return 1
@@ -381,7 +400,8 @@ ensure_mcp_token() {
         log "MCP_AUTH_TOKEN already set in $ENV_FILE"
         return 0
     fi
-    env_file_can_edit "$ENV_FILE" MCP_AUTH_TOKEN || return 1
+    ! set_for_compose_only MCP_AUTH_TOKEN || return 0
+    env_file_can_edit "$ENV_FILE" MCP_AUTH_TOKEN || return $?
     local token content assigns
     # `|| return 1`: callers run this under `||`, where set -e does not apply, and a
     # failed openssl must never write an empty token (or touch docker/.env at all).
@@ -402,13 +422,14 @@ ensure_mcp_token() {
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
 
-# Returns 1 if one of the NAMEs that needs a value cannot be written (env_file_can_edit),
+# Fails as env_file_can_edit does if one of the NAMEs that needs a value cannot be written,
 # so that a group of keys is refused before the first one is written.
 keys_can_be_added() {
     local name rc=0
     for name in "$@"; do
         [[ -z "$(read_env_value "$ENV_FILE" "$name" 2>/dev/null)" ]] || continue
-        env_file_can_edit "$ENV_FILE" "$name" || rc=1
+        ! env_file_compose_line "$ENV_FILE" "$name" >/dev/null || continue
+        env_file_can_edit "$ENV_FILE" "$name" || rc=$?
     done
     return "$rc"
 }
@@ -424,9 +445,10 @@ ensure_hex_keys() {
         return 1
     fi
     local name value content assigns
-    keys_can_be_added "$@" || return 1
+    keys_can_be_added "$@" || return $?
     for name in "$@"; do
         [[ -z "$(read_env_value "$ENV_FILE" "$name")" ]] || continue
+        ! set_for_compose_only "$name" || continue
         value=$(openssl rand -hex "${HEX_KEY_BYTES:-32}") || return 1
         [[ -n "$value" ]] || return 1
         content="$(cat "$ENV_FILE"; printf x)"
@@ -475,7 +497,7 @@ ensure_mcp_server_tokens() {
 # so it is 15 bytes (30 hex). Harmless on an install that already has an admin.
 ensure_dify_keys() {
     local added
-    keys_can_be_added DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_INIT_PASSWORD || return 1
+    keys_can_be_added DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_INIT_PASSWORD || return $?
     ensure_hex_keys DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD || return 1
     added=$ADDED_KEYS
     HEX_KEY_BYTES=15 ensure_hex_keys DIFY_INIT_PASSWORD || return 1
@@ -501,7 +523,8 @@ ensure_jupyter_token() {
         [[ "$current" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
         return 0
     fi
-    env_file_can_edit "$ENV_FILE" JUPYTER_TOKEN || return 1
+    ! set_for_compose_only JUPYTER_TOKEN || return 0
+    env_file_can_edit "$ENV_FILE" JUPYTER_TOKEN || return $?
     local token content assigns
     token=$(openssl rand -hex 16) || return 1
     [[ -n "$token" ]] || return 1
@@ -536,7 +559,8 @@ ensure_webui_admin() {
         log "WEBUI_ADMIN_PASSWORD already set in $ENV_FILE"
         return 0
     fi
-    env_file_can_edit "$ENV_FILE" WEBUI_ADMIN_PASSWORD || return 1
+    ! set_for_compose_only WEBUI_ADMIN_PASSWORD || return 0
+    env_file_can_edit "$ENV_FILE" WEBUI_ADMIN_PASSWORD || return $?
     local pw content email assigns
     pw=$(openssl rand -hex 16) || return 1
     [[ -n "$pw" ]] || return 1

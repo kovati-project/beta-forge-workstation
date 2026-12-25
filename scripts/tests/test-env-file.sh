@@ -250,17 +250,40 @@ for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-sa
                 webui-admin:WEBUI_ADMIN_PASSWORD webhook-token:ALERTMANAGER_WEBHOOK_TOKEN; do
     flag=${flag_key%:*}; k=${flag_key#*:}
     for form in \
-        "a second key on its line|$k=\"\" OTHER=\"fake-v\"\n" \
-        "a block opens on its line|$k=\"\" X=\"fake-multi\nfake-more\"\n" \
-        "only a second assignment|A=\"x\" $k=fake-old\n" \
-        "only on the closing line of a block|A=\"fake\nfake\" $k=fake-old\n" \
-        "only a KEY: line|$k: fake-old\n" \
-        "a later second assignment wins|$k=\nA=\"x\" $k=fake-old\n" \
-        "its own earlier value spans lines|$k=\"fake-multi\nfake-more\"\n$k=\n" \
-        "an unclosed quote, key missing|A=\"fake-multi\n" \
-        "an unclosed quote, key empty|$k=\nA=\"fake-multi\n"; do
-        refuses "ensure-$flag, ${form%%|*}" "$k" "${form#*|}" init "--ensure-$flag"
-        is "ensure-$flag, ${form%%|*}: fails" "1" "$REFUSED_RC"
+        "3|a second key on its line|$k=\"\" OTHER=\"fake-v\"\n" \
+        "3|a block opens on its line|$k=\"\" X=\"fake-multi\nfake-more\"\n" \
+        "3|an empty second assignment|A=\"x\" $k=\n" \
+        "3|an empty KEY: line|$k: \"\"\n" \
+        "3|a later empty second assignment|$k=\nA=\"x\" $k=\"\" # fake\n" \
+        "3|its own earlier value spans lines|$k=\"fake-multi\nfake-more\"\n$k=\n" \
+        "4|an unclosed quote, key missing|A=\"fake-multi\n" \
+        "4|an unclosed quote, key empty|$k=\nA=\"fake-multi\n" \
+        "4|an unclosed quote after a second assignment|A=\"x\" $k=fake-old\nB=\"fake-multi\n"; do
+        IFS='|' read -r code name content <<<"$form"
+        refuses "ensure-$flag, $name" "$k" "$content" init "--ensure-$flag"
+        is "ensure-$flag, $name: exit status" "$code" "$REFUSED_RC"
+    done
+    # compose reads a value where the scripts do not: it is set, so nothing is written
+    for form in \
+        "1|a second assignment|A=\"x\" $k=fake-old\n" \
+        "2|on the closing line of a block|A=\"fake\nfake\" $k=\"fake-old\"\n" \
+        "1|a KEY: line|$k: fake-old\n" \
+        "2|a later second assignment|$k=\nA=\"x\" $k=fake-old B=fake\n" \
+        "1|twice on one line|$k=\"\" $k=fake-old\n"; do
+        IFS='|' read -r at name content <<<"$form"
+        # shellcheck disable=SC2059
+        printf "$content" > "$E"
+        cp "$E" "$TMP/before"
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        is "ensure-$flag, $name: exits 0" "0" "$rc"
+        if [[ "$flag" == mcp-token ]]; then   # the other MCP and Dify keys are added after it
+            is "ensure-$flag, $name: the lines are kept" "yes" "$(head -c "$(stat -c %s "$TMP/before")" "$E" | cmp -s - "$TMP/before" && echo yes)"
+            is "ensure-$flag, $name: no second token" "0" "$(tail -c +"$(( $(stat -c %s "$TMP/before") + 1 ))" "$E" | grep -c "^$k=")"
+        else
+            is "ensure-$flag, $name: the file is byte-identical" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes || cat "$E")"
+        fi
+        is "ensure-$flag, $name: warns with the line number" "1" "$(grep -c "$k is set for compose on line $at of" "$TMP/out")"
+        is "ensure-$flag, $name: no value is printed" "0" "$(grep -c fake "$TMP/out")"
     done
     # other keys' lines of those forms are not in the way, nor is a form compose reads over
     keep=$'A="x" B=y\nC="multi\nline" D="z"\nE: f'
@@ -275,8 +298,12 @@ for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-sa
 done
 
 # A group of keys is refused before the first of them is written.
-refuses "ensure-dify-keys, the last key" DIFY_INIT_PASSWORD 'A=1\nB="x" DIFY_INIT_PASSWORD=fake-old\n' init --ensure-dify-keys
-is "ensure-dify-keys: fails" "1" "$REFUSED_RC"
+refuses "ensure-dify-keys, the last key" DIFY_INIT_PASSWORD 'A=1\nB="x" DIFY_INIT_PASSWORD=\n' init --ensure-dify-keys
+is "ensure-dify-keys: fails" "3" "$REFUSED_RC"
+printf 'B="x" DIFY_INIT_PASSWORD=fake-old\n' > "$E"
+ensure --ensure-dify-keys
+is "ensure-dify-keys, one key set for compose only: the others are added" "4 0" \
+    "$(grep -Ec '^DIFY_(INNER_API|PLUGIN_DAEMON|SANDBOX_API|REDIS)' "$E") $(grep -c '^DIFY_INIT_PASSWORD=' "$E")"
 refuses "ensure-dify-keys, the second key" DIFY_PLUGIN_DAEMON_KEY 'DIFY_PLUGIN_DAEMON_KEY="" B=fake-v\n' init --ensure-dify-keys
 # --ensure-mcp-token: its status is the shared token's; the optional groups warn and are
 # left out whole, and the line in the way stays as it was.
@@ -304,6 +331,26 @@ n8n_refuses "also a second assignment"    'N8N_ENCRYPTION_KEY=fake-n8n\nA="x" N8
 printf 'A="x" B=y\nN8N_ENCRYPTION_KEY="fake-n8n" # c\nC="multi\nline"\n' > "$E"
 retire >/dev/null
 is "n8n: other keys' combined lines are not in the way" $'A="x" B=y\nC="multi\nline"' "$(cat "$E")"
+
+echo "env_file_compose_line"
+compose_line() { # <file content, printf format>: status and line for KEY
+    # shellcheck disable=SC2059
+    printf "$1" > "$TMP/env"
+    local at rc=0
+    at=$(env_file_compose_line "$TMP/env" KEY) || rc=$?
+    echo "$rc [$at]"
+}
+is "own line"                       "0 [1]" "$(compose_line 'KEY=a\n')"
+is "BOM, export, CRLF"              "0 [1]" "$(compose_line '\xEF\xBB\xBFexport KEY="a"\r\n')"
+is "the last assignment counts"     "1 []"  "$(compose_line 'KEY=a\nA="x" KEY=\n')"
+is "...and here it has a value"     "0 [2]" "$(compose_line 'KEY=\nA="x" KEY=b\n')"
+is "empty quotes before a second"   "1 []"  "$(compose_line 'KEY="" B=y\n')"
+is "CRLF, empty"                    "1 []"  "$(compose_line 'KEY: \r\n')"
+is "a value over several lines"     "0 [1]" "$(compose_line 'A="x" KEY="\nabc"\n')"
+is "inside another value: not set"  "1 []"  "$(compose_line 'A="\nKEY=a\n"\n')"
+is "part of an unquoted value"      "1 []"  "$(compose_line 'A=x KEY=a\n')"
+is "unclosed quote: compose fails"  "1 []"  "$(compose_line 'KEY=a\nA="x\n')"
+is "missing key"                    "1 []"  "$(compose_line 'A=a\n')"
 
 echo "env_file_names"
 printf '\xEF\xBB\xBFA="1" B=2\nC: "x\nIN=no\n" D=fake E=no\n# F=no\n export G=\nH=x I=no\n' > "$TMP/env"

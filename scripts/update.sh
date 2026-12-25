@@ -345,9 +345,13 @@ n8n_retire_env_key "$REPO_ROOT/docker/.env"
 # If that is not possible, those two stacks are NOT recreated below (they would
 # restart-loop); everything else still updates and the run exits non-zero.
 MCP_TOKEN_OK=true
-if ! ensure_mcp_token; then
+mcp_rc=0
+ensure_mcp_token || mcp_rc=$?
+if (( mcp_rc )); then
     MCP_TOKEN_OK=false
-    fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
+    mcp_fix="run: bash scripts/init-secrets.sh --ensure-mcp-token"
+    (( mcp_rc != 3 && mcp_rc != 4 )) || mcp_fix="edit the line of docker/.env named above by hand"
+    fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied ($mcp_fix, then docker compose -f docker/compose.agentic.yml up -d)"
 fi
 
 # ── 4c. Pre-flight: JUPYTER_TOKEN ────────────────────────────────────────────

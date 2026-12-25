@@ -64,9 +64,16 @@ fi
 if [ ! -f "configs/postgres/init.sql" ]; then
     if [ -f "configs/postgres/init.sql.template" ] && [ -f "docker/.env" ]; then
         echo "configs/postgres/init.sql not found — rendering from template..."
-        if ! bash "$REPO_ROOT/scripts/init-secrets.sh" --render-postgres-init; then
+        render_rc=0
+        bash "$REPO_ROOT/scripts/init-secrets.sh" --render-postgres-init || render_rc=$?
+        if [ "$render_rc" != 0 ]; then
             echo "ERROR: could not render configs/postgres/init.sql"
-            echo "       Run: bash scripts/init-secrets.sh"
+            # 3, 4: a line of docker/.env is in the way; new secrets would not help
+            if [ "$render_rc" = 3 ] || [ "$render_rc" = 4 ]; then
+                echo "       Edit the line of docker/.env named above by hand, then run this again."
+            else
+                echo "       Run: bash scripts/init-secrets.sh"
+            fi
             exit 1
         fi
     else
