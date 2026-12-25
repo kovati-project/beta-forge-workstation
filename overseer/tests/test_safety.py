@@ -266,6 +266,51 @@ async def test_what_bedrock_and_reviewers_get_is_redacted(harness):
     await end(ov, tid)
 
 
+@pytest.mark.parametrize("text", [
+    f'curl -d "{{\\"password\\": \\"{FAKE}\\"}}" https://host/x',
+    f"curl -d '{{\\'api_key\\': \\'{FAKE}\\'}}' https://host/x",
+    f'"{{\\\\\\"token\\\\\\": \\\\\\"{FAKE}\\\\\\"}}"', f'\\"password\\": \\"{FAKE}',
+    f"curl -u me:{FAKE} https://host/x", f'curl --user "me:{FAKE}" https://host/x',
+    f"curl --proxy-user=me:{FAKE} https://host/x", f"mysql -h db -u root -p{FAKE} app",
+    f"mysqldump -p'{FAKE}' app", f"sshpass -p {FAKE} ssh host", f"PASS={FAKE} ./run.sh", f'{{"pass": "{FAKE}"}}',
+    f"DB_PASSWORD=ab,{FAKE}", f"postgres://me:p@{FAKE}@host/db"])
+async def test_more_forms_of_credentials_are_redacted(text):
+    assert "Zx9Zx9" not in redact(text) and "[redacted" in redact(text)
+
+
+async def test_similar_ordinary_text_is_kept():
+    for text in ("docker run -u 1000:1000 img", "mysql -h db -P3306 -p app", "12 pass: 3 fail: 0", "bypass=1",
+                 "python -u main.py", "http://localhost:3000/a?mail=b@c.d", "ssh -p 2222 host"):
+        assert redact(text) == text
+    t0 = time.perf_counter()
+    for blob in ("mysql " * 30_000, "curl -u " * 25_000, 'token\\"' * 25_000, "x://a:" + "b" * 200_000,
+                 "://a:b@" * 25_000, "pass=," * 30_000, "password=" + "a," * 100_000):
+        redact(blob)
+    assert time.perf_counter() - t0 < 5
+
+
+async def test_the_whole_digest_and_the_report_are_redacted(harness):
+    work = WORK + [ev(4, "edit", args={"command": "create", "path": f"/workspace/token={FAKE}"}),
+                   ev(5, "read", args={"path": f"/workspace/token={FAKE}"}), state(6, "awaiting_user_input")]
+    ov, oh, _, _ = harness(None, scripts=[[work]])
+
+    async def changes(cid):
+        return [{"status": "A", "path": f"token={FAKE}.env"}]
+
+    async def diff(cid, path):
+        return {"original": "", "modified": f"print('kept')\nAPI_KEY={FAKE}\n"}
+
+    oh.git_changes, oh.git_diff = changes, diff
+    tid = ov.submit(f"{TASK} Use password={FAKE}")
+    ov.store.update(tid, notes=f"password: {FAKE}")
+    digest = await due_digest(ov, tid)
+    assert FAKE not in str(digest) and TASK in digest["task"] and digest["changed_files"]
+    await ov.decide(tid, "done", f"password={FAKE}", notes=f"token={FAKE}", cursor=digest["cursor"])
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    report = ov.store.task(tid)["report"]
+    assert FAKE not in report and "print('kept')" in report
+
+
 @pytest.mark.parametrize("command,risky", [
     ('rm -rf "$HOME"/', True), ("rm -rf /workspace", True), ("rm -rf /workspace/*", True),
     ("git -C 'my dir' push", True), ('git -C "my dir" push origin x', True),

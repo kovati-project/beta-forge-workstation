@@ -187,7 +187,16 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   settings cannot be restored after an escalation, the overseer keeps retrying. No new
   conversation starts meanwhile: a waiting task retries as above and then fails with
   the reason. `/health` lists it under `problems`, and `healthcheck.sh` warns.
+  If OpenHands keeps refusing to stop one conversation, delete it: open it by the ID
+  shown in `problems` in the OpenHands UI, save what you need from it, and delete it
+  there. The overseer takes "no such conversation" as stopped at its next try. Files in
+  `/workspace` stay.
 - Logs: `docker logs -f openhands-overseer`.
+
+- Digests and final reports have values that look like credentials replaced by
+  `[redacted]`, diffs included, so a harmless line such as `token = get_token()` can lose
+  its value there too. The files in `/workspace` are not changed. This is best effort:
+  keep real secrets out of `/workspace` and out of task texts.
 
 ## Bedrock mode
 
@@ -234,8 +243,8 @@ alongside the supervisor's.
   (up to about 700 characters each) and the agent's messages, capped at
   24,000 characters per review.
 - **Secrets in that text:** the overseer replaces values that look like credentials
-  (`NAME_KEY=...`, bearer tokens, private keys, passwords in URLs, common token
-  formats) before sending. This is best effort. It cannot recognise every secret, so
+  (`NAME_KEY=...`, bearer tokens, private keys, passwords in URLs, JSON and common
+  command options, common token formats) before sending. This is best effort. It cannot recognise every secret, so
   keep real ones out of `/workspace`.
 - **An escalated run** sends its entire working context to Bedrock, the way
   any OpenHands conversation sends everything to its model. Nothing is redacted there.

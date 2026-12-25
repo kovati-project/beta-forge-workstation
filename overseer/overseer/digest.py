@@ -34,17 +34,31 @@ RISKY = [
 # effort: it knows common shapes, not every secret. Lengths are bounded so that a long
 # line cannot make a pattern backtrack for minutes.
 _SECRET_NAME = r"[\w.-]{0,64}?(?:secret|passwd|password|passphrase|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|encryption[_-]?key|_key|_pass|_pwd|_salt)[\w.-]{0,64}"
+# What follows the name: an optional closing quote, escaped or not, then : or =
+_KEY_END = r"(?:\\{0,3}[\"'])?\s{0,3}[:=]\s{0,3}"
+# The value: quoted, in escaped quotes (JSON inside a shell string), or bare. A comma
+# belongs to a bare value unless a space or a quote follows it.
+_VALUE = (r"(?:\"[^\"\n]+\"|'[^'\n]+'|\\{1,3}\"[^\"\n]+|\\{1,3}'[^'\n]+"
+          r"|(?:[^\s\"',;&]|,(?=[^\s\"',]))+)")
 _REDACT = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
      "[redacted private key]"),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s@/]{1,500}(?=@)", re.I), r"\1[redacted]"),
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s/]{1,500}(?=@)", re.I), r"\1[redacted]"),
     (re.compile(r"\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1[redacted]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|A[KS]IA[A-Z0-9]{16}"
                 r"|sk-[\w-]{16,}|hf_[A-Za-z0-9]{20,}|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,}"
                 r"|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)"), "[redacted]"),
     # NAME=value, NAME: value, "name": "value", --name value
-    (re.compile(rf"(?<![\w.-])({_SECRET_NAME}[\"']?\s{{0,3}}[:=]\s{{0,3}})(\"[^\"\n]+\"|'[^'\n]+'|[^\s\"',;&]+)", re.I),
+    (re.compile(rf"(?<![\w.-])({_SECRET_NAME}{_KEY_END}){_VALUE}", re.I), r"\1[redacted]"),
+    # "pass" alone is also a word of test output ("3 pass: ..."): only PASS=value and "pass": value
+    (re.compile(rf"(?<![\w.-])(pass(?:\s{{0,3}}=\s{{0,3}}|\\{{0,3}}[\"']\s{{0,3}}[:=]\s{{0,3}})){_VALUE}", re.I),
      r"\1[redacted]"),
+    # curl -u user:password (not docker's -u uid:gid), mysql -ppassword, sshpass -p password
+    (re.compile(r"(\s(?:-u|--(?:proxy-)?user)[\s=]{0,3}[\"']?[^\s:\"'/]{1,200}:)(?!\d{1,10}(?:[\s\"']|$))[^\s\"']+"),
+     r"\1[redacted]"),
+    (re.compile(r"(\b(?:mysql|mariadb)[\w-]{0,20}\s(?:[^\n|;&]{0,300}?\s)?-p)(?:\"[^\"\n]+\"|'[^'\n]+'|[^\s\"']+)"),
+     r"\1[redacted]"),
+    (re.compile(r"(\bsshpass\s{1,3}-p\s{0,3})(?:\"[^\"\n]+\"|'[^'\n]+'|[^\s\"']+)"), r"\1[redacted]"),
     (re.compile(rf"(\s--?{_SECRET_NAME}\s+)([^\s-]\S*)", re.I), r"\1[redacted]"),
 ]
 
@@ -136,7 +150,7 @@ def _line(e: dict) -> str | None:
         code = (extras.get("metadata") or {}).get("exit_code")
         return f"{head}   -> exit {code}: {_clip(e.get('content'), 700)}"
     if kind == "edit":
-        return f"{head} EDIT {args.get('command', '')} {args.get('path', '')}{think}"
+        return f"{head} EDIT {args.get('command', '')} {redact(args.get('path'))}{think}"
     if kind == "obs:edit":
         diff = extras.get("diff") or ""
         if str(e.get("content", "")).lstrip().startswith("ERROR"):
@@ -145,7 +159,7 @@ def _line(e: dict) -> str | None:
         removed = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
         return f"{head}   -> ok (+{added}/-{removed} lines)"
     if kind == "read":
-        return f"{head} READ {args.get('path', '')}{think}"
+        return f"{head} READ {redact(args.get('path'))}{think}"
     if kind == "obs:read":
         return f"{head}   -> {_clip(e.get('content'), 200)}" if _is_error_obs(e) else None
     if kind == "browse" or kind == "browse_interactive":

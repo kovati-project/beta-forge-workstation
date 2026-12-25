@@ -692,12 +692,12 @@ class TaskRun:
         sig, cid = self.sig, t["conversation"]
         # Everything up to the await is one moment: `cursor` names exactly what `log` shows.
         out = {
-            "id": self.tid, "status": t["status"], "task": t["task"],
+            "id": self.tid, "status": t["status"], "task": redact(t["task"]),
             "review_due": bool(self.due_reasons), "due_reasons": list(self.due_reasons),
             "agent_state": sig.agent_state,
             "elapsed_minutes": round((self.ov.clock() - self._started(t)) / 60, 1),
             "steers_used": t["steers"], "steers_left": max(self.cfg.max_steers - t["steers"], 0),
-            "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": t["notes"],
+            "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": redact(t["notes"]),
             "last_agent_message": redact(sig.last_agent_message),
             "log": render(self.pending, self.cfg.digest_chars),
             "cursor": f"{cid}:{self.seen_id}" if cid else None,
@@ -706,7 +706,7 @@ class TaskRun:
         return out
 
     async def _changed_files(self, cid: str) -> list[str]:
-        return [f"{c.get('status', '?')} {c.get('path', '')}" for c in await self.oh.git_changes(cid)]
+        return [redact(f"{c.get('status', '?')} {c.get('path', '')}") for c in await self.oh.git_changes(cid)]
 
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
@@ -805,10 +805,10 @@ class TaskRun:
 
     async def _report(self, t: dict, d: Decision, max_chars: int = 40000) -> str:
         cid = t["conversation"]
-        parts = [f"# Task {self.tid}: {d.action}", "", d.reason, "", "## Supervisor notes",
-                 d.progress_summary, "", "## Changed files"]
+        parts = [f"# Task {self.tid}: {d.action}", "", redact(d.reason), "", "## Supervisor notes",
+                 redact(d.progress_summary), "", "## Changed files"]
         changes = await self.oh.git_changes(cid)
-        parts += [f"- {c.get('status', '?')} {c.get('path', '')}" for c in changes] or ["(none)"]
+        parts += [redact(f"- {c.get('status', '?')} {c.get('path', '')}") for c in changes] or ["(none)"]
         used = sum(len(p) for p in parts)
         for c in changes:
             path = c.get("path", "")
@@ -816,13 +816,14 @@ class TaskRun:
                 diff = await self.oh.git_diff(cid, path)
             except Exception:  # noqa: BLE001
                 continue
-            text = "".join(difflib.unified_diff(
+            # Each diff by itself: a cut-off private key in one must not blank the next.
+            text = redact("".join(difflib.unified_diff(
                 (diff.get("original") or "").splitlines(keepends=True),
                 (diff.get("modified") or "").splitlines(keepends=True),
-                fromfile=f"a/{path}", tofile=f"b/{path}"))
+                fromfile=f"a/{path}", tofile=f"b/{path}")))
             if used + len(text) > max_chars:
                 parts.append(f"\n(diffs truncated at {max_chars} characters)")
                 break
-            parts += ["", f"## {path}", "```diff", text, "```"]
+            parts += ["", f"## {redact(path)}", "```diff", text, "```"]
             used += len(text)
         return "\n".join(parts)
