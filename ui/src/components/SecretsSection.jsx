@@ -176,11 +176,12 @@ export function SecretsSection({ isAppliance }) {
       </LiveStatus>
 
       <p className="rotation-hint">
-        Last Rotated records only rotations made on this page or through the API. A later hand
-        edit of docker/.env, scripts/init-secrets.sh run or restore from a backup leaves an older
-        time showing, and &quot;Not recorded&quot; does not mean never rotated. &quot;Not every
-        service confirmed recreated&quot; clears only when a later rotation of that secret
-        recreates them all; recreating one by hand does not clear it.
+        Last Rotated records only rotations made on this page or through the API. The value can
+        have changed since the time shown (a hand edit of docker/.env, a scripts/init-secrets.sh
+        run or a restore from a backup), and &quot;Not recorded&quot; does not mean never rotated.
+        &quot;Not every service confirmed recreated&quot; also shows while a rotation is still
+        recreating services, and clears when it finishes having recreated them all; otherwise only
+        a later rotation that recreates them all clears it, not recreating one by hand.
       </p>
 
       <table className="secrets-table">

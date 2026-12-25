@@ -30,12 +30,13 @@ describe('last rotated', () => {
     expect(hint).toContain('"Not recorded" does not mean never rotated');
   });
 
-  it('says a shown time can be out of date and how the warning clears', async () => {
+  it('says the value can have changed since, and how the warning clears', async () => {
     listing(secret('WEBUI_SECRET_KEY', AT, false));
     await cell('WEBUI_SECRET_KEY');
     const hint = document.querySelector('.rotation-hint').textContent.replace(/\s+/g, ' ');
     for (const part of ['hand edit of docker/.env', 'scripts/init-secrets.sh', 'restore from a backup',
-      'leaves an older time showing', `"${WARNING}" clears only when a later rotation`]) {
+      'value can have changed since the time shown', `"${WARNING}" also shows while a rotation is still`,
+      'otherwise only a later rotation that recreates them all clears it']) {
       expect(hint).toContain(part);
     }
   });
