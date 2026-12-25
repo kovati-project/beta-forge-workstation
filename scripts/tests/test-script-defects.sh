@@ -619,6 +619,45 @@ check "full run: generates LANGFUSE_SALT"                    grep -Eq '^LANGFUSE
 check "full run: LANGFUSE_SALT is written once"              bash -c '[ "$(grep -c "^LANGFUSE_SALT=" "$0")" = 1 ]' "$REPO/docker/.env"
 fresh_init_repo
 
+# --ensure-overseer-token (#291): adds OVERSEER_API_TOKEN when missing or empty,
+# never replaces one, never prints it, keeps docker/.env's inode and mode.
+fresh_init_repo
+printf 'FOO=1\nBAR=2' > "$REPO/docker/.env"          # no trailing newline, on purpose
+chmod 600 "$REPO/docker/.env"
+inode_before=$(ls -i "$REPO/docker/.env" | awk '{print $1}')
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: no token: exits 0"                   rc_is 0
+check "ensure-overseer: a 64-hex token is added, once"       bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -Eq "^OVERSEER_API_TOKEN=[0-9a-f]{64}$" "$0"' "$REPO/docker/.env"
+check "ensure-overseer: other lines are untouched"           bash -c 'grep -qx FOO=1 "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+TOKEN=$(sed -n 's/^OVERSEER_API_TOKEN=//p' "$REPO/docker/.env")
+check "ensure-overseer: the token is not printed"            bash -c '! grep -q "$1" "$0/out" "$0/err" && ! grep -Eq "[0-9a-f]{64}" "$0/out" "$0/err"' "$WORK" "$TOKEN"
+check "ensure-overseer: says how to start the overseer"      out_has 'deploy-phase11.sh'
+check "ensure-overseer: same inode (bind-mounted file)"      bash -c '[ "$(ls -i "$0" | awk "{print \$1}")" = "$1" ]' "$REPO/docker/.env" "$inode_before"
+check "ensure-overseer: docker/.env stays mode 600"          bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: present: exits 0, changes nothing"   bash -c '[ "$2" = 0 ] && cmp -s "$0" "$1"/docker/.env' "$WORK/env.before" "$REPO" "$RC"
+check "ensure-overseer: present: says it is already set"     out_has 'OVERSEER_API_TOKEN already set'
+check "ensure-overseer: present: the token is not printed"   bash -c '! grep -q "$1" "$0/out" "$0/err"' "$WORK" "$TOKEN"
+printf 'OVERSEER_API_TOKEN=my-own-token\nX=1\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: an existing token is never replaced" grep -qx 'OVERSEER_API_TOKEN=my-own-token' "$REPO/docker/.env"
+printf 'FOO=1\nOVERSEER_API_TOKEN=\nBAR=2\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: empty value: filled, one line"       bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -Eq "^OVERSEER_API_TOKEN=[0-9a-f]{64}$" "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+rm -f "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: no docker/.env: fails, creates none" bash -c '[ "$1" != 0 ] && [ ! -e "$0/docker/.env" ]' "$REPO" "$RC"
+# The overseer is opt-in: a full run does not turn it on, and a regenerate keeps a token.
+fresh_init_repo
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "full run: does not generate OVERSEER_API_TOKEN (opt-in)" bash -c '! grep -q "^OVERSEER_API_TOKEN=" "$0"' "$REPO/docker/.env"
+fresh_init_repo
+printf '%sOVERSEER_API_TOKEN=keep-this-overseer-token\n' "$OLD_ENV" > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
+check "full run over an existing .env: keeps OVERSEER_API_TOKEN" bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -qx "OVERSEER_API_TOKEN=keep-this-overseer-token" "$0"' "$REPO/docker/.env"
+fresh_init_repo
+
 # --render-postgres-init appends a missing N8N_DB_PASSWORD. One compose already reads from a
 # second assignment is used as it is; an empty one there does not stop the append.
 pw='LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'

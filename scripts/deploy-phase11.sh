@@ -9,6 +9,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
@@ -122,6 +124,57 @@ print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}
             echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
         fi
     fi
+fi
+
+# ── OpenHands overseer (docs/runbooks/openhands-overseer.md) ─────────────────
+# Opt-in. Started only when docker/.env has OVERSEER_API_TOKEN (the container
+# refuses to start without one; `bash scripts/init-secrets.sh
+# --ensure-overseer-token` adds it), and with OVERSEER_SUPERVISOR=bedrock only
+# when the Bedrock credentials are there too. A skip always says why. Once it is
+# started, an overseer that does not come up healthy, or whose doctor reports a
+# failure, fails the phase (#291). The token is never printed.
+echo ""
+echo "OpenHands overseer:"
+OVERSEER_TIMEOUT=${PHASE11_OVERSEER_TIMEOUT:-180}
+# env_value KEY: the value compose reads for KEY from docker/.env (lib/env-file.sh)
+env_value() { env_file_value "$REPO_ROOT/docker/.env" "$1" || true; }
+if service_disabled openhands; then
+    # its depends_on would start openhands
+    echo "⊘ Overseer skipped: openhands is in DISABLED_SERVICES, and the overseer needs it"
+elif [ ! -f docker/.env ]; then
+    echo "⊘ Overseer skipped: docker/.env not found (run: bash scripts/init-secrets.sh)"
+elif [ ! -r docker/.env ]; then
+    echo "⊘ Overseer skipped: docker/.env is not readable by $(id -un); run this phase as the user who owns it"
+elif [ -z "$(env_value OVERSEER_API_TOKEN)" ]; then
+    echo "⊘ Overseer skipped: no OVERSEER_API_TOKEN in docker/.env (the overseer is opt-in). To turn it on:"
+    echo "    bash scripts/init-secrets.sh --ensure-overseer-token && bash scripts/deploy-phase11.sh"
+elif [ "$(env_value OVERSEER_SUPERVISOR)" = bedrock ] \
+    && { [ -z "$(env_value BEDROCK_AWS_ACCESS_KEY_ID)" ] || [ -z "$(env_value BEDROCK_AWS_SECRET_ACCESS_KEY)" ]; }; then
+    echo "⊘ Overseer skipped: OVERSEER_SUPERVISOR=bedrock needs BEDROCK_AWS_ACCESS_KEY_ID and BEDROCK_AWS_SECRET_ACCESS_KEY in docker/.env"
+else
+    echo "Starting OpenHands overseer..."
+    sudo mkdir -p /data/openhands/overseer
+    sudo chown 10001:10001 /data/openhands/overseer   # the container's unprivileged user
+    remove_orphan openhands-overseer ai-codegen
+    # It waits for OpenHands to be healthy (depends_on), so this fails when OpenHands does not come up.
+    if ! docker compose -f docker/compose.codegen.yml up -d --build openhands-overseer; then
+        echo "ERROR: could not start openhands-overseer (it needs OpenHands healthy first: docker ps --filter name=openhands)"
+        exit 1
+    fi
+    if ! status=$(wait_for_healthy "$OVERSEER_TIMEOUT" openhands-overseer); then
+        echo "ERROR: openhands-overseer is not healthy after ${OVERSEER_TIMEOUT}s (status: $status)"
+        echo "  Logs: docker logs --tail 50 openhands-overseer"
+        exit 1
+    fi
+    if ! wait_for_url http://localhost:3004/health 30; then
+        echo "ERROR: openhands-overseer is healthy but http://localhost:3004/health does not answer on the host"
+        exit 1
+    fi
+    if ! docker exec openhands-overseer python -m overseer doctor; then
+        echo "ERROR: the overseer doctor reported failures (see above)"
+        exit 1
+    fi
+    echo "✓ Overseer ready on :3004 (loopback; from the LAN: https://overseer.ai.local with scripts/overseer.py; token: OVERSEER_API_TOKEN in docker/.env)"
 fi
 
 echo ""

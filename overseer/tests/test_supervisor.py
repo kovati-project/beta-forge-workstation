@@ -1,0 +1,80 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+from anthropic import BetaFallbackState
+
+from overseer.supervisor import DECISION_SCHEMA, ReviewInput, Supervisor, SupervisorError, render_review
+
+REVIEW = ReviewInput(task="Add a CLI flag --verbose.", elapsed_minutes=12.4, agent_state="running",
+                     notes="flag parsed; tests missing", log="[#3] RUN: pytest\n[#4]   -> exit 1: 1 failed",
+                     changed_files=["M cli.py"], steers_used=1, steers_left=7, escalated=False,
+                     escalation_available=True, risky=[], error_streak=1)
+
+
+class FakeMessages:
+    def __init__(self, response):
+        self.response, self.calls = response, []
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        return self.response
+
+
+def response(text, stop_reason="end_turn"):
+    return SimpleNamespace(
+        stop_reason=stop_reason, model="anthropic.claude-opus-5-5",
+        content=[SimpleNamespace(type="thinking", thinking=""), SimpleNamespace(type="text", text=text)],
+        usage=SimpleNamespace(input_tokens=900, output_tokens=120, cache_read_input_tokens=0))
+
+
+def supervisor_with(resp):
+    sup = Supervisor("us-east-1", "anthropic.claude-opus-5-5", "anthropic.claude-opus-4-8", "medium")
+    msgs = FakeMessages(resp)
+    sup._client = SimpleNamespace(beta=SimpleNamespace(messages=msgs))
+    return sup, msgs
+
+
+GOOD = json.dumps({"action": "steer", "reason": "tests fail", "message_to_agent": "Fix test_cli.py",
+                   "progress_summary": "flag parsed", "risk_flags": []})
+
+
+def test_request_shape():
+    sup, msgs = supervisor_with(response(GOOD))
+    d, usage = sup.review(REVIEW, BetaFallbackState())
+    assert d.action == "steer" and d.message_to_agent == "Fix test_cli.py"
+    kw = msgs.calls[0]
+    assert kw["model"] == "anthropic.claude-opus-5-5"
+    assert kw["output_config"]["effort"] == "medium"
+    assert kw["output_config"]["format"] == {"type": "json_schema", "schema": DECISION_SCHEMA}
+    assert kw["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "thinking" not in kw and "temperature" not in kw  # Opus 5.5: adaptive by default, no sampling params
+    assert usage["input_tokens"] == 900
+
+
+def test_schema_is_strict():
+    assert DECISION_SCHEMA["additionalProperties"] is False
+    assert set(DECISION_SCHEMA["required"]) == set(DECISION_SCHEMA["properties"])
+
+
+@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
+def test_unusable_stop_reasons_raise(stop_reason):
+    sup, _ = supervisor_with(response(GOOD, stop_reason))
+    with pytest.raises(SupervisorError):
+        sup.review(REVIEW, BetaFallbackState())
+
+
+@pytest.mark.parametrize("text", ["not json", json.dumps({"action": "merge", "reason": "", "message_to_agent": "",
+                                                          "progress_summary": "", "risk_flags": []})])
+def test_invalid_decisions_raise(text):
+    sup, _ = supervisor_with(response(text))
+    with pytest.raises(SupervisorError):
+        sup.review(REVIEW, BetaFallbackState())
+
+
+def test_review_text_carries_the_run_state():
+    text = render_review(REVIEW)
+    for needle in ("<task>\nAdd a CLI flag --verbose.", "agent_state: running", "steers_used: 1 (remaining: 7)",
+                   "escalation_available: yes", "flag parsed; tests missing", "- M cli.py",
+                   "consecutive_failed_observations: 1", "[#4]   -> exit 1: 1 failed"):
+        assert needle in text

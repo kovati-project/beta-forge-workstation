@@ -301,10 +301,11 @@ client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`).
 `webui.ai.local` (Open WebUI), `dify.ai.local` (Dify), `openhands.ai.local` (OpenHands)
 `langfuse.ai.local` (Langfuse), and `comfyui.ai.local`, `invokeai.ai.local`, `kohya.ai.local`
 and `unsloth.ai.local` (their host ports are loopback only, #213) cannot live under a path prefix and need the Authentik
-step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
+step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md). `overseer.ai.local` is the OpenHands
+overseer API (loopback-only port 3004, #291; [runbook](docs/runbooks/openhands-overseer.md)):
 
 ```text
-<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local
+<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local overseer.ai.local
 ```
 
 ---

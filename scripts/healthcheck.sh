@@ -31,6 +31,7 @@ WARNINGS=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"  # overseer_configured
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
@@ -166,6 +167,52 @@ in_running_services() {
     local s
     for s in $RUNNING_SERVICES; do [ "$s" = "$1" ] && return 0; done
     return 1
+}
+
+# OpenHands overseer (compose.codegen.yml, opt-in; #291). It is meant to run
+# when docker/.env has OVERSEER_API_TOKEN (deploy-phase11.sh starts it then):
+#   running      -> GET :3004/health must answer 200 (no token needed), and
+#                   Docker's healthcheck must not say unhealthy; a body with
+#                   "openhands": false is a warning (the overseer is up, but
+#                   cannot reach OpenHands, so no task can start)
+#   not running  -> a failure when the token is set, otherwise skipped; also
+#                   skipped when OpenHands, which it needs, is in DISABLED_SERVICES
+# The token itself is only tested for presence, never printed.
+check_overseer() {
+    local name="OpenHands overseer (:3004)" body health
+    if ! container_running openhands-overseer; then
+        if service_disabled openhands; then   # deploy-phase11.sh does not start it then
+            echo -e "  ${YELLOW}◇${NC} $name (needs openhands, which is disabled)"
+        elif [ -n "$(env_file_value "$REPO_DIR/docker/.env" OVERSEER_API_TOKEN 2>/dev/null)" ] \
+                && ! REPO_ROOT="$REPO_DIR" overseer_configured; then   # nor then
+            echo -e "  ${YELLOW}⚠${NC} $name (not started: OVERSEER_SUPERVISOR=bedrock needs both BEDROCK_AWS_* keys in docker/.env)"
+            WARNINGS=$(( WARNINGS + 1 ))
+        elif [ -n "$(env_file_value "$REPO_DIR/docker/.env" OVERSEER_API_TOKEN 2>/dev/null)" ]; then
+            echo -e "  ${RED}✗${NC} $name (not running, but OVERSEER_API_TOKEN is set in docker/.env; start it: bash scripts/deploy-phase11.sh)"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        else
+            echo -e "  ${YELLOW}◇${NC} $name (not running; opt-in)"
+        fi
+        return 0
+    fi
+    health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' openhands-overseer 2>/dev/null)
+    if ! body=$(curl -sf --max-time 5 http://localhost:3004/health 2>/dev/null); then
+        echo -e "  ${RED}✗${NC} $name (/health does not answer)"
+        UNHEALTHY=$(( UNHEALTHY + 1 ))
+    elif [ "$health" = unhealthy ]; then
+        echo -e "  ${RED}✗${NC} $name (Docker healthcheck: unhealthy; docker logs openhands-overseer)"
+        UNHEALTHY=$(( UNHEALTHY + 1 ))
+    else
+        echo -e "  ${GREEN}✓${NC} $name"
+        HEALTHY=$(( HEALTHY + 1 ))
+        if grep -Eq '"openhands": ?false' <<<"$body"; then
+            echo -e "  ${YELLOW}⚠${NC} The overseer cannot reach OpenHands: no task can start until it can"
+            WARNINGS=$(( WARNINGS + 1 ))
+        elif grep -Eq '"problems": ?\["' <<<"$body"; then
+            echo -e "  ${YELLOW}⚠${NC} The overseer cannot start new tasks: it is still cleaning up after an earlier one (docker logs openhands-overseer)"
+            WARNINGS=$(( WARNINGS + 1 ))
+        fi
+    fi
 }
 
 check_command() {
@@ -429,6 +476,7 @@ echo ""
 echo -e "${BLUE}Agentic Services:${NC}"
 check_service "n8n" "http://localhost:5678" "200"
 check_optional "OpenHands" openhands "http://localhost:3003" "200"
+check_overseer
 check_optional "Dify API" dify-api "http://localhost:5001/health" "200"
 # 200 only once the database is migrated (500 = MIGRATION_ENABLED missing, #244)
 check_optional "Dify console API (/console/api/setup)" dify-api "http://localhost:5001/console/api/setup" "200"

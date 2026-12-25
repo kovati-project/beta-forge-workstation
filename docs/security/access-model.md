@@ -44,7 +44,10 @@ LAN client -> workstation:<published port> -> service     (no gate)
   Piper `:5000` and SearXNG `:8080`, since #213 (owner decision 2026-12-25) also vLLM
   `:8000-8005`, `:8014-8015` and Whisper `:9099`, since #329 dify-api `:5001` and since #369 dify-web
   `:3010` (Dify is reached at `https://dify.ai.local`; Caddy calls dify-web and dify-api,
-  and dify-web the API, by container name).
+  and dify-web the API, by container name), and since #291 the OpenHands overseer API
+  `:3004` (reached at `https://overseer.ai.local`; a `/tasks` request with any
+  Bearer header skips Authentik and the overseer checks the token, anything else needs an
+  Authentik session).
   node-exporter `:9100` runs in the host network namespace since #290 (accurate host
   network stats) and listens on `127.0.0.1` and the docker0 gateway
   (`NODE_EXPORTER_DOCKER_GATEWAY`, default `172.17.0.1`) only, where Prometheus reaches
@@ -84,7 +87,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 |---|---|---|
 | UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
-| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329, dify-web in #369) | #68, FR-08, #213, #329, #369 | closed in the repo |
+| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329, dify-web in #369, the overseer API in #291) | #68, FR-08, #213, #329, #369, #291 | closed in the repo |
 | Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
 | vLLM backends have no `--api-key` | FR-08, #213 | mitigated in the repo: host ports on loopback, the LAN goes through `https://ai.local/v1` with `LLM_PROXY_LAN_API_KEY` (#213); containers on the Docker networks still reach vLLM without a key |
 | Caddy/Authentik forward-auth incomplete | #50 | open |

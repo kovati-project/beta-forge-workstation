@@ -30,7 +30,7 @@ LOG_ONLY = [
     "dify-web", "dify-api", "dify-worker", "dify-beat", "dify-plugin-daemon",
     "dify-sandbox", "dify-ssrf-proxy", "dify-db", "dify-redis",
     "dcgm-exporter", "node-exporter", "cadvisor", "alertmanager",
-    "authentik-worker", "authentik-postgres", "loadout-manager",
+    "authentik-worker", "authentik-postgres", "loadout-manager", "openhands-overseer",
 ]
 # No GPU, no database: started and stopped like n8n or rembg.
 CONTROLLABLE = ["openhands", "label-studio", "searxng", "piper-openai"]

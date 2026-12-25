@@ -429,6 +429,52 @@ openhands.ai.local {
 	}
 }
 
+# OpenHands overseer API (#291): a JSON API for scripts (scripts/overseer.py, Claude Code),
+# no browser UI. Its host port 3004 is bound to 127.0.0.1 (owner decision 2026-12-25), so
+# this site is the way in from the LAN. Same hosts entry and Authentik setup as
+# webui.ai.local.
+#
+# The overseer checks `Authorization: Bearer <OVERSEER_API_TOKEN>` itself on every route
+# but /health (overseer/overseer/api.py). Its callers are programs with no Authentik
+# session, so forward auth on everything would lock them out; a /tasks request that carries a
+# Bearer header skips it, as Dify's /v1 does, and the overseer then checks the token.
+# Everything else goes through forward auth: a request with no Bearer header, which
+# includes /health from the LAN, any other path, and any path that is not plain.
+#
+# The exemption needs the request as sent (orig_uri) to be a plain /tasks path: no dot segments,
+# %-escapes, backslashes, `;` or `//`. The overseer's routes (/tasks, /tasks/<hex id>/...)
+# are all plain. loadout-manager/tests/test_caddy_overseer_routes.py runs this block.
+# `next` long-polls GET /tasks/<id>/digest?wait=300; reverse_proxy sets no response
+# timeout by default, so the wait is not cut short here.
+overseer.ai.local {
+	tls internal
+
+	@overseer_api {
+		header_regexp Authorization (?i)^Bearer\s+\S
+		expression `{http.request.orig_uri}.matches(r"^/tasks(/[A-Za-z0-9_-]+)*/?([?].*)?$")`
+	}
+	handle @overseer_api {
+		# not from Authentik on this route: nothing downstream may take a client's word for it
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy openhands-overseer:8080
+	}
+
+	handle {
+		import authentik_forward_auth
+		reverse_proxy openhands-overseer:8080
+	}
+
+	log {
+		format json
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
 # ComfyUI: single-page app with root-absolute URLs, so its own hostname (like
 # openhands.ai.local). Its host port is bound to 127.0.0.1 (#213); this is how the LAN
 # reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.

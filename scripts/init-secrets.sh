@@ -42,6 +42,15 @@
 #                                                      container creates at start while no user
 #                                                      exists (#245); never rotates, changes
 #                                                      nothing else
+#   bash scripts/init-secrets.sh --ensure-overseer-token
+#                                                      only add OVERSEER_API_TOKEN (the bearer
+#                                                      token of the OpenHands overseer API,
+#                                                      docs/runbooks/openhands-overseer.md) to an
+#                                                      existing docker/.env if it is missing or
+#                                                      empty; never rotates one, never prints it.
+#                                                      The overseer is opt-in: a full run does not
+#                                                      generate this token, and deploy-phase11.sh
+#                                                      starts the overseer only when it is set
 #   bash scripts/init-secrets.sh --sync-db-role-passwords
 #                                                      set the Postgres app roles (langfuse, n8n,
 #                                                      dify; dify-db's dify) that do not accept the
@@ -133,6 +142,7 @@ ENSURE_MCP_TOKEN=0
 ENSURE_JUPYTER_TOKEN=0
 ENSURE_DIFY_KEYS=0
 ENSURE_WEBUI_ADMIN=0
+ENSURE_OVERSEER_TOKEN=0
 SYNC_DB_ROLES=0
 for arg in "$@"; do
     case "$arg" in
@@ -145,6 +155,7 @@ for arg in "$@"; do
         --ensure-jupyter-token) ENSURE_JUPYTER_TOKEN=1 ;;
         --ensure-dify-keys)     ENSURE_DIFY_KEYS=1 ;;
         --ensure-webui-admin)   ENSURE_WEBUI_ADMIN=1 ;;
+        --ensure-overseer-token) ENSURE_OVERSEER_TOKEN=1 ;;
         --sync-db-role-passwords) SYNC_DB_ROLES=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -668,6 +679,23 @@ ensure_webui_admin() {
     warn "Then sign in with that email and the password in docker/.env, and change the password under Settings > Account."
 }
 
+# Add OVERSEER_API_TOKEN (#291) to a docker/.env that has none. The OpenHands overseer
+# (compose.codegen.yml, profile "overseer") refuses to start without it, and every API
+# route but /health needs it as `Authorization: Bearer <token>`. Same rules as the other
+# ensure_* functions: rewritten in place (docker/.env is bind-mounted into
+# loadout-manager), an existing value is never replaced, the value is not printed.
+ensure_overseer_token() {
+    ensure_hex_keys OVERSEER_API_TOKEN || return 1
+    if (( ! ADDED_KEYS )); then
+        log "OVERSEER_API_TOKEN already set in $ENV_FILE"
+        return 0
+    fi
+    warn "Start the overseer with it: bash scripts/deploy-phase11.sh"
+    warn "  (a running overseer only picks up a new token when it is recreated: the same command does that)"
+    warn "Clients (scripts/overseer.py) need it as OVERSEER_TOKEN; read it on the host with:"
+    warn "  grep '^OVERSEER_API_TOKEN=' $ENV_FILE | cut -d= -f2-"
+}
+
 # Set every app role that rejects its docker/.env password to that password (#475).
 # docker/.env is the source of truth: it is what the consumers are started with.
 # All roles are tested first; a database's old hashes are saved before its first
@@ -825,6 +853,10 @@ if (( ENSURE_JUPYTER_TOKEN )); then
 fi
 if (( ENSURE_WEBUI_ADMIN )); then
     ensure_webui_admin
+    exit $?
+fi
+if (( ENSURE_OVERSEER_TOKEN )); then
+    ensure_overseer_token
     exit $?
 fi
 if (( SYNC_DB_ROLES )); then

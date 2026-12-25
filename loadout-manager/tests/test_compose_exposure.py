@@ -61,6 +61,9 @@ LOOPBACK_ONLY = {
     # #329: Caddy (dify.ai.local, Authentik) and dify-web reach it by container name.
     # #369: dify-web too; Caddy sends everything but the API paths to dify-web:3000.
     "compose.agentic.yml": {"dify-api": "5001", "dify-web": "3010"},
+    # #291 (owner decision 2026-12-25): the overseer checks its own bearer token, but the
+    # LAN reaches it through Caddy (overseer.ai.local); host scripts use localhost:3004.
+    "compose.codegen.yml": {"openhands-overseer": "3004"},
     # #213 (owner decision 2026-12-25): vLLM has no --api-key and whisper no login. LAN
     # clients use https://ai.local/v1 (Caddy -> loadout-manager :8801, a key or Authentik);
     # containers use the container name or loadout-manager:8801; host scripts localhost.
@@ -178,6 +181,13 @@ def test_caddy_reaches_dify_web_by_container_name():
     caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
     assert "reverse_proxy dify-web:3000" in caddyfile
     assert ":3010" not in caddyfile
+
+
+def test_caddy_reaches_the_overseer_by_container_name():
+    """#291: with 3004 on loopback, Caddy must use the Docker network, not the host port."""
+    caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
+    assert "reverse_proxy openhands-overseer:8080" in caddyfile
+    assert ":3004" not in caddyfile
 
 
 # #474: both have a login, but an unclaimed one (n8n without an owner, open Langfuse sign-up)

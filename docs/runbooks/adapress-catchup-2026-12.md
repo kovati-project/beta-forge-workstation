@@ -51,8 +51,8 @@ settings from `OPENHANDS_LLM_*` in `docker/.env` (#383); step 13 covers both.
   `LLM_*` values, step 13 applies them from the main checkout.
 - **Drop it**: skip step 13's `.env` keys or override file.
 
-The overseer checkout's extra code (the `openhands-overseer` service) is not on
-`main`. If you use it, this upgrade does not carry it over.
+The overseer checkout's extra code (the `openhands-overseer` service) is not in
+the target commit of this runbook (it came to `main` later, with #276). If you use it, this upgrade does not carry it over.
 
 **D3. Optional services.** Choose which should run. This runbook removes the old
 containers in step 5 and creates only the ones you choose in step 14.

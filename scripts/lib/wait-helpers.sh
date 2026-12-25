@@ -45,3 +45,21 @@ wait_for_containers() {
         waited=$(( waited + 2 ))
     done
 }
+
+# wait_for_healthy <seconds> <container>: 0 once Docker reports the container's
+# healthcheck as healthy. 1 at once when it is unhealthy or has no healthcheck,
+# and 1 when it is still starting (or not there yet) after <seconds>. Prints
+# the last status it saw on stdout, so a caller can say why.
+wait_for_healthy() {
+    local limit=$1 c=$2 waited=0 status
+    while :; do
+        status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$c" 2>/dev/null)
+        case "$status" in
+            healthy) echo "$status"; return 0 ;;
+            unhealthy|none) echo "$status"; return 1 ;;
+        esac
+        if (( waited >= limit )); then echo "${status:-missing}"; return 1; fi
+        sleep 2
+        waited=$(( waited + 2 ))
+    done
+}

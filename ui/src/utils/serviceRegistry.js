@@ -13,7 +13,7 @@ export const SERVICE_GROUPS = [
   },
   {
     name: 'Agentic & Workflow',
-    services: ['n8n', 'openhands', 'mcp-filesystem', 'mcp-browser', 'mcp-code-exec', 'mcp-fetch'],
+    services: ['n8n', 'openhands', 'openhands-overseer', 'mcp-filesystem', 'mcp-browser', 'mcp-code-exec', 'mcp-fetch'],
   },
   {
     // One card per container, so that each one's log can be read. They are log-only.

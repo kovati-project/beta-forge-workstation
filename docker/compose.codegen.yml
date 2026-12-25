@@ -69,6 +69,78 @@ services:
       timeout: 10s
       retries: 3
 
+  # ── OpenHands overseer: supervised task runs ──────────────────────────────
+  # Starts OpenHands conversations for submitted tasks, watches them and flags
+  # each run for review: continue, steer, stop or done. By default
+  # (OVERSEER_SUPERVISOR=external) the reviewer is you or Claude Code through
+  # the API, and the overseer itself sends nothing out (what Claude Code reads goes
+  # to Anthropic). With =bedrock, Claude on Amazon
+  # Bedrock reviews (and can escalate), and what it reviews is sent to AWS.
+  # See docs/runbooks/openhands-overseer.md.
+  # Refuses to start without OVERSEER_API_TOKEN; its API needs that token.
+  openhands-overseer:
+    build: ../overseer
+    image: kovati/openhands-overseer:local
+    container_name: openhands-overseer
+    restart: unless-stopped
+    # Opt-in: a bare `up -d` of this file would crash-loop it without a token.
+    # Naming the service (deploy-phase11.sh does) activates the profile.
+    profiles:
+      - overseer
+    # Healthy, not just started: resume() reads every running task's
+    # conversation as soon as the overseer is up.
+    depends_on:
+      openhands:
+        condition: service_healthy
+    # Runs as uid 10001 (overseer/Dockerfile) and needs no capabilities (#68).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Same probe as the Dockerfile's HEALTHCHECK, stated here so compose,
+    # `docker ps` and deploy-phase11.sh agree on it (#291). /health needs no
+    # token and bounds its own OpenHands check to 3 s, inside the 5 s timeout;
+    # it answers 200 even when OpenHands is down (its body says so), so an
+    # OpenHands outage does not restart the overseer.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # Loopback only (#291 owner decision, 2026-12-25): the LAN reaches the API through
+    # Caddy at https://overseer.ai.local (configs/caddy/Caddyfile.security), which proxies
+    # to openhands-overseer:8080 over ai-workstation. Host scripts (healthcheck.sh,
+    # deploy-phase11.sh, validate-phase11.sh) keep using http://localhost:3004.
+    ports:
+      - "127.0.0.1:3004:8080"
+    volumes:
+      - /data/openhands/overseer:/data/overseer
+    environment:
+      - OVERSEER_API_TOKEN=${OVERSEER_API_TOKEN:-}
+      - OPENHANDS_URL=http://openhands:3000
+      - SUPERVISOR=${OVERSEER_SUPERVISOR:-external}
+      # Dedicated IAM user for Bedrock (policy: configs/aws/bedrock-overseer-policy.json)
+      - AWS_REGION=${BEDROCK_AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${BEDROCK_AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${BEDROCK_AWS_SECRET_ACCESS_KEY:-}
+      - SUPERVISOR_MODEL=anthropic.claude-opus-5-5
+      - SUPERVISOR_FALLBACK_MODEL=anthropic.claude-opus-4-8
+      - SUPERVISOR_EFFORT=medium
+      # LiteLLM model OpenHands switches to on escalation; empty = escalation off.
+      # Check a candidate first: docker exec openhands-overseer python -m overseer doctor <model>
+      - ESCALATION_LLM_MODEL=${ESCALATION_LLM_MODEL:-}
+      # Must match LLM_API_KEY above; restored after an escalated run starts.
+      - LOCAL_LLM_API_KEY=${LLM_PROXY_API_KEY:-local-llm}
+      # Limits per task (docs/runbooks/openhands-overseer.md)
+      - MAX_RUNTIME_MINUTES=${OVERSEER_MAX_RUNTIME_MINUTES:-120}
+      - MAX_STEERS=${OVERSEER_MAX_STEERS:-8}
+      - MAX_REVIEWS=${OVERSEER_MAX_REVIEWS:-40}
+      - MAX_ESCALATIONS=${OVERSEER_MAX_ESCALATIONS:-1}
+      - REVIEW_SECONDS=${OVERSEER_REVIEW_SECONDS:-180}
+      - IDLE_REVIEW_SECONDS=${OVERSEER_IDLE_REVIEW_SECONDS:-600}
+      - POLL_SECONDS=${OVERSEER_POLL_SECONDS:-15}
+
 networks:
   default:
     name: ai-workstation

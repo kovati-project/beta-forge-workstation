@@ -202,8 +202,8 @@ check "apply sets default allow outgoing" has "$STUB_UFW_LOG" "default allow out
 check "apply enables ufw" has "$STUB_UFW_LOG" "--force enable"
 check "apply never opens a rule to anywhere" hasnt "$STUB_UFW_LOG" "allow from any"
 check "apply does not open the internal-only Postgres port" hasnt "$STUB_UFW_LOG" "port 5432"
-for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091 5001 3010 8000 8001 8002 8003 8004 8005 8014 8015 9099; do
-  check "apply does not open loopback-only port $p (#257, #304, #329, #369, #213)" hasnt "$STUB_UFW_LOG" "port $p proto"
+for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091 5001 3010 8000 8001 8002 8003 8004 8005 8014 8015 9099 3004; do
+  check "apply does not open loopback-only port $p (#257, #304, #329, #369, #213, #291)" hasnt "$STUB_UFW_LOG" "port $p proto"
 done
 # lockout protection: SSH allow is issued before default policy and enable
 ssh_line=$(grep -n "port 22 proto tcp" "$STUB_UFW_LOG" | head -1 | cut -d: -f1)
@@ -374,6 +374,7 @@ done
 check "real compose: every published port parses (no UNPARSED)" hasnt "$WORK/real.out" "UNPARSED"
 check "real compose: dify-api 5001 is loopback only (#329)" grep -Eq "ok +5001/tcp +dify-api .*loopback only" "$WORK/real.out"
 check "real compose: dify-web 3010 is loopback only (#369)" grep -Eq "ok +3010/tcp +dify-web .*loopback only" "$WORK/real.out"
+check "real compose: openhands-overseer 3004 is loopback only (#291)" grep -Eq "ok +3004/tcp +openhands-overseer .*loopback only" "$WORK/real.out"
 check "real compose: n8n 5678 is loopback only (#474)" grep -Eq "ok +5678/tcp +n8n .*loopback only" "$WORK/real.out"
 check "real compose: langfuse 3002 is loopback only (#474)" grep -Eq "ok +3002/tcp +langfuse .*loopback only" "$WORK/real.out"
 
