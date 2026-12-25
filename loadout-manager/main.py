@@ -39,6 +39,7 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import whisper_watch
 from api import llm_proxy
 from api.activity import log_event
 
@@ -1741,6 +1742,7 @@ def health():
 # Scraped by configs/prometheus/prometheus.yml (job loadout-manager). Hand-written
 # text exposition format 0.0.4; prometheus_client is not a dependency.
 #
+# loadout_service_degraded (LoadoutServiceDegraded) is api/whisper_watch.py's verdict.
 # loadout_service_expected is what the ProfileServiceDown alert joins against:
 # one series per service (= container name) the active profile runs, so a
 # profile-gated scrape target alerts only while its profile is active. It is
@@ -1793,6 +1795,10 @@ def render_metrics() -> str:
     metric("loadout_service_expected",
            "1 for each service (container name) the active profile should be running.",
            [({"profile": active, "service": svc}, 1) for svc in expected_services()])
+    metric("loadout_service_degraded",
+           "1 while a service of the active profile is up but cannot do its job "
+           "(whisper: model load failed, or GPU memory held with no model), 0 while it can.",
+           [({"service": svc}, value) for svc, value in whisper_watch.degraded().items()])
 
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]
@@ -2059,6 +2065,17 @@ async def _start_scheduler():
     load_schedule()
     _scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Scheduler started")
+
+
+@app.on_event("startup")
+async def _start_whisper_watch():
+    """Failed whisper model loads and the GPU memory they leave (#403)."""
+    whisper_watch.start()
+
+
+@app.on_event("shutdown")
+async def _stop_whisper_watch():
+    await whisper_watch.stop()
 
 
 _llm_proxy_server = None

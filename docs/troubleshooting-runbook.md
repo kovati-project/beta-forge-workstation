@@ -173,6 +173,25 @@ curl http://localhost:8800/status | jq '.running_services'
    curl -X POST http://localhost:8800/activate/<active-profile>
    ```
 
+### Speech-to-text fails or whisper shows "degraded"
+
+The `LoadoutServiceDegraded` alert, or `degraded` on the Dashboard, means whisper
+answers `/health` but its model failed to load, or GPU memory is still held with
+no model loaded. Look for the reason, then check what is on GPU 2:
+
+```bash
+docker logs --since 1h whisper 2>&1 | grep -iE "error|cuda|memory"
+docker exec whisper nvidia-smi --query-compute-apps=used_memory --format=csv,noheader
+curl -s http://localhost:9099/api/ps
+```
+
+A wrong `WHISPER_MODEL` in `docker/.env` or a full GPU needs fixing first; then
+`docker restart whisper`. loadout-manager restarts whisper by itself only to free
+memory held with no model loaded (at most hourly, three times a day, never during
+a loadout switch); `LOADOUT_WHISPER_AUTORESTART=false` in `docker/.env` turns
+that off. If it reports degraded although transcriptions work, the second command
+shows what an idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.
+
 ### NVLink Issues
 
 **Symptom:** vLLM fails to start with `NCCL` errors or poor multi-GPU performance
