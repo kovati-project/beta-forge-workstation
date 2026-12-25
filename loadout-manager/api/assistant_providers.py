@@ -33,7 +33,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
-from .secrets import blank_forms, redactor
+from .secrets import blank_forms, in_turn, known_secrets
 from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
                        shown_request, url_secrets)
 
@@ -56,7 +56,7 @@ class AssistantUnavailable(RuntimeError):
 # 404's "Cannot POST /v1?..."), or a header holding the key.
 
 ERROR_CHARS = 300           # of an upstream's text, shown in an error
-_SCAN_CHARS = 100_000       # of it, searched by the slower patterns
+_SCAN_CHARS = 100_000       # of it, searched by the slower patterns; values in twice that
 # A saved URL can be refused for an "@" in its path, or for an unencoded "/", "?"
 # or "#" in a password; a new one holds no user name or password at all.
 INVALID_URL = ("The saved URL is not valid. Re-enter it without a user name or password, "
@@ -68,21 +68,35 @@ def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
     """Text from, or about, the upstream as a client may see it: without cfg's
     API key, the secret parts of its base_url, the values in ``also``, and what
     secrets.redact knows. Cut to ERROR_CHARS last, so no secret is left in half.
-    Values under 4 characters are not searched for on their own.
+    Of the values given here, those under 4 characters are not searched for on
+    their own.
 
-    Values that overlap are all blanked (secrets.blank_forms). Where they do in
-    a text over _SCAN_CHARS long, far longer than an error message, the result
-    can be just "***"."""
+    All the values, those of docker/.env and the environment with them, are
+    looked for in the text as it came, so that none breaks the match of another
+    (secrets.blank_forms). redact()'s patterns (NAME=value, URLs) read it
+    afterwards, and can miss what goes by a name that was blanked as a value.
+
+    A very long text is searched only at its start, and can come out as just
+    "***": where values overlap in one over _SCAN_CHARS long, or make up most
+    of it."""
     values = [cfg.get("api_key"), *also, *url_secrets(cfg.get("base_url") or "")]
     forms = {f for v in values if v for f in echo_forms(v) if len(f) >= 4}
     ordered = sorted(forms, key=len, reverse=True)          # a whole before its parts
-    known = redactor()
+    env_forms, patterns = known_secrets()
 
     # the cuts are inside, so that blank_forms hides what they would have cut off
     def rules(t):
-        return known(t[:_SCAN_CHARS])[:ERROR_CHARS]
+        return blank_forms(t[:_SCAN_CHARS], env_forms, patterns)[:ERROR_CHARS]
 
-    shown = blank_forms(text, ordered, rules, longest=_SCAN_CHARS)
+    string = text if isinstance(text, str) else text.text     # a Traced in the tests
+    if len(string) > 2 * _SCAN_CHARS:
+        text = text[:2 * _SCAN_CHARS]
+        # A value cut in two at the end must lie past what rules() reads, also
+        # with one form replaced after another.
+        longest = max(map(len, [*ordered, *env_forms]), default=0)
+        if len(in_turn(string[:2 * _SCAN_CHARS], ordered)) < _SCAN_CHARS + longest:
+            return "***"
+    shown = blank_forms(text, ordered, rules, longest=_SCAN_CHARS, more=env_forms)
     return shown[:ERROR_CHARS]                  # a "***" put in can make it longer
 
 

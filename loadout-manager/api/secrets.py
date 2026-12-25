@@ -408,18 +408,26 @@ def _blank_spans(text, spans: List[Tuple[int, int]]):
     return "***".join(kept)
 
 
-def _in_turn(text, forms: List[str]):
+def in_turn(text, forms: List[str]):
     """``text``, a str or a traced.Traced, with one form replaced after another."""
     for form in forms:
         text = text.replace(form, "***")
     return text
 
 
-def blank_forms(text, forms: List[str], rules: Callable, longest: Optional[int] = None):
+def _same(a, b) -> bool:
+    """Whether two str, or two traced.Traced, show the same of the same places."""
+    return a == b if isinstance(a, str) else (a.text, a.at) == (b.text, b.at)
+
+
+def blank_forms(text, forms: List[str], rules: Callable, longest: Optional[int] = None,
+                more: List[str] = ()):
     """``rules(text)`` with all that any of ``forms`` covers in ``text`` blanked.
     Nothing is shown that ``rules`` would not show with the forms replaced one
     after another, in their order. No form is empty; ``text`` is a str or a
-    traced.Traced, and ``rules`` takes either.
+    traced.Traced, and ``rules`` takes either. ``more`` are forms that ``rules``
+    looks for itself: they are blanked as the others are, in the text as it
+    came, before it reads it.
 
     Where forms overlap, that can take a second reading with tracked positions,
     which costs time and memory: a ``text`` longer than ``longest`` is then all
@@ -427,25 +435,30 @@ def blank_forms(text, forms: List[str], rules: Callable, longest: Optional[int] 
     # Every form is looked for in the text as it came: replaced one after
     # another, one form breaks the match of another that overlaps it.
     string = text if isinstance(text, str) else text.text
-    spans, forms = _spans(string, forms)
-    covered, turns = _blank_spans(text, spans), _in_turn(text, forms)
-    if isinstance(text, str):
-        if covered == turns:
-            return rules(covered)
-    elif (covered.text, covered.at) == (turns.text, turns.at):
+    spans, turn_forms = _spans(string, forms)
+    if more:
+        spans = _spans(string, [*forms, *more])[0]
+    covered, turns = _blank_spans(text, spans), in_turn(text, turn_forms)
+    if _same(covered, turns):
         return rules(covered)
     # Forms overlap. What rules() blanks depends on what is blanked before it,
     # so hide as well what it leaves hidden after one form at a time. That is
     # nothing more where it changes nothing then, unless a form with a `*` took
     # a "***" put in along.
     read = turns if isinstance(text, str) else turns.text
-    if rules(read) == read and not any("*" in form for form in forms):
+    if rules(read) == read and not any("*" in form for form in turn_forms):
         return rules(covered)
+    # ``turns`` still holds ``more``: without an overlap rules() blanks them
+    # there, and the two come out the same
+    if more:
+        now = rules(covered)
+        if _same(now, rules(turns)):
+            return now
     if longest is not None and len(string) > longest:
         return _blank_spans(text, [(0, len(string))])
     probe = Traced.of(string, bytearray(len(string)))
     out = rules(_blank_spans(probe, spans))
-    shown = set(rules(_in_turn(probe, forms)).at)
+    shown = set(rules(in_turn(probe, turn_forms)).at)
     gone = [at >= 0 and at not in shown for at in out.at]
     result = out if isinstance(text, str) else rules(covered)      # the same text
     if True in gone:
@@ -453,8 +466,9 @@ def blank_forms(text, forms: List[str], rules: Callable, longest: Optional[int] 
     return result.text if isinstance(text, str) else result
 
 
-def redactor() -> Callable[[str], str]:
-    """redact() with the secret values read once, for many lines in a row."""
+def known_secrets() -> Tuple[List[str], Callable]:
+    """The forms of the secret values, longest first, and the rules that read a
+    text for what else to blank in it: what redact() is made of."""
     forms, fragments = set(), set()
     for v in _secret_values():
         # as it is, as compose writes it back (`$$`, quoted, URL-encoded), and
@@ -468,8 +482,8 @@ def redactor() -> Callable[[str], str]:
         names = "|".join(map(re.escape, sorted(fragments, key=len, reverse=True)))
         unset = re.compile(rf'(The \\?")(?:{names})(\\?" variable)')
 
-    # apply() and rules() are also given a traced.Traced (receiver_mask): change
-    # ``text`` only with its replace(), sub() and edit()
+    # rules() and redactor()'s apply() are also given a traced.Traced
+    # (receiver_mask): change ``text`` only with its replace(), sub() and edit()
     def rules(text):
         if unset:
             text = _sub(unset, r"\1***\2", text)
@@ -477,8 +491,15 @@ def redactor() -> Callable[[str], str]:
         text = _sub(_SIGNATURE_PARAM, r"\1***", text)
         return _sub(_YAML_VALUE, _blank_value, _sub(_NAMED_VALUE, _blank_value, text))
 
+    return ordered, rules
+
+
+def redactor() -> Callable[[str], str]:
+    """redact() with the secret values read once, for many lines in a row."""
+    forms, rules = known_secrets()
+
     def apply(text: str) -> str:
-        return blank_forms(text, ordered, rules)
+        return blank_forms(text, forms, rules)
 
     return apply
 

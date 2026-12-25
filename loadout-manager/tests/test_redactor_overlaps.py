@@ -149,6 +149,24 @@ def test_scrub_with_overlapping_values(api, cfg, also, text, shown):
     assert scrub(text, cfg, *also) == shown
 
 
+@pytest.mark.parametrize("env,cfg,text", [
+    # an env value starting in a configured one, or going on past it
+    (SECOND, {"api_key": FIRST}, f"got {PAIR} end"),
+    ("FAKEkey-1234-FAKEmore", {"api_key": "FAKEkey-1234"}, "got FAKEkey-1234-FAKEmore end"),
+    # a query value of base_url inside it
+    ("FAKEpw-json-FAKErest", {"base_url": "http://h/v1?format=json"}, "got FAKEpw-json-FAKErest end"),
+])
+@pytest.mark.parametrize("where", ["docker/.env", "environment"])
+def test_scrub_with_an_env_value_that_a_configured_one_overlaps(api, monkeypatch, where,
+                                                              env, cfg, text):
+    from api.assistant_providers import scrub
+    if where == "environment":
+        monkeypatch.setenv("FAKE_OVERLAP_API_KEY", env)
+    else:
+        _env(api, A=env)
+    assert scrub(text, cfg) == "got *** end"
+
+
 def test_scrub_shows_nothing_more_for_blanking_more(api):
     """One "***" for the overlap makes the text shorter than it was: what the
     cut at ERROR_CHARS dropped must not move up into it."""
@@ -165,55 +183,93 @@ def test_scrub_of_a_huge_text_with_overlaps_shows_nothing(api, monkeypatch):
     assert providers.scrub(f"{FIRST} " + "." * 100, {"api_key": FIRST}) == "*** " + "." * 96
 
 
+def test_scrub_of_a_huge_text_shows_its_start(api, monkeypatch):
+    """Only the start of it is searched, and an env value in it, with no
+    overlap, hides just itself."""
+    from api import assistant_providers as providers
+    _env(api, A=SECOND)
+    monkeypatch.setattr(providers, "_SCAN_CHARS", 100)
+    monkeypatch.setattr(providers, "ERROR_CHARS", 40)
+    for length in (50, 1000):       # searched whole, and not
+        text = f"said {SECOND} FAKEkey-1234 " + "." * length
+        assert providers.scrub(text, {"api_key": "FAKEkey-1234"}) == "said *** *** " + "." * 27
+
+
+def test_scrub_of_a_huge_text_that_is_mostly_values_shows_nothing(api, monkeypatch):
+    """What is searched of it must reach past what is shown: here the cut goes
+    through the last value, and half of it would be left to see."""
+    from api import assistant_providers as providers
+    monkeypatch.setattr(providers, "_SCAN_CHARS", 100)
+    assert providers.scrub(FIRST * 9 + " the end " + FIRST, {"api_key": FIRST}) == "***"
+
+
 def _one_at_a_time(text, forms):
     for form in forms:
         text = text.replace(form, "***")
     return text
 
 
-def _from(traced):
-    return {p for p in traced.at if p >= 0}
+def _from(traced, text):
+    """The positions of ``text`` shown, but for a "*" in it: that cannot be told
+    from one put in."""
+    return {p for p in traced.at if p >= 0 and text[p] != "*"}
 
 
 def test_psql_and_scrub_show_nothing_they_hid_before(api, monkeypatch):
     """Against one form replaced after another, as both did it: every character
     shown is one that was shown then, by its position in the text, and no form
-    is. No "*" in the text: it cannot be told from one put in."""
+    is. The values of docker/.env are drawn apart from those scrub() is given."""
     from api import assistant_providers as providers, secrets
     from api.traced import Traced
     atoms = ["a", "b", "ab", "x", " ", "=", '"', "'", ":", "/", "@", "?", "$", "#", "\n",
              "TOKEN", "_KEY", "://", "password", "sig"]
     rng = random.Random(584)
-    for _ in range(2000):
-        base = "".join(rng.choice(atoms) for _ in range(rng.randint(6, 20)))
-        values = [base[i:i + rng.randint(4, 12)]
-                  for i in (rng.randrange(len(base)) for _ in range(rng.randint(1, 4)))]
-        values = [v for v in values if len(v) >= 4] or ["abab"]
-        text = "".join(rng.choice([base, rng.choice(atoms), rng.choice(values)])
+
+    def pieces(base, most):
+        found = [base[i:i + rng.randint(4, 12)]
+                 for i in (rng.randrange(len(base)) for _ in range(rng.randint(0, most)))]
+        return [v for v in found if len(v) >= 4]
+
+    for round_ in range(3000):
+        used = atoms + ["*", "*"] if round_ % 3 == 0 else atoms
+        base = "".join(rng.choice(used) for _ in range(rng.randint(6, 20)))
+        values, env = pieces(base, 4) or ["abab"], pieces(base, 3)
+        text = "".join(rng.choice([base, rng.choice(used), rng.choice(values + env)])
                        for _ in range(rng.randint(1, rng.choice([6, 40]))))
-        case = (values, text)
+        case = (values, env, text)
 
         def traced():
             return Traced.of(text, bytearray(len(text)))
 
+        def shown_of(new, forms):
+            assert not any({p for p in new.at if p >= 0} & set(_found(text, f))
+                           for f in forms), case
+            return _from(new, text)
+
         # psql, without the lines and literals it drops first
         forms = [f for v in values for f in (v.replace("'", "''"), v)]
         new = secrets.blank_forms(traced(), forms, lambda t: t)
-        assert _from(new) <= _from(_one_at_a_time(traced(), forms)), case
-        assert not any(_from(new) & set(_found(text, f)) for f in forms), case
+        assert shown_of(new, forms) <= _from(_one_at_a_time(traced(), forms), text), case
 
         # scrub(), with cuts short enough to matter
         scan, shown = rng.choice([(100_000, 300), (rng.randint(20, 300), rng.randint(5, 80))])
         monkeypatch.setattr(providers, "_SCAN_CHARS", scan)
         monkeypatch.setattr(providers, "ERROR_CHARS", shown)
-        monkeypatch.setattr(secrets, "_secret_values", lambda: values[1:2])     # docker/.env
+        monkeypatch.setattr(secrets, "_secret_values", lambda: env)
         cfg, also = {"api_key": values[0]}, values[1:]
         forms = {f for v in values for f in providers.echo_forms(v) if len(f) >= 4}
         forms = sorted(forms, key=len, reverse=True)
         old = secrets.redact(_one_at_a_time(traced(), forms)[:scan])[:shown]
         new = providers.scrub(traced(), cfg, *also)
-        assert _from(new) <= _from(old), case
-        assert not any(_from(new) & set(_found(text, f)) for f in forms), case
         out = providers.scrub(text, cfg, *also)
+        every = forms + secrets.known_secrets()[0]
+        assert not any(f in out for f in every if "*" not in f), case
         assert len(out) <= shown, case
-        assert _runs_as_one(out) == _runs_as_one(new.text), case
+        # A str is compared without positions: it may come out just as it did
+        # where the traced.Traced is blanked further, or given up
+        as_before = secrets.redact(_one_at_a_time(text, forms)[:scan])[:shown]
+        if len(text) > scan and getattr(new, "text", new) == "***":
+            assert out in ("***", as_before), case      # too long, or mostly values
+            continue
+        assert shown_of(new, every) <= _from(old, text), case
+        assert out == as_before or _runs_as_one(out) == _runs_as_one(new.text), case
