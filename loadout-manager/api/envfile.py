@@ -59,17 +59,21 @@ _NAME = rf"{_NAME_CHAR}+(?:[\t\v\f\r\x85\xa0]+{_NAME_CHAR}+)*"
 
 def _assign_pattern(lead: str, name: str, gap: str) -> "re.Pattern[str]":
     """The start of an assignment, up to its value; group 1 is the name. `KEY: value`
-    is one to compose too. `export` is followed by no \\v or non-ASCII space."""
-    return re.compile(rf"{lead}*(?:export[ \t\f\r]+{gap}*)?({name}){gap}*[=:]{gap}*")
+    is one to compose too. `export` is followed by no \\v or non-ASCII space. The
+    leading whitespace is never given back to the name (bytes: a name takes any)."""
+    return re.compile(rf"{lead}*(?!{lead})(?:export[ \t\f\r]+{gap}*)?({name}){gap}*[=:]{gap}*")
 
 
 _ASSIGN = _assign_pattern(_LEAD, _NAME, _GAP)
-# The same as env-file.sh has it, for bytes read as latin-1 (shell_value): any byte
-# above ASCII goes with a name.
-_BYTE_NAME_CHAR = r"[A-Za-z0-9_.\[\]\x80-\xff-]"
+# The same as env-file.sh has them (_ENV_GAP, _ENV_SPACE and the name of
+# _env_file_line), for bytes read as latin-1 (shell_value).
+_BYTE_GAP = r"(?:[ \t\n\v\f\r]|\xc2[\x85\xa0])"
+_BYTE_SPACE = (rf"(?:{_BYTE_GAP}|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]"
+               r"|\xe2\x81\x9f|\xe3\x80\x80)")
+_BYTE_NAME_CHAR = r"(?:[A-Za-z0-9_.\[\]-]|[\x80-\xc1\xc3-\xff]|\xc2[\x80-\x84\x86-\x9f\xa1-\xff])"
 _ASSIGN_BYTES = _assign_pattern(
-    _WS, rf"{_BYTE_NAME_CHAR}+(?:[\t\v\f\r]+{_BYTE_NAME_CHAR}+)*",
-    r"(?:\xc2[\x85\xa0]|[ \t\v\f\r])")
+    _BYTE_SPACE, rf"{_BYTE_NAME_CHAR}+(?:(?:[\t\v\f\r]|\xc2[\x85\xa0])+{_BYTE_NAME_CHAR}+)*",
+    _BYTE_GAP)
 # the rest of a quoted value: up to the first quote no backslash escapes
 _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 # what compose accepts after a closing quote: nothing, a comment or the next
@@ -77,7 +81,6 @@ _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 _AFTER_QUOTE = re.compile(
     rf"{_LEAD}*(?:#.*|(?:export{_WS}+{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
 _EXPORT = re.compile(rf"^export{_WS}+{_GAP}*")
-_SPACE = " \t\n\r\f\v"    # [[:space:]] in the C locale, as env-file.sh has it
 # What compose accepts where a statement starts: nothing, a comment, or a name
 # alone or followed by `=` or `:`. It rejects the file for anything else.
 _STATEMENT = re.compile(
@@ -94,7 +97,13 @@ _BRACED = re.compile(r"\$\{[A-Za-z_]\w*(?:\}|:?[-?+](?=[^\n]*\}))", re.ASCII)
 def _key_pattern(key: str) -> "re.Pattern[str]":
     """env_file_key_pattern in env-file.sh: the start of a line that assigns
     ``key``, up to and including the ``=``; group 1 is what precedes the key."""
-    return re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
+    return re.compile(rf"^({_LEAD}*(?:export{_WS}+{_GAP}*)?){re.escape(key)}{_GAP}*=")
+
+
+def _byte_key_pattern(key: str) -> "re.Pattern[str]":
+    """_key_pattern for bytes read as latin-1 (shell_value)."""
+    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\n\v\f\r]+{_BYTE_GAP}*)?)"
+                      rf"{re.escape(key)}{_BYTE_GAP}*=")
 
 
 class _Entry(NamedTuple):
@@ -294,7 +303,7 @@ def shell_value(path: Path, key: str) -> str:
     `$(...)` drops them from the value."""
     if not path.is_file():
         return ""
-    assigns = _key_pattern(key)
+    assigns = _byte_key_pattern(key)
     value = ""
     bom = _BOM.encode().decode("latin-1")
     lines = path.read_bytes().decode("latin-1").split("\n")
@@ -304,12 +313,13 @@ def shell_value(path: Path, key: str) -> str:
         m = assigns.match(lines[entry.first])
         if m:
             value = lines[entry.first][m.end():]
-    value = value.replace("\0", "").removesuffix("\r").lstrip(_SPACE)
+    value = value.replace("\0", "").removesuffix("\r")
+    value = re.sub(rf"^{_BYTE_GAP}+", "", value)
     quote = value[:1]
     if quote in _QUOTED and quote in value[1:]:
         value = value[1:value.index(quote, 1)]
     else:
-        value = value.split(" #", 1)[0].rstrip(_SPACE)
+        value = re.sub(rf"{_BYTE_SPACE}+\Z", "", value.split(" #", 1)[0])
     return value.encode("latin-1").decode("utf-8", errors="replace")
 
 
@@ -326,11 +336,33 @@ def every_assignment(path: Path) -> List[Tuple[str, str]]:
     """(key, value) of every line that reads as ``KEY=value``, superseded ones
     and those inside a quoted value included: more than compose takes, so for
     redaction only. A forgotten closing quote swallows the lines below it, and
-    compose quotes them when it rejects the file."""
+    compose quotes them when it rejects the file. Each value comes in every form
+    output may quote it in (_redaction_pairs)."""
     if not path.exists():
         return []
-    lines = read_text(path).removeprefix(_BOM).splitlines()
-    return [pair for pair in map(_pair, lines) if pair]
+    text = read_text(path).removeprefix(_BOM)
+    lines = dict.fromkeys(text.splitlines() + text.split("\n"))
+    return list(dict.fromkeys(pair for line in lines for pair in _redaction_pairs(line)))
+
+
+def _redaction_pairs(line: str) -> Iterator[Tuple[str, str]]:
+    """(key, value) of a line in every form to redact: as compose resolves it, as
+    written, and both without the Unicode spaces (and \\x1c-\\x1f) at their ends,
+    which compose may keep and output may not."""
+    pair = _pair(line)
+    if not pair:
+        return
+    raw = line.strip(_GO_SPACE).split("=", 1)[1].strip(" \t\r")
+    yield from _forms(pair[0], (pair[1], raw, _value(raw.strip())))
+
+
+def _forms(key: str, values: Iterable[str]) -> Iterator[Tuple[str, str]]:
+    """``values`` of ``key`` and each without the whitespace at its ends; none that
+    is only whitespace."""
+    for value in values:
+        for form in (value, value.strip()):
+            if form.strip():
+                yield key, form
 
 
 _OPENING = re.compile(r"""[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*(["'])""")
@@ -364,7 +396,7 @@ def multiline_values(path: Path) -> List[Tuple[str, str]]:
                 body.append(closing.group())
                 raw = "\n".join(body)[:-1]
                 value = _value(f"{quote}{raw}{quote}")
-                found.extend((key, form) for form in dict.fromkeys((value, raw)))
+                found.extend(dict.fromkeys(_forms(key, (value, raw))))
                 i = j + 1
             break
     return found

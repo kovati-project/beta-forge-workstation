@@ -97,6 +97,22 @@ for row in "${table[@]}"; do
 done
 printf 'KEY=abc\x1c\n' > "$TMP/env"
 is "a trailing control character is kept" $'abc\x1c' "$(env_file_value "$TMP/env" KEY)"
+# whitespace compose skips that [[:space:]] does not have (NEL, NBSP, U+2003, U+3000)
+nbsp=$'\xc2\xa0' nel=$'\xc2\x85' em=$'\xe2\x80\x83' wide=$'\xe3\x80\x80'
+for line in "KEY$nbsp=v" "${nbsp}KEY=v" "KEY$nel=v" "$nel${em}export ${nbsp}KEY=$nbsp'v'" \
+            "$wide KEY = v$em$wide" "KEY=${nbsp}v$nbsp # c"; do
+    printf '%s\n' "$line" > "$TMP/env"
+    is "unicode space: $(printf %q "$line")" "v" "$(env_file_value "$TMP/env" KEY)"
+    is "...and for env_file_compose" "1:v" \
+        "$(env_file_compose "$TMP/env" KEY && echo "$ENV_FILE_LINE:$ENV_FILE_VALUE")"
+    is "...and it is a KEY= line that can be edited" "0:" \
+        "$(env_file_can_edit "$TMP/env" KEY; echo "$?:$ENV_FILE_UNREAD")"
+done
+printf 'KEY=%sv\n' "$em" > "$TMP/env"
+is "a U+2003 after = is part of the value, as in compose" "${em}v" "$(env_file_value "$TMP/env" KEY)"
+printf '\xc3\xa0=1\nKEY\xc3\xa0=no\nKEY=v\xc3\xa0\n' > "$TMP/env"
+is "a letter ending in the byte of a NBSP is no space" $'v\xc3\xa0' "$(env_file_value "$TMP/env" KEY)"
+is "...in a name neither" $'\xc3\xa0 KEY\xc3\xa0 KEY' "$(env_file_names "$TMP/env" | tr '\n' ' ' | sed 's/ $//')"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \

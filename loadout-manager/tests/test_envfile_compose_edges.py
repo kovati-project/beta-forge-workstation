@@ -68,12 +68,67 @@ def test_names_compose_takes(tmp_path, content, value):
     ("K=new\r\n", "new"),
     ("\xa0K=v\n", "v"),
     ("\u2003K=v\n", "v"),
+    ("K\xa0=v\n", "v"),
+    ("K\x85=v\n", "v"),
+    ("\x85K=v\n", "v"),
+    ("K=\xa0'v'\n", "v"),
+    ("export \xa0K\x85\xa0=\x85v\u3000\n", "v"),
+    ("\u1680\u200a\u202f\u205f\u3000K=v\u2028\u2029\u1680\n", "v"),
 ])
 def test_values_are_trimmed_as_compose_trims(tmp_path, content, value):
     from api import envfile
     path = _file(tmp_path, content)
     assert envfile.compose_value(path, "K") == value
     assert envfile.read_env(path)["K"] == value
+    plain = subprocess.run(
+        ["bash", "-c", 'source "$1"; env_file_value "$2" K', "_", str(LIB), str(path)],
+        capture_output=True, check=True, env={"PATH": "/usr/bin:/bin"}).stdout.decode()
+    assert plain == envfile.shell_value(path, "K") == value
+    assert _shell(path, "K").partition(":")[2] == value
+
+
+@pytest.mark.parametrize("line", ["\u3000=x", "\u202f:", "\u3000\u202f\f\xa0=x", "\xa0: y"])
+def test_leading_space_is_no_name_for_either_reader(tmp_path, line):
+    from api import envfile
+    path = _file(tmp_path, line + "\n")
+    names = subprocess.run(
+        ["bash", "-c", 'source "$1"; env_file_names "$2"', "_", str(LIB), str(path)],
+        capture_output=True, check=True, env={"PATH": "/usr/bin:/bin"}).stdout
+    bytes_read = path.read_bytes().decode("latin-1").split("\n")[:-1]
+    assert names == b""
+    assert envfile._entries(bytes_read, envfile._ASSIGN_BYTES).entries[0].names == ()
+
+
+@pytest.mark.parametrize("line", [
+    "K\xa0=old", "\xa0K=old", "K\x85=old", "\u2003export \xa0K=old"])
+def test_a_key_with_such_a_space_is_rewritten_in_place(tmp_path, line):
+    from api import envfile
+    path = _file(tmp_path, f"A=1\n{line}\nB=2\n")
+    envfile.set_env_values(path, {"K": "new"})
+    assert envfile.compose_value(path, "K") == "new"
+    assert path.read_bytes().count(b"K") == 1
+    assert _shell(path, "K") == "2:new"
+
+
+@pytest.mark.parametrize("line, quoted", [
+    ("DB_PASSWORD=\u2003fakesecret", ["fakesecret", "\u2003fakesecret"]),
+    ("DB_PASSWORD=fakesecret\x1c", ["fakesecret", "fakesecret\x1c"]),
+    ("DB_PASSWORD=\x1cfakesecret # c", ["fakesecret", "\x1cfakesecret"]),
+    ('DB_PASSWORD="\u2003fakesecret\u2003"', ["fakesecret", "\u2003fakesecret\u2003"]),
+    ('DB_PASSWORD="\u2003fake\\"secret"', ['fake"secret', 'fake\\"secret']),
+    ("DB_PASSWORD=\u2003fake$$secret", ["fake$secret", "fake$$secret"]),
+    ('DB_PASSWORD="\u2003fakesecret\nsecond-line\u2003"', ["fakesecret", "second-line"]),
+])
+def test_no_form_of_a_value_is_left_unredacted(api, line, quoted):
+    api.env_file.write_text(line + "\n")
+    for text in quoted:
+        shown = api.secrets.redact(f"login failed for {text} (retry)")
+        assert "secret" not in shown and "second-line" not in shown, repr(shown)
+
+
+def test_a_value_of_spaces_redacts_nothing(api):
+    api.env_file.write_text("DB_PASSWORD=      \nAPI_TOKEN=\u2003\u2003\u2003\u2003\n")
+    assert api.secrets.redact("a      b") == "a      b"
 
 
 @pytest.mark.parametrize("line", [
