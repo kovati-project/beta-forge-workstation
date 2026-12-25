@@ -112,12 +112,55 @@ def _run_dirs() -> List[Path]:
     """The run directories, newest name first."""
     if not BACKUP_ROOT.is_dir():
         return []
-    runs = [d for d in BACKUP_ROOT.iterdir() if d.is_dir() and RUN_ID.match(d.name)]
+    runs = [d for d in BACKUP_ROOT.iterdir() if RUN_ID.match(d.name) and _may_be_dir(d)]
     return sorted(runs, key=lambda d: d.name, reverse=True)
 
 
+def _may_be_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return True     # cannot tell: whoever reads it reports it as unreadable
+
+
+def _unreadable(run: Path) -> Dict:
+    """A run that is there but cannot be read, so it is listed and not left out."""
+    return {
+        "id": run.name,
+        "date": datetime.strptime(run.name, "%Y%m%d-%H%M%S").strftime("%Y-%m-%d %H:%M"),
+        "size": "unknown",
+        "size_bytes": None,
+        "files": None,
+        "status": "unreadable",
+        "failed": [],
+        "skipped": [],
+        "path": str(run),
+        "restorable": False,
+    }
+
+
 def _runs() -> List[Dict]:
-    return [_describe(d) for d in _run_dirs()]
+    """Every run, the one that ran last first: by _ended_at, as health() judges, not by
+    name (which mixes the host's local time and UTC)."""
+    runs = []       # (time it ended, run)
+    for path in _run_dirs():
+        try:
+            try:
+                run = _describe(path)
+                at = _ended_at(path, run["status"])
+            except FileNotFoundError:
+                raise
+            except OSError:
+                logger.warning("Cannot read the backup run %s", path, exc_info=True)
+                run = _unreadable(path)
+                try:
+                    at = path.stat().st_mtime
+                except OSError:
+                    at = 0.0
+        except (FileNotFoundError, ValueError):
+            continue    # deleted while being read, or a name that is no date
+        runs.append((at, run))
+    return [run for _, run in sorted(runs, key=lambda r: r[0], reverse=True)]
 
 
 def _ended_at(run: Path, status: str) -> float:
@@ -135,22 +178,31 @@ def health(now: Optional[float] = None) -> Dict:
 
     A run still in progress does not count, so the previous result stands until it ends.
     With no finished run to read, ``data_available`` is False: that is not a pass.
+    A run that cannot be read is left out and counted in ``unreadable_runs``.
     """
     now = time.time() if now is None else now
     ended = []      # (time it ended, status)
+    unreadable, error = 0, None
     try:
-        for run in _run_dirs():
-            try:
-                status = _describe(run)["status"]
-                at = _ended_at(run, status)
-            except (FileNotFoundError, ValueError):
-                continue    # deleted while being read, or a name that is no date
-            if status == "incomplete" and now - at < RUN_TIMEOUT_SECONDS:
-                continue    # still running
-            ended.append((at, status))
+        dirs = _run_dirs()
     except OSError:
         logger.warning("Cannot read the backup runs under %s", BACKUP_ROOT, exc_info=True)
-        ended = []
+        dirs = []
+    for run in dirs:
+        try:
+            status = _describe(run)["status"]
+            at = _ended_at(run, status)
+        except (FileNotFoundError, ValueError):
+            continue    # deleted while being read, or a name that is no date
+        except OSError as e:
+            unreadable, error = unreadable + 1, e
+            continue    # the other runs still count
+        if status == "incomplete" and now - at < RUN_TIMEOUT_SECONDS:
+            continue    # still running
+        ended.append((at, status))
+    if unreadable:
+        logger.warning("Cannot read the backup runs under %s: %d skipped", BACKUP_ROOT,
+                       unreadable, exc_info=error)
 
     def age(at: float) -> int:
         return max(int(now - at), 0)
@@ -167,6 +219,7 @@ def health(now: Optional[float] = None) -> Dict:
         "overdue": last is not None
                    and (success_age is None or success_age > OVERDUE_AFTER_SECONDS),
         "overdue_after_seconds": OVERDUE_AFTER_SECONDS,
+        "unreadable_runs": unreadable,
     }
 
 

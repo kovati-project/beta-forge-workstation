@@ -26,6 +26,10 @@ def ui_client(main_module, tmp_path, monkeypatch):
     static.mkdir()
     (static / "index.html").write_text("<html><body>dummy-ui</body></html>")
     monkeypatch.setenv("LOADOUT_STATIC_DIR", str(static))
+    # Loading a second main.py rebinds what the first one set in api/*.
+    from api import access, llm_proxy, secrets
+    for mod, name in ((access, "STATIC_DIR"), (llm_proxy, "_host"), (secrets, "_host")):
+        monkeypatch.setattr(mod, name, getattr(mod, name))
     spec = importlib.util.spec_from_file_location("main_with_ui", main_module.__file__)
     mod = importlib.util.module_from_spec(spec)
     sys.modules["main_with_ui"] = mod
