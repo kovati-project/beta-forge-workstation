@@ -344,6 +344,7 @@ echo "2. Set up forward auth in Authentik (one provider for every app, none per 
 echo "   [ ] Proxy provider, 'Forward auth (domain level)': https://ai.local, cookie domain ai.local"
 echo "   [ ] An application with that provider"
 echo "   [ ] The application selected in the authentik Embedded Outpost"
+echo "   [ ] The login address moved to HTTPS: docs/runbooks/authentik-https.md"
 echo ""
 echo "3. Role Groups (created by configs/authentik/blueprints/kovati-rbac-groups.yaml):"
 echo "   [ ] Administrator (with MFA)"

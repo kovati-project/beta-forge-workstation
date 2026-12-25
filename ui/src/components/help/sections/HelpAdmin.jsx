@@ -53,7 +53,7 @@ export function HelpAdmin() {
 
       <Panel title="OAuth2 Apps Tab">
         <div className="help-body">
-          <p>Lists all OAuth2 client applications registered with Authentik. These allow third-party tools (Open WebUI, Grafana, n8n, etc.) to authenticate via "Sign in with Authentik."</p>
+          <p>Lists the OAuth2 providers configured in Authentik. The standard setup has none: Caddy asks Authentik before it passes a request on to an app (forward auth), and that uses a proxy provider. You need an OAuth2 provider only for a tool that signs in with Authentik by itself.</p>
           <p>Each app entry shows:</p>
           <ul>
             <li><strong>Client ID</strong> — the application identifier</li>

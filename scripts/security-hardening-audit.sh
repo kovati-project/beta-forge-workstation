@@ -482,6 +482,7 @@ echo "[ ] Set up forward auth in Authentik (one provider for every app, none per
 echo "    1. Proxy provider, 'Forward auth (domain level)': https://ai.local, cookie domain ai.local"
 echo "    2. An application with that provider"
 echo "    3. The application selected in the authentik Embedded Outpost"
+echo "    4. The login address moved to HTTPS: docs/runbooks/authentik-https.md"
 echo ""
 echo "[ ] Set up MFA in Authentik:"
 echo "    1. Admin → Groups → Administrator → edit"

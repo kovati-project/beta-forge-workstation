@@ -1,24 +1,6 @@
 import { Panel } from '../../Panel';
 
 export function HelpOperations() {
-  const diagnosticChecks = [
-    'CPU load within acceptable range',
-    'Available RAM above threshold',
-    'Disk usage below 90%',
-    'All required containers running',
-    'GPU temperatures normal',
-    'VRAM usage not critically high',
-    'Network interfaces reachable',
-    'MinIO (S3) accessible',
-    'Qdrant accessible',
-    'PostgreSQL accessible',
-    'Authentik accessible',
-    'Caddy reverse proxy healthy',
-    'Prometheus scraping endpoints',
-    'DCGM exporter active',
-    'vLLM endpoints responding',
-  ];
-
   return (
     <div className="help-section">
       <div className="help-section-header">
@@ -52,15 +34,13 @@ export function HelpOperations() {
 
       <Panel title="Diagnostics Tab">
         <div className="help-body">
-          <p>Runs 25 automated health checks across the system and shows pass/fail status for each. Run diagnostics when something feels wrong but you don't know where to start.</p>
-          <p>Checks include:</p>
+          <p>Runs three checks and shows pass, fail or unknown for each:</p>
           <ul>
-            {diagnosticChecks.map((c) => (
-              <li key={c}>{c}</li>
-            ))}
-            <li>…and 10 more network and service-specific checks</li>
+            <li>GPU memory: the GPUs can be read</li>
+            <li>Docker daemon: it answers</li>
+            <li>Storage capacity: the data disk is less than 90% full</li>
           </ul>
-          <p>A failing check includes a brief explanation of what failed and how to resolve it. Fix the underlying issue and re-run diagnostics to verify.</p>
+          <p>Each line says what was measured, or why it failed. For the services, databases, network and backups, run <span className="help-code">bash scripts/healthcheck.sh</span> on the host.</p>
         </div>
       </Panel>
 
@@ -74,7 +54,7 @@ export function HelpOperations() {
             <li>Common tasks and maintenance</li>
             <li>Troubleshooting, one line per problem</li>
           </ul>
-          <p>Step-by-step recovery procedures (a service that does not start, out of memory, a GPU that is not detected, a broken login) are in <span className="help-code">docs/troubleshooting-runbook.md</span> in the repository.</p>
+          <p>Step-by-step recovery procedures (a service that does not start, out of memory, an NVLink fault, a broken login) are in <span className="help-code">docs/troubleshooting-runbook.md</span> in the repository.</p>
         </div>
       </Panel>
 
