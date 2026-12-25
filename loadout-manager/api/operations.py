@@ -33,13 +33,16 @@ except ImportError:
 from . import backup as backup_api
 from . import db_gate
 from . import optional_services  # DISABLED_SERVICES
+from . import receiver_mask
 from . import runtime
 from . import service_locks
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
-from .assistant_providers import _echo_forms, _url_secrets
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
+from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
+                            mask_url as _mask_url, mask_value as _mask_value,
+                            receiver_values as _receiver_values, secret_kind as _secret_kind)
 from .url_mask import misread_userinfo
 
 router = APIRouter(tags=["operations"])
@@ -469,7 +472,7 @@ def _log_level(message: str) -> str:
     return "WARNING" if level == "WARN" else level
 
 
-def _parse_logs(raw: bytes) -> List[Dict]:
+def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
     """`docker logs --timestamps` output as entries, newest first."""
     entries = []
     for line in raw.decode(errors="replace").splitlines():
@@ -478,7 +481,7 @@ def _parse_logs(raw: bytes) -> List[Dict]:
             continue
         m = _LOG_TS.match(line)
         timestamp, message = (m.group(1), m.group(2)) if m else (None, line)
-        message = secrets_api.redact_log(message)       # secret values blanked (#480)
+        message = redact(message)                       # secrets blanked (#480)
         entries.append({"timestamp": timestamp, "level": _log_level(message), "message": message})
     entries.reverse()
     return entries
@@ -509,7 +512,8 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
         raise unavailable(DOCKER_UNAVAILABLE)
     if raw is None:
         raise unavailable(f"container {entry['container']} does not exist on this host")
-    logs = _parse_logs(raw)
+    logs = await asyncio.to_thread(lambda: _parse_logs(
+        raw, receiver_mask.log_redactor(entry["container"], ALERTMANAGER_CONFIG)))
     return {**base, "available": True, "logs": logs, "total": len(logs)}
 
 
@@ -527,72 +531,6 @@ ALERTMANAGER_URL = os.getenv("ALERTMANAGER_URL", "http://alertmanager:9093")
 # A duplicate definition previously lived here at "/api/alerts", which — combined
 # with the router-level "/api" prefix — resolved to /api/api/alerts (dead) and would
 # collide with alerts.py once the prefix is corrected. Removed to keep alerts.py canonical.
-
-
-# A rejected reload is answered with text that may quote the config: a receiver
-# URL with its token, a password, a routing key. So may a YAML error.
-_ERROR_CHARS = 300          # of Alertmanager's text, in the log
-_SCAN_CHARS = 100_000       # of it, searched
-_URL_IN_TEXT = re.compile(r"""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>`\\]+""")
-_YAML_QUOTED = re.compile(r"(!!\w+ )`[^`]*`")       # Go: the start of the value
-
-
-def _secrets_in(config: Any) -> Tuple[Dict[str, str], set]:
-    """What to take out of text about ``config``: every form of each secret and
-    URL in it, with what stands for it, and the forms of the parts of its URLs
-    (userinfo, path, query, the path segments that may be a token)."""
-    whole: Dict[str, str] = {}
-    parts: set = set()
-    for _, kind, value in _receiver_values(config):
-        if RECEIVER_SECRET_MASK[0] in value:
-            continue
-        if kind != "url":
-            for text in (value, *value.splitlines()):
-                whole.update((form, "***") for form in _echo_forms(text.strip()))
-            continue
-        shown = _mask_url(value)
-        if shown != value:
-            whole.update((form, shown) for form in _echo_forms(value))
-        found = _url_secrets(value)
-        try:
-            path = urlsplit(value).path
-        except ValueError:
-            path = ""
-        segments = [s for s in path.split("/") if s]
-        if segments:
-            found += [path.strip("/"), segments[-1]]
-            found += [s for s in segments if len(s) >= 6 and any(c.isdigit() for c in s)]
-        for part in found:
-            if part:
-                parts.update(_echo_forms(part))
-    return whole, parts
-
-
-def _scrub_alertmanager(text: str, *configs: Any) -> str:
-    """Text from Alertmanager as the log may hold it: without the secrets of
-    ``configs``, with every URL masked as GET shows a receiver's, and without
-    what secrets.redact knows. Cut last, so no secret is left in half."""
-    try:
-        text = text[:_SCAN_CHARS]
-        whole: Dict[str, str] = {}
-        parts: set = set()
-        for config in configs:
-            found_whole, found_parts = _secrets_in(config)
-            whole.update(found_whole)
-            parts |= found_parts
-        for form in sorted(whole, key=len, reverse=True):       # a whole before its parts
-            if len(form) >= 4:
-                text = text.replace(form, whole[form])
-        text = _URL_IN_TEXT.sub(lambda m: _mask_url(m.group()), text)
-        for form in sorted(parts, key=len, reverse=True):
-            if len(form) >= 4:
-                # not inside a longer word: the path ".../webhook" is not the
-                # field "webhook_configs"
-                left = r"(?<![\w-])" if re.match(r"\w", form) else ""
-                text = re.sub(left + re.escape(form) + r"(?![\w-])", "***", text)
-        return secrets_api.redact(_YAML_QUOTED.sub(r"\1`***`", text))[:_ERROR_CHARS]
-    except Exception as e:              # show nothing rather than unscrubbed text
-        return f"(not shown: scrubbing it failed with {type(e).__name__})"
 
 
 def _read_failure(e: Exception) -> str:
@@ -634,81 +572,9 @@ class AlertRoutingUpdate(BaseModel):
 # a change: an entry gets its own back only if it, and every stored entry that
 # looks like it, is sent as GET gave it, in its place. A masked value that
 # cannot be matched is a 422 that asks for the real value; it is never guessed.
-RECEIVER_SECRET_MASK = "••••••"
-_SECRET_KEY = re.compile(r"token|secret|passw|credential|key", re.IGNORECASE)
-_SECRET_LIST_KEYS = frozenset({"values"})      # http_headers.<name>.values
-
-
-def _secret_kind(key: Any) -> Optional[str]:
-    """'url', 'secret' or None for a key inside a receiver."""
-    k = str(key).lower()
-    if k.endswith("_file") or k.endswith("_files") or k == "files":
-        return None
-    if "url" in k:
-        return "url"
-    if _SECRET_KEY.search(k) or k in _SECRET_LIST_KEYS:
-        return "secret"
-    return None
-
-
 def _is_mask(value: Any) -> bool:
     # Any run of the mask character counts, as in api/config.py.
     return isinstance(value, str) and bool(value.strip()) and set(value.strip()) == {RECEIVER_SECRET_MASK[0]}
-
-
-def _mask_url(value: str) -> str:
-    """scheme://host[:port]/•••••• when the URL carries userinfo, a path, a query
-    or a fragment; unchanged otherwise. A masked URL masks to itself. Where the
-    userinfo is misread, no host is named: what stands for it may be a piece of
-    a password, and what follows the last "@" a token of the path."""
-    if not value:
-        return value
-    try:
-        parts = urlsplit(value)
-    except ValueError:          # malformed ("http://[x"): show nothing of it
-        return RECEIVER_SECRET_MASK
-    if not parts.netloc:
-        return RECEIVER_SECRET_MASK
-    if misread_userinfo(value):
-        return f"{parts.scheme}://***/{RECEIVER_SECRET_MASK}"
-    hostport = parts.netloc.rsplit("@", 1)[-1]
-    if "@" in parts.netloc or parts.path not in ("", "/") or parts.query or parts.fragment:
-        return f"{parts.scheme}://{hostport}/{RECEIVER_SECRET_MASK}"
-    return value
-
-
-def _mask_value(kind: Optional[str], value: Any) -> Any:
-    if kind is None:
-        return _mask_secrets(value)
-    if isinstance(value, str):
-        if kind == "url":
-            return _mask_url(value)
-        return RECEIVER_SECRET_MASK if value else value
-    if isinstance(value, list):
-        return [_mask_value(kind, v) for v in value]
-    return _mask_secrets(value)
-
-
-def _mask_secrets(node: Any) -> Any:
-    """A copy of ``node`` with every credential masked (see above)."""
-    if isinstance(node, dict):
-        return {k: _mask_value(_secret_kind(k), v) for k, v in node.items()}
-    if isinstance(node, list):
-        return [_mask_secrets(v) for v in node]
-    return node
-
-
-def _receiver_values(node: Any, kind: Optional[str] = None, path: tuple = ()):
-    """(path, kind, value) of every URL and secret in ``node``."""
-    if isinstance(node, str):
-        if kind is not None:
-            yield path, kind, node
-    elif isinstance(node, dict):
-        for k, v in node.items():
-            yield from _receiver_values(v, _secret_kind(k), path + (k,))
-    elif isinstance(node, list):
-        for i, v in enumerate(node):
-            yield from _receiver_values(v, kind, path + (i,))
 
 
 def _at(node: Any, path: tuple) -> Any:
@@ -994,12 +860,12 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
             if not 200 <= resp.status_code < 300:
                 # Alertmanager's text can name its config path: log it, do not return it (#364).
                 logger.error("Alertmanager rejected the reload (HTTP %s): %s", resp.status_code,
-                             _scrub_alertmanager(resp.text or "", config, stored))
+                             receiver_mask.scrub_error(resp.text or "", config, stored))
                 failure = (f"Alertmanager rejected the reload (HTTP {resp.status_code}); "
                            "see the loadout-manager log")
         except Exception as e:
             logger.error("Alertmanager reload failed: %s",
-                         _scrub_alertmanager(str(e), config, stored) or type(e).__name__)
+                         receiver_mask.scrub_error(str(e), config, stored) or type(e).__name__)
             failure = "Alertmanager could not be reloaded (unreachable)"
 
         if failure:

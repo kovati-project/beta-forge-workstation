@@ -26,18 +26,16 @@ Bedrock config using the credential chain is actually used.
 """
 
 import asyncio
-import base64
-import html
 import json
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
-from urllib.parse import quote, unquote, unquote_plus, urlsplit, urlunsplit
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
 from .secrets import redact
-from .url_mask import (misread_userinfo, parseable, request_logged_as, requestable,
-                       shown_request, userinfo_of)
+from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
+                       shown_request, url_secrets)
 
 ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com"
@@ -63,47 +61,7 @@ _SCAN_CHARS = 100_000       # of it, searched by the slower patterns
 # or "#" in a password; a new one holds no user name or password at all.
 INVALID_URL = ("The saved URL is not valid. Re-enter it without a user name or password, "
                "and write any '@' in its path as %40.")
-_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 _CREDENTIAL_HEADERS = ("authorization", "x-api-key", "x-amz-security-token")
-
-
-def _echo_forms(value: str) -> Set[str]:
-    """``value`` as sent, decoded or encoded again, and as JSON or HTML write it."""
-    decoded = unquote(value)
-    plain = {value, decoded, unquote_plus(value), quote(decoded, safe=""), html.escape(decoded)}
-    plain |= {_ESCAPE.sub(lambda m: m.group().lower(), v) for v in plain}       # %2f as %2F
-    in_json = {json.dumps(v)[1:-1] for v in plain}
-    return plain | in_json | {v.replace("/", "\\/") for v in in_json}      # PHP writes "\\/"
-
-
-def _url_secrets(url: str) -> List[str]:
-    """The userinfo, query and fragment of a saved URL, whole and in parts."""
-    found: List[str] = []
-    if misread_userinfo(url):       # a password that urlsplit reads as path or query
-        hidden = userinfo_of(url)
-        found += [hidden, *re.split(r"[/?#:@]", hidden)]
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return found
-    if misread_userinfo(url):
-        found.append(parts.netloc)      # "user:start-of-password"
-    found.append(parts.fragment)
-    userinfo = parts.netloc.rpartition("@")[0]
-    if userinfo:
-        user, _, password = userinfo.partition(":")
-        basic = f"{unquote(user)}:{unquote(password)}".encode()     # how httpx sends it
-        found += [userinfo, user, password, base64.b64encode(basic).decode()]
-    queries = [parts.query]
-    try:
-        queries.append(httpx.URL(url).query.decode("ascii"))        # as httpx sends it
-    except (httpx.InvalidURL, UnicodeError):
-        pass
-    for query in queries:
-        for item in query.split("&"):
-            found += [item, item.partition("=")[2]]
-        found.append(query)
-    return found
 
 
 def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
@@ -111,8 +69,8 @@ def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
     API key, the secret parts of its base_url, the values in ``also``, and what
     secrets.redact knows. Cut to ERROR_CHARS last, so no secret is left in half.
     Values under 4 characters are not searched for on their own."""
-    values = [cfg.get("api_key"), *also, *_url_secrets(cfg.get("base_url") or "")]
-    forms = {f for v in values if v for f in _echo_forms(v) if len(f) >= 4}
+    values = [cfg.get("api_key"), *also, *url_secrets(cfg.get("base_url") or "")]
+    forms = {f for v in values if v for f in echo_forms(v) if len(f) >= 4}
     for form in sorted(forms, key=len, reverse=True):       # a whole before its parts
         text = text.replace(form, "***")
     return redact(text[:_SCAN_CHARS])[:ERROR_CHARS]

@@ -5,12 +5,15 @@ be read in the UI. A secret can be in any part of a URL: userinfo and the query
 of an assistant base_url saved before those were refused, the path of a webhook.
 """
 
+import base64
+import html
+import json
 import logging
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Callable, Iterator, Optional, Union
-from urllib.parse import urlsplit
+from typing import Callable, Iterator, List, Optional, Set, Union
+from urllib.parse import quote, unquote, unquote_plus, urlsplit
 
 import httpx
 
@@ -135,6 +138,49 @@ def requestable(url: str) -> bool:
                 and bool(httpx.URL(url).host))
     except (ValueError, httpx.InvalidURL):
         return False
+
+
+# For taking a secret out of text that may repeat it.
+_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def echo_forms(value: str) -> Set[str]:
+    """``value`` as sent, decoded or encoded again, and as JSON or HTML write it."""
+    decoded = unquote(value)
+    plain = {value, decoded, unquote_plus(value), quote(decoded, safe=""), html.escape(decoded)}
+    plain |= {_ESCAPE.sub(lambda m: m.group().lower(), v) for v in plain}       # %2f as %2F
+    in_json = {json.dumps(v)[1:-1] for v in plain}
+    return plain | in_json | {v.replace("/", "\\/") for v in in_json}      # PHP writes "\\/"
+
+
+def url_secrets(url: str) -> List[str]:
+    """The userinfo, query and fragment of a saved URL, whole and in parts."""
+    found: List[str] = []
+    if misread_userinfo(url):       # a password that urlsplit reads as path or query
+        hidden = userinfo_of(url)
+        found += [hidden, *re.split(r"[/?#:@]", hidden)]
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return found
+    if misread_userinfo(url):
+        found.append(parts.netloc)      # "user:start-of-password"
+    found.append(parts.fragment)
+    userinfo = parts.netloc.rpartition("@")[0]
+    if userinfo:
+        user, _, password = userinfo.partition(":")
+        basic = f"{unquote(user)}:{unquote(password)}".encode()     # how httpx sends it
+        found += [userinfo, user, password, base64.b64encode(basic).decode()]
+    queries = [parts.query]
+    try:
+        queries.append(httpx.URL(url).query.decode("ascii"))        # as httpx sends it
+    except (httpx.InvalidURL, UnicodeError):
+        pass
+    for query in queries:
+        for item in query.split("&"):
+            found += [item, item.partition("=")[2]]
+        found.append(query)
+    return found
 
 
 Shown = Union[str, Callable[[str], str]]
