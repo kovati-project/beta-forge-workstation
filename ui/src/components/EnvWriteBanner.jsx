@@ -24,8 +24,7 @@ export function EnvWriteBanner() {
             Nothing is started or applied until this is fixed on the host: loadouts, services,
             restarts, updates, rollbacks, image pulls, secrets and settings. You can still stop
             services on the Tools page. Stop All and switching to idle usually work too, but can
-            fail if the file is cut off inside a quoted value. What you stop cannot be started
-            again until then.
+            fail if the file was cut off. What you stop cannot be started again until then.
           </p>
           <p>{pending.copies.length > 1 ? 'Copies kept, oldest first:' : 'Copy kept:'}</p>
           <ul>

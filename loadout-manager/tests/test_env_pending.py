@@ -11,6 +11,7 @@ import ast
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections import Counter
@@ -621,6 +622,24 @@ def test_another_last_error_is_left_alone(host):
         "Stop failed: compose.inference.yml: exit 1"
 
 
+@pytest.mark.parametrize("newer", ["Stop failed: compose.inference.yml: exit 1", None,
+                                   "same text"])
+def test_a_newer_last_error_is_not_overwritten_by_the_rewording(main_module, monkeypatch, newer):
+    """A switch or stop ends while /status, in its thread, reads docker/.env."""
+    main = main_module
+    old = f"Not restarted, {main._ROLLBACK_PENDING}; see the log"
+    if newer == "same text":
+        newer = "".join(list(old))          # equal, but set again: a new failure
+    main.state["last_error"] = old
+
+    def meanwhile():
+        main.state["last_error"] = newer
+
+    monkeypatch.setattr(main, "_env_write_pending_state", meanwhile)
+    main._supersede_pending_error()
+    assert main.state["last_error"] is newer
+
+
 # ── what stays readable ──────────────────────────────────────────────────────
 
 def test_status_says_why_actions_are_refused(pending):
@@ -675,7 +694,12 @@ _MODULE_LAUNCHERS = {
     "asyncio": frozenset({"run", "create_subprocess_exec", "create_subprocess_shell"}),
 }
 # take a callable (or a name), so a launcher can be run without being called here
-_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial"})
+_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer"})
+# `build` runs containers on these: docker's client.images.build() and client.api.build()
+_BUILDERS = frozenset({"images", "api"})
+# a request posted to the docker API by hand, where the path is written out
+_RAW_POSTS = frozenset({"post", "_post", "_post_json", "request"})
+_RAW_PATHS = re.compile(r"/(containers|exec)/|/build\b")
 
 
 # (file, function, expression): (how often, why it needs no gate or where it has one)
@@ -720,21 +744,49 @@ def _launch_sites(source: str):
     """(function, expression) of every place in ``source`` that names a launcher.
 
     A reference counts as much as a call, so a callable handed to to_thread,
-    run_in_executor, partial or Thread(target=) is seen. Not seen: a method
-    whose name is built at run time and called later, and exec/eval."""
+    run_in_executor, partial, submit or Thread(target=) is seen. Known gaps:
+
+    - a method whose name is built at run time, unless it is used or handed on
+      where the getattr is;
+    - exec/eval, __import__ and importlib;
+    - a module aliased other than by `import as` or `name = module` (through a
+      container, an attribute, a parameter or tuple unpacking);
+    - a raw docker API request whose path is not written in the call (built
+      earlier, or from parts such as "containers" alone), or sent with a method
+      not in _RAW_POSTS;
+    - `build` on a receiver not named images or api."""
     tree = ast.parse(source)
     modules, imported = {}, set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update({a.asname or a.name: a.name for a in node.names})
         elif isinstance(node, ast.ImportFrom) and not node.level:
-            imported |= {a.asname or a.name for a in node.names
-                         if a.name in _MODULE_LAUNCHERS.get(node.module, ())}
+            launchers = _MODULE_LAUNCHERS.get(node.module, frozenset())
+            for a in node.names:
+                if a.name == "*":
+                    imported |= launchers
+                elif a.name in launchers:
+                    imported.add(a.asname or a.name)
+    # `sp = subprocess`, and aliases of such an alias
+    assigned = [(t.id, n.value.id) for n in ast.walk(tree)
+                if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                and isinstance(n.value, ast.Name)
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                if isinstance(t, ast.Name)]
+    for _ in assigned:
+        modules.update({new: modules[old] for new, old in assigned if old in modules})
     functions = [n for n in ast.walk(tree)
                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
     def last_name(node):
         return getattr(node, "attr", getattr(node, "id", None))
+
+    def module_of(node):
+        return modules.get(last_name(node), last_name(node))
+
+    def texts(node):
+        return [n.value for a in [*node.args, *(k.value for k in node.keywords)]
+                for n in ast.walk(a) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
     def is_getattr(node):
         return (isinstance(node, ast.Call) and last_name(node.func) == "getattr"
@@ -749,22 +801,31 @@ def _launch_sites(source: str):
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            owner = modules.get(last_name(node.value), last_name(node.value))
-            if node.attr in _LAUNCH_ATTRS or node.attr in _MODULE_LAUNCHERS.get(owner, ()):
+            if (node.attr in _LAUNCH_ATTRS
+                    or node.attr in _MODULE_LAUNCHERS.get(module_of(node.value), ())
+                    or (node.attr == "build" and last_name(node.value) in _BUILDERS)):
                 add(node)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in imported:
             add(node)
         elif isinstance(node, ast.Call):
             if is_getattr(node):
-                if (isinstance(node.args[1], ast.Constant)
-                        and node.args[1].value in _LAUNCH_ATTRS):
-                    add(node)
+                if isinstance(node.args[1], ast.Constant):
+                    owner, wanted = node.args[0], node.args[1].value
+                    if (wanted in _LAUNCH_ATTRS
+                            or wanted in _MODULE_LAUNCHERS.get(module_of(owner), ())
+                            or (wanted == "build" and last_name(owner) in _BUILDERS)):
+                        add(node)
             elif last_name(node.func) in ("methodcaller", "attrgetter"):
                 if any(isinstance(a, ast.Constant) and a.value in _LAUNCH_ATTRS
                        for a in node.args):
                     add(node)
+            if (last_name(node.func) in _RAW_POSTS
+                    and any(_RAW_PATHS.search(t) for t in texts(node))):
+                add(node.func)
             # a method picked at run time and used on the spot
-            used = [node.func] + (node.args if last_name(node.func) in _INDIRECT else [])
+            used = [node.func]
+            if last_name(node.func) in _INDIRECT:
+                used += [*node.args, *(k.value for k in node.keywords)]
             for target in used:
                 if is_getattr(target) and not isinstance(target.args[1], ast.Constant):
                     add(target)
@@ -812,6 +873,26 @@ def test_every_launch_site_is_listed():
     "threading.Thread(target=container.start)",
     "go = container.start",
     "loop.subprocess_exec(protocol, 'docker')",
+    "getattr(subprocess, 'check_output')(['docker'])",
+    "getattr(os, 'system')('docker')",
+    "import subprocess as sp\ngetattr(sp, 'call')(['docker'])",
+    "threading.Thread(target=getattr(c, a))",
+    "threading.Timer(1, getattr(c, a))",
+    "pool.submit(getattr(c, a))",
+    "asyncio.to_thread(func=getattr(c, a))",
+    "import subprocess\nsp = subprocess\nsp.run(['docker'])",
+    "import subprocess\nsp = subprocess\nsp.check_output(['docker'])",
+    "import os\no: object = os\np = o\np.system('docker')",
+    "from subprocess import *\nrun(['docker'])",
+    "from subprocess import *\ncheck_output(['docker'])",
+    "from os import *\nsystem('docker')",
+    "client.images.build(path='.')",
+    "client.api.build(path='.')",
+    "getattr(client.images, 'build')(path='.')",
+    "client.api._post(client.api._url('/containers/{0}/start', name))",
+    "http.post(f'http://docker/containers/{name}/restart')",
+    "http.request('POST', '/exec/abc/start')",
+    "client.api._post_json(url=base + '/build')",
 ])
 def test_the_launch_matcher_sees(source):
     assert _launch_sites(source), source
@@ -825,6 +906,11 @@ def test_the_launch_matcher_sees(source):
     "getattr(pynvml, query, None)",
     "def run():\n    pass\nrun()",
     "match.call()",
+    "from subprocess import *\nPIPE",
+    "x = other\nx.check_output()",
+    "builder.build()",
+    "client.post(f'{URL}/v1/audio/speech', json=payload)",
+    "pool.submit(next_line, it)",
 ])
 def test_the_launch_matcher_leaves_alone(source):
     assert _launch_sites(source) == [], source

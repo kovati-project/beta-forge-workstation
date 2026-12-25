@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -49,6 +50,14 @@ TIMER_UNIT = "ai-workstation-backup.timer"
 SYSTEMD_UNIT_DIR = Path(os.getenv("SYSTEMD_UNIT_DIR", "/etc/systemd/system"))
 INSTALLED_BY = "installed by scripts/install-backup-timer.sh"
 
+# The backup is nightly: it is overdue when no run has succeeded for this long (a day,
+# plus room for the timer's random delay and a longer run). configs/prometheus/alerts.yml
+# (BackupOverdue) and scripts/healthcheck.sh use the same number.
+OVERDUE_AFTER_SECONDS = 26 * 3600
+# TimeoutStartSec of scripts/install-backup-timer.sh. A run with no complete manifest
+# that has written nothing for this long has died; a younger one is still running.
+RUN_TIMEOUT_SECONDS = 6 * 3600
+
 _run_lock = asyncio.Lock()
 
 
@@ -73,7 +82,10 @@ def _describe(run: Path) -> Dict:
         if "## FAILED" in text:
             failed = [l.strip() for l in text.split("## FAILED", 1)[1].split("##", 1)[0]
                       .splitlines() if l.strip()]
-        status = "fail" if failed else "success"
+        # write_manifest ends with the restore steps: without them the manifest is
+        # half written (now, or for good on a full disk) and "## FAILED" may be missing.
+        status = ("fail" if failed else
+                  "success" if "## Restore Instructions" in text else "incomplete")
         # Sources backup.sh left out on purpose (not present, container down, ...).
         # Not a failure, so `status` stays "success"; this is what lets a caller
         # tell "everything was backed up" from "backed up, minus these".
@@ -96,11 +108,66 @@ def _describe(run: Path) -> Dict:
     }
 
 
-def _runs() -> List[Dict]:
+def _run_dirs() -> List[Path]:
+    """The run directories, newest name first."""
     if not BACKUP_ROOT.is_dir():
         return []
     runs = [d for d in BACKUP_ROOT.iterdir() if d.is_dir() and RUN_ID.match(d.name)]
-    return [_describe(d) for d in sorted(runs, key=lambda d: d.name, reverse=True)]
+    return sorted(runs, key=lambda d: d.name, reverse=True)
+
+
+def _runs() -> List[Dict]:
+    return [_describe(d) for d in _run_dirs()]
+
+
+def _ended_at(run: Path, status: str) -> float:
+    """When a run ended (or last wrote something), from file times: the run's name is
+    local time on the host but UTC for a run started from the API."""
+    if status != "incomplete":
+        return (run / "MANIFEST.txt").stat().st_mtime
+    return max(p.stat().st_mtime for p in [run, *run.iterdir()])
+
+
+def health(now: Optional[float] = None) -> Dict:
+    """Whether the backups are all right: the last finished run and the last successful
+    one. GET /api/backup/config, GET /metrics (the alerts) and, through /metrics,
+    scripts/healthcheck.sh all go by this.
+
+    A run still in progress does not count, so the previous result stands until it ends.
+    With no finished run to read, ``data_available`` is False: that is not a pass.
+    """
+    now = time.time() if now is None else now
+    ended = []      # (time it ended, status)
+    try:
+        for run in _run_dirs():
+            try:
+                status = _describe(run)["status"]
+                at = _ended_at(run, status)
+            except (FileNotFoundError, ValueError):
+                continue    # deleted while being read, or a name that is no date
+            if status == "incomplete" and now - at < RUN_TIMEOUT_SECONDS:
+                continue    # still running
+            ended.append((at, status))
+    except OSError:
+        logger.warning("Cannot read the backup runs under %s", BACKUP_ROOT, exc_info=True)
+        ended = []
+
+    def age(at: float) -> int:
+        return max(int(now - at), 0)
+
+    last = max(ended, key=lambda r: r[0], default=None)
+    successes = [at for at, status in ended if status == "success"]
+    success_age = age(max(successes)) if successes else None
+    return {
+        "data_available": last is not None,
+        "last_run_status": last[1] if last else None,
+        "last_run_age_seconds": age(last[0]) if last else None,
+        "last_success_age_seconds": success_age,
+        "failed": last is not None and last[1] != "success",
+        "overdue": last is not None
+                   and (success_age is None or success_age > OVERDUE_AFTER_SECONDS),
+        "overdue_after_seconds": OVERDUE_AFTER_SECONDS,
+    }
 
 
 def _host_repo() -> Optional[str]:
@@ -172,6 +239,7 @@ async def get_backup_config() -> Dict:
         "last_backup": ({"date": last["date"], "size": last["size"], "status": last["status"],
                          "failed": last["failed"], "skipped": last["skipped"]}
                         if last else None),
+        "health": health(),
     }
 
 

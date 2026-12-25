@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
@@ -1105,7 +1106,11 @@ def _supersede_pending_error() -> None:
     now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
     for text in _pending_said:
         now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
-    if now != said and _env_write_pending_state() is None:
+    if now == said or _env_write_pending_state() is not None:
+        return
+    # /status runs this in a worker thread: a switch or stop may have set a new
+    # value while docker/.env was read, and that one stays.
+    if state["last_error"] is said:
         state["last_error"] = now
 
 
@@ -2103,6 +2108,23 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # The nightly backup (#578), from the runs' manifests (api/backup.py).
+    backups = backup_api.health()
+    metric("loadout_backup_data_available",
+           "1 if a finished backup run could be read under BACKUP_ROOT, 0 if there is "
+           "none or they cannot be read.",
+           [({}, 1 if backups["data_available"] else 0)])
+    metric("loadout_backup_last_run_success",
+           "1 if the last finished backup run succeeded, 0 if it failed or died "
+           "(no series without backup data).",
+           [({}, 0 if backups["failed"] else 1)] if backups["data_available"] else [])
+    for name, key, help_ in (
+            ("loadout_backup_last_run_age_seconds", "last_run_age_seconds",
+             "Seconds since the last finished backup run ended."),
+            ("loadout_backup_last_success_age_seconds", "last_success_age_seconds",
+             "Seconds since the last successful backup run ended (no series when none has).")):
+        metric(name, help_, [] if backups[key] is None else [({}, backups[key])])
 
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]

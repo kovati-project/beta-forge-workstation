@@ -31,6 +31,8 @@ mkdir -p "$STUB"
 #   STUB_STATUS_DOWN=1        :8800/status fails (connection refused)
 #   STUB_DOWN_PORTS="a b"     every request to these localhost ports fails (000)
 #   STUB_CURL_LOG=file        every requested URL is appended here
+#   STUB_METRICS=...          body of GET :8800/metrics (default: a backup 2 h ago);
+#                             set and empty = the request fails
 # Everything else answers 200.
 cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -52,6 +54,13 @@ case "$url" in
   */status)
     if [ -n "${STUB_STATUS_DOWN:-}" ]; then exit 7; fi
     printf '%s' "${STUB_STATUS_JSON:-}"; exit 0 ;;
+  *:8800/metrics)
+    body=${STUB_METRICS-"loadout_backup_data_available 1
+loadout_backup_last_run_success 1
+loadout_backup_last_run_age_seconds 7200
+loadout_backup_last_success_age_seconds 7200"}
+    [ -n "$body" ] || exit 7
+    printf '%s\n' "$body"; exit 0 ;;
 esac
 [ "$want_code" = 1 ] && printf 200
 exit 0
@@ -88,7 +97,22 @@ case "$*" in
   *) : ;;
 esac
 STUBEOF
-chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi"
+# systemctl stub, for the backup timer. STUB_TIMER_LOAD (default loaded; set and empty =
+# systemd cannot be reached), STUB_TIMER_STATE (default active).
+cat > "$STUB/systemctl" <<'STUBEOF'
+#!/usr/bin/env bash
+case "$1" in
+  show)
+    load=${STUB_TIMER_LOAD-loaded}
+    [ -n "$load" ] || { echo "Failed to connect to bus" >&2; exit 1; }
+    echo "$load" ;;
+  is-active)
+    state=${STUB_TIMER_STATE:-active}
+    echo "$state"; [ "$state" = active ] || exit 3 ;;
+  *) echo "stub systemctl: unhandled: $*" >&2; exit 99 ;;
+esac
+STUBEOF
+chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi" "$STUB/systemctl"
 
 # Containers the always-on checks look at.
 ALWAYS_ON="authentik-postgres authentik-redis dcgm-exporter mcp-filesystem mcp-fetch"
@@ -271,6 +295,63 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
     STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
 rc=$?
 check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
+
+# 14. The nightly backup (#578): result and age from /metrics, the timer from systemctl
+echo "backups"
+# metrics DATA [LAST_RUN_SUCCESS RUN_AGE [SUCCESS_AGE]]
+metrics() {
+    printf 'loadout_manager_up 1\nloadout_backup_data_available %s\n' "$1"
+    [ $# -lt 3 ] || printf 'loadout_backup_last_run_success %s\nloadout_backup_last_run_age_seconds %s\n' "$2" "$3"
+    [ $# -lt 4 ] || printf 'loadout_backup_last_success_age_seconds %s\n' "$4"
+}
+backup_hc() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; rc=$?; }
+warned_only() { [ "$rc" -eq 0 ] && said "2 warning(s)"; }   # and no deploy stamp
+failed() { [ "$rc" -ne 0 ]; }
+
+backup_hc
+check "recent success, timer active: exit 0" test "$rc" -eq 0
+check "reports the result and age"         said "Last backup succeeded (2 h ago)"
+check "reports the timer"                  said "ai-workstation-backup.timer is active"
+check "no overdue line"                    bash -c '! grep -q "overdue" "$0"' "$WORK/out"
+
+backup_hc STUB_METRICS="$(metrics 1 0 3600 90000)"
+check "last run failed: exit non-zero" failed
+check "last run failed: says so with its age" said "Last backup failed (1 h ago)"
+check "last run failed: age of the last success" said "last successful run 25 h ago"
+check "last run failed: not overdue yet" bash -c '! grep -q "overdue" "$0"' "$WORK/out"
+
+backup_hc STUB_METRICS="$(metrics 1 1 93600 93600)"
+check "26 h since success: not overdue, exit 0" test "$rc" -eq 0
+backup_hc STUB_METRICS="$(metrics 1 1 93601 93601)"
+check "over 26 h since success: exit non-zero" failed
+check "overdue: says so" said "Backup overdue: last successful run 26 h ago"
+
+backup_hc STUB_METRICS="$(metrics 1 0 3600)"
+check "never succeeded: exit non-zero" failed
+check "never succeeded: overdue" said "no run has succeeded"
+
+backup_hc STUB_METRICS="$(metrics 0)"
+check "no backup data: a warning, not a pass" warned_only
+check "no backup data: says so" said "No backup data"
+check "no backup data: no success claimed" bash -c '! grep -q "Last backup succeeded" "$0"' "$WORK/out"
+
+backup_hc STUB_METRICS=""
+check "/metrics unreadable: a warning" warned_only
+check "/metrics unreadable: result unknown" said "Backup result unknown"
+backup_hc STUB_METRICS="loadout_manager_up 1"
+check "a manager without backup metrics: result unknown" said "Backup result unknown"
+
+backup_hc STUB_TIMER_STATE=inactive
+check "timer stopped: exit non-zero" failed
+check "timer stopped: says so" said "ai-workstation-backup.timer is inactive"
+backup_hc STUB_TIMER_STATE=failed
+check "timer failed: exit non-zero" failed
+backup_hc STUB_TIMER_LOAD=not-found STUB_TIMER_STATE=inactive
+check "timer not installed: a warning" warned_only
+check "timer not installed: names the installer" said "install-backup-timer.sh"
+backup_hc STUB_TIMER_LOAD=
+check "no systemd: a warning" warned_only
+check "no systemd: state unknown" said "state unknown"
 
 # A write of docker/.env that did not finish (#561): the scripts that start stacks refuse,
 # so the check says why services may be down. A copy of the scripts, with a fake docker/.env.
