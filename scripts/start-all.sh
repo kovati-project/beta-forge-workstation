@@ -52,20 +52,9 @@ fi
 # The MCP servers refuse to start without it (#138) and restart-loop; open-webui
 # also takes it. A docker/.env that predates it gets one added (nothing else is
 # changed, an existing token is never rotated). Fail fast, before any stack is
-# touched, if that is not possible. One case does not stop the boot (status 3): a line
-# of docker/.env has to be fixed by hand first. Compose reads the file, so only the MCP
-# servers are left out, and the run ends non-zero.
+# touched, if that is not possible.
 log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."
-MCP_TOKEN_MISSING=0
-mcp_rc=0
-ensure_mcp_token || mcp_rc=$?
-case "$mcp_rc" in
-    0) ;;
-    3) MCP_TOKEN_MISSING=1
-       START_FAILED=1
-       log_error "MCP_AUTH_TOKEN is not set: the MCP servers will not be started, everything else will (see above)" ;;
-    *) exit 1 ;;
-esac
+ensure_mcp_token || exit 1
 
 # compose.training.yml has no default for JUPYTER_TOKEN: the jupyterlab service refuses
 # to start without one. Add it when missing (never rotated). This script never starts
@@ -402,7 +391,7 @@ agentic_services="n8n"
 for svc in mcp-filesystem mcp-fetch mcp-browser; do
     if service_disabled "$svc"; then
         log_step "  $svc is in DISABLED_SERVICES; not starting it."
-    elif [ "$MCP_TOKEN_MISSING" = 0 ]; then
+    else
         agentic_services="$agentic_services $svc"
     fi
 done
@@ -471,7 +460,6 @@ log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
     [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
-    [ "$MCP_TOKEN_MISSING" = 1 ] && log_error "  The MCP servers were not started: MCP_AUTH_TOKEN is not set (see the top of this log)."
     log_error "Startup finished with errors (see above)."
     exit 1
 fi

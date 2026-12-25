@@ -12,10 +12,15 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"
 #        ensure_langfuse_salt || ...          # needs REPO_ROOT
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_unclosed_hint
 ensure_langfuse_salt() {
-    local root="${REPO_ROOT:?ensure_langfuse_salt needs REPO_ROOT}"
-    if bash "$root/scripts/init-secrets.sh" --ensure-langfuse-salt; then
-        return 0
+    local root="${REPO_ROOT:?ensure_langfuse_salt needs REPO_ROOT}" rc=0
+    bash "$root/scripts/init-secrets.sh" --ensure-langfuse-salt || rc=$?
+    (( rc )) || return 0
+    if (( rc == 4 )); then
+        env_file_unclosed_hint "$root/docker/.env" LANGFUSE_SALT
+        return 4
     fi
     {
         echo "ERROR: LANGFUSE_SALT is missing from $root/docker/.env and could not be added."

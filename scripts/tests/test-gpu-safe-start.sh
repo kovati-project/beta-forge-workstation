@@ -957,35 +957,42 @@ for shape in 'FOO="a" MCP_AUTH_TOKEN=tok-hidden' 'MCP_AUTH_TOKEN: tok-hidden'; d
     run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
     check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser$'
 done
-# Compose gets no token and the line cannot take one: everything but the MCP servers
-# starts, and the run ends non-zero.
-mcp_env 'MCP_AUTH_TOKEN="" OTHER="fake-v"\n'
-run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
-check "start-all, line in the way: exits non-zero"          rc_nonzero
-check "start-all, line in the way: storage still starts"    up_names '^compose.storage.yml\|'
-check "start-all, line in the way: the web UI starts"       up_names '^compose.webui.yml\|'
-check "start-all, line in the way: voice starts"            up_names '^compose.voice.yml\|.*piper'
-check "start-all, line in the way: n8n starts, no MCP server" up_names '^compose.agentic.yml\| n8n$'
-check "start-all, line in the way: says which line to edit" err_has 'Edit line 1 by hand'
-check "start-all, line in the way: says the servers are not started" err_has 'MCP servers were not started'
-check "start-all, line in the way: no advice that cannot work" bash -c '! grep -Eq "is missing from|openssl|--ensure-mcp-token" "$1" "$2"' _ "$WORK/out" "$WORK/err"
-check "start-all, line in the way: the line is kept"        test "$(head -n 1 "$REPO/docker/.env")" = 'MCP_AUTH_TOKEN="" OTHER="fake-v"'
-check "start-all, line in the way: no value is printed"     bash -c '! grep -q fake-v "$1" "$2"' _ "$WORK/out" "$WORK/err"
-mcp_env 'MCP_AUTH_TOKEN="" OTHER="fake-v"\n'
-run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
-check "update, line in the way: exits non-zero"             rc_nonzero
-check "update, line in the way: MCP stacks not applied"     bash -c '! touched_stack compose.agentic.yml && ! touched_stack compose.webui.yml'
-check "update, line in the way: other stacks still update"  up_names '^compose.voice.yml\|.*piper'
-check "update, line in the way: says to edit the line"      err_has 'edit the line of docker/.env named above by hand'
-check "update, line in the way: does not say to run --ensure-mcp-token" bash -c '! grep -q -- "--ensure-mcp-token" "$1" "$2"' _ "$WORK/out" "$WORK/err"
-# A quote that is never closed: compose cannot read the file, so nothing is started.
+# Compose gets no token and a rewrite of the line would not do: a new last line is appended
+# (compose takes it) and everything starts, the other lines byte-identical.
+for shape in 'FOO="a" MCP_AUTH_TOKEN=' 'MCP_AUTH_TOKEN:' 'MCP_AUTH_TOKEN="" OTHER="v"' 'MCP_AUTH_TOKEN="" X="multi\nmore"'; do
+    for script in start-all.sh update.sh; do
+        mcp_env "$shape\n"
+        cp "$REPO/docker/.env" "$WORK/env.before"
+        run "$script" STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
+        what="$script, $shape"
+        check "$what: exits 0"                              rc_is 0
+        check "$what: the agentic stack is applied"         up_names '^compose.agentic.yml\|'
+        check "$what: the web UI is applied"                up_names '^compose.webui.yml\|'
+        check "$what: the earlier lines are byte-identical" bash -c 'head -c "$(stat -c %s "$0")" "$1" | cmp -s - "$0"' "$WORK/env.before" "$REPO/docker/.env"
+        check "$what: a new token line follows them"        bash -c 'sed -n "$(($(wc -l < "$0") + 1))p" "$1" | grep -Eq "^MCP_AUTH_TOKEN=[0-9a-f]{64}$"' "$WORK/env.before" "$REPO/docker/.env"
+    done
+    mcp_env "$shape\n"
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser$'
+done
+# A quote that is never closed: compose cannot read the file, so nothing is started, and
+# no message blames something else or says to run a flag that would refuse again.
+no_rerun_advice() { ! grep -Eq -- 'openssl|not writable|--ensure-' "$WORK/out" "$WORK/err"; }
 mcp_env 'FOO=1\nNOTE="fake-open\n'
 cp "$REPO/docker/.env" "$WORK/env.before"
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "start-all, unclosed quote: exits non-zero"           rc_nonzero
 check "start-all, unclosed quote: nothing is started"       bash -c '! grep -q "|up|" "$STUB_COMPOSE_LOG"'
-check "start-all, unclosed quote: says which line to edit"  err_has 'Edit line 2 by hand: its quote is never closed'
+check "start-all, unclosed quote: says which line to edit"  err_has 'the quote opened on line 2 is never closed'
+check "start-all, unclosed quote: no advice that cannot work" no_rerun_advice
 check "start-all, unclosed quote: docker/.env unchanged"    env_unchanged
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update, unclosed quote: exits non-zero"              rc_nonzero
+check "update, unclosed quote: MCP stacks not applied"      bash -c '! touched_stack compose.agentic.yml && ! touched_stack compose.webui.yml'
+for k in JUPYTER_TOKEN LANGFUSE_SALT WEBUI_ADMIN_PASSWORD; do
+    check "update, unclosed quote: $k says to edit the line" out_has "$k could not be ensured.*edit the line of docker/.env named above"
+done
+check "update, unclosed quote: no advice that cannot work"  no_rerun_advice
 seed_env
 
 # ── LANGFUSE_SALT (#197): compose.storage.yml has no default for it ──────────

@@ -594,14 +594,28 @@ check "full run: generates LANGFUSE_SALT"                    grep -Eq '^LANGFUSE
 check "full run: LANGFUSE_SALT is written once"              bash -c '[ "$(grep -c "^LANGFUSE_SALT=" "$0")" = 1 ]' "$REPO/docker/.env"
 fresh_init_repo
 
-# --render-postgres-init appends a missing N8N_DB_PASSWORD, but not over one compose reads.
+# --render-postgres-init appends a missing N8N_DB_PASSWORD. One compose already reads from a
+# second assignment is used as it is; an empty one there does not stop the append.
+pw='LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'
 fresh_init_repo
-printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nA="x" N8N_DB_PASSWORD=fake-second-assignment\n' > "$REPO/docker/.env"
+# shellcheck disable=SC2059
+printf "${pw}A=\"x\" N8N_DB_PASSWORD=fake-second-assignment\n" > "$REPO/docker/.env"
 cp "$REPO/docker/.env" "$WORK/env.before"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
-check "render: N8N_DB_PASSWORD as a second assignment: fails"  rc_nonzero
+check "render: N8N_DB_PASSWORD as a second assignment: exits 0" rc_is 0
 check "render: ...docker/.env is byte-identical"               cmp -s "$WORK/env.before" "$REPO/docker/.env"
-check "render: ...no init.sql, no value printed"               bash -c '[ ! -e "$0/configs/postgres/init.sql" ] && ! grep -q fake-second "$1/out" "$1/err"' "$REPO" "$WORK"
+check "render: ...init.sql gets compose's value, unprinted"    bash -c 'grep -q "fake-second-assignment" "$0/configs/postgres/init.sql" && ! grep -q fake-second "$1/out" "$1/err"' "$REPO" "$WORK"
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}A=\"x\" N8N_DB_PASSWORD=\n" > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: an empty second assignment: appends"            bash -c '[ "$0" = 0 ] && grep -qxF "A=\"x\" N8N_DB_PASSWORD=" "$1" && tail -n 1 "$1" | grep -Eq "^N8N_DB_PASSWORD=[0-9a-f]{32}$"' "$RC" "$REPO/docker/.env"
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}A=\"fake-open\n" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: an unclosed quote: exits 4, nothing written"    bash -c '[ "$0" = 4 ] && cmp -s "$1" "$2" && [ ! -e "$3" ]' "$RC" "$WORK/env.before" "$REPO/docker/.env" "$REPO/configs/postgres/init.sql"
 printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD="" A=1\n' > "$REPO/docker/.env"
 rm -f "$REPO/configs/postgres/init.sql"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init

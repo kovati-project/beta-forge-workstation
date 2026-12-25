@@ -119,41 +119,44 @@ env_file_names() {
     done < "$1"
 }
 
-# env_file_compose_line FILE KEY: if compose reads a non-empty value for KEY, prints the
-# number of the line that gives it: the last assignment of KEY in any form, a second one
-# on a line and `KEY: value` too, which env_file_value does not read. Returns 1 if compose
-# gets nothing for KEY, or cannot read the file (a quote is never closed).
-env_file_compose_line() {
+# env_file_compose FILE KEY: true if compose reads a non-empty value for KEY. Then
+# ENV_FILE_LINE is the number of the line that gives it and ENV_FILE_VALUE the value: the
+# last assignment of KEY in any form, a second one on a line and `KEY: value` too, which
+# env_file_value does not read. False if compose gets nothing for KEY, or cannot read the
+# file (a quote is never closed). Never log ENV_FILE_VALUE.
+env_file_compose() {
     local LC_ALL=C
     local _env_quote="" _env_key="" _env_names="" _env_want=$2 _env_rest
-    local line value="" bom=$'\xEF\xBB\xBF' n=0 at=0 none=$'\n'   # no line holds a newline
+    local line raw="" bom=$'\xEF\xBB\xBF' n=0 at=0 none=$'\n'   # no line holds a newline
+    ENV_FILE_LINE="" ENV_FILE_VALUE=""
     [[ -f "$1" && -r "$1" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         n=$((n + 1))
         (( n > 1 )) || line=${line#"$bom"}
         _env_rest=$none
         _env_file_line "$line"
-        [[ "$_env_rest" == "$none" ]] || at=$n value=$_env_rest
+        [[ "$_env_rest" == "$none" ]] || at=$n raw=$_env_rest
     done < "$1"
-    (( at )) && [[ -z "$_env_quote" && -n "$(_env_file_parse "$value")" ]] || return 1
-    printf '%s' "$at"
+    (( at )) && [[ -z "$_env_quote" ]] || return 1
+    ENV_FILE_VALUE=$(_env_file_parse "$raw")
+    [[ -n "$ENV_FILE_VALUE" ]] || return 1
+    ENV_FILE_LINE=$at
 }
 
-# env_file_can_edit FILE KEY [append]: may the value of KEY be written to FILE? For the
-# code that edits docker/.env, which rewrites, removes or appends whole lines. Returns 0
-# if so. Else the reason goes to stderr (KEY and line numbers only), the line to fix to
-# ENV_FILE_BAD_LINE, and it returns
+# env_file_can_edit FILE KEY: may the KEY= lines of FILE be rewritten or removed? For the
+# code that edits docker/.env, which works on whole lines. Returns 0 if so (also when there
+# is none). Else the reason goes to stderr (KEY and line numbers only), the line to look at
+# to ENV_FILE_BAD_LINE, and it returns
 #   4 when a quote is never closed: compose cannot read the file
-#   3 when a line has to be fixed by hand first:
+#   3 when such an edit would not do what it says:
 #   - the last assignment of KEY is one the reader does not take (a second one on a line,
-#     or `KEY: value`): compose reads it, so a new line would replace that value
+#     or `KEY: value`): compose reads it, so rewriting the KEY= lines changes nothing
 #   - a `KEY=` line also assigns something else, or starts a value over several lines:
 #     rewriting or removing it would lose or cut off the rest
-# With `append` the caller only adds a line, so the last one does not apply.
 env_file_can_edit() {
     local LC_ALL=C
     local _env_quote="" _env_key="" _env_names=""
-    local file=$1 key=$2 mode=${3:-} line started later own bom=$'\xEF\xBB\xBF'
+    local file=$1 key=$2 line started later own bom=$'\xEF\xBB\xBF'
     local n=0 opened=0 unread=0 shared=0 block=0
     ENV_FILE_BAD_LINE=""
     [[ -f "$file" && -r "$file" ]] || return 0
@@ -175,7 +178,6 @@ env_file_can_edit() {
         fi
         [[ "$later" != *" $key "* ]] || unread=$n
     done < "$file"
-    [[ "$mode" != append ]] || shared=0 block=0
 
     if [[ -n "$_env_quote" ]]; then
         printf '[!] %s: the quoted value opened on line %s has no closing quote - %s not changed. Compose cannot read such a file either: fix that line and run this again.\n' \
@@ -198,6 +200,14 @@ env_file_can_edit() {
         return 0
     fi
     return 3
+}
+
+# env_file_unclosed_hint FILE KEY: for the caller of an --ensure-* that returned 4 (a quote
+# is never closed): says which line to fix.
+env_file_unclosed_hint() {
+    env_file_can_edit "$1" "$2" 2>/dev/null || true
+    printf 'ERROR: %s was not added to %s: the quote opened on line %s is never closed, so compose cannot read the file.\n  Edit that line by hand, then run this again.\n' \
+        "$2" "$1" "${ENV_FILE_BAD_LINE:-named above}" >&2
 }
 
 # env_file_assigns FILE KEY: true if a line the reader looks at assigns KEY, empty or not.
