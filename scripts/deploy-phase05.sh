@@ -27,13 +27,13 @@ fi
 echo "[1/3] Checking prerequisites..."
 # grep reads a here-string, not a pipe: with pipefail, grep -q exiting early
 # could fail the pipeline (SIGPIPE to curl) although the model is listed.
-if ! grep -q '"qwen3.8-27b"' <<< "$(curl -sf http://localhost:8002/v1/models || true)"; then
+if ! grep -q '"qwen3.8-27b"' <<< "$(curl -sf --max-time 10 http://localhost:8002/v1/models || true)"; then
     echo "  ✗ vllm-4gpu is not serving qwen3.8-27b — run Phase 03 first"
     exit 1
 fi
 echo "  ✓ vllm-4gpu serving qwen3.8-27b"
 
-if ! grep -q '"nomic-embed-text"' <<< "$(curl -sf http://localhost:8003/v1/models || true)"; then
+if ! grep -q '"nomic-embed-text"' <<< "$(curl -sf --max-time 10 http://localhost:8003/v1/models || true)"; then
     echo "  ✗ vllm-embed is not serving nomic-embed-text (required for RAG) — run Phase 03 first"
     exit 1
 fi

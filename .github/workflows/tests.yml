@@ -173,6 +173,7 @@ jobs:
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
+      - run: bash scripts/tests/test-curl-timeouts.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)
