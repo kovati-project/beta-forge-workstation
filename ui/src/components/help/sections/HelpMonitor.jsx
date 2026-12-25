@@ -61,7 +61,7 @@ export function HelpMonitor() {
           <ol className="help-steps">
             <li className="help-step">
               <span className="help-step-number">1</span>
-              <div className="help-step-body">Select a service from the dropdown. It is a fixed list (<span className="help-code">axolotl</span>, the <span className="help-code">vllm-*</span> servers, <span className="help-code">whisper-stt</span> and <span className="help-code">piper-tts</span>), not only the services that are running. A service that has no container shows as unavailable.</div>
+              <div className="help-step-body">Select a service from the dropdown. It lists the services the Loadout Manager manages that have a container, running or stopped. <span className="help-code">axolotl</span>, the default, is always listed and shows as unavailable if it has no container. Apps the Loadout Manager does not manage (for example Dify and OpenHands) are not listed. If the service list cannot be read, a short built-in list is offered instead.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>
