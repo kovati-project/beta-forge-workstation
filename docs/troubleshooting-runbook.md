@@ -201,6 +201,29 @@ Dashboard can still show it as running. Two warnings in the loadout-manager log
 cover what raises no alert: `has not answered /api/ps` and `load check ran out of
 time` (the model may never load).
 
+### A vLLM service or piper shows "degraded"
+
+loadout-manager also checks that vLLM and Piper do their job, not only that their
+containers run (#467); the same `LoadoutServiceDegraded` alert fires, with
+`service` = the container name. Nothing is restarted: this only reports. The
+Dashboard's `status_detail` says what failed:
+
+- **vLLM** (each vLLM service of the active loadout, once its Docker healthcheck has
+  left `starting`): `GET /v1/models` every 30 s. Degraded after two failed checks in a
+  row: no answer, an error, no model, or a model list without the
+  `--served-model-name` that `docker/compose.inference.yml` gives the service (for
+  example a slot symlink pointing at another model). Check with
+  `curl -s http://localhost:<port>/v1/models` and `docker logs --since 1h <service>`.
+  `LOADOUT_VLLM_COMPLETION_PROBE=true` in `docker/.env` adds a 1-token completion
+  (every 10 minutes, 2 minutes after a failure); it costs GPU time, so it is off by
+  default.
+- **piper**: synthesises "ok" through `piper-openai` every 10 minutes (2 minutes after
+  a failure) and expects a WAV with audio. Degraded after two failures in a row. Check
+  `docker logs piper-openai` and `docker logs piper`; the Wyoming server and the
+  adapter are separate containers.
+
+Neither is probed during a loadout switch, a secret rotation or other maintenance.
+
 ### NVLink Issues
 
 **Symptom:** vLLM fails to start with `NCCL` errors or poor multi-GPU performance
