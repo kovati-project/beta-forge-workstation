@@ -475,6 +475,7 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
+    secrets_api.refuse_if_env_pending()     # before the opt-out list is read from it
     optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
@@ -533,6 +534,9 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
                                 detail=f"Cannot start {name}, {held.why}. {todo}")
 
     if container:
+        # a Docker SDK start, so no command is refused for it; asked again here
+        # as the database wait above can take minutes
+        secrets_api.refuse_if_env_pending()
         try:
             await asyncio.to_thread(container.start)
             # Batch jobs exit immediately by design — skip liveness check
