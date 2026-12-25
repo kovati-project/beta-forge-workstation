@@ -17,6 +17,8 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
   const [progress, setProgress] = useState(provisioned ? 100 : 0);
   const [logs, setLogs] = useState(provisioned ? ['✓ All images provisioned (earlier in this setup)'] : []);
   const [status, setStatus] = useState(provisioned ? 'ok' : 'running'); // running | ok | failed
+  // the API would not start the pull: what it said, as an alert
+  const [refusal, setRefusal] = useState(null);
   const controller = useRef(null);
 
   const provision = useCallback(async () => {
@@ -26,6 +28,7 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
     setStatus('running');
     setProgress(0);
     setLogs([]);
+    setRefusal(null);
     let ok = false;
     try {
       await readSSE(await setupAPI.provisionStack(ctl.signal), (msg) => {
@@ -37,7 +40,8 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
       });
     } catch (err) {
       if (ctl.signal.aborted) return;
-      setLogs(prev => [...prev, `✗ Error: ${err.message}`]);
+      if (err.code === 'env_write_pending') setRefusal(err.message);
+      else setLogs(prev => [...prev, `✗ Error: ${err.message}`]);
     }
     if (ctl.signal.aborted) return;
     onData?.({ provisioned: ok });
@@ -70,6 +74,8 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
           </div>
         ))}
       </div>
+
+      {refusal && <div className="step-error" role="alert">Images were not pulled: {refusal}</div>}
 
       {status === 'ok' && (
         <div className="step-actions">

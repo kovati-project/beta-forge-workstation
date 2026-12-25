@@ -272,6 +272,22 @@ def test_memory_left_by_a_failed_load_restarts_after_a_while(watch):
     assert not watch.lm.main._maintenance      # claim released
 
 
+def test_no_restart_while_a_docker_env_write_is_unfinished(watch, caplog):
+    """A restart is a start: refused like every other (test_env_pending.py)."""
+    from api import secrets
+    _broken(watch)
+    secrets.ENV_FILE.write_text("X=fake-cut")
+    copy = secrets.ENV_FILE.parent / ".env.bak-write-abc123"
+    copy.write_text("X=fake-whole\n")
+    watch.run(150)
+    assert watch.container.restarts == 0
+    assert "a write of docker/.env did not finish" in caplog.text
+    assert not watch.lm.main._maintenance      # claim released
+    copy.unlink()
+    watch.later(30)
+    assert watch.container.restarts == 1
+
+
 def test_restarts_are_rate_limited_and_capped_per_day(watch):
     _broken(watch)                             # comes back after every restart
     watch.run(3000)
