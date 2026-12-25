@@ -29,13 +29,16 @@ ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/init-secrets.sh"
 
 ---
 
-## Step 2 — Create Authentik Data Directories
+## Step 2 — Authentik Data Directories
+
+There is nothing to do by hand: `deploy-phase13.sh` runs these two commands.
 
 ```bash
-ssh kasemo@10.10.10.2 "sudo mkdir -p /data/authentik/{postgres,redis,media,custom-templates} && \
-  sudo chmod -R 755 /data/authentik && \
-  sudo chown -R kasemo:kasemo /data/authentik"
+sudo mkdir -p /data/authentik/{postgres,redis,media,custom-templates}
+sudo chmod 755 /data/authentik    # this directory only, not what is in it
 ```
+
+**Warning:** do not `chmod` or `chown` `/data/authentik/postgres`, and do not run either recursively on `/data/authentik`. It is PostgreSQL's data directory, which PostgreSQL keeps at `0700`: it refuses to start if the directory is group- or world-readable (#291).
 
 ---
 

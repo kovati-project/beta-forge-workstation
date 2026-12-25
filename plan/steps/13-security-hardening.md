@@ -22,19 +22,13 @@ Given the workstation's role:
 
 Authentik is a self-hosted IdP providing SSO, MFA, OAuth2/OIDC, and LDAP. Replaces Caddy's basic auth with proper identity management.
 
+Use the repo's `docker/compose.auth.yml`. Do not download the upstream compose file over it.
+
+The secrets are in `docker/.env`, which `scripts/init-secrets.sh` writes. Then deploy:
+
 ```bash
-# Download Authentik docker-compose
-wget -O ~/ai-workstation/docker/compose.auth.yml \
-  https://goauthentik.io/docker-compose.yml
-
-# Generate secrets
-echo "PG_PASS=$(openssl rand -base64 36 | tr -d '\n')" > .env
-echo "AUTHENTIK_SECRET_KEY=$(openssl rand -base64 60 | tr -d '\n')" >> .env
-
-docker compose -f ~/ai-workstation/docker/compose.auth.yml \
-  --env-file .env up -d
-
-# Access at http://10.10.10.2:9000/if/flow/initial-setup/
+cd ~/ai-workstation && bash scripts/deploy-phase13.sh
+# Access at http://10.10.10.2:9080/if/flow/initial-setup/
 # Create admin account, then configure:
 ```
 
