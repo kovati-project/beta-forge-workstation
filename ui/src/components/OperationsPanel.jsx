@@ -139,7 +139,8 @@ export function OperationsPanel() {
     await runAction(
       `restart-${service}`,
       () => operationsAPI.restartService(service),
-      (r) => `${r.service} restarted (${r.current_status}).`
+      // note: a database container is restarted, not recreated
+      (r) => [`${r.service} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ')
     );
     // Show the status Docker reports now, whether or not the restart worked.
     try {
