@@ -3,7 +3,7 @@
 import os
 import re
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
@@ -46,6 +46,40 @@ def read_env(path: Path) -> Dict[str, str]:
                 key = key[len("export "):].strip()
             env[key] = _value(value)
     return env
+
+
+_OPENING = re.compile(r"""[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*(["'])""")
+_CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}") for q in "\"'"}
+
+
+def multiline_values(path: Path) -> List[Tuple[str, str]]:
+    """(key, value) of the quoted values that run over several lines, which
+    compose allows and read_env() does not follow. For redaction (#454)."""
+    if not path.exists():
+        return []
+    lines = path.read_text().splitlines()
+    found, i = [], 0
+    while i < len(lines):
+        opening = _OPENING.match(lines[i])
+        i += 1
+        if not opening:
+            continue
+        key, quote = opening.groups()
+        body = [lines[i - 1][opening.end():]]
+        if _CLOSING[quote].match(body[0]):
+            continue
+        for j in range(i, len(lines)):
+            closing = _CLOSING[quote].match(lines[j])
+            if not closing:
+                body.append(lines[j])
+                continue
+            after = lines[j][closing.end():].strip()
+            if not after or after.startswith("#"):      # else compose refuses the file
+                body.append(closing.group())
+                found.append((key, _value(quote + "\n".join(body))))
+                i = j + 1
+            break
+    return found
 
 
 # loadout-manager's own settings under a name another compose file interpolates.
