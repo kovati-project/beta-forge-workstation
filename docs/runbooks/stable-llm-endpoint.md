@@ -1,0 +1,99 @@
+# Stable LLM endpoint (n8n, Dify, OpenHands)
+
+Owner decision (2026-12-25, #290): n8n, Dify and OpenHands reach the LLMs through
+one stable, OpenAI-compatible address that always forwards to the model of the
+active loadout. A loadout switch then needs no change in those tools.
+
+| | |
+|---|---|
+| Base URL | `http://loadout-manager:8801/v1` |
+| Model | `kovati-chat` (the active loadout's chat model) |
+| API key | none by default; `LLM_PROXY_API_KEY` from `docker/.env` when set |
+| Reachable from | containers on the `ai-workstation` (and `ai-loadout`) Docker network only |
+
+Before this, the three tools named one vLLM container (`http://vllm-4gpu:8000/v1`,
+model `qwen3.8-27b`), which exists only in the `inference-4gpu` loadouts.
+
+## How it works
+
+loadout-manager runs a second, small listener on port 8801 (`loadout-manager/api/llm_proxy.py`).
+It reads the active loadout from its own state and forwards each `/v1/*` request to
+that loadout's running vLLM server:
+
+- `model: kovati-chat` goes to the loadout's **primary chat server**: the first vLLM
+  service in the profile's `services` list other than `vllm-embed`. The model name is
+  rewritten to the server's real served name. For the two-model loadouts that is
+  `vllm-huihui-coder-fp8` (`inference-huihui-fp8-dual`) and `vllm-pair-a` (`dual-stack`).
+- Any model the active loadout serves can also be named directly (the real name,
+  vLLM's own aliases such as `current-model`, or `nomic-embed-text` for embeddings) and
+  goes to the server that serves it, unchanged.
+- `GET /v1/models` lists `kovati-chat` first (its `root` is the real model name,
+  `max_model_len` is the real one) and then every model the loadout's servers list.
+- Streaming (`"stream": true`, SSE) is passed through chunk by chunk.
+
+The proxy only forwards. It never starts a loadout or a GPU service; with nothing
+running it answers 503. Errors are OpenAI-shaped
+(`{"error": {"message", "type", "param", "code"}}`):
+
+| Status | `code` | When |
+|---|---|---|
+| 503 | `loadout_switching` | a switch or stop is running (`Retry-After: 30`) |
+| 503 | `no_active_model` | no loadout active, or the loadout has no running vLLM chat server (training, image studio) |
+| 503 | `model_not_ready` | the server does not answer yet; vLLM takes minutes to load a model after a switch |
+| 404 | `model_not_found` | a model name the active loadout does not serve; the message lists what it does serve |
+| 413 | `request_too_large` | body over `LLM_PROXY_MAX_BODY_BYTES` (default 16 MiB) |
+| 504 | `upstream_timeout` | no byte from vLLM for `LLM_PROXY_READ_TIMEOUT` seconds (default 600) |
+| 401 | `invalid_api_key` | `LLM_PROXY_API_KEY` is set and the request does not carry it |
+
+A request in flight when a switch starts is cut off when its vLLM server stops.
+
+## Exposure and auth
+
+Port 8801 is in `expose:`, not `ports:`, in `docker/compose.loadout.yml`: it is never
+published on the host, so the LAN cannot reach it (`tests/test_compose_exposure.py`
+and `tests/test_compose_llm_endpoint_290.py` check this). The main API on 8800, which
+is published, has no `/v1` route.
+
+No key is required by default. Only containers on the Docker networks reach the
+port, and they can reach the vLLM containers directly, which have no key either
+(FR-08). To require one anyway, set `LLM_PROXY_API_KEY` in `docker/.env`, recreate
+loadout-manager, and put the same key in each tool (below). The proxy never sends
+the client's `Authorization` header on to vLLM.
+
+## Configure the tools
+
+**OpenHands.** `docker/compose.codegen.yml` sets `LLM_MODEL=openai/kovati-chat` and
+`LLM_BASE_URL=http://loadout-manager:8801/v1`. OpenHands keeps its own saved settings
+after the first start; `bash scripts/deploy-phase11.sh` syncs model and base URL into
+them. With a key, set it once in OpenHands' settings (LLM → API key).
+`LLM_MAX_INPUT_TOKENS` (229,376) fits the default loadout's 262,144-token window; a
+loadout with a smaller window rejects longer prompts.
+
+**n8n.** Credentials → New → **OpenAI**: Base URL `http://loadout-manager:8801/v1`, API
+key `LLM_PROXY_API_KEY` or any non-empty string. In the OpenAI Chat Model node use
+model `kovati-chat` (type it as an expression or ID if the list does not offer it).
+The n8n container also has `KOVATI_LLM_BASE_URL` and `KOVATI_LLM_MODEL` set.
+Re-point any existing credential that has `http://vllm-4gpu:8000/v1`.
+
+**Dify.** Settings → Model Provider → install **OpenAI-API-compatible**, then add a
+model: type LLM, model name `kovati-chat`, API endpoint URL
+`http://loadout-manager:8801/v1`, API key as above (any value without a key), context
+size and max tokens to suit the smallest loadout you use, streaming on. For
+knowledge bases add a Text Embedding model `nomic-embed-text` at the same URL. Edit
+an existing provider that names a vLLM container (`vllm-4gpu`, `vllm-huihui-*`) the
+same way; apps that use it need no change if the model name stays `kovati-chat`.
+
+## Check it
+
+```bash
+# from a container on ai-workstation (n8n has wget)
+docker exec n8n wget -qO- http://loadout-manager:8801/v1/models
+docker exec n8n wget -qO- --header 'Content-Type: application/json' \
+  --post-data '{"model":"kovati-chat","messages":[{"role":"user","content":"Say hi"}],"max_tokens":16}' \
+  http://loadout-manager:8801/v1/chat/completions
+# not on the LAN: from another machine this must fail to connect
+curl -m 5 http://<WORKSTATION_HOST>:8801/v1/models
+```
+
+`docker logs loadout-manager | grep 'LLM endpoint'` shows `LLM endpoint on :8801/v1`
+at start, or why it did not start (port taken).

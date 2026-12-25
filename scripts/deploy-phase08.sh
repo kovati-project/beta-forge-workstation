@@ -93,7 +93,7 @@ echo "  MCP code-exec    → mcp-code-exec:3102/mcp (Docker network only, bearer
 echo ""
 echo "Next steps:"
 echo "  1. Visit http://${WORKSTATION_HOST}:5678 and create owner account"
-echo "  2. Configure the LLM: Settings → AI → OpenAI base URL: http://vllm-4gpu:8000/v1 (model qwen3.8-27b)"
+echo "  2. Configure the LLM: Credentials → OpenAI, base URL http://loadout-manager:8801/v1 (model kovati-chat, docs/runbooks/stable-llm-endpoint.md)"
 echo "  3. Add MCP server connections in n8n credentials"
 echo "  4. Build first workflow: Health Monitor (check Loadout Manager every 5 min)"
 echo ""

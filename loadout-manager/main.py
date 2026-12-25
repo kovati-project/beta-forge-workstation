@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 import subprocess
 import yaml
 import asyncio
+import contextlib
 import copy
 import json
 import re
@@ -38,11 +39,14 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import llm_proxy
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
 # environment; hand it this module rather than let it import one by name.
 secrets_api.bind_host(sys.modules[__name__])
+# The stable LLM address (#290, api/llm_proxy.py) reads the active loadout from here.
+llm_proxy.bind_host(sys.modules[__name__])
 
 app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 
@@ -2053,6 +2057,39 @@ async def _start_scheduler():
     load_schedule()
     _scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Scheduler started")
+
+
+_llm_proxy_server = None
+_llm_proxy_task = None
+
+
+@app.on_event("startup")
+async def _start_llm_proxy():
+    """Serve the stable LLM address (#290) on LLM_PROXY_PORT (8801), a listener of
+    its own that compose does not publish: only the Docker networks reach it. It
+    forwards to the active loadout's vLLM server and never starts anything."""
+    global _llm_proxy_server, _llm_proxy_task
+    port = llm_proxy.proxy_port()
+    if not port:
+        logger.info("LLM endpoint disabled (LLM_PROXY_PORT=0)")
+        return
+    try:
+        _llm_proxy_server, sock = llm_proxy.make_server(port)
+    except OSError as e:        # never keep loadout-manager from starting
+        logger.error("LLM endpoint not started: cannot listen on port %s: %s", port, e)
+        return
+    _llm_proxy_task = asyncio.create_task(_llm_proxy_server.serve(sockets=[sock]))
+    logger.info("LLM endpoint on :%s/v1 (model alias %s)", port, llm_proxy.MODEL_ALIAS)
+
+
+@app.on_event("shutdown")
+async def _stop_llm_proxy():
+    if _llm_proxy_server is not None:
+        _llm_proxy_server.should_exit = True
+        if _llm_proxy_task is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(_llm_proxy_task, timeout=10)
+    await llm_proxy.close_client()
 
 
 # ── Static Files (React Build) ───────────────────────────────────────────────

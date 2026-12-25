@@ -783,9 +783,9 @@ curl -s http://127.0.0.1:5001/console/api/setup; echo
 Expect: services up or healthy, and JSON, not an HTTP 500. Then create the admin
 **right away** at `https://dify.ai.local/install`; it asks for
 `DIFY_INIT_PASSWORD` from `docker/.env` first. Install the
-**OpenAI-API-compatible** plugin and add your model with base URL
-`http://vllm-huihui-coder-fp8:8000/v1` or `http://vllm-huihui-fp8:8000/v1`
-(the model name is in `curl -s localhost:8005/v1/models` / `:8004`).
+**OpenAI-API-compatible** plugin and add model `kovati-chat` with base URL
+`http://loadout-manager:8801/v1`, the stable address that follows the active
+loadout (#290, [stable-llm-endpoint.md](stable-llm-endpoint.md)).
 
 **Langfuse.**
 
