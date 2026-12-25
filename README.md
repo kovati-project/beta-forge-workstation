@@ -234,7 +234,7 @@ steps, roles and CSRF rules.
 | `image-studio` | GPU 0 | ComfyUI, frees 1/2/3 for LLM |
 | `training-lora-image` | GPU 1+2 | Kohya image LoRA |
 | `training-lora-text` | all | Axolotl FSDP fine-tune |
-| `dual-stack` | 0+3 / 1+2 | Two simultaneous models |
+| `inference-huihui-fp8-dual` | 0+3 / 1+2 | Two models at once, one per NVLink pair (+ embeddings, speech-to-text) |
 
 ---
 

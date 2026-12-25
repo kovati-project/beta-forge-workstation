@@ -49,7 +49,6 @@ GATED = [
     ("inference-pair-a", 44),
     ("inference-pair-b", 44),
     ("inference-4gpu", 88),
-    ("dual-stack", 96),
     ("image-studio", 72),
     ("training-lora-image", 48),
     ("training-lora-text", 90),
@@ -236,12 +235,12 @@ def test_restart_of_a_96gb_profile_succeeds_with_realistic_free_memory(lm):
     """Review item 5: the capacity pre-check and the post-teardown check must
     agree, or a 96 GB switch tears down the running profile and is then always
     refused."""
-    lm.make_active("dual-stack")
+    lm.make_active("inference-huihui-fp8-dual")
     lm.set_free(1)
     set_free_after_down(lm, 23.6)  # what an empty 24 GB card typically reports
-    assert lm.activate("dual-stack").status_code == 200
+    assert lm.activate("inference-huihui-fp8-dual").status_code == 200
     assert len(lm.docker.starts) == 1
-    assert lm.state["active_profile"] == "dual-stack"
+    assert lm.state["active_profile"] == "inference-huihui-fp8-dual"
 
 
 def test_outgoing_profile_still_holding_vram_after_teardown_aborts_the_start(lm):
