@@ -1,0 +1,143 @@
+// #399: Step 7 confirms a switch, sends it once and follows it; Step 3 asks for
+// the secrets once per wizard run.
+import { StrictMode } from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { captureConsole, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
+import { AppProvider } from '../../src/context/AppContext';
+import { App } from '../../src/App';
+import { createMockApi, reply } from '../../tools/mock-api/index.js';
+import * as d from '../../tools/mock-api/data.js';
+
+afterEach(() => { vi.useRealTimers(); });
+
+const incomplete = { 'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }) };
+const atStep = (step, data = {}) => {
+  sessionStorage.setItem('setup_step', String(step));
+  sessionStorage.setItem('setup_data', JSON.stringify(data));
+};
+const click = async (api, el) => {
+  await act(async () => { fireEvent.click(el); });
+  await settle(api);
+};
+const SECRETS = '/api/setup/generate-secrets';
+const ACTIVATE = '/activate/dual-stack';
+
+const status = (over) => ({ ...d.status(), ...over });
+
+async function step7(overrides = {}) {
+  atStep(6, { profile: 'dual-stack' });
+  const view = await renderPage('/setup', { overrides: { ...incomplete, ...overrides } });
+  const q = within(view.container);
+  const start = () => q.getByRole('button', { name: 'Start dual-stack' });
+  return { ...view, q, start, posts: () => view.api.callsTo(ACTIVATE, 'POST') };
+}
+
+describe('Step 7: starting the chosen loadout', () => {
+  it('asks before stopping another loadout; Cancel sends nothing', async () => {
+    const t = await step7();
+    await click(t.api, t.start());
+    const dialog = screen.getByRole('dialog', { name: 'Switch to "dual-stack"?' });
+    expect(dialog.textContent).toMatch(/active loadout "inference-4gpu"/);
+    await click(t.api, within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(t.posts()).toHaveLength(0);
+    expect(t.start().disabled).toBe(false);
+  });
+
+  it('asks nothing when no loadout is active, and sends one POST for two clicks', async () => {
+    const t = await step7({ 'GET /status': () => status({ active_profile: null }) });
+    const button = t.start();
+    await act(async () => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    await settle(t.api);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(t.posts()).toHaveLength(1);
+  });
+
+  it('asks when the status cannot be read', async () => {
+    let failing = false;
+    const t = await step7({ 'GET /status': () => (failing ? reply(500, { detail: 'boom' }) : status()) });
+    failing = true;
+    await click(t.api, t.start());
+    expect(screen.getByRole('dialog').textContent).toMatch(/status could not be read/);
+    expect(t.posts()).toHaveLength(0);
+  });
+
+  it('follows the switch until it ends and shows its failure', async () => {
+    fakePollTimers();
+    let now = status({ active_profile: null });
+    const t = await step7({
+      'GET /status': () => now,
+      [`POST ${ACTIVATE}`]: () => {
+        now = status({ active_profile: null, switching: true });
+        return { status: 'switching' };
+      },
+    });
+    await click(t.api, t.start());
+    expect(pageText(t.container)).toMatch(/\(switching…\)/);
+    now = status({ active_profile: null, last_error: 'vllm-pair-a did not start' });
+    await act(async () => { vi.advanceTimersByTime(3100); });
+    await settle(t.api);
+    expect(pageText(t.container)).not.toMatch(/\(switching…\)/);
+    expect(pageText(t.container)).toMatch(/last error: vllm-pair-a did not start/);
+  });
+});
+
+const ONE_TIME = () => {
+  let calls = 0;
+  return () => {
+    calls += 1;
+    return calls === 1 ? d.setupSecrets() : { keys: [], secrets: {}, kept: [], file: '/compose/.env' };
+  };
+};
+
+describe('Step 3: secrets are asked for once', () => {
+  it('under StrictMode the one answer with the values is shown', async () => {
+    atStep(2, { profile: 'dual-stack' });
+    const api = createMockApi({ overrides: { ...incomplete, [`POST ${SECRETS}`]: ONE_TIME() } });
+    window.fetch = api.fetch;
+    globalThis.fetch = api.fetch;
+    window.location.hash = '#/setup';
+    captureConsole();
+    const { container } = render(<StrictMode><AppProvider><App /></AppProvider></StrictMode>);
+    await settle(api);
+    expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
+    expect(pageText(container)).toMatch(/1 new secrets were generated/);
+    expect(pageText(container)).toMatch(/POSTGRES_PASSWORD/);
+  });
+
+  it('going back to the step does not ask again, and offers no empty backup file', async () => {
+    atStep(2, { profile: 'dual-stack' });
+    const { container, api } = await renderPage('/setup', {
+      overrides: { ...incomplete, [`POST ${SECRETS}`]: ONE_TIME() },
+    });
+    const q = within(container);
+    await click(api, q.getByRole('checkbox'));
+    await click(api, q.getByRole('button', { name: /Next: Network/ }));
+    await click(api, q.getByRole('button', { name: /Back: Secrets/ }));
+    expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
+    expect(pageText(container)).toMatch(/generated earlier in this setup run; the values are in docker\/\.env on the host/);
+    expect(q.queryByRole('button', { name: /Download \.env Backup/ })).toBeNull();
+    // and the wizard can be continued
+    await click(api, q.getByRole('checkbox'));
+    expect(q.getByRole('button', { name: /Next: Network/ }).disabled).toBe(false);
+  });
+
+  it('a reload does not ask again either', async () => {
+    atStep(2, { profile: 'dual-stack', secretsGenerated: true });
+    const { container, api } = await renderPage('/setup', { overrides: incomplete });
+    expect(api.callsTo(SECRETS, 'POST')).toHaveLength(0);
+    expect(pageText(container)).toMatch(/generated earlier/);
+  });
+
+  it('offers no backup file when nothing new was generated', async () => {
+    atStep(2, { profile: 'dual-stack' });
+    const { container } = await renderPage('/setup', {
+      overrides: { ...incomplete, [`POST ${SECRETS}`]: () => ({ keys: [], secrets: {} }) },
+    });
+    expect(pageText(container)).toMatch(/nothing was changed/);
+    expect(within(container).queryByRole('button', { name: /Download \.env Backup/ })).toBeNull();
+  });
+});
