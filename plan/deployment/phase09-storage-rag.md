@@ -97,7 +97,7 @@ Expected: `langfuse`, `n8n`, and `dify` databases listed alongside the default `
 
 ## Step 6 — Set Up Langfuse
 
-Open `http://10.10.10.2:3002` in a browser and create an admin account.
+Open `https://langfuse.ai.local` in a browser and create an admin account (port 3002 is loopback only and sign-up is off by default, #474: see `docs/runbooks/caddy-subpaths.md`, "Langfuse accounts").
 
 Once logged in:
 1. **Settings → API Keys → Create API Key**

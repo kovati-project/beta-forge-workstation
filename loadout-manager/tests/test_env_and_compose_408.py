@@ -182,7 +182,7 @@ def test_the_manager_sets_no_private_value_under_a_name_other_compose_files_read
         text = "\n".join(l for l in path.read_text().splitlines() if not l.lstrip().startswith("#"))
         for name in re.findall(r"(?<!\$)\$\{?([A-Z_][A-Z0-9_]*)", text):
             used.setdefault(name, set()).add(path.name)
-    assert "LANGFUSE_URL" in used and "WORKSTATION_HOST" in used  # the scan sees them
+    assert "LANGFUSE_URL" in used and "LANGFUSE_SALT" in used  # the scan sees them
     private = {k: sorted(used[k]) for k, v in env.items() if k in used and not v.startswith("${%s" % k)}
     assert private == {}
 

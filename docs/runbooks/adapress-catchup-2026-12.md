@@ -482,6 +482,7 @@ done
 docker ps -a --format '{{.Names}}' \
   | grep -xE 'whisper|langfuse|mcp-(filesystem|fetch|browser|code-exec)|openhands|dify-(api|worker|web|redis)'
 docker ps -aq --filter name=openhands-runtime- | xargs -r docker rm -f
+docker ps -aq --filter name=openhands-invariant-server | xargs -r docker rm -f
 ```
 
 Expect: the `grep` prints nothing. A leftover `whisper` would show as `MISMATCH` in
@@ -803,7 +804,8 @@ docker compose -f docker/compose.storage.yml up -d --no-deps langfuse
 ```
 
 Open `https://langfuse.ai.local` and create or check the admin account right away.
-Sign-up is not disabled by the compose file.
+Sign-up is disabled by default (#474); to create the first account see
+[caddy-subpaths.md](caddy-subpaths.md#langfuse-accounts).
 
 **MCP** (built in step 8). None of the servers publishes a host port now; see
 [mcp-client-access.md](mcp-client-access.md).
@@ -820,7 +822,7 @@ Rollback for any of them: `docker rm -f <container>`.
 
 - **n8n:** `curl -s http://localhost:5678/rest/settings | grep -o '"showSetupOnFirstLoad":[a-z]*'`
   should print `false`, meaning an owner account exists. If it prints `true` or
-  nothing, open `http://<host>:5678`: a setup form means there is no owner, so
+  nothing, open `https://ai.local/n8n/`: a setup form means there is no owner, so
   create it now. Sign in and open your workflows.
 - **Open WebUI:** `curl -s http://localhost:3000/api/config` should not contain
   `"onboarding":true`. Sign in with your account. `WEBUI_ADMIN_PASSWORD` applies

@@ -108,6 +108,70 @@ curl -X POST http://localhost:8800/activate/inference-4gpu
 
 ---
 
+### Langfuse Crash-Loops with Prisma P1000 (Postgres Rejects the Password)
+
+**Symptom:** `langfuse` restarts over and over and its database has no tables. `docker logs langfuse` shows:
+
+```text
+Error: P1000: Authentication failed against database server at `postgres`, the provided database
+credentials for `langfuse` are not valid.
+```
+
+`pg_isready` still passes. The same drift can affect the `n8n` and `dify` roles of the shared
+`postgres`, and the `dify` role of `dify-db` (Dify then logs `password authentication failed`).
+
+**Cause:** `configs/postgres/init.sql` (and `POSTGRES_PASSWORD`) are applied only when a data
+directory is first created. A later change of `LANGFUSE_DB_PASSWORD`, `N8N_DB_PASSWORD` or
+`DIFY_DB_PASSWORD` in `docker/.env`, or a volume created before `init-secrets.sh` ran, leaves the
+role with another password.
+
+**Diagnosis:** both log in with the value from `docker/.env` and print key names, never values:
+
+```bash
+bash scripts/healthcheck.sh        # "DB role langfuse (postgres): ... does not authenticate"
+bash scripts/predeploy-check.sh    # "STALE   postgres/langfuse: ..."
+```
+
+Do not test by hand with `docker exec postgres psql -h 127.0.0.1` or the local socket: the image's
+`pg_hba.conf` trusts both, so any password "works". Only the container's network address (or
+another container) asks for one.
+
+**Fix:** `docker/.env` is what the services are started with, so the roles are set to it. If it is
+`docker/.env` that is wrong, correct it first. Run as the user who owns `docker/.env`:
+
+```bash
+bash scripts/init-secrets.sh --sync-db-role-passwords
+docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps langfuse
+bash scripts/healthcheck.sh
+```
+
+The sync changes only roles that reject their value, sends passwords on stdin, and first saves the
+old password hashes to `docker/postgres-roles.bak-<time>-<container>-*.sql` (mode 600, gitignored).
+It does not touch `docker/.env` or any container; it prints the `up -d` command for the services
+that use a changed role (a service that was started with an older value needs it). Delete the saved
+files once the services are healthy.
+
+**Roll back** (the file name says which container; `dify-db` uses `-U dify`):
+
+```bash
+docker exec -i postgres psql -U admin -d postgres -v ON_ERROR_STOP=1 < docker/postgres-roles.bak-<time>-postgres-<suffix>.sql
+```
+
+**"has no role langfuse":** the volume was initialised without `init.sql`. Create the role and its
+database in `docker exec -it postgres psql -U admin -d postgres` (the same for `n8n` / `dify`), then
+run the sync again to give the role its password:
+
+```sql
+CREATE ROLE langfuse LOGIN;
+CREATE DATABASE langfuse OWNER langfuse;
+GRANT CREATE ON DATABASE langfuse TO langfuse;
+```
+
+To replace the passwords themselves (not just re-align them), use
+[rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
+
+---
+
 ## GPU & CUDA Issues
 
 ### GPU Out of Memory (CUDA OOM)
@@ -177,8 +241,7 @@ curl http://localhost:8800/status | jq '.running_services'
 
 The `LoadoutServiceDegraded` alert, or `degraded` on the Dashboard, means whisper
 does not answer (a crash loop, or a hang), or it answers `/health` but its model
-failed to load or GPU memory is still held with no model loaded. Look for the
-reason, then check what is on GPU 2:
+failed to load. Look for the reason, then check what is on GPU 2:
 
 ```bash
 docker logs --since 1h whisper 2>&1 | grep -iE "error|cuda|memory"
@@ -186,20 +249,29 @@ docker exec whisper nvidia-smi --query-compute-apps=used_memory --format=csv,noh
 curl -s http://localhost:9099/api/ps
 ```
 
+`/api/ps` does not show that a model is loaded: it lists a model while it loads or
+downloads, and still after the load failed (read from the server's source). Only a
+transcription that works shows that.
+
 A wrong `WHISPER_MODEL` in `docker/.env` or a full GPU needs fixing first; then
 `docker restart whisper`. loadout-manager restarts whisper by itself only to free
-memory held with no model loaded (at most hourly, three times a day, never during
-a loadout switch, a secret rotation or maintenance); when it holds back, its log
-says why (`degraded but not restarted: ...`). `LOADOUT_WHISPER_AUTORESTART=false`
-in `docker/.env` turns the restart off. If it reports degraded although transcriptions work, the second command
-shows what an idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.
+GPU memory that stays held for two minutes after a failed load, or with nothing
+listed (at most hourly, three times a day, never during a loadout switch, a secret
+rotation or maintenance). It does not restart while its own check transcription is
+still waiting, and asks once more right before: a load that another request has
+under way makes that check wait. It also leaves whisper alone while `/api/ps` lists
+more than one model. When it holds back for the limits, maintenance or a second
+model, its log says why (`degraded but not restarted: ...`).
+`LOADOUT_WHISPER_AUTORESTART=false` in `docker/.env` turns the restart off. If it
+reports degraded although transcriptions work, the second command shows what an
+idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.
 
 A whisper that hangs (`/api/ps` times out) is not restarted: run
 `docker restart whisper`. It is reported after 5 minutes of silence, by the alert
 5 minutes later, and only if it was healthy since its container started; the
 Dashboard can still show it as running. Two warnings in the loadout-manager log
-cover what raises no alert: `has not answered /api/ps` and `load check ran out of
-time` (the model may never load).
+cover what raises no alert: `has not answered /api/ps` and `load check has not
+finished` (after 10 minutes: the model may never load).
 
 ### A vLLM service or piper shows "degraded"
 
@@ -211,9 +283,9 @@ Dashboard's `status_detail` says what failed:
 - **vLLM** (each vLLM service of the active loadout, once its Docker healthcheck has
   left `starting`): `GET /v1/models` every 30 s. Degraded after two failed checks in a
   row: no answer, an error, no model, or a model list without the
-  `--served-model-name` that `docker/compose.inference.yml` gives the service (for
-  example a slot symlink pointing at another model). Check with
-  `curl -s http://localhost:<port>/v1/models` and `docker logs --since 1h <service>`.
+  `--served-model-name` that `docker/compose.inference.yml` gives the service. Check
+  with `curl -s http://localhost:<port>/v1/models` (the vLLM ports answer on the
+  workstation only, #213) and `docker logs --since 1h <service>`.
   `LOADOUT_VLLM_COMPLETION_PROBE=true` in `docker/.env` adds a 1-token completion
   (every 10 minutes, 2 minutes after a failure); it costs GPU time, so it is off by
   default.
@@ -547,6 +619,9 @@ docker exec n8n npm run start
    # Check webhook URL is accessible
    curl -X POST http://localhost:5678/hook/my-webhook-id
 
+   # From another machine or an outside service it cannot work: port 5678 is loopback
+   # only and https://ai.local/n8n/webhook/... is behind Authentik (#474, see
+   # docs/runbooks/caddy-subpaths.md "n8n webhooks")
    # If external: verify DNS and firewall
    nslookup ai.local
    telnet ai.local 443

@@ -31,6 +31,7 @@ WARNINGS=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -101,6 +102,46 @@ check_wanted() {
         echo -e "  ${YELLOW}◇${NC} $1 (disabled)"
     else
         check_command "$1" "container_running $2"
+    fi
+}
+
+# Each Postgres app role must accept the password docker/.env holds for it (#475):
+# pg_isready passes while Langfuse crash-loops on a stale one. A rejected password
+# fails the check when a service logs in with the role, else it is a warning. A
+# database that is not running prints nothing here (its own check covers it).
+check_db_role_passwords() {
+    local container admin role key consumer state name stale=0
+    while read -r container admin role key consumer <&3; do
+        state=$(db_role_state "$REPO_DIR/docker/.env" "$container" "$role" "$key")
+        name="DB role $role ($container)"
+        case "$state" in
+            absent|stopped) ;;
+            ok)
+                echo -e "  ${GREEN}✓${NC} $name accepts $key"
+                HEALTHY=$(( HEALTHY + 1 )) ;;
+            rejected)
+                stale=1
+                if db_role_is_used "$consumer"; then
+                    echo -e "  ${RED}✗${NC} $name: $(db_role_reason "$state" "$key")"
+                    UNHEALTHY=$(( UNHEALTHY + 1 ))
+                else
+                    echo -e "  ${YELLOW}⚠${NC} $name: $(db_role_reason "$state" "$key"); no service uses it"
+                    WARNINGS=$(( WARNINGS + 1 ))
+                fi ;;
+            unset)
+                if db_role_is_used "$consumer"; then
+                    echo -e "  ${YELLOW}⚠${NC} $name: $(db_role_reason "$state" "$key")"
+                    WARNINGS=$(( WARNINGS + 1 ))
+                else
+                    echo -e "  ${YELLOW}◇${NC} $name: $(db_role_reason "$state" "$key")"
+                fi ;;
+            *)
+                echo -e "  ${YELLOW}⚠${NC} $name: $(db_role_reason "$state" "$key")"
+                WARNINGS=$(( WARNINGS + 1 )) ;;
+        esac
+    done 3<<<"$DB_ROLE_ROWS"
+    if [ "$stale" -eq 1 ]; then
+        echo "    fix: bash scripts/init-secrets.sh --sync-db-role-passwords (docs/troubleshooting-runbook.md)"
     fi
 }
 
@@ -230,6 +271,7 @@ check_service "Qdrant (Vector DB)" "http://localhost:6333/" "200"
 # Postgres speaks no HTTP. The old check expected HTTP 000 from :5432, which is
 # exactly what a dead Postgres returns, so it passed when Postgres was down.
 check_command "PostgreSQL (pg_isready)" "docker exec postgres pg_isready"
+check_db_role_passwords
 
 # 3. Monitoring services
 echo ""

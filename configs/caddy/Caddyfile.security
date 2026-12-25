@@ -50,6 +50,7 @@
 #   /jupyter/    JupyterLab          --ServerApp.base_url via NOTEBOOK_ARGS (prefix kept)
 #   /minio/      MinIO console       MINIO_BROWSER_REDIRECT_URL (prefix stripped)
 #   /label-studio/ Label Studio      LABEL_STUDIO_HOST=https://ai.local/label-studio (prefix stripped)
+#   /v1/         LLM API             loadout-manager's stable LLM address :8801 (path kept; #213)
 #   webui.ai.local  Open WebUI       cannot run under a prefix (built with root-absolute URLs)
 #   dify.ai.local   Dify             cannot run under a prefix (Next.js basePath is compile-time)
 #   openhands.ai.local  OpenHands    cannot run under a prefix (router basename "/" is compiled in)
@@ -111,8 +112,9 @@ ai.local, localhost {
 	# ────── n8n (Workflow Automation) ──────────────────────────────
 	# N8N_PATH=/n8n/ + N8N_EDITOR_BASE_URL (prefix stripped: n8n serves /assets and
 	# /rest at its root and only writes the prefix into the page). The editor's push
-	# channel is a WebSocket. Webhook URLs stay on :5678 (WEBHOOK_URL), outside forward
-	# auth, on purpose.
+	# channel is a WebSocket. This route also forward-auths the webhook paths
+	# (/n8n/webhook/...), and :5678 is loopback only (#474): no outside system can call a
+	# webhook. Opening a route for them without Authentik is an open decision.
 	redir /n8n /n8n/ permanent
 	handle /n8n/* {
 		import authentik_forward_auth
@@ -192,6 +194,50 @@ ai.local, localhost {
 		import authentik_forward_auth
 		uri strip_prefix /minio
 		reverse_proxy minio:9001
+	}
+
+	# ────── LLM API (OpenAI-compatible) -> loadout-manager :8801 ────
+	# How LAN clients (Continue, Copilot, the qwen MCP bridge, scripts) reach the models
+	# since the vLLM host ports are bound to 127.0.0.1 (#213): base URL
+	# https://ai.local/v1, model `kovati-chat` (always the active loadout's chat model) or
+	# any model the active loadout serves by name (GET /v1/models), embeddings included.
+	# This is loadout-manager's stable LLM address (api/llm_proxy.py,
+	# docs/runbooks/stable-llm-endpoint.md); the path is kept, it serves /v1/*. Always via
+	# the loadout-manager-caddy alias, so the request arrives from Caddy's fixed ai-loadout
+	# address, the one peer the proxy takes X-Authentik-Username from
+	# (LOADOUT_TRUSTED_PROXIES). Both routes also set X-Kovati-Via: the proxy treats a
+	# request with it (or with X-Forwarded-For) as a LAN request that needs a key even
+	# when LOADOUT_TRUSTED_PROXIES does not match Caddy's address.
+	#
+	# Two ways in:
+	#   * API key, `Authorization: Bearer <LLM_PROXY_LAN_API_KEY>`: desktop clients send
+	#     only a key and have no Authentik session, so such a request skips forward auth,
+	#     as Dify's /v1 does below. The proxy checks the key itself, and for a request that
+	#     comes through Caddy with no Authentik identity it refuses everything while no key
+	#     is set (docker/.env), so this exemption never opens the models without a key.
+	#   * Authentik session (a browser): forward auth, then the proxy needs no key.
+	# The exemption needs the request as sent (orig_uri) to be a plain /v1 path, the same
+	# condition as dify.ai.local. loadout-manager/tests/test_caddy_llm_routes.py runs it.
+	@llm_api_key {
+		path_regexp ^/v1(/|$)
+		header_regexp Authorization (?i)^Bearer\s+\S
+		expression `{http.request.orig_uri}.matches(r"^/v1(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)*/?([?].*)?$")`
+	}
+	handle @llm_api_key {
+		# not from Authentik on this route: the proxy must not take a client's word for it
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy loadout-manager-caddy:8801 {
+			header_up X-Kovati-Via caddy
+		}
+	}
+	redir /v1 /v1/ permanent
+	handle /v1/* {
+		import authentik_forward_auth
+		reverse_proxy loadout-manager-caddy:8801 {
+			header_up X-Kovati-Via caddy
+		}
 	}
 
 	# ────── unauthenticated: Authentik admin setup ─────────────────

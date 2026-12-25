@@ -15,9 +15,9 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001); ComfyUI (8188) |
 | UI | Open WebUI (3000), SearXNG (8080) |
 | Orchestration | Loadout Manager (8800) — VRAM-aware GPU profile switching |
-| Agentic | n8n (5678), Dify (`dify.ai.local`), MCP servers |
+| Agentic | n8n (`ai.local/n8n/`), Dify (`dify.ai.local`), MCP servers |
 | Training | Kohya_ss (7860), Axolotl, JupyterLab (8888), Label Studio (8081) |
-| Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (3002) |
+| Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (`langfuse.ai.local`) |
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |
 | Auth | Authentik (9080), Caddy reverse proxy |
 | Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
@@ -286,8 +286,8 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Service | URL | Action |
 |---|---|---|
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
-| n8n | `http://<WORKSTATION_HOST>:5678` | Complete owner setup |
-| Langfuse | `https://langfuse.ai.local` | Create admin account (needs the hosts entry below) |
+| n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
+| Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
 | Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
@@ -306,10 +306,9 @@ step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
 
 ## Changing the workstation host
 
-Every browser-facing URL (Grafana's root URL, n8n webhooks, Dify's web API
-prefix, the SearXNG `base_url`, OAuth redirect URIs shown by the loadout
-manager, and the URLs the deploy/validate scripts print) comes from one value,
-`WORKSTATION_HOST` in `docker/.env`. It can be an IP or a hostname such as
+Every browser-facing URL that carries the host (the SearXNG `base_url`, OAuth
+redirect URIs shown by the loadout manager, and the URLs the deploy/validate
+scripts print) comes from one value, `WORKSTATION_HOST` in `docker/.env`. It can be an IP or a hostname such as
 `kovati.lan`; when unset it falls back to `10.10.10.2`. Service-to-service
 traffic (Open WebUI, Caddy, Prometheus, n8n/Dify to vLLM) uses container names
 on the Docker networks and does not depend on it. n8n, Dify and OpenHands reach the
@@ -322,7 +321,6 @@ To move the workstation to a new address:
 # on the workstation
 sed -i 's/^WORKSTATION_HOST=.*/WORKSTATION_HOST=<new-address>/' docker/.env   # or add the line
 bash scripts/init-secrets.sh --render-searxng          # re-renders base_url, keeps the key
-docker compose -f docker/compose.agentic.yml up -d     # n8n, Dify
 docker compose -f docker/compose.monitoring.yml up -d  # Grafana
 docker compose -f docker/compose.webui.yml up -d       # SearXNG
 docker compose -f docker/compose.loadout.yml up -d     # loadout manager

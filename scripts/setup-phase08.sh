@@ -12,7 +12,7 @@ sudo mkdir -p /data/n8n-credentials
 sudo tee /data/n8n-credentials/README.md <<EOF
 # n8n Credentials
 
-Store credential templates here. n8n UI at :5678 to add credentials:
+Store credential templates here. n8n UI at https://ai.local/n8n/ to add credentials:
 
 1. **Kovati LLM (OpenAI Compatible)**, the active loadout's chat model (#290)
    - Type: OpenAI API
@@ -97,7 +97,7 @@ sudo chown -R "$(id -u):$(id -g)" /data/n8n-credentials /data/n8n-workflows
 echo "✓ Created /data/n8n-credentials/"
 echo "✓ Created /data/n8n-workflows/ with reference templates"
 echo ""
-echo "Next: Visit n8n UI at http://${WORKSTATION_HOST}:5678 to:"
+echo "Next: Visit n8n UI at https://ai.local/n8n/ (port 5678 is loopback only) to:"
 echo "  1. Create owner account"
 echo "  2. Add credentials (vLLM, Loadout Manager, SSH, etc.)"
 echo "  3. Build first workflow from templates above"

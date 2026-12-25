@@ -280,14 +280,18 @@ Use this when `langfuse` is not running, e.g. it exited with `password authentic
 failed for user "langfuse"` because the Postgres role and `LANGFUSE_DB_PASSWORD` in
 `docker/.env` disagree. Steps 3 to 8 above (rotate, which sets role and `.env` together,
 then recreate `langfuse`) are the fix for the mismatch; #75 steps 3 to 5 are the same
-thing from the UI. Once Langfuse is healthy, give loadout-manager API keys:
+thing from the UI. If you only need the roles to match `docker/.env` again (no new
+passwords), run `bash scripts/init-secrets.sh --sync-db-role-passwords` instead: see
+[the troubleshooting guide](../troubleshooting-runbook.md) (Langfuse P1000).
+Once Langfuse is healthy, give loadout-manager API keys:
 
 1. Check Langfuse is up: `docker logs langfuse --tail 20` shows no
    `password authentication failed`, and `curl -s localhost:3002/api/health` answers
    `{"status":"OK",...}`.
-2. Open the Langfuse UI (`http://<WORKSTATION_HOST>:3002`; set `LANGFUSE_URL` in
-   `docker/.env` first if you browse from another machine, then recreate `langfuse`).
-   On a fresh database, sign up, create an organization and a project.
+2. Open the Langfuse UI (`https://langfuse.ai.local`; port 3002 is loopback only).
+   On a fresh database, create the first account (sign-up is off by default:
+   [Langfuse accounts](caddy-subpaths.md#langfuse-accounts)), then an organization and a
+   project.
 3. In the project: Settings -> API Keys -> Create new API key. Copy the public key
    (`pk-lf-...`) and the secret key (`sk-lf-...`); the secret is shown only once.
 4. Put both in `docker/.env` as `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (see
