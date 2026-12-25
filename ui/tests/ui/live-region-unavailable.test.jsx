@@ -68,6 +68,31 @@ describe('Operations', () => {
     expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('Unavailable')]);
   });
 
+  it('a Refresh overtaken by a pick does not alert its reason under the new service', async () => {
+    const gates = [];
+    let held = false;
+    const ok = until({ down: false }, '/api/operations/logs');
+    const { api, page, tab } = await open({
+      'GET /api/operations/logs': () => (held
+        ? new Promise((resolve) => { gates.push(resolve); })
+        : ok()),
+    });
+    await tab('Logs');
+    held = true;
+    const answer = async (index) => {
+      await act(async () => { gates[index]({ available: false, reason: `reason ${index}`, logs: [] }); });
+      await settle(api);
+    };
+    // the mock waits for a promise an override returns
+    await act(async () => { fireEvent.click(button(page, 'Refresh')); });
+    const select = page.querySelector('select');
+    await act(async () => { fireEvent.change(select, { target: { value: select.options[1].value } }); });
+    await answer(0);
+    expect(alerts(page)).toEqual([]);
+    await answer(1);
+    expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('reason 1')]);
+  });
+
   it('the logs of a picked service that cannot be read', async () => {
     const state = { down: false };
     const { api, page, tab } = await open({ 'GET /api/operations/logs': until(state, '/api/operations/logs') });
@@ -141,6 +166,25 @@ describe('a section replaced by a Refresh', () => {
     expect(announced(section)).toEqual([second]);
   });
 
+  it('Network: a later poll with another reason moves to the status region', async () => {
+    fakePollTimers();
+    const state = { down: false, reason: 'first reason' };
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'GET /api/network': until(state, '/api/network', () => fail(state.reason)) },
+    });
+    const section = container.querySelector('.network-section');
+    state.down = true;
+    await click(api, section.querySelector('[aria-label="Refresh network status"]'));
+    const [alert] = alerts(section);
+    await later(api, 30000); // the same reason: left as it is
+    expect(announced(section)).toEqual([alert]);
+    state.reason = 'second reason';
+    await later(api, 30000);
+    expect(alert.textContent).not.toContain('second reason');
+    expect(announced(section).map((el) => [el.getAttribute('role'), el.textContent]))
+      .toEqual([['status', expect.stringContaining('second reason')]]);
+  });
+
   it('Network: a poll finding it uses the status region, also after an alert and a recovery', async () => {
     fakePollTimers();
     const state = { down: false };
@@ -180,6 +224,27 @@ describe('a section replaced by a Refresh', () => {
     expect(announced(history)).toEqual([first]);
     await click(api, [...ranges].find((b) => b !== pick));
     expect(alerts(history)[0]).not.toBe(first);
+  });
+
+  it('Resource history: going back to a failed range waits for its new answer', async () => {
+    const state = { down: false, held: false };
+    const paths = ['/api/metrics/gpu/history', '/api/metrics/system/history'];
+    const overrides = Object.fromEntries(paths.map((path) => {
+      const answer = until(state, path);
+      return [`GET ${path}`, () => (state.held ? new Promise(() => {}) : answer())];
+    }));
+    const { container, api } = await renderPage('/monitor', { overrides });
+    const history = container.querySelector('.rh');
+    const ranges = [...history.querySelectorAll('.rh-range-btn')];
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    state.down = true;
+    await click(api, a);
+    expect(alerts(history)).toHaveLength(1);
+    state.held = true;
+    await act(async () => { fireEvent.click(b); });
+    await act(async () => { fireEvent.click(a); });
+    expect(announced(history)).toEqual([]);
+    expect(history.querySelector('.rh-loading')).not.toBeNull();
   });
 });
 
@@ -232,6 +297,26 @@ describe('after other actions', () => {
     }
     expect(container.querySelector('.unavailable')).not.toBeNull();
     expect(alerts(container)).toEqual([]);
+  });
+
+  it('Models: a later background refresh with another reason is not an alert', async () => {
+    const state = { down: false, reason: 'first reason' };
+    const path = '/api/models/vllm/local';
+    const { container, api } = await renderPage('/resources?tab=models', {
+      overrides: { [`GET ${path}`]: until(state, path, () => fail(state.reason)) },
+    });
+    const section = container.querySelector('.vllm-section');
+    state.down = true;
+    await click(api, section.querySelector('.load-row button'));
+    await confirmIfAsked(api);
+    const [alert] = alerts(section);
+    state.reason = 'second reason';
+    // registering a local model reloads the list without the user asking for it
+    await click(api, within(container).getAllByRole('button', { name: 'Register' })[0]);
+    await act(() => new Promise((r) => setTimeout(r, 150)));
+    expect(alert.textContent).not.toContain('second reason');
+    expect(announced(section).map((el) => el.getAttribute('role'))).toEqual(['status']);
+    expect(section.querySelector('[role="status"]').textContent).toContain('second reason');
   });
 
   it('Models: a list refresh that fails after Load', async () => {

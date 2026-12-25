@@ -262,6 +262,7 @@ function VllmModelsSection({ refreshKey, dl }) {
 
   const failed = useDeliveredFailure(); // the list, read again after an action
   const { deliver, forget } = failed;
+  const alerted = useRef(null);                                  // the reason the last alert gave
 
   // A promise chain, so the effect below sets no state synchronously (#288).
   // `asked`: the user's action reads it again, so a failure is an alert.
@@ -280,7 +281,12 @@ function VllmModelsSection({ refreshKey, dl }) {
   }, (e) => {
     // Keep what was last shown (if anything); say the refresh failed.
     setVllmError(e.message);
-    if (asked) deliver('vllm');
+    if (asked) {
+      alerted.current = e.message;
+      deliver('vllm');
+    } else if (e.message !== alerted.current) {
+      forget(); // not the user's action: a new reason goes in the status region
+    }
   }), [deliver, forget]);
 
   useEffect(() => { loadVllm(); }, [loadVllm, refreshKey]);

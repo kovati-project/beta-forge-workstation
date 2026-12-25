@@ -18,13 +18,20 @@ export function NetworkSection({ isAppliance }) {
   const [loading, setLoading] = useState(true);
   const failed = useDeliveredFailure(); // what a Refresh found
   const asked = useRef(false); // the next answer is one the user asked for
+  const alerted = useRef(null); // the reason the last alert gave
   const { reload, refreshing } = useRefreshable(async (isCurrent) => {
     const data = await getNetwork();
     if (!isCurrent()) return;
     setNetwork(data);
     setLoading(false);
     if (!data || data.unavailable) {
-      if (asked.current) failed.deliver('network');
+      const reason = data?.unavailable;
+      if (asked.current) {
+        alerted.current = reason;
+        failed.deliver('network');
+      } else if (reason !== alerted.current) {
+        failed.forget(); // a poll's new reason is not an alert: the status region
+      }
     } else {
       failed.forget();
     }

@@ -89,9 +89,13 @@ export function OperationsPanel() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    const service = logServiceRef.current;
     try {
       await loadAll();
-      if (mounted.current) failed.deliver(tab);
+      // Another service picked meanwhile: the reason shown is not this Refresh's,
+      // and that pick delivers its own.
+      const overtaken = tab === 'logs' && logServiceRef.current !== service;
+      if (mounted.current && !overtaken) failed.deliver(tab);
     } finally {
       if (mounted.current) setRefreshing(false);
     }

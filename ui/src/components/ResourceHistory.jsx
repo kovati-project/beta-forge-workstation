@@ -24,12 +24,21 @@ const SYSTEM_CHARTS = [
 const gpuLabel = (k) => `GPU ${k}`;
 const systemLabel = (k) => (k === 'host' ? 'Host' : k);
 
+const isDownData = (data) => !data || data.available === false;
+
 // Loads one history endpoint for `range` and refreshes it every minute. The result
 // is stored with the range it answers, so a stale answer is never shown for the
 // range now selected and `loading` needs no extra state. `asked`: the failure is what
 // picking a range (`picked`) got, and stays so while the refreshes keep failing.
 function useHistory(load, range, picked) {
   const [result, setResult] = useState(null);
+  // A failure held from before another range was picked is dropped: coming back
+  // waits for the new answer instead of raising the old alert.
+  const [shown, setShown] = useState(range);
+  if (shown !== range) {
+    setShown(range);
+    if (result && isDownData(result.data)) setResult(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -39,7 +48,7 @@ function useHistory(load, range, picked) {
       first = false;
       const data = await load(range);
       if (cancelled) return;
-      const down = !data || data.available === false;
+      const down = isDownData(data);
       setResult((prev) => ({
         range, data, asked: down && (byPick || (prev?.range === range && prev.asked)),
       }));
@@ -57,7 +66,7 @@ function useHistory(load, range, picked) {
     : { loading: true, data: null };
 }
 
-const isDown = (state) => !state.loading && (!state.data || state.data.available === false);
+const isDown = (state) => !state.loading && isDownData(state.data);
 
 // `quiet`: another group already announces this failure.
 function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, quiet }) {
