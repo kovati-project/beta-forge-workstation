@@ -74,14 +74,44 @@ export async function registerLocalModel(path, name) {
   return response.json();
 }
 
-export async function downloadVllmModel(repoId, localName) {
+// An Error with the API's message, plus `status` and the raw `detail` (a string,
+// or an object such as {message, code, slots}) for callers that act on a refusal.
+async function apiError(response, fallback) {
+  let detail = null;
+  try {
+    detail = (await response.clone().json())?.detail ?? null;
+  } catch {
+    // body was not JSON
+  }
+  const err = new Error(await errorDetail(response, fallback));
+  err.status = response.status;
+  err.detail = detail;
+  return err;
+}
+
+// `overwrite` replaces a complete model already saved under `localName` (#398);
+// without it the backend answers 409 (detail.code 'model_exists', detail.slots).
+export async function downloadVllmModel(repoId, localName, { overwrite = false } = {}) {
+  const body = { repo_id: repoId, local_name: localName };
+  if (overwrite) body.overwrite = true;
   const response = await fetch('/api/models/vllm/download', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ repo_id: repoId, local_name: localName }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
-    throw new Error(await errorDetail(response, 'Failed to start download'));
+    throw await apiError(response, 'Failed to start download');
+  }
+  return response.json();
+}
+
+// Removes a partial download's directory (#398). Refused (409) for a complete
+// model, one a slot serves, and the download in progress.
+export async function deleteIncompleteDownload(name) {
+  const response = await fetch(
+    `/api/models/vllm/download/incomplete/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (!response.ok) {
+    throw await apiError(response, 'Failed to delete the incomplete download');
   }
   return response.json();
 }

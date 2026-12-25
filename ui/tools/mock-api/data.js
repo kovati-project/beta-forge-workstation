@@ -398,6 +398,12 @@ export const vllmLocal = () => ({
     { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: '/data/checkpoints/huihui' },
   ],
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
+  // Partial downloads (a .downloading marker; #398): names, and each one's
+  // repo id from the marker.
+  incomplete: ['llama-3.3-70b'],
+  incomplete_downloads: [
+    { name: 'llama-3.3-70b', repo_id: 'meta-llama/Llama-3.3-70B-Instruct', size_gb: 41.3 },
+  ],
 });
 
 export const localModels = () => ({

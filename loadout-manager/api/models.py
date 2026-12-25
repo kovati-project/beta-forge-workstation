@@ -376,10 +376,39 @@ def _is_partial(d: Path) -> bool:
         return False
 
 
+def _marker_repo_id(d: Path) -> Optional[str]:
+    """The repo id a partial download was fetching (the marker's first line),
+    or None when the marker is empty or unreadable."""
+    try:
+        text = (d / DOWNLOADING_MARKER).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    first = text.strip().splitlines()[0].strip() if text.strip() else ""
+    return first if _valid_repo_id(first) else None
+
+
+def _slots_serving(d: Path) -> List[str]:
+    """Slots (pair-a, pair-b, 4gpu) whose link resolves to directory ``d``."""
+    try:
+        target = d.resolve()
+    except (OSError, RuntimeError):
+        return []
+    out = []
+    for slot, link_name in VLLM_SLOTS.items():
+        link = VLLM_MODEL_DIR / link_name
+        try:
+            if link.is_symlink() and link.resolve() == target:
+                out.append(slot)
+        except (OSError, RuntimeError):
+            continue
+    return out
+
+
 def _scan_vllm_local() -> Dict:
     skip = set(VLLM_SLOTS.values())  # {"current", "current-b", "large"}
     models = []
     incomplete = []
+    incomplete_downloads = []
 
     if VLLM_MODEL_DIR.exists():
         for entry in sorted(VLLM_MODEL_DIR.iterdir()):
@@ -387,6 +416,12 @@ def _scan_vllm_local() -> Dict:
                 continue
             if not entry.is_symlink() and _is_partial(entry):
                 incomplete.append(entry.name)
+                # The repo id lets the UI resume it under the same name (#398).
+                incomplete_downloads.append({
+                    "name": entry.name,
+                    "repo_id": _marker_repo_id(entry),
+                    "size_gb": _dir_size_gb(entry),
+                })
                 continue
             # A symlink here is a model registered from elsewhere on disk
             # (POST /models/local/register); size it at its target.
@@ -407,12 +442,18 @@ def _scan_vllm_local() -> Dict:
         except Exception:
             slots[slot] = None
 
-    return {"models": models, "slots": slots, "incomplete": incomplete}
+    return {"models": models, "slots": slots, "incomplete": incomplete,
+            "incomplete_downloads": incomplete_downloads}
 
 
 @router.get("/models/vllm/local")
 async def list_vllm_local() -> Dict:
     """List model directories in /data/models/vllm and current slot assignments.
+
+    ``incomplete`` names the partial downloads (directories with the
+    .downloading marker); ``incomplete_downloads`` gives each one's repo id
+    (from the marker, null if unknown) and size, so the UI can resume or
+    delete it (#398).
 
     Sized with an rglob per model, so the scan runs in a thread (see
     list_local_models)."""
@@ -460,6 +501,9 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
 class DownloadRequest(BaseModel):
     repo_id: str
     local_name: str
+    # Replace a complete model already under local_name (#398). Not needed to
+    # resume a partial download (a directory with the .downloading marker).
+    overwrite: bool = False
 
 
 @router.post("/models/vllm/download")
@@ -486,6 +530,18 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     if dest.is_symlink():
         raise HTTPException(status_code=409,
                             detail=f"{local_name} is already a link; pick another name")
+    # An existing model is replaced only when the caller says so (#398): the
+    # "Save as" name defaults to the repo's last segment, so two repos of the
+    # same model collide. A partial download (marker present) is resumed.
+    if dest.exists() and not _is_partial(dest) and not req.overwrite:
+        slots = _slots_serving(dest)
+        message = f"{local_name} already exists in the vLLM model directory"
+        if slots:
+            message += f" and is served by {', '.join(slots)}"
+        message += "; send overwrite: true to replace it, or pick another name"
+        raise HTTPException(status_code=409, detail={
+            "message": message, "code": "model_exists",
+            "local_name": local_name, "slots": slots})
 
     global _download_cancel
     cancel = Event()
@@ -587,6 +643,55 @@ def _finish(status: str, error: Optional[str] = None) -> None:
             _download_state["percent"] = 100.0
         if error is not None:
             _download_state["error"] = error
+
+
+@router.delete("/models/vllm/download/incomplete/{name}")
+async def delete_incomplete_download(name: str) -> Dict:
+    """Remove a partial download's directory (one with the .downloading marker).
+
+    Admin-only (under the /api/models/vllm/download prefix). Refused for a
+    name outside VLLM_MODEL_DIR, a symlink, a complete model, a directory a
+    slot serves, and the directory of the download in progress (#398)."""
+    name = name.strip()
+    if not _valid_local_name(name) or name in VLLM_SLOTS.values():
+        raise HTTPException(status_code=400, detail="Invalid name")
+    target = VLLM_MODEL_DIR / name
+    if target.is_symlink():
+        raise HTTPException(status_code=400, detail=f"{name} is a link, not a download")
+    try:
+        base = VLLM_MODEL_DIR.resolve(strict=True)
+        resolved = target.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise HTTPException(status_code=404, detail=f"Not found: {name}")
+    if resolved.parent != base or not resolved.is_dir():
+        raise HTTPException(status_code=400,
+                            detail="Not a directory in the vLLM model directory")
+    if not _is_partial(resolved):
+        raise HTTPException(status_code=409,
+                            detail=f"{name} is not an incomplete download")
+    slots = _slots_serving(resolved)
+    if slots:
+        raise HTTPException(status_code=409, detail={
+            "message": f"{name} is served by {', '.join(slots)}; load another model there first",
+            "code": "model_in_use", "slots": slots})
+    with _download_lock:
+        busy = (_download_state.get("status") in ("running", "cancelling")
+                and _download_state.get("local_name") == name)
+    if busy:
+        raise HTTPException(status_code=409,
+                            detail=f"{name} is being downloaded; cancel the download first")
+
+    def _remove():
+        shutil.rmtree(resolved)
+
+    try:
+        await asyncio.to_thread(_remove)
+    except OSError as e:
+        logger.error("Deleting partial download %s failed: %s", name, type(e).__name__)
+        raise HTTPException(status_code=500,
+                            detail="Delete failed; see the loadout-manager log")
+    log_event("model", f"deleted incomplete download {name}")
+    return {"status": "deleted", "name": name}
 
 
 @router.post("/models/vllm/download/cancel")

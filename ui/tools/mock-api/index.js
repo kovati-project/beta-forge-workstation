@@ -44,6 +44,31 @@ function compile(path) {
   return { re: new RegExp(`^${src}$`), names };
 }
 
+// POST /api/models/vllm/download (api/models.py): a complete model under
+// local_name is replaced only with overwrite: true; otherwise 409 naming the
+// slots that serve it (#398). A partial download is resumed without it.
+function vllmDownload(r) {
+  const name = r.body?.local_name;
+  const local = d.vllmLocal();
+  if (!r.body?.overwrite && local.models.some((m) => m.name === name)) {
+    const slots = Object.entries(local.slots).filter(([, m]) => m === name).map(([s]) => s);
+    const served = slots.length ? ` and is served by ${slots.join(', ')}` : '';
+    return reply(409, { detail: {
+      message: `${name} already exists in the vLLM model directory${served}; send overwrite: true to replace it, or pick another name`,
+      code: 'model_exists', local_name: name, slots,
+    } });
+  }
+  return { status: 'started', repo_id: r.body?.repo_id, local_name: name };
+}
+
+// DELETE /api/models/vllm/download/incomplete/{name}: partial downloads only.
+function deleteIncomplete(name) {
+  if (!d.vllmLocal().incomplete.includes(name)) {
+    return reply(409, { detail: `${name} is not an incomplete download` });
+  }
+  return { status: 'deleted', name };
+}
+
 // [method, path, normal, unavailable?]. `unavailable` defaults to `normal`.
 const ROUTES = [
   // core
@@ -111,11 +136,12 @@ const ROUTES = [
   ['GET', '/api/network', () => d.network(), () => d.networkNoCaddy()],
 
   // resources
-  ['GET', '/api/models/vllm/local', () => d.vllmLocal(), () => ({ models: [], slots: { 'pair-a': null, 'pair-b': null, '4gpu': null } })],
+  ['GET', '/api/models/vllm/local', () => d.vllmLocal(), () => ({ models: [], slots: { 'pair-a': null, 'pair-b': null, '4gpu': null }, incomplete: [], incomplete_downloads: [] })],
   ['GET', '/api/models/local', () => d.localModels(), () => ({ roots: ['/data/models'], models: [] })],
   ['GET', '/api/models/hf/search', (r) => d.hfSearch(r.query.get('q'))],
   ['POST', '/api/models/vllm/activate', (r) => ({ slot: r.body?.slot, model: r.body?.model, status: 'active' })],
-  ['POST', '/api/models/vllm/download', () => ({ status: 'started' })],
+  ['POST', '/api/models/vllm/download', (r) => vllmDownload(r)],
+  ['DELETE', '/api/models/vllm/download/incomplete/:name', (r) => deleteIncomplete(r.params.name)],
   ['GET', '/api/models/vllm/download/status', () => ({}), () => ({})],
   ['POST', '/api/models/vllm/download/cancel', () => reply(409, { detail: 'No download is in progress' })],
   ['POST', '/api/models/local/register', (r) => ({ name: r.body?.name, status: 'registered' })],

@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import {
   getVllmLocalModels, activateVllmModel, downloadVllmModel, getVllmDownloadStatus,
-  cancelVllmDownload,
+  cancelVllmDownload, deleteIncompleteDownload,
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
+import { startPoll } from '../utils/poll';
 import { errorDetail } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
 import './ModelsTab.css';
@@ -64,13 +66,58 @@ function formatBytes(n) {
   return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
+// Partial downloads from GET /models/vllm/local: `incomplete_downloads` when
+// the backend gives it, else the bare `incomplete` names (repo unknown).
+function incompleteOf(local) {
+  if (Array.isArray(local?.incomplete_downloads)) return local.incomplete_downloads;
+  return (local?.incomplete || []).map(name => ({ name, repo_id: null, size_gb: null }));
+}
+
+const slotList = (slots) => slots.map(k => SLOT_LABELS[k] || k).join(' and ');
+
+// What downloading `repoId` as `localName` would replace (#398): null when
+// nothing, else the confirm dialog to show and whether the request needs
+// `overwrite` (only a complete model does; a partial one is resumed into).
+function downloadConflict(local, repoId, localName) {
+  const serving = Object.entries(local?.slots || {})
+    .filter(([, model]) => model === localName).map(([slot]) => slot);
+  const served = serving.length
+    ? ` ${slotList(serving)} ${serving.length > 1 ? 'are' : 'is'} serving it.` : '';
+  if ((local?.models || []).some(m => m.name === localName)) {
+    return {
+      overwrite: true,
+      title: `Replace ${localName}?`,
+      message: `${localName} is already installed.${served} Downloading ${repoId} `
+        + 'under this name replaces its files.',
+      confirmLabel: 'Replace',
+      danger: true,
+    };
+  }
+  const partial = incompleteOf(local).find(m => m.name === localName);
+  if (partial && partial.repo_id !== repoId) {
+    return {
+      overwrite: false,
+      title: `Replace the incomplete ${localName}?`,
+      message: `${localName} holds an incomplete download of `
+        + `${partial.repo_id || 'an unknown repo'}.${served} Download ${repoId} into it instead?`,
+      confirmLabel: 'Replace',
+      danger: true,
+    };
+  }
+  return null;
+}
+
 // One vLLM download at a time (the backend enforces it); shared by the
 // by-repo form and the Hugging Face browser so both show the same progress.
 function useVllmDownload(onDone) {
   const [dlStatus, setDlStatus] = useState({});
   const [dlError, setDlError]   = useState(null);
-  const pollRef = useRef(null);
+  const [starting, setStarting] = useState(false);
+  // The ref is the double-submit guard (#398): two clicks in one tick both see
+  // the old `starting` state.
+  const startingRef = useRef(false);
   const onDoneRef = useRef(onDone);
+  const { confirm } = useDialogs();
   // Updated after render, not during it (#288 lint: react-hooks/refs).
   useEffect(() => { onDoneRef.current = onDone; });
 
@@ -82,35 +129,54 @@ function useVllmDownload(onDone) {
 
   const active = ACTIVE_DL.has(dlStatus?.status);
   useEffect(() => {
-    if (active) {
-      pollRef.current = setInterval(async () => {
-        const s = await getVllmDownloadStatus();
-        // A failed poll (null) keeps the last status, so the download stays
-        // active and the effect keeps its interval: the next tick tries again.
-        if (!s) return;
-        setDlStatus(s);
-        if (s.status === 'done') {
-          clearInterval(pollRef.current);
-          onDoneRef.current?.();
-        } else if (!ACTIVE_DL.has(s.status)) {
-          // error or cancelled (a cancel may remove a directory it created)
-          clearInterval(pollRef.current);
-          onDoneRef.current?.();
-        }
-      }, 2000);
-    }
-    return () => clearInterval(pollRef.current);
+    if (!active) return undefined;
+    // The shared poll (#287): one request at a time, paused while the tab is
+    // hidden. It stops when the status leaves running/cancelling (this effect
+    // re-runs with active false).
+    const poller = startPoll(async ({ active: live }) => {
+      const s = await getVllmDownloadStatus();
+      // A failed poll (null) keeps the last status, so the download stays
+      // active and the next tick tries again.
+      if (!s || !live()) return;
+      setDlStatus(s);
+      // done, error or cancelled (a cancel may remove a directory it created)
+      if (!ACTIVE_DL.has(s.status)) onDoneRef.current?.();
+    }, 2000);
+    return () => poller.stop();
   }, [active]);
 
   const start = async (repoId, localName) => {
+    if (startingRef.current || active) return false;
+    startingRef.current = true;
+    setStarting(true);
     setDlError(null);
     try {
-      await downloadVllmModel(repoId, localName);
+      // Fresh, so a model downloaded or registered since the page loaded counts.
+      // If the list cannot be read, the backend still refuses to replace a model.
+      let local = null;
+      try { local = await getVllmLocalModels(); } catch { /* see above */ }
+      const conflict = local && downloadConflict(local, repoId, localName);
+      if (conflict && !(await confirm(conflict))) return false;
+      let overwrite = Boolean(conflict?.overwrite);
+      try {
+        await downloadVllmModel(repoId, localName, { overwrite });
+      } catch (e) {
+        // Installed between the check and the request: ask now.
+        if (overwrite || e.status !== 409 || e.detail?.code !== 'model_exists') throw e;
+        if (!(await confirm({
+          title: `Replace ${localName}?`, message: e.message, confirmLabel: 'Replace', danger: true,
+        }))) return false;
+        overwrite = true;
+        await downloadVllmModel(repoId, localName, { overwrite });
+      }
       setDlStatus({ status: 'running', repo_id: repoId, local_name: localName });
       return true;
     } catch (e) {
       setDlError(e.message);
       return false;
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
     }
   };
 
@@ -118,13 +184,15 @@ function useVllmDownload(onDone) {
     setDlError(null);
     try {
       await cancelVllmDownload();
-      setDlStatus(prev => ({ ...prev, status: 'cancelling' }));
+      // The poll may already have seen 'cancelled' (or 'done'): keep that.
+      setDlStatus(prev => (prev?.status === 'running' ? { ...prev, status: 'cancelling' } : prev));
     } catch (e) {
       setDlError(e.message);
     }
   };
 
-  return { dlStatus, dlError, start, cancel, running: active };
+  // `busy`: no Download button may start another one.
+  return { dlStatus, dlError, start, cancel, running: active, starting, busy: active || starting };
 }
 
 function DownloadProgress({ s }) {
@@ -221,6 +289,9 @@ function VllmModelsSection({ refreshKey, dl }) {
   const nameId = useId();
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
+  const [partialError, setPartialError] = useState(null);
+  const deleting = useInFlight();
+  const repoInputRef = useRef(null);
 
   // A promise chain, so the effect below sets no state synchronously (#288).
   const loadVllm = useCallback(() => getVllmLocalModels().then((data) => {
@@ -298,6 +369,36 @@ function VllmModelsSection({ refreshKey, dl }) {
       setRestarting(null);
     }
   };
+
+  const handleResume = (m) => {
+    if (m.repo_id) {
+      dl.start(m.repo_id, m.name);
+      return;
+    }
+    // The marker does not say which repo it was: let the user enter it.
+    setDlName(m.name);
+    repoInputRef.current?.focus();
+  };
+
+  const handleDeletePartial = (m) => deleting.run(m.name, async () => {
+    if (!(await confirm({
+      title: `Delete ${m.name}?`,
+      message: `This deletes the incomplete download ${m.name}`
+        + `${m.size_gb != null ? ` (${m.size_gb} GB)` : ''} and its files. It cannot be undone.`,
+      confirmLabel: 'Delete',
+      danger: true,
+    }))) return;
+    setPartialError(null);
+    try {
+      await deleteIncompleteDownload(m.name);
+    } catch (e) {
+      setPartialError(`${m.name}: ${e.message}`);
+    }
+    await loadVllm();
+  });
+
+  const partials = incompleteOf(vllmData);
+  const downloadingName = dl.running ? dl.dlStatus?.local_name : null;
 
   const handleRepoChange = (val) => {
     setDlRepo(val);
@@ -401,6 +502,65 @@ function VllmModelsSection({ refreshKey, dl }) {
           )}
         </tbody>
       </table>
+
+      {/* Partial downloads (#398): a failed, cancelled or cut-off download into
+          a directory keeps its .downloading marker and is not loadable. */}
+      {partials.length > 0 && (
+        <>
+          <div className="vllm-subsection-label">Incomplete downloads</div>
+          {partialError && <div className="error-message" role="alert">Delete failed: {partialError}</div>}
+          <table className="models-table" aria-label="Incomplete downloads">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Size</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {partials.map((m) => (
+                <tr key={m.name}>
+                  <td className="model-name">
+                    {m.name}
+                    <div className="model-path">
+                      {m.repo_id ? `from ${m.repo_id}` : 'repo unknown'}
+                    </div>
+                  </td>
+                  <td>{m.size_gb != null ? `${m.size_gb} GB` : '?'}</td>
+                  <td>
+                    {downloadingName === m.name ? (
+                      <span className="empty-slot">Downloading…</span>
+                    ) : (
+                      <div className="load-row">
+                        <Btn
+                          size="sm"
+                          disabled={dl.busy}
+                          onClick={() => handleResume(m)}
+                          aria-label={`Resume ${m.name}`}
+                          title={m.repo_id
+                            ? `Download ${m.repo_id} into ${m.name} again; finished files are kept`
+                            : 'The repo is unknown: enter it under Download by repo id'}
+                        >
+                          Resume
+                        </Btn>
+                        <Btn
+                          size="sm"
+                          variant="red"
+                          disabled={deleting.isBusy(m.name)}
+                          onClick={() => handleDeletePartial(m)}
+                          aria-label={`Delete ${m.name}`}
+                        >
+                          {deleting.isBusy(m.name) ? 'Deleting…' : 'Delete'}
+                        </Btn>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
       </>
       )}
 
@@ -411,6 +571,7 @@ function VllmModelsSection({ refreshKey, dl }) {
           <label htmlFor={repoId}>Repo ID</label>
           <input
             id={repoId}
+            ref={repoInputRef}
             type="text"
             placeholder="e.g. Qwen/Qwen2.5-32B-Instruct"
             value={dlRepo}
@@ -431,10 +592,10 @@ function VllmModelsSection({ refreshKey, dl }) {
         </div>
         <Btn
           size="sm"
-          disabled={!dlRepo.trim() || !dlName.trim() || dl.running}
+          disabled={!dlRepo.trim() || !dlName.trim() || dl.busy}
           onClick={() => dl.start(dlRepo.trim(), dlName.trim())}
         >
-          {dl.running ? 'Downloading…' : 'Download'}
+          {dl.running ? 'Downloading…' : dl.starting ? 'Starting…' : 'Download'}
         </Btn>
       </div>
 
@@ -680,7 +841,7 @@ function HfBrowseSection({ dl }) {
                 ) : (
                   <Btn
                     size="sm"
-                    disabled={dl.running}
+                    disabled={dl.busy}
                     onClick={() => handleDownload(r)}
                     title={`Download into /data/models/vllm/${r.suggested_name}`}
                   >

@@ -337,9 +337,9 @@ def dl(api, monkeypatch, tmp_path, small_chunks):
                                  started=started, activity=activity)
 
 
-def _start(dl, local_name="qwen3"):
+def _start(dl, local_name="qwen3", **extra):
     r = dl.client.post("/api/models/vllm/download",
-                       json={"repo_id": "Qwen/Qwen3-8B", "local_name": local_name})
+                       json={"repo_id": "Qwen/Qwen3-8B", "local_name": local_name, **extra})
     assert r.status_code == 200, r.text
     return dl.started[-1]
 
@@ -411,7 +411,8 @@ def test_cancel_into_an_existing_directory_keeps_it_marked_incomplete(dl):
     model = dl.vllm / "qwen3"
     model.mkdir()
     (model / "README.md").write_text("mine")
-    run = _start(dl)
+    # A complete directory is only downloaded into on request (#398).
+    run = _start(dl, overwrite=True)
     dl.server.hook = lambda path, i: (
         path == "model.safetensors" and i == 256
         and dl.client.post("/api/models/vllm/download/cancel"))
