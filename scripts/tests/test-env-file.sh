@@ -614,11 +614,12 @@ fi
 
 # A sed that fails, prints nothing or prints part of the file: docker/.env stays byte for
 # byte as it was and the step returns 1, also under `||`, where set -e is off (#549).
-# `fail` breaks every call; the others only the rewrite (its script has `s|(`).
+# `fail` breaks every call, `value-fail` only the value read; the others only the rewrite (its script has `s|(`).
 mkdir -p "$TMP/badsed"
 cat > "$TMP/badsed/sed" <<'FAKE'
 #!/usr/bin/env bash
 [[ "$SED_BREAKS" != fail ]] || exit 1
+[[ "$SED_BREAKS" != value-fail || "$*" != *'/=/p'* ]] || exit 1
 [[ "$*" == *'s|('* ]] || exec "$REAL_SED" "$@"
 case "$SED_BREAKS" in
     rewrite-fail)    exit 1 ;;
@@ -726,6 +727,119 @@ for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-sa
         is "$name: no line is added for the key" "$(grep -c "$k" "$TMP/before")" "$(grep -c "$k" "$E")"
     done
 done
+
+# Writes go through env_file_write and env_append (follow-up to #553): a failed read, a
+# failed tail or a full disk must not damage docker/.env. All values are fake.
+echo "failed reads and writes"
+mkdir -p "$R/configs/postgres" "$TMP/badtail" "$TMP/badcat" "$TMP/badcopy"
+cp "$REAL/configs/postgres/init.sql.template" "$R/configs/postgres/"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/badtail/tail"
+# fails on reading docker/.env
+cat > "$TMP/badcat/cat" <<'FAKE'
+#!/usr/bin/env bash
+[[ "$*" != docker/.env ]] || exit 1
+exec "$REAL_CAT" "$@"
+FAKE
+# fails part-way through the copy over docker/.env
+cat > "$TMP/badcopy/cat" <<'FAKE'
+#!/usr/bin/env bash
+[[ "$*" == *.bak-write-* ]] || exec "$REAL_CAT" "$@"
+head -c 5 "$1"
+exit 1
+FAKE
+chmod +x "$TMP/badtail/tail" "$TMP/badcat/cat" "$TMP/badcopy/cat"
+REAL_CAT=$(command -v cat)
+faked() { # <fake dir> <flag>: prints the script's output, then rc=<status>
+    local rc=0
+    env PATH="$TMP/$1:$PATH" REAL_CAT="$REAL_CAT" WORKSTATION_HOST=fake.lan \
+        bash "$R/scripts/init-secrets.sh" "$2" 2>&1 || rc=$?
+    echo "rc=$rc"
+}
+leftovers() { compgen -G "$E.bak-*" | wc -l; }
+dbpw="LANGFUSE_DB_PASSWORD=fake0000fake0000\nDIFY_DB_PASSWORD=fake1111fake1111\n"
+rm -f "$E".bak-*
+
+printf 'A=1\nZ=2' > "$E"
+out=$(faked badtail --ensure-webhook-token)
+is "failing tail: the last line is not joined" "rc=0 Z=2 1" \
+    "$(tail -n 1 <<<"$out") $(sed -n 2p "$E") $(grep -Ec '^ALERTMANAGER_WEBHOOK_TOKEN=[0-9a-f]{32}$' "$E")"
+rm -f "$R/configs/postgres/init.sql"
+printf "${dbpw}Z=2" > "$E"
+out=$(faked badtail --render-postgres-init)
+is "failing tail: nor by the N8N_DB_PASSWORD append" "rc=0 Z=2 1" \
+    "$(tail -n 1 <<<"$out") $(sed -n 3p "$E") $(grep -Ec '^N8N_DB_PASSWORD=[0-9a-f]{32}$' "$E")"
+
+# fill and append, for each way a step writes
+writes=(--ensure-webhook-token:ALERTMANAGER_WEBHOOK_TOKEN --ensure-langfuse-salt:LANGFUSE_SALT
+        --ensure-mcp-token:MCP_AUTH_TOKEN --ensure-jupyter-token:JUPYTER_TOKEN
+        --ensure-webui-admin:WEBUI_ADMIN_PASSWORD --ensure-dify-keys:DIFY_INNER_API_KEY
+        --render-postgres-init:N8N_DB_PASSWORD)
+pad=$(printf 'x%.0s' {1..1500})
+for row in "${writes[@]}"; do
+    IFS=: read -r flag k <<<"$row"
+    for content in "${dbpw}PAD=$pad\nZ=2" "${dbpw}$k=\nPAD=$pad\n"; do
+        rm -f "$R/configs/postgres/init.sql"
+        # shellcheck disable=SC2059
+        printf "$content" > "$E"
+        cp "$E" "$TMP/before"
+
+        out=$(faked badcat "$flag")
+        is "$flag, unreadable: rc=1, file unchanged" "rc=1 yes 0" "$(tail -n 1 <<<"$out") $(unchanged) $(leftovers)"
+
+        # a full disk: nothing may grow past 1024 bytes
+        rc=0; (trap '' XFSZ; ulimit -f 1; WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets.sh" "$flag") > "$TMP/out" 2>&1 || rc=$?
+        is "$flag, full disk: rc=1, file unchanged, no copy left" "1 yes 0" "$rc $(unchanged) $(leftovers)"
+
+        out=$(faked badcopy "$flag")
+        copy=$(compgen -G "$E.bak-write-*")
+        is "$flag, failed copy: rc=1 and one recovery copy" "rc=1 1" "$(tail -n 1 <<<"$out") $(leftovers)"
+        is "...mode 600, the old lines and the new value" "600 yes 1" \
+            "$(stat -c %a "$copy") $(grep -q '^PAD=x' "$copy" && echo yes) $(grep -Ec "^$k=[0-9a-f]+\$" "$copy")"
+        is "...its path is printed, no contents" "yes 0" \
+            "$(grep -qF "$copy" <<<"$out" && echo yes) $(grep -cF -e "$pad" -e "$(sed -n "s/^$k=\(..*\)/\1/p" "$copy")" <<<"$out")"
+        eval "$(grep -E '^ +cat .* && rm ' <<<"$out")"
+        is "...the printed command restores it" "1 0" "$(grep -Ec "^$k=[0-9a-f]+\$" "$E") $(leftovers)"
+        rm -f "$E".bak-*
+    done
+done
+
+# --ensure-mcp-token goes on past a failed step, but not past a damaged file
+printf 'MCP_AUTH_TOKEN=fake-mcp\n' > "$E"
+out=$(faked badcopy --ensure-mcp-token)
+is "--ensure-mcp-token, failed copy of a later key: exits 1, writes no more" "rc=1 1" "$(tail -n 1 <<<"$out") $(leftovers)"
+rm -f "$E".bak-*
+
+printf 'A=1\nJUPYTER_TOKEN=\n' > "$E"
+ensure --ensure-jupyter-token
+is "a successful write leaves no copy" "0" "$(leftovers)"
+is "the copy's name is gitignored" "0" "$(git -C "$REAL" check-ignore -q docker/.env.bak-write-abc123; echo $?)"
+
+# the value read fails on its own: the key is set, and must not be replaced
+for row in "${writes[@]}"; do
+    IFS=: read -r flag k <<<"$row"
+    rm -f "$R/configs/postgres/init.sql"
+    printf "${dbpw}$k=fake2222fake2222\n" > "$E"
+    cp "$E" "$TMP/before"
+    out=$(badsed value-fail bash "$R/scripts/init-secrets.sh" "$flag")
+    is "$flag, the value read fails: rc=1, not rotated" "rc=1 yes" "$(tail -n 1 <<<"$out") $(unchanged)"
+done
+is "env_file_value: a failing sed is not a missing key" "rc=2" \
+    "$(badsed value-fail bash -c 'source "$1/env-file.sh"; env_file_value "$2" A' _ "$LIB" "$E" | tail -n 1)"
+
+# n8n-key.sh: the same write
+printf '{"encryptionKey": "fake-key"}' > "$TMP/n8n-config"
+printf 'A=1\nN8N_ENCRYPTION_KEY=fake-key\n' > "$E"
+cp "$E" "$TMP/before"
+rc=0; out=$(env PATH="$TMP/badcopy:$PATH" REAL_CAT="$REAL_CAT" N8N_CONFIG_FILE="$TMP/n8n-config" \
+    bash -c 'source "$1/n8n-key.sh"; n8n_retire_env_key "$2"' _ "$LIB" "$E" 2>&1) || rc=$?
+copy=$(compgen -G "$E.bak-write-*")
+is "n8n key, failed copy: returns 1, recovery copy kept" "1 A=1" "$rc $(cat "$copy")"
+is "...no other copy of the secrets left than it and the backup" "2" "$(leftovers)"
+rm -f "$E".bak-*
+printf 'A=1\nN8N_ENCRYPTION_KEY=fake-key\n' > "$E"
+retire > /dev/null
+is "n8n key: only the backup is left" "A=1 1" "$(cat "$E") $(leftovers)"
+rm -f "$E".bak-*
 
 echo "env_file_names"
 printf '\xEF\xBB\xBFA="1" B=2\nC: "x\nIN=no\n" D=fake E=no\n# F=no\n export G=\nH=x I=no\n' > "$TMP/env"
