@@ -106,10 +106,7 @@ before working on one.
   of #243, which was closed without them.
 
 ### Wrong or incomplete
-- **Packed samples in Axolotl.** Both files in `configs/axolotl/` set
-  `sample_packing: true` without flash attention. The reviewer of #611 noted that
-  the pinned Axolotl version warns that packed samples can then attend to each
-  other. Not tested on a GPU.
+
 - **Built-in loadouts that share a GPU without saying so.** `image-studio` overlaps
   `inference-pair-a` (GPUs 0 and 1) and `training-unsloth` (GPU 0), but neither
   side lists the other as incompatible. A switch stops the old loadout first, so
