@@ -553,7 +553,7 @@ sudo sh -c 'ls -l /data/backups/*/*.tar.gz'
 ```
 
 ```bash
-# The run's folder name, and the archive name without .tar.gz. Check that it reads
+# The folder name of the run, and the archive name without .tar.gz. Check that it reads
 RUN=<run>
 ARCHIVE=<archive>
 docker run --rm -v "/data/backups/${RUN:?}":/source:ro alpine \
@@ -585,7 +585,8 @@ docker compose -f docker/compose.<stack>.yml up -d --no-recreate <service> <serv
 ```
 
 **Without a usable archive:** after steps 1 and 2, this replaces step 4 and leaves the volume
-empty. Everything in it is gone except for the copy from step 2:
+empty. Everything in it is gone except for the copy from step 2. Go on with step 5 only if you saw
+`emptied`:
 
 ```bash
 : "${V:?}" &&
