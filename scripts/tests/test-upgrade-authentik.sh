@@ -47,6 +47,8 @@ case "$1" in
         # like compose: the shell variable, else docker/.env, else the file's default
         envtag=$(grep -E '^AUTHENTIK_TAG=' "$STUB_ENV" | tail -n1 | cut -d= -f2-)
         echo "${envtag:-<unset>}" >> "$STUB_STATE/envtags"
+        marker=$(grep -E '^AUTHENTIK_UPGRADE_IN_PROGRESS=' "$STUB_ENV" | tail -n1 | cut -d= -f2-)
+        echo "${marker:-<unset>}" >> "$STUB_STATE/markers"
         tag=${AUTHENTIK_TAG:-${envtag:-2025.2.4}}
         echo "$tag" >> "$STUB_STATE/ups"
         [ "$tag" = "${STUB_STUCK_AT:-}" ] || echo "$tag" > "$STUB_STATE/version" ;;
@@ -58,8 +60,9 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/bin/sleep"
 chmod +x "$WORK/bin/docker" "$WORK/bin/sleep"
 
 REPO="$WORK/repo"
-mkdir -p "$REPO/scripts" "$REPO/docker"
+mkdir -p "$REPO/scripts/lib" "$REPO/docker"
 cp "$REAL_ROOT/scripts/upgrade-authentik.sh" "$REPO/scripts/"
+cp "$REAL_ROOT/scripts/lib/authentik-upgrade.sh" "$REPO/scripts/lib/"
 cp "$REAL_ROOT/docker/compose.auth.yml" "$REPO/docker/"
 
 RC=0; OUT=""
@@ -128,6 +131,10 @@ check "docker/.env ends at 2026.11.1, other lines kept" \
     bash -c 'grep -qx "AUTHENTIK_TAG=2026.11.1" "$1" && grep -qx "OTHER=keep me" "$1" && [ "$(grep -c AUTHENTIK_TAG= "$1")" = 1 ]' _ "$REPO/docker/.env"
 dump=$(find "$WORK/backups$N" -name 'authentik-2025.2.4.dump' 2>/dev/null | head -n1)
 check "dumped the database before the first recreate" bash -c '[ -s "$1" ] && [ "$(grep -n pg_dump "$2/calls" | cut -d: -f1)" -lt "$(grep -n compose "$2/calls" | head -n1 | cut -d: -f1)" ]' _ "$dump" "$STATE"
+
+check "the in-progress marker names each release while it is recreated" \
+    bash -c '[ "$(tr "\n" " " < "$1/markers")" = "$2 " ]' _ "$STATE" "$ALL"
+check "and is gone once the last release is healthy" bash -c '! grep -q AUTHENTIK_UPGRADE_IN_PROGRESS "$1"' _ "$REPO/docker/.env"
 
 echo "no AUTHENTIK_TAG line: the running version is written first, then each step"
 ENV_TAG=none run 2025.2.4 --to 2025.6.4
@@ -206,6 +213,32 @@ check "docker/.env stays on the last release that came up" grep -qx "AUTHENTIK_T
 check "the message says so" grep -q "still has AUTHENTIK_TAG=2025.6.4" <<<"$OUT"
 check "prints the restore steps with the old tag and the dump" \
     bash -c 'grep -q "pg_restore -U authentik -d authentik --no-owner < .*authentik-2025.2.4.dump" <<<"$1" && grep -q "set AUTHENTIK_TAG=2025.2.4" <<<"$1"' _ "$OUT"
+check "the in-progress marker stays on the failed release" grep -qx "AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6" "$REPO/docker/.env"
+check "the restore steps clear it" grep -q "upgrade-authentik.sh --clear-marker" <<<"$OUT"
+
+echo "the in-progress marker on a rerun"
+# still migrating / failed: the server is not healthy on what the database records
+SETUP=('touch "$STATE/unhealthy"; echo AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6 >> "$REPO/docker/.env"')
+ENV_TAG=2025.6.4 run 2025.8.6
+check "server not healthy: refuses, marker kept" \
+    bash -c '[ "$1" -eq 1 ] && [ ! -f "$2/ups" ] && grep -qx AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6 "$3"' _ "$RC" "$STATE" "$REPO/docker/.env"
+# the step finished after the timeout: healthy on the marked release
+SETUP=('echo AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6 >> "$REPO/docker/.env"')
+ENV_TAG=2025.6.4 run 2025.8.6 --dry-run
+check "dry run leaves the marker" grep -qx AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6 "$REPO/docker/.env"
+SETUP=('echo AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6 >> "$REPO/docker/.env"')
+ENV_TAG=2025.6.4 run 2025.8.6 --to 2025.10.4
+check "healthy on the marked release: marker cleared, tag caught up, next step marked" \
+    bash -c '[ "$1" -eq 0 ] && grep -q "cleared AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6" <<<"$2" && [ "$(head -n1 "$3/envtags")" = 2025.8.6 ] && [ "$(tr "\n" " " < "$3/markers")" = "2025.10.4 " ]' _ "$RC" "$OUT" "$STATE"
+check "and gone at the end" bash -c '! grep -q AUTHENTIK_UPGRADE_IN_PROGRESS "$1" && grep -qx AUTHENTIK_TAG=2025.10.4 "$1"' _ "$REPO/docker/.env"
+
+echo "--clear-marker (after a restore)"
+SETUP=('touch "$STATE/pg_down"; echo AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6 >> "$REPO/docker/.env"; INODE_MODE=$(stat -c "%i %a" "$REPO/docker/.env")')
+run 2025.2.4 --clear-marker
+check "removes only the marker, needs no database, keeps inode and mode" \
+    bash -c '[ "$1" -eq 0 ] && ! grep -q AUTHENTIK_UPGRADE_IN_PROGRESS "$2" && grep -qx "OTHER=keep me" "$2" && grep -qx AUTHENTIK_TAG=2025.2.4 "$2" && [ "$(stat -c "%i %a" "$2")" = "$3" ] && [ ! -f "$4/ups" ]' _ "$RC" "$REPO/docker/.env" "$INODE_MODE" "$STATE"
+run 2025.2.4 --clear-marker
+check "without a marker: nothing to clear, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "nothing to clear" <<<"$2"' _ "$RC" "$OUT"
 
 echo "bad argument"
 run 2025.2.4 --nope

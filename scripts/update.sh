@@ -47,6 +47,7 @@ source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
+source "$REPO_ROOT/scripts/lib/authentik-upgrade.sh"    # Authentik upgrade marker (#290)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -358,6 +359,21 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             fi
         done
         targets=("${kept[@]}")
+        # #290: an unfinished upgrade-authentik.sh step. AUTHENTIK_TAG is the last
+        # release that came up, but the database may be partly migrated past it:
+        # never (re)create the server or worker from it.
+        if [[ "$compose_file" == compose.auth.yml ]]; then
+            ak_marker=$(authentik_upgrade_marker "$REPO_ROOT/docker/.env")
+            if [[ -n "$ak_marker" ]]; then
+                kept=()
+                for svc in "${targets[@]}"; do
+                    [[ "$svc" == authentik || "$svc" == authentik-worker ]] || kept+=("$svc")
+                done
+                targets=("${kept[@]}")
+                while IFS= read -r line; do err "$line"; done < <(authentik_upgrade_help "$ak_marker")
+                fail "compose.auth.yml: authentik and authentik-worker not applied: Authentik upgrade to $ak_marker unfinished (see above)"
+            fi
+        fi
         present=("${targets[@]}" "${with_init[@]}" "${databases[@]}")
         if [[ ${#present[@]} -eq 0 ]]; then
             log "$compose_file: no existing non-GPU services to apply"

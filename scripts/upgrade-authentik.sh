@@ -26,12 +26,22 @@
 # A rerun starts from the version the database records, which is the persisted
 # tag unless a step finished after a timeout (then that tag is persisted first).
 #
+# Before each step it also writes AUTHENTIK_UPGRADE_IN_PROGRESS=<release> to
+# docker/.env, and removes it only once that release is healthy. While it is set,
+# update.sh, start-all.sh and Update stack refuse to (re)create authentik and
+# authentik-worker (scripts/lib/authentik-upgrade.sh): the database may already be
+# partly migrated past AUTHENTIK_TAG. A rerun clears it once the server is healthy
+# on the version the database records; after a restore, --clear-marker does.
+#
 # There is no downgrade. Rolling back means restoring the dump from step 3 and
 # setting AUTHENTIK_TAG back (printed on any failure).
 #
 # Usage: bash scripts/upgrade-authentik.sh [--dry-run] [--to VERSION]
+#        bash scripts/upgrade-authentik.sh --clear-marker
 #   --dry-run      print the current version, the checks and the steps; change nothing
 #   --to VERSION   stop at this release in the chain (default: the last one)
+#   --clear-marker only remove AUTHENTIK_UPGRADE_IN_PROGRESS from docker/.env, after
+#                  the database dump was restored and AUTHENTIK_TAG set back
 # Environment:
 #   BACKUP_ROOT    where the dump goes (default /data/backups)
 #   HOP_TIMEOUT    seconds to wait for each release to migrate and turn healthy (default 1800)
@@ -45,6 +55,8 @@ AUTH_COMPOSE="$REPO_ROOT/docker/compose.auth.yml"
 BACKUP_ROOT="${BACKUP_ROOT:-/data/backups}"
 HOP_TIMEOUT="${HOP_TIMEOUT:-1800}"
 PG_CONTAINER=authentik-postgres
+# shellcheck source=lib/authentik-upgrade.sh
+source "$REPO_ROOT/scripts/lib/authentik-upgrade.sh"   # AUTHENTIK_UPGRADE_KEY
 
 # The latest patch of every release family from the one the host ran (2025.2)
 # to the target. The first entry is docker/compose.auth.yml's default for a
@@ -55,13 +67,15 @@ log()  { echo "[upgrade-authentik] $*"; }
 err()  { echo "[upgrade-authentik] ERROR: $*" >&2; }
 
 DRY_RUN=0
+CLEAR_MARKER=0
 TARGET="${CHAIN[${#CHAIN[@]}-1]}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1 ;;
+        --clear-marker) CLEAR_MARKER=1 ;;
         --to)      [ $# -ge 2 ] || { echo "usage: bash $0 [--dry-run] [--to VERSION]" >&2; exit 2; }
                    TARGET=$2; shift ;;
-        -h|--help) sed -n '3,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '3,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)         echo "usage: bash $0 [--dry-run] [--to VERSION]" >&2; exit 2 ;;
     esac
     shift
@@ -75,21 +89,29 @@ psql_q() {   # psql_q <sql>: one value per line, no headers
 family() { local IFS=.; set -- $1; echo "$1.$2"; }   # 2025.12.6 -> 2025.12
 version_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
 
-# set_tag <version>: AUTHENTIK_TAG in docker/.env, rewritten through the same inode
+# set_env <key> <value>: one key in docker/.env, rewritten through the same inode
 # like init-secrets.sh does (loadout-manager bind-mounts this one file; the
 # file's mode is kept too); every other line is kept as is.
-set_tag() {
+set_env() {
     local content
     content="$(cat "$ENV_FILE"; printf x)"; content="${content%x}"
-    if grep -qE '^AUTHENTIK_TAG=' "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|^AUTHENTIK_TAG=.*\$|AUTHENTIK_TAG=$1|"; printf x)"
+    if grep -qE "^$1=" "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|^$1=.*\$|$1=$2|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
-        content+="AUTHENTIK_TAG=$1"$'\n'
+        content+="$1=$2"$'\n'
     fi
     printf '%s' "$content" > "$ENV_FILE"
 }
+# del_env <key>: remove the key's lines, same inode and mode
+del_env() {
+    local content
+    grep -qE "^$1=" "$ENV_FILE" || return 0
+    content="$(grep -vE "^$1=" "$ENV_FILE"; printf x)"; content="${content%x}"
+    printf '%s' "$content" > "$ENV_FILE"
+}
+set_tag() { set_env AUTHENTIK_TAG "$1"; }
 
 restore_help() {   # restore_help <dump> <version the dump was taken on>
     cat >&2 <<EOF
@@ -99,12 +121,21 @@ To roll back, restore the dump taken before the upgrade (there is no downgrade):
   docker exec $PG_CONTAINER psql -U authentik -d postgres -c 'DROP DATABASE authentik' -c 'CREATE DATABASE authentik OWNER authentik'
   docker exec -i $PG_CONTAINER pg_restore -U authentik -d authentik --no-owner < $1
   set AUTHENTIK_TAG=$2 in docker/.env
+  bash scripts/upgrade-authentik.sh --clear-marker
   docker compose -f docker/compose.auth.yml up -d --no-deps authentik authentik-worker
 EOF
 }
 
 # ── preconditions ────────────────────────────────────────────────────────────
 [ -f "$ENV_FILE" ] || { err "$ENV_FILE not found"; exit 1; }
+MARKER=$(authentik_upgrade_marker "$ENV_FILE")
+if (( CLEAR_MARKER )); then
+    if [ -z "$MARKER" ]; then log "no $AUTHENTIK_UPGRADE_KEY in docker/.env; nothing to clear"; exit 0; fi
+    del_env "$AUTHENTIK_UPGRADE_KEY"
+    log "removed $AUTHENTIK_UPGRADE_KEY=$MARKER from docker/.env. update.sh, start-all.sh and Update stack"
+    log "now recreate Authentik on AUTHENTIK_TAG=$(grep -E '^AUTHENTIK_TAG=' "$ENV_FILE" | tail -n1 | cut -d= -f2-): only right after the database dump was restored."
+    exit 0
+fi
 [ -f "$AUTH_COMPOSE" ] || { err "$AUTH_COMPOSE not found"; exit 1; }
 [ "$(docker inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null)" = "true" ] \
     || { err "$PG_CONTAINER is not running; start it first: docker compose -f docker/compose.auth.yml up -d postgres"; exit 1; }
@@ -123,6 +154,13 @@ if [ "${RUNNING_IMAGE##*:}" != "$CURRENT" ] || [ "$RUNNING_HEALTH" != "healthy" 
     err "the authentik container is not up and healthy on $CURRENT (image: ${RUNNING_IMAGE:-none}, health: ${RUNNING_HEALTH:-none})."
     err "If a step is still migrating, wait until it is healthy and run this again. If a step failed, restore the backup taken before it (see CHANGELOG) instead."
     exit 1
+fi
+
+# Healthy on the version the database records: a step that was in progress either
+# finished (late) or never started a new container, so the marker can go.
+if [ -n "$MARKER" ] && (( ! DRY_RUN )); then
+    del_env "$AUTHENTIK_UPGRADE_KEY"
+    log "cleared $AUTHENTIK_UPGRADE_KEY=$MARKER: Authentik is healthy on $CURRENT"
 fi
 
 # The server is healthy on CURRENT, so CURRENT is a finished step: make docker/.env
@@ -201,6 +239,7 @@ for v in "${HOPS[@]}"; do
     log "── $v: recreating authentik + authentik-worker"
     # The shell variable wins over docker/.env for this one command; docker/.env
     # keeps the last release that came up until this one has.
+    set_env "$AUTHENTIK_UPGRADE_KEY" "$v"
     if ! AUTHENTIK_TAG="$v" docker compose -f "$AUTH_COMPOSE" up -d --no-deps authentik authentik-worker; then
         err "docker compose up failed for $v"
         restore_help "$DUMP" "$OLD_TAG"
@@ -220,6 +259,7 @@ for v in "${HOPS[@]}"; do
         waited=$(( waited + 10 ))
     done
     set_tag "$v"
+    del_env "$AUTHENTIK_UPGRADE_KEY"
     OLD_STEP=$v
     log "$v is migrated and healthy; docker/.env now has AUTHENTIK_TAG=$v"
 done

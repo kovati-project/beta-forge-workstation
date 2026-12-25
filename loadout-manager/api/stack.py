@@ -231,6 +231,39 @@ _DETACHED: set = set()   # strong refs so detached apply tasks are not garbage c
 # and about the task protocol.
 LOCKSTEP: Dict[str, List[str]] = {"authentik": ["authentik-worker"]}
 
+# #290: scripts/upgrade-authentik.sh writes AUTHENTIK_UPGRADE_IN_PROGRESS=<release>
+# to docker/.env before it recreates Authentik on that release and removes it once
+# the release is healthy (scripts/lib/authentik-upgrade.sh holds the same key for
+# update.sh and start-all.sh). While it is set, AUTHENTIK_TAG is the last release
+# that came up but the database may be partly migrated past it, so neither the
+# update nor a rollback (re)creates the server or worker.
+AUTHENTIK_UPGRADE_KEY = "AUTHENTIK_UPGRADE_IN_PROGRESS"
+AUTHENTIK_SERVICES = ("authentik", "authentik-worker")
+
+
+def _authentik_upgrade_marker() -> Optional[str]:
+    """The release an unfinished upgrade-authentik.sh step names, else None."""
+    try:
+        text = secrets_api.ENV_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    value = ""
+    for line in text.splitlines():
+        if line.startswith(AUTHENTIK_UPGRADE_KEY + "="):
+            value = line.split("=", 1)[1].strip().strip('"')
+    return value or None
+
+
+def _authentik_upgrade_help(release: str) -> str:
+    return (f"The Authentik upgrade to {release} did not finish ({AUTHENTIK_UPGRADE_KEY}={release} "
+            f"in docker/.env), so authentik and authentik-worker are not (re)created: the database "
+            f"may be partly migrated to {release}, and an older Authentik must not run against it. "
+            f"If {release} is still migrating, wait until authentik is healthy, then on the host run "
+            f"bash scripts/upgrade-authentik.sh (it continues from there). If it failed, restore the "
+            f"database dump upgrade-authentik.sh printed (CHANGELOG, Authentik upgrade note), then "
+            f"run bash scripts/upgrade-authentik.sh --clear-marker.")
+
+
 # Containers that hold a database with data on disk: {container: (compose file,
 # compose service)}. The update pulls their image but NEVER recreates them (#233,
 # owner decision); it reports when one is behind, and recreating it is a deliberate
@@ -412,6 +445,13 @@ async def update_all_services():
                     if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
             todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
             for name, compose_file in todo:
+                if compose_file == "compose.auth.yml" and _compose_service(name) in AUTHENTIK_SERVICES:
+                    marker = _authentik_upgrade_marker()
+                    if marker:
+                        # the worker (LOCKSTEP) is skipped with its server
+                        errors.append(f"{name}: not applied, the Authentik upgrade to {marker} is unfinished")
+                        yield _sse("ERROR: " + _authentik_upgrade_help(marker))
+                        continue
                 if name in SELF_CUTTING:
                     # Recreating Caddy drops the very connection this stream
                     # travels over (the UI reaches the API through Caddy). Run it
@@ -562,6 +602,10 @@ async def rollback_service(service: str) -> Dict:
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Service {service} not found")
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
+    if compose_file == "compose.auth.yml" and svc in AUTHENTIK_SERVICES:
+        marker = _authentik_upgrade_marker()
+        if marker:
+            raise HTTPException(status_code=409, detail=_authentik_upgrade_help(marker))
     if (compose_file, svc) in REPORT_ONLY.values():
         raise HTTPException(
             status_code=409,
