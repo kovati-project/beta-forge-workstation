@@ -198,8 +198,9 @@ and a URL the test refuses cannot be saved either:
 * redirects are not followed;
 * the stored API key is only sent to the endpoint it was saved for (#140): a
   changed base URL, region, provider or Bedrock authentication drops it unless
-  the same request brings a new one, and a test of an edited form uses the stored
-  key only while the endpoint is unchanged;
+  the same request brings a new one. A test of an edited form uses that config's
+  stored key only while the endpoint is unchanged, and a test of a config not yet
+  created (`POST /api/assistant/configs/test`) uses no stored key;
 * the same rules apply to every saved config (`/api/assistant/configs*`) and to
   the Anthropic provider's base URL, which must also be `https` unless the host
   is local, on the LAN or a single-label container name (the key travels in the

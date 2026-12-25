@@ -2,7 +2,7 @@
 
 > **Historical - do not follow.** Checked 2026-12-25 against `main` at `cc5beb9`. These were one-time steps for a checkout that still tracked `configs/searxng/settings.yml` and the UI build output, and they are finished. Step 3 discards local edits, and the `977` ownership in step 5 and under "Verify" no longer follows from a render: the script now replaces the file, which then belongs to whoever ran it (mode 664).
 >
-> Use instead: [`scripts/README.md`](../../scripts/README.md#deployment-model) for the checkout and how to update it, `bash scripts/init-secrets.sh --render-searxng` for `settings.yml` (it keeps the key; add `--force` for a new one, then `docker restart searxng`), and `bash scripts/deploy-ui.sh` for the UI build and the loadout manager.
+> Use instead: [`scripts/README.md`](../../scripts/README.md#deployment-model) for the checkout and how to update it, `bash scripts/init-secrets.sh --render-searxng` for `settings.yml` (it keeps the key; add `--force` for a new one, then `docker restart searxng`), and `bash scripts/deploy-ui.sh` for the UI build and the loadout manager. The render fails while `configs/searxng` is still owned by uid 977, as step 5 leaves it, and prints the `chown` to run first.
 >
 > The text below is kept as it was written.
 
