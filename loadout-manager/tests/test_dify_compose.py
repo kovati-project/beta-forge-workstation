@@ -192,7 +192,7 @@ def test_dify_waits_for_healthy_db_and_redis():
     svcs = _services()
     for name in ("dify-db", "dify-redis"):
         assert svcs[name].get("healthcheck"), name
-    for name in ("dify-api", "dify-worker"):
+    for name in ("dify-api", "dify-worker", "dify-beat"):
         deps = svcs[name]["depends_on"]
         assert deps["dify-db"]["condition"] == "service_healthy", name
         assert deps["dify-redis"]["condition"] == "service_healthy", name

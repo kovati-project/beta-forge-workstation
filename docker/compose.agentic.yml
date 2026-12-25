@@ -287,6 +287,10 @@ services:
     depends_on:
       dify-api:
         condition: service_healthy
+      # also direct, as dify-worker: update.sh does not follow a dependency through
+      # a dify-api that stays stopped
+      dify-db:
+        condition: service_healthy
       dify-redis:
         condition: service_healthy
 
