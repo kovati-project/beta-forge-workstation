@@ -5,10 +5,16 @@ import { ErrorBoundary, PageBoundary } from './components/ErrorBoundary';
 import { Dashboard } from './pages/Dashboard';
 import { DialogProvider } from './components/Dialogs';
 import { FirstRunGate } from './components/FirstRunGate';
+import { LiveStatus } from './components/LiveStatus';
+import { PageLoadError } from './utils/pageLoadError';
 
 // Every page but the Dashboard (where the app opens) is its own chunk, loaded
-// the first time it is opened (#287). The pages use named exports.
-const page = (load, name) => lazy(() => load().then((m) => ({ default: m[name] })));
+// the first time it is opened (#287). The pages use named exports. A chunk that
+// cannot be fetched is marked, so that the error boundary can say so.
+const page = (load, name) => lazy(() => load().then(
+  (m) => ({ default: m[name] }),
+  (cause) => { throw new PageLoadError(cause); },
+));
 const Loadout = page(() => import('./pages/Loadout'), 'Loadout');
 const Tools = page(() => import('./pages/Tools'), 'Tools');
 const Training = page(() => import('./pages/Training'), 'Training');
@@ -22,9 +28,15 @@ const Operations = page(() => import('./pages/Operations'), 'Operations');
 const Help = page(() => import('./pages/Help'), 'Help');
 const Setup = page(() => import('./pages/Setup'), 'Setup');
 
-// Shown while a page's chunk loads (a moment, once per page).
+// Shown in place of a page while its chunk loads (once per page); the shell stays.
+// LiveStatus puts the text in a moment after the region, so that it is announced,
+// and a quick load shows no flash of it.
 function PageLoading() {
-  return <div className="page-loading" role="status">Loading…</div>;
+  return (
+    <div className="page-loading">
+      <LiveStatus className="loading">Loading…</LiveStatus>
+    </div>
+  );
 }
 
 export function App() {
