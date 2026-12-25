@@ -107,6 +107,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Changed
 
+- `docs/runbooks/adapress-next-deploy.md` covers what was merged after it was written (#575): the refusal while a `docker/.env` write is unfinished (#577, #582), the backup warnings to check after the deploy (#583) and the Admin > Users check on the host (#573).
 - **Behaviour change:** `POST /api/services/{name}/stop` answers 409 for the system services the Tools page never offered a toggle for: `authentik`, `postgres`, `redis`, `caddy`, `open-webui`, `prometheus` and `grafana`. They can still be started and restarted (Operations > Restart); to stop one, use docker compose on the host.
 - **Behaviour change:** `POST /api/operations/restart-service` answers 409 for a log-only service (Dify, the monitoring exporters and Alertmanager, Authentik's worker and database) that is not running or restarting, since that would start it. A running one is restarted as before.
 - Two Operations > Restart requests for one service used to queue; the second is now refused with 409.
