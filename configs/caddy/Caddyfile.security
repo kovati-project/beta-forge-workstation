@@ -272,7 +272,8 @@ webui.ai.local {
 # /e/, /triggers and /mcp (plugin endpoints, webhook triggers, Dify's MCP server) are called
 # by external systems with neither a session nor a Bearer key; they skip forward auth on the
 # same plain-path condition and the secret in their URL is checked by Dify (see the block).
-# So do /files URLs that Dify signed (`sign=` in the query; Dify checks the signature).
+# So do GET/HEAD on the signed /files download routes where dify-api verifies `sign=`
+# (@dify_files); the rest of /files, some of which checks no signature, does not.
 #
 # forward_auth is inside each handle, not above them: a site-level one runs before any
 # handle (directive order) and would gate the exempt route too.
@@ -324,15 +325,18 @@ dify.ai.local {
 		reverse_proxy dify-api:5001
 	}
 
-	# Dify's signed file URLs (#404): image and file previews, tool files and plugin
-	# uploads that dify-api hands out with timestamp, nonce and `sign=` in the query and
-	# checks itself (HMAC with SECRET_KEY, expiring). Service-API clients fetch them with
-	# no session, so they skip forward auth when the query carries a non-empty sign
-	# parameter. Only the routes whose Dify 1.20 handler checks it are listed, not all of
-	# /files: /files/workspaces/<id>/webapp-logo checks nothing, so a made-up sign= must
-	# not open it. Re-check the list when DIFY_TAG is bumped. Anything else under /files,
-	# or without a sign parameter, stays behind forward auth.
-	@dify_files expression `{http.request.orig_uri}.matches(r"^/files/([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/(file|image)-preview|tools/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}([.][A-Za-z0-9_-]+)+|upload/for-plugin)[?](.*&)?sign=[^&]+(&.*)?$")`
+	# Dify's signed file URLs (#404): image and file previews and tool files, which
+	# dify-api hands out on FILES_URL with timestamp, nonce and `sign=` in the query.
+	# Service-API clients fetch them with no session. Exempt are only GET/HEAD on the
+	# routes whose Dify 1.20.0 handler verifies that HMAC (api/controllers/files/), with a
+	# non-empty sign parameter. Not all of /files: /files/workspaces/<id>/webapp-logo
+	# checks nothing, so a made-up sign= must not open it. POST /files/upload/for-plugin
+	# is signed too but stays gated: the plugin daemon gets it on INTERNAL_FILES_URL
+	# (dify-api:5001), not through Caddy. Re-check this list when DIFY_TAG is bumped.
+	@dify_files {
+		method GET HEAD
+		expression `{http.request.orig_uri}.matches(r"^/files/([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/(file|image)-preview|tools/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}([.][A-Za-z0-9_-]+)+)[?](.*&)?sign=[^&]+(&.*)?$")`
+	}
 	handle @dify_files {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups

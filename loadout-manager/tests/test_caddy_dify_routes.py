@@ -29,11 +29,11 @@ def site():
         yield c
 
 
-def _get(site, path, headers=None):
+def _get(site, path, headers=None, method="GET"):
     site.api.seen.clear()
     site.web.seen.clear()
     site.plugin.seen.clear()
-    return site.request(HOST, path, headers)
+    return site.request(HOST, path, headers, method=method)
 
 
 @pytest.mark.parametrize("path", [
@@ -164,12 +164,27 @@ FILE_ID = "0a1b2c3d-4e5f-6789-abcd-ef0123456789"
     f"/files/{FILE_ID}/file-preview?{SIGNED}",
     f"/files/{FILE_ID.upper()}/image-preview?{SIGNED}",
     f"/files/tools/{FILE_ID}.png?{SIGNED}", f"/files/tools/{FILE_ID}.tar.gz?{SIGNED}&as_attachment=true",
-    "/files/upload/for-plugin?sign=abc&timestamp=1&nonce=n&tenant_id=t&user_id=u",
 ])
-def test_signed_file_urls_reach_dify_api_without_a_session(site, path):
-    status, body, _ = _get(site, path)
-    assert status == 200 and body["upstream"] == "dify-api", (path, status, body)
-    assert body["path"] == path
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_signed_file_urls_reach_dify_api_without_a_session(site, path, method):
+    status, _, _ = _get(site, path, method=method)
+    assert status == 200 and [r["path"] for r in site.api.seen] == [path], (method, path, status)
+
+
+# The exempt routes are downloads. Every other method needs a session.
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_signed_file_urls_are_read_only_without_a_session(site, method):
+    status, _, _ = _get(site, f"/files/{FILE_ID}/file-preview?{SIGNED}", method=method)
+    assert status == 401 and site.api.seen == [], (method, status)
+
+
+# dify-api checks this signature too, but the plugin daemon is the only caller and gets
+# the URL on INTERNAL_FILES_URL (dify-api:5001, compose.agentic.yml), never through Caddy.
+def test_plugin_upload_is_not_exempt(site):
+    path = f"/files/upload/for-plugin?{SIGNED}&tenant_id=t&user_id=u"
+    for method in ("POST", "GET"):
+        status, _, _ = _get(site, path, method=method)
+        assert status == 401 and site.api.seen == [], (method, status)
 
 
 @pytest.mark.parametrize("path", [
@@ -192,6 +207,7 @@ def test_unsigned_or_odd_file_urls_need_a_session(site, path):
 @pytest.mark.parametrize("path", [
     f"/files/workspaces/{FILE_ID}/webapp-logo?{SIGNED}",  # checks nothing
     f"/files/appdeploy/upload?{SIGNED}", f"/files/appdeploy/{FILE_ID}/content?{SIGNED}",
+    f"/files/docs?{SIGNED}", f"/files/swagger.json?{SIGNED}",
     f"/files/x?{SIGNED}", f"/files/{FILE_ID}?{SIGNED}", f"/files/{FILE_ID}/preview?{SIGNED}",
     f"/files/{FILE_ID}/file-preview/x?{SIGNED}", f"/files/not-a-uuid/file-preview?{SIGNED}",
     f"/files/tools/{FILE_ID}?{SIGNED}", f"/files/tools/{FILE_ID}.png/x?{SIGNED}",
