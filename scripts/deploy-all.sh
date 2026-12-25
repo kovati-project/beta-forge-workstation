@@ -83,7 +83,7 @@ fi
 # notes are printed before running (pre-flight info).
 declare -a PHASES=(
     "3|Text Inference (vLLM Qwen3.8-27B + embeddings)|scripts/deploy-phase03.sh|Downloads Qwen3.8-27B-FP8 (~31 GB) on first run. Stops pair A/B and Ollama."
-    "4|Image Inference (ComfyUI)|scripts/deploy-phase04.sh|"
+    "4|Image Inference (Rembg; ComfyUI comes with the image-studio loadout)|scripts/deploy-phase04.sh|"
     "5|Open WebUI (UI + SearXNG)|scripts/deploy-phase05.sh|Requires Phase 03."
     "6|Loadout Manager (GPU orchestrator)|scripts/deploy-phase06.sh|"
     "7|Training Pipeline (Kohya + Axolotl + JupyterLab)|scripts/deploy-phase07.sh|"

@@ -22,10 +22,13 @@ ExecStart=@PROJECT_DIR@/scripts/start-all.sh
 # One ExecStop per stack: every compose file is its own project, and a single `down`
 # over all of them stops only ai-storage. --profile '*' also stops the profiled GPU
 # services (vLLM, Kohya, ComfyUI). `-` keeps one failure from skipping the rest.
+# The stacks that hold a database (agentic, auth, storage) are only stopped: `down`
+# would remove the database containers, and the next start would create them from
+# whatever image and definition the repo has by then, without a backup (#233, #406).
 # Whisper (STT) is a loadout member in compose.inference.yml (profile `whisper`, #250):
 # the inference line below stops it. compose.voice.yml now holds only Piper.
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.webui.yml --profile '*' down
-ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.agentic.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.agentic.yml --profile '*' stop
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.codegen.yml --profile '*' down
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.voice.yml --profile '*' down
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.training.yml --profile '*' down
@@ -33,9 +36,9 @@ ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.studio.yml --profile '*
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.inference.yml --profile '*' down
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.loadout.yml --profile '*' down
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.caddy.yml --profile '*' down
-ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.auth.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.auth.yml --profile '*' stop
 ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.monitoring.yml --profile '*' down
-ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.storage.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.storage.yml --profile '*' stop
 TimeoutStartSec=600
 TimeoutStopSec=300
 StandardOutput=journal

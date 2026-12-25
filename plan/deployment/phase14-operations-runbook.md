@@ -42,8 +42,10 @@ The service unit is rendered from `configs/systemd/ai-workstation.service.in`: t
 ```
 compose.webui.yml, compose.agentic.yml, compose.codegen.yml,
 compose.voice.yml, compose.training.yml, compose.inference.yml,
-compose.loadout.yml, compose.auth.yml, compose.monitoring.yml, compose.storage.yml
+compose.loadout.yml, compose.caddy.yml, compose.auth.yml, compose.monitoring.yml, compose.storage.yml
 ```
+
+The stacks that hold a database (`agentic`, `auth`, `storage`) are only stopped (`stop`); the others are removed (`down`). `start-all.sh` creates a missing database container and starts a stopped one, but never recreates it, so a new database image or definition is only applied by hand, after a backup.
 
 ---
 
