@@ -134,7 +134,7 @@ def _image_list() -> List[Dict]:
             entry = runtime.find_service(container.name)
         except Exception as e:      # the list is still worth showing without it
             entry, catalog_error = None, e
-        rec =(previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
+        rec = (previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
         if entry and (entry["compose_file"], entry["name"]) in REPORT_ONLY.values():
             rec = {}
         images.append({
@@ -716,8 +716,10 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     docker/.env), the response is an error and the tag is put back as it was.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
-    image recorded; 500 when the compose files or the record of previous images
-    cannot be read; 409 while a database or Redis the service depends on is not
+    image recorded; 500 when looking the service up in the compose files raises
+    (a file that cannot be opened or is not valid YAML is skipped instead, so its
+    services are a 404) or the record of previous images cannot be read;
+    409 while a database or Redis the service depends on is not
     healthy, or that Redis still has another password than docker/.env, or while
     another action runs on the service, for database containers
     (REPORT_ONLY: an older image on newer data is a downgrade), for GPU/loadout
@@ -734,8 +736,9 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
 
 
 def _find_service(name: str) -> Optional[Dict]:
-    """runtime.find_service: None when no compose file has ``name``. A lookup that
-    fails is a 500, so that it does not read as "not found"."""
+    """runtime.find_service: None when no compose file it could read has ``name``
+    (it skips one that cannot be opened or is not valid YAML). A lookup that
+    raises is a 500, so that it does not read as "not found"."""
     try:
         return runtime.find_service(name)   # a container name wins over a service name
     except Exception:

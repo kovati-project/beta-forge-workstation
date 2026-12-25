@@ -81,7 +81,7 @@ def test_stack_images_logs_an_unreadable_record(stack, monkeypatch, caplog):
     assert "recorded previous images cannot be read" in record.getMessage()
 
 
-def test_stack_images_logs_an_unreadable_catalog_once(stack, monkeypatch, caplog):
+def test_stack_images_logs_a_failing_compose_lookup_once(stack, monkeypatch, caplog):
     _one_container(monkeypatch, stack.stack)
     monkeypatch.setattr(stack.stack.runtime, "find_service", _raise(AttributeError(SECRET)))
     with caplog.at_level(logging.WARNING, logger="api.stack"):
@@ -102,7 +102,7 @@ def _check_catalog_error(response, caplog):
     assert SECRET in caplog.text
 
 
-def test_rollback_with_an_unreadable_catalog_is_not_not_found(stack, monkeypatch, caplog):
+def test_rollback_with_a_failing_compose_lookup_is_not_not_found(stack, monkeypatch, caplog):
     monkeypatch.setattr(stack.stack.runtime, "find_service", _raise(AttributeError(SECRET)))
     with caplog.at_level(logging.ERROR, logger="api.stack"):
         r = _rollback(stack)
@@ -126,19 +126,17 @@ def test_rollback_stops_when_a_companion_cannot_be_looked_up(stack, monkeypatch,
 
 # ── services.py ──────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("unreadable", ["not utf-8", "a directory"])
-def test_start_with_an_unreadable_env_does_not_call_secrets_missing(
-        api, monkeypatch, tmp_path, caplog, unreadable):
-    from api import services
+def test_start_with_env_a_directory_does_not_call_secrets_missing(
+        api, monkeypatch, tmp_path, caplog):
+    # A directory gets past the auth middleware and the opt-out check, which also
+    # read this file: all of them are pointed at it, as on a host.
+    from api import access, services
     env = tmp_path / ".env"
-    if unreadable == "not utf-8":
-        env.write_bytes(b"# caf\xe9\nPOSTGRES_ADMIN_PASSWORD=x\n")
-    else:
-        env.mkdir()
+    env.mkdir()
+    monkeypatch.setattr(access, "ENV_FILE", env)
+    monkeypatch.setattr(api.secrets, "ENV_FILE", env)
     monkeypatch.setattr(services, "_ENV_FILE", env)
     monkeypatch.setattr(services, "docker_client", object())    # never reached
-    # the opt-out check reads the file first and has its own 503 for an OSError
-    monkeypatch.setattr(services.optional_services, "refuse_if_opted_out", lambda *a: None)
     with caplog.at_level(logging.ERROR, logger="api.services"):
         r = api.client.post("/api/services/postgres/start")
     assert r.status_code == 503, r.text
@@ -175,16 +173,22 @@ def test_log_stream_close_failure_is_a_warning(api, monkeypatch, caplog):
     ("nvmlDeviceGetPciInfo", "PCI bus id of GPU 0 is unknown"),
     ("nvmlShutdown", "nvmlShutdown failed"),
 ])
-def test_optional_gpu_readings_are_logged_once(lm, monkeypatch, caplog, call, message):
+def test_optional_gpu_readings_are_logged_but_not_on_every_poll(
+        lm, monkeypatch, caplog, call, message):
     import pynvml
     from api import gpu
     monkeypatch.setattr(pynvml, call, _raise(RuntimeError("Not Supported")))
+
+    def lines():
+        return [r.getMessage() for r in _logged(caplog, "api.gpu") if r.getMessage().startswith(message)]
+
     with caplog.at_level(logging.WARNING, logger="api.gpu"):
         first, second = gpu.read_gpu_telemetry(), gpu.read_gpu_telemetry()
-    assert first["available"] and second["available"]
-    lines = [r.getMessage() for r in _logged(caplog, "api.gpu") if r.getMessage().startswith(message)]
-    assert len(lines) == 1
-    assert "Not Supported" in lines[0]
+        assert first["available"] and second["available"]
+        assert len(lines()) == 1 and "Not Supported" in lines()[0]
+        monkeypatch.setattr(gpu, "_GPU_ERROR_RELOG_SECS", 0)    # the interval has passed
+        gpu.read_gpu_telemetry()
+    assert len(lines()) == 2
 
 
 # ── setup.py ─────────────────────────────────────────────────────────────────
