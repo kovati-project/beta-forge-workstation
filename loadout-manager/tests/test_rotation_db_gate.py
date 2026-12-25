@@ -42,6 +42,10 @@ def _up_at(api, service):
     return next(i for i, c in enumerate(api.exec.calls) if "up" in c and c[-1] == service)
 
 
+def _commands(*services):
+    return " && ".join(_command(s) for s in services)
+
+
 def _by_service(body):
     return {s["service"]: s for s in body["services"]}
 
@@ -137,8 +141,8 @@ def test_the_hint_says_to_recreate_the_redis_first(host):
     services = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))
     for name in ("authentik", "authentik-worker"):
         detail = services[name]["detail"]
-        assert "recreate authentik-redis first and only then " + name in detail
-        assert f"{_command('redis')} && {_command(name)}" in detail
+        assert "recreate authentik-redis first and only then authentik and authentik-worker" in detail
+        assert _commands("redis", "authentik", "authentik-worker") in detail
 
 
 def test_a_failed_redis_recreate_is_still_seen_by_the_next_rotation(host, caplog):
@@ -154,7 +158,7 @@ def test_a_failed_redis_recreate_is_still_seen_by_the_next_rotation(host, caplog
         s = _by_service(body)[name]
         assert s["status"] == "held back"
         assert "authentik-redis, which it depends on, still has another password" in s["detail"]
-        assert f"{_command('redis')} && {_command(name)}" in s["detail"]
+        assert _commands("redis", "authentik", "authentik-worker") in s["detail"]
     new = host.secrets.read_env(host.env_file)["AUTHENTIK_REDIS_PASSWORD"]
     for secret in ("ak-redis-old", new):
         assert secret not in str(body) and secret not in caplog.text

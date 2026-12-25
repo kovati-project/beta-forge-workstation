@@ -359,6 +359,7 @@ async def _still_busy(compose_file: str, service: str, running: str,
 
     first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
              if c in not_recreated or await db_gate.has_old_password(c)]
+    first = await db_gate.with_idle(COMPOSE_DIR, compose_file, first)
     logger.warning("%s not recreated, %s still in progress on it", service, running)
     return {"service": service, "status": HELD_BACK,
             "detail": f"not recreated, {running} was still in progress on it after "

@@ -24,7 +24,7 @@ from typing import AbstractSet, Callable, Dict, List, NamedTuple, Optional, Set,
 import yaml
 
 from . import secrets as secrets_api  # _run, ENV_FILE
-from .envfile import escape_line, read_env, reference_line
+from .envfile import EnvFileError, check_env_values, escape_line, read_env, reference_line
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +32,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_WAIT_TIMEOUT = 180
 DEFAULT_STABLE_INTERVAL = 5
 # The largest values taken; databases.sh has the same. The wait holds the stack
-# lock, so it must end: an hour covers a long crash recovery, and an interval is one
-# pause between two looks, for which 5 minutes is already far more than needed.
+# lock, so it must end: an hour covers a long crash recovery, and the interval is how
+# long a start time has to hold, for which 5 minutes is already far more than needed.
 MAX_WAIT_TIMEOUT = 3600
 MAX_STABLE_INTERVAL = 300
+# seconds between two looks at what is waited for; databases.sh has the same
+POLL_INTERVAL = 2
 # seconds of waiting between two "still waiting" progress lines
 PROGRESS_INTERVAL = 15
 
@@ -72,14 +74,19 @@ def is_database(compose_file: str, service: str) -> bool:
     return (compose_file, service) in REPORT_ONLY.values()
 
 
-def dependencies(compose_dir: Path, compose_file: str, service: str) -> List[str]:
-    """The containers of the databases and Redis that ``service`` depends on,
-    directly or through another service. [] for a file that cannot be read."""
+def _services(compose_dir: Path, compose_file: str) -> Dict:
+    """The services of a compose file; {} for one that cannot be read."""
     try:
         doc = yaml.safe_load((Path(compose_dir) / compose_file).read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
-        return []
-    services = doc.get("services") or {}
+        return {}
+    return doc.get("services") or {}
+
+
+def dependencies(compose_dir: Path, compose_file: str, service: str) -> List[str]:
+    """The containers of the databases and Redis that ``service`` depends on,
+    directly or through another service. [] for a file that cannot be read."""
+    services = _services(compose_dir, compose_file)
     seen, todo, found = set(), [service], []
     while todo:
         # depends_on is a mapping or a list; iterating either gives the names
@@ -110,49 +117,65 @@ def _seconds(name: str, default: int, minimum: int, maximum: int) -> int:
     return value
 
 
-async def wait_healthy(container: str, report: Optional[Callable[[str], None]] = None) -> bool:
-    """wait_db_healthy of databases.sh. A container without a healthcheck has to be
-    running, not restarting and have kept one start time for DB_STABLE_INTERVAL
-    seconds (for DB_WAIT_TIMEOUT when that is shorter). Gives up after
-    DB_WAIT_TIMEOUT seconds of pauses, none of which passes that deadline; at once
-    for one that is absent, unreadable or not running. ``report`` gets a progress
-    line before the first pause and then every PROGRESS_INTERVAL seconds or so;
-    nothing when no pause is needed, so a healthy healthcheck is silent, while a
-    container without one gets the first line, as it takes two looks."""
+async def wait_healthy(containers: List[str],
+                       report: Optional[Callable[[str], None]] = None) -> List[bool]:
+    """wait_db_healthy of databases.sh: whether each of ``containers`` got healthy.
+    All are looked at in turn, every POLL_INTERVAL seconds, against one deadline of
+    DB_WAIT_TIMEOUT seconds of pauses, none of which passes it. A container without
+    a healthcheck has to be running, not restarting and have kept one start time for
+    DB_STABLE_INTERVAL seconds (for DB_WAIT_TIMEOUT when that is shorter); how long
+    the interval is does not change how often it is looked at. One that is absent,
+    unreadable or not running is given up at once.
+
+    ``report`` gets one progress line naming all that are still waited for: before
+    the first pause, then every PROGRESS_INTERVAL seconds or so, and when one of
+    them is waited for no longer. Nothing when no pause is needed, so a healthy
+    healthcheck is silent, while a container without one gets the first line, as it
+    takes two looks."""
+    if not containers:
+        return []
     limit = _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT)
-    gap = _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL, 1, MAX_STABLE_INTERVAL)
-    # since: when the start time ``seen`` was first looked at
-    waited, seen, since, next_line = 0, None, 0, 0
+    need = min(limit, _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL,
+                               1, MAX_STABLE_INTERVAL))
+    waited, next_line, reported = 0, 0, []
+    pending, healthy = list(containers), set()
+    # container -> (its start time, when that was first looked at)
+    seen: Dict[str, Tuple[str, int]] = {}
     while True:
-        rc, out = await secrets_api._run(["docker", "inspect", "--format", _STATE_FORMAT, container])
-        fields = out.split()
-        if rc != 0 or len(fields) != 4:
-            return False
-        health, running, restarting, started = fields
-        # a stopped container keeps the health it had, so this is checked first
-        if running != "true":
-            return False
-        if health == "healthy":
-            return True
-        pause = 2
-        if health == "none":
-            pause = gap
-            if restarting != "false":
-                seen = None
-            elif started != seen:
-                seen, since = started, waited
-            elif waited - since >= min(gap, limit):
-                return True
-            else:
-                pause = since + gap - waited
-        if waited >= limit:
-            return False
-        if report is not None and waited >= next_line:
-            report(f"Still waiting for {container} to be healthy ({waited} s of up to {limit} s)…"
-                   if waited else f"Waiting for {container} to be healthy (up to {limit} s)…")
-            next_line = waited + PROGRESS_INTERVAL
-        # never past the deadline, and short enough for the next progress line
-        pause = min(pause, PROGRESS_INTERVAL, limit - waited)
+        looks = await asyncio.gather(*(
+            secrets_api._run(["docker", "inspect", "--format", _STATE_FORMAT, c])
+            for c in pending))
+        still = []
+        for container, (rc, out) in zip(pending, looks):
+            fields = out.split()
+            if rc != 0 or len(fields) != 4:
+                continue
+            health, running, restarting, started = fields
+            # a stopped container keeps the health it had, so this is checked first
+            if running != "true":
+                continue
+            if health == "healthy":
+                healthy.add(container)
+                continue
+            if health == "none":
+                if restarting != "false":
+                    seen.pop(container, None)
+                elif container not in seen or seen[container][0] != started:
+                    seen[container] = (started, waited)
+                elif waited - seen[container][1] >= need:
+                    healthy.add(container)
+                    continue
+            still.append(container)
+        pending = still
+        if not pending or waited >= limit:
+            return [c in healthy for c in containers]
+        if report is not None and (waited >= next_line or pending != reported):
+            report(" ".join(
+                f"Still waiting for {c} to be healthy ({waited} s of up to {limit} s)…"
+                if waited else f"Waiting for {c} to be healthy (up to {limit} s)…"
+                for c in pending))
+            next_line, reported = waited + PROGRESS_INTERVAL, pending
+        pause = min(POLL_INTERVAL, limit - waited)
         await _sleep(pause)
         waited += pause
 
@@ -161,17 +184,21 @@ async def has_old_password(container: str) -> bool:
     """True when the Redis ``container`` was created with another password than
     docker/.env has now, say after a recreate that failed in an earlier operation.
     False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
-    or a value in docker/.env that only compose can resolve). The output of the
-    inspect holds the password: it is never logged."""
+    or a value in docker/.env that only compose can resolve or that read_env() does
+    not return in full). The output of the inspect holds the password: it is never
+    logged."""
     key = REDIS_PASSWORD_KEYS.get(container)
     if key is None:
         return False
     env_file = secrets_api.ENV_FILE
     try:
+        # A later `KEY: value`, say, which compose takes and read_env() does not:
+        # comparing the older value would report a Redis that has the right one.
+        check_env_values(env_file, [key])
         want = read_env(env_file).get(key)
         if not want or reference_line(env_file, key) or escape_line(env_file, key):
             return False
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, EnvFileError):
         return False
     rc, out = await secrets_api._run(
         ["docker", "inspect", "--format", "{{json .Config.Env}}", container])
@@ -184,30 +211,38 @@ async def has_old_password(container: str) -> bool:
     return "REDISCLI_AUTH" in env and env["REDISCLI_AUTH"] != want
 
 
-async def _wait_all(containers: List[str],
-                    report: Optional[Callable[[str], None]]) -> List[bool]:
-    """wait_healthy of every container at once. Each progress line ``report`` gets
-    names every wait still going on: a page that shows only the latest line would
-    otherwise lose all but one of two that are reported at the same moment."""
-    if report is None:
-        return await asyncio.gather(*(wait_healthy(c) for c in containers))
-    lines: Dict[str, str] = {}     # container -> its last line, while it is waited for
+def _password_consumers(compose_dir: Path, compose_file: str, redis: str) -> List[str]:
+    """The services given the password of the Redis container ``redis``, in the order
+    of the compose file (a server before its workers). Each keeps the one it was
+    created with, so a new password reaches it only when it is recreated."""
+    key = REDIS_PASSWORD_KEYS.get(redis)
+    if key is None:
+        return []
+    reference = re.compile(rf"\$\{{?{key}\b")
+    return [name for name, definition in _services(compose_dir, compose_file).items()
+            if container_of(compose_dir, compose_file, name) != redis
+            and reference.search(str(definition))]
 
-    def tell() -> None:
-        if lines:
-            report(" ".join(lines[c] for c in containers if c in lines))
 
-    async def one(container: str) -> bool:
-        def note(line: str) -> None:
-            lines[container] = line
-            tell()
+class RedisFirst(List[str]):
+    """The Redis containers to recreate before a service. ``idle``: the services given
+    their passwords that have no running container, which how_to_recreate leaves out."""
+    idle: AbstractSet[str] = frozenset()
 
-        healthy = await wait_healthy(container, note)
-        if lines.pop(container, None) is not None:
-            tell()
-        return healthy
 
-    return await asyncio.gather(*(one(c) for c in containers))
+async def with_idle(compose_dir: Path, compose_file: str, first: List[str]) -> RedisFirst:
+    """``first`` as a RedisFirst, with ``idle`` looked up."""
+    result = RedisFirst(first)
+    idle = set()
+    for redis in first:
+        for service in _password_consumers(compose_dir, compose_file, redis):
+            rc, out = await secrets_api._run(
+                ["docker", "inspect", "--format", _STATE_FORMAT,
+                 container_of(compose_dir, compose_file, service)])
+            if rc != 0 or out.split()[1:2] == ["false"]:
+                idle.add(service)
+    result.idle = idle
+    return result
 
 
 class Held(NamedTuple):
@@ -233,7 +268,7 @@ async def held_back(compose_dir: Path, compose_file: str, service: str,
                     not_recreated: AbstractSet[str] = frozenset()) -> Optional[Held]:
     """None when ``service`` may be applied. Else it must not be: a database or
     Redis it depends on did not get healthy, or a Redis still has another password
-    than docker/.env. ``report``: see wait_healthy and _wait_all.
+    than docker/.env. ``report``: see wait_healthy.
 
     For an operation on several services: ``unhealthy`` collects what did not get
     healthy, so it is not waited for again, and ``not_recreated`` are the
@@ -241,7 +276,7 @@ async def held_back(compose_dir: Path, compose_file: str, service: str,
     containers = dependencies(compose_dir, compose_file, service)
     unhealthy = set() if unhealthy is None else unhealthy
     check = [c for c in containers if c not in unhealthy and c not in not_recreated]
-    healthy = await _wait_all(check, report)
+    healthy = await wait_healthy(check, report)
     unhealthy.update(c for c, ok in zip(check, healthy) if not ok)
     # The passwords after the waits: what is compared is what the `up` will meet.
     reasons, first, blocked = [], [], []
@@ -259,15 +294,19 @@ async def held_back(compose_dir: Path, compose_file: str, service: str,
         first.append(c)
     if blocked:
         reasons.append(why_held(blocked))
-    return Held(", and ".join(reasons), first, blocked) if reasons else None
+    if not reasons:
+        return None
+    return Held(", and ".join(reasons), await with_idle(compose_dir, compose_file, first), blocked)
 
 
 def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: List[str],
                     then: Optional[str] = None) -> str:
     """What the operator does about a held back ``service``; ``first`` are the Redis
     containers that must be recreated before it (else it would get a password
-    its Redis does not have). ``then`` is what to do after those, when that is not
-    to recreate the service itself."""
+    its Redis does not have). Every other service given such a password is named
+    too, as it still has the old one; those without a running container are not
+    (RedisFirst.idle). ``then`` is what to do after those, when that is not to
+    recreate the service itself."""
     from . import stack  # stack imports this module
 
     before = [s for f, s in sorted(WAIT_ONLY)
@@ -275,9 +314,23 @@ def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: L
     if not before:
         return (f"recreate it (Operations > Restart, or on the host: "
                 f"{stack.recreate_command(compose_file, service)})")
-    order = before if then else [*before, service]
+    idle = getattr(first, "idle", frozenset())
+    after = [s for redis in first for s in _password_consumers(compose_dir, compose_file, redis)
+             if s == service or s not in idle]
+    if then:
+        after = [s for s in after if s != service]
+    elif service not in after:      # it only depends on one that has the password
+        after.append(service)
+    order = [*before, *after]
     commands = " && ".join(stack.recreate_command(compose_file, s) for s in order)
-    return (f"recreate {' and '.join(first)} first and only then {then or service} (Operations > "
+    named = " and ".join([", ".join(after[:-1]), after[-1]] if len(after) > 1 else after)
+    if not then:
+        steps = f"first and only then {named}"
+    elif after:
+        steps = f"first, then {named}, and only then {then}"
+    else:
+        steps = f"first and only then {then}"
+    return (f"recreate {' and '.join(first)} {steps} (Operations > "
             f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
 
 
@@ -290,8 +343,5 @@ def why_held(containers: List[str]) -> str:
 
 def container_of(compose_dir: Path, compose_file: str, service: str) -> str:
     """The container name of ``service``, as dependencies() names it."""
-    try:
-        doc = yaml.safe_load((Path(compose_dir) / compose_file).read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        return service
-    return ((doc.get("services") or {}).get(service) or {}).get("container_name") or service
+    definition = _services(compose_dir, compose_file).get(service) or {}
+    return definition.get("container_name") or service
