@@ -1,5 +1,5 @@
-# Direct dependencies of loadout-manager. requirements.txt is the lock generated
-# from this file (command at its top); edit here, then regenerate it.
+# Direct dependencies of loadout-manager. requirements.txt is the hashed lock
+# generated from this file by ./lock.sh; edit here, then run ./lock.sh (#374).
 fastapi>=0.111
 uvicorn[standard]>=0.30.0
 pyyaml>=6.0.1

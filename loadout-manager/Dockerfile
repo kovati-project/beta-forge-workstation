@@ -18,10 +18,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -f docker
 
-# Install Python dependencies: requirements.txt is a lock with exact pins,
-# generated from requirements.in (#361)
+# Install Python dependencies: requirements.txt is a lock with exact pins and the
+# sha256 of every file, generated from requirements.in by lock.sh (#361, #374).
+# --require-hashes refuses any file whose hash is not in the lock.
 COPY requirements.txt .
-RUN pip install -q --no-cache-dir -r requirements.txt
+RUN pip install -q --no-cache-dir --require-hashes -r requirements.txt
 
 # Copy application
 COPY main.py config.py profiles.yaml ./
