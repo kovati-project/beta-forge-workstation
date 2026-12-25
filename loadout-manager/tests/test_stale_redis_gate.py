@@ -53,7 +53,20 @@ def _command(service, compose_file="compose.auth.yml"):
 
 
 def _commands(*services, compose_file="compose.auth.yml"):
-    return " && ".join(_command(s, compose_file) for s in services)
+    """The one command line a hint ends with when every step is known."""
+    return "`" + " && ".join(_command(s, compose_file) for s in services) + "`"
+
+
+def _status(api, container, answer):
+    """`docker container inspect` of its status; None for no such container, else a
+    status or (exit code, message) of a failed inspect."""
+    def rule(argv):
+        if argv[:3] == ["docker", "container", "inspect"] and "State.Status" in argv[-2] \
+                and argv[-1] == container:
+            if answer is None:
+                return 1, ["Error: No such container"]
+            return (0, [answer]) if isinstance(answer, str) else (answer[0], [answer[1]])
+    api.exec.rules.append(rule)
 
 
 AUTH_USERS = ("authentik", "authentik-worker")
@@ -104,31 +117,34 @@ def test_restart_of_a_consumer_of_a_stale_redis_is_refused(
     message = _refused(_restart(restarting, service))
     assert f"{service} was not recreated, because {redis}, {STALE}" in message
     named = f"{', '.join(users[:-1])} and {users[-1]}"
-    assert f"recreate {redis} first and only then {named} (" in message
-    order = (redis_service, *users)
-    assert f"in this order: {', '.join(order)}; or on the host: " in message
-    assert f"{_commands(*order, compose_file=compose_file)})" in message
+    assert (f"recreate {redis} first and only then {named} on the host, in this order "
+            f"(a stopped service stays stopped): ") in message
+    assert message.endswith(_commands(redis_service, *users, compose_file=compose_file))
+    assert "Operations" not in message
     assert _ups(restarting.exec) == []
     _no_password(restarting, caplog, message)
 
 
-@pytest.mark.parametrize("answer", [STOPPED, None], ids=["stopped", "no container"])
-def test_the_hint_leaves_out_what_is_not_running(restarting, answer):
-    """A command for it would start or create it."""
-    _says(restarting.exec, "dify-beat", answer)
-    _says(restarting.exec, "dify-plugin-daemon", answer)
+def test_the_hint_leaves_out_what_has_no_container(restarting):
+    """A command for it would create it."""
+    _status(restarting, "dify-beat", None)
+    _status(restarting, "dify-plugin-daemon", None)
     _redis_has(restarting, OLD_PASSWORD, "dify-redis")
     message = _refused(_restart(restarting, "dify-api"))
-    assert "first and only then dify-api and dify-worker (" in message
+    assert "first and only then dify-api and dify-worker on the host" in message
     assert "dify-beat" not in message and "dify-plugin-daemon" not in message
 
 
 def test_the_hint_names_the_service_asked_for_even_when_it_is_stopped(restarting):
-    _says(restarting.exec, "authentik", STOPPED)
+    """And does not start it."""
+    _status(restarting, "authentik", "exited")
     restarting.host.add("authentik", "exited")
     _redis_has(restarting, OLD_PASSWORD)
     message = _refused(_restart(restarting, "authentik"))
-    assert f"{_commands('redis', 'authentik', 'authentik-worker')})" in message
+    no_start = ("docker compose --env-file docker/.env -f docker/compose.auth.yml "
+                "up --no-start --no-deps --force-recreate authentik")
+    assert message.endswith(
+        f"`{_command('redis')} && {no_start} && {_command('authentik-worker')}`")
 
 
 # (what follows `DIFY_REDIS_PASSWORD=<old>` in docker/.env, what compose reads)
@@ -167,16 +183,12 @@ def test_the_password_compose_reads_is_the_one_compared(restarting, caplog, env,
     (124, "timed out after 600s; the docker operation may still complete"),
 ], ids=["daemon error", "timeout"])
 def test_the_hint_keeps_a_service_that_could_not_be_checked(restarting, failure):
-    rc, line = failure
-    restarting.exec.rules.append(
-        lambda a: (rc, [line]) if a[:2] == ["docker", "inspect"] and a[-1] == "dify-beat"
-        else None)
+    _status(restarting, "dify-beat", failure)
     _redis_has(restarting, OLD_PASSWORD, "dify-redis")
     message = _refused(_restart(restarting, "dify-api"))
-    assert "dify-api, dify-worker, dify-beat and dify-plugin-daemon (" in message
+    assert "dify-api, dify-worker, dify-beat and dify-plugin-daemon on the host" in message
+    assert "(dify-beat could not be checked: run `" in message
     assert message.count("could not be checked") == 1
-    assert "--no-deps dify-plugin-daemon) (dify-beat could not be checked; " \
-        "leave it out if you stopped it)" in message
 
 
 def test_the_hint_has_no_note_when_every_service_was_checked(restarting):
@@ -184,13 +196,13 @@ def test_the_hint_has_no_note_when_every_service_was_checked(restarting):
     assert "could not be checked" not in _refused(_restart(restarting, "dify-api"))
 
 
-def test_the_service_asked_for_gets_no_note(restarting):
-    """The user is applying it, so there is nothing to leave out."""
-    restarting.exec.rules.append(
-        lambda a: (1, ["timed out"]) if a[:2] == ["docker", "inspect"] and a[-1] == "dify-api"
-        else None)
+def test_the_service_asked_for_gets_both_commands_when_it_cannot_be_checked(restarting):
+    """As any other: its `up -d` alone would start it if it had been stopped."""
+    _status(restarting, "dify-api", (1, "timed out"))
     _redis_has(restarting, OLD_PASSWORD, "dify-redis")
-    assert "could not be checked" not in _refused(_restart(restarting, "dify-api"))
+    message = _refused(_restart(restarting, "dify-api"))
+    assert "(dify-api could not be checked: run `" in message
+    assert message.count("could not be checked") == 1
 
 
 def test_following_the_hint_works(restarting):
@@ -310,9 +322,8 @@ def test_rollback_with_a_stale_redis_changes_nothing(stack, caplog):
     message = _refused(stack.client.post("/api/stack/rollback/authentik"))
     assert f"authentik was not rolled back, because authentik-redis, {STALE}" in message
     assert ("recreate authentik-redis first, then authentik-worker, and only then "
-            "roll back again") in message
-    assert (f"in this order: redis, authentik-worker; or on the host: "
-            f"{_commands('redis', 'authentik-worker')})") in message
+            "roll back again; on the host, in this order") in message
+    assert message.endswith(_commands("redis", "authentik-worker"))
     assert _ups(stack.exec) == []
     assert not [c for c in stack.exec.calls if c[:2] == ["docker", "tag"]]
     _no_password(stack, caplog, message)
@@ -322,7 +333,7 @@ def test_rollback_with_a_stale_redis_changes_nothing(stack, caplog):
 
 def test_first_start_with_a_stale_redis_is_refused(never_created, caplog):
     never_created.env_file.write_text(ENV)
-    _says(never_created.exec, "authentik-worker", None)     # never created either
+    _status(never_created, "authentik-worker", None)     # never created either
     _redis_has(never_created, OLD_PASSWORD)
     message = _refused(never_created.client.post("/api/services/authentik/start"))
     assert f"Cannot start authentik, because authentik-redis, {STALE}" in message

@@ -258,6 +258,6 @@ Open WebUI → Settings → Images
 
 ## Notes
 - FLUX.1-dev requires ~24GB VRAM — it fills GPU0 completely. Use this when LLM inference is idle, or switch to SDXL for simultaneous operation
-- ComfyUI workflows are JSON files — version-control your production workflows in the repository under `configs/comfyui-workflows/`
+- ComfyUI workflows are JSON files — keep your production workflows under version control
 - InvokeAI and ComfyUI should not run simultaneously on GPU0 — the loadout manager handles this in Phase 06
 - Real-ESRGAN can run on CPU for low-volume use; move to GPU only if upscaling becomes a bottleneck

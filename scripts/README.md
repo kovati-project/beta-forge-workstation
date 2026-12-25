@@ -1,6 +1,6 @@
 # Scripts
 
-All scripts run on the workstation from the repo checkout, except `sync-and-deploy.ps1` (repo root) and `test-coding-agent.ps1`, which run on a Windows machine.
+All scripts run on the workstation from the repo checkout, except two that run on a Windows machine: `sync-and-deploy.ps1` (repo root) and `test-coding-agent.ps1`.
 
 ## Deployment model
 
@@ -69,6 +69,7 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
 | `convert-fp8-block.sh` | workstation | convert a BF16 model to block FP8 that loads on the A5500s (CPU only); see [docs/runbooks/fp8-block-conversion.md](../docs/runbooks/fp8-block-conversion.md) |
+| `convert-fp8-block.py` | workstation (in the vLLM image) | the converter `convert-fp8-block.sh` runs: quantizes the tensors that a working FP8 reference checkpoint quantizes and copies the rest unchanged |
 | `stage-hf-upload.sh` | workstation | build a Hugging Face upload folder for a converted model (hard links, card, license); see the same runbook |
 
 ### deploy-all.sh flags
@@ -101,6 +102,12 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | 13 — Security Hardening | `deploy-phase13.sh` | `validate-phase13.sh` |
 | 14 — Operations Runbook | `setup-systemd-service.sh` *(sudo)* | — |
 
+Phase 02 comes before these and `deploy-all.sh` does not run it:
+
+| Phase | Deploy | Validate |
+| ----- | ------ | -------- |
+| 02 — Host OS & Driver Baseline | `deploy-phase02.sh`, reboot when it says so, then `deploy-phase02.sh --post-reboot`: packages, NVIDIA driver, CUDA, Docker with the NVIDIA toolkit, NCCL, storage layout | — |
+
 ### Phase setup scripts
 
 | Script | Purpose |
@@ -108,6 +115,13 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | `setup-storage-phase04.sh` | Create `/data/` subdirs for ComfyUI models; run by `deploy-phase04.sh` when they are missing |
 | `setup-storage-phase07.sh` | Create `/data/` subdirs for datasets, checkpoints and notebooks; run by `deploy-phase07.sh` |
 | `setup-phase08.sh` | Pre-deploy setup for n8n and MCP servers; no deploy script runs it, run it by hand before `deploy-phase08.sh` |
+
+### Run by hand
+
+| Script | Purpose |
+| ------ | ------- |
+| `pull-voice-models.sh` | Optional, before phase 12: download the Whisper model and Piper voices ahead of first use (names from `docker/.env`; uses sudo) |
+| `migrate-network.sh` | Move containers still on the `docker_default` network to `ai-workstation`; `--check` only reports |
 
 ---
 
@@ -122,9 +136,11 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first; keeps the open / proprietary kernel module flavour unless `--open` / `--proprietary`, `--dry-run` prints the package), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
+| `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch is running |
+| `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` to MinIO |
-| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password |
+| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password. Exits 1 on an unfinished write of `docker/.env` (a `docker/.env.bak-write-*` that differs from it), as it does for a vLLM container that would be recreated, a project mismatch or a rejected password that a service uses; 2 on usage errors, an env file it cannot read or a missing docker |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
 | `release.sh` | Release helper: `check`, `bump X.Y.Z`, `notes`, `tag`; local only, see `docs/releasing.md` |

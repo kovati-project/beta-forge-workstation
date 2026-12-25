@@ -56,7 +56,8 @@ It creates `/data/datasets/images/{raw,tagged,rejected}`, `/data/datasets/text/{
 # Put the originals in /data/datasets/images/raw/ (the Kohya container sees /dataset/raw)
 
 # Tag images using WD14 tagger via Kohya UI:
-# 1. Activate the loadout: curl -X POST http://localhost:8800/activate/training-lora-image
+# 1. Stop the active loadout, wait for the stop to finish, then activate:
+#    curl -X POST http://localhost:8800/activate/training-lora-image
 # 2. Open https://kohya.ai.local (or http://localhost:7860 on the workstation)
 # 3. Tools → WD14 Captioning
 # 4. Point at /dataset/raw
@@ -105,7 +106,7 @@ log_with = "tensorboard"
 logging_dir = "/output/checkpoints/logs"
 ```
 
-The `kohya` container does not mount `/data/configs` or the repository. To load a TOML in its UI, copy it under a mounted directory, for example `/data/datasets/images/` (seen as `/dataset/`).
+The `kohya` container does not mount `/data/configs` or the repository's `configs/`, and nothing in the repository shows its UI loading this file. Use it as a list of values to enter in the UI.
 
 ---
 
@@ -118,6 +119,8 @@ The config is [`configs/axolotl/qlora_4gpu.yml`](../../configs/axolotl/qlora_4gp
 ### Run Training
 
 Activating the loadout starts the `axolotl` service, and the service starts training at once (`torchrun ... /workspace/configs/${AXOLOTL_CONFIG:-qlora_4gpu.yml}`). Prepare the dataset and config first; set `AXOLOTL_CONFIG` in `docker/.env` to use another file from `configs/axolotl/`.
+
+The manager refuses (409) a loadout that is incompatible with the active one, so stop that first and wait for the stop to finish ([deployment guide](../deployment/phase07-training-pipeline.md#activate-the-loadout-starts-training)).
 
 ```bash
 curl -X POST http://localhost:8800/activate/training-lora-text

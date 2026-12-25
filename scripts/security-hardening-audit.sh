@@ -8,6 +8,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value: docker/.env values
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
 cd "$REPO_ROOT"
 
@@ -165,14 +167,52 @@ echo ""
 echo "Network Segmentation:"
 echo ""
 
-# Check if networks exist
-for net in ai-inference ai-training ai-storage ai-monitoring ai-agents ai-auth; do
-    if docker network ls | grep -q "$net"; then
-        check_pass "Network '$net' exists"
-    else
-        check_warn "Network '$net' not found"
-    fi
-done
+if ! NET_NAMES=$(docker network ls --format '{{.Name}}' 2>/dev/null); then
+    check_warn "Docker networks not checked: cannot query docker"
+else
+    for net in "${PHASE13_NETWORKS[@]}"; do
+        if network_listed "$net" "$NET_NAMES"; then
+            check_pass "Network '$net' exists"
+        else
+            check_warn "Network '$net' not found"
+        fi
+    done
+
+    # Isolation: the database networks must have no route outside.
+    ISOLATED=()
+    for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
+        # A missing one is already reported above.
+        if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
+    done
+    DIFY_FOUND=()
+    DIFY_ABSENT=()
+    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
+        if ! names=$(dify_network_names "$key"); then
+            check_warn "Network '$key' not checked: cannot query docker"
+        elif [ -z "$names" ]; then
+            DIFY_ABSENT+=("$key")
+        else
+            DIFY_FOUND+=("$key")
+            while IFS= read -r net; do ISOLATED+=("$net"); done <<< "$names"
+        fi
+    done
+    # Neither network: no Dify. One without the other: Dify is only partly there.
+    for key in "${DIFY_ABSENT[@]}"; do
+        if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
+            echo "Network '$key' not present (Dify not deployed): not checked"
+        else
+            check_warn "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
+        fi
+    done
+    for net in "${ISOLATED[@]}"; do
+        case $(network_internal "$net") in
+            true)  check_pass "Network '$net' is internal" ;;
+            false) check_fail "Network '$net' is not internal: its databases have a route outside" ;;
+            *)     check_warn "Network '$net' could not be inspected" ;;
+        esac
+    done
+fi
+check_warn "No per-tier segmentation: the service stacks share ai-workstation (#68)"
 
 echo ""
 
@@ -334,7 +374,7 @@ else
     echo ""
     echo "Top priorities:"
     echo "  1. Remove hardcoded secrets, use Docker secrets or .env"
-    echo "  2. Create and enable network segmentation"
+    echo "  2. Recreate any network reported as not internal (stop its stack, docker network rm, up -d)"
     echo "  3. Enable the firewall with scripts/setup-ufw.sh (docs/runbooks/ufw-setup.md)"
     echo "  4. Audit and drop unnecessary Linux capabilities"
 fi

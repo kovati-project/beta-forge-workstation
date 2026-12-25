@@ -1,6 +1,6 @@
 # Phase 14 — Operations Runbook: Troubleshooting Guide
 
-[← Security Hardening](../steps/13-security-hardening.md) | [↑ Project Plan](../PROJECT_PLAN.md)
+[← Security Hardening](../plan/steps/13-security-hardening.md) | [↑ Project Plan](../plan/PROJECT_PLAN.md)
 
 ---
 
@@ -169,6 +169,21 @@ GRANT CREATE ON DATABASE langfuse TO langfuse;
 
 To replace the passwords themselves (not just re-align them), use
 [rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
+
+### An App Has No Owner, or the API Needs No Key
+
+`healthcheck.sh` and `predeploy-check.sh` warn about this. The first person to open such an app
+becomes its owner, so do these at once:
+
+| Reported | Fix |
+|---|---|
+| n8n | Open `https://ai.local/n8n/` and create the owner account |
+| Open WebUI | Open `https://webui.ai.local` and create the admin account, or run `bash scripts/init-secrets.sh --ensure-webui-admin` and recreate `open-webui` |
+| Dify | Open `https://dify.ai.local/install` and create the admin account |
+| Loadout Manager API | [Create the first key](security-api-access.md#first-key-and-lockout-safety), store it, then set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. No restart is needed |
+
+**"cannot tell":** the app answered with something else, for example while it starts. Run the check
+again after a minute. If it stays, open the app and look: an update may have changed its answer.
 
 ---
 
@@ -527,10 +542,10 @@ docker network ls
 docker inspect <container> | grep -A 5 '"Networks"'
 
 # Test connectivity from another container
-docker run --net ai-inference --rm alpine ping <service-name>
+docker run --net ai-workstation --rm alpine ping <service-name>
 
 # Check DNS resolution
-docker run --net ai-inference --rm alpine nslookup <service-name>
+docker run --net ai-workstation --rm alpine nslookup <service-name>
 ```
 
 **Fixes:**
@@ -538,14 +553,20 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 1. **Service not on correct network**
    ```bash
    # Check docker-compose file has correct networks:
-   grep "networks:" docker/compose.*.yml
+   grep -A 3 "networks:" docker/compose.*.yml
 
-   # If missing, add to service:
-   services:
-     my-service:
-       networks:
-         - ai-inference
-         - ai-storage
+   # The shared network is the external `ai-workstation`. Most compose files
+   # make it their default network:
+   networks:
+     default:
+       name: ai-workstation
+       external: true
+
+   # Caddy and loadout-manager name it in their own `networks:` list instead
+   # (a service with such a list is only on what it names). Not every service is
+   # on it: nothing in compose.auth.yml is (to reach the Authentik database or
+   # Redis, use `--net ai-auth-backend`), and some others are kept off on
+   # purpose, such as the Dify database and Redis.
    ```
 
 2. **Ports not exposed correctly**

@@ -455,14 +455,15 @@ ai-workstation-project/
 │       ├── metrics.py
 │       ├── storage.py
 │       ├── training.py
-│       └── settings.py
+│       └── secrets.py
 ├── ui/                          # New: React frontend
 │   ├── src/
 │   │   ├── main.jsx
 │   │   ├── App.jsx
 │   │   ├── tokens.css           # CSS custom property tokens
 │   │   ├── components/
-│   │   │   ├── Shell.jsx        # Sidebar + topbar layout
+│   │   │   └── Shell.jsx        # Sidebar + topbar layout
+│   │   ├── pages/
 │   │   │   ├── Dashboard.jsx
 │   │   │   ├── Loadout.jsx
 │   │   │   ├── Tools.jsx
@@ -475,8 +476,7 @@ ai-workstation-project/
 │   │   └── hooks/
 │   │       ├── useGpuStatus.js
 │   │       ├── useServices.js
-│   │       └── useTrainingLog.js
-│   ├── public/
+│   │       └── useTraining.js
 │   └── vite.config.js
 ├── docker/
 │   ├── compose.inference.yml
@@ -495,7 +495,7 @@ ai-workstation-project/
 │   └── update-system.sh
 └── configs/
     ├── prometheus/prometheus.yml
-    └── caddy/Caddyfile
+    └── caddy/Caddyfile.security
 ```
 
 ---
