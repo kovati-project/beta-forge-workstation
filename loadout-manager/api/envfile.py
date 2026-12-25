@@ -1,9 +1,14 @@
-"""Read and update docker/.env without disturbing anything else in it."""
+"""Read and update docker/.env without disturbing anything else in it.
+
+Which lines are assignments follows scripts/lib/env-file.sh, the reader of the
+host scripts: a UTF-8 BOM at the start of the file is not part of the first
+name, and a line inside a quoted value over several lines is not an assignment.
+"""
 
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
@@ -31,25 +36,113 @@ def _value(raw: str) -> str:
     return raw.replace("$$", "$")
 
 
+_BOM = "\ufeff"
+_WS = r"[ \t\r\f\v]"
+# the start of an assignment, up to its value. `KEY: value` is one to compose too.
+_ASSIGN = re.compile(rf"{_WS}*(?:export{_WS}+)?([A-Za-z_][A-Za-z0-9_.-]*){_WS}*[=:]{_WS}*")
+# the rest of a quoted value: up to the first quote no backslash escapes
+_CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}") for q in "\"'"}
+# what compose accepts after a closing quote: nothing, a comment or the next
+# statement (NAME, NAME=..., NAME: ...). It rejects the file for anything else.
+_AFTER_QUOTE = re.compile(
+    rf"{_WS}*(?:#.*|(?:export{_WS}+)?[\w.\[\]-]+{_WS}*(?:[=:].*)?)?")
+_EXPORT = re.compile(rf"^export{_WS}+")
+
+
+class _Entry(NamedTuple):
+    first: int                  # index of the line it starts on
+    last: int                   # and ends on: later only for a multi-line quoted value
+    names: Tuple[str, ...]      # the names it assigns; the first one starts the line
+
+
+class _Parsed(NamedTuple):
+    entries: List[_Entry]
+    # why compose rejects the file, if a quote is why: (name, line index its
+    # value opens on) for one never closed; the same plus the index of the
+    # closing line for text compose cannot read after it
+    unterminated: Optional[Tuple[str, int]]
+    junk: Optional[Tuple[str, int, int]]
+
+
+def _entries(lines: List[str]) -> _Parsed:
+    """The lines grouped as compose reads them (_env_file_line in env-file.sh).
+    A quote that is never closed hides nothing."""
+    entries: List[_Entry] = []
+    unterminated = junk = None
+    i = 0
+    while i < len(lines):
+        names, end, rest = [], i, lines[i]
+        while True:
+            assign = _ASSIGN.match(rest)
+            if not assign:
+                break
+            names.append(assign.group(1))
+            rest = rest[assign.end():]
+            quote = rest[:1]
+            if unterminated or quote not in _CLOSING:
+                break
+            opened, rest = end, rest[1:]
+            closing = _CLOSING[quote].match(rest)
+            while not closing and end + 1 < len(lines):
+                end += 1
+                closing = _CLOSING[quote].match(lines[end])
+                rest = lines[end]
+            if not closing:
+                unterminated, end = (names[-1], opened), i
+                break
+            rest = rest[closing.end():]     # compose reads on after a closing quote
+            if not junk and not _AFTER_QUOTE.fullmatch(rest):
+                junk = (names[-1], opened, end)
+        entries.append(_Entry(i, end, tuple(names)))
+        i = end + 1
+    return _Parsed(entries, unterminated, junk)
+
+
+def read_text(path: Path) -> str:
+    """The file as it is on disk, line endings and BOM included."""
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
 def read_env(path: Path) -> Dict[str, str]:
     """KEY=value pairs from a .env file, as compose reads them (the last line
-    for a key wins); {} when it does not exist."""
+    for a key wins); {} when it does not exist.
+
+    As in env-file.sh, only the first line of a value over several lines is
+    returned (opening quote included), and a second assignment on a line
+    (``A="x" B=y``) is not read, although compose takes it."""
     if not path.exists():
         return {}
     env = {}
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            key = key.strip()
-            if key.startswith("export "):
-                key = key[len("export "):].strip()
-            env[key] = _value(value)
+    lines = read_text(path).removeprefix(_BOM).split("\n")
+    for entry in _entries(lines).entries:
+        pair = _pair(lines[entry.first])
+        if pair:
+            env[pair[0]] = pair[1]
     return env
 
 
+def _pair(line: str) -> Optional[Tuple[str, str]]:
+    """(key, value) of a line that reads as ``KEY=value``, else None."""
+    line = line.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        return None
+    key, value = line.split("=", 1)
+    return _EXPORT.sub("", key.strip()), _value(value)
+
+
+def every_assignment(path: Path) -> List[Tuple[str, str]]:
+    """(key, value) of every line that reads as ``KEY=value``, superseded ones
+    and those inside a quoted value included: more than compose takes, so for
+    redaction only. A forgotten closing quote swallows the lines below it, and
+    compose quotes them when it rejects the file."""
+    if not path.exists():
+        return []
+    lines = read_text(path).removeprefix(_BOM).splitlines()
+    return [pair for pair in map(_pair, lines) if pair]
+
+
 _OPENING = re.compile(r"""[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*(["'])""")
-_CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}") for q in "\"'"}
 
 
 def multiline_values(path: Path) -> List[Tuple[str, str]]:
@@ -57,7 +150,7 @@ def multiline_values(path: Path) -> List[Tuple[str, str]]:
     compose allows and read_env() does not follow. For redaction (#454)."""
     if not path.exists():
         return []
-    lines = path.read_text().splitlines()
+    lines = read_text(path).removeprefix(_BOM).splitlines()
     found, i = [], 0
     while i < len(lines):
         opening = _OPENING.match(lines[i])
@@ -109,29 +202,114 @@ def compose_environment(path: Path) -> Optional[Dict[str, str]]:
     return {key: value for key, value in os.environ.items() if key not in drop}
 
 
+class EnvFileError(ValueError):
+    """docker/.env cannot be updated without damaging it or without effect. The
+    message names keys and line numbers, never a value."""
+
+
+class EnvValueError(EnvFileError):
+    """The same, because of the new value rather than the file."""
+
+
+def _updated(content: str, values: Dict[str, str]) -> str:
+    """``content`` with ``values`` set, for set_env_values."""
+    bom = _BOM if content.startswith(_BOM) else ""
+    body = content[len(bom):]
+    eol = "\r\n" if body[:body.find("\n") + 1].endswith("\r\n") else "\n"
+    lines = body.split("\n")
+    parsed = _entries(lines)
+    if parsed.unterminated:
+        name, at = parsed.unterminated
+        raise EnvFileError(
+            f"docker/.env line {at + 1}: the quoted value of {name} is never closed, so "
+            f"compose rejects the file. Close the quote first; nothing was written.")
+    if parsed.junk:
+        name, opened, at = parsed.junk
+        raise EnvFileError(
+            f"docker/.env line {at + 1}: compose cannot read what follows the closing quote "
+            f"of {name} (value opened on line {opened + 1}), so it rejects the file. Check "
+            f"the quotes; nothing was written.")
+    for key, value in values.items():
+        new = f"{key}={value}"
+        if "\n" in new or "\r" in new or _entries([new]) != ([_Entry(0, 0, (key,))], None, None):
+            raise EnvValueError(
+                f"{key}: the new value would not stay one setting in docker/.env (a line "
+                f"break, an unclosed quote, text after a closing quote or a second assignment). Nothing "
+                f"was written.")
+        # indentation and `export ` are kept: compose reads those lines too
+        assigns = re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
+        entries = _entries(lines).entries
+        targets = [(entry, m) for entry in entries
+                   if entry.names[:1] == (key,) and (m := assigns.match(lines[entry.first]))]
+        if not any(key in entry.names for entry in entries):
+            # likely a forgotten closing quote, not a key that is missing
+            for entry in entries:
+                for at in range(entry.first + 1, entry.last + 1):
+                    if assigns.match(lines[at]):
+                        raise EnvFileError(
+                            f"docker/.env line {at + 1}: {key} appears only inside the "
+                            f"quoted value that starts on line {entry.first + 1}, where "
+                            f"compose does not read it. Check the quotes; nothing was written.")
+        if not targets:
+            body = "\n".join(lines)
+            if body and not body.endswith("\n"):
+                body += "\n" if body.endswith("\r") else eol
+            lines = (body + new + eol).split("\n")
+            continue
+        for entry, _ in targets:
+            if len(entry.names) > 1:
+                raise EnvFileError(
+                    f"docker/.env line {entry.first + 1}: another assignment follows {key} "
+                    f"on the same line, which rewriting it would drop. Put each KEY=value "
+                    f"on its own line; nothing was written.")
+        last = [entry for entry in entries if key in entry.names][-1]
+        if last != targets[-1][0]:
+            raise EnvFileError(
+                f"docker/.env line {last.first + 1}: {key} is also assigned there, after "
+                f"another value or as `KEY: value`, and compose would still take that one. "
+                f"Put it on its own line as KEY=value; nothing was written.")
+        for entry, m in reversed(targets):      # last first: a block shrinks to one line
+            cr = "\r" if lines[entry.last].endswith("\r") else ""
+            lines[entry.first:entry.last + 1] = [m.group(1) + new + cr]
+    return bom + "\n".join(lines)
+
+
+def check_env_values(path: Path, keys: Iterable[str]) -> None:
+    """For a caller that changes something else first and may have to put the
+    old values back: raise EnvFileError if set_env_values would refuse to set
+    ``keys``, or if the file assigns one in a way read_env() does not return
+    in full. Writes nothing."""
+    keys = list(keys)
+    content = read_text(path) if path.exists() else ""
+    _updated(content, {key: "x" for key in keys})
+    entries = _entries(content.removeprefix(_BOM).split("\n")).entries
+    env = read_env(path)
+    for key in keys:
+        assigning = [entry for entry in entries if key in entry.names]
+        if assigning and (key not in env or assigning[-1].last > assigning[-1].first):
+            raise EnvFileError(
+                f"docker/.env line {assigning[-1].first + 1}: the current value of {key} "
+                f"cannot be read back (it follows another value, is written as `KEY: value` "
+                f"or runs over several lines). Put it on one line as KEY=value.")
+
+
 def set_env_values(path: Path, values: Dict[str, str]) -> None:
     """Replace or append ``values`` in one pass; every other line (comments,
-    ordering, unrelated keys) is kept byte-for-byte. A key written on several
-    lines is replaced on each of them: compose takes the last one, so changing
-    only the first would change nothing (#408).
+    ordering, unrelated keys, line endings, a BOM) is kept byte-for-byte. A key
+    written on several lines is replaced on each of them: compose takes the last
+    one, so changing only the first would change nothing (#408). A value over
+    several lines is replaced as a whole. Raises EnvFileError, having written
+    nothing, where rewriting would damage the file or have no effect.
 
     Writes in place rather than via temp-file + rename: in the container
     docker/.env is a single-file bind mount, and a rename would replace the
     inode and detach it from the host file.
     """
     existed = path.exists()
-    original = path.read_text() if existed else ""
-    content = original
-    for key, value in values.items():
-        # indentation and `export ` are kept: compose reads those lines too
-        pattern = re.compile(rf"^([ \t]*(?:export[ \t]+)?){re.escape(key)}[ \t]*=.*$", re.MULTILINE)
-        line = f"{key}={value}"
-        if pattern.search(content):
-            content = pattern.sub(lambda m: m.group(1) + line, content)
-        else:
-            content = (content.rstrip("\n") + "\n" if content else "") + line + "\n"
+    original = read_text(path) if existed else ""
+    content = _updated(original, values)
     try:
-        with open(path, "r+" if existed else "w") as f:
+        with open(path, "r+" if existed else "w", encoding="utf-8", newline="") as f:
             f.seek(0)
             f.write(content)
             f.truncate()
@@ -144,17 +322,17 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
 
 
 def restore(path: Path, content: str) -> bool:
-    """Put ``content`` back into an existing file, in place. True when the file
-    now holds it. Never raises."""
+    """Put ``content`` (as read_text returns it) back into an existing file, in
+    place. True when the file now holds it. Never raises."""
     try:
-        if path.read_text() != content:
-            with open(path, "r+") as f:
+        if read_text(path) != content:
+            with open(path, "r+", encoding="utf-8", newline="") as f:
                 f.seek(0)
                 f.write(content)
                 f.truncate()
     except Exception:
         pass
     try:
-        return path.read_text() == content
+        return read_text(path) == content
     except Exception:
         return False
