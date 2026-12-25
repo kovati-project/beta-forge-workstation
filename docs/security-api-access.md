@@ -462,8 +462,7 @@ Not changed: fields that say one part of a larger answer is missing stay as they
 are (`/status` `gpu_telemetry.available`, `GET /api/metrics/gpu` `available`,
 `GET /api/network` `routes_available` and `interfaces.available`), and so does
 `GET /api/training/status`, whose `available: false` means "this API does not
-track training jobs", not an outage. `GET /api/auth/users` (Settings > Auth) is
-left as it was: that API is being removed (#288).
+track training jobs", not an outage.
 
 ### Alert routing: one shape, secrets masked
 
