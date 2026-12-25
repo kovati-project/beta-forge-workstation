@@ -47,7 +47,7 @@ groups:
           component: gpu
         annotations:
           summary: "GPU {{ $labels.gpu }} VRAM nearly full"
-          description: "GPU {{ $labels.gpu }} has only {{ $value | humanize }}MiB free VRAM"
+          description: "GPU {{ $labels.gpu }} has only {{ $value | printf \"%.0f\" }} MiB free VRAM"
 
       # No plain "VRAM low" warning: vLLM preallocates --gpu-memory-utilization
       # (0.84-0.92) of each GPU at start, so FB_FREE sits near 1.9 GiB for as
@@ -334,7 +334,7 @@ groups:
           component: prometheus
         annotations:
           summary: "Prometheus scrape failures"
-          description: "Prometheus is rejecting scraped samples at {{ $value | humanize }} per second"
+          description: "Prometheus is rejecting scraped samples at {{ $value | printf \"%.2f\" }} per second"
 
   - name: inference_alerts
     interval: 30s
