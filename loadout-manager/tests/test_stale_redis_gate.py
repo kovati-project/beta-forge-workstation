@@ -131,18 +131,49 @@ def test_the_hint_names_the_service_asked_for_even_when_it_is_stopped(restarting
     assert f"{_commands('redis', 'authentik', 'authentik-worker')})" in message
 
 
-@pytest.mark.parametrize("later", [
-    f"DIFY_REDIS_PASSWORD: {NEW_PASSWORD}",
-    f'X="1" DIFY_REDIS_PASSWORD={NEW_PASSWORD}',
-    f'DIFY_REDIS_PASSWORD="{NEW_PASSWORD}\nsecond line"',
-], ids=["colon", "after another assignment", "several lines"])
-def test_a_password_that_cannot_be_read_back_is_not_compared(restarting, later):
-    """compose takes the later line, which read_env() does not: the older value
-    must not report a Redis that has the right one, as no recreate would clear that."""
-    restarting.env_file.write_text(f"DIFY_REDIS_PASSWORD={OLD_PASSWORD}\n{later}\n")
-    _redis_has(restarting, NEW_PASSWORD, "dify-redis")
+# (what follows `DIFY_REDIS_PASSWORD=<old>` in docker/.env, what compose reads)
+@pytest.mark.parametrize("env, composed", [
+    (f"DIFY_REDIS_PASSWORD={OLD_PASSWORD}\nDIFY_REDIS_PASSWORD: {NEW_PASSWORD}\n",
+     NEW_PASSWORD),
+    (f'DIFY_REDIS_PASSWORD={OLD_PASSWORD}\nX="1" DIFY_REDIS_PASSWORD={NEW_PASSWORD}\n',
+     NEW_PASSWORD),
+    (f'DIFY_REDIS_PASSWORD="{OLD_PASSWORD}" DIFY_REDIS_PASSWORD={NEW_PASSWORD}\n',
+     NEW_PASSWORD),
+    (f'DIFY_REDIS_PASSWORD={OLD_PASSWORD}\nDIFY_REDIS_PASSWORD="{NEW_PASSWORD}\nsecond"\n',
+     f"{NEW_PASSWORD}\nsecond"),
+    (f'DIFY_REDIS_PASSWORD="{NEW_PASSWORD}" OTHER=1\n', NEW_PASSWORD),
+    (f'DIFY_REDIS_PASSWORD="{OLD_PASSWORD}" B=2\nDIFY_REDIS_PASSWORD={NEW_PASSWORD}\n',
+     NEW_PASSWORD),
+], ids=["colon", "after another assignment", "twice on a line", "several lines",
+        "followed by another assignment", "superseded shared line"])
+def test_the_password_compose_reads_is_the_one_compared(restarting, caplog, env, composed):
+    """A Redis that has it is not reported, as no recreate would clear that; one
+    that has another is."""
+    restarting.env_file.write_text(env)
+    running = [composed]
+    _redis_has(restarting, lambda: running[0], "dify-redis")
     assert _restart(restarting, "dify-api").status_code == 200
     assert _ups(restarting.exec) == ["dify-api"]
+
+    running[0] = OLD_PASSWORD
+    message = _refused(_restart(restarting, "dify-api"))
+    assert f"because dify-redis, {STALE}" in message
+    assert _ups(restarting.exec) == ["dify-api"]
+    _no_password(restarting, caplog, message)
+
+
+@pytest.mark.parametrize("failure", [
+    (1, "Cannot connect to the Docker daemon"),
+    (124, "timed out after 600s; the docker operation may still complete"),
+], ids=["daemon error", "timeout"])
+def test_the_hint_keeps_a_service_that_could_not_be_checked(restarting, failure):
+    rc, line = failure
+    restarting.exec.rules.append(
+        lambda a: (rc, [line]) if a[:2] == ["docker", "inspect"] and a[-1] == "dify-beat"
+        else None)
+    _redis_has(restarting, OLD_PASSWORD, "dify-redis")
+    message = _refused(_restart(restarting, "dify-api"))
+    assert "dify-api, dify-worker, dify-beat and dify-plugin-daemon (" in message
 
 
 def test_following_the_hint_works(restarting):
