@@ -358,6 +358,47 @@ run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
 check "first run (no .env): exits 0"                         rc_is 0
 check "first run: no backup, nothing 'kept'"                 bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && ! grep -q "Kept from" "$0/docker/.env"' "$REPO"
 
+# The carry-over finds the lines lib/env-file.sh's reader does (follow-up to #499):
+# `export KEY=`, indentation and spaces around `=`. Each is kept as written.
+fresh_init_repo
+printf '%s\n' \
+    'export HUGGINGFACE_TOKEN=hf_keep_me' \
+    '  AUTHENTIK_TOKEN=tok-keep-me' \
+    $'\texport   VLLM_TAG = "v0.99.1" # pinned' \
+    'LOADOUT_API_KEY=first' \
+    'export LOADOUT_API_KEY=second' \
+    '  MCP_ACCEPT_LEGACY_TOKEN=1' \
+    'export GF_ADMIN_PASSWORD=old-grafana-pw' \
+    '  WEBUI_SECRET_KEY = old-webui-secret' \
+    'export GHCR_TOKEN=ghp_oldtoken' \
+    'export WORKSTATION_HOST=kovati.test' \
+    '  # export COMMENTED_OUT=no' \
+    $'CRLF_KEY=crlf-value\r' > "$REPO/docker/.env"
+printf 'export LAST_KEY=no-newline' >> "$REPO/docker/.env"
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
+# the names assigned in docker/.env, one per line, found as the reader finds them
+assigned_names() {
+    sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' "$REPO/docker/.env"
+}
+check "carry-over forms: exits 0"                            rc_is 0
+check "carry-over: an export line is kept as written"        grep -Fxq 'export HUGGINGFACE_TOKEN=hf_keep_me' "$REPO/docker/.env"
+check "carry-over: an indented line is kept as written"      grep -Fxq '  AUTHENTIK_TOKEN=tok-keep-me' "$REPO/docker/.env"
+check "carry-over: tab, export, spaced =, quotes, comment"   grep -Fxq $'\texport   VLLM_TAG = "v0.99.1" # pinned' "$REPO/docker/.env"
+check "carry-over: indented MCP_ACCEPT_LEGACY_TOKEN is kept" grep -Fxq '  MCP_ACCEPT_LEGACY_TOKEN=1' "$REPO/docker/.env"
+check "carry-over: a CRLF line keeps its CR"                 grep -Fxq $'CRLF_KEY=crlf-value\r' "$REPO/docker/.env"
+check "carry-over: a last line without newline is kept"      grep -Fxq 'export LAST_KEY=no-newline' "$REPO/docker/.env"
+check "carry-over: a later export line wins over a plain one" bash -c 'grep -Fxq "export LOADOUT_API_KEY=second" "$0" && ! grep -Fxq "LOADOUT_API_KEY=first" "$0"' "$REPO/docker/.env"
+check "carry-over: a commented line is not carried"          bash -c '! grep -q COMMENTED_OUT "$0"' "$REPO/docker/.env"
+check "carry-over: export/indented generated keys are not"   bash -c '! grep -Eq "old-grafana-pw|old-webui-secret" "$0"' "$REPO/docker/.env"
+check "carry-over: no key is assigned twice"                 test -z "$(assigned_names | sort | uniq -d)"
+check "carry-over: exported GHCR_TOKEN and host survive"     bash -c 'grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0" && grep -qx "WORKSTATION_HOST=kovati.test" "$0"' "$REPO/docker/.env"
+check "carry-over: the kept keys are named"                  out_has 'keeping key.*HUGGINGFACE_TOKEN AUTHENTIK_TOKEN VLLM_TAG LOADOUT_API_KEY MCP_ACCEPT_LEGACY_TOKEN CRLF_KEY LAST_KEY'
+check "carry-over: no value is printed"                      bash -c '! grep -Eq "hf_keep_me|tok-keep-me|v0\.99\.1|second|crlf-value|no-newline|ghp_oldtoken|old-grafana-pw" "$0/out" "$0/err"' "$WORK"
+# the printed hint, run as written, gives the new password
+hint=$(sed -n 's/^ *Show one: *//p' "$WORK/out")
+shown=$(cd "$REPO" && eval "$hint")
+check "carry-over: the printed hint shows the new password"  bash -c '[[ "$0" =~ ^[0-9a-f]{32}$ ]]' "$shown"
+
 # The real file (not the /dev/tty-less copy) must run quietly when there is no
 # controlling terminal (before, every keystroke read printed a /dev/tty error). setsid drops it; without setsid the check is skipped.
 if command -v setsid >/dev/null 2>&1; then
@@ -438,6 +479,21 @@ check "settings.yml is a directory: nothing moved inside it" bash -c '[ -z "$(ls
 rmdir "$REPO/configs/searxng/settings.yml"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "missing init.sql: renders a regular file"             bash -c '[ -f "$0" ] && [ ! -d "$0" ]' "$REPO/configs/postgres/init.sql"
+fresh_init_repo
+
+# --render-postgres-init adds a missing N8N_DB_PASSWORD on a line of its own, also
+# when docker/.env has no newline at the end (follow-up to #499).
+two_db_keys=$'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb'
+for ending in '' $'\n'; do
+    case "$ending" in '') label="no final newline" ;; *) label="final newline" ;; esac
+    fresh_init_repo
+    printf '%s%s' "$two_db_keys" "$ending" > "$REPO/docker/.env"
+    run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+    check "render, $label: exits 0"                          rc_is 0
+    check "render, $label: the old lines are intact"         bash -c '[ "$(head -n 2 "$0")" = "$1" ]' "$REPO/docker/.env" "$two_db_keys"
+    check "render, $label: N8N_DB_PASSWORD on its own line"  grep -Eqx 'N8N_DB_PASSWORD=[0-9a-f]{32}' "$REPO/docker/.env"
+    check "render, $label: three lines, no blank one"        bash -c '[ "$(wc -l < "$0")" = 3 ] && ! grep -qx "" "$0"' "$REPO/docker/.env"
+done
 fresh_init_repo
 
 # ══ docker output piped into grep -q / head under pipefail ════════════════════

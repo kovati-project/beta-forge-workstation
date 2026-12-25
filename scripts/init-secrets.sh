@@ -195,6 +195,7 @@ render_postgres_init() {
             # SQLite so nothing consumes this role password; persist a fresh one
             # so it is at least recoverable.
             N8N_DB_PASSWORD=$(openssl rand -hex 16)
+            [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE"
             printf 'N8N_DB_PASSWORD=%s\n' "$N8N_DB_PASSWORD" >> "$ENV_FILE"
             warn "N8N_DB_PASSWORD was missing — generated and appended to $ENV_FILE"
         fi
@@ -778,19 +779,27 @@ if [[ -f "$ENV_FILE" ]]; then
     fi
     chmod 600 "$ENV_BACKUP"
     log "previous $ENV_FILE saved to $ENV_BACKUP"
-    # KEY=VALUE lines for keys not in GENERATED_KEYS; the last definition wins.
-    PRESERVED_LINES=$(awk -F= -v gen="$GENERATED_KEYS" '
-        /^[A-Za-z_][A-Za-z0-9_]*=/ {
-            k = $1
-            if (index(gen, " " k " ")) next
-            if (!(k in val)) order[++n] = k
-            val[k] = $0
-        }
-        END { for (i = 1; i <= n; i++) print val[order[i]] }' "$ENV_FILE")
+    # The lines of keys not in GENERATED_KEYS, as written; the last definition wins.
+    # Found with the reader's pattern (lib/env-file.sh), so `export KEY=`, indented
+    # and `KEY =` lines are kept too. BASH_REMATCH[2] is the key.
+    assigns=$(env_file_key_pattern '([A-Za-z_][A-Za-z0-9_]*)')
+    declare -A kept_line=()
+    kept_keys=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ $assigns ]] || continue
+        key=${BASH_REMATCH[2]}
+        [[ "$GENERATED_KEYS" != *" $key "* ]] || continue
+        [[ -n "${kept_line[$key]+x}" ]] || kept_keys+=("$key")
+        kept_line[$key]=$line
+    done < "$ENV_FILE"
+    for key in ${kept_keys[@]+"${kept_keys[@]}"}; do
+        PRESERVED_LINES+="${kept_line[$key]}"$'\n'
+    done
+    PRESERVED_LINES=${PRESERVED_LINES%$'\n'}
     OLD_GHCR_USER=$(read_env_value "$ENV_FILE" GHCR_USER)
     OLD_GHCR_TOKEN=$(read_env_value "$ENV_FILE" GHCR_TOKEN)
     if [[ -n "$PRESERVED_LINES" ]]; then
-        log "keeping key(s) this script does not generate: $(printf '%s\n' "$PRESERVED_LINES" | cut -d= -f1 | tr '\n' ' ')"
+        log "keeping key(s) this script does not generate: ${kept_keys[*]}"
     fi
 fi
 
