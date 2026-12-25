@@ -3,6 +3,7 @@
 :root {
   /* backgrounds */
   --bg:        #0a0e27;
+  --bg-deep:   #070b1c;   /* log and terminal panes */
   --surface:   #1a1f3a;
   --surface2:  #232844;
   --surface3:  #2a3050;
@@ -23,12 +24,70 @@
   --red:       #f87171;
   --red-dim:   rgba(248,113,113,0.12);
 
+  /* hover shades of the filled buttons (Btn) */
+  --cyan-hover:  #00b8d4;
+  --amber-hover: #f5a83a;
+  --red-hover:   #f76d6d;
+
+  /* Tints: an accent at a fixed alpha, for backgrounds, borders and glows.
+     Component CSS uses these, never a raw rgba() or hex (#354; tests/cssTokens).
+     The -dim tokens above are the 0.12 step. */
+  --cyan-a04:   rgba(0,217,255,0.04);
+  --cyan-a08:   rgba(0,217,255,0.08);
+  --cyan-a10:   rgba(0,217,255,0.1);
+  --cyan-a20:   rgba(0,217,255,0.2);
+  --cyan-a25:   rgba(0,217,255,0.25);
+  --cyan-a50:   rgba(0,217,255,0.5);
+  --cyan-a80:   rgba(0,217,255,0.8);
+  --amber-a04:  rgba(255,179,71,0.04);
+  --amber-a08:  rgba(255,179,71,0.08);
+  --amber-a10:  rgba(255,179,71,0.1);
+  --amber-a20:  rgba(255,179,71,0.2);
+  --amber-a25:  rgba(255,179,71,0.25);
+  --amber-a30:  rgba(255,179,71,0.3);
+  --amber-a60:  rgba(255,179,71,0.6);
+  --amber-a80:  rgba(255,179,71,0.8);
+  --red-a04:    rgba(248,113,113,0.04);
+  --red-a08:    rgba(248,113,113,0.08);
+  --red-a10:    rgba(248,113,113,0.1);
+  --red-a20:    rgba(248,113,113,0.2);
+  --red-a25:    rgba(248,113,113,0.25);
+  --red-a30:    rgba(248,113,113,0.3);
+  --green-a10:  rgba(74,222,128,0.1);
+  --green-a20:  rgba(74,222,128,0.2);
+  --green-a25:  rgba(74,222,128,0.25);
+  --purple-a25: rgba(192,132,252,0.25);
+  --purple-a30: rgba(192,132,252,0.3);
+  --neutral-a12: rgba(107,114,152,0.12);  /* neutral tags */
+  --neutral-a25: rgba(107,114,152,0.25);
+  --border-a20: rgba(46,53,96,0.2);       /* idle GPU in the NVLink diagram */
+  --white-a04:  rgba(255,255,255,0.04);   /* faint lift on hover */
+  --black-a10:  rgba(0,0,0,0.1);
+  --black-a20:  rgba(0,0,0,0.2);          /* shadows */
+  --black-a60:  rgba(0,0,0,0.6);          /* dialog scrims */
+  --black-a70:  rgba(0,0,0,0.7);
+
   /* text */
   --text:      #e0e0e0;
   --text2:     #9aa0c0;
   /* --text3 is at least 4.5:1 on --bg and every --surface (WCAG AA, #286);
      it was #6b7298, 2.74:1 on --surface3. */
   --text3:     #9198be;
+  --white:     #ffffff;   /* text on a filled accent, toggle knob */
+
+  /* Type scale (#354): every font-size in the UI is one of these.
+     The UI is dense and monospaced; --fs-base is the body size. */
+  --fs-2xs:  8px;
+  --fs-xs:   9px;
+  --fs-sm:   10px;
+  --fs-base: 11px;
+  --fs-md:   12px;
+  --fs-lg:   14px;
+  --fs-xl:   16px;
+  --fs-2xl:  20px;
+  --fs-3xl:  24px;
+  --fs-4xl:  28px;
+  --fs-5xl:  32px;
 
   /* layout */
   --radius:    6px;
@@ -52,7 +111,7 @@ body {
   background-color: var(--bg);
   color: var(--text);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-base);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -76,6 +135,84 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--border);
+}
+
+/* Shared states (#354). Every panel used `.loading`, `.empty`, `.error-banner`,
+   `.error-message` and `.spinner`, and about twenty component files each had
+   their own copy; all of them applied everywhere, so what every page rendered
+   was the merge of all copies. These are that merge, defined once. A component
+   that wants something else uses its own class or a compound (.x.loading). */
+
+.loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  height: 400px;
+  padding: 20px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--text3);
+}
+
+.empty {
+  padding: 12px !important;
+  text-align: center;
+  font-size: var(--fs-lg);
+  color: var(--text2);
+  background: var(--surface2);
+  border-radius: 8px;
+}
+
+.error-banner {
+  margin-top: 1rem;
+  margin-bottom: 8px;
+  padding: 0.75rem;
+  background: var(--red-a10);
+  border: 1px solid var(--red);
+  border-radius: 4px;
+  color: var(--red);
+  font-size: var(--fs-lg);
+}
+
+.error-message {
+  flex: 1;
+  padding: 8px 10px;
+  background-color: var(--red-a10);
+  border: 1px solid var(--red);
+  border-radius: 3px;
+  color: var(--red);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+.spinner {
+  width: 40px;
+  height: 40px;
+  border: 3px solid var(--border);
+  border-top-color: var(--cyan);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* Shared loading placeholder: GpuCard, ProfileGrid and NVLinkTopology use it
+   and set their own height. */
+
+.skeleton-bar {
+  background: linear-gradient(90deg, var(--surface2) 25%, var(--surface3) 50%, var(--surface2) 75%);
+  background-size: 200% 100%;
+  border-radius: 3px;
+  animation: skeleton-loading 1.5s infinite;
+}
+
+@keyframes skeleton-loading {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 /* Utility animations */

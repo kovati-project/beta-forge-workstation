@@ -4,7 +4,7 @@
   gap: 24px;
 }
 
-.workflow-content {
+:where(.image-lora-workflow) .workflow-content {
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -18,7 +18,7 @@
 }
 
 .step-header {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text);
@@ -31,58 +31,58 @@
   gap: 12px;
 }
 
-.config-item {
+:where(.image-lora-workflow) .config-item {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.config-item label {
-  font-size: 9px;
+:where(.image-lora-workflow) .config-item label {
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
 }
 
-.config-item input,
-.config-item select {
+:where(.image-lora-workflow) .config-item input,
+:where(.image-lora-workflow) .config-item select {
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 6px 8px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text);
 }
 
-.config-item input:focus,
-.config-item select:focus {
+:where(.image-lora-workflow) .config-item input:focus,
+:where(.image-lora-workflow) .config-item select:focus {
   outline: none;
   border-color: var(--cyan);
 }
 
-.summary-box {
+:where(.image-lora-workflow) .summary-box {
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 12px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.workflow-back-btn {
+:where(.image-lora-workflow) .workflow-back-btn {
   background: none;
   border: none;
   color: var(--text3);
   cursor: pointer;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   text-decoration: underline;
   transition: color 0.15s ease;
 }
 
-.workflow-back-btn:hover {
+:where(.image-lora-workflow) .workflow-back-btn:hover {
   color: var(--text);
 }
 

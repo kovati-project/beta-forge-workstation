@@ -13,7 +13,7 @@
   text-align: center;
   color: var(--text3);
   padding: 20px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
 .wizard-status {
@@ -25,21 +25,21 @@
 }
 
 .wizard-status .label {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.2px;
 }
 
-.completed {
-  font-size: 9px;
+:where(.platform-section) .completed {
+  font-size: var(--fs-xs);
   color: var(--green);
   font-weight: 600;
 }
 
 .pending {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
 }
 
@@ -49,33 +49,34 @@
   gap: 8px;
 }
 
-.detail-row {
+:where(.platform-section) .detail-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   padding: 6px 0;
 }
 
-.detail-row .label {
-  font-size: 9px;
+:where(.platform-section) .detail-row .label {
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.2px;
 }
 
-.detail-row .value {
-  font-size: 9px;
+:where(.platform-section) .detail-row .value {
+  font-size: var(--fs-xs);
   color: var(--text2);
   font-family: 'JetBrains Mono', monospace;
 }
 
-.detail-row .status {
-  font-size: 9px;
+:where(.platform-section) .detail-row .status {
+  font-size: var(--fs-xs);
   font-weight: 600;
 }
 
-.status.ok {
+:where(.platform-section) .status.ok {
   color: var(--green);
 }
 
@@ -84,11 +85,11 @@
 }
 
 .rerun-wizard-btn {
-  background-color: rgba(255, 179, 71, 0.1);
+  background-color: var(--amber-a10);
   border: 1px solid var(--amber);
   border-radius: 4px;
   padding: 8px 12px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--amber);
   cursor: pointer;
   font-weight: 600;
@@ -99,7 +100,7 @@
 }
 
 .rerun-wizard-btn:hover {
-  background-color: rgba(255, 179, 71, 0.2);
+  background-color: var(--amber-a20);
 }
 
 .rerun-wizard-btn:disabled {
