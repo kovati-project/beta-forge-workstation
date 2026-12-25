@@ -22,7 +22,7 @@ it.
 ## How it works
 
 Alertmanager keeps deciding grouping, repeats and resolves exactly as in
-`configs/prometheus/alertmanager.yml` and sends each notification to
+its config and sends each notification to
 loadout-manager. loadout-manager records it, then forwards it to the enabled
 channels (`loadout-manager/api/notify.py`), so there is one notification per
 Alertmanager notification, never instead of the in-app history.
@@ -30,7 +30,10 @@ Alertmanager notification, never instead of the in-app history.
 Forwarding lives in loadout-manager, not in `alertmanager.yml`, because
 Alertmanager cannot read environment variables, and templating its config at
 container start would conflict with `PATCH /api/operations/alert-routing`
-(which rewrites that file). `alertmanager.yml` stays static and editable.
+(which rewrites that file). `alertmanager.yml` stays static and editable: the
+default is `configs/alertmanager/alertmanager.yml`, and Alertmanager runs a copy of
+it under `/data/loadout-manager/alertmanager/`
+([configs/alertmanager/README.md](../../configs/alertmanager/README.md)).
 
 Sending runs in the background and cannot fail the Alertmanager webhook call. A
 failed delivery is retried up to 3 times for transient errors (5xx, 429,

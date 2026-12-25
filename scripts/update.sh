@@ -14,6 +14,10 @@
 #                           A stopped service that start-all.sh does not start
 #                           (e.g. Dify) is pulled but left stopped
 #   Scripts changed       → logged (takes effect on next run)
+#   Monitoring configs    → compose.monitoring.yml is applied, then each running
+#     (configs/prometheus,  service whose config changed is told: SIGHUP for
+#      alertmanager, dcgm,  Prometheus (after promtool accepts it), /-/reload for
+#      grafana)             Alertmanager, a restart for dcgm-exporter and Grafana
 #
 # Database containers (scripts/lib/databases.sh) are never recreated (#233): their image
 # is pulled, and when it or their compose definition differs from the running
@@ -172,6 +176,60 @@ print_manual() {
     echo ""
 }
 
+# ── Monitoring configs (#401) ─────────────────────────────────────────────────
+# Bind-mounted files: compose does not notice that their content changed, and the
+# services do not re-read them by themselves.
+PROM_CONFIG_CHANGED=false
+AM_CONFIG_CHANGED=false
+DCGM_CONFIG_CHANGED=false
+GRAFANA_CONFIG_CHANGED=false
+declare -A ID_BEFORE=()   # container ids before the compose step
+
+container_id() { docker inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
+
+# The container exists and this run did not recreate it (a new one has read its
+# config at start).
+same_container() {
+    local now
+    now=$(container_id "$1")
+    [[ -n "$now" && "$now" == "${ID_BEFORE[$1]:-}" ]]
+}
+
+reload_monitoring() {
+    local full="$BASE/compose.monitoring.yml"
+    if $PROM_CONFIG_CHANGED && same_container prometheus; then
+        log "Prometheus config changed: reloading (SIGHUP)..."
+        # SIGHUP reports nothing back and keeps the old config on an error
+        if ! docker exec prometheus promtool check config /etc/prometheus/prometheus.yml; then
+            if [[ "$(docker inspect --format '{{.State.Status}}' prometheus 2>/dev/null)" == running ]]; then
+                fail "prometheus: the new config is invalid (see above), so it was not reloaded"
+            else
+                fail "prometheus: not running, so its config was not checked or reloaded (docker logs prometheus)"
+            fi
+        elif ! docker kill -s HUP prometheus >/dev/null; then
+            fail "prometheus: reload failed (docker kill -s HUP prometheus)"
+        fi
+    fi
+    if $AM_CONFIG_CHANGED && [[ -n "$(container_id alertmanager)" ]]; then
+        log "Alertmanager default config changed: updating the live config..."
+        # keeps an edited live config and says so (configs/alertmanager/init.sh)
+        if ! docker compose -f "$full" run --rm --no-deps alertmanager-init-permissions; then
+            fail "alertmanager: preparing its config failed"
+        elif same_container alertmanager; then
+            curl -fsS --max-time 30 -X POST http://127.0.0.1:9093/-/reload \
+                || fail "alertmanager: reload failed (docker logs alertmanager)"
+        fi
+    fi
+    if $GRAFANA_CONFIG_CHANGED && same_container grafana; then
+        log "Grafana provisioning changed: restarting grafana..."
+        docker restart grafana >/dev/null || fail "grafana: restart failed"
+    fi
+    if $DCGM_CONFIG_CHANGED && same_container dcgm-exporter; then
+        log "DCGM counters changed: restarting dcgm-exporter..."
+        docker restart dcgm-exporter >/dev/null || fail "dcgm-exporter: restart failed"
+    fi
+}
+
 # ── 1. Pull latest code ───────────────────────────────────────────────────────
 echo ""
 echo -e "${BLUE}╔══════════════════════════════════════╗${NC}"
@@ -258,6 +316,7 @@ CHANGED=$(git diff --name-only "$FROM" "$AFTER")
 UI_CHANGED=false
 PYTHON_CHANGED=false
 COMPOSE_CHANGED=""   # space-separated list of changed compose file basenames
+add_compose() { [[ " $COMPOSE_CHANGED " == *" $1 "* ]] || COMPOSE_CHANGED="$COMPOSE_CHANGED $1"; }
 
 while IFS= read -r f; do
     [[ -z "$f" ]] && continue
@@ -265,15 +324,16 @@ while IFS= read -r f; do
         ui/*)                     UI_CHANGED=true ;;
         loadout-manager/*.py|loadout-manager/*.yaml|loadout-manager/*.yml)
                                   PYTHON_CHANGED=true ;;
-        docker/compose.*)
-            base=$(basename "$f")
-            COMPOSE_CHANGED="$COMPOSE_CHANGED $base"
-            ;;
+        docker/compose.*)         add_compose "$(basename "$f")" ;;
         docker/minio/*)
             # MinIO image is built locally (docker/minio/Dockerfile)
-            [[ "$COMPOSE_CHANGED" == *compose.storage.yml* ]] || \
-                COMPOSE_CHANGED="$COMPOSE_CHANGED compose.storage.yml"
+            add_compose compose.storage.yml
             ;;
+        configs/prometheus/tests/*|configs/alertmanager/*.md) ;;   # nothing reads them
+        configs/prometheus/*)   PROM_CONFIG_CHANGED=true;    add_compose compose.monitoring.yml ;;
+        configs/alertmanager/*) AM_CONFIG_CHANGED=true;      add_compose compose.monitoring.yml ;;
+        configs/dcgm/*)         DCGM_CONFIG_CHANGED=true;    add_compose compose.monitoring.yml ;;
+        configs/grafana/*)      GRAFANA_CONFIG_CHANGED=true; add_compose compose.monitoring.yml ;;
     esac
 done <<< "$CHANGED"
 
@@ -386,6 +446,7 @@ in_use() {
 
 if [[ -n "$COMPOSE_CHANGED" ]]; then
     log "Compose files changed:$COMPOSE_CHANGED"
+    for c in prometheus alertmanager dcgm-exporter grafana; do ID_BEFORE[$c]=$(container_id "$c"); done
 
     for compose_file in $COMPOSE_CHANGED; do
         full="$BASE/$compose_file"
@@ -510,6 +571,8 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             ! is_db_service "$compose_file" "$svc" || report_database "$full" "$svc"
         done
     done
+
+    reload_monitoring
 
     # ── GPU stacks: never `up`. Re-activate through the manager, or say how. ──
     if [[ -n "$GPU_STACK_CHANGED" ]]; then

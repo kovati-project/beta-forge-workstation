@@ -8,6 +8,7 @@ out of it (``DELETE`` ran rmtree on whatever it pointed at).
 """
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,9 @@ def data(api, monkeypatch, tmp_path):
     (root / "models" / "vllm").mkdir(parents=True)
     (tmp_path / "outside.env").write_text("SECRET=hunter2\n")
     monkeypatch.setattr(storage, "DATA_DIR", root)
+    # an empty host: without a client, DELETE is refused (#440)
+    monkeypatch.setattr(storage.services_api, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda: [])))
     return root
 
 

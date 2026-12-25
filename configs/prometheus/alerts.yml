@@ -420,3 +420,20 @@ groups:
         annotations:
           summary: "GPU sustained high utilization"
           description: "GPU {{ $labels.gpu }} sustained > 95% average utilization for 30+ min (normal for training)"
+
+  # A service that is up but cannot do its job, as loadout-manager sees it (#403).
+  - name: loadout_service_health
+    interval: 30s
+    rules:
+      # whisper only, for now: its own healthcheck stays green when the model
+      # failed to load (api/whisper_watch.py). The series exists only while the
+      # active loadout includes the service and no switch is running.
+      - alert: LoadoutServiceDegraded
+        expr: loadout_service_degraded == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: inference
+        annotations:
+          summary: "{{ $labels.service }} is up but not working"
+          description: "{{ $labels.service }} has been degraded for 5 minutes (failed model load, or GPU memory held with no model). See its status on the Dashboard and docker logs {{ $labels.service }}."

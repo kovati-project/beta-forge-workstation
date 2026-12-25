@@ -37,13 +37,6 @@ services:
       # checkout. The image build context is ../loadout-manager, so the root VERSION
       # cannot be COPYed in; this mount is how the running container sees it.
       - ../VERSION:/VERSION:ro
-      # Alertmanager routing (PATCH /api/operations/alert-routing, api/operations.py).
-      # Read-write on this one directory only, not on configs/. A directory, not
-      # the single file: the API replaces the file by rename so a reader never sees
-      # a half-written config, and a rename cannot cross a single-file bind mount.
-      # compose.monitoring.yml mounts the same directory into Alertmanager for the
-      # same reason (a file mount would keep pointing at the old inode).
-      - ../configs/prometheus:/configs/prometheus
       # Models tab: scan /data/models and /data/checkpoints for models already on
       # disk (read-only); /data/models/vllm stays writable for downloads/slots.
       - /data/models:/data/models:ro
@@ -53,7 +46,9 @@ services:
       - /data/datasets:/data/datasets
       - /data/outputs:/data/outputs
       - /data/models/vllm:/data/models/vllm
-      # persisted active-profile state (LOADOUT_STATE_PATH default); lost on recreate without this
+      # persisted active-profile state (LOADOUT_STATE_PATH default); lost on recreate without this.
+      # Also Alertmanager's live config, in alertmanager/ (PATCH
+      # /api/operations/alert-routing, api/operations.py; compose.monitoring.yml).
       - /data/loadout-manager:/data/loadout-manager
       # scripts/backup.sh runs (read-only: the backup API runs and deletes them
       # through helper containers, see api/backup.py)
@@ -168,7 +163,7 @@ services:
         aliases:
           - loadout-manager-caddy
       # shared with compose.monitoring.yml so Alertmanager can reach the
-      # alert webhook by container name (configs/prometheus/alertmanager.yml)
+      # alert webhook by container name (configs/alertmanager/alertmanager.yml)
       ai-workstation:
 
 networks:

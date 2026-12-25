@@ -48,7 +48,13 @@ def _log_gpu_telemetry(error: Optional[str], exc: Optional[BaseException] = None
 def _gpu_unavailable(stage: str, exc: Optional[BaseException] = None,
                      message: Optional[str] = None) -> Dict:
     if message is None:
-        message = f"{type(exc).__name__}: {exc}"
+        # /status and /health return this without credentials (#434). NVML's own
+        # errors are its fixed strings ("Driver Not Loaded"); any other text can
+        # name paths, so it only goes to the log (the traceback below).
+        if isinstance(exc, getattr(pynvml, "NVMLError", ())):
+            message = f"{type(exc).__name__}: {exc}"
+        else:
+            message = f"{type(exc).__name__} (see the loadout-manager log)"
     error = f"{stage}: {message}"[:300]
     _log_gpu_telemetry(error, exc)
     return {"available": False, "gpus": [], "error": error}
