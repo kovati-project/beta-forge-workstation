@@ -3,7 +3,7 @@ pretrained_model_name_or_path = "/models/checkpoints/sdxl-base/sd_xl_base_1.0.sa
 v_parameterization = false
 
 [dataset_arguments]
-train_data_dir = "/dataset/images/tagged"
+train_data_dir = "/dataset/tagged"
 resolution = "1024,1024"
 batch_size = 2
 enable_bucket = true

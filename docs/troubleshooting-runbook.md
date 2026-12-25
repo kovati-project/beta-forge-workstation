@@ -527,10 +527,10 @@ docker network ls
 docker inspect <container> | grep -A 5 '"Networks"'
 
 # Test connectivity from another container
-docker run --net ai-inference --rm alpine ping <service-name>
+docker run --net ai-workstation --rm alpine ping <service-name>
 
 # Check DNS resolution
-docker run --net ai-inference --rm alpine nslookup <service-name>
+docker run --net ai-workstation --rm alpine nslookup <service-name>
 ```
 
 **Fixes:**
@@ -538,14 +538,17 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 1. **Service not on correct network**
    ```bash
    # Check docker-compose file has correct networks:
-   grep "networks:" docker/compose.*.yml
+   grep -A 3 "networks:" docker/compose.*.yml
 
-   # If missing, add to service:
-   services:
-     my-service:
-       networks:
-         - ai-inference
-         - ai-storage
+   # The stacks share the external `ai-workstation` network, set as the
+   # compose file's default network:
+   networks:
+     default:
+       name: ai-workstation
+       external: true
+
+   # A service with its own `networks:` list must name it there to be on it
+   # (some are kept off it on purpose, such as the Dify database and Redis).
    ```
 
 2. **Ports not exposed correctly**

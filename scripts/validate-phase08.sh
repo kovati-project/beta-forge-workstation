@@ -97,7 +97,8 @@ check "MCP services defined" "output_has 'mcp-filesystem' docker compose -f dock
 
 # Configuration files
 echo ""
-check "n8n data volume mounted" "output_has n8n-data docker inspect n8n"
+# A bind mount (compose.agentic.yml), not a named volume.
+check "n8n data directory /data/n8n mounted" "output_has '^/data/n8n /home/node/\\.n8n\$' docker inspect --type container --format '{{range .Mounts}}{{.Source}} {{.Destination}}{{println}}{{end}}' n8n"
 check "n8n files directory exists" "[[ -d /data/n8n-files ]]"
 
 # Manual checks
