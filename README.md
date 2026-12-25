@@ -271,6 +271,14 @@ none of them); several `invokeai-db` copies are all archived whether mounted or 
 `comfyui-custom-nodes`) are `SKIPPED`. `MANIFEST.txt` says which volume each copy holds. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
 the `models` bucket (weights are not part of `all`). Dify's database gets a logical dump
 (`dify-db-dump.sql.gz`) next to its volume copy, like the other Postgres instances.
+Caddy's `caddy-config` volume (`ai-caddy_caddy-config`, only Caddy's `autosave.json`, which it
+writes again at every start) is optional: a missing volume, or only stale copies, is `SKIPPED`.
+Its certificates and local CA are in `/data/caddy`, archived as `caddy`. JupyterLab's notebooks
+(`/data/notebooks`) are archived as `notebooks`; a host that has no such directory skips them.
+`/data/datasets` is deliberately **not** backed up yet (it can be large; the decision is open),
+so keep your own copy of datasets you cannot fetch again. `/data/configs` is no longer read:
+nothing writes there (training configs live in the repository's `configs/`, which is archived
+as `project-configs`).
 
 **Backups contain secrets and must be stored accordingly.** `docker/.env` (Authentik secret key,
 database passwords, API keys) is copied to `docker-env` in every run, and the n8n, Authentik
