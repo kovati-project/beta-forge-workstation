@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Changed
+
+- Admin > Users no longer deletes Authentik service accounts (accounts used by apps), because that can break an app's sign-in (#607). The table marks them and offers no Delete, and `DELETE /api/admin/users/{id}` answers 409. An account whose type Authentik does not report, or reports as something unknown, is treated the same way. Delete such accounts in Authentik itself.
+
 ### Fixed
 
 - Follow-up to #568: the setup wizard's stack check and the Backups page's run and delete commands now start in a process group of their own and are stopped as a whole. That covers the processes loadout-manager itself starts, not containers Docker runs for them: after a cancelled delete, its `docker run --rm` container may still finish the delete. A stack check that timed out killed only the `docker` process, so its `docker compose` plugin could be left running; one whose client left killed nothing. The backup itself runs in its helper container and, as before, goes on when the API stops (the helper is now started with `--sig-proxy=false`, so that stopping the `docker` process does not end it).
