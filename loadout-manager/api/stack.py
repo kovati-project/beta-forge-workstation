@@ -22,6 +22,7 @@ except ImportError:
                           SERVICE_PROFILES, NOT_STACK_UPDATED)
 
 from . import db_gate
+from . import errors
 from . import service_locks
 from . import optional_services  # DISABLED_SERVICES
 from . import progress
@@ -470,8 +471,7 @@ async def update_all_services():
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     if _stack_lock.locked():
-        raise HTTPException(status_code=409,
-                            detail="A stack update or rollback is already running; try again when it finishes")
+        raise errors.busy("A stack update or rollback is already running; try again when it finishes")
 
     async def update_events():
         errors: List[str] = []
@@ -738,8 +738,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                    f"recreating it on the host")
 
     if _stack_lock.locked():
-        raise HTTPException(status_code=409,
-                            detail="A stack update or rollback is already running; try again when it finishes")
+        raise errors.busy("A stack update or rollback is already running; try again when it finishes")
     async with _rollback_hold(f"a stack rollback of {container}",
                               [container] + [c for _, c in companions]):
         # first, so a refusal leaves the tag and the containers as they are

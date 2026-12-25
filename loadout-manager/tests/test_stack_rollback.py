@@ -263,6 +263,7 @@ def test_rollback_and_update_do_not_overlap(stack):
     try:
         r = _rollback(stack)
         assert r.status_code == 409 and "already running" in r.json()["detail"]["message"]
+        assert r.json()["detail"]["code"] == "busy"
         assert stack.exec.calls == []
         assert stack.client.post("/api/stack/update").status_code == 409
     finally:

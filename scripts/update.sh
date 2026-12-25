@@ -338,6 +338,16 @@ fi
 # file /data/n8n/config (the only copy of the key its credentials use; #134).
 n8n_retire_env_key "$REPO_ROOT/docker/.env"
 
+# What to do about an --ensure-* that failed: $1 its status, $2 the flag. With 4 a quote
+# in docker/.env is never closed (named above): running the flag again would not help.
+ensure_advice() {
+    if (( $1 == 4 )); then
+        echo "edit the line of docker/.env named above by hand"
+    else
+        echo "run: bash scripts/init-secrets.sh $2"
+    fi
+}
+
 # ── 4b. Pre-flight: MCP_AUTH_TOKEN (#174) ────────────────────────────────────
 # The MCP servers (compose.agentic.yml) refuse to start without it and open-webui
 # (compose.webui.yml) sends it, so a docker/.env that predates it gets one added
@@ -345,33 +355,41 @@ n8n_retire_env_key "$REPO_ROOT/docker/.env"
 # If that is not possible, those two stacks are NOT recreated below (they would
 # restart-loop); everything else still updates and the run exits non-zero.
 MCP_TOKEN_OK=true
-if ! ensure_mcp_token; then
+mcp_rc=0
+ensure_mcp_token || mcp_rc=$?
+if (( mcp_rc )); then
     MCP_TOKEN_OK=false
-    fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied (run: bash scripts/init-secrets.sh --ensure-mcp-token, then docker compose -f docker/compose.agentic.yml up -d)"
+    fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied ($(ensure_advice "$mcp_rc" --ensure-mcp-token), then docker compose -f docker/compose.agentic.yml up -d)"
 fi
 
 # ── 4c. Pre-flight: JUPYTER_TOKEN ────────────────────────────────────────────
 # compose.training.yml has no default for it: the jupyterlab service refuses to start
 # without one. Added when missing, never rotated. This script never starts jupyterlab
 # (GPU service, a loadout owns it), so a failure only warns.
-if ! ensure_jupyter_token; then
-    warn "JUPYTER_TOKEN could not be ensured: JupyterLab will refuse to start until it is set (run: bash scripts/init-secrets.sh --ensure-jupyter-token)"
+jupyter_rc=0
+ensure_jupyter_token || jupyter_rc=$?
+if (( jupyter_rc )); then
+    warn "JUPYTER_TOKEN could not be ensured: JupyterLab will refuse to start until it is set ($(ensure_advice "$jupyter_rc" --ensure-jupyter-token))"
 fi
 
 # ── 4d. Pre-flight: LANGFUSE_SALT (#197) ─────────────────────────────────────
 # compose.storage.yml has no default for it: the langfuse service refuses to start without
 # one. Added when missing, never rotated. If that is not possible the run goes on (only
 # Langfuse is affected) and says so.
-if ! ensure_langfuse_salt; then
-    warn "LANGFUSE_SALT could not be ensured: Langfuse will refuse to start until it is set (run: bash scripts/init-secrets.sh --ensure-langfuse-salt)"
+salt_rc=0
+ensure_langfuse_salt || salt_rc=$?
+if (( salt_rc )); then
+    warn "LANGFUSE_SALT could not be ensured: Langfuse will refuse to start until it is set ($(ensure_advice "$salt_rc" --ensure-langfuse-salt))"
 fi
 
 # ── 4e. Pre-flight: WEBUI_ADMIN_PASSWORD (#245) ──────────────────────────────
 # With it, Open WebUI creates its admin at start while it has no users; without it the
 # first visitor to :3000 becomes admin. Added when missing, never rotated. compose.webui.yml
 # starts without it, so a failure only warns.
-if ! ensure_webui_admin; then
-    warn "WEBUI_ADMIN_PASSWORD could not be ensured: the first visitor to Open WebUI becomes admin (run: bash scripts/init-secrets.sh --ensure-webui-admin)"
+webui_rc=0
+ensure_webui_admin || webui_rc=$?
+if (( webui_rc )); then
+    warn "WEBUI_ADMIN_PASSWORD could not be ensured: the first visitor to Open WebUI becomes admin ($(ensure_advice "$webui_rc" --ensure-webui-admin))"
 fi
 
 # ── 5. Rebuild UI + loadout-manager if source changed ────────────────────────

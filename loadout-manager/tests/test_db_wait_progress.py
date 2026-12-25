@@ -229,7 +229,8 @@ def test_a_second_rollback_during_the_wait_is_a_plain_409(stack, monkeypatch, re
         first = await stack_mod.rollback_service("langfuse", request=asking)
         with pytest.raises(stack_mod.HTTPException) as refused:
             await stack_mod.rollback_service("langfuse", request=asking)
-        assert refused.value.status_code == 409 and "already running" in refused.value.detail
+        assert refused.value.status_code == 409 and "already running" in refused.value.detail["message"]
+        assert refused.value.detail["code"] == "busy"
         release.set()
         assert [chunk async for chunk in first.body_iterator]
 
@@ -263,7 +264,8 @@ def test_the_claim_on_the_service_lasts_as_long_as_the_streamed_action(name, req
         assert service_locks.current("langfuse") == f"a {name}"
         with pytest.raises(services.HTTPException) as refused:
             await act(asking)
-        assert refused.value.status_code == 409 and "is busy" in refused.value.detail
+        assert refused.value.status_code == 409 and "is busy" in refused.value.detail["message"]
+        assert refused.value.detail["code"] == "busy"
         release.set()
         while progress._running:
             await asyncio.sleep(0.01)

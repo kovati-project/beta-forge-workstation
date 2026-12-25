@@ -10,7 +10,8 @@ is a list of individual problems: request validation (422) and the routes that
 validate a document (custom loadouts, Alertmanager routing). A few routes add
 their own fields next to ``message`` so a client can branch on them without
 parsing text: ``GET /api/admin/status`` (``authentik``, ``url``) and
-``GET /api/voice/status`` (``whisper``, ``piper``).
+``GET /api/voice/status`` (``whisper``, ``piper``). The 409 for "already
+running" (``busy``) carries ``code: "busy"``.
 
 Route code keeps raising ``HTTPException(status, "text")`` (or a dict with
 ``message``); the handlers installed here turn every form into the shape above,
@@ -104,6 +105,12 @@ def error_response(status: int, message: str, errors: Optional[List[Any]] = None
     return JSONResponse(status_code=status,
                         content=jsonable_encoder({"detail": error_body(message, errors, **extra)}),
                         headers=headers)
+
+
+def busy(message: str) -> HTTPException:
+    """409 for an action refused because one is already running. The ``code``
+    lets the UI tell it from other refusals without reading the text."""
+    return HTTPException(status_code=409, detail=error_body(message, code="busy"))
 
 
 def unavailable(message: str, **extra: Any) -> HTTPException:
