@@ -566,6 +566,55 @@ describe('Voice', () => {
     expect(container.querySelector('.status-badge.unavailable')).not.toBeNull();
     expect(button(container, /Start/).disabled).toBe(true);
   });
+
+  const notReady = (services) => reply(503, { detail: { message: 'Voice services not ready', ...services } });
+
+  it('keeps text-to-speech working when only Whisper is down (#591)', async () => {
+    const { container } = await renderPage('/voice', {
+      overrides: { 'GET /api/voice/status': () => notReady({ whisper: 'error: unreachable', piper: 'ready' }) },
+    });
+    const text = pageText(container);
+    expect(text).toMatch(/STT: Offline/);
+    expect(text).toMatch(/TTS: Ready/);
+    expect(text).toMatch(/Speech-to-text is not ready \(unreachable\)/);
+    expect(text).not.toMatch(/Voice init failed/);
+    expect(button(container, /Start/).disabled).toBe(true);
+    expect(container.querySelector('select, textarea')).not.toBeNull();
+  });
+
+  it('keeps speech-to-text working when only Piper is down (#591)', async () => {
+    const { container, api } = await renderPage('/voice', {
+      overrides: { 'GET /api/voice/status': () => notReady({ whisper: 'ready', piper: 'error: unreachable' }) },
+    });
+    const text = pageText(container);
+    expect(text).toMatch(/STT: Ready/);
+    expect(text).toMatch(/TTS: Offline/);
+    expect([...container.querySelectorAll('[role="status"]')].map((e) => e.textContent))
+      .toContain('Text-to-speech is not ready (unreachable)');
+    expect(api.callsTo('/api/voice/voices')).toHaveLength(0); // Piper lists them
+    expect(button(container, /Start/).disabled).toBe(false);
+  });
+
+  it('names only Piper when the loadout has no Whisper and Piper is down (#591)', async () => {
+    const { container } = await renderPage('/voice', {
+      overrides: {
+        'GET /api/voice/status': () => notReady({
+          whisper: 'unavailable', whisper_reason: 'unavailable: not in the active loadout', piper: 'error: unreachable',
+        }),
+      },
+    });
+    const text = pageText(container);
+    expect(text).toMatch(/STT: Not in this loadout/);
+    expect(text).toMatch(/Text-to-speech is not ready/);
+    expect(text).not.toMatch(/Speech-to-text is not ready/);
+  });
+
+  it('a status answer without the services is still an error', async () => {
+    const { container } = await renderPage('/voice', {
+      overrides: { 'GET /api/voice/status': () => reply(503, { detail: { message: 'no answer' } }) },
+    });
+    expect(pageText(container)).toMatch(/Voice init failed: Status: 503/);
+  });
 });
 
 describe('Stack update', () => {
