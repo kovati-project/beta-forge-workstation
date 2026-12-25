@@ -29,6 +29,10 @@ echo "env_file_value"
 # description | file content (printf format) | expected value of KEY
 table=(
     'plain|KEY=abc\n|abc'
+    'inside the block of a bracketed name|A[0]="\nKEY=in\n"\n|'
+    'inside the block of a name starting with a digit|1A: "\nKEY=in\n"\n|'
+    'inside the block of a dashed or dotted first character|.b="\nKEY=in\n"\n-a="\nKEY=in\n"\n|'
+    'after the block of a bracketed name|A="x" [b]="\nKEY=in\n"\nKEY=out\n|out'
     'no newline at the end|KEY=abc|abc'
     'export prefix|export KEY=abc\n|abc'
     'indented|   KEY=abc\n|abc'
@@ -439,6 +443,13 @@ n8n_refuses "a block opens on its line"   'N8N_ENCRYPTION_KEY="fake-n8n" X="fake
 n8n_refuses "its value spans lines"       'A=1\nN8N_ENCRYPTION_KEY="fake-n8n\nfake-more"\n'
 n8n_refuses "an unclosed quote"           'N8N_ENCRYPTION_KEY=fake-n8n\nA="fake-multi\n'
 n8n_refuses "also a second assignment"    'N8N_ENCRYPTION_KEY=fake-n8n\nA="x" N8N_ENCRYPTION_KEY=fake-b\n'
+n8n_refuses "also a KEY: line above"      'N8N_ENCRYPTION_KEY: fake-x\nN8N_ENCRYPTION_KEY=fake-n8n\n'
+n8n_refuses "also a second one above"     'A="x" N8N_ENCRYPTION_KEY=fake-x\nN8N_ENCRYPTION_KEY=fake-n8n\n'
+n8n_refuses "also after a block above"    'A="fake\nfake" N8N_ENCRYPTION_KEY=fake-x\nN8N_ENCRYPTION_KEY=fake-n8n\n'
+# shellcheck disable=SC2059
+printf 'N8N_ENCRYPTION_KEY: fake-x\nN8N_ENCRYPTION_KEY=fake-n8n\n' > "$E"
+is "n8n: ...also for a caller with pipefail, which goes on" "0 2" \
+    "$(N8N_CONFIG_FILE="$TMP/n8n-config" bash -c 'set -euo pipefail; source "$1/n8n-key.sh"; n8n_retire_env_key "$2"' _ "$LIB" "$E" >/dev/null 2>&1; echo "$? $(grep -c N8N_ "$E")")"
 # shellcheck disable=SC2016
 printf 'A="x" B=y\nN8N_ENCRYPTION_KEY="fake-n8n" # c\nC="multi\nline"\n' > "$E"
 retire >/dev/null
@@ -514,9 +525,83 @@ is "env_file_compose: ...set and empty too" "unset" "$(SRC='' composed KEY)"
 is "env_file_compose: no strict-mode error" "abc" \
     "$(bash -c 'set -euo pipefail; source "$1"; env_file_compose "$2" KEY; echo "$ENV_FILE_VALUE"' _ "$LIB/env-file.sh" "$E" 2>&1)"
 
+# compose never reads a quoted value over several lines as empty: it holds a newline
+for content in 'KEY="\n"\n' 'KEY: "\n\n"\n' "KEY='\n'\n" 'KEY="\r\n"\r\n' 'KEY="${NOPE}\n${NOPE}"\n' \
+               'KEY="$NOPE\n"\n' 'A="\n"\nKEY: ${A}\n' 'A="$NOPE\n"\nKEY: ${A}\n'; do
+    # shellcheck disable=SC2059
+    printf "$content" > "$E"
+    is "env_file_compose: a value over several lines is one ($(printf %q "$content"))" "0" \
+        "$(env_file_compose "$E" KEY; echo $?)"
+done
+# A variable bash sets, or one these scripts export, is not there for every compose:
+# only the file counts for it.
+for name in SHLVL _ OLDPWD REPO_ROOT WORKSTATION_HOST; do
+    printf 'KEY: ${%s}\n' "$name" > "$E"
+    is "env_file_compose: \$$name of the script's own shell is not a value" "unset" \
+        "$(export OLDPWD=/fake REPO_ROOT=/fake WORKSTATION_HOST=fake.lan; composed KEY)"
+    [[ "$name" != _ ]] || continue
+    printf '%s=fake-file\nKEY: ${%s}\n' "$name" "$name" > "$E"
+    is "env_file_compose: ...\$$name from the file is" "2:fake-file" \
+        "$(export OLDPWD=/fake REPO_ROOT=/fake WORKSTATION_HOST=fake.lan; composed KEY)"
+done
+printf 'A[0]="x" KEY=two\n' > "$E"
+is "env_file_compose: an assignment after a bracketed name" "1:two" "$(composed KEY)"
+printf 'MCP_AUTH_TOKEN=""\nA[0]="\nMCP_AUTH_TOKEN=fake-inside\n"\n' > "$E"
+cp "$E" "$TMP/before"
+ensure --ensure-mcp-token
+is "ensure: a line inside a bracketed name's block is left" "MCP_AUTH_TOKEN=fake-inside" "$(sed -n 3p "$E")"
+printf 'A[0]="\nMCP_AUTH_TOKEN=fake-inside\n"\n' > "$E"
+cp "$E" "$TMP/before"
+ensure --ensure-mcp-token
+is "ensure: ...and is not taken for the token" "yes" \
+    "$([[ "$(composed MCP_AUTH_TOKEN)" =~ ^4:[0-9a-f]{64}$ ]] && echo yes || cat "$E")"
+
+# A later assignment that only compose reads, and reads as empty, leaves it without the
+# value on the KEY= line: --ensure-* adds one. A later one with a value, or a reference on
+# the KEY= line itself, is left alone.
+for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-salt:LANGFUSE_SALT \
+                webui-admin:WEBUI_ADMIN_PASSWORD webhook-token:ALERTMANAGER_WEBHOOK_TOKEN; do
+    flag=${flag_key%:*}; k=${flag_key#*:}
+    for form in \
+        "an empty KEY: line|$k=fake-old\n$k: \"\"\n" \
+        "an empty second assignment|$k=fake-old\nA=\"x\" $k=\n" \
+        "empty again on its own line|$k=\"fake-old\" $k=\"\"\n" \
+        "a reference to nothing|$k=fake-old\n$k: \${NOPE}\n" \
+        "a shell variable|export $k=fake-old\n$k: \$SHLVL\n"; do
+        name="ensure-$flag, a value then ${form%%|*}"
+        # shellcheck disable=SC2059
+        printf "${form#*|}" > "$E"
+        cp "$E" "$TMP/before"
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        is "$name: exits 0" "0" "$rc"
+        kept_then_appended "$name" "$k"
+        cp "$E" "$TMP/before"
+        init "--ensure-$flag" > "$TMP/out" 2>&1
+        is "$name: a second run changes nothing" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes)"
+    done
+    for form in \
+        "a later KEY: line with a value|$k=fake-old\n$k: fake-new\n" \
+        "a later second assignment with a value|$k=fake-old\nA=\"x\" $k=fake-new\n" \
+        "a reference on its own line|$k=\${NOPE}\n" \
+        "an empty one that a KEY= line follows|A=\"x\" $k=\n$k=fake-new\n" \
+        "a KEY: line in a file compose cannot read|$k=fake-old\n$k: \"\"\nA=\"fake-open\n"; do
+        name="ensure-$flag, ${form%%|*}"
+        # shellcheck disable=SC2059
+        printf "${form#*|}" > "$E"
+        cp "$E" "$TMP/before"
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        is "$name: exits 0" "0" "$rc"
+        is "$name: the lines are kept" "yes" "$(head -c "$(stat -c %s "$TMP/before")" "$E" | cmp -s - "$TMP/before" && echo yes || cat "$E")"
+        is "$name: no line is added for the key" "$(grep -c "$k" "$TMP/before")" "$(grep -c "$k" "$E")"
+    done
+done
+
 echo "env_file_names"
 printf '\xEF\xBB\xBFA="1" B=2\nC: "x\nIN=no\n" D=fake E=no\n# F=no\n export G=\nH=x I=no\n' > "$TMP/env"
 is "every name compose assigns, none from inside a value" "A B C D G H" "$(env_file_names "$TMP/env" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
+mkdir "$TMP/glob"; : > "$TMP/glob/A0"   # a file that `A[0]`, as a pattern, would match
+printf 'A[0]=1\n1B="x" [c]=2\n' > "$TMP/env"
+is "bracketed names are printed as they are" "A[0] 1B [c] " "$(cd "$TMP/glob" && env_file_names "$TMP/env" | tr '\n' ' ')"
 
 echo
 echo "passed $PASS, failed $FAIL"

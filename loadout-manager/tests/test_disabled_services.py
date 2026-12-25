@@ -113,6 +113,12 @@ def _assert_readers_agree(path, value, names):
     ("NOTE='a\nDISABLED_SERVICES=openhands\n'\nDISABLED_SERVICES=label-studio\n", ["label-studio"]),
     ('NOTE="a \\" b\nDISABLED_SERVICES=openhands\n"\n', []),
     ('note.x: "a\nDISABLED_SERVICES=openhands\n"\n', []),
+    # compose takes bracketed names and any first character of a name
+    ('a[0]="a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('1N: "a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('export -n="a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('A="x" [b]="\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('DISABLED_SERVICES=openhands\n.n="\nDISABLED_SERVICES=\n"\n', ["openhands"]),
     ('A="x" B="\nDISABLED_SERVICES=openhands\n"\n', []),
     ('NOTE="never closed\nDISABLED_SERVICES=openhands\n', ["openhands"]),
     ('NOTE="one line" # "\nDISABLED_SERVICES=openhands\n', ["openhands"]),
@@ -151,7 +157,7 @@ def test_parsed_as_the_host_scripts_parse_it(lm, tmp_path, text, expected):
 
 
 _PREFIXES = ["", "", "", "export ", "export\t", "  ", "\t", "# ", "#"]
-_KEYS = ["DISABLED_SERVICES"] * 5 + ["NOTE", "a.b-c", "XDISABLED_SERVICES"]
+_KEYS = ["DISABLED_SERVICES"] * 5 + ["NOTE", "a.b-c", "XDISABLED_SERVICES", "a[0]", "1N", "-n"]
 _SEPARATORS = ["=", "=", "=", "=", " = ", "\t=", ": "]
 _VALUES = ["", "openhands", "openhands,label-studio", " mcp-fetch  langfuse ", "openhands # n",
            "a#b", "# openhands", '"openhands langfuse"', "'mcp-fetch'", '"openhands" langfuse',

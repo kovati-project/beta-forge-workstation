@@ -49,9 +49,9 @@ env_file_key_pattern() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]
 # for each assignment LINE makes, the name and what follows its separator.
 _env_file_line() {
     local line=$1 assign closes name
-    # `KEY: value` and dotted or dashed names are not read, but compose takes them: their
-    # quoted values must be followed too.
-    assign='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*[=:][[:space:]]*'
+    # `KEY: value` and dotted, dashed or bracketed names (`a.b`, `A[0]`, `1A`) are not
+    # read, but compose takes them: their quoted values must be followed too.
+    assign='^[[:space:]]*(export[[:space:]]+)?([][A-Za-z0-9_.-]+)[[:space:]]*[=:][[:space:]]*'
     _env_names=${_env_quote:+$_env_key}
     while true; do
         if [[ -z "$_env_quote" ]]; then
@@ -115,8 +115,8 @@ env_file_names() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         line=${line#"$bom"} bom=""   # the first line only
         _env_file_line "$line"
-        # names hold no glob characters: splitting them is safe
-        [[ -z "$_env_names" ]] || printf '%s\n' $_env_names
+        # not left to word splitting: `A[0]` would be taken for a file name pattern
+        [[ -z "$_env_names" ]] || printf '%s\n' "${_env_names// /$'\n'}"
     done < "$1"
 }
 
@@ -191,8 +191,14 @@ _env_expand() {
 
 # _env_lookup NAME: prints what `$NAME` stands for at this point of the env file; fails if
 # it is not set. The environment wins, set and empty too; else an earlier line of the file.
+# The environment is what the caller of the script passed on: not the names bash sets
+# itself, nor the two these scripts export (WORKSTATION_HOST also as a fallback that is in
+# no file). A compose started another way (loadout-manager) does not have them.
 _env_lookup() {
-    printenv "$1" && return 0
+    case "$1" in
+        SHLVL|_|OLDPWD|REPO_ROOT|WORKSTATION_HOST) ;;
+        *) printenv "$1" && return 0 ;;
+    esac
     [[ -n "${_env_seen[$1]+x}" ]] || return 1
     _env_seen_value "${_env_seen[$1]}"
 }
@@ -213,7 +219,10 @@ _env_seen_value() {
 # env_file_value does not read, with `$` interpolated (_env_expand; so this one does look
 # at the environment, for the names a value refers to). False if compose gets nothing for
 # KEY, also through a reference that gives nothing, or cannot read the file (a quote is
-# never closed). Never log ENV_FILE_VALUE.
+# never closed). Of a value over several lines only the first line is looked at: compose
+# never reads such a value as empty (it holds a newline, and compose rejects one inside
+# `${...}`), and the opening quote left in ENV_FILE_VALUE keeps this one non-empty too.
+# Never log ENV_FILE_VALUE.
 env_file_compose() {
     local LC_ALL=C
     local _env_quote="" _env_key="" _env_names="" _env_collect=1
@@ -248,8 +257,10 @@ env_file_compose() {
 
 # env_file_can_edit FILE KEY: may the KEY= lines of FILE be rewritten or removed? For the
 # code that edits docker/.env, which works on whole lines. Returns 0 if so (also when there
-# is none). Else the reason goes to stderr (KEY and line numbers only), the line to look at
-# to ENV_FILE_BAD_LINE, and it returns
+# is none). ENV_FILE_UNREAD gets the number of the line compose takes KEY from if that is
+# not a line the reader takes, else "" (also when it returns 4). Else the reason goes to
+# stderr (KEY and line numbers only), the line to look at to ENV_FILE_BAD_LINE, and it
+# returns
 #   4 when a quote is never closed: compose cannot read the file
 #   3 when such an edit would not do what it says:
 #   - the last assignment of KEY is one the reader does not take (a second one on a line,
@@ -261,7 +272,7 @@ env_file_can_edit() {
     local _env_quote="" _env_key="" _env_names=""
     local file=$1 key=$2 line started later own bom=$'\xEF\xBB\xBF'
     local n=0 opened=0 unread=0 shared=0 block=0
-    ENV_FILE_BAD_LINE=""
+    ENV_FILE_BAD_LINE="" ENV_FILE_UNREAD=""
     [[ -f "$file" && -r "$file" ]] || return 0
     own=$(env_file_key_pattern "$key")
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -288,6 +299,7 @@ env_file_can_edit() {
         ENV_FILE_BAD_LINE=$opened
         return 4
     elif (( unread )); then
+        ENV_FILE_UNREAD=$unread
         printf '[!] %s: compose reads %s from line %s, where it is not on a KEY=value line of its own - %s not changed. Put it on its own line and run this again.\n' \
             "$file" "$key" "$unread" "$key" >&2
         ENV_FILE_BAD_LINE=$unread
