@@ -32,6 +32,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/first-owner.sh"  # unclaimed apps, open API (#579)
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -257,6 +258,26 @@ check_env_write() {
     echo -e "  ${YELLOW}⚠${NC} $(env_file_pending_note "$REPO_DIR/docker/.env")"
     WARNINGS=$(( WARNINGS + 1 ))
     echo ""
+}
+
+# Apps still waiting for their first user, and a Loadout API without a key (#579).
+# Warnings: the services work, but anyone who reaches them can take them over. An answer
+# that cannot be read is a warning too, never "fine".
+FIRST_OWNER_OPEN=""
+check_first_owners() {
+    local state name note
+    while IFS='|' read -r state name note <&3; do
+        case "$state" in
+            ok)      echo -e "  ${GREEN}✓${NC} $name $note" ;;
+            skipped) echo -e "  ${YELLOW}◇${NC} $name ($note)" ;;
+            *)
+                echo -e "  ${YELLOW}⚠${NC} $name: $note"
+                WARNINGS=$(( WARNINGS + 1 ))
+                [ "$state" != open ] || FIRST_OWNER_OPEN="$FIRST_OWNER_OPEN, $name" ;;
+        esac
+    done 3< <(first_owner_rows)
+    FIRST_OWNER_OPEN=${FIRST_OWNER_OPEN#, }
+    [ -z "$FIRST_OWNER_OPEN" ] || echo "    fix: $FIRST_OWNER_DOC"
 }
 
 # The nightly backup (#578), without root: the run directories are readable by root only,
@@ -531,6 +552,11 @@ echo ""
 echo -e "${BLUE}Observability:${NC}"
 check_optional "Langfuse" langfuse "http://localhost:3002" "200|307"
 
+# Unclaimed apps and the open API
+echo ""
+echo -e "${BLUE}Owner Accounts & API Access:${NC}"
+check_first_owners
+
 # 11. GPU Status
 echo ""
 echo -e "${BLUE}GPU Status:${NC}"
@@ -615,6 +641,9 @@ if [ $WARNINGS -gt 0 ]; then
     echo -e "  ${YELLOW}⚠ $WARNINGS warning(s)${NC}"
 fi
 # repeated here: `systemctl status` shows only the end of the timer's output
+if [ -n "$FIRST_OWNER_OPEN" ]; then
+    echo -e "  ${YELLOW}⚠${NC} Open to anyone who reaches it: $FIRST_OWNER_OPEN (see Owner Accounts & API Access above)"
+fi
 if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
     echo -e "  ${YELLOW}⚠${NC} A write of docker/.env did not finish: stacks are not started (see Configuration above)"
 fi
