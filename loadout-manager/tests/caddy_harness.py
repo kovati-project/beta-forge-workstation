@@ -72,10 +72,9 @@ class Upstream:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(body)
+                self.wfile.write(body)
 
-            do_HEAD = do_POST = do_GET
+            do_POST = do_GET
 
         self.port = free_port()
         self.server = ThreadingHTTPServer(("127.0.0.1", self.port), H)

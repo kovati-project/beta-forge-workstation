@@ -72,9 +72,10 @@ fi
 
 # Create storage directories
 echo "Creating storage directories..."
-sudo mkdir -p /data/minio
-sudo mkdir -p /data/documents/{research,code,security,inbox,processed}
-sudo chmod -R 755 /data/documents
+# sudo adds the caller's umask to its own: keep new directories traversable
+(umask 022 && sudo mkdir -p /data/minio /data/documents/{research,code,security,inbox,processed})
+# Not recursive: a redeploy must not rewrite the modes of the documents (#407)
+sudo chmod 755 /data/documents
 echo "✓ Storage directories ready"
 echo ""
 

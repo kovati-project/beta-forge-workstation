@@ -19,6 +19,7 @@ export function HelpResources() {
             <li><strong>Kohya base models</strong> — Diffusion checkpoints available for image LoRA training</li>
           </ul>
           <p>Each model entry shows file size, type, and last modified date. Use the download button to export a model, or the delete button (with confirmation) to free up storage.</p>
+          <p>A download that was cancelled, failed or cut off is listed under <strong>Incomplete downloads</strong> on the Models page. <strong>Resume</strong> continues it from the same Hugging Face repo; <strong>Delete</strong> removes its files (not while a slot points at it). Downloading under the name of a finished model asks before replacing it.</p>
           <div className="help-tip">
             <strong>Tip:</strong> To add a new model, download it from Hugging Face on the Models page or copy it into the MinIO bucket via the Storage tab or the MinIO web console (port 9001).
           </div>

@@ -114,6 +114,32 @@ def test_label_studio_has_no_default_password():
     assert ls["command"][2].rstrip().endswith("exec label-studio")
 
 
+def test_grafana_refuses_to_start_without_an_admin_password():
+    """#404: Grafana ignores an empty GF_SECURITY_ADMIN_PASSWORD and serves admin/admin
+    on its LAN port. No `${VAR:?}` (it would break `compose config` without a .env)."""
+    import subprocess
+    gf = _services("compose.monitoring.yml")["grafana"]
+    assert _env(gf)["GF_SECURITY_ADMIN_PASSWORD"] == "${GF_ADMIN_PASSWORD:-}"
+    argv = gf["entrypoint"]
+    assert argv[:2] == ["/bin/sh", "-c"], argv
+    snippet = argv[2].replace("$$", "$")
+    assert snippet.rstrip().endswith("exec /run.sh")   # the image's own entrypoint
+    snippet = snippet.replace("exec /run.sh", "echo started")
+    for env in ({}, {"GF_SECURITY_ADMIN_PASSWORD": ""}):
+        r = subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", **env},
+                           capture_output=True, text=True)
+        assert r.returncode == 1 and "started" not in r.stdout, env
+        assert "refusing to start" in r.stderr
+    r = subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", "GF_SECURITY_ADMIN_PASSWORD": "pw"},
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip() == "started"
+
+
+def test_grafana_admin_password_is_generated():
+    script = (REPO / "scripts" / "init-secrets.sh").read_text(encoding="utf-8")
+    assert "GF_ADMIN_PASSWORD=$(gen" in script and " GF_ADMIN_PASSWORD " in script
+
+
 # A major-only tag (caddy:2-alpine, redis:7-alpine, langfuse:2) or a Python
 # minor-only one (python:3.12-slim). postgres:16.16 is a full version: PostgreSQL
 # numbers releases major.minor.

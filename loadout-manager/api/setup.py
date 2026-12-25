@@ -417,7 +417,8 @@ async def _provision(job: Job) -> None:
         cmd = secrets_api._compose(cf) + ["--profile", "*", "pull", "--ignore-buildable"]
         try:
             proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                env=secrets_api.compose_env())
             tail = ""
 
             async def drain():
@@ -485,7 +486,8 @@ async def _compose_output(cf: str, args: List[str]) -> tuple:
     "timed out after 30s") is returned (#289)."""
     proc = await asyncio.create_subprocess_exec(
         *(secrets_api._compose(cf) + args),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        env=secrets_api.compose_env())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), COMPOSE_CHECK_TIMEOUT_S)
     except asyncio.TimeoutError:

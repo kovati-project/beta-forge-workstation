@@ -2,6 +2,11 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # update.sh — Pull latest code and apply changes to the running system.
 #
+# With --to <tag|commit> the current branch is fast-forwarded to that commit
+# instead of pulling (#384). Only a descendant of HEAD is accepted: a detached
+# HEAD, an unknown ref, or an older or diverged target is refused and nothing
+# changes.
+#
 # Detects what changed and only rebuilds what's necessary:
 #   UI / Python changed  → rebuild Docker image + restart loadout-manager
 #   Compose files changed → pull + up -d for the NON-GPU services that already
@@ -34,7 +39,7 @@
 # fetched, so a run that failed (or a manual `git pull` after it) is retried by
 # the next run instead of reporting "Already up to date".
 #
-# Usage: bash scripts/update.sh
+# Usage: bash scripts/update.sh [--to <tag|commit>]
 
 set -euo pipefail
 
@@ -64,6 +69,22 @@ err()  { echo -e "${RED}[✗]${NC} $1" >&2; }
 # from updating. The script exits non-zero at the end if there are any.
 FAILURES=()
 fail() { err "$1"; FAILURES+=("$1"); }
+
+# Arguments. An unknown one stops the run: a mistyped --to must not pull the latest.
+usage() { echo "Usage: bash scripts/update.sh [--to <tag|commit>]"; }
+TARGET_REF=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --to|--to=*)
+            if [[ "$1" == --to ]]; then TARGET_REF="${2:-}"; shift; else TARGET_REF="${1#--to=}"; fi
+            if [[ -z "$TARGET_REF" || "$TARGET_REF" == -* ]]; then
+                err "--to needs a tag or a commit"; usage >&2; exit 2
+            fi
+            [[ $# -eq 0 ]] || shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) err "Unknown argument: $1"; usage >&2; exit 2 ;;
+    esac
+done
 
 # Compose services that reserve a GPU. update.sh never starts, recreates or
 # pulls these; the loadout-manager owns them. scripts/tests and
@@ -151,6 +172,25 @@ echo ""
 log "Fetching latest code..."
 cd "$REPO_ROOT"
 
+# --to: resolve and check the target before anything is written or changed.
+TARGET=""
+if [[ -n "$TARGET_REF" ]]; then
+    if ! git symbolic-ref -q HEAD >/dev/null; then
+        err "HEAD is detached; check out a branch first (git checkout main). Nothing was changed."
+        exit 1
+    fi
+    git fetch --tags || { err "git fetch failed; nothing was changed"; exit 1; }
+    if ! TARGET=$(git rev-parse --verify --quiet "${TARGET_REF}^{commit}"); then
+        err "Unknown ref '$TARGET_REF': no such tag or commit after fetching. Nothing was changed."
+        exit 1
+    fi
+    if ! git merge-base --is-ancestor HEAD "$TARGET"; then
+        err "'$TARGET_REF' ($(git rev-parse --short "$TARGET")) is not a descendant of HEAD ($(git rev-parse --short HEAD)); only a fast-forward is allowed. Nothing was changed."
+        exit 1
+    fi
+    log "Updating to '$TARGET_REF' ($(git rev-parse --short "$TARGET"))"
+fi
+
 STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
@@ -161,7 +201,11 @@ if [[ ! -s "$STATE_FILE" ]]; then
     echo "$BEFORE" > "$STATE_FILE" 2>/dev/null \
         || warn "could not write $STATE_FILE; if this run is cut short, the next one may skip its changes"
 fi
-git pull
+if [[ -n "$TARGET" ]]; then
+    git merge --ff-only "$TARGET"
+else
+    git pull
+fi
 AFTER=$(git rev-parse HEAD)
 
 # Last commit applied without failures (#188). Empty when there is none yet or
@@ -471,7 +515,10 @@ if [[ ${#FAILURES[@]} -gt 0 ]]; then
     # instead of reporting "Already up to date" (an existing record is kept).
     [[ -e "$STATE_FILE" ]] || echo "$FROM" > "$STATE_FILE" 2>/dev/null || true
     log "Commit: $(git log --oneline -1)"
-    log "Not recorded as applied: run scripts/update.sh again after fixing the above; it retries these changes."
+    # a pinned run is retried pinned: a bare rerun would pull past the target
+    pin=""
+    [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
+    log "Not recorded as applied: run scripts/update.sh$pin again after fixing the above; it retries these changes."
     exit 1
 fi
 # Everything up to AFTER is applied: the next run starts from here.

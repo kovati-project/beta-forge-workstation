@@ -6,28 +6,96 @@
  * error with Retry. The profile chosen in Step 2 is offered to start here.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useDialogs } from '../../hooks/useDialogs';
+import { usePoll } from '../../hooks/usePoll';
+import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
 import { getServiceUrl } from '../../utils/serviceRegistry';
 
-export default function Step7Handoff({ profile }) {
-  const [phase, setPhase] = useState('completing'); // completing | failed | done
-  const [error, setError] = useState(null);
+// The wizard is outside the Shell, so nothing else polls /status here (#399).
+function LoadoutHandoff({ profile }) {
   const [status, setStatus] = useState(null);
   const [statusError, setStatusError] = useState(null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
-  const [attempt, setAttempt] = useState(0);
+  const startingRef = useRef(false);   // two clicks in one tick both see old state
+  const { confirm } = useDialogs();
 
-  const readStatus = useCallback(async () => {
+  const refresh = usePoll(async ({ active }) => {
     try {
-      setStatus(await setupAPI.getLoadoutStatus());
+      const data = await setupAPI.getLoadoutStatus();
+      if (!active()) return;
+      setStatus(data);
       setStatusError(null);
     } catch (err) {
-      setStatusError(err.message);
+      if (active()) setStatusError(err.message);
     }
-  }, []);
+  }, status?.switching ? STATUS_POLL_SWITCHING_MS : STATUS_POLL_MS);
+
+  const startProfile = async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    setStartError(null);
+    try {
+      // What is active now, not when this page last asked.
+      const now = await setupAPI.getLoadoutStatus().catch(() => null);
+      if (now?.active_profile !== profile) {
+        // A switch stops the running loadout's services first (#270).
+        if ((!now || now.active_profile) && !(await confirm({
+          title: `Switch to "${profile}"?`,
+          message: now
+            ? `This stops the services of the active loadout "${now.active_profile}" first.`
+            : 'The stack status could not be read. A switch stops the services of the active loadout first.',
+          confirmLabel: 'Switch',
+        }))) return;
+        await setupAPI.activateProfile(profile);
+      }
+      await refresh();
+    } catch (err) {
+      setStartError(err.message);
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
+    }
+  };
+
+  const active = status?.active_profile || null;
+  const running = status?.running_services || [];
+  const canStart = profile && profile !== 'idle' && profile !== active;
+
+  return (
+    <div className="handoff-section">
+      <h3>Loadout</h3>
+      <p>Chosen: {profile || 'none'}</p>
+      {statusError ? (
+        <p className="detail" role="alert">Could not read the stack status: {statusError}</p>
+      ) : status ? (
+        <p className="detail">
+          Active now: {active || 'none'}
+          {status.switching ? ' (switching…)' : ''}
+          {' · '}{running.length} service{running.length === 1 ? '' : 's'} running
+          {status.last_error ? ` · last error: ${status.last_error}` : ''}
+        </p>
+      ) : (
+        <p className="detail">Reading the stack status…</p>
+      )}
+      {canStart && (
+        <button className="btn-secondary" onClick={startProfile} disabled={starting || status?.switching}>
+          {starting ? 'Starting…' : `Start ${profile}`}
+        </button>
+      )}
+      {startError && <div className="step-error" role="alert">Could not start {profile}: {startError}</div>}
+    </div>
+  );
+}
+
+export default function Step7Handoff({ profile }) {
+  const [phase, setPhase] = useState('completing'); // completing | failed | done
+  const [error, setError] = useState(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,25 +116,11 @@ export default function Step7Handoff({ profile }) {
       clearWizardState();
       if (cancelled) return;
       setPhase('done');
-      await readStatus();
     };
 
     complete();
     return () => { cancelled = true; };
-  }, [attempt, readStatus]);
-
-  const startProfile = async () => {
-    setStarting(true);
-    setStartError(null);
-    try {
-      await setupAPI.activateProfile(profile);
-      await readStatus();
-    } catch (err) {
-      setStartError(err.message);
-    } finally {
-      setStarting(false);
-    }
-  };
+  }, [attempt]);
 
   if (phase === 'completing') {
     return (
@@ -89,9 +143,6 @@ export default function Step7Handoff({ profile }) {
     );
   }
 
-  const active = status?.active_profile || null;
-  const running = status?.running_services || [];
-  const canStart = profile && profile !== 'idle' && profile !== active;
   const links = [
     { label: '💬 Chat UI (Open WebUI)', url: getServiceUrl('open-webui') },
     { label: '📊 Monitoring (Grafana)', url: getServiceUrl('grafana') },
@@ -104,28 +155,7 @@ export default function Step7Handoff({ profile }) {
       </div>
 
       <div className="handoff-content">
-        <div className="handoff-section">
-          <h3>Loadout</h3>
-          <p>Chosen: {profile || 'none'}</p>
-          {statusError ? (
-            <p className="detail" role="alert">Could not read the stack status: {statusError}</p>
-          ) : status ? (
-            <p className="detail">
-              Active now: {active || 'none'}
-              {status.switching ? ' (switching…)' : ''}
-              {' · '}{running.length} service{running.length === 1 ? '' : 's'} running
-              {status.last_error ? ` · last error: ${status.last_error}` : ''}
-            </p>
-          ) : (
-            <p className="detail">Reading the stack status…</p>
-          )}
-          {canStart && (
-            <button className="btn-secondary" onClick={startProfile} disabled={starting || status?.switching}>
-              {starting ? 'Starting…' : `Start ${profile}`}
-            </button>
-          )}
-          {startError && <div className="step-error" role="alert">Could not start {profile}: {startError}</div>}
-        </div>
+        <LoadoutHandoff profile={profile} />
 
         <div className="handoff-section">
           <h3>Access Your Services</h3>
