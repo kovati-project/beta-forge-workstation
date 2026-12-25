@@ -269,7 +269,7 @@ def test_restart_finishes_even_if_the_client_disconnects_mid_request(dk, monkeyp
             operations.restart_service(body=operations.RestartRequest(service="caddy"), service=None))
         for _ in range(100):
             await asyncio.sleep(0.01)
-            if operations._DETACHED:
+            if operations.service_locks._DETACHED:
                 break
         req.cancel()                          # the client went away
         try:

@@ -502,6 +502,33 @@ def test_no_restart_during_maintenance_or_rotation(watch, caplog, what, says):
     assert watch.container.restarts == 1
 
 
+def test_no_restart_while_an_action_on_whisper_runs(watch, caplog):
+    from api import service_locks
+    release = service_locks.claim("a stop", "whisper")
+    try:
+        _broken(watch)
+        with caplog.at_level(logging.WARNING):
+            watch.run(600)
+        assert watch.container.restarts == 0 and watch.module._restarts == []
+        (line,) = _not_restarted(caplog)
+        assert "a stop is in progress on it" in line
+        assert not watch.lm.main._maintenance
+    finally:
+        release()
+    watch.later(30)
+    assert watch.container.restarts == 1
+
+
+def test_the_restart_holds_whisper_and_releases_it(watch):
+    from api import service_locks
+    claims = []
+    watch.container.during_restart = lambda: claims.append(service_locks.current("whisper"))
+    _broken(watch)
+    watch.run(150)
+    assert claims == ["an automatic restart"]
+    assert service_locks.current("whisper") is None
+
+
 def _during_the_last_check(watch, monkeypatch, act):
     """Run `act` while the restart, its claim held, asks whisper once more."""
     real = watch.module._models

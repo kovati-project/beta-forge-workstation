@@ -18,16 +18,19 @@ logger = logging.getLogger(__name__)
 try:
     from config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                         COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
-                        BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES)
+                        BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
+                        SYSTEM_SERVICES)
 except ImportError:
     from ..config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
-                          BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES)
+                          BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
+                          SYSTEM_SERVICES)
 
 from .envfile import read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
+from . import service_locks  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 
@@ -456,7 +459,8 @@ async def start_service(name: str) -> Dict:
     GPU services are refused unless they belong to the active profile;
     log-only services (config.LOG_ONLY_SERVICES) and those the host opted out
     of (DISABLED_SERVICES) always. One that is not running is also refused (409)
-    while a database or Redis it depends on is not running and healthy."""
+    while a database or Redis it depends on is not running and healthy, and any
+    start while another action on the service runs (api/service_locks.py)."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
@@ -464,10 +468,8 @@ async def start_service(name: str) -> Dict:
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "starting")
-    try:
-        return await _start(name)
-    finally:
-        _release_gate(gate)
+    return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name),
+                                   name=name, done=lambda: _release_gate(gate))
 
 
 async def _start(name: str) -> Dict:
@@ -563,17 +565,23 @@ async def _start(name: str) -> Dict:
 @router.post("/services/{name}/stop")
 async def stop_service(name: str) -> Dict:
     """Stop a service via Docker SDK. GPU services are refused unless they
-    belong to the active profile, and log-only services always."""
+    belong to the active profile; log-only services and system services
+    (config.SYSTEM_SERVICES) always. 409 too while another action on the service
+    runs (api/service_locks.py)."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
+    if name in SYSTEM_SERVICES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{name} is a system service the platform depends on, so it is not stopped "
+                   f"from here. Restart it on the Operations page, or stop it on the host with "
+                   f"docker compose.")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "stopping")
-    try:
-        return await _stop(name)
-    finally:
-        _release_gate(gate)
+    return await service_locks.run("a stop", SERVICE_MAP[name], lambda: _stop(name),
+                                   name=name, done=lambda: _release_gate(gate))
 
 
 async def _stop(name: str) -> Dict:

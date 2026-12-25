@@ -131,41 +131,42 @@ def test_stop_vllm_huihui_coder_does_not_touch_the_base(lm, svc):
     assert (coder.stopped, base.stopped) == (1, 0)
 
 
-def test_stop_postgres_does_not_stop_authentik_postgres(lm, svc):
-    auth_pg = FakeContainer("authentik-postgres")
-    pg = FakeContainer("postgres")
+def test_start_postgres_does_not_start_authentik_postgres(lm, svc):
+    auth_pg = FakeContainer("authentik-postgres", "exited")
+    pg = FakeContainer("postgres", "exited")
     svc.install(auth_pg, pg)
 
-    assert svc.api.client.post("/api/services/postgres/stop").status_code == 200
-    assert (pg.stopped, auth_pg.stopped) == (1, 0)
+    assert svc.api.client.post("/api/services/postgres/start").status_code == 200
+    assert (pg.started, auth_pg.started) == (1, 0)
 
 
 def test_missing_container_is_404_not_a_lookalike(lm, svc):
+    other = FakeContainer("piper-openai")
     auth_pg = FakeContainer("authentik-postgres")
-    svc.install(auth_pg)
+    svc.install(other, auth_pg)
 
-    assert svc.api.client.post("/api/services/postgres/stop").status_code == 404
-    assert auth_pg.stopped == 0
+    assert svc.api.client.post("/api/services/piper-tts/stop").status_code == 404
+    assert other.stopped == 0
     assert svc.api.client.get("/api/services/postgres/logs").status_code == 404
 
 
 def test_authentik_does_not_match_its_worker_or_postgres(lm, svc):
-    worker = FakeContainer("authentik-worker")
-    apg = FakeContainer("authentik-postgres")
-    ak = FakeContainer("authentik")
+    worker = FakeContainer("authentik-worker", "exited")
+    apg = FakeContainer("authentik-postgres", "exited")
+    ak = FakeContainer("authentik", "exited")
     svc.install(worker, apg, ak)
 
-    assert svc.api.client.post("/api/services/authentik/stop").status_code == 200
-    assert (ak.stopped, worker.stopped, apg.stopped) == (1, 0, 0)
+    assert svc.api.client.post("/api/services/authentik/start").status_code == 200
+    assert (ak.started, worker.started, apg.started) == (1, 0, 0)
 
 
 def test_leading_slash_names_are_matched(lm, svc):
-    other = FakeContainer("/authentik-postgres")
-    pg = FakeContainer("/postgres")
-    svc.install(other, pg)
+    other = FakeContainer("/piper-openai")
+    piper = FakeContainer("/piper")
+    svc.install(other, piper)
 
-    assert svc.api.client.post("/api/services/postgres/stop").status_code == 200
-    assert (pg.stopped, other.stopped) == (1, 0)
+    assert svc.api.client.post("/api/services/piper-tts/stop").status_code == 200
+    assert (piper.stopped, other.stopped) == (1, 0)
 
 
 def test_list_services_reports_each_container_by_exact_name(lm, svc):
@@ -204,8 +205,8 @@ def test_every_service_map_name_is_a_real_container_name():
 
 
 def test_container_lookup_never_uses_get_by_id_prefix(lm, svc):
-    client = svc.install(FakeContainer("postgres"))
-    svc.api.client.post("/api/services/postgres/stop")
+    client = svc.install(FakeContainer("minio"))
+    assert svc.api.client.post("/api/services/minio/stop").status_code == 200
     assert client.get_calls == []
 
 
