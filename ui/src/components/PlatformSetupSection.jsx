@@ -100,7 +100,7 @@ export function PlatformSetupSection({ isAppliance }) {
           {resetting ? 'Re-opening…' : 'Re-run First-Boot Wizard'}
         </button>
       )}
-      {resetError && <Unavailable what="wizard reset" reason={resetError} />}
+      {resetError && <Unavailable what="wizard reset" reason={resetError} role="alert" />}
     </div>
   );
 }

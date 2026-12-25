@@ -6,6 +6,7 @@ import {
 import { Btn } from './Btn';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
 import './AlertChannelsSection.css';
 
 const KIND_TAG = { on: ['green', 'enabled'], off: ['gray', 'off'], error: ['red', 'misconfigured'] };
@@ -98,15 +99,17 @@ export function AlertChannelsSection() {
       {testResult?.error && (
         <div className="alert-channels-result failed" role="alert">Test failed: {testResult.error}</div>
       )}
-      {testResult?.results && (
-        <ul className="alert-channels-result-list" role="status">
-          {Object.entries(testResult.results).map(([name, r]) => (
-            <li key={name} className={r.ok ? 'ok' : 'failed'}>
-              {CHANNEL_LABELS[name] || name}: {r.ok ? 'delivered' : `failed${r.error ? ` (${r.error})` : ''}`}
-            </li>
-          ))}
-        </ul>
-      )}
+      <LiveStatus>
+        {testResult?.results && (
+          <ul className="alert-channels-result-list">
+            {Object.entries(testResult.results).map(([name, r]) => (
+              <li key={name} className={r.ok ? 'ok' : 'failed'}>
+                {CHANNEL_LABELS[name] || name}: {r.ok ? 'delivered' : `failed${r.error ? ` (${r.error})` : ''}`}
+              </li>
+            ))}
+          </ul>
+        )}
+      </LiveStatus>
     </div>
   );
 }

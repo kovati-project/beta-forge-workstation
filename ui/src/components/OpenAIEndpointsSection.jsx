@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
 import { RefreshButton } from './RefreshButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useSharedServices } from '../hooks/useSharedServices';
@@ -65,7 +66,9 @@ export function OpenAIEndpointsSection() {
         name, embeddings included. The ports below answer on the workstation only.
       </p>
       <RefreshButton row onClick={refresh} refreshing={refreshing} what="endpoint status" />
-      {staleReason && <Unavailable what="endpoint status" reason={staleReason} />}
+      <LiveStatus>
+        {staleReason && <Unavailable what="endpoint status" reason={staleReason} />}
+      </LiveStatus>
       {loading ? (
         <div className="loading">Loading endpoints...</div>
       ) : error ? (

@@ -120,7 +120,7 @@ describe('Stack management status regions', () => {
     const view = await renderPage('/settings', { overrides });
     const section = view.container.querySelector('.stack-section');
     const regions = emptyStatuses(section);
-    expect(regions.map((r) => r.textContent)).toEqual(['', '', '']);
+    expect(regions.map((r) => r.textContent)).toEqual(['', '', '', '']);
     await click(view.api, within(section).getByRole('button', { name: 'Update Images' }));
     await answer(view.api, 'Update Images');
     return { section, regions };

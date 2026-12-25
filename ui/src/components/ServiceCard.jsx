@@ -5,6 +5,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { useServiceProgress } from '../hooks/useServiceProgress';
 import { statusColor, statusDetail, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
+import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
@@ -341,11 +342,7 @@ function ServiceCardInner({
         </button>
       </div>
 
-      {waitingFor && (
-        <div className="service-reason" role="status">
-          {waitingFor}
-        </div>
-      )}
+      <LiveStatus className="service-reason">{waitingFor}</LiveStatus>
 
       {service.disabled_reason && (
         <div className="service-reason" id={reasonId}>
