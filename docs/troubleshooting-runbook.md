@@ -176,8 +176,9 @@ curl http://localhost:8800/status | jq '.running_services'
 ### Speech-to-text fails or whisper shows "degraded"
 
 The `LoadoutServiceDegraded` alert, or `degraded` on the Dashboard, means whisper
-answers `/health` but its model failed to load, or GPU memory is still held with
-no model loaded. Look for the reason, then check what is on GPU 2:
+does not answer (a crash loop, or a hang), or it answers `/health` but its model
+failed to load or GPU memory is still held with no model loaded. Look for the
+reason, then check what is on GPU 2:
 
 ```bash
 docker logs --since 1h whisper 2>&1 | grep -iE "error|cuda|memory"
@@ -192,6 +193,13 @@ a loadout switch, a secret rotation or maintenance); when it holds back, its log
 says why (`degraded but not restarted: ...`). `LOADOUT_WHISPER_AUTORESTART=false`
 in `docker/.env` turns the restart off. If it reports degraded although transcriptions work, the second command
 shows what an idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.
+
+A whisper that hangs (`/api/ps` times out) is not restarted: run
+`docker restart whisper`. It is reported after 5 minutes of silence, by the alert
+5 minutes later, and only if it was healthy since its container started; the
+Dashboard can still show it as running. Two warnings in the loadout-manager log
+cover what raises no alert: `has not answered /api/ps` and `load check ran out of
+time` (the model may never load).
 
 ### NVLink Issues
 

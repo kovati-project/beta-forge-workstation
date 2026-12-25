@@ -277,6 +277,9 @@ PS_TIMEOUT_SECONDS = 3.0
 PROBE_TIMEOUT_SECONDS = 8.0
 BLOCK_BUDGET_SECONDS = 2.0
 PENDING = (None, "whisper probe pending")
+# Two verdicts the watch (api/whisper_watch.py) tells apart from the others.
+PS_TIMED_OUT = (None, "whisper /api/ps timed out")
+PROBE_DROPPED = "transcription probe failed"   # no HTTP answer at all
 
 _probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
 _transcription: dict = {"at": 0.0, "result": None, "ttl": 0.0}  # last transcription outcome
@@ -342,13 +345,17 @@ def model_fault() -> bool:
     return failed or any(_fault.values())
 
 
-async def load_probe(timeout: float) -> Optional[bool]:
+async def load_probe(timeout: float, trust_drop: bool) -> Tuple[Optional[bool], bool]:
     """Transcribe silence, which makes whisper load its model, and record the
-    outcome. None when undecided (the load did not finish within `timeout`)."""
+    outcome. Returns (ok, dropped): `dropped` when the connection broke with no
+    HTTP answer. ok is None when undecided: the load did not finish within
+    `timeout`, or the connection dropped and `trust_drop` is False (one network
+    error says nothing about the model, #456)."""
     async with httpx.AsyncClient() as client:
         ok, detail = await _transcribe_probe(client, timeout)
-    if ok is None:
-        return None
+    dropped = detail == PROBE_DROPPED
+    if ok is None or (dropped and not trust_drop):
+        return None, dropped
     _transcription.update(at=_now(), result=(ok, detail),
                           ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
     _probe_cache["result"] = None
@@ -356,7 +363,7 @@ async def load_probe(timeout: float) -> Optional[bool]:
         clear_faults()
     else:
         set_fault("load", f"the model failed to load ({detail})")
-    return ok
+    return ok, dropped
 
 
 def _fresh(entry: dict, ttl: float, now: float) -> bool:
@@ -368,7 +375,7 @@ async def _models_loaded(client: httpx.AsyncClient):
     try:
         resp = await client.get(f"{WHISPER_URL}/api/ps", timeout=PS_TIMEOUT_SECONDS)
     except httpx.TimeoutException:
-        return False, (None, "whisper /api/ps timed out")
+        return False, PS_TIMED_OUT
     except httpx.HTTPError as e:
         logger.error("whisper /api/ps unreachable: %s", str(e) or type(e).__name__, exc_info=True)
         return False, (False, "whisper unreachable")
@@ -397,7 +404,7 @@ async def _transcribe_probe(client: httpx.AsyncClient,
         return None, "transcription probe timed out"
     except httpx.HTTPError as e:
         logger.error("transcription probe failed: %s", str(e) or type(e).__name__, exc_info=True)
-        return False, "transcription probe failed"
+        return False, PROBE_DROPPED
     if resp.status_code == 200:
         return True, ""
     logger.error("transcription probe failed: HTTP %s: %s", resp.status_code, resp.text[:120])
