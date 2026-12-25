@@ -509,7 +509,7 @@ for row in "${table[@]}"; do
     is "env_file_compose: $name" "$want" "$(composed KEY)"
 done
 printf 'SRC=abc\nKEY: ${SRC}\n' > "$E"
-is "env_file_compose: the environment wins over the file" "2:env" "$(SRC=env composed KEY)"
+is "env_file_compose: the environment wins over the file" "2:from-env" "$(SRC=from-env composed KEY)"
 is "env_file_compose: ...set and empty too" "unset" "$(SRC='' composed KEY)"
 is "env_file_compose: no strict-mode error" "abc" \
     "$(bash -c 'set -euo pipefail; source "$1"; env_file_compose "$2" KEY; echo "$ENV_FILE_VALUE"' _ "$LIB/env-file.sh" "$E" 2>&1)"
