@@ -314,8 +314,19 @@ _PROBE_GRACE_SECONDS = 30
 async def _functional_status(name: str, status: str, uptime: int):
     """(status, detail): "running" becomes "degraded" when the service's
     functional probe fails. Stopped and other states pass through untouched."""
-    if name != "whisper-stt" or status != "running":
+    if status != "running":
         return status, None
+    if name != "whisper-stt":
+        # vLLM and Piper (#467): the verdict of api/service_probe.py's background
+        # watch, read from its cache; this never waits on a probe.
+        try:
+            from . import service_probe
+        except ImportError:
+            import api.service_probe as service_probe
+        if not service_probe.probed(name):
+            return status, None
+        detail = service_probe.verdict(name)
+        return ("degraded", detail) if detail else (status, None)
     try:
         from . import voice
     except ImportError:

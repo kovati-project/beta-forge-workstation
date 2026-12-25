@@ -425,9 +425,11 @@ groups:
   - name: loadout_service_health
     interval: 30s
     rules:
-      # whisper only, for now: its own healthcheck stays green when the model
-      # failed to load (api/whisper_watch.py). The series exists only while the
-      # active loadout includes the service and no switch is running.
+      # whisper (api/whisper_watch.py): its own healthcheck stays green when the
+      # model failed to load. vLLM and piper (api/service_probe.py, #467): /v1/models
+      # fails or lacks the expected model; piper returns no valid speech. A series
+      # exists only while the service runs (vLLM and whisper: in the active
+      # loadout) and no switch is running.
       - alert: LoadoutServiceDegraded
         expr: loadout_service_degraded == 1
         for: 5m
@@ -436,4 +438,4 @@ groups:
           component: inference
         annotations:
           summary: "{{ $labels.service }} is up but not working"
-          description: "{{ $labels.service }} has been degraded for 5 minutes (failed model load, GPU memory held with no model, or no answer). See its status on the Dashboard and docker logs {{ $labels.service }}."
+          description: "{{ $labels.service }} has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs {{ $labels.service }}."
