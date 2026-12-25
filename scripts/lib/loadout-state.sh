@@ -32,10 +32,16 @@ LOADOUT_ACTIVE_PROFILE=""    # "" when none is set
 LOADOUT_RUNNING_SERVICES=""  # space-separated, from the same source
 LOADOUT_SWITCHING="false"    # "true" while the manager is mid-switch
 LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
+LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 
 # _json_string <key>  (JSON on stdin) -> the string value, or nothing for null.
 _json_string() {
     tr -d '\n' | sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p'
+}
+
+# _json_number <key>  (JSON on stdin) -> the number as written, or nothing for null.
+_json_number() {
+    tr -d '\n' | sed -n 's/.*"'"$1"'": *\([0-9][0-9.eE+-]*\).*/\1/p'
 }
 
 # _json_list <key>  (JSON on stdin) -> the string elements, space separated.
@@ -51,6 +57,7 @@ loadout_read_state() {
     LOADOUT_RUNNING_SERVICES=""
     LOADOUT_SWITCHING="false"
     LOADOUT_SOURCE=""
+    LOADOUT_LAST_SWITCHED=""
     local body
     if body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) && [[ -n "$body" ]]; then
         LOADOUT_SOURCE="api"
@@ -62,6 +69,7 @@ loadout_read_state() {
     fi
     LOADOUT_ACTIVE_PROFILE=$(printf '%s' "$body" | _json_string active_profile)
     LOADOUT_RUNNING_SERVICES=$(printf '%s' "$body" | _json_list running_services)
+    LOADOUT_LAST_SWITCHED=$(printf '%s' "$body" | _json_number last_switched)
     if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
         LOADOUT_SWITCHING="true"
     fi
@@ -92,8 +100,9 @@ output_has() {
 }
 
 # container_exists <name>: does a container (running or not) have this name?
+# --type: a bare `docker inspect` also matches an image or volume of that name.
 container_exists() {
-    docker inspect "$1" &>/dev/null
+    docker inspect --type container "$1" &>/dev/null
 }
 
 # compose_config_drifted <container> <compose-file> <service>: 0 only when the
@@ -246,4 +255,45 @@ loadout_profile_uses_gpu() {
         END { if (!found) exit 3 }' "$file") || return 2
     gpus=$(printf '%s' "$gpus" | sed 's/^[^[]*\[//; s/\].*//' | tr -d "\"' " | tr ',' ' ')
     case " $gpus " in *" $gpu "*) return 0 ;; *) return 1 ;; esac
+}
+
+# ── Resume marker (#406) ─────────────────────────────────────────────────────
+# POST /stop clears the manager's active_profile, so a script that stops the
+# GPUs around a reboot (update-system.sh driver) records the loadout first and
+# start-all.sh activates it again. The file holds the profile name and the
+# manager's last_switched at that moment: a later activation changes that time,
+# so the marker never overrides what the operator chose afterwards.
+loadout_resume_file() {
+    printf '%s' "${LOADOUT_RESUME_FILE:-${REPO_ROOT:-.}/scripts/.resume-loadout}"
+}
+
+# loadout_resume_profile: the profile name in the marker, or nothing.
+loadout_resume_profile() {
+    local file
+    file=$(loadout_resume_file)
+    [[ -r "$file" ]] || return 0
+    sed -n '1p' "$file"
+}
+
+# loadout_resume_save: call after loadout_read_state and before POST /stop.
+# A named loadout is recorded; "idle" (nothing to restore) removes a marker; no
+# active profile keeps an existing one that still applies (written by an earlier
+# run that stopped the loadout and did not get to the reboot). Returns 1 if it
+# cannot be written.
+loadout_resume_save() {
+    local file
+    file=$(loadout_resume_file)
+    case "$LOADOUT_ACTIVE_PROFILE" in
+        "") if [[ -e "$file" ]] && loadout_resume_superseded; then rm -f "$file"; fi ;;
+        idle) rm -f "$file" ;;
+        *) printf '%s\n%s\n' "$LOADOUT_ACTIVE_PROFILE" "$LOADOUT_LAST_SWITCHED" 2>/dev/null > "$file" ;;
+    esac
+}
+
+# loadout_resume_superseded: 0 when the state just read shows a choice made after
+# the marker was written (a loadout is active or being switched to, or something
+# was activated and stopped since).
+loadout_resume_superseded() {
+    [[ "$LOADOUT_SWITCHING" == "true" || -n "$LOADOUT_ACTIVE_PROFILE" ]] && return 0
+    [[ "$(sed -n '2p' "$(loadout_resume_file)")" != "$LOADOUT_LAST_SWITCHED" ]]
 }

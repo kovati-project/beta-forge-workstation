@@ -242,7 +242,7 @@ LOCKSTEP: Dict[str, List[str]] = {"authentik": ["authentik-worker"]}
 # owner decision); it reports when one is behind, and recreating it is a deliberate
 # act after a backup. Not listed, so still applied: the redis containers (session
 # cache and job queue) and MinIO (object store, pinned and built locally).
-# scripts/update.sh keeps the same list (DB_SERVICES).
+# scripts/lib/databases.sh keeps the same list for update.sh and start-all.sh.
 REPORT_ONLY: Dict[str, Tuple[str, str]] = {
     "postgres": ("compose.storage.yml", "postgres"),          # Langfuse, Dify, n8n roles/DBs
     "authentik-postgres": ("compose.auth.yml", "postgres"),

@@ -13,7 +13,7 @@
 #                           exist; GPU services are never started or recreated
 #   Scripts changed       → logged (takes effect on next run)
 #
-# Database containers (DB_SERVICES below) are never recreated (#233): their image
+# Database containers (scripts/lib/databases.sh) are never recreated (#233): their image
 # is pulled, and when it or their compose definition differs from the running
 # container the run says so, with the
 # commands to back up and recreate by hand. Same list as POST /api/stack/update.
@@ -52,6 +52,7 @@ source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
+source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -94,22 +95,6 @@ GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-hui
  vllm-huihui-fp8 vllm-huihui-coder-fp8 \
  kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
 is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
-
-# Database containers, as <compose file>:<compose service>. Never recreated here.
-# Keep in step with REPORT_ONLY in loadout-manager/api/stack.py (a test checks it).
-DB_SERVICES=" compose.storage.yml:postgres compose.storage.yml:qdrant \
- compose.auth.yml:postgres compose.agentic.yml:dify-db "
-is_db_service() { [[ "$DB_SERVICES" == *" $1:$2 "* ]]; }   # <compose file> <service>
-
-# The container name of a compose service; it differs from the service name only
-# in compose.auth.yml (`postgres` is also the shared database's container name).
-container_of() { # <compose file> <service>
-    case "$1:$2" in
-        compose.auth.yml:postgres) echo authentik-postgres ;;
-        compose.auth.yml:redis)    echo authentik-redis ;;
-        *)                         echo "$2" ;;
-    esac
-}
 
 # configured_image <compose file path> <service>: the image reference compose resolves
 # for that service. Not `config --images <service>`: it also prints the images of the
@@ -164,7 +149,19 @@ report_database() {
     fi
 }
 
+# A unit installed before #406 removes the database containers at shutdown, so the
+# next boot creates them from whatever image and definition the repo has by then.
+warn_stale_unit() {
+    local unit="${SYSTEMD_UNIT_FILE:-/etc/systemd/system/ai-workstation.service}"
+    [[ -r "$unit" ]] || return 0
+    grep -Eq '^ExecStop=.*compose\.(storage|auth|agentic)\.yml.* down' "$unit" || return 0
+    warn "The installed $unit still removes the database containers at shutdown, so the next"
+    warn "  reboot would recreate them without a backup. Before rebooting: sudo bash scripts/setup-systemd-service.sh"
+    echo ""
+}
+
 print_manual() {
+    warn_stale_unit
     [[ ${#MANUAL[@]} -gt 0 ]] || return 0
     warn "Databases are never recreated by this script. Manual update needed:"
     local m
