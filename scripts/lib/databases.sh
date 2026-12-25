@@ -19,9 +19,12 @@
 #                         phases, for the storage and auth stacks (nothing boots Dify).
 #   update.sh             (its own loop, with wait_for_services and blocked_by) the
 #                         ones with a container that are running, started by a boot,
-#                         or needed by a service it applies (so a stopped dify-db is
-#                         started when dify-api is applied). It never creates one:
-#                         without a container, what depends on it is not applied.
+#                         or needed by a long-running service it applies (so a stopped
+#                         dify-db is started when dify-api is applied). A dependency is
+#                         followed only through services it applies and one-shots. It
+#                         never creates one: without a container, what depends on it
+#                         is not applied. A one-shot starts none: it is not run while
+#                         its database is down and nothing running needs it.
 
 # Database containers, as <compose file>:<compose service>.
 # Keep in step with REPORT_ONLY in loadout-manager/api/stack.py (a test checks it).
@@ -135,25 +138,28 @@ compose_dependencies() {
         in_dep && /^      [^ ][^:]*:/ { sub(/:.*/, "", $1); print $1 }' "$1"
 }
 
-# depends_on_any <compose file path> <service> <services>: does the service depend,
-# directly or through another service, on one of the space separated <services>?
+# depends_on_any <compose file path> <service> <services> [<via>]: does the service
+# depend, directly or through another service, on one of the space separated
+# <services>? With <via> (space separated, may be empty), only the services listed
+# there are followed to what they depend on.
 depends_on_any() {
     local dep
     [ -n "$3" ] || return 1
     for dep in $(compose_dependencies "$1" "$2"); do
         [[ " $3 " != *" $dep "* ]] || return 0
-        ! depends_on_any "$1" "$dep" "$3" || return 0
+        [[ -z "${4+set}" || " $4 " == *" $dep "* ]] || continue
+        ! depends_on_any "$1" "$dep" "$3" ${4+"$4"} || return 0
     done
     return 1
 }
 
-# blocked_by <compose file path> <service> <services>: which of the space separated
-# <services> it depends on (as depends_on_any), as container names, comma separated.
-# Prints an empty line when none.
+# blocked_by <compose file path> <service> <services> [<via>]: which of the space
+# separated <services> it depends on (as depends_on_any), as container names, comma
+# separated. Prints an empty line when none.
 blocked_by() {
     local dep out=""
     for dep in $3; do
-        ! depends_on_any "$1" "$2" "$dep" || out="${out:+$out, }$(container_of "$(basename "$1")" "$dep")"
+        ! depends_on_any "$1" "$2" "$dep" ${4+"$4"} || out="${out:+$out, }$(container_of "$(basename "$1")" "$dep")"
     done
     echo "$out"
 }

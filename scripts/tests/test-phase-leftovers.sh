@@ -535,6 +535,12 @@ check "deps: map, and no other list counts"                 deps_are "$WORK/deps
 check "deps: none"                                          deps_are "$WORK/deps.yml" plain ''
 check "deps: indirect"                                      on_db mapped
 check "deps: not dependent"                                 not_on_db plain
+# via: only the listed services are followed
+on_db_via() { bash -c 'source "$0"; depends_on_any "$1" "$2" db "$3"' "$ROOT/scripts/lib/databases.sh" "$WORK/deps.yml" "$1" "$2"; }
+check "deps: indirect through a listed service"             on_db_via mapped listed
+check "deps: not through one that is not listed"            eval '! on_db_via mapped other'
+check "deps: nor with an empty list"                        eval '! on_db_via mapped ""'
+check "deps: a direct one needs no listing"                 on_db_via listed ""
 check "deps: real langfuse"                                 deps_are "$ROOT/docker/compose.storage.yml" langfuse postgres
 check "deps: real authentik"                                deps_are "$ROOT/docker/compose.auth.yml" authentik 'postgres redis'
 check "deps: real authentik-worker"                         deps_are "$ROOT/docker/compose.auth.yml" authentik-worker 'postgres redis'

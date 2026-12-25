@@ -1229,9 +1229,41 @@ check "update, dify-redis stopped under a running Dify: exits 0" rc_is 0
 check "...it is started"                                   has_up agentic '-d --no-deps dify-redis'
 check "...before dify-api"                                 eval 'test "$(agentic_up_line dify-redis)" -lt "$(agentic_up_line dify-api)"'
 check "...and waited for"                                  probed dify-redis
-dify_run "$DIFY_C" "n8n"
+dify_run "$DIFY_C dify-plugin-db-init" "n8n"
 check "update, all of Dify stopped: exits 0"               rc_is 0
 check "...nothing of it is started for its own sake"       eval '! grep -q dify < <(positional up)'
+
+# partly stopped, with the plugin db job's container there: a one-shot counts as in
+# use while anything of Dify runs, but by itself it gets no database started
+PARTLY="$DIFY_C dify-plugin-db-init dify-init-permissions dify-sandbox dify-ssrf-proxy dify-web"
+pulled() { grep -Eq "^compose\|compose.agentic.yml\|pull\|.* $1( |\$)" "$STUB_COMPOSE_LOG"; }
+for only in dify-redis dify-sandbox dify-ssrf-proxy; do
+    dify_run "$PARTLY" "n8n $only"
+    check "update, only $only of Dify running: exits 0"    rc_is 0
+    check "...dify-db is not started"                      eval '! upped_in agentic dify-db'
+    check "...the plugin db job is not run"                eval '! upped_in agentic dify-plugin-db-init'
+    check "...which it says, and why"                      out_has 'not run: dify-plugin-db-init, which needs dify-db'
+    check "...its image is still pulled"                   pulled dify-plugin-db-init
+    check "...$only is applied"                            upped_in agentic "$only"
+    check "...and so is the job that needs no database"    upped_in agentic dify-init-permissions
+done
+# only through what is applied: dify-api stays stopped, so dify-web needs no database
+dify_run "$PARTLY" "n8n dify-web"
+check "update, dify-web over a stopped dify-api: exits 0"  rc_is 0
+check "...neither dify-db nor dify-redis is started"       eval '! upped_in agentic dify-db && ! upped_in agentic dify-redis'
+check "...dify-web is applied"                             upped_in agentic dify-web
+check "...dify-api stays stopped"                          eval '! upped_in agentic dify-api'
+web_only=${PARTLY/ dify-db / }
+dify_run "$web_only" "n8n dify-web"
+check "update, the same without a dify-db container: exits 0" rc_is 0
+check "...dify-web is applied"                             upped_in agentic dify-web
+# a running plugin daemon does need it, also when the exited job was pruned
+dify_run "$DIFY_C" "n8n dify-redis dify-plugin-daemon"
+check "update, plugin daemon running, dify-db stopped, job pruned: exits 0" rc_is 0
+check "...dify-db is started"                              has_up agentic '-d --no-recreate --no-deps dify-db'
+dify_run "$PARTLY" "n8n dify-redis dify-plugin-daemon"
+check "update, plugin daemon running, job there: dify-db is started" has_up agentic '-d --no-recreate --no-deps dify-db'
+check "...and the job is run"                              upped_in agentic dify-plugin-db-init
 
 # one without a container is not created, so what needs it is held back
 for d in dify-db dify-redis; do
