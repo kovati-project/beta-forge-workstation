@@ -328,9 +328,11 @@ dify.ai.local {
 	# uploads that dify-api hands out with timestamp, nonce and `sign=` in the query and
 	# checks itself (HMAC with SECRET_KEY, expiring). Service-API clients fetch them with
 	# no session, so they skip forward auth when the query carries a non-empty sign
-	# parameter, on the same plain-path check. A /files request without one (a browser
-	# navigating there, a guessed path) stays behind forward auth.
-	@dify_files expression `{http.request.orig_uri}.matches(r"^/files(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)+/?[?](.*&)?sign=[^&]+(&.*)?$")`
+	# parameter. Only the routes whose Dify 1.20 handler checks it are listed, not all of
+	# /files: /files/workspaces/<id>/webapp-logo checks nothing, so a made-up sign= must
+	# not open it. Re-check the list when DIFY_TAG is bumped. Anything else under /files,
+	# or without a sign parameter, stays behind forward auth.
+	@dify_files expression `{http.request.orig_uri}.matches(r"^/files/([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/(file|image)-preview|tools/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}([.][A-Za-z0-9_-]+)+|upload/for-plugin)[?](.*&)?sign=[^&]+(&.*)?$")`
 	handle @dify_files {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
