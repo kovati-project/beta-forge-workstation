@@ -73,8 +73,10 @@ def _assert_readers_agree(path, value, names):
     data = path.read_bytes()
     assert envfile.shell_value(path, "DISABLED_SERVICES") == value, data
     assert sorted(disabled_services(path)) == names, data
-    # read_env resolves escapes and `$$`, strips more than ASCII space and wants UTF-8
-    if data.removeprefix(b"\xef\xbb\xbf").isascii() and "\\" not in value and "$$" not in value:
+    # read_env resolves escapes and `$$`, strips more than ASCII space, keeps NULs and
+    # wants UTF-8
+    if (data.removeprefix(b"\xef\xbb\xbf").isascii() and b"\0" not in data
+            and "\\" not in value and "$$" not in value):
         assert _names(envfile.read_env(path).get("DISABLED_SERVICES", "")) == names, data
 
 
@@ -126,6 +128,17 @@ def _assert_readers_agree(path, value, names):
     ('DISABLED_SERVICES="x\\nopenhands"\n', ["x\\nopenhands"]),
     ("DISABLED_SERVICES=openhands$$x\n", ["openhands$$x"]),
     ("DISABLED_SERVICES=openhands\n\xa0DISABLED_SERVICES=\n", ["openhands"]),
+    # NULs: bash drops them from what it reads and from a value, sed matches the raw line
+    ("DISABLED_SERVICES=openhands\0\n", ["openhands"]),
+    ("DISABLED_SERVICES=open\0hands\n", ["openhands"]),
+    ('DISABLED_SERVICES=\0"openhands" langfuse\r\0\n', ["openhands"]),
+    ("DISABLED_SERVICES=openhands\nDISABLED_\0SERVICES=\n", ["openhands"]),
+    ('DISABLED_SERVICES=openhands\nNOTE=\0"a\nDISABLED_SERVICES=\n"\n', ["openhands"]),
+    ('\0\ufeffNOTE="a\nDISABLED_SERVICES=openhands\n"\n', []),
+    # a BOM with a NUL inside it is one to the scanner and not to sed (the three
+    # escapes are its bytes)
+    ('\udcef\udcbb\0\udcbfNOTE="a\nDISABLED_SERVICES=\n"\nDISABLED_SERVICES=openhands\n', ["openhands"]),
+    ('DISABLED_SERVICES=openhands\n\udcef\udcbb\0\udcbf\n', ["openhands"]),
 ])
 def test_parsed_as_the_host_scripts_parse_it(lm, tmp_path, text, expected):
     env_file = tmp_path / "opt.env"
@@ -164,7 +177,11 @@ def _random_env_file(rng):
         text = text.rstrip("\r\n")
     if rng.random() < .2:
         text = "\ufeff" + text
-    return text.encode("utf-8", errors="surrogateescape")
+    data = bytearray(text.encode("utf-8", errors="surrogateescape"))
+    if rng.random() < .2:       # NULs anywhere: in names, quotes, the BOM
+        for _ in range(rng.randint(1, 4)):
+            data.insert(rng.randint(0, len(data)), 0)
+    return bytes(data)
 
 
 def test_random_env_files_are_read_as_the_host_scripts_read_them(tmp_path):
@@ -189,13 +206,12 @@ def test_no_env_file_disables_nothing(lm, tmp_path):
 
 def test_an_env_file_that_cannot_be_read_raises(lm, tmp_path, monkeypatch):
     """The OSError that refuse_if_opted_out turns into 503 is not swallowed."""
-    from api import envfile
     from api.optional_services import disabled_services
 
     def denied(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
     (tmp_path / "opt.env").write_text("DISABLED_SERVICES=openhands\n")
-    monkeypatch.setattr(envfile, "read_text", denied)
+    monkeypatch.setattr(Path, "read_bytes", denied)
     with pytest.raises(PermissionError):
         disabled_services(tmp_path / "opt.env")
 

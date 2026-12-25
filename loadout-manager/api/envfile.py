@@ -181,17 +181,10 @@ def reference_line(path: Path, key: str) -> Optional[int]:
     return None
 
 
-def read_text(path: Path, errors: str = "strict") -> str:
+def read_text(path: Path) -> str:
     """The file as it is on disk, line endings and BOM included."""
-    with open(path, encoding="utf-8", errors=errors, newline="") as f:
+    with open(path, encoding="utf-8", newline="") as f:
         return f.read()
-
-
-def _assignment_lines(content: str) -> Iterator[str]:
-    """The lines of ``content`` that can assign something: without the BOM, and
-    without the later lines of a quoted value over several lines."""
-    lines = content.removeprefix(_BOM).split("\n")
-    return (lines[entry.first] for entry in _entries(lines).entries)
 
 
 def read_env(path: Path) -> Dict[str, str]:
@@ -204,8 +197,9 @@ def read_env(path: Path) -> Dict[str, str]:
     if not path.exists():
         return {}
     env = {}
-    for line in _assignment_lines(read_text(path)):
-        pair = _pair(line)
+    lines = read_text(path).removeprefix(_BOM).split("\n")
+    for entry in _entries(lines).entries:
+        pair = _pair(lines[entry.first])
         if pair:
             env[pair[0]] = pair[1]
     return env
@@ -216,20 +210,31 @@ def shell_value(path: Path, key: str) -> str:
     env-file.sh prints. Not compose's (read_env): a quoted value ends at the
     first quote of its kind, and no escape or ``$$`` is resolved. "" for a
     missing key or a path that is not a file; raises OSError for a file that
-    cannot be read. Bytes that are not UTF-8 do not stop the read."""
+    cannot be read. Bytes that are not UTF-8 do not stop the read.
+
+    The shell works on bytes, so this does too (latin-1: a character each) until
+    the value is done. NULs go as they do there: bash's `read`, which follows the
+    quoted values, drops them, sed matches the key on the line as it is, and
+    `$(...)` drops them from the value."""
     if not path.is_file():
         return ""
     assigns = _key_pattern(key)
     value = ""
-    for line in _assignment_lines(read_text(path, errors="replace")):
-        m = assigns.match(line)
+    bom = _BOM.encode().decode("latin-1")
+    lines = path.read_bytes().decode("latin-1").split("\n")
+    scanned = [line.replace("\0", "") for line in lines]
+    lines[0], scanned[0] = lines[0].removeprefix(bom), scanned[0].removeprefix(bom)
+    for entry in _entries(scanned).entries:
+        m = assigns.match(lines[entry.first])
         if m:
-            value = line[m.end():]
-    value = value.removesuffix("\r").lstrip(_SPACE)
+            value = lines[entry.first][m.end():]
+    value = value.replace("\0", "").removesuffix("\r").lstrip(_SPACE)
     quote = value[:1]
     if quote in _QUOTED and quote in value[1:]:
-        return value[1:value.index(quote, 1)]
-    return value.split(" #", 1)[0].rstrip(_SPACE)
+        value = value[1:value.index(quote, 1)]
+    else:
+        value = value.split(" #", 1)[0].rstrip(_SPACE)
+    return value.encode("latin-1").decode("utf-8", errors="replace")
 
 
 def _pair(line: str) -> Optional[Tuple[str, str]]:
