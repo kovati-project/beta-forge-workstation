@@ -1,6 +1,6 @@
 # Phase 14 — Operations Runbook: Troubleshooting Guide
 
-[← Security Hardening](../steps/13-security-hardening.md) | [↑ Project Plan](../PROJECT_PLAN.md)
+[← Security Hardening](../plan/steps/13-security-hardening.md) | [↑ Project Plan](../plan/PROJECT_PLAN.md)
 
 ---
 

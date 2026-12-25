@@ -121,14 +121,14 @@ ai-workstation/
 │   ├── requirements.txt
 │   └── Dockerfile
 ├── configs/
-│   ├── nginx/
+│   ├── caddy/
 │   ├── prometheus/
 │   ├── grafana/
 │   └── nccl/
 ├── scripts/
-│   ├── validate-nvlink.py
-│   ├── benchmark-gpus.py
+│   ├── deploy-all.sh
 │   └── healthcheck.sh
-└── docs/
+├── docs/
+└── plan/
     └── [this plan]
 ```

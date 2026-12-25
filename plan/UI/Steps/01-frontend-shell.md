@@ -31,7 +31,7 @@ Nothing in the shell is page-specific. All page content is rendered as a child i
 | Font | JetBrains Mono (Google Fonts) | Loaded in `index.html` `<link>`, not via JS |
 | Icons | Unicode / CSS — no icon library | Keeps the bundle lean; specific glyphs per component |
 | State | React Context + `useReducer` | `AppContext` for cross-panel state; local state for panel-internal |
-| Build output | `ui/dist/` → served by FastAPI `/static` | `vite build --outDir ../loadout-manager/static` |
+| Build output | `loadout-manager/static/` → served by FastAPI | `build.outDir` in `ui/vite.config.js` |
 
 ---
 
@@ -49,7 +49,7 @@ ui/src/
 │   ├── useGpuStatus.js   # Polls GET /status every 3s (1s during switch)
 │   ├── useServices.js    # Polls GET /api/services every 10s
 │   ├── useAlerts.js      # Polls GET /api/alerts every 30s
-│   └── useTrainingLog.js # SSE connection to /api/services/{name}/logs/stream
+│   └── useTraining.js    # SSE connection to /api/services/{name}/logs/stream
 ├── components/
 │   ├── Shell.jsx         # Layout: sidebar + main column
 │   ├── Sidebar.jsx       # Logo, NavItem list, hardware summary footer
@@ -60,8 +60,7 @@ ui/src/
 │   ├── Toggle.jsx        # On/off toggle switch
 │   ├── Panel.jsx         # Surface card with optional header
 │   ├── VBar.jsx          # Horizontal fill bar (VRAM, utilization)
-│   ├── DotStatus.jsx     # Colored status dot (green/amber/red/gray)
-│   └── MetricRow.jsx     # Label + value pair in a row
+│   └── DotStatus.jsx     # Colored status dot (green/amber/red/gray)
 └── pages/
     ├── Dashboard.jsx
     ├── Loadout.jsx
@@ -161,7 +160,7 @@ useEffect(() => {
 }, []);
 ```
 
-### `useTrainingLog.js`
+### `useTraining.js`
 
 ```js
 // SSE stream — only active when Training panel is mounted and a job is running
