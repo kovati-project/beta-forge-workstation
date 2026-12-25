@@ -461,7 +461,8 @@ check "...init.sql is mode 600 again"                       init_mode
 db deploy-phase13.sh
 check "phase13, fresh install: exits 0"                     rc_is 0
 check "...authentik's postgres is created"                  has_up auth '-d --no-recreate postgres'
-check "...redis and authentik are started"                  has_up auth '-d --no-deps redis authentik authentik-worker'
+check "...redis is started"                                 has_up auth '-d --no-deps redis'
+check "...then authentik"                                   has_up auth '-d --no-deps authentik authentik-worker'
 check "...no database can be recreated"                     no_db_recreate
 
 db deploy-phase13.sh STUB_HAVE=authentik-postgres STUB_STALE=authentik-postgres
@@ -478,6 +479,13 @@ check "...authentik is not started"                         not_started auth aut
 check "...nor its worker"                                   not_started auth authentik-worker
 check "...redis, which needs no database, is"               started auth redis
 check "...and the message says so"                          says 'depend on authentik-postgres: authentik authentik-worker.'
+
+db deploy-phase13.sh STUB_HAVE=authentik-postgres STUB_UNHEALTHY=authentik-redis DB_WAIT_TIMEOUT=4
+check "phase13, unhealthy redis: fails"                     rc_is 1
+check "...and names it"                                     says 'ERROR: authentik-redis is not healthy'
+check "...authentik is not started"                         not_started auth authentik
+check "...nor its worker"                                   not_started auth authentik-worker
+check "...redis is not protected from a recreate"           has_up auth '-d --no-deps redis'
 
 # ── the depends_on reader behind that ────────────────────────────────────────
 echo "compose dependencies"
@@ -520,6 +528,85 @@ check "deps: not dependent"                                 not_on_db plain
 check "deps: real langfuse"                                 deps_are "$ROOT/docker/compose.storage.yml" langfuse postgres
 check "deps: real authentik"                                deps_are "$ROOT/docker/compose.auth.yml" authentik 'postgres redis'
 check "deps: real authentik-worker"                         deps_are "$ROOT/docker/compose.auth.yml" authentik-worker 'postgres redis'
+
+# ── wait_db_healthy ──────────────────────────────────────────────────────────
+echo "wait_db_healthy"
+mkdir -p "$WORK/waitbin"
+# docker: the n-th inspect answers the n-th line of $SEQ (the last one from then
+# on); `gone` fails as for a container that does not exist
+cat > "$WORK/waitbin/docker" <<'STUBEOF'
+#!/usr/bin/env bash
+echo look >> "$SEQ.looks"
+line=$(sed -n "$(wc -l < "$SEQ.looks")p" "$SEQ")
+[[ -n "$line" ]] || line=$(tail -n1 "$SEQ")
+[[ "$line" != gone ]] || { echo "Error: No such object: ${!#}" >&2; exit 1; }
+echo "$line"
+STUBEOF
+printf '#!/usr/bin/env bash\necho "$1" >> "$SEQ.sleeps"\n' > "$WORK/waitbin/sleep"
+chmod +x "$WORK"/waitbin/*
+# waits <limit> <interval> <state>...: one state per look; sets RC, OUT, LOOKS, SLEPT
+waits() {
+    local limit=$1 gap=$2
+    shift 2
+    export SEQ="$WORK/seq"
+    rm -f "$SEQ.looks" "$SEQ.sleeps"
+    printf '%s\n' "$@" > "$SEQ"
+    OUT=$(PATH="$WORK/waitbin:$PATH" DB_WAIT_TIMEOUT=$limit DB_STABLE_INTERVAL=$gap \
+          timeout 30 bash -c 'set -euo pipefail; source "$0"; wait_db_healthy db' "$ROOT/scripts/lib/databases.sh" 2>&1)
+    RC=$?
+    LOOKS=$(wc -l < "$SEQ.looks")
+    SLEPT=$(xargs < <(cat "$SEQ.sleeps" 2>/dev/null))
+}
+looks() { [[ "$LOOKS" -eq "$1" ]]; }
+slept() { [[ "$SLEPT" == "$1" ]]; }
+UP='none true false t1'
+waits 10 '' 'healthy true false t1'
+check "healthy: passes at once"                             rc_is 0
+check "...one look"                                         looks 1
+waits 10 '' 'starting true false t1' 'healthy true false t1'
+check "starting, then healthy: passes"                      rc_is 0
+waits 4 '' 'unhealthy true false t1'
+check "unhealthy until the limit: fails"                    rc_is 1
+waits 10 '' gone
+check "cannot be inspected: fails"                          rc_is 1
+check "...and says so"                                      says 'Cannot inspect the container db'
+waits 10 '' "$UP"
+check "no healthcheck, running: passes"                     rc_is 0
+check "...after a second look"                              looks 2
+check "...5 seconds later"                                  slept 5
+waits 10 3 "$UP"
+check "DB_STABLE_INTERVAL sets the gap"                     slept 3
+waits 1 5 "$UP"
+check "a limit below the gap still gets its second look"    rc_is 0
+waits 10 0 "$UP"
+check "an interval of 0 is not taken"                       slept 5
+waits 60 '' 'none true false t1' 'none true false t2' 'none true false t3' 'none true false t4' \
+    'none true false t5' 'none true false t6' 'none true false t7' 'none true false t8'
+check "no healthcheck, restarted between looks: passes only once steady" looks 9
+waits 12 '' 'none true false t1' 'none true false t2' 'none true false t3' 'none true false t4'
+check "no healthcheck, crash loop: fails at the limit"      rc_is 1
+waits 10 '' 'none true true t1'
+check "no healthcheck, restarting: fails"                   rc_is 1
+waits 10 '' 'none false false t1'
+check "no healthcheck, stopped: fails"                      rc_is 1
+waits 20 '' 'none true true t1' "$UP"
+check "no healthcheck, steady after a restart: passes"      rc_is 0
+check "...on two looks at the same start"                   looks 3
+
+# every Redis in the compose files is waited for, and has a healthcheck to wait on
+redis_waited_for() {
+    local file svc found=0
+    for file in "$ROOT"/docker/compose.*.yml; do
+        while read -r svc; do
+            found=$((found + 1))
+            bash -c 'source "$0"; is_wait_only_service "$1" "$2" || is_db_service "$1" "$2"' \
+                "$ROOT/scripts/lib/databases.sh" "$(basename "$file")" "$svc" \
+                || { OUT="not waited for: $(basename "$file") $svc"; return 1; }
+        done < <(awk '/^  [^ #]/ { s = $1; sub(/:$/, "", s) } /^    image:.*(redis|valkey):/ { print s }' "$file")
+    done
+    [[ "$found" -ge 2 ]]
+}
+check "every Redis in docker/compose.*.yml is waited for"   redis_waited_for
 
 # ── wait-helpers: the probe's own time counts ─────────────────────────────────
 echo "wait-helpers limits"

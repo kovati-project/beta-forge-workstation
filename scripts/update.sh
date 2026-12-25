@@ -23,6 +23,9 @@
 # is pulled, and when it or their compose definition differs from the running
 # container the run says so, with the
 # commands to back up and recreate by hand. Same list as POST /api/stack/update.
+# They are started first, and Redis (authentik-redis, dify-redis) is applied with
+# them. When one does not get healthy, the services that depend on it (compose
+# depends_on) are not applied and the run fails.
 #
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
@@ -576,6 +579,46 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             log "Building MinIO image from source (cached after the first build)..."
             docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
         fi
+        # Databases and Redis first (scripts/lib/databases.sh): what depends on one
+        # that does not get healthy is left as it is (#501 does the same for a start).
+        # A database is only started; Redis is recreated if it changed.
+        wait_only=()
+        kept=()
+        for svc in "${targets[@]}"; do
+            if is_wait_only_service "$compose_file" "$svc"; then wait_only+=("$svc")
+            else kept+=("$svc"); fi
+        done
+        targets=("${kept[@]}")
+        if [[ ${#databases[@]} -gt 0 ]]; then
+            docker compose -f "$full" up -d --no-recreate --no-deps "${databases[@]}" \
+                || fail "$compose_file: apply failed (${databases[*]})"
+        fi
+        if [[ ${#wait_only[@]} -gt 0 ]]; then
+            docker compose -f "$full" up -d --no-deps "${wait_only[@]}" \
+                || fail "$compose_file: apply failed (${wait_only[*]})"
+        fi
+        wait_for_services "$compose_file" "${databases[@]}" "${wait_only[@]}"
+        for c in $UNHEALTHY_DBS; do
+            fail "$compose_file: $c is not healthy (check: docker logs $c)"
+        done
+        if [[ -n "$UNHEALTHY_SVCS" ]]; then
+            held=()
+            kept=()
+            kept_init=()
+            for svc in "${targets[@]}"; do
+                if depends_on_any "$full" "$svc" "$UNHEALTHY_SVCS"; then held+=("$svc")
+                else kept+=("$svc"); fi
+            done
+            for svc in "${with_init[@]}"; do
+                if depends_on_any "$full" "$svc" "$UNHEALTHY_SVCS"; then held+=("$svc")
+                else kept_init+=("$svc"); fi
+            done
+            targets=("${kept[@]}")
+            with_init=("${kept_init[@]}")
+            if [[ ${#held[@]} -gt 0 ]]; then
+                fail "$compose_file: not applied, because they depend on $UNHEALTHY_DBS: ${held[*]}"
+            fi
+        fi
         # First start what is stopped without recreating anything; then recreate
         # the non-database services only. --no-deps on every `up`: without it
         # compose also handles the dependencies, recreating a changed database,
@@ -584,10 +627,9 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         # running database container predates its healthcheck, which is the
         # normal state here since databases are never recreated (#233).
         # Services never created are listed above as "not created".
-        plain=("${targets[@]}" "${databases[@]}")
-        if [[ ${#plain[@]} -gt 0 ]]; then
-            docker compose -f "$full" up -d --no-recreate --no-deps "${plain[@]}" \
-                || fail "$compose_file: apply failed (${plain[*]})"
+        if [[ ${#targets[@]} -gt 0 ]]; then
+            docker compose -f "$full" up -d --no-recreate --no-deps "${targets[@]}" \
+                || fail "$compose_file: apply failed (${targets[*]})"
         fi
         if [[ ${#with_init[@]} -gt 0 ]]; then
             docker compose -f "$full" up -d "${with_init[@]}" \
