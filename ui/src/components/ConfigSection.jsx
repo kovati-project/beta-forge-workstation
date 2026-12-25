@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
@@ -115,7 +116,7 @@ export function ConfigSection({ isAppliance }) {
     <div className="config-section">
       {refresh}
       {error && <div role="alert" className="error-banner">{error}</div>}
-      {busy && <div role="status" className="warning-banner">{busy}</div>}
+      <LiveStatus className="warning-banner">{busy}</LiveStatus>
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">

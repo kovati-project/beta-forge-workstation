@@ -345,9 +345,14 @@ env_file_unclosed_hint() {
 }
 
 # env_file_assigns FILE KEY: true if a line the reader looks at assigns KEY, empty or not.
+# Returns 1 if none does, 2 if FILE could not be searched (sed failed): a caller about to
+# write must not take that for a missing key.
 env_file_assigns() {
     [[ -f "$1" && -r "$1" ]] || return 1
-    [[ -n "$(LC_ALL=C sed -nE "$(env_file_sed_skip "$1")/$(env_file_key_pattern "$2")/p" "$1")" ]]
+    local skip found
+    skip=$(env_file_sed_skip "$1") || return 2
+    found=$(LC_ALL=C sed -nE "$skip/$(env_file_key_pattern "$2")/p" "$1") || return 2
+    [[ -n "$found" ]]
 }
 
 # env_file_value FILE KEY: prints the value, without a newline. Prints nothing and
