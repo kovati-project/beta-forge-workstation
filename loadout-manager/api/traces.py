@@ -14,6 +14,7 @@ except ImportError:
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
 from .envfile import read_env
 from .errors import unavailable
+from .log_limit import warn_env_unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,8 @@ def _langfuse_auth():
     traces); a key absent from it falls back to the start-up environment."""
     try:
         file_env = read_env(secrets_api.ENV_FILE)
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         file_env = {}
     public = _clean(file_env["LANGFUSE_PUBLIC_KEY"]) if "LANGFUSE_PUBLIC_KEY" in file_env \
         else LANGFUSE_PUBLIC_KEY
