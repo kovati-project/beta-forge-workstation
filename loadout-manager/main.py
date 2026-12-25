@@ -39,6 +39,7 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import hostpath
 from api import whisper_watch
 from api import llm_proxy
 from api.activity import log_event
@@ -994,8 +995,8 @@ async def stop_all_services() -> List[str]:
             failures.append(f"{cf}: {_error_kind(e)}")
             continue
         if result.returncode != 0:
-            err = (result.stderr or "").strip()[:200]
-            logger.error(f"Stopping {cf} failed (exit {result.returncode}): {err}")
+            logger.error(f"Stopping {cf} failed (exit {result.returncode}): "
+                         f"{secrets_api.log_tail(result.stderr)}")
             failures.append(f"{cf}: exit {result.returncode}")
         else:
             logger.info(f"Stopped {cf}")
@@ -1059,7 +1060,7 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
             if result.returncode != 0:
                 exited = f"exit {result.returncode}"
                 raise RuntimeError(f"Docker compose failed for {cf}: "
-                                   f"{(result.stderr or '').strip()[:500]}")
+                                   f"{secrets_api.log_tail(result.stderr)}")
     except Exception as e:
         # `up` may have started some containers before failing (or the CLI was
         # killed mid-start). Take them down again.
@@ -1164,7 +1165,7 @@ async def do_switch(profile_name: str):
                     env=compose_env)
                 if pulled.returncode != 0:
                     logger.warning(f"Pre-pull for {cf} failed (exit {pulled.returncode}): "
-                                   f"{(pulled.stderr or '').strip()[:200]}")
+                                   f"{secrets_api.log_tail(pulled.stderr)}")
             except Exception as e:
                 logger.warning(f"Pre-pull for {cf} failed: {e}")
 
@@ -2071,6 +2072,12 @@ async def delete_schedule(entry_id: str):
     _last_fired.pop(entry_id, None)
     save_schedule()
     return {"message": f"Deleted {entry_id}"}
+
+
+@app.on_event("startup")
+async def _resolve_host_compose_dir():
+    """Before anything runs compose: take HOST_COMPOSE_DIR from the /compose mount (#379)."""
+    await asyncio.to_thread(hostpath.apply)
 
 
 @app.on_event("startup")

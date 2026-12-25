@@ -12,6 +12,7 @@ export function SecretsSection({ isAppliance }) {
   const [rotating, setRotating] = useState(null);
   const [error, setError] = useState(null);
   const [loadError, setLoadError] = useState(null);
+  const [byHand, setByHand] = useState([]);
   const { confirm } = useDialogs();
 
   // On mount, on Refresh and after a rotation; an answer that arrives after
@@ -32,6 +33,16 @@ export function SecretsSection({ isAppliance }) {
   const failedServices = (result) =>
     (result.services || []).filter((s) => s.status === 'error').map((s) => s.service);
 
+  // Databases a rotation leaves to the operator (#379). Kept across rotations:
+  // one that changes no database password must not drop an earlier entry.
+  const addByHand = (result) => {
+    const next = result.recreate_by_hand || [];
+    setByHand((prev) => [
+      ...prev.filter((p) => !next.some((n) => n.container === p.container)),
+      ...next,
+    ]);
+  };
+
   const handleRotate = async (key) => {
     if (rotating) return;
     if (!(await confirm({
@@ -45,6 +56,7 @@ export function SecretsSection({ isAppliance }) {
     setError(null);
     try {
       const result = await rotateSecret(key);
+      addByHand(result);
       if (result.status !== 'rotated') {
         setError(`${key} was rotated, but recreating ${failedServices(result).join(', ')} failed. Recreate them manually.`);
       }
@@ -75,6 +87,7 @@ export function SecretsSection({ isAppliance }) {
     setError(null);
     try {
       const result = await rotateAllSecrets();
+      addByHand(result);
       if (result.status !== 'rotated') {
         const failedKeys = (result.failed || []).map((f) => f.key);
         const parts = [];
@@ -110,6 +123,18 @@ export function SecretsSection({ isAppliance }) {
       <RefreshButton row onClick={reload} refreshing={refreshing} disabled={rotating !== null} what="secrets" />
       {error && <div role="alert" className="error-banner">{error}</div>}
       {loadError && <div role="alert" className="error-banner">{loadError}</div>}
+      {byHand.length > 0 && (
+        <div role="status" className="secrets-by-hand">
+          <p>
+            The new password already works. {byHand.map((d) => d.container).join(', ')} holds a
+            database, so it was not recreated, and Update stack will report &quot;Manual update
+            needed&quot; until you do it. On the host, in the repository directory, back up first
+            (<code>bash scripts/backup.sh volumes</code>), then run (clients lose the connection
+            for a moment):
+          </p>
+          {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
+        </div>
+      )}
 
       <table className="secrets-table">
         <thead>

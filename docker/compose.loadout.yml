@@ -62,6 +62,8 @@ services:
       - ENV_FILE=/compose/.env
       - LOADOUT_SCHEDULE_TZ=${LOADOUT_SCHEDULE_TZ:-}
       # Host path of the repo checkout (#281); the deploy scripts export REPO_ROOT.
+      # The manager replaces it with the real source of its /compose mount at start
+      # (api/hostpath.py), so a plain `up -d` from another location works too (#379).
       - HOST_COMPOSE_DIR=${REPO_ROOT:-/home/kasemo/share/src/beta-workstation}/docker
       # Alertmanager by container name over ai-workstation (GET /api/alerts);
       # Alertmanager posts back to http://loadout-manager:8800/api/alerts/webhook.
