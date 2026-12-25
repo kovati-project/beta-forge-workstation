@@ -128,8 +128,14 @@ docker ps -aq --filter name=openhands-runtime- |
 From another machine, `curl -m 5 http://<workstation-ip>:<port>/` must be refused or
 time out, and the conversation must reach "ready" and run a command.
 
-Not covered: choosing the `invariant` security analyzer in OpenHands settings (not the
-default) starts a further container that publishes a port on `0.0.0.0`.
+The one other container OpenHands 0.59 can start is `openhands-invariant-server`, for
+the `invariant` security analyzer. It publishes its port on `0.0.0.0` and `::`, and no
+setting changes that, so `compose.codegen.yml` mounts
+`configs/openhands/security-options.py` over the analyzer list. The UI still lists
+"invariant", but a conversation started with it selected fails and no container is
+started. The analyzer could not work here before either: OpenHands looks for it on
+`localhost`, inside its own container. A container left from an earlier attempt is not
+removed by this: `docker rm -f openhands-invariant-server`.
 
 ## Docker bypasses UFW
 
