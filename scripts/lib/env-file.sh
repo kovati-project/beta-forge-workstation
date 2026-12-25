@@ -442,7 +442,8 @@ env_file_complete() {
 }
 
 # _env_file_choose FILE COPY...: what env_file_complete says when there are several copies
-# (oldest first): names, sizes and times, no contents, and how to go on from them.
+# (oldest first): names, sizes and times, no contents, and how to go on from them. The
+# names are quoted (%q) as in the commands, so that one can be pasted after `chosen=`.
 _env_file_choose() {
     local file=$1 copy same size when pick keep
     shift
@@ -452,7 +453,7 @@ _env_file_choose() {
         ! cmp -s "$copy" "$file" || same="  <- same content as $file now"
         size=$(wc -c < "$copy") || size="?"
         when=$(date -r "$copy" '+%Y-%m-%d %H:%M:%S') || when="?"
-        printf '      %s  %s bytes, written %s%s\n' "$copy" "$size" "$when" "$same"
+        printf '      %q  %s bytes, written %s%s\n' "$copy" "$size" "$when" "$same"
     done
     printf -v keep 'for c in %q.bak-write-*; do mv "$c" "${c/.bak-write-/.bak-kept-}"; done' "$file"
     pick="test -s \"\$chosen\" && cat \"\$chosen\" > $(printf '%q' "$file") && $keep"

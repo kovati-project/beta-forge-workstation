@@ -576,9 +576,8 @@ docker network ls
 docker inspect <container> | grep -A 5 '"Networks"'
 
 # Test connectivity from another container. The services share the ai-workstation
-# network (ai-inference, ai-storage, ... are compose project names, not networks).
-# Elsewhere: Authentik is on ai-auth, and the Dify and Authentik databases are on
-# internal networks of their own
+# network (ai-inference, ai-storage, ... are compose project names, not networks);
+# the exceptions are listed under "Service not on correct network" below
 docker run --net ai-workstation --rm alpine ping -c 3 <service-name>
 
 # Check DNS resolution
@@ -592,11 +591,18 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    # Check docker-compose file has correct networks:
    grep -A 4 "networks:" docker/compose.*.yml
 
-   # A stack joins the shared network with this at the end of its file:
+   # The shared network is the external `ai-workstation`. Most compose files
+   # make it their default network:
    networks:
      default:
        name: ai-workstation
        external: true
+
+   # Caddy and loadout-manager name it in their own `networks:` list instead
+   # (a service with such a list is only on what it names). Not every service is
+   # on it: nothing in compose.auth.yml is (to reach the Authentik database or
+   # Redis, use `--net ai-auth-backend`), and some others are kept off on
+   # purpose, such as the Dify database and Redis.
 
    # Containers left on docker_default: report them (without --check it moves them)
    bash scripts/migrate-network.sh --check
