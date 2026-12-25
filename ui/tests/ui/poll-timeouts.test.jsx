@@ -342,6 +342,12 @@ describe('other pollers with a backend that never answers', () => {
     await t.later(30000);
     expect(button().disabled).toBe(false);
     expect(t.q('.network-section [role="alert"]')?.textContent).toMatch(/no answer within 60 seconds/);
+
+    // The poll rounds skipped during the Refresh leave the poll its longer time.
+    for (let i = 0; i < 60 && t.server.open('/api/network') === 0; i++) await advance(1000);
+    expect(t.server.open('/api/network')).toBe(1);
+    await advance(45000);
+    expect(t.server.open('/api/network')).toBe(1);
   });
 
   it('Settings > Network: polling goes on after a Refresh', async () => {
