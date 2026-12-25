@@ -651,6 +651,23 @@ ssh_established_peers() {
 
 in_mgmt() { is_ip4 "$1" && ip_in_any_mgmt "$1"; }
 
+# For an identified client inside the CIDRs: never refuses, but names the other
+# connections that will lose access. In a program several logins share (VS Code
+# Remote and other IDE servers) the address we read can be an older login's, and
+# one of these is then you.
+warn_outside_peers() {
+    local peers peer outside=""
+    if ! peers=$(ssh_established_peers); then
+        NOTICES+=("could not check for other established SSH connections (ss missing or failed).")
+        return 0
+    fi
+    while IFS= read -r peer; do
+        [[ -z $peer ]] || in_mgmt "$peer" || outside+=" $peer"
+    done <<<"$peers"
+    [[ -n $outside ]] || return 0
+    NOTICES+=("other established SSH connection(s) from outside every management CIDR:$outside - each will be cut off or unable to reconnect. One of them can be YOU if this terminal belongs to a program that several logins share (VS Code Remote): the address above is then an older login's. If so, keep this session open and re-run with that network in --allow-from too.")
+}
+
 # Set CLIENT_OUTSIDE (--apply then refuses) when new SSH sessions from where you
 # are would be blocked, or when we cannot tell and somebody's would be.
 ssh_session_checks() {
@@ -666,11 +683,12 @@ ssh_session_checks() {
         return 0
     fi
 
-    # A plain SSH session with a remote address: that is you, judge only that.
+    # A plain SSH session with a remote address: that is you, only it can refuse.
     if (( OP_LIVE && ! OP_SELF && ! OP_MUX && ! OP_MOSH )) && [[ -n $OP_IP ]]; then
         say "SSH session : you appear to be connected over SSH from $OP_IP"
         if in_mgmt "$OP_IP"; then
             say "               $OP_IP is inside a management CIDR - OK"
+            warn_outside_peers
             return 0
         fi
         if is_ip4 "$OP_IP"; then

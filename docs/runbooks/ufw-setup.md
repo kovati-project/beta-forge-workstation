@@ -70,8 +70,9 @@ Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.
 above it (up to the SSH server, through `sudo -i` and `su` too).
 
 - **A plain SSH session** (`ssh`, then `sudo bash scripts/setup-ufw.sh`): `--apply`
-  is refused when your address is outside every CIDR. Other connections are not
-  looked at.
+  is refused when your address is outside every CIDR. When it is inside, other
+  established SSH connections from outside are named in a warning (preview and
+  `--apply`) but do not stop the run.
 - **tmux, screen, dtach, abduco, zellij**, `ssh localhost`, or a console: the address
   a shell carries there can be from an earlier login, so the script looks at every
   established SSH connection instead and refuses when **any** of them is outside,
@@ -168,13 +169,15 @@ If locked out of SSH: use the console/BMC, then `sudo ufw disable`.
 
 - IPv4 only. Docker does not publish IPv6 by default and the DOCKER-USER block does
   not touch `ip6tables`. An SSH client on IPv6 counts as outside the CIDRs.
-- The lockout guard can be wrong about where you are when a terminal is served by a
-  program that several logins share (VS Code Remote and other IDE servers: it may
-  carry the address of the login that started the server), with mosh from inside
-  tmux or screen or after it has moved to another network, and with a way in that is
-  not a direct SSH connection (a VPN's own SSH server, a tunnel that ends on this
-  host). Run `--apply` from a plain `ssh` session or the console, and keep the
-  console/BMC at hand.
+- **VS Code Remote and other IDE servers:** a terminal there may carry the address
+  of the login that started the server, not yours. If that login was inside the
+  CIDRs and you are outside, `--apply` is **not** refused; it only warns, naming your
+  connection among the others. `--apply` does not pause, so read the preview run
+  first, or apply from a plain `ssh` session.
+- The lockout guard can also be wrong about where you are with mosh from inside tmux
+  or screen or after it has moved to another network, and with a way in that is not a
+  direct SSH connection (a VPN's own SSH server, a tunnel that ends on this host).
+  Keep the console/BMC at hand.
 - The DOCKER-USER block follows the ufw-docker pattern but was **not exercised
   against a live Docker + UFW stack**. After `ufw reload` the jump into
   `ufw-mgmt-docker` may appear more than once in `DOCKER-USER`; this is harmless.

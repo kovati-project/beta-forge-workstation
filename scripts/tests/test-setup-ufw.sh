@@ -426,6 +426,30 @@ apply --allow-client-outside-mgmt; applied "sudo from a VPN with --allow-client-
 session lan sudo "bash|$(from $LAN)" sshd-session sshd
 peers "$LAN:50000" "203.0.113.9:40000"
 apply; applied "sudo from inside the CIDR, with another peer outside"
+# VS Code Remote and the like: the address read can be an older login's
+warned() { # warned <description> <peer>...
+    local desc=$1 p
+    shift
+    for p in "$@"; do
+        check "$desc: the warning names $p" grep -Fq -- "$p" <(grep '^WARNING: other established SSH' "$WORK/op.out")
+    done
+    check "$desc: it says this can be you (VS Code Remote)" has "$WORK/op.out" "can be YOU"
+}
+quiet() { check "$1: no warning about other connections" hasnt "$WORK/op.out" "other established SSH"; }
+warned "identified inside, one peer outside" "203.0.113.9"
+check "identified inside, one peer outside: says it loses access" has "$WORK/op.out" "cut off or unable to reconnect"
+check "identified inside: the warning comes before any change" test \
+    "$(grep -n 'other established SSH' "$WORK/op.out" | cut -d: -f1)" -lt "$(grep -n '^\[1/6\]' "$WORK/op.out" | cut -d: -f1)"
+peers "$LAN:50000" "203.0.113.9:40000" "[2001:db8::5]:40001" "192.168.1.60:40002"
+STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/op.out" --allow-from "$CIDR"; rc=$?
+check "identified inside, preview run: exits 0" test "$rc" -eq 0
+warned "identified inside, preview run" "203.0.113.9" "2001:db8::5"
+check "preview run: an inside peer is not named" bash -c '! grep "^WARNING: other established SSH" "$0" | grep -Fq 192.168.1.60' "$WORK/op.out"
+peers "$LAN:50000" "[::ffff:192.168.1.60]:40000" "127.0.0.1:40001"
+apply; applied "identified inside, only inside peers"
+quiet "identified inside, only inside peers"
+STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/op.out" --allow-from "$CIDR"; rc=$?
+quiet "identified inside, only inside peers, preview run"
 
 session mapped sudo "bash|$(from ::ffff:$LAN)" sshd-session sshd
 apply; applied "IPv4-mapped client inside the CIDR"
@@ -524,6 +548,7 @@ session self sudo "bash|$(from 127.0.0.1 127.0.0.1)" sshd-session sshd
 apply; refused "ss fails after ssh localhost" "could not check"
 session lan sudo "bash|$(from $LAN)" sshd-session sshd
 apply; applied "ss fails, plain SSH session from inside"
+check "ss fails, plain SSH session: says other connections were not checked" has "$WORK/op.out" "could not check for other"
 session console sudo bash login systemd
 apply; applied "ss fails on a plain console"
 check "ss fails on a plain console: says the check did not run" has "$WORK/op.out" "could not run"
