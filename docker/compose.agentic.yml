@@ -187,6 +187,11 @@ services:
       # start_period do not count, so it cannot be marked unhealthy while migrating.
       start_period: 300s
 
+  # No healthcheck on dify-worker and dify-beat (#290). Dify's compose ships one for
+  # both, `celery inspect ping`, but disabled: it starts a Python process that imports
+  # the app on every run, and for beat it asks the workers, so it says nothing about
+  # beat itself. healthcheck.sh checks that both containers run.
+
   # Celery worker: every async queue (workflow runs, mail, plugin tasks, and dataset
   # indexing, which also needs a vector store and an embedding plugin, see VECTOR_STORE).
   # Same image and settings as dify-api, MODE=worker, no port, no migrations.
@@ -344,6 +349,15 @@ services:
         condition: service_healthy
     volumes:
       - dify-plugin-storage:/app/storage
+    healthcheck:
+      # The daemon's own probe route (no key, not logged; 0.6.15). Dify's compose has
+      # none; the image installs curl.
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5002/health/check"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      # `commandline migrate` runs before the server listens
+      start_period: 300s
 
   # One-shot: create the dify_plugin database if it is missing. dify-db's init only
   # creates `dify`, and an existing dify-db volume never re-runs it.
@@ -409,7 +423,15 @@ services:
       - dify-internal
     depends_on:
       dify-ssrf-proxy:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      # As in Dify's compose. --noproxy: this container's proxy is the SSRF proxy,
+      # which refuses loopback targets.
+      test: ["CMD", "curl", "-f", "--noproxy", "*", "http://127.0.0.1:8194/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
   # Dify's SSRF proxy (#305), as in Dify's own compose (ssrf_proxy, ubuntu/squid).
   # Forwards to public internet addresses only; configs/dify/ssrf-proxy/squid.conf
@@ -454,8 +476,19 @@ services:
     # The image runs as `dify` (1001), so it needs no capabilities (#68).
     cap_drop:
       - ALL
+    # Healthy, as dify-worker and dify-beat wait (#290). On the first start that is
+    # as long as dify-api's migrations take.
     depends_on:
-      - dify-api
+      dify-api:
+        condition: service_healthy
+    healthcheck:
+      # Listening only (Dify's compose has no probe). The image is Alpine: no curl,
+      # busybox nc; the server binds 0.0.0.0 (HOSTNAME in the image).
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3000"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
     # Loopback only (#369), as dify-api (#329): on all interfaces it bypassed Caddy's
     # Authentik gate. Caddy reaches it by container name (dify-web:3000); the LAN goes
     # through https://dify.ai.local, the host keeps localhost:3010 (scripts/healthcheck.sh).
