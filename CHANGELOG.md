@@ -103,6 +103,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- UI: on screens 768 px wide or narrower the sidebar collapsed into a strip that showed only Help (some of the other pages at 768 px). It is now a drawer behind a menu button in the top bar, with every page, the Monitor alert count (also on the button), keyboard focus handling, and close on Escape, backdrop click or navigation. Wider screens are unchanged.
 - UI: on a phone-width screen the top bar clipped the service badges (the idle count was cut off) and broke the breadcrumb in two. At 768 px and below, the badges and clock now move to a second row when they do not fit beside the page name. Wider screens are unchanged.
 - UI, Training help: on a narrow screen the mode table broke loadout names in two ("training-lora-/image"). The names now stay whole, the Required Loadout column comes right after Mode so it shows without scrolling, and the table scrolls sideways. The scrolling table can be focused with the keyboard, so the arrow keys scroll it in Safari too.
 - An assistant URL saved with a query (possible before queries were refused) now keeps it as a query: the request path is no longer appended inside it.

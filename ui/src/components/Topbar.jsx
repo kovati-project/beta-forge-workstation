@@ -6,7 +6,7 @@ import { pageNameFor } from '../utils/pageName';
 import { isErrorStatus } from '../utils/statusColor';
 import { PRODUCT_NAME, documentTitle } from '../utils/productName';
 
-export function Topbar() {
+export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuControls }) {
   const { state } = useApp();
   const location = useLocation();
   const [clock, setClock] = useState(new Date().toLocaleTimeString('en-US', { hour12: false }));
@@ -35,6 +35,22 @@ export function Topbar() {
   return (
     <div className="topbar">
       <div className="topbar-left">
+        {/* Narrow screens only (shell.css). It carries the Monitor alert count,
+            which is otherwise out of sight inside the closed drawer. */}
+        <button
+          ref={menuButtonRef}
+          type="button"
+          className="topbar-menu"
+          aria-label={state.alertCount ? `Navigation menu, active alerts: ${state.alertCount}` : 'Navigation menu'}
+          aria-expanded={menuOpen}
+          aria-controls={menuControls}
+          onClick={onMenuClick}
+        >
+          <span aria-hidden="true">☰</span>
+          {state.alertCount > 0 && (
+            <span className="sidebar-nav-item-badge" aria-hidden="true">{state.alertCount}</span>
+          )}
+        </button>
         <span className="topbar-breadcrumb">{PRODUCT_NAME} ›</span>
         <span className="topbar-page-name">{pageName}</span>
       </div>

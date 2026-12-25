@@ -1,12 +1,6 @@
 import { useEffect, useId, useRef } from 'react';
+import { focusables, trapTab } from '../utils/focus';
 import './Modal.css';
-
-const FOCUSABLE = [
-  'a[href]', 'area[href]', 'button:not([disabled])', 'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])', 'textarea:not([disabled])', '[tabindex]:not([tabindex="-1"])',
-].join(',');
-
-const focusables = (root) => (root ? [...root.querySelectorAll(FOCUSABLE)] : []);
 
 // The one dialog shell (#286): role="dialog" + aria-modal, labelled by its title,
 // Escape closes, Tab stays inside, and focus goes back to whatever opened it.
@@ -45,22 +39,7 @@ export function Modal({
       onClose?.();
       return;
     }
-    if (e.key !== 'Tab') return;
-    const items = focusables(ref.current);
-    if (items.length === 0) {
-      e.preventDefault();
-      return;
-    }
-    const first = items[0];
-    const last = items[items.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey && (active === first || !ref.current.contains(active))) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && (active === last || !ref.current.contains(active))) {
-      e.preventDefault();
-      first.focus();
-    }
+    trapTab(e, ref.current);
   };
 
   return (

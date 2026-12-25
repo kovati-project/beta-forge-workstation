@@ -226,6 +226,23 @@
   background-color: var(--bg);
 }
 
+/* Controls of the narrow-screen drawer; not shown on wider screens. */
+.topbar-menu,
+.sidebar-close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 36px;
+  min-height: 36px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+
 /* Responsive adjustments */
 
 @media (max-width: 1920px) {
@@ -235,54 +252,60 @@
 }
 
 @media (max-width: 768px) {
-  .shell {
-    flex-direction: column;
-  }
-
+  /* The sidebar is a drawer over the page, opened from the top bar. Hidden with
+     visibility, so its links are out of the tab order while it is closed. */
   .sidebar {
-    width: 100%;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    flex-direction: row;
-    padding: 8px;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 901;
+    width: min(260px, 80vw);
+    visibility: hidden;
   }
 
-  .sidebar-logo {
-    border-bottom: none;
-    border-right: 1px solid var(--border);
-    padding: 8px;
-    margin-right: 8px;
+  .sidebar.open {
+    visibility: visible;
+  }
+
+  /* On a short screen the whole drawer scrolls, not the link list inside it. */
+  .sidebar-nav {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .sidebar-help {
+    margin-top: auto;
+  }
+
+  .sidebar-logo,
+  .sidebar-help,
+  .sidebar-footer {
     flex-shrink: 0;
   }
 
-  .sidebar-nav {
-    flex: 1;
-    padding: 0;
+  .sidebar-nav-item {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .sidebar-close {
     display: flex;
-    gap: 8px;
-    overflow-x: auto;
-    overflow-y: hidden;
+    position: absolute;
+    top: 8px;
+    right: 8px;
   }
 
-  .sidebar-section {
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: var(--black-a60);
+  }
+
+  .topbar-menu {
     display: flex;
-    margin: 0;
-    padding: 0;
-    gap: 4px;
-  }
-
-  .sidebar-section-header {
-    display: none;
-  }
-
-  .sidebar-footer {
-    border-top: none;
-    border-left: 1px solid var(--border);
-    padding: 8px;
-    margin-left: auto;
-    flex-direction: row;
-    gap: 8px;
+    padding: 0 8px;
   }
 
   /* The badges and clock take a second row when they do not fit beside the
