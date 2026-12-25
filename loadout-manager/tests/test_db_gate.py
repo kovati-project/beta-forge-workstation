@@ -9,6 +9,8 @@ docker compose are FakeExec: these prove which commands are built, not that a li
 docker accepts them.
 """
 
+import asyncio
+import logging
 import re
 from pathlib import Path
 
@@ -172,6 +174,104 @@ def test_update_checks_no_database_for_a_dependent_that_is_not_running(stack):
     _running(stack, "grafana")
     assert _update(stack)[-1] == "Update complete"
     assert _state_checks(stack.exec) == []
+
+
+# ── progress lines in the update stream ─────────────────────────────────────
+
+def test_update_says_what_it_waits_for_and_that_it_is_still_waiting(stack, monkeypatch):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "40")
+    _fake_sleep(monkeypatch)
+    _running(stack, "langfuse")
+    _says(stack.exec, "postgres", STARTING)
+    lines = _update(stack)
+    assert [l for l in lines if "aiting for" in l] == [
+        "Waiting for postgres to be healthy (up to 40 s)…",
+        "Still waiting for postgres to be healthy (16 s of up to 40 s)…",
+        "Still waiting for postgres to be healthy (32 s of up to 40 s)…",
+    ]
+    held = next(i for i, l in enumerate(lines) if l.startswith("ERROR: langfuse: not applied"))
+    assert lines.index("Waiting for postgres to be healthy (up to 40 s)…") < held
+
+
+def test_update_reports_the_wait_of_a_lockstep_companion(stack, monkeypatch):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "4")
+    _fake_sleep(monkeypatch)
+    _running(stack, "authentik-worker")
+    _says(stack.exec, "authentik-postgres", STARTING, HEALTHY)
+    _says(stack.exec, "authentik-redis", HEALTHY)
+    lines = _update(stack)
+    assert "Waiting for authentik-postgres to be healthy (up to 4 s)…" in lines
+    assert not [l for l in lines if "for authentik-redis" in l]
+    assert lines[-1] == "Update complete" and "authentik-worker" in _ups(stack.exec)
+
+
+def test_update_says_nothing_about_a_healthy_database(stack, monkeypatch):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "180")
+    _running(stack, "langfuse")
+    lines = _update(stack)
+    assert lines[-1] == "Update complete"
+    assert not [l for l in lines if "aiting for" in l]
+
+
+@pytest.mark.parametrize("leave", [False, True], ids=["finishes", "client leaves"])
+def test_the_waiting_line_is_sent_before_the_wait_is_over(stack, monkeypatch, leave):
+    from api import db_gate, stack as stack_mod
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "180")
+    _running(stack, "langfuse")
+    _says(stack.exec, "postgres", STARTING, HEALTHY)
+
+    async def drive():
+        release = asyncio.Event()
+
+        async def sleep(_seconds):
+            await release.wait()
+        monkeypatch.setattr(db_gate, "_sleep", sleep)
+        body = (await stack_mod.update_all_services()).body_iterator
+        seen = []
+        async for chunk in body:
+            seen.append(chunk)
+            if "Waiting for postgres" in chunk:
+                break
+        assert "langfuse" not in _ups(stack.exec)
+        if leave:
+            await body.aclose()
+        else:
+            release.set()
+            seen += [chunk async for chunk in body]
+        # the wait ended with the stream: nothing is left running or locked
+        assert not stack_mod._stack_lock.locked()
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+        return seen
+
+    seen = asyncio.run(asyncio.wait_for(drive(), 10))
+    assert ("langfuse" in _ups(stack.exec)) is not leave
+    assert ("data: Update complete\n\n" in seen) is not leave
+
+
+# ── bad settings ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name,default,value", [
+    ("DB_WAIT_TIMEOUT", 180, "hunter2-not-a-number"),
+    ("DB_WAIT_TIMEOUT", 180, "-7"),
+    ("DB_STABLE_INTERVAL", 5, "2.5"),
+    ("DB_STABLE_INTERVAL", 5, "0"),
+])
+def test_a_bad_setting_is_the_default_with_a_warning_that_omits_the_value(
+        api, monkeypatch, caplog, name, default, value):
+    from api import db_gate
+    monkeypatch.setenv(name, value)
+    with caplog.at_level(logging.WARNING, logger=db_gate.logger.name):
+        assert db_gate._seconds(name, default, 0 if name == "DB_WAIT_TIMEOUT" else 1) == default
+    assert name in caplog.text
+    assert "hunter2" not in caplog.text and "-7" not in caplog.text and "2.5" not in caplog.text
+
+
+@pytest.mark.parametrize("value,expected", [("", 180), ("0", 0), (" 600 ", 600)])
+def test_a_usable_or_empty_setting_is_not_warned_about(api, monkeypatch, caplog, value, expected):
+    from api import db_gate
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", value)
+    assert db_gate._seconds("DB_WAIT_TIMEOUT", 180, 0) == expected
+    assert "DB_WAIT_TIMEOUT" not in caplog.text
 
 
 def _fake_sleep(monkeypatch):
