@@ -215,6 +215,17 @@ def _loadout_main():
         return None
 
 
+def _profiles_for_list() -> Dict:
+    """The loadouts, for marking GPU services in GET /api/services. Without them
+    the list still answers: compose and config.GPU_ASSIGNMENT still mark most."""
+    lm = _loadout_main()
+    try:
+        return lm.load_profiles() if lm is not None else {}
+    except Exception as e:
+        logger.warning("Service list: cannot read the loadouts: %s", e)
+        return {}
+
+
 def _gpu_gate(name: str, action: str):
     """Refuse (409) a GPU service outside the active profile, or while a switch
     is running. Returns (main module, label) when the operation was registered
@@ -385,6 +396,7 @@ async def list_services() -> Dict:
 
     by_name = {_container_name(c): c for c in containers}
     opted_out = _opted_out()
+    gpu = _gpu_services(_profiles_for_list())
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
@@ -404,6 +416,11 @@ async def list_services() -> Dict:
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
             "log_only_reason": LOG_ONLY_SERVICES.get(svc_name),
             "disabled_reason": optional_services.opt_out_reason(_compose_service(svc_name), opted_out),
+            # What POST /api/operations/restart-service needs: the container name is
+            # unambiguous (whisper-stt is the container whisper), and a GPU service
+            # is refused there, so the Tools page offers no Restart for one.
+            "container": docker_name,
+            "gpu": svc_name in gpu or _compose_service(svc_name) in gpu,
         }
     
     return result

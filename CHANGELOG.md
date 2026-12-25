@@ -12,6 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Added
 
+- Restart on the Tools page: a running service with a start/stop toggle can be restarted there (`POST /api/operations/restart-service`, the same call as Operations), after a question. The card shows "Restarting…" and what the restart waits for; the page says how it went and fetches the list again. A failure is announced as an alert; one that finished while the page was not shown is shown without an alert, and a busy refusal is a notice. Not offered for a GPU, opted-out, system, batch or log-only service, or for loadout-manager, and disabled while a loadout switch runs. `GET /api/services` now gives each service its `container` name (what the restart is sent, as `whisper-stt` and `piper-tts` are not compose or container names) and `gpu` (a service the restart refuses).
 - When each platform secret was last rotated (#580): Settings > Secrets shows the time, and `GET /api/secrets` returns it as `last_rotated`, with `rotation_record` (`"recorded"` or `"not_recorded"`) and `all_services_recreated`. Only a rotation through the UI or API that changed the value is recorded; a failed or rolled back one leaves the earlier time. Times only, never a value or a hash, in `/data/loadout-manager/secret_rotations.json`. "Not recorded" is not "never rotated": changes made by hand, by `scripts/init-secrets.sh` or by restoring `docker/.env`, and rotations made before this, are not tracked (`docs/runbooks/rotate-postgres-passwords.md`).
 
 ### Fixed

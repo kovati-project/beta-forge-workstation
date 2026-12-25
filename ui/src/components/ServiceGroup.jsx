@@ -3,7 +3,7 @@ import { useApp } from '../context/useApp';
 import { ServiceCard } from './ServiceCard';
 import './ServiceGroup.css';
 
-export function ServiceGroup({ group, onToggleService }) {
+export function ServiceGroup({ group, onToggleService, onRestartService }) {
   const [expanded, setExpanded] = useState(true);
   const { state } = useApp();
 
@@ -47,6 +47,8 @@ export function ServiceGroup({ group, onToggleService }) {
                 serviceName={service.name}
                 service={service}
                 onToggleService={onToggleService}
+                onRestartService={onRestartService}
+                switching={state.switching}
                 pending={state.pendingServices[service.name]}
                 isManaged={!!service.managed_by_loadout}
               />

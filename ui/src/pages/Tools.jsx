@@ -4,8 +4,11 @@ import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { LiveStatus } from '../components/LiveStatus';
 import { displayGroups } from '../utils/serviceRegistry';
-import { apiError, busyText } from '../utils/apiErrors';
-import { withService } from '../utils/serviceActions';
+import { apiError, busyText, isBusyRefusal } from '../utils/apiErrors';
+import { TOOLS_RESTART, runPageAction, withService } from '../utils/serviceActions';
+import { operationsAPI } from '../utils/operationsAPI';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { PageHeader } from '../components/PageHeader';
 import './Tools.css';
 
@@ -15,6 +18,48 @@ export function Tools() {
   // never throws: a failed poll keeps the list and records why.
   const { state, refreshServices, serviceActionStarted, serviceActionEnded } = useApp();
   const [error, setError] = useState(null);  // { text, busy }
+  // The last restart's outcome: { id, tone: 'ok' | 'warn' | 'fail', text }.
+  const [restart, setRestart] = useState(null);
+  // A restart failure is an alert when it answers the user's click, page content
+  // when it finished while the page was not shown.
+  const failed = useDeliveredFailure();
+  const { forget: forgetFailure } = failed;
+
+  // Restarts run outside the page (utils/serviceActions.js): one still running
+  // when the page is left is shown here when it comes back.
+  usePageActions(TOOLS_RESTART, async (outcome, late) => {
+    const { id, name, value: r, error: failure } = outcome;
+    let tone = 'ok';
+    let text;
+    if (!failure) {
+      // note: a database container is restarted, not recreated
+      text = [`${name} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ');
+    } else if (isBusyRefusal(failure)) {
+      tone = 'warn';
+      text = busyText(failure, name);
+    } else {
+      tone = 'fail';
+      text = `Error restarting ${name}: ${failure.message}`;
+    }
+    if (tone === 'fail' && !late) failed.deliver('restart');
+    else failed.forget();
+    setRestart({ id, tone, text: text + lateNote(outcome, late) });
+    // Show what the server says now, whether or not the restart worked.
+    await refreshServices();
+  });
+
+  // `container` is what restart-service resolves unambiguously (GET /api/services).
+  const handleRestartService = useCallback(async (serviceName, container) => {
+    setRestart(null);
+    forgetFailure();
+    await runPageAction(TOOLS_RESTART, serviceName,
+      (onProgress, signal) => operationsAPI.restartService(container, onProgress, signal));
+  }, [forgetFailure]);
+
+  const dismissRestart = () => {
+    setRestart(null);
+    failed.forget();
+  };
 
   const handleToggleService = useCallback(
     (serviceName, shouldStart) => withService(serviceName, async (send) => {
@@ -70,6 +115,22 @@ export function Tools() {
           <button onClick={() => setError(null)} aria-label="Dismiss error">×</button>
         </div>
       )}
+      {restart?.tone === 'fail' && (
+        <div key={failed.key('restart')} className="tools-error" role={failed.role('restart')}>
+          <span className="error-icon" aria-hidden="true">⚠</span>
+          <span className="error-message">{restart.text}</span>
+          <button onClick={dismissRestart} aria-label="Dismiss error">×</button>
+        </div>
+      )}
+      <LiveStatus className={restart?.tone === 'warn' ? 'tools-busy' : 'tools-ok'}>
+        {restart && restart.tone !== 'fail' && (
+          <>
+            {restart.tone === 'warn' && <span className="error-icon" aria-hidden="true">⚠</span>}
+            <span className="restart-message">{restart.text}</span>
+            <button onClick={dismissRestart} aria-label="Dismiss notice">×</button>
+          </>
+        )}
+      </LiveStatus>
       <LiveStatus className="tools-busy">
         {error?.busy && (
           <>
@@ -86,6 +147,7 @@ export function Tools() {
             key={group.name}
             group={group}
             onToggleService={handleToggleService}
+            onRestartService={handleRestartService}
           />
         ))}
       </div>
