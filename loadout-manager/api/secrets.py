@@ -116,6 +116,11 @@ _NOT_A_SECRET = {"true", "false", "none", "null"}         # blanking them hides 
 # from each of its letters, and a URL only at its `://`.
 _NAME = (r"(?<![\w-])"
          r"(?![\w-]*?[_-](?:FILE|TOKENS)(?![\w-]))"       # as _NOT_SECRET_NAME
+         # not secrets, in lower case only: database keys, tokenizer markers
+         r"(?!(?-i:(?:sort|primary|foreign|partition)_key|(?:eos|bos|pad|unk|sep|cls|mask)_token)"
+         r"(?![\w-]))"
+         # nor the `Duplicate key: "services"` of a YAML or JSON parser
+         r"(?!(?<=duplicate )key:)(?!(?<=mapping )key:)"
          # an env variable has the word anywhere; else it ends the name (apiKey)
          rf"(?:(?-i:(?=[A-Z0-9_-]*?(?:{_SECRET_WORDS}))[A-Z0-9_-]+)|[\w-]*(?:{_SECRET_WORDS}))"
          r"(?![\w-])")
@@ -130,7 +135,9 @@ _YAML_VALUE = re.compile(
     rf"""^(?P<head>[ \t]*(?:-[ \t]+)?["']?{_NAME}["']?[ \t]*:[ \t]+)"""
     r"""(?P<value>[^\s"']\S*)(?=[ \t\r]*$)""", re.IGNORECASE | re.MULTILINE)
 _URL = re.compile(r"""://[^\s"']*""")
-_PORT = re.compile(r"\d{1,5}(?=[/?#,;)\]]|$)")
+_PORT_AND_PATH = re.compile(r"\d{1,5}/")
+# `[::1]` as a host: what follows its first `:` is no password
+_IPV6_HOST = re.compile(r"\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?![\w-])")
 
 
 def _secret_values() -> List[str]:
@@ -156,19 +163,23 @@ def _blank_value(m: re.Match) -> str:
     value = m["value"]
     quote = value[0] if value[0] in "\"'" else ""
     end = quote if len(value) > 1 and value.endswith(quote) else ""
-    if len(value) == len(quote) + len(end):
-        return m.group()                                  # `""`: nothing to hide
+    inner = value[len(quote):len(value) - len(end)]
+    if not inner or inner.lower() in _NOT_A_SECRET:       # `""`, `skip_special_token=True`
+        return m.group()
     return f"{m['head']}{quote}***{end}"
 
 
 def _blank_url_passwords(m: re.Match) -> str:
     """`://user:password@` blanked, up to the LAST `@`: a password that was not
-    percent-encoded may hold `/` or `@`. `://host:8080/...@...` is a port."""
+    percent-encoded may hold `/` or `@`. Only `://host:8080/...@...`, with no
+    `@` before the `/`, is read as a port and a path."""
     parts = m.group().split("://")
     for i in range(1, len(parts)):
         user, colon, rest = parts[i].partition(":")
         at = rest.rfind("@")
-        if colon and at > 0 and not any(c in user for c in "/@[?#") and not _PORT.match(rest):
+        if not colon or at <= 0 or "/" in user or "@" in user or _IPV6_HOST.match(parts[i]):
+            continue
+        if "@" in rest.partition("/")[0] or not _PORT_AND_PATH.match(rest):
             parts[i] = f"{user}:***{rest[at:]}"
     return "://".join(parts)
 
