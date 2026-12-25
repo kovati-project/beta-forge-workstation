@@ -1,0 +1,60 @@
+# DB_WAIT_TIMEOUT and DB_STABLE_INTERVAL: what db_wait_seconds (scripts/lib/databases.sh)
+# and _seconds (loadout-manager/api/db_gate.py) make of a value. Read by
+# loadout-manager/tests/test_db_gate.py and scripts/tests/test-phase-leftovers.sh.
+#
+# setting|value|seconds used|warning (yes/no)
+# timeout is 0-3600, default 180; interval is 1-300, default 5.
+# In a value, \xHH, \t and \n are escapes (bytes, UTF-8), {nines} is 400 nines and
+# {zeros} is 5000 zeros.
+timeout||180|no
+timeout|   |180|no
+timeout|\t\n\x0b\x0c\x0d|180|no
+timeout|0|0|no
+timeout|600|600|no
+timeout| 600 |600|no
+timeout|\t60\n|60|no
+timeout|010|10|no
+timeout|08|8|no
+timeout|0005|5|no
+timeout|3600|3600|no
+timeout|00005|180|yes
+timeout|3601|180|yes
+timeout|9999|180|yes
+timeout|{nines}|180|yes
+timeout|{zeros}5|180|yes
+timeout|+5|180|yes
+timeout|-0|180|yes
+timeout|-7|180|yes
+timeout|1_0|180|yes
+timeout|0_5|180|yes
+timeout|2.5|180|yes
+timeout|1 0|180|yes
+timeout|0x10|180|yes
+timeout|hunter2|180|yes
+# no-break space, em space and the separator \x1c are not blanks here
+timeout|\xc2\xa05|180|yes
+timeout|\xc2\xa0|180|yes
+timeout|\xe2\x80\x835|180|yes
+timeout|5\x1c|180|yes
+timeout|\x1c|180|yes
+# full-width 5, Arabic-Indic 5, superscript 2, circled 1
+timeout|\xef\xbc\x95|180|yes
+timeout|\xd9\xa5|180|yes
+timeout|\xc2\xb2|180|yes
+timeout|\xe2\x91\xa0|180|yes
+timeout|1\xc2\xb2|180|yes
+# a byte that is not UTF-8
+timeout|5\xff|180|yes
+interval||5|no
+interval| |5|no
+interval|1|1|no
+interval|08|8|no
+interval| 300 |300|no
+interval|0|5|yes
+interval|301|5|yes
+interval|100000|5|yes
+interval|{nines}|5|yes
+interval|+5|5|yes
+interval|1_0|5|yes
+interval|\xc2\xb2|5|yes
+interval|\xef\xbc\x95|5|yes
