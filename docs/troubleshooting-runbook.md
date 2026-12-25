@@ -498,7 +498,6 @@ sudo rm -rf "/data/models/vllm/${MODEL:?}"
 ```
 
 ```bash
-
 # Remove single Docker images you no longer need
 docker image ls
 docker rmi <image>:<tag>
@@ -535,7 +534,7 @@ sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 **Fix (if corrupted):** restore it from a backup. This block only looks and copies:
 
 ```bash
-# The volume (name as in `docker volume ls`)
+# The volume, with the full name that docker volume ls shows
 V=<volume-name>
 
 # 1. Stop every container that uses it. Several can: init containers, API and worker
@@ -548,7 +547,7 @@ docker volume inspect "${V:?}" >/dev/null &&
     sh -c 'umask 077; tar czf "/backup/corrupted-$V-$(date +%Y%m%d-%H%M%S).tar.gz" -C /source .' &&
   echo copied
 
-# 3. Find the last good run that has this volume's archive (open-webui.tar.gz,
+# 3. Find the last good run that has the archive of this volume (open-webui.tar.gz,
 #    qdrant.tar.gz, ...)
 sudo sh -c 'ls -l /data/backups/*/*.tar.gz'
 ```
@@ -575,23 +574,38 @@ the volume. It stops at the first command that fails:
   echo restored
 ```
 
-Only if you saw `restored`, start the services again (otherwise fix the cause and repeat step 4):
+Only if you saw `restored`, start the services again (otherwise fix the cause and repeat step 4).
+Name the ones that step 1 listed, without the `...-init-permissions` ones: a bare `up -d` can also
+start services that are off on purpose.
 
 ```bash
-# 5. For a GPU service (vLLM, Kohya, ComfyUI, trainers) re-activate its loadout instead:
-#    curl -X POST http://localhost:8800/activate/<active-profile>
-docker compose -f docker/compose.<stack>.yml up -d
+# 5. For a GPU service (vLLM, Kohya, ComfyUI, InvokeAI, trainers) re-activate its loadout
+#    instead: curl -X POST http://localhost:8800/activate/<active-profile>
+docker compose -f docker/compose.<stack>.yml up -d --no-recreate <service> <service>
+```
+
+**Without a usable archive:** after steps 1 and 2, this replaces step 4 and leaves the volume
+empty. Everything in it is gone except for the copy from step 2:
+
+```bash
+: "${V:?}" &&
+  docker ps -aq --filter volume="$V" | xargs -r docker rm &&
+  docker volume rm "$V" &&
+  docker volume create "$V" &&
+  echo emptied
 ```
 
 **PostgreSQL volumes** (`postgres-data`, `dify-db-data`): the archive is a copy of a running
 database, and such a copy does not always start. If it doesn't, use the `.sql.gz` dump of the same
-run: repeat step 4 without its `docker run` command, start only the database, and load the dump as
-that run's `MANIFEST.txt` shows.
+run: stop the services that use the database (Langfuse for `postgres-data`, Dify for
+`dify-db-data`), empty the volume as above, start only the database, load the dump as that run's
+`MANIFEST.txt` shows, then start the others.
 
 **Directories under `/data`** (Authentik's database, n8n and others are not volumes): stop the
 containers that use the directory and move it aside (`sudo mv /data/<dir> /data/<dir>.damaged`)
 before you run the restore command from `MANIFEST.txt`. Unpacking over the damaged files mixes
-the two.
+the two. The `minio` archive leaves out the `backups` and `models` buckets: move those two back
+from `/data/minio.damaged`.
 
 ---
 
@@ -701,7 +715,8 @@ curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/ca
    ```
 
    ```bash
-   # Validate, keep the old file, copy (cp keeps the mounted file) and reload
+   # Validate, keep the old file, copy (cp keeps the mounted file) and reload.
+   # Needs a running Caddy; if it keeps restarting, see docker logs caddy first
    docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
        < configs/caddy/Caddyfile.security &&
      sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak-$(date +%Y%m%d-%H%M%S)" &&
@@ -976,7 +991,7 @@ print(db.execute("SELECT email, role FROM user LIMIT 5").fetchall())
    # Corruption" above: stack webui, service open-webui, volume
    # ai-webui_open-webui-data, archive open-webui.tar.gz.
    # Only without any backup start empty: steps 1 and 2 there first (a damaged
-   # database can often still be read), then step 4 without its `docker run`. Open
+   # database can often still be read), then "Without a usable archive". Open
    # WebUI then creates the admin from WEBUI_ADMIN_EMAIL and WEBUI_ADMIN_PASSWORD
    # in docker/.env
    ```
