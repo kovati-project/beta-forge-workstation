@@ -10,6 +10,7 @@ wipe tests use the real ``os`` on a temporary directory.
 
 import os
 import signal
+import struct
 import sys
 from pathlib import Path
 
@@ -228,3 +229,46 @@ def test_what_cannot_be_checked_counts_as_left_over(tmp_path):
         assert launcher.left_over(str(closed))
     finally:
         closed.chmod(0o700)
+
+
+# owner, group and others: no permission at all
+NO_ACCESS_ACL = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, 0, 0xFFFFFFFF) for tag in (0x01, 0x04, 0x20))
+
+
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="needs Linux")
+@pytest.mark.parametrize("name, value", [("system.posix_acl_default", NO_ACCESS_ACL), ("user.note", b"from run 1")])
+def test_wipe_resets_what_a_run_set_on_the_directory_itself(tmp_path, name, value):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(mode=0o700)
+    try:
+        os.setxattr(scratch, name, value)
+    except OSError as e:
+        pytest.skip(f"this file system does not take {name}: {e}")
+    scratch.chmod(0o1755)
+    assert launcher.left_over(str(scratch))          # it is empty, but not as it was
+    launcher.wipe(str(scratch))
+    assert os.listxattr(scratch) == [] and scratch.stat().st_mode & 0o7777 == 0o700
+    assert not launcher.left_over(str(scratch))
+    os.close(os.open(scratch / "main.py", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    assert (scratch / "main.py").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_directory_of_another_uid_is_not_reset(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    uid = os.getuid()
+    monkeypatch.setattr(launcher.os, "getuid", lambda: uid + 1)
+    launcher.reset(str(shared))
+    assert shared.stat().st_mode & 0o777 == 0o755
+
+
+def test_wipe_is_not_stopped_by_depth(tmp_path):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    deep = str(scratch)
+    for _ in range(sys.getrecursionlimit() + 100):
+        deep += "/d"
+        os.mkdir(deep)
+    launcher.wipe(str(scratch))
+    assert os.listdir(scratch) == []

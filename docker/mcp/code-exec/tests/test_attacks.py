@@ -293,6 +293,29 @@ def test_nothing_in_the_scratch_areas_outlives_a_run_whatever_its_permissions():
     assert second == [["main.py"], False], second
 
 
+def test_what_a_run_sets_on_scratch_itself_does_not_reach_the_next_run():
+    first = run_json("""
+        import errno, json, os, struct
+        acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', t, 0, 0xFFFFFFFF) for t in (1, 4, 0x20))
+        r = {}
+        for name, value in (('system.posix_acl_default', acl), ('user.note', b'x')):
+            try:
+                os.setxattr('/scratch', name, value)
+                r[name] = 'set'
+            except OSError as e:
+                r[name] = errno.errorcode[e.errno]
+        os.chmod('/scratch', 0o1755)
+        print(json.dumps(r))
+    """)
+    assert first["system.posix_acl_default"] == "set", first
+    assert first["user.note"] in ("set", "ENOTSUP", "EOPNOTSUPP"), first      # tmpfs takes these since Linux 6.6
+    second = run_json("""
+        import json, os
+        print(json.dumps([os.listxattr('/scratch'), oct(os.stat('/scratch').st_mode & 0o7777)]))
+    """)
+    assert second == [[], "0o700"], second
+
+
 def test_system_v_ipc_is_denied_and_multiprocessing_works():
     res = run_json("""
         import ctypes, errno, json, multiprocessing
