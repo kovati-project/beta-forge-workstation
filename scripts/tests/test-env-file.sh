@@ -363,6 +363,56 @@ is "...every MCP token has a value for compose" "0" "$(for n in MCP_AUTH_TOKEN M
 is "...and B is as it was" "1:fake-v" "$(composed B)"
 is "...no value is printed" "0" "$(grep -c fake "$TMP/out")"
 
+# A compose-only value that refers to a variable is set only if it expands to something:
+# else compose reads it empty, and the key is added.
+unset NOPE NOPE2 SRC
+for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-salt:LANGFUSE_SALT \
+                webui-admin:WEBUI_ADMIN_PASSWORD webhook-token:ALERTMANAGER_WEBHOOK_TOKEN; do
+    flag=${flag_key%:*}; k=${flag_key#*:}
+    for form in \
+        "KEY: \${UNSET}|$k: \${NOPE}\n" \
+        "KEY: \$UNSET|$k: \$NOPE\n" \
+        "KEY: quoted \${UNSET}|$k: \"\${NOPE}\"\n" \
+        "a second assignment of \${UNSET}|A=\"x\" $k=\${NOPE}\n" \
+        "a variable that is itself empty|SRC=\${NOPE}\n$k: \${SRC}\n" \
+        "a variable assigned further down|$k: \$SRC\nSRC=fake-src\n"; do
+        # shellcheck disable=SC2059
+        printf "${form#*|}" > "$E"
+        cp "$E" "$TMP/before"
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        is "ensure-$flag, ${form%%|*}: exits 0" "0" "$rc"
+        kept_then_appended "ensure-$flag, ${form%%|*}" "$k"
+    done
+    # compose does read something through the reference: writing a value would replace it
+    [[ "$flag" != webhook-token ]] || continue
+    for form in \
+        "a variable from the file|SRC=fake-src\n$k: \${SRC}\n|" \
+        "a variable from earlier on the line|SRC=\"fake-src\" $k=\$SRC\n|" \
+        "a variable from the environment|$k: \${SRC}\n|fake-env" \
+        "a default|$k: \${NOPE:-fake-default}\n|"; do
+        IFS='|' read -r name content exported <<<"$form"
+        # shellcheck disable=SC2059
+        printf "$content" > "$E"
+        cp "$E" "$TMP/before"
+        rc=0
+        if [[ -n "$exported" ]]; then
+            SRC=$exported init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        else
+            init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        fi
+        is "ensure-$flag, $name: exits 0" "0" "$rc"
+        # the other MCP tokens are added after it
+        is "ensure-$flag, $name: the earlier lines are all that names the key" "0" "$(grep -c "^$k=" "$E")"
+        is "ensure-$flag, $name: the earlier lines are byte-identical" "yes" "$(head -c "$(stat -c %s "$TMP/before")" "$E" | cmp -s - "$TMP/before" && echo yes || cat "$E")"
+        is "ensure-$flag, $name: says it is set" "1" "$(grep -c "$k is set for compose on line" "$TMP/out")"
+        is "ensure-$flag, $name: no value is printed" "0" "$(grep -c fake "$TMP/out")"
+    done
+done
+printf 'DIFY_INIT_PASSWORD: ${NOPE}\nDIFY_REDIS_PASSWORD: $NOPE\n' > "$E"
+rc=0; init --ensure-dify-keys > "$TMP/out" 2>&1 || rc=$?
+is "ensure-dify-keys, two keys that expand to nothing: exits 0" "0" "$rc"
+is "...all five keys are added" "5" "$(grep -Ec '^DIFY_[A-Z_]+=[0-9a-f]{30,}$' "$E")"
+
 # The wrappers the deploy and start scripts use: with an unclosed quote they name the line,
 # not a missing file or openssl, and do not say to run the flag again.
 for row in jupyter-token.sh:ensure_jupyter_token:JUPYTER_TOKEN mcp-token.sh:ensure_mcp_token:MCP_AUTH_TOKEN \
@@ -412,6 +462,53 @@ is "missing key"                    "1 []"  "$(compose_line 'A=a\n')"
 printf 'A="x" KEY="a b" # c\n' > "$TMP/env"
 env_file_compose "$TMP/env" KEY
 is "the value is parsed like the reader's" "a b" "$ENV_FILE_VALUE"
+
+# `$` as compose 2 interpolates it (checked against `docker compose config`)
+# description | file content (printf format) | line:value compose reads, or unset
+unset NOPE NOPE2 SRC
+table=(
+    'unset, braces|KEY: ${NOPE}\n|unset'
+    'unset, bare|KEY: $NOPE\n|unset'
+    'unset, second assignment|A="x" KEY=${NOPE}\n|unset'
+    'unset in double quotes|KEY: "${NOPE}"\n|unset'
+    'single quotes keep it|KEY: '\''${NOPE}'\''\n|1:${NOPE}'
+    'unset, then a comment|KEY: ${NOPE} # c\n|unset'
+    'CRLF|KEY: ${NOPE}\r\n|unset'
+    'two unset|KEY: ${NOPE}$NOPE2\n|unset'
+    'text around it|KEY: a-${NOPE}-b\n|1:a--b'
+    'from an earlier line|SRC=abc\nKEY: ${SRC}\n|2:abc'
+    'from a later line: nothing|KEY: ${SRC}\nSRC=abc\n|unset'
+    'from earlier on the line|SRC="abc" KEY=$SRC\n|1:abc'
+    'from a KEY: line|SRC: abc\nKEY: $SRC\n|2:abc'
+    'from a value that expands to nothing|SRC=${NOPE}\nKEY: ${SRC}\n|unset'
+    'from a single-quoted value|SRC='\''$x'\''\nKEY: ${SRC}\n|2:$x'
+    'redefined from itself|SRC=abc\nSRC=${SRC}\nKEY: $SRC\n|3:abc'
+    'default for unset|KEY: ${NOPE:-d}\n|1:d'
+    'default that is unset too|KEY: ${NOPE:-${NOPE2}}\n|unset'
+    'nested default|KEY: ${NOPE-${NOPE2:-d}}x\n|1:dx'
+    '- keeps a set empty value|SRC=\nKEY: ${SRC-d}\n|unset'
+    ':- replaces it|SRC=\nKEY: ${SRC:-d}\n|2:d'
+    ':+ for a set value|SRC=a\nKEY: ${SRC:+d}\n|2:d'
+    ':+ for unset|KEY: ${NOPE:+d}\n|unset'
+    '+ for a set empty value|SRC=\nKEY: ${SRC+d}\n|2:d'
+    'required and missing: compose fails|KEY: ${NOPE:?m}\n|unset'
+    'broken reference: compose fails|KEY: ${NOPE\n|unset'
+    'dollar dollar is a dollar|KEY: $$NOPE\n|1:$NOPE'
+    'escaped in double quotes|KEY: "\\$NOPE"\n|1:$NOPE'
+    'not escaped outside quotes|KEY: \\$NOPE\n|1:\'
+    'a dollar before no name|KEY: $1\n|1:$1'
+)
+for row in "${table[@]}"; do
+    IFS='|' read -r name content want <<<"$row"
+    # shellcheck disable=SC2059
+    printf "$content" > "$E"
+    is "env_file_compose: $name" "$want" "$(composed KEY)"
+done
+printf 'SRC=abc\nKEY: ${SRC}\n' > "$E"
+is "env_file_compose: the environment wins over the file" "2:env" "$(SRC=env composed KEY)"
+is "env_file_compose: ...set and empty too" "unset" "$(SRC='' composed KEY)"
+is "env_file_compose: no strict-mode error" "abc" \
+    "$(bash -c 'set -euo pipefail; source "$1"; env_file_compose "$2" KEY; echo "$ENV_FILE_VALUE"' _ "$LIB/env-file.sh" "$E" 2>&1)"
 
 echo "env_file_names"
 printf '\xEF\xBB\xBFA="1" B=2\nC: "x\nIN=no\n" D=fake E=no\n# F=no\n export G=\nH=x I=no\n' > "$TMP/env"

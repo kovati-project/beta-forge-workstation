@@ -620,6 +620,20 @@ printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbb
 rm -f "$REPO/configs/postgres/init.sql"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "render: an empty one on a combined line: appends"       bash -c '[ "$0" = 0 ] && grep -qxF "N8N_DB_PASSWORD=\"\" A=1" "$1" && grep -Eq "^N8N_DB_PASSWORD=[0-9a-f]{32}$" "$1"' "$RC" "$REPO/docker/.env"
+# a reference that gives compose nothing is an empty value; one that gives a password is it
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}N8N_DB_PASSWORD: \${NOPE}\n" > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: a reference to an unset variable: appends"      bash -c '[ "$0" = 0 ] && tail -n 1 "$1" | grep -Eq "^N8N_DB_PASSWORD=[0-9a-f]{32}$"' "$RC" "$REPO/docker/.env"
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}SRC=fake-referenced-password\nN8N_DB_PASSWORD: \${SRC}\n" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: a reference to a set variable: exits 0"         rc_is 0
+check "render: ...docker/.env is byte-identical"               cmp -s "$WORK/env.before" "$REPO/docker/.env"
+check "render: ...init.sql gets what compose reads, unprinted" bash -c 'grep -q "fake-referenced-password" "$0/configs/postgres/init.sql" && ! grep -q fake-ref "$1/out" "$1/err"' "$REPO" "$WORK"
 
 # A directory where a rendered file belongs (Docker's bind-mount of a missing file).
 fresh_init_repo
