@@ -41,6 +41,10 @@ Everything is protected except:
 * `POST /api/keys/bootstrap` (guards itself, see below)
 * `OPTIONS` (CORS preflight)
 
+`/api/activity` is open because the dashboard polls it without credentials, so
+its events carry no alert text (name and severity only; the rest is in
+`/api/alerts/history`) and no assistant backend URL (#409).
+
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
 (the Prometheus-backed Monitor graphs), `/schedule`, `/docs`,
