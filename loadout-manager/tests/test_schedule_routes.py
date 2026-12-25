@@ -61,6 +61,7 @@ def test_ui_is_still_served_at_root(ui_client):
     client, _ = ui_client
     r = client.get("/")
     assert r.status_code == 200 and "dummy-ui" in r.text
+    assert r.headers["cache-control"] == "no-cache"  # api/ui_files.py
     assert client.get("/health").status_code == 200
 
 

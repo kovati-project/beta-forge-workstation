@@ -120,18 +120,32 @@ export function activate(s, name) {
   return state(s);
 }
 
+// The answer to a Test of `cfg`. Like the real API, a hosted provider with no key fails.
+function probe(cfg) {
+  const shown = { provider: cfg.provider, endpoint: endpoint(cfg), base_url: cfg.base_url ?? null };
+  if (cfg.provider === 'bedrock') {
+    if (cfg.auth === 'api_key' && !cfg.api_key) return { ok: false, ...shown, error: 'No Bedrock API key is set for this config.' };
+    if (!cfg.model) return { ok: false, ...shown, error: 'Enter a model or inference profile ID to test Bedrock: the test sends one short message to it' };
+    return { ok: true, ...shown, models: [cfg.model] };
+  }
+  if (cfg.provider === 'anthropic' && isHosted(cfg.provider, cfg.base_url) && !cfg.api_key) {
+    return { ok: false, ...shown, error: 'api.anthropic.com returned HTTP 401 (the key or credentials were refused)' };
+  }
+  if (cfg.provider === 'anthropic') return { ok: true, ...shown, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] };
+  return { ok: true, ...shown, models: ['qwen3.8-27b'] };
+}
+
 // Test: the saved config with the form's fields laid over it; nothing is saved.
 export function test(s, name, body) {
   const st = store(s);
   const n = name || st.active;
   if (!st.configs[n]) return fail(404, `No saved config named '${n}'`);
   const { cfg, error } = merge(st.configs[n], body || {});
-  if (error) return fail(422, error);
-  const shown = { provider: cfg.provider, endpoint: endpoint(cfg), base_url: cfg.base_url ?? null };
-  if (cfg.provider === 'bedrock') {
-    if (!cfg.model) return { ok: false, ...shown, error: 'Enter a model or inference profile ID to test Bedrock: the test sends one short message to it' };
-    return { ok: true, ...shown, models: [cfg.model] };
-  }
-  if (cfg.provider === 'anthropic') return { ok: true, ...shown, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] };
-  return { ok: true, ...shown, models: ['qwen3.8-27b'] };
+  return error ? fail(422, error) : probe(cfg);
+}
+
+// Test of a config not created yet: the form over the defaults, as create does.
+export function testNew(s, body) {
+  const { cfg, error } = merge(defaults('openai'), body || {});
+  return error ? fail(422, error) : probe(cfg);
 }

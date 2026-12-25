@@ -23,15 +23,15 @@ const emptyStatuses = (root) => [...root.querySelectorAll('.live-empty[role="sta
 describe('the setup wizard, when a switch is already running', () => {
   const start = async (answerActivate) => {
     sessionStorage.setItem('setup_step', '6');
-    sessionStorage.setItem('setup_data', JSON.stringify({ profile: 'dual-stack' }));
+    sessionStorage.setItem('setup_data', JSON.stringify({ profile: 'inference-huihui-fp8-dual' }));
     const view = await renderPage('/setup', {
       overrides: {
         'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }),
-        'POST /activate/dual-stack': answerActivate,
+        'POST /activate/inference-huihui-fp8-dual': answerActivate,
       },
     });
     const q = within(view.container);
-    const button = () => q.getByRole('button', { name: 'Start dual-stack' });
+    const button = () => q.getByRole('button', { name: 'Start inference-huihui-fp8-dual' });
     const section = view.container.querySelector('.handoff-section');
     const [region] = emptyStatuses(section);
     expect(region?.textContent).toBe('');
@@ -52,7 +52,7 @@ describe('the setup wizard, when a switch is already running', () => {
   it('keeps a failure an alert, outside the status region', async () => {
     const { section, region } = await start(fail('broken'));
     expect(region.textContent).toBe('');
-    expect(section.querySelector('.step-error[role="alert"]').textContent).toBe('Could not start dual-stack: broken');
+    expect(section.querySelector('.step-error[role="alert"]').textContent).toBe('Could not start inference-huihui-fp8-dual: broken');
   });
 });
 

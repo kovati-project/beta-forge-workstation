@@ -1,6 +1,8 @@
 # Phase 06 — Loadout Manager
 [← Open WebUI](05-open-webui.md) | [Next: Training Pipeline →](07-training-pipeline.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. The profiles, API code and compose entry below are the first sketch (`inference-small`, Ollama). Use [`loadout-manager/profiles.yaml`](../../loadout-manager/profiles.yaml), [`loadout-manager/main.py`](../../loadout-manager/main.py), [`docker/compose.loadout.yml`](../../docker/compose.loadout.yml) and [`scripts/deploy-phase06.sh`](../../scripts/deploy-phase06.sh).
+
 ---
 
 ## Objective

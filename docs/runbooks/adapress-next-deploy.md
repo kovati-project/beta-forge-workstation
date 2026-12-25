@@ -18,13 +18,17 @@ the output anywhere). **STOP** means do not go on until it is explained.
 | [A](#a-now-without-waiting-for-the-deploy) | n8n owner, API key, backup timer | nothing |
 | [B](#b-before-the-window) | checks and decisions | nothing |
 | [C](#c-the-window) | backup, update, OpenHands, vLLM | see [What restarts](#what-restarts) |
-| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing planned |
+| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless you take step 10's options: the webhook recreates `loadout-manager`, catch-up 15b restarts and recreates the MCP servers |
 
 ## A. Now, without waiting for the deploy
 
 These work on `5ab203c` and close the most urgent gaps.
 
-1. **Backup timer** (catch-up 19), before 03:30 UTC or that night has no backup:
+1. **Backup timer** (catch-up 19). It runs nightly at 03:30 in the host's time zone plus a
+   random delay of up to 10 minutes (`OnCalendar=*-*-* 03:30:00`, `RandomizedDelaySec=10min`),
+   so it starts between 03:30 and about 03:40. The host check saw the last run at 03:33 UTC, so
+   read these as UTC; `list-timers` shows the next run. Install it before 03:30, so that
+   tonight's run happens on time:
 
    ```bash
    sudo bash scripts/install-backup-timer.sh
@@ -149,6 +153,51 @@ recorded `5ab203c`.
 Undo: `git reset --keep "$(cat "$NBK/git-head")"`.
 
 ### 3. Backup and preview `[DATA]` `[SECRETS]`
+
+**Label Studio stays off** ([#24](https://github.com/kovati-project/beta-forge-workstation/issues/24)):
+Kasem decided not to run it on this host. Do this first, because the backup below and
+`update.sh` in step 4 read it. Look at what `docker/.env` has now:
+
+```bash
+grep -nE '^[[:space:]]*(export[[:space:]]+)?DISABLED_SERVICES[[:space:]]*=' docker/.env
+```
+
+- **No line:** add this exact line:
+
+  ```bash
+  [ -z "$(tail -c1 docker/.env)" ] || echo >> docker/.env
+  echo 'DISABLED_SERVICES=label-studio' >> docker/.env
+  ```
+
+- **A line with values already**, for example `DISABLED_SERVICES=openhands`: do not add a
+  second line, because only the last one counts. Add `label-studio` to the last line with
+  a comma: `DISABLED_SERVICES=openhands,label-studio`. Inside quotes, it goes inside them
+  (`DISABLED_SERVICES="openhands label-studio"`); a `# comment` after the value stays where
+  it is. Edit the file in place with an editor such as `nano docker/.env`, and do not use
+  `sed -i`, because it replaces the file and the Loadout Manager would go on reading the
+  old one (#582).
+
+Check: this prints `off`, and no line starting with `unknown:`:
+
+```bash
+bash -c 'source scripts/lib/optional-services.sh
+  service_disabled label-studio && echo off
+  u=$(unknown_disabled_services); [ -z "$u" ] || echo "unknown: $u"'
+```
+
+From then on `start-all.sh`, `update.sh`, `deploy-phase07.sh` and loadout switches do not
+start Label Studio. The health check and `validate-phase07.sh` show it as disabled, and the
+UI shows it as opted out. The backup still archives its two old volumes, which stay until
+Kasem decides about them (#45), but nothing about them can fail the run. The Caddy route
+stays: `https://ai.local/label-studio/` still asks for the Authentik login, then answers
+`502`, because there is no container behind it. No alert watches that route.
+
+Opting out stops nothing. If `docker ps -a --filter name=label-studio` shows a `label-studio`
+container that is running, `update.sh` still updates it: stop it with
+`docker stop label-studio` (its data stays in the volume). To turn Label Studio back on
+later, remove `label-studio` from the line (delete the line if it was the only name), then
+follow the corrected steps in #24 (`LABEL_STUDIO_PASSWORD`, the old volumes, then
+`docker compose -f docker/compose.training.yml up -d --no-deps label-studio`).
 
 The new `backup.sh` handles Label Studio's stale volumes and covers the volumes the old
 one missed. It stops nothing.
@@ -364,8 +413,18 @@ lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect 
 - Optional: `ALERT_WEBHOOK_URL` so that alerts reach you (note #132). Edit `docker/.env` in
   place, so that the running Loadout Manager keeps seeing the file (#582), **and** then always
   recreate it, or the new value is not used and no alert is sent:
-  `docker compose -f docker/compose.loadout.yml up -d loadout-manager`. Then press **Send test**
-  on the Monitor page.
+  `docker compose -f docker/compose.loadout.yml up -d loadout-manager`.
+
+  The recreate interrupts the Loadout Manager until the container is healthy again (see
+  `docker ps`): the UI and API on port 8800 (`https://ai.local/loadout/`) and the LLM address
+  on internal port 8801 (exposed, not published; also behind `https://ai.local/v1`). Meanwhile
+  the page does not load, an open
+  one shows `Backend unreachable`, and model requests through that address (LAN clients, n8n,
+  Dify, OpenHands) fail; a reply still streaming is cut off. The vLLM containers are not
+  restarted. A model download from the UI is cut off and stays listed as incomplete until
+  resumed. A backup started from the UI carries on in its helper container, but the page loses
+  its output. So do it when no loadout switch, model download, OpenHands task or n8n execution
+  is running. Once it is healthy, press **Send test** on the Monitor page.
 - Optional: [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
 
 ### 11. Firewall (catch-up 18)
@@ -402,8 +461,9 @@ systemctl list-timers 'ai-workstation-*' --no-pager
 
 Expect no failures, no `RECREATE` line, and `exit=0` twice.
 
-The health check now ends with a `Backups:` section, and it (also from its 6-hourly unit) fails
-on a failed or overdue backup or a stopped timer (#583). Expect `Last backup succeeded` and
+The health check's last section, just before its `Summary:`, is now `Backups:`. The check (also
+from its 6-hourly unit) fails on a failed or overdue backup or a stopped timer (#583). Expect
+`Last backup succeeded` and
 `ai-workstation-backup.timer is active`. Then check what the alerts see:
 
 ```bash
@@ -416,8 +476,8 @@ Otherwise see
 [Backup alerts](../troubleshooting-runbook.md#backup-alerts-failed-overdue-or-no-data).
 
 A run you start by hand counts as a success too, so this does not prove the nightly one. After
-the next 03:30 UTC, read `journalctl -u ai-workstation-backup -n 50 --no-pager` and run the
-health check again.
+the next nightly run (it starts between 03:30 and about 03:40, step 1), read
+`journalctl -u ai-workstation-backup -n 50 --no-pager` and run the health check again.
 
 Then:
 
@@ -440,6 +500,8 @@ Then:
 | Step 4 | `openhands` | settings and history are kept |
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
+| Step 10, only with `ALERT_WEBHOOK_URL` | `loadout-manager` | UI, API and `/v1` away until it is healthy |
+| Step 10, only with catch-up 15b | `mcp-filesystem`, `mcp-browser`, `mcp-fetch`, and `mcp-code-exec` if you run it | restarted, then recreated; clients reconnect |
 | Not touched | the databases, `qdrant`, `minio`, Open WebUI | their definitions do not change in this range |
 
 ## Rollback

@@ -177,7 +177,7 @@ async def recommend_profile(hardware: Dict) -> Dict:
     total_vram = hardware.get("total_vram_gb", 0)
     
     # inference-4gpu is the default stack (Qwen3.8-27B for every LLM client);
-    # dual-stack trades it for two unrelated models. Below two GPUs there is no
+    # inference-huihui-fp8-dual runs two models instead. Below two GPUs there is no
     # LLM profile: every vLLM service needs a GPU pair or all four.
     if n_gpus == 4:
         profile = "inference-4gpu"
@@ -503,23 +503,20 @@ COMPOSE_CHECK_TIMEOUT_S = 30
 
 async def _compose_output(cf: str, args: List[str]) -> tuple:
     """(exit code, stdout, stderr) of a read-only compose command. On timeout
-    the CLI is killed and reaped (it used to be left running) and (124, "",
-    "timed out after 30s") is returned (#289)."""
-    argv = secrets_api._compose(cf) + args
-    secrets_api.refuse_if_env_pending(argv)     # `config` and `ps` pass
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
+    it is stopped, the compose plugin too, and (124, "", "timed out after 30s")
+    is returned (#289). A cancelled one is stopped as well."""
+    proc = await secrets_api.start_process(     # `config` and `ps` pass its .env gate
+        *secrets_api._compose(cf), *args,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         env=secrets_api.compose_env())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), COMPOSE_CHECK_TIMEOUT_S)
     except asyncio.TimeoutError:
-        proc.kill()
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except (asyncio.TimeoutError, ProcessLookupError):
-            pass
+        await secrets_api.stop_process(proc)
         return 124, "", f"timed out after {COMPOSE_CHECK_TIMEOUT_S}s"
+    except asyncio.CancelledError:
+        await secrets_api.stop_process(proc)
+        raise
     return proc.returncode, (out or b"").decode(errors="replace"), (err or b"").decode(errors="replace")
 
 

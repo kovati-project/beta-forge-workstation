@@ -207,10 +207,10 @@ export async function getStorageDetail(type, name) {
       `/api/storage/detail?type=${encodeURIComponent(type)}&name=${encodeURIComponent(name)}`
     );
     if (response.ok) return await response.json();
-    return null;
+    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch storage detail:', error);
-    return null;
+    throw error;
   }
 }
 
