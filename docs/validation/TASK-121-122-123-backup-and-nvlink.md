@@ -210,6 +210,9 @@ I left this file alone because it is outside `scripts/`; it needs a follow-up ed
 > `backup.sh` gaps (no usage text, swallowed `docker info`/`gzip -t` errors, no manifest on an
 > unexpected abort, MinIO failure missing from the manifest, `models` mode archiving every
 > model twice) are fixed there too, covered by `scripts/tests/test-backup.sh`.
+>
+> **Later:** the `deploy-phase02.sh` Step 3 count moved to `scripts/check-nvlink.sh` (same
+> parse), covered by `scripts/tests/test-check-nvlink.sh`.
 
 ### TASK-123 — backup→restore via API (read-only review of `loadout-manager/api/backup.py`)
 
