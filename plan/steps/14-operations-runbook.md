@@ -240,6 +240,9 @@ docker image prune -f
 # Print the package that would be installed, change nothing
 ~/ai-workstation/scripts/update-system.sh driver latest --dry-run
 
+# Back up the configs first: `update-system.sh driver` backs up only the volumes
+~/ai-workstation/scripts/backup.sh configs
+
 # Backs up the volumes, stops the GPU services, updates the driver and reboots.
 # Keeps the installed module flavour (open or proprietary), which a hand-typed
 # `apt install nvidia-driver-<n>` does not.
