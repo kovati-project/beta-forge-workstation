@@ -142,7 +142,7 @@ def test_gpu_and_loadout_services_are_refused_with_409(stack, name):
     _record(stack, service=name)
     r = _rollback(stack, name)
     assert r.status_code == 409
-    assert "loadout" in r.json()["detail"]["message"]
+    assert "then stop the loadout and activate it again" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
 
 
