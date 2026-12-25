@@ -96,7 +96,7 @@ In the Authentik admin UI (`http://10.10.10.2:9080/if/admin/`):
 | ----------- | ---- | ---------- | -------- |
 | Open WebUI | `open-webui` | `http://10.10.10.2:3000` | OAuth2/OIDC |
 | Grafana | `grafana` | `http://10.10.10.2:3001` | OAuth2/OIDC |
-| n8n | `n8n` | `http://10.10.10.2:5678` | OAuth2/OIDC |
+| n8n | `n8n` | `https://ai.local/n8n/` | OAuth2/OIDC |
 | JupyterLab | `jupyterlab` | `http://10.10.10.2:8888` | OAuth2/OIDC |
 | Loadout Manager | `loadout` | `http://10.10.10.2:8800` | Proxy |
 
@@ -135,7 +135,7 @@ ssh kasemo@10.10.10.2 "sudo ufw default deny incoming && \
   sudo ufw allow from 192.168.1.0/24 to any port 22 comment 'SSH management' && \
   sudo ufw allow 3000/tcp comment 'Open WebUI' && \
   sudo ufw allow 3001/tcp comment 'Grafana' && \
-  sudo ufw allow 5678/tcp comment 'n8n' && \
+  sudo ufw allow 443/tcp comment 'Caddy HTTPS (n8n, port 5678 is loopback only)' && \
   sudo ufw allow 9080/tcp comment 'Authentik' && \
   sudo ufw allow 8800/tcp comment 'Loadout Manager' && \
   echo 'y' | sudo ufw enable"

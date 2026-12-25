@@ -25,9 +25,9 @@ Flags on each step:
 
 ## Decide before the window
 
-**D1. `WORKSTATION_HOST`.** The address clients use. It goes into n8n's webhook
-URL, the SearXNG settings, script output and the Loadout Manager's allowed host
-names. Both NICs are on DHCP (`eno1` 10 GbE `192.168.1.104`, `eth0` 1 GbE
+**D1. `WORKSTATION_HOST`.** The address clients use. It goes into the SearXNG
+settings, script output and the Loadout Manager's allowed host names (not into
+n8n's webhook URLs, which are `https://ai.local/n8n/` since #474). Both NICs are on DHCP (`eno1` 10 GbE `192.168.1.104`, `eth0` 1 GbE
 `192.168.1.103`), so either:
 
 - `kovati.home.arpa`, if **every client** resolves it (check with

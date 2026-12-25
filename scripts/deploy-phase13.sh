@@ -13,6 +13,15 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, used by databases.sh
+# shellcheck source=lib/databases.sh
+source "$REPO_ROOT/scripts/lib/databases.sh"       # up_keeping_databases (#233)
+# For lib/databases.sh
+log_step()  { echo "$1"; }
+log_error() { echo "ERROR: $1" >&2; }
+warn()      { echo "WARNING: $1"; }
+MANUAL=()
 AUTHENTIK_TIMEOUT="${PHASE13_AUTHENTIK_TIMEOUT:-300}"
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
@@ -56,7 +65,16 @@ echo "Starting Authentik Identity Provider..."
 for _c in authentik authentik-worker authentik-postgres authentik-redis; do
     remove_orphan "$_c" ai-auth-stack
 done
-docker compose -f "$AUTH_COMPOSE" up -d
+# An authentik-postgres that is already there is only started, never recreated
+# (#233): a changed image or definition is reported with the command to apply it
+# after a backup. A missing one is created.
+up_keeping_databases compose.auth.yml
+report_kept_databases compose.auth.yml
+# The other services are started with --no-deps, so compose does not check this.
+if [ "${START_FAILED:-0}" -eq 1 ]; then
+    echo "ERROR: authentik-postgres is not healthy"
+    exit 1
+fi
 echo "✓ Authentik services starting"
 echo ""
 
@@ -271,3 +289,5 @@ echo ""
 echo "10. Document security exceptions:"
 echo "    Services that need elevated privileges (Loadout, OpenHands, cAdvisor)"
 echo "    should have explicit comments in compose files explaining why."
+echo ""
+print_database_notes

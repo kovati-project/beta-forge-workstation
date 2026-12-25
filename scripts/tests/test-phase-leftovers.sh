@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Test harness for #455 and #469: deploy and validate leftovers.
+#   phase 09, 13  a database that is already there is never recreated (#233);
+#                 a missing one is created
 #   phase 08, 11  DISABLED_SERVICES is honoured by deploy and validate
 #   phase 13      the SSH rule check looks at the port sshd uses and at the rules,
 #                 not for "22" anywhere in the output, and says when it cannot
@@ -306,6 +308,114 @@ env_token changeme
 run deploy-phase07.sh STUB_PS=jupyterlab STUB_404=8888
 check "deploy: the same with an unusable token: a warning, not a failure" rc_is 0
 check "deploy: ...which asks for a token first"    says 'Set a real JUPYTER_TOKEN in docker/.env first'
+
+# ── phases 09 and 13 leave existing databases alone (#233) ───────────────────
+echo "phases 09 and 13 and the databases"
+cp "$ROOT"/scripts/{deploy-phase09,deploy-phase13}.sh "$REPO/scripts/"
+sed -i "s#/data/#$WORK/data/#g" "$REPO"/scripts/deploy-phase09.sh "$REPO"/scripts/deploy-phase13.sh
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/setup-minio-buckets.sh"
+: > "$REPO/scripts/setup-qdrant.py"
+mkdir -p "$REPO/configs/postgres" "$WORK/dbbin"
+echo "-- stub" > "$REPO/configs/postgres/init.sql"
+chmod 600 "$REPO/configs/postgres/init.sql"
+env_token tok-not-a-real-secret
+# docker: STUB_HAVE = database containers that exist; STUB_STALE = those made from
+# an older image and definition; STUB_UNHEALTHY = those whose healthcheck fails.
+cat > "$WORK/dbbin/docker" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$LOG"
+in_list() { [[ " $1 " == *" $2 "* ]]; }
+last=${!#}
+case "$1" in
+  compose)
+    file=""; prev=""
+    for a in "$@"; do [[ "$prev" == -f ]] && file=$a; prev=$a; done
+    case " $* " in
+      *" config --services "*)
+        awk '/^services:/ {s=1; next} /^[a-z]/ {s=0}
+             s && /^  [a-z0-9-]+:[ ]*$/ {n=$1; sub(/:$/, "", n); print n}' "$file" ;;
+      *" config --hash "*) echo "$last newhash" ;;
+      *" config "*) printf 'services:\n  %s:\n    image: stub/%s:new\n' "$last" "$last" ;;
+    esac ;;
+  volume) [[ -n "${STUB_HAVE:-}" ]] || exit 1 ;;
+  image) echo sha:new ;;
+  inspect)
+    case "$*" in
+      "inspect --type container "*) in_list "${STUB_HAVE:-}" "$last" || exit 1 ;;
+      *State.Health*) if in_list "${STUB_UNHEALTHY:-}" "$last"; then echo unhealthy; else echo healthy; fi ;;
+      *config-hash*) if in_list "${STUB_STALE:-}" "$last"; then echo oldhash; else echo newhash; fi ;;
+      *'{{.Image}}'*) if in_list "${STUB_STALE:-}" "$last"; then echo sha:old; else echo sha:new; fi ;;
+      *Config.Image*) echo "stub/x:old" ;;
+      *) exit 1 ;;   # remove_orphan: no container of another project
+    esac ;;
+  ps) for n in authentik authentik-worker authentik-postgres authentik-redis; do echo "$n"; done ;;
+esac
+exit 0
+STUBEOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/dbbin/caddy"   # never the host's `caddy trust`
+chmod +x "$WORK"/dbbin/*
+db() { # db <script> [VAR=value ...]
+    local script=$1
+    shift
+    run "$script" PATH="$WORK/dbbin:$STUB:$PATH" PHASE09_TIMEOUT=4 PHASE09_PG_TIMEOUT=4 PHASE13_AUTHENTIK_TIMEOUT=4 "$@"
+}
+# ups <stack>: the arguments of every `compose ... up` on it
+ups() { sed -n "s/^docker compose -f .*compose\.$1\.yml up //p" "$LOG"; }
+has_up() { ups "$1" | grep -qxF -- "$2"; }
+# no `up` may be able to recreate an existing database: none names one without
+# --no-recreate, and none is without a service list
+no_db_recreate() {
+    ! { ups storage; ups auth; } | grep -v -- --no-recreate | grep -Eq -- ' (postgres|qdrant)( |$)|^-d$'
+}
+init_mode() { [[ "$(stat -c %a "$REPO/configs/postgres/init.sql")" == 600 ]]; }
+
+db deploy-phase09.sh
+check "phase09, fresh install: exits 0"                     rc_is 0
+check "...postgres and qdrant are created, with their deps" has_up storage '-d --no-recreate qdrant postgres'
+check "...minio runs after its init"                        has_up storage '-d minio'
+check "...langfuse is started"                              has_up storage '-d --no-deps langfuse'
+check "...no database can be recreated"                     no_db_recreate
+check "...init.sql is mode 600 again"                       init_mode
+check "...nothing to update by hand"                        lacks 'Manual update needed'
+
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_STALE="postgres qdrant"
+check "phase09, databases behind the repo: exits 0"         rc_is 0
+check "...they are only started"                            has_up storage '-d --no-recreate --no-deps qdrant postgres'
+check "...no database can be recreated"                     no_db_recreate
+check "...says how to recreate postgres"                    says 'compose.storage.yml up -d --no-deps postgres'
+check "...and qdrant, with its init"                        says 'compose.storage.yml up -d qdrant'
+check "...after a backup"                                   says 'Back up first: bash scripts/backup.sh volumes'
+check "...the other services are still applied"             has_up storage '-d --no-deps langfuse'
+
+db deploy-phase09.sh STUB_HAVE="postgres qdrant"
+check "phase09, current databases: no manual step"          lacks 'Manual update needed'
+check "...and none is recreated"                            no_db_recreate
+
+db deploy-phase09.sh STUB_HAVE=postgres
+check "phase09, only qdrant missing: postgres is kept"      has_up storage '-d --no-recreate --no-deps postgres'
+check "...qdrant is created"                                has_up storage '-d --no-recreate qdrant'
+
+db deploy-phase09.sh DISABLED_SERVICES=langfuse
+check "phase09, langfuse opted out: exits 0"                rc_is 0
+check "...it is not started"                                log_lacks 'compose .* up .*langfuse'
+check "...and says so"                                      says 'Langfuse is in DISABLED_SERVICES; not started'
+
+db deploy-phase13.sh
+check "phase13, fresh install: exits 0"                     rc_is 0
+check "...authentik's postgres is created"                  has_up auth '-d --no-recreate postgres'
+check "...redis and authentik are started"                  has_up auth '-d --no-deps redis authentik authentik-worker'
+check "...no database can be recreated"                     no_db_recreate
+
+db deploy-phase13.sh STUB_HAVE=authentik-postgres STUB_STALE=authentik-postgres
+check "phase13, database behind the repo: exits 0"          rc_is 0
+check "...it is only started"                               has_up auth '-d --no-recreate --no-deps postgres'
+check "...no database can be recreated"                     no_db_recreate
+check "...says how to recreate it"                          says 'compose.auth.yml up -d --no-deps postgres'
+
+db deploy-phase13.sh STUB_HAVE=authentik-postgres STUB_UNHEALTHY=authentik-postgres DB_WAIT_TIMEOUT=4
+check "phase13, unhealthy database: fails"                  rc_is 1
+check "...and names it"                                     says 'authentik-postgres is not healthy'
+check "...without recreating it"                            no_db_recreate
 
 # ── wait-helpers: the probe's own time counts ─────────────────────────────────
 echo "wait-helpers limits"

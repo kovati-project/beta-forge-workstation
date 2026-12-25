@@ -13,6 +13,10 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_exists
+# shellcheck source=lib/databases.sh
+source "$REPO_ROOT/scripts/lib/databases.sh"       # up_keeping_databases (#233)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 
@@ -23,11 +27,19 @@ if [ -f "$REPO_ROOT/docker/.env" ]; then
     ensure_langfuse_salt || echo "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
 fi
 
+# For lib/databases.sh
+log_step()  { echo "$1"; }
+log_error() { echo "ERROR: $1" >&2; }
+warn()      { echo "WARNING: $1"; }
+MANUAL=()
+
 # Load generated secrets (e.g. MINIO_ROOT_PASSWORD) so we never hardcode them below.
 if [ -f "$REPO_ROOT/docker/.env" ]; then
     # shellcheck disable=SC1091
     source "$REPO_ROOT/docker/.env"
 fi
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 
 echo "=== Phase 09: Storage, Vector DB & RAG ==="
 echo ""
@@ -82,7 +94,9 @@ echo ""
 # Start services
 echo "Starting services..."
 for _c in minio qdrant postgres langfuse; do
-    remove_orphan "$_c" ai-storage
+    if ! service_disabled "$_c"; then
+        remove_orphan "$_c" ai-storage
+    fi
 done
 
 # init.sql is rendered mode 600 (it holds passwords) but the postgres image reads it
@@ -115,7 +129,12 @@ if ! docker compose -f docker/compose.storage.yml build minio; then
 fi
 echo "✓ MinIO image built"
 
-docker compose -f docker/compose.storage.yml up -d minio qdrant postgres langfuse
+# A postgres or qdrant that is already there is only started, never recreated (#233):
+# a changed image or definition is reported with the command to apply it after a
+# backup. A missing one is created. Langfuse waits for a healthy postgres.
+DB_WAIT_TIMEOUT="${DB_WAIT_TIMEOUT:-$PG_TIMEOUT}"
+up_keeping_databases compose.storage.yml
+report_kept_databases compose.storage.yml
 echo "✓ Containers started"
 echo ""
 
@@ -192,7 +211,9 @@ else
     FAILED=1
 fi
 
-if curl -sf http://localhost:3002 > /dev/null 2>&1; then
+if service_disabled langfuse; then
+    echo "⊘ Langfuse is in DISABLED_SERVICES; not started"
+elif curl -sf http://localhost:3002 > /dev/null 2>&1; then
     echo "✓ Langfuse running on :3002"
 else
     echo "⊘ Langfuse initializing..."
@@ -244,7 +265,9 @@ echo ""
 echo "4. Access services:"
 echo "   MinIO Console: http://${WORKSTATION_HOST}:9001 (admin / see docker/.env MINIO_ROOT_PASSWORD)"
 echo "   Qdrant API: http://localhost:6333/docs (loopback only; SSH tunnel from a client)"
-echo "   Langfuse: http://${WORKSTATION_HOST}:3002"
+echo "   Langfuse: https://langfuse.ai.local (port 3002 is loopback only)"
 echo ""
 echo "5. Run validation:"
 echo "   bash scripts/validate-phase09.sh"
+echo ""
+print_database_notes

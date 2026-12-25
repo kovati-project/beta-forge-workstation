@@ -158,66 +158,6 @@ start_service() {
     }
 }
 
-# wait_db_healthy <container>: give a database that was just started its
-# healthcheck before its clients start (they are started with --no-deps, so
-# compose does not wait for them). DB_WAIT_TIMEOUT seconds, default 180.
-wait_db_healthy() {
-    local name="$1" waited=0 health limit="${DB_WAIT_TIMEOUT:-180}"
-    while true; do
-        health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null) || return 0
-        case "$health" in starting|unhealthy) ;; *) return 0 ;; esac
-        [ "$waited" -lt "$limit" ] || return 1
-        sleep 2
-        waited=$((waited + 2))
-    done
-}
-
-# up_keeping_databases <compose file>: `up -d` on the file's default services, except
-# that a database container is only created when it is missing and started when it is
-# stopped, never recreated (#233, #406). update.sh leaves a new database image or
-# definition for the operator to apply after a backup; a start must not do it instead.
-up_keeping_databases() {
-    local file="$1" full="$BASE/$1" all svc container
-    local -a kept_dbs=() new_dbs=() with_init=() others=()
-    all=$($COMPOSE -f "$full" config --services) || return 1
-    for svc in $all; do
-        if service_disabled "$svc"; then
-            log_step "  $svc is in DISABLED_SERVICES; not starting it."
-        elif is_db_service "$file" "$svc"; then
-            if container_exists "$(container_of "$file" "$svc")"; then kept_dbs+=("$svc")
-            else new_dbs+=("$svc"); fi
-        elif [[ "$svc" == *-init-permissions ]] && grep -qx -- "${svc%-init-permissions}" <<< "$all"; then
-            continue  # a one-shot that runs with its service (#68), never on its own
-        elif grep -qx -- "$svc-init-permissions" <<< "$all"; then with_init+=("$svc")
-        else others+=("$svc"); fi
-    done
-
-    # A new database gets its dependencies: qdrant's init has to hand it its volume.
-    # An existing one does not (--no-deps), which keeps that init away from a
-    # container that may predate the non-root qdrant.
-    if [ "${#kept_dbs[@]}" -gt 0 ]; then
-        $COMPOSE -f "$full" up -d --no-recreate --no-deps "${kept_dbs[@]}" || return 1
-    fi
-    if [ "${#new_dbs[@]}" -gt 0 ]; then
-        $COMPOSE -f "$full" up -d --no-recreate "${new_dbs[@]}" || return 1
-    fi
-    for svc in "${kept_dbs[@]}" "${new_dbs[@]}"; do
-        container=$(container_of "$file" "$svc")
-        if ! wait_db_healthy "$container"; then
-            log_error "$container is not healthy yet; check: docker logs $container"
-            START_FAILED=1
-        fi
-    done
-    # Init-backed services without --no-deps, so compose runs the init first (their
-    # only dependency). Everything else with it, so no database is recreated on the way.
-    if [ "${#with_init[@]}" -gt 0 ]; then
-        $COMPOSE -f "$full" up -d "${with_init[@]}" || return 1
-    fi
-    if [ "${#others[@]}" -gt 0 ]; then
-        $COMPOSE -f "$full" up -d --no-deps "${others[@]}" || return 1
-    fi
-}
-
 # 1. Storage layer (everything depends on this)
 # compose recreates a container only when its config or image changed (#279), so a
 # start does not restart langfuse every time. Databases are never recreated.

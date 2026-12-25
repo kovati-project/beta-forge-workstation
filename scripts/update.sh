@@ -108,58 +108,7 @@ GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-hui
  kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
 is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
 
-# configured_image <compose file path> <service>: the image reference compose resolves
-# for that service. Not `config --images <service>`: it also prints the images of the
-# services it depends on, in no fixed order (qdrant's init container runs postgres).
-configured_image() {
-    docker compose -f "$1" config "$2" 2>/dev/null | awk -v s="$2" '
-        /^[^ ]/     { in_services = ($0 == "services:"); in_svc = 0; next }
-        in_services && /^  [^ ]/ { in_svc = ($0 == "  " s ":"); next }
-        in_svc && /^    image: / { sub(/^    image: /, ""); gsub(/["\047]/, ""); print }'
-}
-
 MANUAL=()   # databases to recreate by hand, repeated in the summary
-
-# report_database <compose file path> <service>: say whether the database container
-# is behind (other image, or changed definition) and how to apply it.
-report_database() {
-    local full="$1" svc="$2" file container running running_ref ref latest want have cmd reason="" changed=""
-    file=$(basename "$full")
-    container=$(container_of "$file" "$svc")
-    cmd="docker compose --env-file docker/.env -f docker/$file up -d --no-deps $svc"
-    # A database that waits for a one-shot <svc>-init-permissions (qdrant, #68) must be
-    # recreated without --no-deps, so the init hands it its volume first.
-    if grep -qx -- "$svc-init-permissions" < <(docker compose -f "$full" config --services 2>/dev/null); then
-        cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
-    fi
-    running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
-    ref=$(configured_image "$full" "$svc") || ref=""
-    latest=""
-    if [[ -n "$ref" ]]; then
-        latest=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || latest=""
-    fi
-    # the definition (ports, environment, volumes, ...) against the one the
-    # container was created with
-    want=$(docker compose -f "$full" config --hash "$svc" 2>/dev/null | awk -v s="$svc" '$1==s{print $2}') || want=""
-    have=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container" 2>/dev/null) || have=""
-    if [[ -n "$want" && -n "$have" && "$want" != "$have" ]]; then
-        reason="its definition changed"
-    fi
-    if [[ -n "$running" && -n "$latest" && "$running" != "$latest" ]]; then
-        reason="${reason:+$reason and }it does not run the pulled image $ref"
-    fi
-    if [[ -n "$reason" ]]; then
-        # another reference (a new pin), not just a newer pull of the same tag
-        running_ref=$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null) || running_ref=""
-        if [[ -n "$ref" && -n "$running_ref" && "$ref" != "$running_ref" ]]; then
-            changed=" The image reference changed from $running_ref to $ref; read its upgrade notes first, a new major version can need more than a recreate (Postgres: dump and restore)."
-        fi
-        MANUAL+=("$container: $reason.$changed Back up first: bash scripts/backup.sh volumes ; then: $cmd")
-        warn "Manual update needed: ${MANUAL[-1]}"
-    elif [[ -z "$running" || -z "$latest" || -z "$want" || -z "$have" ]]; then
-        warn "$file: $container was not recreated (database), and whether it is current could not be checked. To apply after a backup: $cmd"
-    fi
-}
 
 # A unit installed before #406 removes the database containers at shutdown, so the
 # next boot creates them from whatever image and definition the repo has by then.
@@ -174,11 +123,7 @@ warn_stale_unit() {
 
 print_manual() {
     warn_stale_unit
-    [[ ${#MANUAL[@]} -gt 0 ]] || return 0
-    warn "Databases are never recreated by this script. Manual update needed:"
-    local m
-    for m in "${MANUAL[@]}"; do warn "  $m"; done
-    echo ""
+    print_database_notes
 }
 
 # ── Monitoring configs (#401) ─────────────────────────────────────────────────

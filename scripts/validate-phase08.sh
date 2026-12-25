@@ -103,7 +103,7 @@ check "n8n files directory exists" "[[ -d /data/n8n-files ]]"
 
 # Manual checks
 echo ""
-warn "n8n owner account created (visit http://${WORKSTATION_HOST}:5678)"
+warn "n8n owner account created (visit https://ai.local/n8n/)"
 warn "n8n LLM credential configured (OpenAI, http://loadout-manager:8801/v1, model kovati-chat)"
 warn "Can create and save n8n workflows"
 warn "MCP tool calls work (docs/validation/TASK-101-mcp-filesystem.md, re-run section)"
