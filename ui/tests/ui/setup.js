@@ -3,6 +3,13 @@
 import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 
+// Lets settle() (helpers.jsx) see the live regions that are still empty.
+vi.mock('../../src/hooks/useLiveRegionReady', async (importOriginal) => {
+  const original = await importOriginal();
+  const { countPending } = await import('./liveRegions');
+  return { ...original, useLiveRegionReady: countPending(original.useLiveRegionReady) };
+});
+
 // Unmount between tests so a page's polling timers stop with it.
 afterEach(() => {
   cleanup();
