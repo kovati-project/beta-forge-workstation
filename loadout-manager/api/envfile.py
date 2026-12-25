@@ -26,6 +26,19 @@ _GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u200
 _GAP_CHARS = "\t\v\f\r \x85\xa0"
 
 
+# _GO_SPACE as shell_value sees it: the bytes of each, read as latin-1
+_BYTE_SPACES = tuple(c.encode().decode("latin-1") for c in _GO_SPACE)
+
+
+def _byte_rstrip(value: str) -> str:
+    """``value`` without the _BYTE_SPACES at its end. A regex for that is tried from
+    every position, which takes quadratic time on a long run of spaces."""
+    end = len(value)
+    while size := next((len(s) for s in _BYTE_SPACES if value.endswith(s, 0, end)), 0):
+        end -= size
+    return value[:end]
+
+
 def _value(raw: str) -> str:
     """The value compose takes from the text after ``=``: matching quotes
     removed, ``$$`` and (in double quotes) backslash escapes resolved, and a
@@ -61,7 +74,7 @@ def _assign_pattern(lead: str, name: str, gap: str) -> "re.Pattern[str]":
     """The start of an assignment, up to its value; group 1 is the name. `KEY: value`
     is one to compose too. `export` is followed by no \\v or non-ASCII space. The
     leading whitespace is never given back to the name (bytes: a name takes any)."""
-    return re.compile(rf"{lead}*(?!{lead})(?:export[ \t\f\r]+{gap}*)?({name}){gap}*[=:]{gap}*")
+    return re.compile(rf"{lead}*(?!{lead})(?:export[ \t\f\r]{gap}*)?({name}){gap}*[=:]{gap}*")
 
 
 _ASSIGN = _assign_pattern(_LEAD, _NAME, _GAP)
@@ -79,12 +92,12 @@ _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 # what compose accepts after a closing quote: nothing, a comment or the next
 # statement (NAME, NAME=..., NAME: ...). It rejects the file for anything else.
 _AFTER_QUOTE = re.compile(
-    rf"{_LEAD}*(?:#.*|(?:export{_WS}+{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
-_EXPORT = re.compile(rf"^export{_WS}+{_GAP}*")
+    rf"{_LEAD}*(?:#.*|(?:export{_WS}{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
+_EXPORT = re.compile(rf"^export{_WS}{_GAP}*")
 # What compose accepts where a statement starts: nothing, a comment, or a name
 # alone or followed by `=` or `:`. It rejects the file for anything else.
 _STATEMENT = re.compile(
-    rf"{_LEAD}*(?:#.*|(?:export{_WS}+{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
+    rf"{_LEAD}*(?:#.*|(?:export{_WS}{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
 _BARE_EXPORT = re.compile(r"\s*export\s+")          # "key cannot be empty"
 # What compose substitutes in a value: `$NAME` and `${...}`. `$$` is a literal
 # `$`, and between double quotes so is `\$`.
@@ -123,12 +136,12 @@ def literal(value: str) -> str:
 def _key_pattern(key: str) -> "re.Pattern[str]":
     """env_file_key_pattern in env-file.sh: the start of a line that assigns
     ``key``, up to and including the ``=``; group 1 is what precedes the key."""
-    return re.compile(rf"^({_LEAD}*(?:export{_WS}+{_GAP}*)?){re.escape(key)}{_GAP}*=")
+    return re.compile(rf"^({_LEAD}*(?:export{_WS}{_GAP}*)?){re.escape(key)}{_GAP}*=")
 
 
 def _byte_key_pattern(key: str) -> "re.Pattern[str]":
     """_key_pattern for bytes read as latin-1 (shell_value)."""
-    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\n\v\f\r]+{_BYTE_GAP}*)?)"
+    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\n\v\f\r]{_BYTE_GAP}*)?)"
                       rf"{re.escape(key)}{_BYTE_GAP}*=")
 
 
@@ -345,7 +358,7 @@ def shell_value(path: Path, key: str) -> str:
     if quote in _QUOTED and quote in value[1:]:
         value = value[1:value.index(quote, 1)]
     else:
-        value = re.sub(rf"{_BYTE_SPACE}+\Z", "", value.split(" #", 1)[0])
+        value = _byte_rstrip(value.split(" #", 1)[0])
     return value.encode("latin-1").decode("utf-8", errors="replace")
 
 

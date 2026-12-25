@@ -2,6 +2,7 @@
 takes (follow-up to #552). What compose reads was checked with
 `docker compose config` (v5.8.1)."""
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -160,3 +161,39 @@ def test_both_forms_of_a_multiline_value_are_redacted(api, body, resolved):
     for form in (body, resolved):
         for line in form.split("\n"):
             assert line not in api.secrets.redact(f"unexpected character in: {line}")
+
+
+_N = 100_000
+# lines on which a pattern with two ways to take the same characters needs minutes
+_PATHOLOGICAL = {
+    **{f"export, {name}": f"export{space}" + space * _N + "!"
+       for name, space in [("spaces", " "), ("tabs", "\t")]},
+    "export, non-breaking spaces": "export " + "\xa0" * _N + "!",
+    "export, then a key": "export " + " " * _N + "K" + " " * _N + "!",
+    "export after a quote": "K='x' export " + " " * _N + "!",
+    **{f"a run of U+{ord(c):04X} {where}": before + c * _N + "!"
+       for c in (" ", "\t", "\xa0", "\x85", "\u3000")
+       for where, before in [("first", ""), ("in a name", "K"), ("in a value", "K=a"),
+                             ("after =", "K="), ("after a quote", "K='x'")]},
+    "a long name": "a" * _N + "!",
+    "a name with many tabs": "a\t" * (_N // 2) + "!",
+}
+
+
+@pytest.mark.parametrize("line", _PATHOLOGICAL.values(), ids=_PATHOLOGICAL.keys())
+def test_a_long_line_is_read_in_linear_time(tmp_path, line):
+    from api import envfile
+    path = _file(tmp_path, line + "\n")
+    calls = [
+        lambda: envfile.read_env(path), lambda: envfile.shell_value(path, "K"),
+        lambda: envfile._updated(envfile.read_text(path), {"K": "new"}),
+        lambda: envfile.check_env_values(path, ["K"]), lambda: envfile.compose_value(path, "K"),
+        lambda: envfile.reference_line(path, "K"), lambda: envfile.escape_line(path, "K"),
+        lambda: envfile.every_assignment(path), lambda: envfile.multiline_values(path)]
+    for number, call in enumerate(calls):
+        start = time.perf_counter()
+        try:
+            call()
+        except envfile.EnvFileError:
+            pass
+        assert time.perf_counter() - start < 1, f"call {number}"
