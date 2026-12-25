@@ -18,11 +18,11 @@ logger = logging.getLogger(__name__)
 try:
     from config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                         COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
-                        BATCH_SERVICES, SECRETS_REQUIRED)
+                        BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES)
 except ImportError:
     from ..config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
-                          BATCH_SERVICES, SECRETS_REQUIRED)
+                          BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES)
 
 from .envfile import read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
@@ -384,6 +384,7 @@ async def list_services() -> Dict:
             "uptime_seconds": uptime,
             "compose_file": COMPOSE_FILES.get(svc_name),
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
+            "log_only_reason": LOG_ONLY_SERVICES.get(svc_name),
         }
     
     return result
@@ -413,6 +414,7 @@ async def get_service(name: str) -> Dict:
         "uptime_seconds": uptime,
         "compose_file": COMPOSE_FILES.get(name),
         "gpus": GPU_ASSIGNMENT.get(name, []),
+        "log_only_reason": LOG_ONLY_SERVICES.get(name),
     }
 
 
@@ -424,13 +426,23 @@ def _sdk_find(docker_name: str):
     return _find_exact(_list_named(docker_name), docker_name)
 
 
+def _refuse_log_only(name: str) -> None:
+    """409 for a service that is listed for its status and logs only."""
+    reason = LOG_ONLY_SERVICES.get(name)
+    if reason:
+        raise HTTPException(status_code=409,
+                            detail=f"{name} cannot be started or stopped here: {reason}.")
+
+
 @router.post("/services/{name}/start")
 async def start_service(name: str) -> Dict:
     """Start a service via Docker SDK (fast, no path-resolution issues).
     Falls back to docker compose only when the container doesn't exist yet.
-    GPU services are refused unless they belong to the active profile."""
+    GPU services are refused unless they belong to the active profile, and
+    log-only services (config.LOG_ONLY_SERVICES) always."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
+    _refuse_log_only(name)
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "starting")
@@ -522,9 +534,10 @@ async def _start(name: str) -> Dict:
 @router.post("/services/{name}/stop")
 async def stop_service(name: str) -> Dict:
     """Stop a service via Docker SDK. GPU services are refused unless they
-    belong to the active profile."""
+    belong to the active profile, and log-only services always."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
+    _refuse_log_only(name)
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "stopping")

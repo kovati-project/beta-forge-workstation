@@ -16,16 +16,21 @@ export function HelpTools() {
     {
       name: 'Training',
       services: ['Axolotl', 'Kohya SS', 'Unsloth', 'JupyterLab', 'Label Studio'],
-      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access.',
+      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access. Axolotl and Unsloth have no toggle: start a training run from the Training page.',
     },
     {
       name: 'Agentic',
-      services: ['n8n (workflow automation)', 'Dify (low-code LLM apps)', 'OpenHands (AI coding agent)', 'MCP servers (filesystem, browser, code-exec, fetch)'],
-      desc: 'Orchestration and agent tooling. n8n and Dify allow building LLM-powered workflows without code.',
+      services: ['n8n (workflow automation)', 'OpenHands (AI coding agent)', 'MCP servers (filesystem, browser, code-exec, fetch)'],
+      desc: 'Orchestration and agent tooling. n8n allows building LLM-powered workflows without code.',
+    },
+    {
+      name: 'Dify',
+      services: ['Web', 'API', 'worker', 'beat', 'plugin daemon', 'sandbox', 'SSRF proxy', 'database', 'Redis'],
+      desc: 'Low-code LLM apps. One card per container, so each log can be read; the cards are log-only. The Open button is on dify-web.',
     },
     {
       name: 'Voice I/O',
-      services: ['Whisper STT (port 9099)', 'Piper TTS (port 5000)'],
+      services: ['Whisper STT (port 9099)', 'Piper TTS (port 5000, piper-openai)'],
       desc: 'Speech-to-text and text-to-speech. Both expose OpenAI-compatible /v1/audio endpoints.',
     },
     {
@@ -40,12 +45,12 @@ export function HelpTools() {
     },
     {
       name: 'Observability',
-      services: ['Prometheus', 'Grafana', 'DCGM (GPU metrics)', 'cAdvisor (container metrics)'],
+      services: ['Prometheus', 'Grafana', 'Alertmanager', 'DCGM (GPU metrics)', 'node-exporter (host metrics)', 'cAdvisor (container metrics)'],
       desc: 'Monitoring stack. Prometheus scrapes all services; Grafana provides dashboards. DCGM exports detailed GPU telemetry.',
     },
     {
       name: 'Auth & Security',
-      services: ['Authentik'],
+      services: ['Authentik (server, worker, database)'],
       desc: 'Identity provider. All external-facing services route auth through Authentik. Users and OAuth2 apps are managed in the Admin panel.',
     },
   ];
@@ -84,7 +89,7 @@ export function HelpTools() {
           </li>
         </ol>
         <div className="help-warn" style={{marginTop: 10}}>
-          <strong>Warning:</strong> Some services (Authentik, PostgreSQL, MinIO) are marked "always on" and cannot be stopped via this page. They are required for core functionality.
+          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it.
         </div>
       </Panel>
 

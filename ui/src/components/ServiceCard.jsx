@@ -131,6 +131,13 @@ function ServiceCardExpanded({ service, serviceName }) {
         </span>
       </div>
 
+      {service.log_only_reason && (
+        <div className="expanded-row">
+          <span className="expanded-label">Start/stop:</span>
+          <span className="expanded-value">Not from this page: {service.log_only_reason}</span>
+        </div>
+      )}
+
       <div className="expanded-logs">
         <div className="expanded-logs-header">
           Recent logs:
@@ -276,6 +283,10 @@ function ServiceCardInner({
             title="Batch training job — launch from the Training page, not via toggle"
           >
             BATCH
+          </span>
+        ) : service.log_only_reason ? (
+          <span className="service-badge-logs" title={service.log_only_reason}>
+            LOGS ONLY
           </span>
         ) : (
           <Toggle

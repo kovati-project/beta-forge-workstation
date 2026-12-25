@@ -16,10 +16,10 @@ import yaml
 
 try:
     from config import (COMPOSE_FILES, COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT, SERVICE_MAP,
-                        SERVICE_PROFILES)
+                        SERVICE_PROFILES, NOT_STACK_UPDATED)
 except ImportError:
     from ..config import (COMPOSE_FILES, COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT, SERVICE_MAP,
-                          SERVICE_PROFILES)
+                          SERVICE_PROFILES, NOT_STACK_UPDATED)
 
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
@@ -155,6 +155,11 @@ def _compose_service(name: str) -> str:
     return COMPOSE_SERVICE_NAME.get(name, SERVICE_MAP.get(name, name))
 
 
+# What POST /api/stack/update pulls and applies, and can roll back:
+# {UI name: compose file}. Not every listed service (config.NOT_STACK_UPDATED).
+UPDATE_FILES = {n: f for n, f in COMPOSE_FILES.items() if n not in NOT_STACK_UPDATED}
+
+
 def _is_gpu_service(name: str) -> bool:
     """GPU or profile-gated services are owned by the loadout (profiles.yaml):
     which of them runs, and with what GPU split, is decided by the active
@@ -259,7 +264,7 @@ MANUAL_PREFIX = "Manual update needed: "
 def _lockstep_owner(compose_file: str, svc: str) -> Optional[str]:
     """The update-managed UI name a lock-step companion belongs to, else None."""
     return next((owner for owner, comps in LOCKSTEP.items()
-                 if svc in comps and COMPOSE_FILES.get(owner) == compose_file), None)
+                 if svc in comps and UPDATE_FILES.get(owner) == compose_file), None)
 
 
 def _apply_rank(name: str) -> int:
@@ -436,7 +441,7 @@ async def update_all_services():
         errors: List[str] = []
         pulled: List[str] = []
         try:
-            for compose_file in sorted(set(COMPOSE_FILES.values())):
+            for compose_file in sorted(set(UPDATE_FILES.values())):
                 if not (secrets_api.COMPOSE_DIR / compose_file).exists():
                     logger.error("stack update: %s not found in %s",
                                  compose_file, secrets_api.COMPOSE_DIR)
@@ -456,14 +461,14 @@ async def update_all_services():
                 pulled.append(compose_file)
                 yield _sse(f"✓ Pulled images from {compose_file}")
 
-            skipped = [n for n, f in COMPOSE_FILES.items() if f in pulled and _is_gpu_service(n)]
+            skipped = [n for n, f in UPDATE_FILES.items() if f in pulled and _is_gpu_service(n)]
             if skipped:
                 yield _sse("Skipped GPU/loadout services (the loadout brings them up; activate the "
                            "current loadout again to run them on the new images): "
                            + ", ".join(sorted(skipped)))
 
             databases = set(REPORT_ONLY.values())
-            todo = [(n, f) for n, f in COMPOSE_FILES.items()
+            todo = [(n, f) for n, f in UPDATE_FILES.items()
                     if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
             todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
             for name, compose_file in todo:
@@ -635,7 +640,7 @@ async def rollback_service(service: str) -> Dict:
             detail=f"{container} must run the same image as {SERVICE_MAP.get(owner, owner)}, so it is "
                    f"rolled back together with it: POST /api/stack/rollback/{SERVICE_MAP.get(owner, owner)}")
     # the name the update flow knows this exact (compose file, service) by
-    ui_name = next((n for n, f in COMPOSE_FILES.items()
+    ui_name = next((n for n, f in UPDATE_FILES.items()
                     if f == compose_file and _compose_service(n) == svc), None)
     if ui_name is None:
         raise HTTPException(

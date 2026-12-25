@@ -100,7 +100,8 @@
 }
 
 .service-badge-system,
-.service-badge-batch {
+.service-badge-batch,
+.service-badge-logs {
   font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.5px;
@@ -196,6 +197,19 @@
 @media (max-width: 1280px) {
   .service-gpu-tags {
     display: none;
+  }
+}
+
+/* On a phone the port, status, button and badge leave the name no room (it shrank
+   to one letter or to nothing): let them wrap and keep the name whole. */
+@media (max-width: 600px) {
+  .service-card-row {
+    flex-wrap: wrap;
+  }
+
+  .service-card-row .service-name {
+    flex: 1 0 auto;
+    max-width: calc(100% - 20px); /* the status dot and the gap */
   }
 }
 

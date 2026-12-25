@@ -19,15 +19,6 @@ from .envfile import read_env, set_env_values
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# Services a setting can name in its `affects` list that are not in
-# config.COMPOSE_FILES (that map drives the service list and start/stop, so it
-# is left alone). A test checks every `affects` entry resolves to a file.
-_EXTRA_COMPOSE_FILES = {
-    "unsloth": "compose.training.yml",
-    "label-studio": "compose.training.yml",
-    "jupyterlab": "compose.training.yml",
-}
-
 MASKED = "••••••"
 
 # Settings that only take a fixed set of values; anything else is refused with
@@ -43,7 +34,9 @@ class UpdateConfigRequest(BaseModel):
 
 
 def _compose_file(service: str):
-    return COMPOSE_FILES.get(service) or _EXTRA_COMPOSE_FILES.get(service)
+    """The file of a service a setting names in its `affects` list; a test
+    checks every entry resolves to one."""
+    return COMPOSE_FILES.get(service)
 
 
 async def _recreate_services(service_names: List[str]) -> List[Dict]:
