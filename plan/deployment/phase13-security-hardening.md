@@ -1,6 +1,6 @@
 # Phase 13 — Security Hardening
 
-> **Historical.** Steps 1 to 4 were checked against `scripts/deploy-phase13.sh` and `docker/compose.auth.yml` on 2026-12-25. The rest is kept as it was written and may be out of date. **Do not run the UFW commands in Step 9**: they open ports by hand and do not filter Docker-published ports.
+> **Historical - do not follow.** Checked 2026-12-25 against `main`. Secrets are in `docker/.env` (written by `scripts/init-secrets.sh`), not a `.env` in the repository root, and Caddy is deployed by this phase (`scripts/deploy-phase13.sh`), not deferred. Steps 1 to 4 were checked against `scripts/deploy-phase13.sh` and `docker/compose.auth.yml`; the rest may be out of date. **Do not run the UFW commands in Step 9**: they open ports by hand and do not filter Docker-published ports.
 >
 > Use instead: [`scripts/deploy-phase13.sh`](../../scripts/deploy-phase13.sh), [`docs/runbooks/authentik-https.md`](../../docs/runbooks/authentik-https.md) and [`docs/runbooks/ufw-setup.md`](../../docs/runbooks/ufw-setup.md) (`scripts/setup-ufw.sh`).
 
@@ -23,10 +23,12 @@
 
 ## Step 1 — Generate Secrets
 
-`deploy-phase13.sh` generates no secrets. It needs `docker/.env` to exist and stops if it does not. `scripts/init-secrets.sh` writes that file (mode `600`), including `AUTHENTIK_PG_PASSWORD`, `AUTHENTIK_REDIS_PASSWORD` and `AUTHENTIK_SECRET_KEY`:
+`deploy-phase13.sh` generates no secrets. It needs `docker/.env` to exist and stops if it does not. `scripts/init-secrets.sh` writes that file (mode `600`), including `AUTHENTIK_PG_PASSWORD`, `AUTHENTIK_REDIS_PASSWORD` and `AUTHENTIK_SECRET_KEY`.
+
+Run it on a **fresh install only**. On an installed host it asks `Regenerate all secrets?`, and `y` rotates every secret, the database passwords included.
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/init-secrets.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/init-secrets.sh"
 ```
 
 **Back up `docker/.env`.** The Postgres password cannot be changed by editing the file once the Authentik database is initialised.
@@ -62,7 +64,7 @@ Caddy (`docker/compose.caddy.yml`) also joins the external `ai-workstation` and 
 ## Step 4 — Deploy
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase13.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase13.sh"
 ```
 
 The script:
@@ -70,7 +72,7 @@ The script:
 2. Creates `/data/authentik/` directories
 3. Starts `compose.auth.yml` (Postgres, Redis, Authentik server, Authentik worker)
 4. Polls `http://localhost:9080/-/health/live/` — waits up to 300s (`PHASE13_AUTHENTIK_TIMEOUT`)
-5. Copies `configs/caddy/Caddyfile.security` to `/data/caddy/Caddyfile` (backing up a different one) and starts or reloads Caddy. A Caddy that cannot be started is reported and does not fail the phase
+5. Copies `configs/caddy/Caddyfile.security` to `/data/caddy/Caddyfile` (backing up a different one) and starts or reloads Caddy. A Caddy that cannot be started is reported and does not fail the phase. A `Caddyfile.security` that fails `caddy validate`, or a non-empty directory at `/data/caddy/Caddyfile`, does stop the script with an error
 6. Prints the next steps (Authentik setup, firewall, security audit)
 
 Authentik takes 30–90s to initialise its database schema on first start. The polling loop handles this.
@@ -168,7 +170,7 @@ ssh kasemo@10.10.10.2 "sudo auditctl -w /var/run/docker.sock -p rwxa -k docker_s
 ## Step 11 — Run Security Audit
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/security-hardening-audit.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/security-hardening-audit.sh"
 ```
 
 The audit checks: container privilege levels, Docker daemon configuration, SSH hardening, UFW status, secret exposure in compose files.
@@ -178,10 +180,10 @@ The audit checks: container privilege levels, Docker daemon configuration, SSH h
 ## Step 12 — Validate
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase13.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase13.sh"
 ```
 
-Expected: automated checks pass (Authentik API on `:9080`, secrets in `.env`, networks present, compose files valid, storage directories ready).
+Expected: automated checks pass (Authentik API on `:9080`, secrets in `docker/.env`, networks present, compose files valid, storage directories ready).
 
 ---
 
@@ -194,13 +196,8 @@ ssh kasemo@10.10.10.2 "curl -sf http://localhost:9080/-/health/live/ && echo OK"
 # View Authentik logs
 ssh kasemo@10.10.10.2 "docker logs -f authentik"
 
-# Restart Authentik (e.g. after .env change)
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.auth.yml restart authentik authentik-worker"
-
-# Rotate Authentik secret key (requires full stack restart — invalidates all sessions)
-ssh kasemo@10.10.10.2 "openssl rand -base64 60 | tr -d '\n' > /tmp/new_key && \
-  sed -i \"s/AUTHENTIK_SECRET_KEY=.*/AUTHENTIK_SECRET_KEY=\$(cat /tmp/new_key)/\" ~/ai-workstation/.env && \
-  docker compose -f ~/ai-workstation/docker/compose.auth.yml up -d"
+# Restart Authentik (does not apply docker/.env changes)
+ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.auth.yml restart authentik authentik-worker"
 
 # Connect to Authentik's Postgres DB
 ssh kasemo@10.10.10.2 "docker exec -it authentik-postgres psql -U authentik -d authentik"
@@ -208,6 +205,8 @@ ssh kasemo@10.10.10.2 "docker exec -it authentik-postgres psql -U authentik -d a
 # UFW status
 ssh kasemo@10.10.10.2 "sudo ufw status verbose"
 ```
+
+**Secret rotation:** do not change `AUTHENTIK_SECRET_KEY`. Authentik must keep the key it was installed with, and the UI refuses to rotate it. Rotate `AUTHENTIK_PG_PASSWORD` and `AUTHENTIK_REDIS_PASSWORD` in the UI (Settings > Secrets), not by editing `docker/.env`; see [rotate-postgres-passwords.md](../../docs/runbooks/rotate-postgres-passwords.md).
 
 ---
 
@@ -217,7 +216,7 @@ ssh kasemo@10.10.10.2 "sudo ufw status verbose"
 | ------- | ----- |
 | Port conflict on `:9000` | Authentik host port is `9080` (MinIO S3 is on `9000`) — never map Authentik to `9000:9000` |
 | Authentik returns 502 Bad Gateway | Worker not running — `docker ps \| grep authentik-worker` |
-| `.env` not loaded at startup | `deploy-phase13.sh` uses `export $(cat .env \| xargs)` — must be run from the project root (`~/ai-workstation/`) |
+| `docker/.env not found` | Run from any directory: `deploy-phase13.sh` finds `docker/.env` in its own checkout. On a fresh install, create it with `scripts/init-secrets.sh` (see Step 1) |
 | Database schema migration running | Authentik logs will say "Running migrations" — this is normal on first start; wait for it to complete (up to 2min) |
 | Admin account already exists error | Initial setup already completed — log in at `http://10.10.10.2:9080/if/flow/initial-setup/` with existing credentials |
-| Caddy forward auth references | Phase 01 is tabled — `configs/caddy/Caddyfile.security` exists for reference but Caddy is not running; deploy-phase13.sh prints Caddy instructions but they are not required for Phase 13 to be complete |
+| Caddy forward auth not working | `deploy-phase13.sh` deploys `Caddyfile.security` and starts Caddy. Read its Caddy warnings, then `docker logs caddy`; see [authentik-https.md](../../docs/runbooks/authentik-https.md) |

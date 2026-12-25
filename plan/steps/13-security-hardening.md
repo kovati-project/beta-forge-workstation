@@ -27,7 +27,7 @@ Use the repo's `docker/compose.auth.yml`. Do not download the upstream compose f
 The secrets are in `docker/.env`, which `scripts/init-secrets.sh` writes. Then deploy:
 
 ```bash
-cd ~/ai-workstation && bash scripts/deploy-phase13.sh
+cd ~/share/src/beta-workstation && bash scripts/deploy-phase13.sh
 # Access at http://10.10.10.2:9080/if/flow/initial-setup/
 # Create admin account, then configure:
 ```
