@@ -74,6 +74,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- `predeploy-check.sh` could stop at "Keys in docker/.env.example missing" with `comm: input is not in sorted order` and list nothing, on a host where `sort` and `comm` order names differently; both now use the C locale. The DCGM counter check in the runbooks polls for up to 90 s instead of sleeping 15 s: the first metrics take about 45 s, so every count read 0.
 - `start-all.sh` and the systemd units, the rest of #279:
   - Storage setup is deploy-time only. `start-all.sh` ran `setup-storage-phase07.sh` on every start: a recursive `sudo chown` and `chmod 755` over all of `/data/models` (slow boots, every file made executable, and under systemd sudo failed silently). `deploy-phase07.sh` still runs it; a start now only checks that the bind-mounted directories under `/data` exist and names the missing ones with the command to create them, without stopping.
   - No `--force-recreate` on every start: langfuse, n8n and the MCP servers were recreated at each start, which cut off running n8n workflows. They get a plain `up -d`, so compose recreates a container only when its configuration or image changed. Still no `--no-deps`, so the init containers of MinIO, Qdrant and Caddy run first (#68).

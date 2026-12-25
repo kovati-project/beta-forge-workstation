@@ -525,7 +525,12 @@ docker run -d --rm --name dcgm-exporter-test --gpus all --cap-add SYS_ADMIN \
   -e DCGM_EXPORTER_COLLECTORS=/etc/dcgm-exporter/counters.csv \
   -v "$PWD/configs/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro" \
   nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04
-sleep 15; docker ps --filter name=dcgm-exporter-test
+# The first metrics take about 45 s (30 s collect interval): wait up to 90 s for 4 GPUs.
+for _ in $(seq 18); do
+  [ "$(curl -s localhost:9401/metrics | grep -c '^DCGM_FI_DEV_GPU_TEMP')" = 4 ] && break
+  sleep 5
+done
+docker ps --filter name=dcgm-exporter-test
 docker logs dcgm-exporter-test 2>&1 | tail -20
 curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_THERMAL_VIOLATION'
 curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL'

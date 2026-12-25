@@ -102,9 +102,10 @@ done < <(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)
 
 echo
 echo "Keys in docker/.env.example missing from $(basename "$ENV_FILE") (names only):"
-missing="$(comm -23 \
-    <(grep -oE '^#? ?[A-Z][A-Z0-9_]*=' "$COMPOSE_DIR/.env.example" | tr -d '# =' | sort -u) \
-    <(grep -oE '^[A-Z][A-Z0-9_]*=' "$ENV_FILE" | tr -d '=' | sort -u))"
+# LC_ALL=C: comm must see the order sort wrote, whatever the host locale is.
+missing="$(LC_ALL=C comm -23 \
+    <(grep -oE '^#? ?[A-Z][A-Z0-9_]*=' "$COMPOSE_DIR/.env.example" | tr -d '# =' | LC_ALL=C sort -u) \
+    <(grep -oE '^[A-Z][A-Z0-9_]*=' "$ENV_FILE" | tr -d '=' | LC_ALL=C sort -u))"
 if [[ -n "$missing" ]]; then
     sed 's/^/  /' <<<"$missing"
     echo "  (commented keys in .env.example are optional)"
