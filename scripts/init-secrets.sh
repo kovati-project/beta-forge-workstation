@@ -395,7 +395,7 @@ env_fill() { # KEY VALUE
     old="$(cat "$ENV_FILE" && printf x)" || { err "could not read $ENV_FILE - not written"; return 1; }
     old="${old%x}"
     # `&& printf x`, not `; printf x`: the status has to be that of the pipeline
-    new="$(printf '%s' "$old" | LC_ALL=C sed -E "${skip}s|(${assigns}).*\$|\1$2|" && printf x)" \
+    new="$(printf '%s' "$old" | LC_ALL=C sed -E "${skip}/${assigns}/s|(^[^=]*=).*\$|\1$2|" && printf x)" \
         || { err "the rewrite of $1 failed - $ENV_FILE not written"; return 1; }
     new="${new%x}"
     old_breaks=${old//[!$'\n']/} new_breaks=${new//[!$'\n']/}
@@ -943,7 +943,7 @@ collect_carried_lines() {
             return 1
         fi
         [[ "$entry" =~ $assigns ]] || continue
-        key=${BASH_REMATCH[2]}
+        key=${BASH_REMATCH[4]}
         [[ "$GENERATED_KEYS" != *" $key "* ]] || continue
         [[ -n "${kept_line[$key]+x}" ]] || kept_keys+=("$key")
         kept_line[$key]=$entry

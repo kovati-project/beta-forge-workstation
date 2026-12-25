@@ -133,7 +133,8 @@ def _assert_readers_agree(path, value, names):
     ('DISABLED_SERVICES="a\\" openhands"\n', ["a\\"]),
     ('DISABLED_SERVICES="x\\nopenhands"\n', ["x\\nopenhands"]),
     ("DISABLED_SERVICES=openhands$$x\n", ["openhands$$x"]),
-    ("DISABLED_SERVICES=openhands\n\xa0DISABLED_SERVICES=\n", ["openhands"]),
+    # a non-breaking space before a name is whitespace, as to compose
+    ("DISABLED_SERVICES=openhands\n\xa0DISABLED_SERVICES=\n", []),
     # NULs: bash drops them from what it reads and from a value, sed matches the raw line
     ("DISABLED_SERVICES=openhands\0\n", ["openhands"]),
     ("DISABLED_SERVICES=open\0hands\n", ["openhands"]),
