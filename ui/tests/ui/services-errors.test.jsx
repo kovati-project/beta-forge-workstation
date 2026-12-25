@@ -45,8 +45,15 @@ describe('/api/services fails', () => {
     expect(text).not.toMatch(/No services in this group/);
   });
 
-  it('an empty (but successful) list says the backend cannot reach Docker', async () => {
+  it('without Docker the API answers 503 and the page shows its message (#289)', async () => {
     const { container } = await renderPage('/dashboard', { mode: 'unavailable' });
+    const text = pageText(container.querySelector('.main-content'));
+    expect(text).toMatch(/Unavailable: services.*Docker cannot be queried; see the loadout-manager log/);
+    expect(text).toMatch(/Retrying every 10 seconds/);
+  });
+
+  it('an older server\'s empty (but successful) list still says the backend cannot reach Docker', async () => {
+    const { container } = await renderPage('/dashboard', { overrides: { 'GET /api/services': () => ({}) } });
     expect(pageText(container.querySelector('.main-content'))).toMatch(/Unavailable: services.*cannot reach Docker/);
   });
 

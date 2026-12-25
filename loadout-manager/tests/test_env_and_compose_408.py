@@ -111,7 +111,7 @@ def test_rollback_restores_the_password_without_its_quotes(seeded, monkeypatch):
         raise OSError(30, "Read-only file system")
     monkeypatch.setattr(seeded.secrets, "set_env_values", boom)
     r = _rotate(seeded)
-    assert r.json()["detail"] == seeded.secrets.ROTATION_ROLLED_BACK
+    assert r.json()["detail"]["message"] == seeded.secrets.ROTATION_ROLLED_BACK
     assert "PASSWORD 'live-old';" in _alters(seeded)[-1]
     assert seeded.env_file.read_text() == DUPLICATED
 
@@ -125,7 +125,7 @@ def test_a_write_that_does_not_read_back_is_rolled_back(seeded, monkeypatch, cap
     monkeypatch.setattr(seeded.secrets, "set_env_values", first_line_only)
     r = _rotate(seeded)
     assert r.status_code == 502
-    assert r.json()["detail"] == seeded.secrets.ROTATION_ROLLED_BACK
+    assert r.json()["detail"]["message"] == seeded.secrets.ROTATION_ROLLED_BACK
     assert "does not read back" in caplog.text
     assert seeded.env_file.read_text() == DUPLICATED
     assert "PASSWORD 'live-old';" in _alters(seeded)[-1]
@@ -138,7 +138,7 @@ def test_a_damaged_file_that_cannot_be_put_back_is_reported(seeded, monkeypatch)
     monkeypatch.setattr(seeded.secrets, "set_env_values", damage)
     monkeypatch.setattr(seeded.secrets, "restore", lambda path, content: False)
     r = _rotate(seeded)
-    assert r.json()["detail"] == seeded.secrets.ROTATION_NOT_ROLLED_BACK
+    assert r.json()["detail"]["message"] == seeded.secrets.ROTATION_NOT_ROLLED_BACK
     assert seeded.exec.find("up") == []
 
 

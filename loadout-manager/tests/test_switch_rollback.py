@@ -164,7 +164,7 @@ def test_gate_checks_a_gpu_assigned_outside_exclusive_gpus(lm):
     lm.set_free([24, 0.5, 24, 24])
     r = lm.activate("inference-pair-a")
     assert r.status_code == 409
-    assert "GPU1" in r.json()["detail"]
+    assert "GPU1" in r.json()["detail"]["message"]
     assert lm.docker.writes == []
 
 
@@ -255,7 +255,7 @@ def test_maintenance_and_switch_exclude_each_other(lm):
     assert m._claim_maintenance("restarting grafana")      # not exclusive between themselves
     assert m._claim_switch() is False
     r = lm.activate("idle")
-    assert r.status_code == 409 and "config update" in r.json()["detail"]
+    assert r.status_code == 409 and "config update" in r.json()["detail"]["message"]
     assert lm.client.post("/stop").status_code == 409
     m._release_maintenance("a config update")
     m._release_maintenance("restarting grafana")
@@ -289,7 +289,7 @@ def test_switch_is_refused_while_a_config_update_recreates(lm, cfg):
     r = cfg.client.patch("/api/config/HUGGINGFACE_TOKEN", json={"value": "new"})
     assert r.status_code == 200, r.text
     assert seen["activate"].status_code == 409
-    assert "config update" in seen["activate"].json()["detail"]
+    assert "config update" in seen["activate"].json()["detail"]["message"]
     assert lm.main._maintenance == []
 
 

@@ -74,7 +74,7 @@ def test_transcribe_upstream_error_is_502(api, upstream):
     r = api.client.post("/api/voice/transcribe",
                         files={"file": ("clip.wav", WAV, "audio/wav")})
     assert r.status_code == 502
-    assert r.json()["detail"] == "Whisper returned HTTP 500"  # body is logged, not returned (#317)
+    assert r.json()["detail"]["message"] == "Whisper returned HTTP 500"  # body is logged, not returned (#317)
 
 
 def test_synthesize_accepts_ui_json_body_and_calls_openai_speech(api, upstream):
@@ -187,7 +187,7 @@ def test_status_is_still_503_when_piper_is_down_and_whisper_unavailable(api, ups
 def test_transcribe_and_models_are_409_outside_a_whisper_loadout(api, upstream, lm):
     lm.state["active_profile"] = "inference-pair-b"
     r = api.client.post("/api/voice/transcribe", files={"file": ("clip.wav", WAV, "audio/wav")})
-    assert r.status_code == 409 and "not in the active loadout" in r.json()["detail"]
+    assert r.status_code == 409 and "not in the active loadout" in r.json()["detail"]["message"]
     assert api.client.get("/api/voice/models").status_code == 409
     assert upstream.seen == []
 

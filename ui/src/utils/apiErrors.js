@@ -1,6 +1,11 @@
+// Error bodies (#289): the API answers every error with
+//   {"detail": {"message": "...", "errors": [...]?}}
+// Older servers sent {"detail": "text"} or FastAPI's raw validation array; both are
+// still read here while a browser may talk to either version.
+//
 // Readable text for a FastAPI `detail`: a string as is; a validation error array of
 // {loc, msg} as "field: message" joined with "; "; an object by its `message`, else
-// as JSON. null when there is no detail.
+// by its `errors`, else as JSON. null when there is no detail.
 export function formatDetail(d) {
   if (typeof d === 'string') return d;
   if (Array.isArray(d)) {
@@ -15,13 +20,16 @@ export function formatDetail(d) {
       return JSON.stringify(item);
     }).join('; ');
   }
-  if (d && typeof d === 'object') return d.message || JSON.stringify(d);
+  if (d && typeof d === 'object') {
+    if (d.message) return d.message;
+    if (Array.isArray(d.errors) && d.errors.length) return formatDetail(d.errors);
+    return JSON.stringify(d);
+  }
   return null;
 }
 
-// Turn a failed fetch Response into the message the API gave (FastAPI's `detail`:
-// a string, a validation error array, or an object such as the admin status 503's
-// {authentik, message}).
+// Turn a failed fetch Response into the message the API gave (`detail.message`,
+// or an older server's string / validation array).
 export async function errorDetail(response, fallback) {
   try {
     const body = await response.json();
@@ -31,4 +39,15 @@ export async function errorDetail(response, fallback) {
     // body was not JSON
   }
   return fallback;
+}
+
+// Routes that report on another service (Prometheus, Langfuse, Docker, Authentik)
+// answer 503 with the error body when it cannot be read; until #289 they answered
+// 200 {available: false, reason}. For a 503 this resolves to that older shape,
+// {...empty, available: false, reason: <message>}, so a panel keeps one way of
+// saying "unavailable" with either server. null for any other status.
+export async function unavailableFrom(response, empty = {}) {
+  if (response.status !== 503) return null;
+  const reason = await errorDetail(response, `HTTP ${response.status}`);
+  return { ...empty, available: false, reason };
 }

@@ -54,6 +54,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
 from .envfile import read_env
+from .errors import error_response
 from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
 
@@ -389,9 +390,8 @@ def check_host(request: HTTPConnection) -> Optional[JSONResponse]:
         return None
     logger.warning("400 %s %s: Host %r not allowed", request.scope.get("method", "GET"),
                    request.url.path, host)
-    return JSONResponse(status_code=400, content={
-        "detail": f"Host {host!r} is not allowed. Reach this service by IP address, "
-                  f"ai.local or WORKSTATION_HOST, or add the name to {ALLOWED_HOSTS_SETTING}."})
+    return error_response(400, f"Host {host!r} is not allowed. Reach this service by IP address, "
+                               f"ai.local or WORKSTATION_HOST, or add the name to {ALLOWED_HOSTS_SETTING}.")
 
 
 # ── Origin / CSRF (FR-03) ────────────────────────────────────────────────────
@@ -457,13 +457,11 @@ def check_csrf(request: HTTPConnection) -> Optional[JSONResponse]:
     origin = request.headers.get("origin")
     if origin is not None and not origin_allowed(origin, request.headers.get("host", "")):
         logger.warning("403 %s %s: origin %r not allowed", method, request.url.path, origin)
-        return JSONResponse(status_code=403, content={
-            "detail": f"Origin {origin!r} is not allowed. Add it to LOADOUT_ALLOWED_ORIGINS "
-                      "if it is a legitimate front end."})
+        return error_response(403, f"Origin {origin!r} is not allowed. Add it to LOADOUT_ALLOWED_ORIGINS "
+                                   "if it is a legitimate front end.")
     browser_like = origin is not None or "cookie" in request.headers
     if browser_like and not (request.headers.get(CSRF_HEADER) or _presented_key(request)):
-        return JSONResponse(status_code=403, content={
-            "detail": "Missing X-Requested-With header (required on browser writes)."})
+        return error_response(403, "Missing X-Requested-With header (required on browser writes).")
     return None
 
 
@@ -547,11 +545,11 @@ def role_for(request: HTTPConnection, auth_method: str) -> str:
 
 
 def unauthorized() -> JSONResponse:
-    return JSONResponse(
-        status_code=401,
-        content={"detail": "Authentication required: send an API key "
-                           "(Authorization: Bearer nk_... or X-API-Key) "
-                           "or sign in through https://ai.local/loadout/"},
+    return error_response(
+        401,
+        "Authentication required: send an API key "
+        "(Authorization: Bearer nk_... or X-API-Key) "
+        "or sign in through https://ai.local/loadout/",
         headers={"WWW-Authenticate": "Bearer"},
     )
 
@@ -580,9 +578,8 @@ def check_admin(request: Request) -> Optional[JSONResponse]:
         return None
     logger.warning("403 %s %s: %s lacks admin (group %r)", request.method, request.url.path,
                    getattr(request.state, "user", "?"), admin_group())
-    return JSONResponse(status_code=403, content={
-        "detail": f"Admin only: sign in as a member of the '{admin_group()}' group "
-                  "or use an API key with scope 'admin'."})
+    return error_response(403, f"Admin only: sign in as a member of the '{admin_group()}' group "
+                               "or use an API key with scope 'admin'.")
 
 
 def check_scope(request: Request) -> Optional[JSONResponse]:
@@ -593,9 +590,8 @@ def check_scope(request: Request) -> Optional[JSONResponse]:
         return None
     logger.warning("403 %s %s: read-only API key %r", request.method, request.url.path,
                    getattr(request.state, "user", "?"))
-    return JSONResponse(status_code=403, content={
-        "detail": "This API key is read-only (GET and HEAD only). "
-                  "Use a key with scope 'admin' to change anything."})
+    return error_response(403, "This API key is read-only (GET and HEAD only). "
+                               "Use a key with scope 'admin' to change anything.")
 
 
 def check_permissions(request: Request) -> Optional[JSONResponse]:

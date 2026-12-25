@@ -46,7 +46,7 @@ def test_read_only_key_cannot_write(lm, enforce, scope, method, path):
     h = _scoped_key(enforce, "ro", scope)
     r = _client(lm, LAN_IP).request(method, path, headers=h)
     assert r.status_code == 403, (scope, method, path, r.status_code)
-    assert "read-only" in r.json()["detail"] or "Admin only" in r.json()["detail"]
+    assert "read-only" in r.json()["detail"]["message"] or "Admin only" in r.json()["detail"]["message"]
 
 
 @pytest.mark.parametrize("method,path", ADMIN_ONLY)

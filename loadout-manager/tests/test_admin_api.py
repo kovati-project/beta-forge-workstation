@@ -151,10 +151,8 @@ def test_list_groups_follows_pagination(ak):
 def test_list_groups_without_token(ak, monkeypatch):
     monkeypatch.setattr(ak.admin, "AUTHENTIK_TOKEN", "")
     r = ak.client.get("/api/admin/groups")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["groups"] == [] and body["available"] is False
-    assert "AUTHENTIK_TOKEN" in body["reason"] and "note" not in body
+    assert r.status_code == 503             # #289: was 200 {"available": false}
+    assert "AUTHENTIK_TOKEN" in r.json()["detail"]["message"]
     assert ak.fake.calls == []
 
 
@@ -168,11 +166,9 @@ def test_list_groups_authentik_error_is_502(ak):
 def test_list_users_without_token_is_unavailable_not_an_empty_list(ak, monkeypatch):
     monkeypatch.setattr(ak.admin, "AUTHENTIK_TOKEN", "")
     r = ak.client.get("/api/admin/users")
-    assert r.status_code == 200
-    body = r.json()
-    # The same shape as oauth2-apps and auth-logs; `note` is gone.
-    assert body["available"] is False and "AUTHENTIK_TOKEN" in body["reason"]
-    assert body["users"] == [] and body["count"] == 0 and "note" not in body
+    # The same answer as oauth2-apps and auth-logs: 503 (#289), not an empty list.
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": "AUTHENTIK_TOKEN is not configured (set it under Settings)"}}
     assert ak.fake.calls == []
 
 
@@ -237,7 +233,7 @@ def test_create_user_with_unknown_group_creates_nothing(ak):
         "username": "eve", "email": "eve@x", "password": "pw-long-enough",
         "groups": ["Developer", "Wizards"]})
     assert r.status_code == 400
-    assert "Wizards" in r.json()["detail"]
+    assert "Wizards" in r.json()["detail"]["message"]
     assert ak.fake.users == {}
     assert ak.fake.writes() == []
 
@@ -248,7 +244,7 @@ def test_create_user_group_failure_is_reported(ak):
         "username": "frank", "email": "frank@x", "password": "pw-long-enough",
         "groups": ["Developer"]})
     assert r.status_code == 502
-    assert "group assignment failed" in r.json()["detail"]
+    assert "group assignment failed" in r.json()["detail"]["message"]
 
 
 # ── update group membership ──────────────────────────────────────────────────
