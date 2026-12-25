@@ -693,12 +693,12 @@ services:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
     # tag suffix means a host that still has an older image builds the new
     # one on `up` instead of silently running it: -auth for #138, -auth2 for
-    # per-server tokens (#215), -egress/-egress2 for the egress guard (#272),
+    # per-server tokens (#215), -egress/-egress2/-egress3 for the egress guard (#272),
     # -locked for the hash-locked venvs (#376).
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress2-locked
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress3-locked
     container_name: mcp-fetch
     restart: unless-stopped
     # Not published (#138): fetch makes requests from inside the Docker

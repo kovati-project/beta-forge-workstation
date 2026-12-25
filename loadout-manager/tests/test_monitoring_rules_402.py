@@ -29,6 +29,14 @@ def _enabled_counters():
             if line.strip() and not line.startswith("#")}
 
 
+def test_ci_promtool_is_the_prometheus_that_compose_runs():
+    compose = (REPO / "docker" / "compose.monitoring.yml").read_text(encoding="utf-8")
+    workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    pinned = re.findall(r"prom/prometheus:\$\{PROMETHEUS_TAG:-([^}]+)\}", compose)
+    assert len(pinned) == 1
+    assert re.findall(r"prom/prometheus:(\S+)", workflow) == pinned
+
+
 def test_every_alert_has_a_promtool_case_that_fires_it():
     fired = {c["alertname"] for c in _rule_tests() if c.get("exp_alerts")}
     assert sorted(set(_rules()) - fired) == []

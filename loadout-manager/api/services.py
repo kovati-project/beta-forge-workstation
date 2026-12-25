@@ -558,12 +558,33 @@ async def _stop(name: str) -> Dict:
 MAX_LOG_LINES = 20000
 
 
+def _log_lines(text: str) -> list:
+    """Docker's timestamped log text as the lines GET /logs and the stream both send.
+
+    Only a newline ends a line: Docker stamps those, and the UI takes a line
+    without a timestamp for the end of the replayed overlap. A bare carriage
+    return (tqdm progress) therefore does what it does in a terminal: the line
+    shows its timestamp and the last non-empty text written after one.
+    """
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    out = []
+    for line in lines:
+        stamp = secrets_api.LOG_STAMP.match(line)
+        head = stamp.end() if stamp else 0
+        written = [part for part in line[head:].split("\r") if part]
+        out.append(line[:head] + (written[-1] if written else ""))
+    return out
+
+
 @router.get("/services/{name}/logs")
 async def get_logs(name: str, n: int = 200, download: bool = False):
     """Get last N log lines for a service (1..MAX_LOG_LINES, else 400).
 
     Secret values in them are blanked (secrets.redact_log), as in the stream.
-    ``download=1`` returns the same lines as a text/plain attachment.
+    ``download=1`` returns the whole text as a text/plain attachment, carriage
+    returns included.
     """
     if n < 1 or n > MAX_LOG_LINES:
         raise HTTPException(status_code=400, detail=f"n must be between 1 and {MAX_LOG_LINES}")
@@ -581,7 +602,7 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse(
             logs, headers={"Content-Disposition": f'attachment; filename="{name}.log"'})
-    return {"logs": logs.splitlines()}
+    return {"logs": _log_lines(logs)}
 
 
 # Each open log stream parks one worker thread in a blocking Docker read for as
@@ -657,11 +678,14 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         job = None            # the concurrent future of the thread call in flight
 
         def next_line(it):
-            """The next line, redacted; blocking, so it runs in the pool."""
+            """The next chunk's lines, redacted and split as for GET /logs (the UI
+            compares the two); blocking, so it runs in the pool."""
             chunk = next(it, _end)
             if chunk is _end:
                 return _end
-            return secrets_api.redact_log(chunk.decode('utf-8', errors='ignore').strip())
+            # no strip(): "<timestamp> " (an empty line) must keep its space, or
+            # the timestamp is not recognised and can be redacted (#480)
+            return _log_lines(secrets_api.redact_log(chunk.decode('utf-8', errors='ignore')))
 
         try:
             job = _log_stream_pool.submit(
@@ -678,11 +702,11 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                         break
                     if await request.is_disconnected():
                         return
-                line = pending.result()
+                lines = pending.result()
                 job = None
-                if line is _end:
+                if lines is _end:
                     return
-                if line:
+                for line in lines:
                     yield f"data: {line}\n\n"
         except Exception:
             # Docker's text names host paths (#364): log it, do not send it.
