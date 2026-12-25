@@ -1,4 +1,5 @@
 import { Panel } from '../../Panel';
+import { PRODUCT_NAME } from '../../../utils/productName';
 
 export function HelpOperations() {
   const diagnosticChecks = [
@@ -85,7 +86,7 @@ export function HelpOperations() {
           <p>Action cards for administrative operations:</p>
           <ul>
             <li><strong>System Backup</strong> — triggers an immediate full backup (configs, model metadata, datasets). Monitor progress in the Logs tab.</li>
-            <li><strong>System Update</strong> — checks for and applies OS package updates, Docker updates, and Kovati component updates.</li>
+            <li><strong>System Update</strong> — checks for and applies OS package updates, Docker updates, and {PRODUCT_NAME} component updates.</li>
             <li><strong>Run Diagnostics</strong> — shortcut to the Diagnostics tab.</li>
             <li><strong>Documentation</strong> — shortcut to the Runbook tab.</li>
           </ul>

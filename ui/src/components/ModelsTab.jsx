@@ -222,15 +222,8 @@ function VllmModelsSection({ refreshKey, dl }) {
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
-  const loadVllm = useCallback(async () => {
-    let data;
-    try {
-      data = await getVllmLocalModels();
-    } catch (e) {
-      // Keep what was last shown (if anything); say the refresh failed.
-      setVllmError(e.message);
-      return;
-    }
+  // A promise chain, so the effect below sets no state synchronously (#288).
+  const loadVllm = useCallback(() => getVllmLocalModels().then((data) => {
     setVllmError(null);
     setVllmData(data);
     // initialise load-target dropdowns to first slot
@@ -241,7 +234,10 @@ function VllmModelsSection({ refreshKey, dl }) {
       }
       return next;
     });
-  }, []);
+  }, (e) => {
+    // Keep what was last shown (if anything); say the refresh failed.
+    setVllmError(e.message);
+  }), []);
 
   useEffect(() => { loadVllm(); }, [loadVllm, refreshKey]);
 
@@ -449,24 +445,31 @@ function VllmModelsSection({ refreshKey, dl }) {
 
 function LocalModelsSection({ refreshKey, onRegistered }) {
   const [data, setData]         = useState({ roots: [], models: [] });
-  const [scanning, setScanning] = useState(false);
+  const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
+  const [rescanning, setRescanning] = useState(false);
   const [error, setError]       = useState(null);
   const [names, setNames]       = useState({});      // { path: name to register as }
   const [busy, setBusy]         = useState(null);    // path being registered
 
-  const scan = useCallback(async () => {
-    setScanning(true);
+  // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
+  // from whether the scan for the current refreshKey has finished.
+  const scan = useCallback((key) => getLocalModels().then(
+    (d) => { setData(d); setError(null); },
+    (e) => setError(e.message),
+  ).finally(() => setScannedFor(key)), []);
+
+  useEffect(() => { scan(refreshKey); }, [scan, refreshKey]);
+
+  const rescan = async () => {
+    setRescanning(true);
     setError(null);
     try {
-      setData(await getLocalModels());
-    } catch (e) {
-      setError(e.message);
+      await scan(refreshKey);
     } finally {
-      setScanning(false);
+      setRescanning(false);
     }
-  }, []);
-
-  useEffect(() => { scan(); }, [scan, refreshKey]);
+  };
+  const scanning = rescanning || scannedFor !== refreshKey;
 
   const handleRegister = async (m) => {
     const name = (names[m.path] ?? m.name).trim();
@@ -474,7 +477,7 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
     setError(null);
     try {
       await registerLocalModel(m.path, name);
-      await scan();
+      await rescan();
       onRegistered?.();
     } catch (e) {
       setError(e.message);
@@ -489,7 +492,7 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
     <div className="vllm-section">
       <div className="local-header">
         <div className="vllm-section-header">Local Models</div>
-        <Btn size="sm" onClick={scan} disabled={scanning}>
+        <Btn size="sm" onClick={rescan} disabled={scanning}>
           {scanning ? 'Scanning…' : 'Rescan'}
         </Btn>
       </div>

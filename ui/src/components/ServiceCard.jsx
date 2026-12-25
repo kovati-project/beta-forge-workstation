@@ -318,7 +318,7 @@ function ServiceCardInner({
         <div className="service-managed-tooltip">
           Managed by loadout {service.managed_by_loadout}
           <br />
-          Switch profile to change
+          Switch loadout to change
         </div>
       )}
     </div>
