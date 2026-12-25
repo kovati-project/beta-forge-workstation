@@ -337,9 +337,9 @@ def dl(api, monkeypatch, tmp_path, small_chunks):
                                  started=started, activity=activity)
 
 
-def _start(dl, local_name="qwen3"):
+def _start(dl, local_name="qwen3", **extra):
     r = dl.client.post("/api/models/vllm/download",
-                       json={"repo_id": "Qwen/Qwen3-8B", "local_name": local_name})
+                       json={"repo_id": "Qwen/Qwen3-8B", "local_name": local_name, **extra})
     assert r.status_code == 200, r.text
     return dl.started[-1]
 
@@ -411,7 +411,7 @@ def test_cancel_into_an_existing_directory_keeps_it_marked_incomplete(dl):
     model = dl.vllm / "qwen3"
     model.mkdir()
     (model / "README.md").write_text("mine")
-    run = _start(dl)
+    run = _start(dl, overwrite=True)
     dl.server.hook = lambda path, i: (
         path == "model.safetensors" and i == 256
         and dl.client.post("/api/models/vllm/download/cancel"))
@@ -457,3 +457,248 @@ def test_cancel_is_admin_only(dl):
     from api import access
     assert any("/api/models/vllm/download/cancel".startswith(p)
                for p in access.ADMIN_WRITE_PREFIXES)
+
+
+# ── #398: overwrite guard, resume and delete of incomplete downloads ─────────
+
+REPO = "Qwen/Qwen3-8B"
+
+
+def _post(dl, local_name="qwen3", repo_id=REPO, **extra):
+    return dl.client.post("/api/models/vllm/download",
+                          json={"repo_id": repo_id, "local_name": local_name, **extra})
+
+
+def _local(dl):
+    return dl.client.get("/api/models/vllm/local").json()
+
+
+def _model(dl, name="qwen3", marker=None):
+    d = dl.vllm / name
+    d.mkdir()
+    (d / "config.json").write_text("mine")
+    if marker is not None:
+        (d / dl.models.DOWNLOADING_MARKER).write_text(marker + "\n")
+    return d
+
+
+def _delete(dl, name="qwen3"):
+    return dl.client.delete(f"/api/models/vllm/incomplete/{name}")
+
+
+class _Container:
+    def __init__(self, name, args):
+        self.name, self.attrs = name, {"Args": args}
+
+
+def _docker(monkeypatch, dl, containers=None, error=None):
+    def listing():
+        if error:
+            raise error
+        return containers or []
+    monkeypatch.setattr(dl.models.services_api, "docker_client",
+                        types.SimpleNamespace(containers=types.SimpleNamespace(list=listing)))
+
+
+@pytest.fixture
+def idle_docker(dl, monkeypatch):
+    """A Docker daemon with nothing running."""
+    _docker(monkeypatch, dl)
+
+
+# ── the overwrite guard ──────────────────────────────────────────────────────
+
+def test_a_finished_model_is_not_downloaded_over_without_overwrite(dl):
+    d = _model(dl)
+    r = _post(dl)
+    assert r.status_code == 409 and "already exists" in r.text, r.text
+    assert dl.started == [] and _status(dl) == {}
+    assert (d / "config.json").read_text() == "mine"
+    assert not (d / dl.models.DOWNLOADING_MARKER).exists()
+
+
+def test_overwrite_true_downloads_into_it(dl):
+    d = _model(dl)
+    assert _post(dl, overwrite=True).status_code == 200
+    dl.started[-1]()
+    assert _status(dl)["status"] == "done"
+    assert (d / "config.json").read_text() != "mine"
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_an_incomplete_download_is_refused_for_another_repo(dl, overwrite):
+    _model(dl, marker="other/repo")
+    r = _post(dl, overwrite=overwrite)
+    assert r.status_code == 409 and "other/repo" in r.text, r.text
+    assert dl.started == []
+
+
+def test_an_incomplete_download_resumes_from_its_own_repo(dl):
+    d = _model(dl, marker=REPO)
+    _start(dl)()
+    assert _status(dl)["status"] == "done"
+    assert not (d / dl.models.DOWNLOADING_MARKER).exists()
+
+
+def test_an_incomplete_download_of_an_unknown_repo_is_not_mixed_into(dl):
+    _model(dl, marker="")
+    r = _post(dl)
+    assert r.status_code == 409 and "unknown repo" in r.text, r.text
+
+
+def test_a_marker_only_directory_takes_any_repo(dl):
+    """Left by a mistyped repo id before #398: nothing in it to mix up."""
+    (dl.vllm / "qwen3").mkdir()
+    (dl.vllm / "qwen3" / dl.models.DOWNLOADING_MARKER).write_text("Qwen/Qwen3-8b-typo\n")
+    assert _post(dl).status_code == 200
+
+
+def test_a_file_in_the_way_is_refused(dl):
+    (dl.vllm / "qwen3").write_text("x")
+    assert _post(dl).status_code == 409
+
+
+def _unreachable(monkeypatch):
+    def fail(repo_id, token):
+        raise OSError("boom")
+    monkeypatch.setattr(hf_download, "list_files", fail)
+
+
+def test_a_failed_listing_leaves_a_finished_model_usable(dl, monkeypatch):
+    d = _model(dl)
+    _unreachable(monkeypatch)
+    assert _post(dl, overwrite=True).status_code == 200
+    dl.started[-1]()
+    assert _status(dl)["status"] == "error"
+    assert not (d / dl.models.DOWNLOADING_MARKER).exists()
+    assert [m["name"] for m in _local(dl)["models"]] == ["qwen3"]
+
+
+def test_a_failed_listing_leaves_no_empty_directory(dl, monkeypatch):
+    _unreachable(monkeypatch)
+    _start(dl)()
+    assert _status(dl)["status"] == "error"
+    assert not (dl.vllm / "qwen3").exists()
+
+
+def test_cancel_while_listing_leaves_a_finished_model_usable(dl, monkeypatch):
+    d = _model(dl)
+    remote = hf_download.list_files(REPO, None)
+
+    def cancel_during(repo_id, token):
+        dl.client.post("/api/models/vllm/download/cancel")
+        return remote
+    monkeypatch.setattr(hf_download, "list_files", cancel_during)
+    assert _post(dl, overwrite=True).status_code == 200
+    dl.started[-1]()
+    assert _status(dl)["status"] == "cancelled"
+    assert not (d / dl.models.DOWNLOADING_MARKER).exists()
+
+
+# ── incomplete downloads: listed with their repo, and deletable ──────────────
+
+def test_local_lists_incomplete_downloads_with_repo_and_size(dl):
+    _model(dl, "half", marker=REPO)
+    _model(dl, "junk", marker="not a repo id")
+    local = _local(dl)
+    assert local["incomplete"] == ["half", "junk"]
+    assert local["incomplete_downloads"] == [
+        {"name": "half", "repo_id": REPO, "size_gb": 0.0},
+        {"name": "junk", "repo_id": None, "size_gb": 0.0},
+    ]
+
+
+def test_delete_removes_an_incomplete_download(dl, idle_docker):
+    d = _model(dl, marker=REPO)
+    (d / "sub").mkdir()
+    (d / "sub" / "x.incomplete").write_text("x")
+    r = _delete(dl)
+    assert r.status_code == 200, r.text
+    assert not d.exists()
+
+
+def test_delete_refuses_a_finished_model(dl, idle_docker):
+    d = _model(dl)
+    assert _delete(dl).status_code == 409
+    assert (d / "config.json").exists()
+
+
+def test_delete_refuses_links_slot_names_and_missing_names(dl, tmp_path, idle_docker):
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / dl.models.DOWNLOADING_MARKER).write_text(REPO)
+    (dl.vllm / "linked").symlink_to(other, target_is_directory=True)
+    (dl.vllm / "current").symlink_to("linked")
+    for name in ("linked", "current", "nothing", ".hidden"):
+        assert _delete(dl, name).status_code == 404, name
+    assert (other / dl.models.DOWNLOADING_MARKER).exists()
+
+
+@pytest.mark.parametrize("link", ["current", "current-b", "large"])
+def test_delete_refuses_a_model_a_slot_points_at(dl, link, idle_docker):
+    d = _model(dl, marker=REPO)
+    (dl.vllm / link).symlink_to("qwen3")
+    r = _delete(dl)
+    assert r.status_code == 409 and "slot" in r.text, r.text
+    assert (d / "config.json").exists()
+
+
+def test_delete_refuses_a_model_a_running_server_serves(dl, monkeypatch):
+    d = _model(dl, marker=REPO)
+    _docker(monkeypatch, dl, [_Container("vllm-huihui", ["serve", "/models/qwen3", "--port"])])
+    r = _delete(dl)
+    assert r.status_code == 409 and "vllm-huihui" in r.text, r.text
+    assert d.exists()
+
+
+def test_delete_is_not_blocked_by_a_server_of_a_similar_name(dl, monkeypatch):
+    _model(dl, marker=REPO)
+    _docker(monkeypatch, dl, [_Container("vllm-huihui-fp8", ["serve", "/models/qwen3-fp8"])])
+    assert _delete(dl).status_code == 200
+
+
+def test_delete_refuses_when_docker_cannot_be_asked(dl, monkeypatch):
+    d = _model(dl, marker=REPO)
+    _docker(monkeypatch, dl, error=RuntimeError("unix:///var/run/docker.sock"))
+    r = _delete(dl)
+    assert r.status_code == 503 and "docker.sock" not in r.text, r.text
+    assert d.exists()
+
+
+def test_delete_refuses_the_running_download(dl, idle_docker):
+    _start(dl)
+    d = dl.vllm / "qwen3"
+    d.mkdir()
+    (d / dl.models.DOWNLOADING_MARKER).write_text(REPO)
+    r = _delete(dl)
+    assert r.status_code == 409 and "cancel" in r.text, r.text
+    assert d.exists()
+
+
+def test_a_delete_that_fails_halfway_keeps_the_marker(dl, monkeypatch, idle_docker):
+    d = _model(dl, marker=REPO)
+    (d / "sub").mkdir()
+
+    def fail(path, *a, **kw):
+        raise OSError("busy")
+    monkeypatch.setattr(dl.models.shutil, "rmtree", fail)
+    assert _delete(dl).status_code == 500
+    assert (d / dl.models.DOWNLOADING_MARKER).exists()
+
+
+def test_delete_is_admin_only(main_module):
+    from api import access
+    assert access.requires_admin("DELETE", "/api/models/vllm/incomplete/x")
+
+
+def test_a_model_being_overwritten_cannot_be_activated(dl):
+    _model(dl)
+    assert _post(dl, overwrite=True).status_code == 200     # listing: no marker yet
+    r = dl.client.post("/api/models/vllm/activate", json={"slot": "pair-a", "model": "qwen3"})
+    assert r.status_code == 409 and "being downloaded" in r.text, r.text
+
+
+def test_no_download_starts_into_a_directory_being_deleted(dl, monkeypatch):
+    monkeypatch.setattr(dl.models, "_deleting", {"qwen3"})
+    r = _post(dl)
+    assert r.status_code == 409 and "being deleted" in r.text, r.text

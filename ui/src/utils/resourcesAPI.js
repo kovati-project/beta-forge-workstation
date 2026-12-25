@@ -74,14 +74,28 @@ export async function registerLocalModel(path, name) {
   return response.json();
 }
 
-export async function downloadVllmModel(repoId, localName) {
+// `overwrite` downloads into a name that already holds a finished model; without
+// it the backend answers 409 (#398).
+export async function downloadVllmModel(repoId, localName, { overwrite = false } = {}) {
   const response = await fetch('/api/models/vllm/download', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ repo_id: repoId, local_name: localName }),
+    body: JSON.stringify({ repo_id: repoId, local_name: localName, overwrite }),
   });
   if (!response.ok) {
     throw new Error(await errorDetail(response, 'Failed to start download'));
+  }
+  return response.json();
+}
+
+// Removes a partial download. The backend refuses (409) while a slot points at
+// it, a running server serves it or it is being downloaded.
+export async function deleteIncompleteDownload(name) {
+  const response = await fetch(`/api/models/vllm/incomplete/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, 'Failed to delete the download'));
   }
   return response.json();
 }

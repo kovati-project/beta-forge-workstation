@@ -17,6 +17,7 @@ from pydantic import BaseModel
 logger = logging.getLogger(__name__)
 
 from . import hf_download
+from . import services as services_api
 from .activity import log_event
 from .envfile import read_env
 
@@ -376,10 +377,27 @@ def _is_partial(d: Path) -> bool:
         return False
 
 
+def _marker_repo_id(d: Path) -> Optional[str]:
+    """The repo a partial download came from, as written in its marker; None when
+    the marker cannot be read or does not hold a repo id."""
+    try:
+        repo_id = (d / DOWNLOADING_MARKER).read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return repo_id if _valid_repo_id(repo_id) else None
+
+
+def _holds_nothing(d: Path) -> bool:
+    """Empty, or nothing but the marker: a download into it can mix nothing up
+    or overwrite anything, whatever the repo."""
+    return all(f.name == DOWNLOADING_MARKER for f in d.iterdir())
+
+
 def _scan_vllm_local() -> Dict:
     skip = set(VLLM_SLOTS.values())  # {"current", "current-b", "large"}
     models = []
     incomplete = []
+    incomplete_downloads = []
 
     if VLLM_MODEL_DIR.exists():
         for entry in sorted(VLLM_MODEL_DIR.iterdir()):
@@ -387,6 +405,11 @@ def _scan_vllm_local() -> Dict:
                 continue
             if not entry.is_symlink() and _is_partial(entry):
                 incomplete.append(entry.name)
+                incomplete_downloads.append({
+                    "name": entry.name,
+                    "repo_id": _marker_repo_id(entry),
+                    "size_gb": _dir_size_gb(entry),
+                })
                 continue
             # A symlink here is a model registered from elsewhere on disk
             # (POST /models/local/register); size it at its target.
@@ -407,7 +430,8 @@ def _scan_vllm_local() -> Dict:
         except Exception:
             slots[slot] = None
 
-    return {"models": models, "slots": slots, "incomplete": incomplete}
+    return {"models": models, "slots": slots, "incomplete": incomplete,
+            "incomplete_downloads": incomplete_downloads}
 
 
 @router.get("/models/vllm/local")
@@ -434,6 +458,9 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
     if (not _valid_local_name(req.model) or req.model in VLLM_SLOTS.values()
             or not target.is_dir()):
         raise HTTPException(status_code=404, detail=f"Model directory not found: {req.model}")
+    # A finished model being overwritten has no marker until the repo answered.
+    if _is_downloading(req.model):
+        raise HTTPException(status_code=409, detail=f"{req.model} is being downloaded")
     if _is_partial(target):
         raise HTTPException(status_code=409, detail=(
             f"{req.model} is an incomplete download; download it again first"))
@@ -457,9 +484,97 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
     return {"slot": req.slot, "model": req.model, "status": "active"}
 
 
+# Incomplete downloads being deleted right now; a download may not start into one.
+_deleting: set = set()
+
+
+def _is_downloading(name: str) -> bool:
+    return (_download_state.get("status") in ("running", "cancelling")
+            and _download_state.get("local_name") == name)
+
+
+def _container_serving(name: str) -> Optional[str]:
+    """Name of a running container whose command serves /models/<name> (the
+    huihui vLLM services name a model directory instead of a slot link), or None."""
+    client = services_api.docker_client
+    if client is None:
+        return None
+    path = f"/models/{name}"
+    for c in client.containers.list():           # running only
+        for arg in (c.attrs or {}).get("Args") or []:
+            arg = arg.removeprefix("--model=")
+            if arg == path or arg.startswith(path + "/"):
+                return (c.name or "").lstrip("/")
+    return None
+
+
+def _delete_partial(d: Path) -> None:
+    """Remove a partial download, its marker last: if this fails halfway, what is
+    left must still count as incomplete, not show up as a model."""
+    for child in d.iterdir():
+        if child.name == DOWNLOADING_MARKER:
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    (d / DOWNLOADING_MARKER).unlink(missing_ok=True)
+    d.rmdir()
+
+
+@router.delete("/models/vllm/incomplete/{name}")
+async def delete_incomplete_download(name: str) -> Dict:
+    """Delete a partial download from the vLLM model directory (#398). Only a
+    directory with the .downloading marker: finished and registered models are
+    never removed here. 409 while it is being downloaded or a slot or a running
+    server uses it."""
+    d = VLLM_MODEL_DIR / name
+    if (not _valid_local_name(name) or name in VLLM_SLOTS.values()
+            or d.is_symlink() or not d.is_dir()):
+        raise HTTPException(status_code=404, detail=f"Model directory not found: {name}")
+    if not _is_partial(d):
+        raise HTTPException(status_code=409, detail=f"{name} is not an incomplete download")
+    if _is_downloading(name):
+        raise HTTPException(status_code=409,
+                            detail=f"{name} is being downloaded; cancel the download first")
+
+    target = d.resolve()
+    for slot, link_name in VLLM_SLOTS.items():
+        link = VLLM_MODEL_DIR / link_name
+        if link.is_symlink() and link.resolve().is_relative_to(target):
+            raise HTTPException(status_code=409, detail=(
+                f"The {slot} slot points at {name}; load another model into that slot first"))
+    if name in _deleting:
+        raise HTTPException(status_code=409, detail=f"{name} is already being deleted")
+    # Claimed before the first await, so no download can start into it meanwhile.
+    _deleting.add(name)
+    try:
+        try:
+            server = await asyncio.to_thread(_container_serving, name)
+        except Exception:
+            logger.exception("Cannot list running containers; refusing to delete model %s", name)
+            raise HTTPException(
+                status_code=503,
+                detail="Cannot check what running containers serve, refusing to delete")
+        if server:
+            raise HTTPException(status_code=409, detail=f"{server} serves {name}; stop it first")
+        try:
+            await asyncio.to_thread(_delete_partial, d)
+        except OSError:
+            logger.exception("Deleting incomplete download %s failed", name)
+            raise HTTPException(status_code=500,
+                                detail="Cannot delete the download; see the loadout-manager log")
+    finally:
+        _deleting.discard(name)
+    log_event("model", f"deleted incomplete download {name}")
+    return {"status": "deleted", "name": name}
+
+
 class DownloadRequest(BaseModel):
     repo_id: str
     local_name: str
+    # Download into a directory that already holds a finished model (#398).
+    overwrite: bool = False
 
 
 @router.post("/models/vllm/download")
@@ -467,7 +582,9 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     """Download a HuggingFace model into /data/models/vllm/<local_name>.
 
     Runs in a thread; GET .../download/status reports its progress and
-    POST .../download/cancel stops it (#361)."""
+    POST .../download/cancel stops it (#361). A name that already holds a model
+    is a 409 unless ``overwrite`` is set; an incomplete download is resumed by
+    the repo it came from only (#398)."""
     if _download_state.get("status") in ("running", "cancelling"):
         raise HTTPException(status_code=409, detail="A download is already in progress")
 
@@ -486,6 +603,24 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     if dest.is_symlink():
         raise HTTPException(status_code=409,
                             detail=f"{local_name} is already a link; pick another name")
+    if local_name in _deleting:
+        raise HTTPException(status_code=409, detail=f"{local_name} is being deleted")
+    if dest.exists():
+        if not dest.is_dir():
+            raise HTTPException(status_code=409,
+                                detail=f"{local_name} is a file; pick another name")
+        if not _holds_nothing(dest):
+            if _is_partial(dest):
+                # overwrite does not apply: two repos' files would be mixed.
+                if _marker_repo_id(dest) != repo_id:
+                    source = _marker_repo_id(dest) or "an unknown repo"
+                    raise HTTPException(status_code=409, detail=(
+                        f"{local_name} is an incomplete download of {source}; resume it "
+                        "from that repo, delete it, or pick another name"))
+            elif not req.overwrite:
+                raise HTTPException(status_code=409, detail=(
+                    f"{local_name} already exists in the vLLM model directory; send "
+                    "overwrite: true to download into it, or pick another name"))
 
     global _download_cancel
     cancel = Event()
@@ -508,11 +643,20 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
     def _run():
         created = not dest.exists()
+        listed = False
         try:
             dest.mkdir(parents=True, exist_ok=True)
-            (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
+            # A new directory is marked at once. An existing one only once the
+            # repo has answered: a mistyped or refused repo id must not leave a
+            # finished model marked incomplete (#398).
+            if created:
+                (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
             token = _hf_token()
             files = hf_download.list_files(repo_id, token)
+            if cancel.is_set():
+                raise hf_download.Cancelled()
+            (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
+            listed = True
             _set_file_list(files)
             with hf_download.client(token) as http:
                 for i, rf in enumerate(files):
@@ -537,6 +681,9 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             log_event("model", f"download of {repo_id} cancelled")
         except Exception as e:
             logger.exception("Download of %s failed", repo_id)
+            if created and not listed and not dest.is_symlink():
+                # Nothing was fetched: no empty "incomplete" entry for a typo.
+                shutil.rmtree(dest, ignore_errors=True)
             message = hf_download.describe_error(e)
             _finish("error", error=message)
             log_event("model", f"download of {repo_id} failed: {message}")
