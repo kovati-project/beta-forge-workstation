@@ -213,6 +213,7 @@ cat > "$STUB/dpkg-query" <<'DPKGEOF'
 #!/usr/bin/env bash
 pats=()
 for a in "$@"; do case "$a" in -*) ;; *) pats+=("$a") ;; esac; done
+[ -z "${STUB_DPKG_WARN:-}" ] || printf '%b\n' "$STUB_DPKG_WARN" >&2
 printf '%s\n' "${STUB_DPKG:-}" | tr ';' '\n' | while read -r st name; do
     for p in "${pats[@]}"; do
         # shellcheck disable=SC2053  # $p is a glob, as for dpkg-query
@@ -770,6 +771,23 @@ refused() { [ "$RC" != 0 ] && untouched; }
 
 driver_run "$OLDER" "$HAS_OPEN"
 check "flavour: an open driver stays open"                   installs nvidia-driver-590-open
+# A two-line dpkg-query warning: its continuation looks like a status line to awk.
+# Nothing later shows a stray entry, so look at the list itself: the first tier
+# grep reads the whole filtered list on stdin.
+(
+    export PATH="$STUB:$PATH" "${HAS_OPEN?}" \
+        "STUB_DPKG_WARN=dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 5 package 'foo':\n missing 'Description' field"
+    log_error() { echo "$*" >&2; }
+    grep() {
+        if [ "$1 $2" = "-E --" ]; then tee -a "$WORK/filtered" | command grep "$@"; else command grep "$@"; fi
+    }
+    : > "$WORK/filtered"
+    # shellcheck source=../lib/nvidia-driver.sh
+    source "$REAL_ROOT/scripts/lib/nvidia-driver.sh"
+    nvidia_detect_installed
+)
+check "flavour: a dpkg-query warning adds nothing to the package list" \
+    test "$(LC_ALL=C sort -u "$WORK/filtered")" = nvidia-driver-580-open
 check "flavour: says what is installed"                      out_has 'Installed driver flavour: open \(installed: nvidia-driver-580-open\)'
 check "flavour: names the package before asking"             out_has 'will install nvidia-driver-590-open,'
 check "flavour: no switch warning when keeping it"           bash -c '! grep -q SWITCHING "$0"' "$WORK/out"
