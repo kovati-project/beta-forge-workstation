@@ -33,6 +33,9 @@ CADDY_COMPOSE="$REPO_ROOT/docker/compose.caddy.yml"
 echo "=== Phase 13: Security Hardening ==="
 echo ""
 
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+
 # Verify dependencies
 echo "Checking dependencies..."
 

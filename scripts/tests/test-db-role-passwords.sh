@@ -310,9 +310,10 @@ sync_roles
 check "sync: refuses, no role is set from a cut value" \
     '[ "$rc" = 1 ] && [ "$(altered)" = 0 ] && [ -z "$(backups)" ] && said "did not finish" && no_secrets'
 run healthcheck.sh
-check "healthcheck: read-only, still reports the roles" 'said "DB role langfuse" && ! said "did not finish"'
+check "healthcheck: read-only, warns and still reports the roles" 'said "DB role langfuse" && said "did not finish"'
 run predeploy-check.sh
-check "predeploy: read-only, still reports the roles"   'said "postgres/langfuse" && ! said "did not finish"'
+check "predeploy: read-only, fails and still reports the roles"   '[ "$rc" = 1 ] && said "postgres/langfuse" && said "UNFINISHED WRITE"'
+check "...the copy is still there"                                '[ -f "$R/docker/.env.bak-write-abc123" ]'
 rm "$R/docker/.env.bak-write-abc123"
 
 echo "-- the role list matches the loadout manager's"

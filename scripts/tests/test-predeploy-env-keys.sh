@@ -80,5 +80,21 @@ printf 'ZED="1" X=MCP_A=fake\nMCPB=x OPTIONAL_KEY=fake\n' > "$TMP/repo/docker/.e
 run
 check "part of a value: still missing"          'grep -qx "  MCP_A" <<<"$out" && grep -qx "  OPTIONAL_KEY" <<<"$out"'
 
+# A write of the env file that did not finish is reported and fails the check (#561).
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+printf 'ZED=1\nMCP_A=fake-v11\n' > "$TMP/repo/docker/.env.bak-write-abc123"
+run
+check "unfinished write: exit 1"           '[ "$rc" = 1 ]'
+check "unfinished write: reported"         'grep -q "^UNFINISHED WRITE: .*docker/\.env: a write of it did not finish" <<<"$out"'
+check "unfinished write: the report goes on" 'grep -qx "  none" <<<"$out"'
+check "unfinished write: no value printed" '! grep -q "fake-v" <<<"$out"'
+check "unfinished write: nothing removed"  '[ -f "$TMP/repo/docker/.env.bak-write-abc123" ]'
+rm "$TMP/repo/docker/.env"
+run
+check "no env file, only the copy: reported, exit 2" '[ "$rc" = 2 ] && grep -q "^UNFINISHED WRITE: " <<<"$out"'
+rm "$TMP/repo/docker/.env.bak-write-abc123"
+out="$(PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
+check "--help: the whole header" 'grep -q "also list unchanged containers" <<<"$out" && ! grep -q "set -euo" <<<"$out"'
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
