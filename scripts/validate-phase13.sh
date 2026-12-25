@@ -3,7 +3,10 @@
 # Phase 13 validation: Security hardening verification
 
 set -e
-source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# The checks below read docker/, configs/ and .gitignore relative to the repo.
+cd "$REPO_ROOT"
 
 echo "=== Phase 13 Validation ==="
 echo ""
@@ -89,41 +92,43 @@ echo ""
 echo "Secrets Management:"
 echo ""
 
-# 1. .env file exists
-if [ -f ".env" ]; then
-    check_pass ".env file exists"
+# Secrets live in docker/.env (scripts/init-secrets.sh), which compose reads (#291).
+# 1. docker/.env exists
+if [ -f "docker/.env" ]; then
+    check_pass "docker/.env file exists"
 else
-    check_fail ".env file missing"
+    check_fail "docker/.env missing (run: bash scripts/init-secrets.sh)"
 fi
 
-# 2. .env in gitignore
-if [ -f ".gitignore" ] && grep -q "^\.env" .gitignore; then
-    check_pass ".env in .gitignore"
+# 2. docker/.env is gitignored
+if git check-ignore -q docker/.env 2>/dev/null \
+   || { [ -f ".gitignore" ] && grep -qxF "docker/.env" .gitignore; }; then
+    check_pass "docker/.env is gitignored"
 else
-    check_fail ".env not in .gitignore"
+    check_fail "docker/.env is not gitignored"
 fi
 
-# 3. .env has required vars
+# 3. docker/.env has the Authentik secrets docker/compose.auth.yml reads
 VARS_FOUND=0
-for var in POSTGRES_PASSWORD REDIS_PASSWORD AUTHENTIK_SECRET_KEY; do
-    if grep -q "^$var=" .env 2>/dev/null; then
+for var in AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY; do
+    if grep -q "^$var=." docker/.env 2>/dev/null; then
         VARS_FOUND=$(( VARS_FOUND + 1 ))
     fi
 done
 
 if [ "$VARS_FOUND" -eq 3 ]; then
-    check_pass "All required secrets in .env (3/3)"
+    check_pass "All Authentik secrets in docker/.env (3/3)"
 else
-    check_fail "Missing secrets in .env: $((3 - VARS_FOUND))"
+    check_fail "Missing secrets in docker/.env: $((3 - VARS_FOUND))"
 fi
 
-# 4. .env file permissions (should be 600)
-if [ -f ".env" ]; then
-    PERMS=$(stat -f "%OLp" .env 2>/dev/null || stat -c '%a' .env 2>/dev/null || echo "unknown")
+# 4. docker/.env permissions (should be 600)
+if [ -f "docker/.env" ]; then
+    PERMS=$(stat -c %a docker/.env 2>/dev/null || stat -f %Lp docker/.env 2>/dev/null || echo "?")
     if [ "$PERMS" = "600" ]; then
-        check_pass ".env file permissions secure (600)"
+        check_pass "docker/.env permissions secure (600)"
     else
-        check_warn ".env permissions: $PERMS (should be 600)"
+        check_warn "docker/.env is mode $PERMS (fix: chmod 600 docker/.env)"
     fi
 fi
 
