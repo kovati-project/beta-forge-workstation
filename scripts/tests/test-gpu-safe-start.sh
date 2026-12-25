@@ -705,6 +705,12 @@ run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="" STUB
 check "whisper: after a down (nothing left): the loadout is activated" posted inference-4gpu
 check "whisper: after a down: no separate whisper start"   bash -c '! svc_posted whisper-stt && ! positional up | grep -q whisper'
 
+# #407: the health check is the one next to the script, whatever the cwd.
+printf '#!/usr/bin/env bash\necho stub-healthcheck-ran\n' > "$REPO/scripts/healthcheck.sh"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "healthcheck: runs the script next to start-all.sh"  grep -q '^stub-healthcheck-ran$' "$WORK/out"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/healthcheck.sh"
+
 # #279: storage setup (sudo chown/chmod -R over /data/models) is deploy-time only.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "storage: setup-storage-phase07.sh is not run at start" bash -c '! [ -s "$STUB_STORAGE_SETUP_LOG" ]'
