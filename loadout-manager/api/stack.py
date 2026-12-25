@@ -296,7 +296,7 @@ async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
     on, in no fixed order (qdrant's init container runs postgres)."""
     rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", svc])
     if rc != 0:
-        logger.warning("compose config %s failed (exit %s): %s", svc, rc, out[-300:])
+        logger.warning("compose config %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(out))
         return None
     # Compose's own YAML layout, read by line: warnings are merged into the output, so
     # it does not parse as YAML.
@@ -318,7 +318,7 @@ async def _definition_changed(container: str, compose_file: str, svc: str) -> Op
     cannot be read."""
     rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", "--hash", svc])
     if rc != 0:
-        logger.warning("compose config --hash %s failed (exit %s): %s", svc, rc, out[-300:])
+        logger.warning("compose config --hash %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(out))
         return None
     # "<service> <hash>"; warnings are merged into the output
     want = next((parts[1] for parts in (line.split() for line in out.splitlines())
@@ -708,13 +708,14 @@ async def rollback_service(service: str) -> Dict:
                 return ""
             rc_, out_ = await secrets_api._run(["docker", "tag", tag_was, image_ref])
             if rc_ != 0:
-                logger.error("docker tag %s (restore) failed (exit %s): %s", image_ref, rc_, out_[-200:])
+                logger.error("docker tag %s (restore) failed (exit %s): %s", image_ref, rc_,
+                             secrets_api.log_tail(out_))
             return (f" {image_ref} was pointed back at the image it had before."
                     if rc_ == 0 else f" Could not point {image_ref} back (exit {rc_}).")
 
         rc, out = await secrets_api._run(["docker", "tag", image_id, image_ref])
         if rc != 0:
-            logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, out[-300:])
+            logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, secrets_api.log_tail(out))
             raise HTTPException(status_code=502,
                                 detail=f"docker tag {image_ref} failed (exit {rc}); see the loadout-manager log")
         # A companion that is not running stays stopped (it starts on the re-tagged image).
@@ -730,7 +731,8 @@ async def rollback_service(service: str) -> Dict:
             + [c for c, _ in follow],
             env=secrets_api.active_profile_env())
         if rc != 0:
-            logger.error("rollback recreate of %s failed (exit %s): %s", container, rc, out[-300:])
+            logger.error("rollback recreate of %s failed (exit %s): %s", container, rc,
+                         secrets_api.log_tail(out))
             raise HTTPException(
                 status_code=502,
                 detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}); "

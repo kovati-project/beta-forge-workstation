@@ -125,7 +125,7 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         logger.error("compose %s %s timed out after %ss", subcommand, compose_file, COMPOSE_TIMEOUT_S)
         return 124, f"timed out after {COMPOSE_TIMEOUT_S}s"
     output = stdout.decode(errors="replace") if stdout else ""
-    for line in output.splitlines():
+    for line in secrets_api.redact(output).splitlines():
         logger.info("compose[%s]: %s", subcommand, line)
     if proc.returncode != 0:
         logger.error("compose %s %s exited %d", subcommand, compose_file, proc.returncode)
@@ -463,7 +463,7 @@ async def _start(name: str) -> Dict:
         except HTTPException:
             raise
         except docker.errors.APIError as e:
-            logger.error("Starting %s failed: %s", name, e.explanation or e)
+            logger.error("Starting %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
             raise HTTPException(status_code=500, detail=f"Docker could not start {name}; see the loadout-manager log")
         except Exception:
             logger.exception("Starting %s failed", name)
@@ -493,7 +493,7 @@ async def _start(name: str) -> Dict:
             pass
 
     if rc != 0:
-        logger.error("docker compose up %s failed (exit %s): %s", svc, rc, output.strip())
+        logger.error("docker compose up %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(output))
         raise HTTPException(status_code=500, detail=f"docker compose up failed for {name} (exit {rc}); "
                                                     "see the loadout-manager log")
     return {"status": "starting", "service": name}
@@ -524,7 +524,7 @@ async def _stop(name: str) -> Dict:
         await asyncio.to_thread(container.stop, timeout=10)
         return {"status": "stopping", "service": name}
     except docker.errors.APIError as e:
-        logger.error("Stopping %s failed: %s", name, e.explanation or e)
+        logger.error("Stopping %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
         raise HTTPException(status_code=500, detail=f"Docker could not stop {name}; see the loadout-manager log")
     except Exception:
         logger.exception("Stopping %s failed", name)
