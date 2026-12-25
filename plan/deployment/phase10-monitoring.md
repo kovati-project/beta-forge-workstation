@@ -1,6 +1,6 @@
 # Phase 10 — Monitoring & Observability
 
-**Services:** Prometheus (`:9091`), Grafana (`:3001`), DCGM Exporter (`:9400`), Node Exporter (`:9100`), cAdvisor (`:8989`)  
+**Services:** Prometheus (`:9091`), Alertmanager (`:9093`), Grafana (`:3001`), DCGM Exporter (`:9400`), Node Exporter (`:9100`), cAdvisor (`:8989`); all but Grafana and Node Exporter are loopback only  
 **Compose file:** `docker/compose.monitoring.yml`  
 **Scripts:** `deploy-phase10.sh`, `validate-phase10.sh`
 
@@ -8,36 +8,33 @@
 
 ## Prerequisites
 
-- [ ] Phase 03 deployed — Ollama/vLLM running (Prometheus scrapes inference endpoints)
+- [ ] Phase 03 deployed — vLLM running (Prometheus scrapes the vLLM servers)
 - [ ] Phase 05 deployed — Open WebUI running (scrapes container metrics)
 - [ ] Phase 06 deployed — Loadout Manager running at `:8800` (GPU orchestrator metrics; optional but recommended)
 - [ ] Config files exist on workstation: `configs/prometheus/prometheus.yml`, `configs/prometheus/alerts.yml`, `configs/grafana/provisioning/`
 
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
+
 ---
 
-## Step 1 — Change Grafana Admin Password
+## Step 1 — Grafana Admin Password
 
-The compose file ships with `GF_SECURITY_ADMIN_PASSWORD=changeme`. Update before deploying:
-
-```bash
-ssh kasemo@10.10.10.2 "nano ~/ai-workstation/docker/compose.monitoring.yml"
-```
-
-Replace `changeme` with a strong password. Record it — you'll need it for dashboard logins and Prometheus datasource credentials.
+Set by `GF_ADMIN_PASSWORD` in `docker/.env` (`scripts/init-secrets.sh`). Grafana refuses to create its admin account while it is empty.
 
 ---
 
 ## Step 2 — Deploy
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase10.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase10.sh"
 ```
 
 The script:
 1. Creates `configs/prometheus/` and `configs/grafana/provisioning/` directories
-2. Starts all 5 monitoring containers
-3. Waits up to 30s for Prometheus to become healthy
-4. Reports the status of each service
+2. Adds `ALERTMANAGER_WEBHOOK_TOKEN` to `docker/.env` if missing
+3. Starts the 6 monitoring containers
+4. Waits up to 120s for Prometheus and Grafana (`PHASE10_TIMEOUT`)
+5. Reports the status of each service
 
 Expected output includes `✓ Prometheus running on :9091` and `✓ Grafana ready`.
 
@@ -63,9 +60,9 @@ ssh kasemo@10.10.10.2 "curl -sf http://localhost:8989/api/v1.3/machine | python3
 
 ## Step 4 — Log Into Grafana
 
-Open `http://10.10.10.2:3001` in a browser.
+Open `https://ai.local/grafana/` in a browser (port 3001 redirects there).
 
-Login: `admin` / (password from Step 1)
+Login: `admin` / `GF_ADMIN_PASSWORD`
 
 Grafana is pre-provisioned with Prometheus as the default datasource. Verify: **Connections → Data sources → Prometheus → Test**.
 
@@ -87,35 +84,24 @@ For each import: set the Prometheus datasource to the provisioned `Prometheus` i
 
 ## Step 6 — Verify Prometheus Scrape Targets
 
-In Prometheus: **Status → Targets** (or `http://10.10.10.2:9091/targets`)
+In Prometheus: **Status → Targets** (`https://ai.local/prometheus/targets`; port 9091 is loopback only)
 
-All targets should show state `UP`. Expected targets:
-- `prometheus:9090` (self-scrape)
-- `dcgm-exporter:9400` (DCGM GPU metrics)
-- `node-exporter:9100` (host system)
-- `cadvisor:8080` (Docker containers)
-- `ollama:11434` (if Phase 03 running)
-- `loadout-manager:8800` (if Phase 06 running)
+The jobs are listed in `configs/prometheus/prometheus.yml`: Prometheus, DCGM, Node Exporter (`host.docker.internal:9100`), cAdvisor, Loadout Manager and one per vLLM server. A vLLM target is `DOWN` while the active loadout does not run that server; there is no Ollama target. Alertmanager is where Prometheus sends alerts, not a scrape target.
 
 If any show `DOWN`, check `docker logs <container>` for that service.
 
 ---
 
-## Step 7 — Set Up GPU Alert Thresholds (Optional)
+## Step 7 — Alerts
 
-The alert rules in `configs/prometheus/alerts.yml` fire when:
-- GPU temperature exceeds 85°C
-- GPU memory usage exceeds 90%
-- Any monitored service is down for >2m
-
-To add email/Slack alert channels, configure an Alertmanager instance (not included in Phase 10 — add to `compose.monitoring.yml` when needed).
+`configs/prometheus/alerts.yml` defines the rules (GPU temperature, errors and memory, host, services, vLLM, backups). Alertmanager is part of this phase. To set where alerts go, see [alert-notifications.md](../../docs/runbooks/alert-notifications.md).
 
 ---
 
 ## Step 8 — Validate
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase10.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase10.sh"
 ```
 
 Expected: all automated checks pass. Manual checks include Grafana login and dashboard load.
@@ -135,7 +121,7 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:9400/metrics | grep DCGM_FI_DEV_
 ssh kasemo@10.10.10.2 "docker kill -s HUP prometheus"
 
 # Restart just Grafana (e.g. after config change)
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.monitoring.yml restart grafana"
+ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.monitoring.yml restart grafana"
 
 # View DCGM logs (common issue: SYS_ADMIN capability missing)
 ssh kasemo@10.10.10.2 "docker logs dcgm-exporter --tail 50"

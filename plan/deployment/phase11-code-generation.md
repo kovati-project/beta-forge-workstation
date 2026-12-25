@@ -1,5 +1,11 @@
 # Phase 11 — Code Generation
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `df94175`. Ollama, vLLM on `:8000` and the `current-model` setup are gone. OpenHands uses `openai/kovati-chat` through `http://loadout-manager:8801/v1` (`docker/compose.codegen.yml`), its port is loopback only, and the Continue config is `configs/continue/config.yaml` through `https://ai.local/v1`.
+>
+> Use instead: [`scripts/deploy-phase11.sh`](../../scripts/deploy-phase11.sh) (its closing output lists the client setup), [`scripts/validate-phase11.sh`](../../scripts/validate-phase11.sh) and [`docs/runbooks/stable-llm-endpoint.md`](../../docs/runbooks/stable-llm-endpoint.md).
+>
+> The text below is kept as it was written.
+
 **Services:** OpenHands autonomous coding agent (`:3003`)  
 **IDE integration:** Continue.dev (local plugin on dev machine — no server-side deploy)  
 **Compose file:** `docker/compose.codegen.yml`  
