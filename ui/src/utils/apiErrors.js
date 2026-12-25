@@ -78,8 +78,13 @@ export const isBusyRefusal = (error) => error.code === 'busy'
   || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;/.test(error.message);
 
 // `text` with a period if it has no closing punctuation, so that another sentence
-// can follow it. Server messages often come without one.
-export const asSentence = (text) => (/[.!?…]["')\]]?$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+// can follow it. Server messages often come without one. Closing quotes and
+// brackets may follow the punctuation; a trailing colon or semicolon, which led to
+// something that is not there, gives way to the period.
+export const asSentence = (text) => {
+  const body = text.trim().replace(/[\s:;]+$/, '');
+  return /[.!?…]["'”’»)\]}]*$/.test(body) ? body : `${body}.`;
+};
 
 // The text every screen shows, in amber, for a busy refusal; null for any other
 // error. `name` is the service the action was for, if there is one.
