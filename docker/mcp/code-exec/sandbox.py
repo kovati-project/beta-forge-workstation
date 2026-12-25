@@ -39,6 +39,10 @@ for name in (
     "ptrace", "process_vm_readv", "process_vm_writev", "pidfd_getfd",
     "unshare", "setns", "mount", "bpf", "perf_event_open",
     "keyctl", "add_key", "request_key", "userfaultfd",
+    # System V IPC objects outlive the process, and the launcher's sweep only
+    # empties directories. multiprocessing uses POSIX ones, in /dev/shm.
+    "shmget", "shmat", "shmctl", "semget", "semop", "semtimedop", "semctl",
+    "msgget", "msgsnd", "msgrcv", "msgctl",
 ):
     f.add_rule(deny, name)
 f.load()
