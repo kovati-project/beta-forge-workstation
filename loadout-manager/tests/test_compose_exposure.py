@@ -117,10 +117,8 @@ ALL_INTERFACES = {
     ("compose.loadout.yml", "loadout-manager"): {"8800"},
     # still on all interfaces, not yet moved behind Caddy (#213, #68); bind them to
     # loopback and take them out of this list when they are
-    ("compose.agentic.yml", "n8n"): {"5678"},
     ("compose.monitoring.yml", "grafana"): {"3001"},
     ("compose.storage.yml", "minio"): {"9000", "9001"},
-    ("compose.storage.yml", "langfuse"): {"3002"},
     ("compose.training.yml", "label-studio"): {"8081"},
     ("compose.training.yml", "jupyterlab"): {"8888"},
     ("compose.webui.yml", "open-webui"): {"3000"},
@@ -171,3 +169,24 @@ def test_caddy_reaches_dify_web_by_container_name():
     caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
     assert "reverse_proxy dify-web:3000" in caddyfile
     assert ":3010" not in caddyfile
+
+
+# #474: both have a login, but an unclaimed one (n8n without an owner, open Langfuse sign-up)
+# belongs to whoever reaches it first, so the LAN goes through Caddy and Authentik only.
+@pytest.mark.parametrize("compose,name,mapping", [
+    ("compose.agentic.yml", "n8n", "127.0.0.1:5678:5678"),
+    ("compose.storage.yml", "langfuse", "127.0.0.1:3002:3000"),
+])
+def test_n8n_and_langfuse_publish_on_loopback_only(compose, name, mapping):
+    assert _published(compose)[name] == [mapping]
+
+
+def test_langfuse_sign_up_is_disabled_unless_docker_env_says_otherwise():
+    """#474: AUTH_DISABLE_SIGNUP is langfuse:2's own switch; the default must be closed."""
+    doc = yaml.safe_load((DOCKER / "compose.storage.yml").read_text(encoding="utf-8"))
+    env = [e for e in doc["services"]["langfuse"]["environment"] if e.startswith("AUTH_DISABLE_SIGNUP=")]
+    assert env == ["AUTH_DISABLE_SIGNUP=${LANGFUSE_AUTH_DISABLE_SIGNUP:-true}"]
+    example = (DOCKER / ".env.example").read_text(encoding="utf-8")
+    # documented, commented out: a copied .env.example must not open sign-up
+    assert "\n# LANGFUSE_AUTH_DISABLE_SIGNUP=true\n" in example
+    assert not [l for l in example.splitlines() if l.startswith("LANGFUSE_AUTH_DISABLE_SIGNUP=")]

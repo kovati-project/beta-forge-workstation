@@ -547,6 +547,9 @@ docker exec n8n npm run start
    # Check webhook URL is accessible
    curl -X POST http://localhost:5678/hook/my-webhook-id
 
+   # From another machine or an outside service it cannot work: port 5678 is loopback
+   # only and https://ai.local/n8n/webhook/... is behind Authentik (#474, see
+   # docs/runbooks/caddy-subpaths.md "n8n webhooks")
    # If external: verify DNS and firewall
    nslookup ai.local
    telnet ai.local 443

@@ -79,12 +79,14 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 read -r -d '' PORT_TABLE <<'EOF' || true
 # --- web UIs operators open in a browser -------------------------------------
+# Langfuse (3002) and n8n (5678) are loopback only since #474, so their lines are
+# commented out: the LAN reaches them through Caddy (port 443).
 ui      3000   tcp  mgmt  Open WebUI
 ui      3001   tcp  mgmt  Grafana
-ui      3002   tcp  mgmt  Langfuse
+# ui      3002   tcp  mgmt  Langfuse
 # ui      3003   tcp  mgmt  OpenHands
 # ui      3010   tcp  mgmt  Dify Web
-ui      5678   tcp  mgmt  n8n
+# ui      5678   tcp  mgmt  n8n
 # ui      7860   tcp  mgmt  Kohya_ss
 ui      8081   tcp  mgmt  Label Studio
 # ui      8188   tcp  mgmt  ComfyUI

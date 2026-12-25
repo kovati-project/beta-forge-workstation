@@ -375,6 +375,8 @@ check "real compose: vLLM Huihui 8004/8005 (FP8) and 8014/8015 (bf16) are covere
 check "real compose: every published port parses (no UNPARSED)" hasnt "$WORK/real.out" "UNPARSED"
 check "real compose: dify-api 5001 is loopback only (#329)" grep -Eq "ok +5001/tcp +dify-api .*loopback only" "$WORK/real.out"
 check "real compose: dify-web 3010 is loopback only (#369)" grep -Eq "ok +3010/tcp +dify-web .*loopback only" "$WORK/real.out"
+check "real compose: n8n 5678 is loopback only (#474)" grep -Eq "ok +5678/tcp +n8n .*loopback only" "$WORK/real.out"
+check "real compose: langfuse 3002 is loopback only (#474)" grep -Eq "ok +3002/tcp +langfuse .*loopback only" "$WORK/real.out"
 
 # -- 8. --apply must not lock out the operator's own SSH client (#449) ------------------
 echo "operator lockout guard"

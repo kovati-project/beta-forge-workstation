@@ -119,9 +119,11 @@ def test_n8n_path_and_caddy_strips():
     assert env["N8N_PATH"] == "/n8n/"
     assert env["N8N_EDITOR_BASE_URL"] == "https://ai.local/n8n/"
     assert "uri strip_prefix /n8n" in _route("/n8n")
-    # webhooks are called by outside systems, which cannot pass Authentik: they stay on the
-    # direct port instead of moving behind forward auth
-    assert not env["WEBHOOK_URL"].startswith("https://ai.local")
+    # #474: the port is loopback only, so the advertised webhook URL is the Caddy one. It is
+    # behind forward auth like the rest of /n8n/: nothing opens a webhook path without it
+    assert env["WEBHOOK_URL"] == "https://ai.local/n8n/"
+    assert "import authentik_forward_auth" in _route("/n8n")
+    assert not re.search(r"(?m)^\s*(handle|handle_path|@\w+ path)\s+/(n8n/)?(webhook|form)", CADDYFILE)
 
 
 def test_jupyter_base_url_and_caddy_keeps_the_prefix():

@@ -54,7 +54,7 @@ Starts n8n and all four MCP servers. Dify is not started (optional — see Step 
 
 ## Step 4 — Create n8n Owner Account
 
-Open `http://10.10.10.2:5678` in a browser.
+Open `https://ai.local/n8n/` in a browser (port 5678 is loopback only, #474).
 
 n8n requires an owner account on first launch. Create one — this is the admin account for all workflow management.
 
@@ -191,7 +191,7 @@ ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.agentic
 | n8n won't start | Check `docker logs n8n`; if encryption key changed on restart, volume may need reset: `docker volume rm n8n-data` (destroys all workflows/credentials) |
 | n8n can't reach Ollama | Verify Ollama is running: `docker ps \| grep ollama`; test `curl http://localhost:11434/v1/models` |
 | MCP server not responding | `docker logs mcp-filesystem` (or whichever); container may still be pulling the node image on first start |
-| Webhook URL wrong in n8n UI | Verify `WEBHOOK_URL=http://10.10.10.2:5678/` in compose file |
+| Webhook URL wrong in n8n UI | Verify `WEBHOOK_URL=https://ai.local/n8n/` in compose file |
 | MCP filesystem permission denied | `/data` is mounted read-only by default; write access requires adjusting the volume mount |
 | Dify fails to start | Ensure `dify-db` and `dify-redis` start before `dify-api`; check `docker logs dify-api` |
 | n8n credentials lost after restart | `N8N_ENCRYPTION_KEY` changed or missing — must be identical to the key used when credentials were created |
