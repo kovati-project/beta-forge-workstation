@@ -64,13 +64,16 @@ LINK = re.compile(r"\]\(\s*<?([^()\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 LINK_DEF = re.compile(r"^\s{0,3}\[[^\]^]+\]:\s+<?([^\s>]+)")
 WORD_BREAK = re.compile(r"[\s\"'=;|&()\[\]]+")
 # Ways to write "the repo checkout" in front of a path.
-CHECKOUT = re.compile(r"^(?:\./|\$\{?(?:PWD|REPO|REPO_ROOT)\}?/|\S*beta-workstation/)+")
+CHECKOUT = re.compile(r"^(?:\./|\$\{?(?:PWD|REPO|REPO_ROOT)(?::-[^}]*)?\}?/|"
+                      r"\S*(?:beta|ai|beta-forge)-workstation/)+")
 PLACEHOLDER = re.compile(
     r"<[^<>/]*>|\$\{[^}]*\}|\$\w+|\{[^{},]*\}|\.\.\.|…|"
     r"(?<![A-Z])(?:YYYYMMDD|HHMMSS|N{2,}|X{2,})(?![A-Z])")
-COMMAND_SUBSTITUTION = re.compile(r"\$\([^()]*\)")
+COMMAND_SUBSTITUTION = re.compile(r"\$\((?!pwd\))[^()]*\)")
+WINDOWS_PATH = re.compile(r"^(?:\.\\|(?:%s)\\)" % "|".join(re.escape(d[:-1]) for d in TOP_DIRS))
+ACTION = re.compile(r"^docker/[\w-]+@")  # a GitHub action, docker/build-push-action@v6
 BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
-SCRIPT_NAME = re.compile(r"^[\w.*<>${}-]+\.(?:sh|py|ps1)$")
+SCRIPT_NAME = re.compile(r"^(?:(?:lib|tests)/)?[\w.*<>${}-]+\.(?:sh|py|ps1)$")
 
 
 def repo_files(root: Path) -> set[str]:
@@ -124,7 +127,8 @@ def exists(ref: str, paths: set[str]) -> bool:
 
 def clean(word: str) -> str:
     """A word from code, without the checkout prefix, :line, #anchor and punctuation."""
-    if word.startswith(".\\"):  # PowerShell: .\scripts\x.ps1
+    word = word.replace("\\$", "$")  # an escaped variable
+    if WINDOWS_PATH.match(word):  # PowerShell: .\scripts\x.ps1
         word = word.replace("\\", "/")
     word = CHECKOUT.sub("", word.lstrip("<>`*").rstrip("`\\"))
     word = re.split(r"[:#]", word, maxsplit=1)[0]
@@ -136,7 +140,8 @@ def clean(word: str) -> str:
 
 def words(code: str) -> list[str]:
     """Split a line of code; $(date ...) inside a file name is a placeholder."""
-    return [clean(w) for w in WORD_BREAK.split(COMMAND_SUBSTITUTION.sub("*", code))]
+    code = COMMAND_SUBSTITUTION.sub("*", code).replace("$(pwd)/", "./")
+    return [clean(w) for w in WORD_BREAK.split(code) if not ACTION.match(w)]
 
 
 def parse(text: str):

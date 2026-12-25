@@ -47,14 +47,21 @@ class CheckDocRefs(unittest.TestCase):
                      "```bash\nbash scripts/gone.sh --now\n```",
                      "run `docker compose -f configs/gone.yml up`",
                      "see [it](gone.md)",
-                     "[it]: ../docs/gone.md"):
+                     "[it]: ../docs/gone.md",
+                     "`~/ai-workstation/scripts/gone.sh`",
+                     "`beta-forge-workstation/scripts/gone.sh`",
+                     "`${REPO_ROOT:-.}/scripts/gone.sh`",
+                     "`$(pwd)/configs/gone.yml`",
+                     "`scripts\\gone.ps1`"):
             with self.subTest(text):
                 self.one_problem(["docs/new.md:", "gone"], files={"docs/new.md": text})
 
     def test_accepted_forms(self):
         text = """
 `scripts/run.sh:12`, `./scripts/run.sh`, `$REPO/scripts/run.sh`, `configs/*.yml`,
-`scripts/deploy-phaseNN.sh`, `scripts/<name>.sh`, `configs/{a}.yml`, `docs/`,
+`scripts/deploy-phaseNN.sh`, `scripts/deploy-phase\\$p.sh`, `docker/build-push-action@v6`,
+`scripts\\run.sh`, `$(pwd)/configs/a.yml`, `beta-forge-workstation/scripts/run.sh`,
+`scripts/<name>.sh`, `configs/{a}.yml`, `docs/`,
 [relative](guide.md#part), [root](/configs/a.yml), [web](https://example.org/x.md),
 plain prose may say scripts/gone.sh, and `other/gone.sh` is no top-level directory.
 """
@@ -75,7 +82,7 @@ plain prose may say scripts/gone.sh, and `other/gone.sh` is no top-level directo
         self.one_problem(["not in any table", "new.py"], files=files)
 
     def test_readme_lists_a_gone_script(self):
-        for ref in ("old.sh", "../old.ps1", "scripts/old.sh"):
+        for ref in ("old.sh", "../old.ps1", "scripts/old.sh", "lib/old.sh", "tests/old.sh"):
             with self.subTest(ref):
                 readme = TREE["scripts/README.md"] + f"| `{ref}` | x |\n"
                 self.one_problem(["old."], files={"scripts/README.md": readme})

@@ -278,6 +278,16 @@ run validate-phase12.sh STUB_PS=whisper-watch
 check "phase 12: another name is not Whisper"       says 'Whisper container not running'
 run validate-phase12.sh STUB_PS=whisper
 check "phase 12: whisper is"                        says '✓ Whisper container running'
+
+# ── phase 12 without a working Whisper (#591) ────────────────────────────────
+echo "validate-phase12.sh: the round trip never ends the script"
+run validate-phase12.sh STUB_PS="piper piper-openai" STUB_DOWN=9099
+check "Whisper not running: the round trip is skipped" says 'Round trip skipped (Whisper is not running)'
+check "...and the summary is printed"               says 'Automated checks:'
+check "...and the manual checklist"                 says 'Manual verification checklist:'
+run validate-phase12.sh STUB_PS="piper piper-openai whisper" STUB_DOWN=9099
+check "Whisper running but not answering: a failure" says '✗ Round trip mismatch: no response'
+check "...and the summary is printed"               bash -c 'grep -Eq "^Automated checks: [0-9]+ passed, [1-9][0-9]* failed" <<<"$0"' "$OUT"
 for s in validate-phase13.sh security-hardening-audit.sh; do
     run "$s" STUB_PS="authentik-postgres authentik-redis authentik-worker"
     check "$s: postgres and redis alone are not the Authentik server" \
