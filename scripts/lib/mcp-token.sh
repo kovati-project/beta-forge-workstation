@@ -29,6 +29,8 @@ ensure_mcp_token() {
         env_file_unclosed_hint "$root/docker/.env" MCP_AUTH_TOKEN
         return 4
     fi
+    # an unfinished write of docker/.env: init-secrets.sh has said what to do
+    env_file_complete "$root/docker/.env" 2>/dev/null || return 1
     {
         echo "ERROR: MCP_AUTH_TOKEN is missing from $root/docker/.env and could not be added."
         echo "  The MCP servers (mcp-filesystem, mcp-fetch, mcp-browser, mcp-code-exec) refuse"
