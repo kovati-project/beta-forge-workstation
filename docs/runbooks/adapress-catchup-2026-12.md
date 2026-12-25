@@ -482,6 +482,7 @@ done
 docker ps -a --format '{{.Names}}' \
   | grep -xE 'whisper|langfuse|mcp-(filesystem|fetch|browser|code-exec)|openhands|dify-(api|worker|web|redis)'
 docker ps -aq --filter name=openhands-runtime- | xargs -r docker rm -f
+docker ps -aq --filter name=openhands-invariant-server | xargs -r docker rm -f
 ```
 
 Expect: the `grep` prints nothing. A leftover `whisper` would show as `MISMATCH` in

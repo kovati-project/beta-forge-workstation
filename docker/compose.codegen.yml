@@ -13,6 +13,8 @@ services:
   # (#217): they are bound to the Docker bridge gateway, 172.17.0.1.
   # Not 127.0.0.1: this container is on a bridge network and cannot reach the
   # host's loopback, so no sandbox would ever become ready.
+  # The one other container OpenHands 0.59 can start (the "invariant" security
+  # analyzer) publishes on every address with no setting for it, so it is disabled.
   openhands:
     image: ghcr.io/all-hands-ai/openhands:0.59
     container_name: openhands
@@ -35,6 +37,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       # settings, secrets and conversation history survive restarts
       - /data/openhands/state:/.openhands
+      # OpenHands' list of security analyzers, with "invariant" disabled (#217)
+      - ../configs/openhands/security-options.py:/app/openhands/security/options.py:ro
     environment:
       - SANDBOX_RUNTIME_CONTAINER_IMAGE=ghcr.io/all-hands-ai/runtime:0.59-nikolaik
       - SANDBOX_VOLUMES=/data/openhands/workspace:/workspace:rw
