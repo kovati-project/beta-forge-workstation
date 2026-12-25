@@ -490,14 +490,6 @@ export const stackImages = () => ({
 });
 
 export const authStatus = () => ({ running: true, port: 9100 });
-export const authUsers = () => ({
-  available: true, count: 2,
-  users: [
-    { id: '1', username: 'kasem', name: 'Kasem', email: 'kasem@example.org', last_login: '2026-11-29T08:00:00Z', is_active: true, role: 'admin', groups: ['authentik Admins'], type: 'internal' },
-    { id: '2', username: 'guest', name: 'Guest', email: 'guest@example.org', last_login: null, is_active: true, role: 'user', groups: [], type: 'internal' },
-  ],
-});
-export const authUsersNoToken = () => ({ available: false, reason: 'AUTHENTIK_TOKEN is not configured (set it under Settings)', users: [] });
 
 // ── admin (api/admin.py) ────────────────────────────────────────────────────
 
