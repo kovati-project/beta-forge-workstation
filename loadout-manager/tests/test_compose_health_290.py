@@ -64,6 +64,15 @@ def test_dependents_wait_for_healthy(compose, service, deps):
         assert svcs[dep].get("healthcheck"), dep
 
 
+def test_langfuse_healthcheck_can_pass_in_its_image():
+    # #31: the image has no curl, the server does not listen on loopback and
+    # /api/health is a 404, so the old probe left a working Langfuse unhealthy.
+    kind, probe = _services("compose.storage.yml")["langfuse"]["healthcheck"]["test"]
+    assert kind == "CMD-SHELL"  # a shell has to expand $HOSTNAME
+    assert probe.startswith("wget ")
+    assert "http://$$HOSTNAME:3000/api/public/health" in probe
+
+
 def test_authentik_redis_healthcheck_authenticates():
     redis = _services("compose.auth.yml")["redis"]
     # a bare `redis-cli ping` gets NOAUTH from a password-protected server
