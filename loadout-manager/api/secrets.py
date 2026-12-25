@@ -30,9 +30,9 @@ except ImportError:
 from . import compose_deps
 from . import errors
 from . import service_locks
-from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
-                      every_assignment, multiline_values, read_env, read_text, reference_line,
-                      restore, set_env_values)
+from .envfile import (EnvFileError, EnvPendingError, check_env_values, compose_environment,
+                      escape_line, every_assignment, multiline_values, read_env, read_text,
+                      reference_line, restore, set_env_values)
 from .filecache import FileCache
 
 logger = logging.getLogger(__name__)
@@ -658,7 +658,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
         check_env_values(ENV_FILE, [key])
     except EnvFileError as e:
         # 409 like a config or setup write refused for the same reason
-        raise RotationError(str(e), public=ROTATION_ENV_UNSAFE, status=409)
+        public = str(e) if isinstance(e, EnvPendingError) else ROTATION_ENV_UNSAFE
+        raise RotationError(str(e), public=public, status=409)
     # read_env() returns `${OTHER}` as written, compose expands it: rolling a role
     # back to that text would give it a password no service has.
     if spec["db_roles"] and (line := reference_line(ENV_FILE, key)):

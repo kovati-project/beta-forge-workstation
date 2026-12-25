@@ -11,7 +11,8 @@
 #   1. Stops all compose stacks, including the profiled GPU services (vLLM,
 #      Kohya, ComfyUI ...) and Caddy. The GPU loadout goes down with them.
 #   2. Copies docker/.env to docker/.env.bak-<timestamp>, then deletes it and
-#      configs/authentik/.env
+#      configs/authentik/.env. Copies left by an unfinished write of docker/.env
+#      (.env.bak-write-*) are renamed to .env.bak-<timestamp>-write-*
 #   3. Deletes the rendered configs/postgres/init.sql and configs/searxng/settings.yml
 #   4. Leaves /data/ volumes untouched (PostgreSQL data, MinIO objects, etc.)
 
@@ -32,6 +33,16 @@ err()  { echo -e "${RED}[✗]${NC} $*" >&2; }
 echo ""
 warn "This will stop ALL services (including the GPU loadout) and delete docker/.env."
 warn "Run init-secrets.sh again afterwards to generate fresh secrets."
+# Copies kept by a write of docker/.env that did not finish (env_file_write). Left under
+# that name, the next init-secrets.sh would offer to restore the old secrets from them.
+PENDING=()
+for f in docker/.env.bak-write-*; do
+    [[ -f "$f" ]] && PENDING+=("$f")
+done
+if (( ${#PENDING[@]} > 0 )); then
+    warn "A write of docker/.env did not finish. These copies of it will be renamed, not deleted:"
+    printf '      %s\n' "${PENDING[@]}"
+fi
 echo ""
 read -rp "Continue? [y/N] " CONFIRM
 [[ "${CONFIRM,,}" != "y" ]] && { echo "Aborted."; exit 0; }
@@ -72,11 +83,19 @@ echo ""
 # Only docker/.env, configs/authentik/.env, and the two rendered config files
 # need to be removed.
 
+# Renamed before docker/.env is removed: a copy may be the only complete version of it.
+STAMP=$(date +%Y%m%d-%H%M%S)
+for f in ${PENDING[@]+"${PENDING[@]}"}; do
+    kept="docker/.env.bak-$STAMP-write-${f##*.bak-write-}"
+    mv "$f" "$kept"
+    log "$f renamed to $kept (holds secrets - delete it once nothing needs it)"
+done
+
 echo "Removing docker/.env..."
 if [[ -f docker/.env ]]; then
     # Keep a copy: besides the generated secrets it holds keys no script can
     # regenerate (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, GHCR_TOKEN, VLLM_TAG ...).
-    ENV_BACKUP="docker/.env.bak-$(date +%Y%m%d-%H%M%S)"
+    ENV_BACKUP="docker/.env.bak-$STAMP"
     ( umask 077; cp -p docker/.env "$ENV_BACKUP" && chmod 600 "$ENV_BACKUP" )
     rm docker/.env
     log "docker/.env removed (copy kept at $ENV_BACKUP - delete it once nothing needs it)"
