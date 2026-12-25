@@ -82,7 +82,11 @@ def _commands_of(detail):
 START_REDIS = "docker compose --env-file docker/.env -f docker/compose.auth.yml start redis"
 REFUSED = "its consumers cannot work and a start or restart of them is refused"
 START_NOTE = f"; after that, start authentik-redis (`{START_REDIS}`): until it runs, {REFUSED}"
-NEEDED_NOTE = f"; authentik-redis has to be running: while it is stopped, {REFUSED}"
+UNPAUSE_REDIS = "docker compose --env-file docker/.env -f docker/compose.auth.yml unpause redis"
+NEEDED_NOTE = (f"; authentik-redis has to be running: while it is stopped, {REFUSED}; if it is "
+               f"still paused after that, unpause it with `{UNPAUSE_REDIS}`")
+PAUSED_NOTE = (f"; after that, unpause authentik-redis (`{UNPAUSE_REDIS}`) if it is still paused: "
+               f"until it runs, {REFUSED}")
 
 
 def _redis_keeps(api, password="ak-redis-older"):
@@ -196,8 +200,8 @@ def _unchecked(container, service, why="could not be checked"):
 
 def _unchecked_redis(why="could not be checked"):
     """A Redis that something deployed reads is wanted: created where it is missing."""
-    return (f"(authentik-redis {why}: run `{_up_d('redis')}` for it if it is running or has no "
-            f"container, `{_no_start('redis')}` if it is stopped)")
+    return (f"(authentik-redis {why}: run `{_up_d('redis')}` for it if it is running, paused or "
+            f"has no container, `{_no_start('redis')}` and then `{START_REDIS}` if it is stopped)")
 
 
 def _in_progress(container, service, action):
@@ -369,7 +373,7 @@ def test_the_hint_of_a_stopped_consumer_does_not_decide_about_a_busy_one(host, b
 
 
 @pytest.mark.parametrize("state,note", [
-    ("running", ""), ("exited", START_NOTE), ("created", START_NOTE), ("paused", NEEDED_NOTE),
+    ("running", ""), ("exited", START_NOTE), ("created", START_NOTE), ("paused", PAUSED_NOTE),
 ])
 def test_the_hint_of_a_stopped_consumer_says_to_start_its_redis(host, state, note):
     """held back for the password only, nothing else says the Redis is down."""
@@ -385,14 +389,14 @@ def test_the_hint_of_a_stopped_consumer_says_to_start_its_redis(host, state, not
 
 
 @pytest.mark.parametrize("state,note", [("running", ""), ("exited", START_NOTE),
-                                        ("paused", NEEDED_NOTE)])
+                                        ("paused", PAUSED_NOTE)])
 def test_the_hint_of_a_busy_consumer_says_to_start_its_redis(host, busy, state, note):
     _containers(host, redis=state, authentik="running", authentik_worker="running")
     _redis_keeps(host)
     busy("a restart", "authentik")
     detail = _held_busy(host, "AUTHENTIK_PG_PASSWORD", "authentik", "a restart")
     assert detail.endswith(f"`{note}") if note else detail.endswith(f"{_up_d('authentik-worker')}`")
-    assert (START_NOTE in detail, NEEDED_NOTE in detail) == (note == START_NOTE, note == NEEDED_NOTE)
+    assert (START_NOTE in detail, PAUSED_NOTE in detail) == (note == START_NOTE, note == PAUSED_NOTE)
 
 
 def test_the_hint_of_a_busy_redis_that_is_stopped_says_to_start_it(host, busy):

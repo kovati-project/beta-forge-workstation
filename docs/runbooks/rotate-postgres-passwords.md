@@ -23,8 +23,8 @@ the reason and the command to run once that is fixed. Until then it runs with th
 value. The commands go by what each container is at that moment: no `up` command starts a
 stopped service or creates one that has no container, and where that cannot be told (or
 the container is paused) both are given to choose from. A Redis that they need is the
-exception: without a container it is created and started, and one left stopped has to be
-started afterwards; the response gives the command. A consumer of a Redis that could not
+exception, as it has to run: the response gives the command that creates, starts or
+unpauses it, or the commands for each case where its state cannot be told. A consumer of a Redis that could not
 be recreated, or that still has another
 password than `docker/.env` (also from an earlier rotation), is held back too: recreate
 the Redis first, then the consumer, as the response says. Update stack, rollback,
