@@ -22,19 +22,13 @@ Given the workstation's role:
 
 Authentik is a self-hosted IdP providing SSO, MFA, OAuth2/OIDC, and LDAP. Replaces Caddy's basic auth with proper identity management.
 
+Use the repo's `docker/compose.auth.yml`. Do not download the upstream compose file over it.
+
+The secrets are in `docker/.env`, which `scripts/init-secrets.sh` writes. Then deploy:
+
 ```bash
-# Download Authentik docker-compose
-wget -O ~/ai-workstation/docker/compose.auth.yml \
-  https://goauthentik.io/docker-compose.yml
-
-# Generate secrets
-echo "PG_PASS=$(openssl rand -base64 36 | tr -d '\n')" > .env
-echo "AUTHENTIK_SECRET_KEY=$(openssl rand -base64 60 | tr -d '\n')" >> .env
-
-docker compose -f ~/ai-workstation/docker/compose.auth.yml \
-  --env-file .env up -d
-
-# Access at http://10.10.10.2:9000/if/flow/initial-setup/
+cd ~/share/src/beta-workstation && bash scripts/deploy-phase13.sh
+# Access at http://10.10.10.2:9080/if/flow/initial-setup/
 # Create admin account, then configure:
 ```
 
@@ -71,76 +65,25 @@ ai.local {
 
 ## Step 2 — Secrets Management
 
-Replace all hardcoded credentials in compose files with Docker secrets or a vault:
+The secrets are in `docker/.env` (mode `600`), which the compose files read. `scripts/init-secrets.sh` writes it on a fresh install; do not run that on an installed host to change one secret. To rotate, use Settings > Secrets in the UI ([rotate-postgres-passwords.md](../../docs/runbooks/rotate-postgres-passwords.md)).
 
-```bash
-# Option A: Docker secrets (simplest)
-echo "changeme-strong-password" | docker secret create minio_password -
-echo "change-this-secret" | docker secret create webui_secret_key -
-echo "change-this-random-key" | docker secret create n8n_encryption_key -
-
-# Reference in compose files:
-# environment:
-#   - MINIO_ROOT_PASSWORD_FILE=/run/secrets/minio_password
-# secrets:
-#   - minio_password
-
-# Option B: HashiCorp Vault (more complex, more powerful)
-docker run -d \
-  --name vault \
-  --cap-add=IPC_LOCK \
-  -p 8200:8200 \
-  -e 'VAULT_DEV_ROOT_TOKEN_ID=root-token' \
-  hashicorp/vault:latest
-
-# Access at http://10.10.10.2:8200
-# Store all service credentials, API keys, and tokens here
-# Applications retrieve secrets at runtime via Vault API
-```
+No Docker secrets or Vault are set up, and nothing reads them.
 
 ---
 
-## Step 3 — Network Segmentation
+## Step 3 — Networks
 
-> **Historical - do not run.** Checked 2026-12-25 against `main` at `df94175`: no compose file defines these tier networks. The stacks use `ai-workstation` (external, shared), `ai-loadout`, `ai-auth`, the internal `ai-auth-backend` and Dify's internal `dify-internal` / `dify-backend`; see the `networks:` blocks in `docker/compose.*.yml`.
+There are no networks to create by hand. The compose files and deploy scripts set them up:
 
-```bash
-# Create isolated Docker networks per service tier
-docker network create --driver bridge ai-inference    # inference services
-docker network create --driver bridge ai-training     # training services
-docker network create --driver bridge ai-storage      # storage services
-docker network create --driver bridge ai-monitoring   # metrics services
-docker network create --driver bridge ai-agents       # agentic services
+| Network | Created by | Used by |
+| ------- | ---------- | ------- |
+| `ai-workstation` | the deploy scripts, when missing | the service stacks |
+| `ai-loadout` | `docker/compose.loadout.yml` | Loadout Manager, Caddy |
+| `ai-auth` | `docker/compose.auth.yml` | Authentik server and worker, Caddy |
+| `ai-auth-backend` (internal) | `docker/compose.auth.yml` | Authentik and its Postgres and Redis |
+| `dify-internal`, `dify-backend` (internal) | `docker/compose.agentic.yml` | Dify |
 
-# Rule: services only on networks they need
-# e.g., Label Studio only on ai-training
-#       Grafana on ai-monitoring (read access to other nets)
-#       Open WebUI on ai-inference + ai-storage (needs both)
-```
-
-Update compose files to assign networks:
-
-```yaml
-services:
-  open-webui:
-    networks:
-      - ai-inference
-      - ai-storage
-  
-  ollama:
-    networks:
-      - ai-inference
-
-  qdrant:
-    networks:
-      - ai-storage
-
-networks:
-  ai-inference:
-    external: true
-  ai-storage:
-    external: true
-```
+Segmentation per service tier is not in place: the service stacks share `ai-workstation` (#68).
 
 ---
 
@@ -220,9 +163,7 @@ ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
 #   - Enable only HTTPS for web UI (disable HTTP)
 #   - Restrict IPMI LAN access to management VLAN IP range
 
-# Set BMC to log all authentication events
-ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
-  sel clear    # start fresh
+# Do not clear the event log (`ipmitool ... sel clear`): that erases the audit history.
 ```
 
 **Network isolation for BMC:**
@@ -254,19 +195,9 @@ SMB, NFS, ...): `ufw allow` those before `--apply`.
 
 ## Step 7 — Audit Logging
 
-```bash
-# Enable Docker daemon logging
-sudo tee -a /etc/docker/daemon.json <<EOF
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "100m",
-    "max-file": "5",
-    "labels": "service,version"
-  }
-}
-EOF
+Docker log rotation is set up by phase 02: `scripts/deploy-phase02.sh` writes `/etc/docker/daemon.json` with the `json-file` driver, `max-size` 100m and `max-file` 3 (it leaves a file that already sets `default-runtime` as it is). Do not append to that file by hand: a second JSON object makes it invalid, and Docker then fails on its next restart.
 
+```bash
 # Enable auditd for system-level events
 sudo apt install -y auditd
 sudo auditctl -w /var/run/docker.sock -p rwa -k docker_socket

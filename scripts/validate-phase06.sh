@@ -21,16 +21,29 @@ check() {
 PROFILES_FILE="$(dirname "${BASH_SOURCE[0]}")/../loadout-manager/profiles.yaml"
 
 # Is every profile this checkout ships in GET /loadouts? Custom ones may come on top.
+# On failure PROFILES_DIFF says why (check() discards the output).
+PROFILES_DIFF=""
 shipped_profiles_listed() {
-    local shipped listed name
+    local shipped listed name missing="" extra=""
     # the two-space keys under `profiles:`
+    PROFILES_DIFF="no profiles could be read from $PROFILES_FILE"
     shipped=$(awk '/^[^[:space:]#]/ { inp = /^profiles:/ }
         inp && /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { sub(/:.*/, ""); print $1 }' "$PROFILES_FILE") || return 1
     [[ -n "$shipped" ]] || return 1
+    PROFILES_DIFF="the profile list could not be read from GET /loadouts"
     listed=$(curl -sf http://localhost:8800/loadouts | jq -r 'keys[]') || return 1
     for name in $shipped; do
-        grep -Fxq -- "$name" <<< "$listed" || return 1
+        grep -Fxq -- "$name" <<< "$listed" || missing+=" $name"
     done
+    [[ -n "$missing" ]] || return 0
+    for name in $listed; do
+        grep -Fxq -- "$name" <<< "$shipped" || extra+=" $name"
+    done
+    PROFILES_DIFF="missing from GET /loadouts:$missing"
+    if [[ -n "$extra" ]]; then
+        PROFILES_DIFF+=$'\n'"    listed but not in profiles.yaml (custom, or another checkout):$extra"
+    fi
+    return 1
 }
 
 echo "=== Phase 06 Validation ==="
@@ -48,7 +61,11 @@ check "Web UI loads" "output_has 'id=\"root\"' curl -sf http://localhost:8800/"
 
 # Profiles validation
 echo ""
+FAIL_BEFORE=$FAIL
 check "Every profile in profiles.yaml is listed" "shipped_profiles_listed"
+if (( FAIL > FAIL_BEFORE )); then
+    printf '    %s\n' "$PROFILES_DIFF"
+fi
 check "inference-4gpu profile exists" "curl -sf http://localhost:8800/loadouts | jq -e '.\"inference-4gpu\"' > /dev/null"
 check "training-lora-text profile exists" "curl -sf http://localhost:8800/loadouts | jq -e '.\"training-lora-text\"' > /dev/null"
 

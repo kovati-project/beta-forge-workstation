@@ -703,7 +703,8 @@ _MODULE_LAUNCHERS = {
     "asyncio": frozenset({"run", "create_subprocess_exec", "create_subprocess_shell"}),
 }
 # take a callable (or a name), so a launcher can be run without being called here
-_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer"})
+_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer",
+                       "add_task", "map", "call_soon"})
 # `build` runs containers on these: docker's client.images.build() and client.api.build()
 _BUILDERS = frozenset({"images", "api"})
 # a request posted to the docker API by hand, where the path is written out
@@ -751,8 +752,8 @@ def _launch_sites(source: str):
     A reference counts as much as a call, so a callable handed to to_thread,
     run_in_executor, partial, submit or Thread(target=) is seen. Known gaps:
 
-    - a method whose name is built at run time, unless it is used or handed on
-      where the getattr is;
+    - a method whose name is built at run time, unless what getattr returns is
+      called there, or is itself an argument of a call named in _INDIRECT;
     - exec/eval, __import__ and importlib;
     - a module aliased other than by `import as` or `name = module` (through a
       container, an attribute, a parameter or tuple unpacking);
@@ -910,6 +911,9 @@ def test_only_the_gated_runner_uses_the_switchs_process_runner():
     "threading.Timer(1, getattr(c, a))",
     "pool.submit(getattr(c, a))",
     "asyncio.to_thread(func=getattr(c, a))",
+    "background_tasks.add_task(getattr(c, a))",
+    "pool.map(getattr(c, a), names)",
+    "loop.call_soon(getattr(c, a))",
     "import subprocess\nsp = subprocess\nsp.run(['docker'])",
     "import subprocess\nsp = subprocess\nsp.check_output(['docker'])",
     "import os\no: object = os\np = o\np.system('docker')",

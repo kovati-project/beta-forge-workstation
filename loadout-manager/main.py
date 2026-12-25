@@ -1789,6 +1789,8 @@ def loadout_catalog():
 @app.post("/loadouts", status_code=201)
 def create_loadout(body: Dict):
     name = body.get("name")
+    if not isinstance(name, str):
+        name = None     # a list or object is unhashable; refuse it as a bad name (422)
     spec = {k: v for k, v in body.items() if k != "name"}
     return _write_loadout("create", name, spec, actor="user")
 

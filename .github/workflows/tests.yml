@@ -105,6 +105,9 @@ jobs:
       # #217: the security audit fails on OpenHands sandboxes (stopped ones too)
       # that publish on every address; docker is a stub.
       - run: bash scripts/tests/test-audit-openhands-ports.sh
+      # The audit's hardcoded-secret check skips docker/.env, its copies and the rendered
+      # configs, finds a literal one and prints no value; docker is a stub.
+      - run: bash scripts/tests/test-audit-hardcoded-secrets.sh
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
       # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh
@@ -141,6 +144,8 @@ jobs:
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
+      # Each phase script creates the external ai-workstation network when missing; docker is a stub.
+      - run: bash scripts/tests/test-phase-network.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

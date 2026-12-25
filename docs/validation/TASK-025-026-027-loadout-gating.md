@@ -35,25 +35,57 @@ Line numbers are `loadout-manager/main.py` at `ac67cdd` unless another file is n
 
 Notes on the open and changed items:
 
-- **GPU overlap.** The backend accepts a switch between these pairs and the UI does not grey
-  them. A switch tears everything down first, so they do not run together. Custom loadouts get
+- **GPU overlap.** The backend accepts a switch between these pairs, and the UI neither dims
+  the card nor disables its Activate button for them. A switch tears everything down first, so they do not run together. Custom loadouts get
   overlap incompatibility added automatically (`api/custom_loadouts.py`); built-ins do not.
   The third pair in the original row (`inference-small`/`image-studio`) is gone with that
   profile. `vllm-embed` on GPU1 is still outside `inference-pair-a.exclusive_gpus`, but the
   VRAM gate now counts it (`_check_vram`, `shared`).
-- **GiB labels.** No effect on the gate: the YAML figures are whole-card numbers (48 = two
-  24 GiB cards), so both sides of the comparison are effectively GiB, and on vLLM GPUs the
-  requirement is utilization x the card's total. Only the labels are imprecise.
+- **GiB labels.** No effect on the gate. It compares NVML figures, which are GiB, with numbers
+  it treats as GiB too. On a GPU whose services are all vLLM (whisper aside) it asks for
+  `--gpu-memory-utilization` x that GPU's total memory, plus whisper's fixed share there. That
+  needs a readable number: with a `${VAR}` value or an unreadable compose file
+  (`_vllm_gpu_fractions`), the GPU is treated like the others. On the other `exclusive_gpus` it
+  asks for an even share of `vram_required_gb`, less the driver
+  reserve (`_gpu_needs`). Only the `_gb` names are imprecise.
 - **What changed since the 2026-11-14 fix section at the end.** A switch that fails after
   teardown (VRAM refusal or failed `up`) now starts the previous profile again (#341), so the
   "trade-off" and "`active_profile` is `null`" wording there applies only when there was
   nothing to roll back to or the rollback also failed. `/stop` no longer returns 502 on a
   failed teardown: since #341 it runs in the background (`main.py` 1671-1680), answers 200
   `{"status": "stopping"}`, and reports the failure in `last_error` (`do_stop` 1646).
+- **When the previous profile is not started again** (`do_switch`, `_roll_back`):
+  - The switch is refused before teardown (profile cannot be loaded or planned, a `docker/.env`
+    write is unfinished, or the disabled services cannot be verified): nothing was stopped.
+  - Teardown partly fails: the new profile is not started, and the previous one stays recorded
+    as active, although some of it may be stopped.
+  - The new profile's `up` fails and so does the cleanup `down`: the new profile is recorded as
+    active, and nothing is started on top of it.
+  - Nothing was running before the switch (no active profile, or one with no services, such as
+    `idle`).
+  - The previous profile is no longer defined.
+  - A `docker/.env` write is unfinished by the time of the rollback.
+  - An unexpected error outside the handled start failures: no rollback, and the state records
+    nothing as running.
+  - The Loadout Manager restarts or dies mid-switch: nothing is rolled back. Once teardown is
+    done the saved state records nothing running (before that, still the previous profile). At
+    start it may adopt a loadout whose services are running (`reconcile_state`).
+
+  A rollback that is attempted can itself fail; `last_error` then says so. It leaves out the
+  services in `DISABLED_SERVICES` as read when the switch began; if that read failed, it leaves
+  out every optional service.
 - **Profiles.** `inference-small` no longer exists (vLLM migration, on main since #106). There
   are 13 built-in profiles now, not 11: see `loadout-manager/profiles.yaml`.
-- **UI.** The disable logic is `ui/src/components/ProfileGrid.jsx` 136-141 and is symmetric,
-  like the backend.
+- **UI.** `ui/src/components/ProfileGrid.jsx` 136-141 decides incompatibility, symmetrically,
+  like the backend. `ProfileCard.jsx` then dims the card, adds a lock badge and hover text,
+  and disables its **Activate** button (also disabled on the active loadout and during a
+  switch). Incompatibility does not disable a custom loadout's Edit and Delete buttons. The
+  card's VRAM line with its check or cross (`VramCheck`) disables nothing: it sums free memory
+  over the loadout's GPUs, not per GPU, so it can disagree with the backend's answer.
+- **Coverage of #75** (the deploy issue). This page covers only the code side of one host item
+  there: "profile switching end to end, including the 96 GB profiles and the 0.5 GiB/GPU
+  reserve (#88)" (comment of 2026-11-15). That test is not done here. Nothing else in #75
+  (the deploy itself, password rotation, UFW, API authentication, backup timer) is covered.
 - **Teardown today** is `docker compose --profile '*' down --remove-orphans` for each of the
   three files in `MANAGED_COMPOSE_FILES`; starting is one `up -d` per compose file, after a
   best-effort `pull` while the old profile is still running.

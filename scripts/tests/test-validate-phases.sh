@@ -78,6 +78,9 @@ healthy() { # restore every answer and file to the healthy state
     echo '{"data":{"activeTargets":[{"labels":{"job":"node"},"health":"up"}],"droppedTargets":[]}}' > "$WWW/targets"
     cp "$ROOT/loadout-manager/profiles.yaml" "$REPO/loadout-manager/"
     echo '{"data":{"groups":[{"rules":[{},{}]},{"rules":[{}]}]}}' > "$WWW/rules"
+    # loadout-manager's /metrics with no active loadout
+    echo 'loadout_switching 0' > "$WWW/metrics"
+    rm -f "$WWW/targets.later"
     printf '%s\n' '"Env": ["WEBUI_SECRET_KEY=not-a-real-secret",' '"ENABLE_SIGNUP=false"],' > "$WWW/inspect.open-webui"
     echo 0 > "$WWW/gpus.comfyui"
     rm -rf "$REPO/configs/searxng/settings.yml"
@@ -137,17 +140,27 @@ for a in "$@"; do [[ "$a" == http* ]] && url=$a; done
 echo "curl $url" >> "$LOG"
 port=${url#*://*:}; port=${port%%/*}
 [[ " ${STUB_DOWN:-} " == *" $port "* ]] && exit 7
+# STUB_SLOW_CADVISOR=n: cAdvisor refuses its first n probes
+if [[ -n "${STUB_SLOW_CADVISOR:-}" && "$port" == 8989 ]]; then
+  (( $(grep -c ':8989/' "$LOG") > STUB_SLOW_CADVISOR )) || exit 7
+fi
 case "$url" in
+  *:8800/metrics)  cat "$WWW/metrics" ;;
   *:8800/loadouts) cat "$WWW/loadouts" ;;
   *:8800/status)   cat "$WWW/status" ;;
   *:8800/)         cat "$WWW/ui" ;;
   *:8003/v1/models)  cat "$WWW/embed" ;;
-  *:9091/api/v1/targets) cat "$WWW/targets" ;;
+  # targets.later, when there, is what Prometheus says after its next scrape
+  *:9091/api/v1/targets)
+    cat "$WWW/targets"
+    [[ ! -f "$WWW/targets.later" ]] || cp "$WWW/targets.later" "$WWW/targets" ;;
   *:9091/api/v1/rules)   cat "$WWW/rules" ;;
 esac
 exit 0
 STUBEOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/pg_isready"
+# the waits count their sleeps, so they still end
+printf '#!/usr/bin/env bash\necho "sleep $*" >> "$LOG"\n' > "$STUB/sleep"
 chmod +x "$STUB"/*
 export LOG WWW
 unset WORKSTATION_HOST
@@ -166,7 +179,7 @@ min_path() { # min_path <name> <command...>: prints the directory
     local dir="$WORK/min-$1" c
     shift
     mkdir -p "$dir"
-    for c in bash env timeout dirname printenv cat ls grep sed awk tr head "$@"; do
+    for c in bash env timeout dirname printenv cat ls grep sed awk tr head sleep cut paste "$@"; do
         if [[ -x "$STUB/$c" ]]; then ln -sf "$STUB/$c" "$dir/$c"; else ln -sf "$(command -v "$c")" "$dir/$c"; fi
     done
     echo "$dir"
@@ -314,6 +327,14 @@ check "...and only that"                                  rc_is 1
 jq 'del(.idle)' "$WWW/loadouts.pristine" > "$WWW/loadouts"
 run 06 STUB_PS="$UP06"
 check "one shipped profile missing: fails"                says '✗ Every profile in profiles.yaml is listed'
+check "one shipped profile missing: named"                says 'missing from GET /loadouts: idle'
+check "...with nothing extra to list"                     lacks 'listed but not in profiles.yaml'
+jq 'del(.idle) | del(."dual-stack") + {"my-custom": {}}' "$WWW/loadouts.pristine" > "$WWW/loadouts"
+run 06 STUB_PS="$UP06"
+check "two missing: both named"                           says 'missing from GET /loadouts: dual-stack idle'
+check "...and the one not in the checkout"                says 'listed but not in profiles.yaml (custom, or another checkout): my-custom'
+run 06 STUB_PS="$UP06" STUB_DOWN=8800
+check "API down: says the list could not be read"         says 'could not be read from GET /loadouts'
 healthy; printf '\n  new-in-checkout:  # not served\n    services: []\n' >> "$REPO/loadout-manager/profiles.yaml"
 RUN_DIR="$WORK/elsewhere" run 06 STUB_PS="$UP06"
 check "a profile the checkout adds, from elsewhere: fails" says '✗ Every profile in profiles.yaml is listed'
@@ -377,9 +398,24 @@ for p in 9091:'Prometheus not responding' 3001:'Grafana not responding' \
 done
 run 10 STUB_DOWN=9091
 check "Prometheus down: the summary still prints"         says 'issue(s)'
-run 10 STUB_DOWN=8989
-check "cAdvisor down: a warning only"                     says '⊘ cAdvisor not responding'
+run 10 STUB_DOWN=8989 PHASE10_TIMEOUT=20
+check "cAdvisor down: a warning only"                     says '⊘ cAdvisor not responding on :8989 after 20s'
 check "cAdvisor down: exits 0"                            rc_is 0
+check "cAdvisor down: it was retried"                     log_has '^sleep 5'
+run 10 STUB_SLOW_CADVISOR=3
+check "cAdvisor slow to start: waited for"                says '✓ cAdvisor API responding'
+check "cAdvisor slow to start: exits 0"                   rc_is 0
+CAD_DOWN='{"data":{"activeTargets":[{"labels":{"job":"docker-containers"},"health":"down"}],"droppedTargets":[]}}'
+echo "$CAD_DOWN" > "$WWW/targets"
+sed 's/"down"/"up"/' <<<"$CAD_DOWN" > "$WWW/targets.later"
+run 10
+check "cAdvisor up, its target not scraped since: waited" says 'docker-containers: up'
+check "...and passes"                                     rc_is 0
+healthy; echo "$CAD_DOWN" > "$WWW/targets"
+run 10
+check "cAdvisor target stays down: fails"                 says '✗ Prometheus targets down: docker-containers'
+check "...after a bounded wait"                           test "$(grep -c 'api/v1/targets' "$LOG")" -eq 7
+healthy
 run 10 STUB_RUN_RC=1
 check "promtool unavailable: a warning only"              says '⊘ Prometheus config validation skipped'
 check "promtool unavailable: exits 0"                     rc_is 0
@@ -432,6 +468,75 @@ targets node:up vllm-4gpu:down:gated
 run 10
 check "an inactive loadout's target down: still passes"   rc_is 0
 check "...and is listed"                                  says 'vllm-4gpu: down'
+check "...and said to be outside the loadout"             says 'not in the active loadout (expected): vllm-4gpu'
+expected() { # expected <service>...: /metrics of a manager running these
+    local s
+    echo 'loadout_switching 0'
+    for s in "$@"; do echo "loadout_service_expected{profile=\"inference-4gpu\",service=\"$s\"} 1"; done
+}
+targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
+expected vllm-4gpu vllm-embed > "$WWW/metrics"
+run 10
+check "a target the active loadout runs is down: fails"   says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+check "...not READY"                                      lacks 'Phase 10 READY'
+check "...exits 1"                                        rc_is 1
+check "...the other one is only noted"                    says 'not in the active loadout (expected): vllm-pair-a'
+check "no such container: says to run it again"           says 'then run this again'
+# inspect.<container> is what `docker inspect` says: "<restarts> <status> <health>"
+echo '0 running starting' > "$WWW/inspect.vllm-4gpu"
+run 10
+check "still loading: a warning"                          says '⊘ Gated targets of the active loadout still loading: vllm-4gpu (run this again)'
+check "still loading: exits 0"                            rc_is 0
+check "still loading: the service's container is asked"   log_has 'docker inspect --type container .* vllm-4gpu$'
+check "...and not the one outside the loadout"            log_lacks 'docker inspect .* vllm-pair-a$'
+for state in '0 running unhealthy' '0 exited unhealthy' '0 exited starting' '0 restarting starting' '0 running '; do
+    echo "$state" > "$WWW/inspect.vllm-4gpu"
+    run 10
+    check "container '$state': fails"                     says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+    check "container '$state': exits 1"                   rc_is 1
+done
+for state in '7 running starting' '7 restarting starting'; do
+    echo "$state" > "$WWW/inspect.vllm-4gpu"
+    run 10
+    check "crash loop '$state': fails"                    says '✗ vllm-4gpu keeps restarting (7 restarts) — check docker logs vllm-4gpu'
+    check "crash loop '$state': not called loading"       lacks 'still loading'
+    check "crash loop '$state': exits 1"                  rc_is 1
+done
+# healthy but down: one scrape interval, then one more look
+echo '0 running healthy' > "$WWW/inspect.vllm-4gpu"
+run 10 PHASE10_SCRAPE_WAIT=0
+check "healthy, still down after a scrape: fails"         says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+check "...exits 1"                                        rc_is 1
+check "...looked twice, no more"                          test "$(grep -c 'api/v1/targets' "$LOG")" -eq 2
+check "...with the wait overridden"                       log_has '^sleep 0$'
+run 10
+check "the wait is prometheus.yml's scrape_interval"      log_has '^sleep 15$'
+targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
+sed 's/"health":"down"/"health":"up"/g' "$WWW/targets" > "$WWW/targets.later"
+run 10 PHASE10_SCRAPE_WAIT=0
+check "healthy, up after the next scrape: passes"         rc_is 0
+check "...and says so"                                    says 'vllm-4gpu: up after the next scrape'
+rm "$WWW/targets.later" "$WWW/inspect.vllm-4gpu"
+targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
+run 10
+check "container missing: fails"                          says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+check "container missing: exits 1"                        rc_is 1
+targets node:up vllm-4gpu:up:gated vllm-pair-a:down:gated
+run 10
+check "the loadout's targets up: passes"                  rc_is 0
+targets node:up vllm-4gpu:unknown:gated
+run 10
+check "the loadout's target not scraped yet: a warning"   says 'active loadout not scraped yet: vllm-4gpu'
+check "...exits 0"                                        rc_is 0
+targets node:up vllm-4gpu:down:gated
+echo 'loadout_switching 1' > "$WWW/metrics"
+run 10
+check "mid-switch: a warning that says so"                says 'a loadout switch is in progress'
+check "mid-switch: exits 0"                               rc_is 0
+run 10 STUB_DOWN=8800
+check "no loadout-manager: says it cannot tell"           says 'Gated targets not up: vllm-4gpu (loadout-manager did not answer'
+check "no loadout-manager: exits 0"                       rc_is 0
+healthy
 targets node:unknown
 run 10
 check "a target not scraped yet: a warning"               says '⊘ Prometheus targets not scraped yet: node'

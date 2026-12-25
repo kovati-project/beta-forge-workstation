@@ -76,7 +76,8 @@ expected outputs below. To take a newer commit, read its upgrade notes first.
 
 ## Window
 
-Plan **1.5 to 2 hours**. The nightly backup runs at about 03:30 UTC, so do not
+Plan **1.5 to 2 hours**. The nightly backup starts between 03:30 and about 03:40 in the
+host's time zone (03:30 plus up to 10 minutes of random delay; read it as UTC here), so do not
 start between 02:00 and 04:00 UTC. Web apps restart several times. vLLM keeps
 serving until step 16.
 
