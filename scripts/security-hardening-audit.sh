@@ -273,26 +273,18 @@ else
         # A missing one is already reported above.
         if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
     done
-    DIFY_FOUND=()
-    DIFY_ABSENT=()
-    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
-        if ! names=$(dify_network_names "$key"); then
-            check_warn "Network '$key' not checked: cannot query docker"
-        elif [ -z "$names" ]; then
-            DIFY_ABSENT+=("$key")
-        else
-            DIFY_FOUND+=("$key")
-            while IFS= read -r net; do ISOLATED+=("$net"); done <<< "$names"
-        fi
+    find_dify_networks
+    for key in "${DIFY_UNKNOWN[@]}"; do
+        check_warn "Network '$key' not checked: cannot query docker"
     done
-    # Neither network: no Dify. One without the other: Dify is only partly there.
-    for key in "${DIFY_ABSENT[@]}"; do
+    for key in "${DIFY_MISSING[@]}"; do
         if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
             echo "Network '$key' not present (Dify not deployed): not checked"
         else
             check_warn "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
         fi
     done
+    ISOLATED+=("${DIFY_FOUND[@]}")
     for net in "${ISOLATED[@]}"; do
         case $(network_internal "$net") in
             true)  check_pass "Network '$net' is internal" ;;
