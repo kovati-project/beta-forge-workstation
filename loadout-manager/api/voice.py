@@ -99,12 +99,17 @@ async def get_voice_status():
         results["whisper"] = "unavailable"
         results["whisper_reason"] = unavailable
 
+    # /health stays 200 after a failed model load, which the watch sees (#403)
+    broken = None if unavailable else fault("load") or fault("memory")
+    if broken:
+        results["whisper"] = f"error: {broken}"
+
     async with httpx.AsyncClient(timeout=3.0) as client:
         # /health is local to the server; /v1/models queries the Hugging Face
         # Hub in faster-whisper-server and can exceed the 3s timeout.
         # piper-openai's /health is 200 only when the Wyoming port answers.
         for name, url in (("whisper", WHISPER_URL), ("piper", PIPER_URL)):
-            if name == "whisper" and unavailable:
+            if name == "whisper" and (unavailable or broken):
                 continue
             try:
                 resp = await client.get(f"{url}/health")
@@ -254,8 +259,9 @@ async def list_models():
 #      loaded model keeps failing the probe may keep it resident until it recovers.
 #   3. Real /voice/transcribe outcomes count as probes: a success proves health
 #      and a CUDA/model-load failure marks degraded, with nothing loaded by us.
-#   4. Model not loaded and no recent outcome: healthy-idle. Whisper loads on
-#      demand, so there is nothing to verify without loading it.
+#   4. Model not loaded and no recent outcome: healthy-idle, unless the watch
+#      (api/whisper_watch.py, #403) has seen a failed load: a transcription of
+#      silence after each container start, and GPU memory held with no model.
 #
 # The check runs as one shared background task. Callers wait at most
 # BLOCK_BUDGET_SECONDS for it and otherwise get the last known result, so the
@@ -275,6 +281,10 @@ PENDING = (None, "whisper probe pending")
 _probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
 _transcription: dict = {"at": 0.0, "result": None, "ttl": 0.0}  # last transcription outcome
 _inflight: dict = {"task": None, "loop": None}
+# Found by api/whisper_watch.py while no model is loaded; unlike a transcription
+# outcome these do not expire. "load": the load probe failed. "memory": GPU
+# memory is held with no model. Cleared by a successful transcription.
+_fault: dict = {"load": None, "memory": None}
 
 # A failed real transcription only counts against whisper when it looks like a
 # GPU/model fault; bad audio from a user must not mark the service degraded.
@@ -299,10 +309,46 @@ def record_transcription(ok: bool, detail: str = "") -> None:
     """Feed a real /voice/transcribe outcome to the probe (see 3. above)."""
     if not ok and not _FAULT_RE.search(detail):
         return
-    if not ok:
+    if ok:
+        clear_faults()
+    else:
         logger.error("whisper transcription fault: %s", detail)
     _transcription.update(at=_now(), result=(ok, "" if ok else "transcription failed (GPU or model fault)"),
                           ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
+
+
+def fault(kind: str) -> Optional[str]:
+    return _fault[kind]
+
+
+def set_fault(kind: str, detail: Optional[str]) -> None:
+    if _fault[kind] != detail:
+        if detail:
+            logger.error("whisper is degraded: %s", detail)
+        _fault[kind] = detail
+        _probe_cache["result"] = None  # the cached verdict is out of date
+
+
+def clear_faults() -> None:
+    set_fault("load", None)
+    set_fault("memory", None)
+
+
+async def load_probe(timeout: float) -> Optional[bool]:
+    """Transcribe silence, which makes whisper load its model, and record the
+    outcome. None when undecided (the load did not finish within `timeout`)."""
+    async with httpx.AsyncClient() as client:
+        ok, detail = await _transcribe_probe(client, timeout)
+    if ok is None:
+        return None
+    _transcription.update(at=_now(), result=(ok, detail),
+                          ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
+    _probe_cache["result"] = None
+    if ok:
+        clear_faults()
+    else:
+        set_fault("load", f"the model failed to load ({detail})")
+    return ok
 
 
 def _fresh(entry: dict, ttl: float, now: float) -> bool:
@@ -329,14 +375,16 @@ async def _models_loaded(client: httpx.AsyncClient):
         return False, (None, "whisper /api/ps returned invalid JSON")
 
 
-async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], str]:
+async def _transcribe_probe(client: httpx.AsyncClient,
+                            timeout: float = None) -> Tuple[Optional[bool], str]:
     # Silence must be a 200: in faster-whisper-server v0.5.0 (src/.../routers/stt.py)
     # empty audio yields no segments and a 200 {"text": ""}, with vad_filter off by
     # default, so any non-200 here is a real fault.
     files = {"file": ("probe.wav", _silent_wav(), "audio/wav")}
     try:
         resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
-                                 data={"model": WHISPER_MODEL_ALIAS}, timeout=PROBE_TIMEOUT_SECONDS)
+                                 data={"model": WHISPER_MODEL_ALIAS},
+                                 timeout=timeout or PROBE_TIMEOUT_SECONDS)
     except httpx.TimeoutException:
         return None, "transcription probe timed out"
     except httpx.HTTPError as e:
@@ -354,6 +402,9 @@ async def _check() -> Tuple[Optional[bool], str]:
         if verdict is not None:
             return verdict
         now = _now()
+        broken = None if loaded else fault("load") or fault("memory")
+        if broken:  # seen after any outcome still cached
+            return False, broken
         if _fresh(_transcription, _transcription["ttl"], now):
             return _transcription["result"]
         if not loaded:
@@ -361,6 +412,8 @@ async def _check() -> Tuple[Optional[bool], str]:
         result = await _transcribe_probe(client)
         _transcription.update(at=_now(), result=result,
                               ttl=PROBE_TTL_SECONDS if result[0] else PROBE_RETRY_SECONDS)
+        if result[0]:
+            clear_faults()
         return result
 
 

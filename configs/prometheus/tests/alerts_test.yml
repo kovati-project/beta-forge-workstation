@@ -747,3 +747,35 @@ tests:
       - eval_time: 15m
         alertname: HighScrapeFail
         exp_alerts: []
+
+  - name: loadout_service_degraded_fires
+    interval: 1m
+    input_series:
+      - series: 'loadout_service_degraded{instance="loadout-manager:8800", job="loadout-manager", service="whisper"}'
+        values: '0+0x2 1+0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoadoutServiceDegraded
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoadoutServiceDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: inference
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+              service: whisper
+            exp_annotations:
+              summary: "whisper is up but not working"
+              description: "whisper has been degraded for 5 minutes (failed model load, or GPU memory held with no model). See its status on the Dashboard and docker logs whisper."
+
+  - name: loadout_service_degraded_quiet_when_healthy
+    interval: 1m
+    input_series:
+      - series: 'loadout_service_degraded{instance="loadout-manager:8800", job="loadout-manager", service="whisper"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoadoutServiceDegraded
+        exp_alerts: []

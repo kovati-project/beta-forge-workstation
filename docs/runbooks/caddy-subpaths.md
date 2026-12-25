@@ -72,7 +72,8 @@ future Dify release adds a keyless `/v1` route, it becomes reachable by anyone w
 `Bearer` header. The
 exempt route also deletes any client-supplied `X-Authentik-*` headers before proxying.
 Everything else stays behind Authentik: `/v1` with no Bearer header (a browser), the
-console (`/console/api`), the web-app API (`/api`), `/files` and the Dify web UI. The
+console (`/console/api`), the web-app API (`/api`), `/files` (except `GET`/`HEAD` on the
+signed download URLs, `@dify_files` in the Caddyfile) and the Dify web UI. The
 console and web app also send Bearer tokens (their JWTs), which is why the exemption is
 tied to the `/v1` path and does not look at the header alone.
 
