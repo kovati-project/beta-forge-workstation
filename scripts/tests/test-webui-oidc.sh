@@ -75,7 +75,7 @@ printf 'WEBUI_SECRET_KEY=fake-webui-key\nMCP_AUTH_TOKEN=fake-mcp\n' > "$TMP/base
 
 # comments aside, a baseline without SSO lines is the file as it was before them
 compare_base=1
-if grep -v '^ *#' "$TMP/base/docker/compose.webui.yml" | grep -q WEBUI_OIDC_; then
+if grep -q WEBUI_OIDC_ < <(grep -v '^ *#' "$TMP/base/docker/compose.webui.yml"); then
     compare_base=""
     echo "note: $BASE_REF already has the SSO lines; not comparing the default render with it"
 fi
