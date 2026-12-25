@@ -571,3 +571,51 @@ tests:
       - eval_time: 40m
         alertname: GPUXidError
         exp_alerts: []
+
+  # ── LoadoutServiceDegraded (#403) ────────────────────────────────────────
+  # whisper fails its probe (failed model load / leaked VRAM) and a restart
+  # does not fix it: fires after for: 10m, without loadout-manager's labels.
+  - name: loadout_service_degraded_fires
+    interval: 1m
+    input_series:
+      - series: 'loadout_service_degraded{job="loadout-manager", instance="loadout-manager:8800", component="gpu-orchestrator", service="whisper"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 5m    # the restart and its first probe are still running
+        alertname: LoadoutServiceDegraded
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LoadoutServiceDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: service
+              service: whisper
+            exp_annotations:
+              summary: "whisper is degraded"
+              description: "whisper runs in the active loadout but has failed its functional probe for 10 minutes (failed model load or VRAM held with no model loaded); see GET /api/services and the loadout-manager log"
+
+  # Degraded for a few minutes, then fixed by the automatic restart: silent.
+  # Healthy (0) and no series (outside the loadout) are silent too.
+  - name: loadout_service_degraded_quiet_when_restart_fixes_it
+    interval: 1m
+    input_series:
+      - series: 'loadout_service_degraded{job="loadout-manager", instance="loadout-manager:8800", service="whisper"}'
+        values: '1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'loadout_service_degraded{job="loadout-manager", instance="loadout-manager:8800", service="other"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoadoutServiceDegraded
+        exp_alerts: []
+
+  # Flapping between degraded and healthy restarts the 10 minute clock.
+  - name: loadout_service_degraded_needs_ten_steady_minutes
+    interval: 1m
+    input_series:
+      - series: 'loadout_service_degraded{job="loadout-manager", instance="loadout-manager:8800", service="whisper"}'
+        values: '1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoadoutServiceDegraded
+        exp_alerts: []

@@ -38,6 +38,7 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import whisper_watchdog
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
@@ -1787,6 +1788,13 @@ def render_metrics() -> str:
     metric("loadout_service_expected",
            "1 for each service (container name) the active profile should be running.",
            [({"profile": active, "service": svc}, 1) for svc in expected_services()])
+    # Refreshed by the background whisper probe (api/whisper_watchdog.py, #403),
+    # never by the scrape: a scrape must not load a model or wait on whisper.
+    metric("loadout_service_degraded",
+           "1 while a running service of the active loadout fails its functional probe "
+           "(whisper: failed model load or VRAM held with no model loaded), else 0; "
+           "no series outside the loadout.",
+           whisper_watchdog.degraded_samples())
 
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]
@@ -2044,6 +2052,13 @@ async def _save_wireguard_key():
         await asyncio.to_thread(setup_api.migrate_wireguard_key)
     except Exception as e:      # never keep loadout-manager from starting
         logger.warning("WireGuard key migration skipped: %s", e)
+
+
+@app.on_event("startup")
+async def _start_whisper_watchdog():
+    """Background whisper probe: loadout_service_degraded and restart on a
+    failed model load (#403)."""
+    whisper_watchdog.start()
 
 
 @app.on_event("startup")

@@ -239,27 +239,40 @@ async def list_models():
 
 # -- functional probe ---------------------------------------------------------
 # The container's /health does not load a model, so a whisper that cannot reach
-# CUDA still reports healthy (#246). The probe must not make things worse:
-# faster-whisper-server loads the model on demand and unloads it after
-# WHISPER__TTL (300 s), so a probe that transcribes on every poll would keep
-# ~2 GB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
+# CUDA still reports healthy (#246). faster-whisper-server loads the model on
+# demand and unloads it after WHISPER__TTL (300 s), so "/api/ps lists no model"
+# is both the normal idle state and what a failed load looks like (#403). Two
+# signals tell them apart:
 #
 #   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
 #      degraded.
-#   2. A real transcription of 0.5 s of silence only when /api/ps shows a model
-#      already loaded (the probe adds no load). After a success it runs at most
-#      once per PROBE_TTL_SECONDS, longer than the model TTL, so a healthy probe
-#      alone cannot keep the model resident. After a failed or undecided probe it
-#      retries every PROBE_RETRY_SECONDS (shorter than the model TTL), so while a
-#      loaded model keeps failing the probe may keep it resident until it recovers.
-#   3. Real /voice/transcribe outcomes count as probes: a success proves health
+#   2. NVML (#403, #131): with no model loaded, whisper's own process should
+#      hold little more than its CUDA context. Holding IDLE_VRAM_LIMIT_GB or
+#      more for LEAK_CONFIRM_SECONDS (so a model that is still loading is not
+#      mistaken for one) is VRAM left behind by a failed load: degraded. Never
+#      loads a model. Skipped when NVML cannot attribute memory to whisper's
+#      pid (api/gpu.py process_vram_gb returns None).
+#   3. A real transcription of 0.5 s of silence:
+#      - when /api/ps shows a model already loaded (the probe adds no load);
+#      - with no model loaded, only after the whisper container (re)started
+#        (a new container id/StartedAt, or one this process first sees younger
+#        than PROBE_TTL_SECONDS) and after /api/ps went from a model to none
+#        (#403). That probe loads the model, inside the loadout's VRAM budget
+#        for whisper (profiles.yaml, config.FIXED_VRAM_GB), so it runs only
+#        while the active loadout includes whisper and no switch is running.
+#      A success is cached for PROBE_TTL_SECONDS, longer than the model TTL, so
+#      the probe alone cannot keep the model resident: the unload that follows
+#      a probe's load finds a fresh verdict and probes nothing. A failed or
+#      undecided probe is retried every PROBE_RETRY_SECONDS.
+#   4. Real /voice/transcribe outcomes count as probes: a success proves health
 #      and a CUDA/model-load failure marks degraded, with nothing loaded by us.
-#   4. Model not loaded and no recent outcome: healthy-idle. Whisper loads on
-#      demand, so there is nothing to verify without loading it.
+#   5. Otherwise, model not loaded and no recent outcome: healthy-idle.
 #
 # The check runs as one shared background task. Callers wait at most
 # BLOCK_BUDGET_SECONDS for it and otherwise get the last known result, so the
 # services list never blocks on whisper and polls cannot pile up on it.
+# api/whisper_watchdog.py runs it in the background, exports the verdict as
+# loadout_service_degraded and restarts whisper on a load fault.
 CHECK_TTL_SECONDS = 30.0
 PROBE_TTL_SECONDS = 600.0
 # A failed or undecided transcription verdict is re-checked after this long. It is
@@ -269,12 +282,61 @@ PROBE_TTL_SECONDS = 600.0
 PROBE_RETRY_SECONDS = 120.0
 PS_TIMEOUT_SECONDS = 3.0
 PROBE_TIMEOUT_SECONDS = 8.0
+# An idle probe loads the model first: large-v3 takes tens of seconds from disk.
+IDLE_PROBE_TIMEOUT_SECONDS = 120.0
 BLOCK_BUDGET_SECONDS = 2.0
 PENDING = (None, "whisper probe pending")
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, "").strip() or default)
+    except ValueError:
+        value = -1.0
+    if value <= 0:
+        logger.warning("Ignoring invalid %s=%r; using %g", name, os.getenv(name), default)
+        return default
+    return value
+
+
+# GiB whisper's process may hold with no model loaded before it counts as a
+# leak. Its CUDA context is a few hundred MiB; a failed large-v3 load left
+# ~1.4 GiB behind (#131). Override with WHISPER_IDLE_VRAM_LIMIT_GB.
+IDLE_VRAM_LIMIT_GB = _env_float("WHISPER_IDLE_VRAM_LIMIT_GB", 1.0)
+# Idle memory must be seen for this long first: during a load /api/ps can still
+# be empty while the weights are already on the GPU.
+LEAK_CONFIRM_SECONDS = 60.0
+
+# Verdict details that mean "the model cannot load, or a load left VRAM
+# behind": the ones a restart of whisper can fix (api/whisper_watchdog.py).
+LEAK_DETAIL = "VRAM held with no model loaded (failed model load)"
+PROBE_FAILED_DETAIL = "transcription probe failed"
+FAULT_DETAIL = "transcription failed (GPU or model fault)"
 
 _probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
 _transcription: dict = {"at": 0.0, "result": None, "ttl": 0.0}  # last transcription outcome
 _inflight: dict = {"task": None, "loop": None}
+# What the last check saw: the container instance (id, StartedAt), whether a
+# model was loaded, whether an idle probe is owed (start or loaded -> none),
+# and since when idle VRAM has been over the limit.
+_seen: dict = {"instance": None, "loaded": None, "probe_due": False, "leak_since": None}
+
+
+def is_load_fault(detail: Optional[str]) -> bool:
+    """True for a degraded verdict that a whisper restart can fix: a failed
+    transcription probe, a recorded CUDA/model fault, or leaked VRAM. Not an
+    unreachable whisper or a failing /api/ps (the container's own restart
+    policy and the grace period cover those)."""
+    return bool(detail) and detail.startswith((LEAK_DETAIL, PROBE_FAILED_DETAIL, FAULT_DETAIL))
+
+
+def forget_instance() -> None:
+    """Drop every verdict about the current whisper instance (after a restart):
+    the next check treats the new container as just started."""
+    _probe_cache.update(at=0.0, result=None)
+    _transcription.update(at=0.0, result=None, ttl=0.0)
+    _seen.update(loaded=None, probe_due=False, leak_since=None)
+
 
 # A failed real transcription only counts against whisper when it looks like a
 # GPU/model fault; bad audio from a user must not mark the service degraded.
@@ -301,7 +363,7 @@ def record_transcription(ok: bool, detail: str = "") -> None:
         return
     if not ok:
         logger.error("whisper transcription fault: %s", detail)
-    _transcription.update(at=_now(), result=(ok, "" if ok else "transcription failed (GPU or model fault)"),
+    _transcription.update(at=_now(), result=(ok, "" if ok else FAULT_DETAIL),
                           ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
 
 
@@ -329,39 +391,156 @@ async def _models_loaded(client: httpx.AsyncClient):
         return False, (None, "whisper /api/ps returned invalid JSON")
 
 
-async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], str]:
+async def _transcribe_probe(client: httpx.AsyncClient,
+                           timeout: float = PROBE_TIMEOUT_SECONDS) -> Tuple[Optional[bool], str]:
     # Silence must be a 200: in faster-whisper-server v0.5.0 (src/.../routers/stt.py)
     # empty audio yields no segments and a 200 {"text": ""}, with vad_filter off by
     # default, so any non-200 here is a real fault.
     files = {"file": ("probe.wav", _silent_wav(), "audio/wav")}
     try:
         resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
-                                 data={"model": WHISPER_MODEL_ALIAS}, timeout=PROBE_TIMEOUT_SECONDS)
+                                 data={"model": WHISPER_MODEL_ALIAS}, timeout=timeout)
     except httpx.TimeoutException:
         return None, "transcription probe timed out"
     except httpx.HTTPError as e:
         logger.error("transcription probe failed: %s", str(e) or type(e).__name__, exc_info=True)
-        return False, "transcription probe failed"
+        return False, PROBE_FAILED_DETAIL
     if resp.status_code == 200:
         return True, ""
     logger.error("transcription probe failed: HTTP %s: %s", resp.status_code, resp.text[:120])
-    return False, f"transcription probe failed: HTTP {resp.status_code}"
+    return False, f"{PROBE_FAILED_DETAIL}: HTTP {resp.status_code}"
+
+
+def loadout_runs_whisper() -> bool:
+    """True only when the active loadout includes whisper and no switch, stop,
+    rotation or other container-recreating operation is running. Unlike
+    whisper_unavailable_reason() this fails CLOSED: it gates actions that put
+    a model on the GPU or restart the container (#250: no GPU use outside a
+    loadout)."""
+    try:
+        import main
+        st = main.state
+        if st.get("switching") or st.get("rotating") or getattr(main, "_maintenance", None):
+            return False
+        active = st.get("active_profile")
+        if not active:
+            return False
+        profile = main.load_profiles().get(active) or {}
+    except Exception:
+        return False
+    return WHISPER_SERVICE in (profile.get("services") or [])
+
+
+def whisper_gpu() -> int:
+    """The GPU whisper runs on in the active loadout (profiles.yaml
+    gpu_assignment), else config.WHISPER_GPU."""
+    try:
+        import main
+        profile = main.load_profiles().get(main.state["active_profile"]) or {}
+        return int(((profile.get("gpu_assignment") or {}).get(WHISPER_SERVICE) or [])[0])
+    except Exception:
+        import config
+        return int(config.WHISPER_GPU)
+
+
+def container_info() -> Optional[dict]:
+    """The running whisper container: {"id", "started_at", "pid", "uptime"}, or
+    None when there is none, it is not running, or Docker cannot be asked.
+    pid is the HOST pid (State.Pid), which is what NVML reports. Blocking."""
+    try:
+        try:
+            from . import services
+        except ImportError:  # pragma: no cover
+            import api.services as services
+        c = services._sdk_find(services.SERVICE_MAP["whisper-stt"])
+        if c is None or c.status != "running":
+            return None
+        st = (c.attrs or {}).get("State") or {}
+        return {"id": c.id, "started_at": st.get("StartedAt"), "pid": st.get("Pid") or None,
+                "uptime": services._get_uptime(c)}
+    except Exception as e:
+        logger.warning("whisper probe: cannot inspect the container: %s", e)
+        return None
+
+
+def _idle_vram_gb(info: Optional[dict]) -> Optional[float]:
+    """GiB whisper's process holds on its GPU, None when unknown. Blocking."""
+    if not info or not info.get("pid"):
+        return None
+    try:
+        from . import gpu
+    except ImportError:  # pragma: no cover
+        import api.gpu as gpu
+    return gpu.process_vram_gb(whisper_gpu(), int(info["pid"]))
+
+
+def _note_instance(info: Optional[dict], loaded: bool) -> None:
+    """Track the container instance and the loaded -> none transition, and set
+    _seen["probe_due"] when an idle probe is owed (see 3. above)."""
+    instance = (info["id"], info["started_at"]) if info else None
+    if instance is not None and instance != _seen["instance"]:
+        known = _seen["instance"] is not None
+        if known:
+            # a new container (restart): verdicts about the old one do not apply
+            _transcription.update(at=0.0, result=None, ttl=0.0)
+            _seen.update(leak_since=None)
+        # first sight after a manager restart: only a young container is "just started"
+        if known or info["uptime"] < PROBE_TTL_SECONDS:
+            _seen["probe_due"] = True
+        _seen["instance"] = instance
+    if _seen["loaded"] is True and not loaded:
+        _seen["probe_due"] = True
+    _seen["loaded"] = loaded
+
+
+async def _leak_verdict(info: Optional[dict], loaded: bool) -> Optional[Tuple[bool, str]]:
+    """(False, LEAK_DETAIL...) once whisper has held over IDLE_VRAM_LIMIT_GB with
+    no model loaded for LEAK_CONFIRM_SECONDS; None otherwise (or unknown)."""
+    held = None if loaded else await asyncio.to_thread(_idle_vram_gb, info)
+    if held is None or held < IDLE_VRAM_LIMIT_GB:
+        _seen["leak_since"] = None
+        return None
+    now = _now()
+    if _seen["leak_since"] is None:
+        _seen["leak_since"] = now
+    if now - _seen["leak_since"] < LEAK_CONFIRM_SECONDS:
+        return None
+    logger.error("whisper holds %.2f GiB of VRAM with no model loaded (limit %.2f): failed model load",
+                 held, IDLE_VRAM_LIMIT_GB)
+    return False, f"{LEAK_DETAIL}: {held:.2f} GiB"
+
+
+def _store_probe(result: Tuple[Optional[bool], str]) -> None:
+    _transcription.update(at=_now(), result=result,
+                          ttl=PROBE_TTL_SECONDS if result[0] else PROBE_RETRY_SECONDS)
 
 
 async def _check() -> Tuple[Optional[bool], str]:
+    info = await asyncio.to_thread(container_info)
     async with httpx.AsyncClient() as client:
         loaded, verdict = await _models_loaded(client)
         if verdict is not None:
             return verdict
-        now = _now()
-        if _fresh(_transcription, _transcription["ttl"], now):
+        _note_instance(info, loaded)
+        leak = await _leak_verdict(info, loaded)
+        if leak is not None:
+            return leak            # a measurement now beats any cached verdict
+        if _fresh(_transcription, _transcription["ttl"], _now()):
+            if _transcription["result"][0]:
+                _seen["probe_due"] = False
             return _transcription["result"]
-        if not loaded:
-            return True, "idle: model not loaded (loads on demand)"
-        result = await _transcribe_probe(client)
-        _transcription.update(at=_now(), result=result,
-                              ttl=PROBE_TTL_SECONDS if result[0] else PROBE_RETRY_SECONDS)
-        return result
+        if loaded:
+            result = await _transcribe_probe(client)
+            _store_probe(result)
+            return result
+        if _seen["probe_due"] and loadout_runs_whisper():
+            # loads the model: only inside the loadout's budget for whisper
+            result = await _transcribe_probe(client, IDLE_PROBE_TIMEOUT_SECONDS)
+            _store_probe(result)
+            if result[0]:
+                _seen["probe_due"] = False   # a failure or timeout is retried
+            return result
+        return True, "idle: model not loaded (loads on demand)"
 
 
 async def _run_check() -> Tuple[Optional[bool], str]:

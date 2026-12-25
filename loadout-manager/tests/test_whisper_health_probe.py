@@ -42,6 +42,8 @@ def probe(main_module, monkeypatch):
     monkeypatch.setitem(voice._probe_cache, "result", None)
     monkeypatch.setitem(voice._transcription, "result", None)
     monkeypatch.setitem(voice._inflight, "task", None)
+    monkeypatch.setattr(voice, "_seen", {"instance": None, "loaded": None,
+                                         "probe_due": False, "leak_since": None})
     # whisper is only probed while the active loadout includes it (#250)
     monkeypatch.setitem(main_module.state, "active_profile", "inference-4gpu")
     monkeypatch.setitem(main_module.state, "switching", False)
@@ -147,7 +149,9 @@ def test_probe_never_transcribes_when_no_model_is_loaded(lm, svc, probe):
 
 def test_probe_cannot_keep_the_model_resident(lm, svc, probe):
     """Transcriptions are at least PROBE_TTL apart, which is longer than the
-    5 min model TTL, and stop once the model has unloaded."""
+    5 min model TTL. The unload after a model was seen loaded is probed once
+    (#403: a model that drops to none may not load again); the probe's own
+    load then unloads inside PROBE_TTL, so it is not probed again."""
     assert probe.voice.PROBE_TTL_SECONDS >= 300
     _whisper(svc)
     assert len(probe.posts()) == 1
@@ -158,7 +162,15 @@ def test_probe_cannot_keep_the_model_resident(lm, svc, probe):
     probe.routes["/api/ps"] = IDLE       # model unloaded by faster-whisper-server
     _advance(probe, probe.voice.PROBE_TTL_SECONDS + 1)
     _whisper(svc)
-    assert len(probe.posts()) == 1
+    assert len(probe.posts()) == 2       # loaded -> none: one idle probe
+    probe.routes["/api/ps"] = LOADED     # the probe loaded it ...
+    _advance(probe, probe.voice.CHECK_TTL_SECONDS + 1)
+    _whisper(svc)
+    probe.routes["/api/ps"] = IDLE       # ... and it unloads after the 5 min TTL
+    for _ in range(40):
+        _advance(probe, probe.voice.CHECK_TTL_SECONDS + 1)
+        _whisper(svc)
+    assert len(probe.posts()) == 2
 
 
 def test_loaded_model_is_reprobed_after_the_long_ttl(lm, svc, probe):

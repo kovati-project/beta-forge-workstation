@@ -266,6 +266,27 @@ groups:
           summary: "Profile service {{ $labels.service }} unavailable"
           description: "{{ $labels.service }} should be running for loadout profile {{ $labels.profile }} but has not answered a scrape for 10 minutes"
 
+      # Loadout Service Degraded -- a service of the active loadout runs but
+      # fails its functional probe (#403, #246). Today that is whisper: a
+      # failed model load (CUDA OOM, wrong WHISPER_MODEL) or VRAM a failed load
+      # left behind, while its container and /health look fine.
+      # loadout-manager exports loadout_service_degraded{service} (0 or 1) from
+      # a background probe, only while the active loadout includes the service,
+      # and restarts whisper on such a fault (rate-limited). `for: 10m` lets
+      # that restart and the restarted container's first probe run, so the
+      # alert means the restart did not fix it, or restarts are rate-limited
+      # or off (WHISPER_AUTO_RESTART=0). max by (service) drops
+      # loadout-manager's own job/instance labels.
+      - alert: LoadoutServiceDegraded
+        expr: max by (service) (loadout_service_degraded == 1)
+        for: 10m
+        labels:
+          severity: warning
+          component: service
+        annotations:
+          summary: "{{ $labels.service }} is degraded"
+          description: "{{ $labels.service }} runs in the active loadout but has failed its functional probe for 10 minutes (failed model load or VRAM held with no model loaded); see GET /api/services and the loadout-manager log"
+
       # DISABLED -- Prometheus Storage Warning (> 80% used)
       # This used node_filesystem_*{mountpoint="/prometheus"}, but /prometheus is
       # a mount point only inside the prometheus container (a named docker
