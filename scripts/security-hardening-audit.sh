@@ -95,7 +95,7 @@ fi
 # with, so ones from before the fix still publish on every address, and `docker ps`
 # shows no ports for a stopped one: read HostConfig.PortBindings. Read-only.
 check_openhands_sandbox_ports() {
-    local bind_ip names name json ip count=0 unread=0 other=0
+    local bind_ip names name json ip odd mode count=0 unread=0 other=0
     local bad=()
     bind_ip=$(env_file_value docker/.env OPENHANDS_SANDBOX_BIND_IP)
     bind_ip=${bind_ip:-172.17.0.1}
@@ -116,16 +116,31 @@ check_openhands_sandbox_ports() {
             unread=$(( unread + 1 ))
             continue
         fi
+        if ! grep -q '"HostIp":' <<<"$json"; then
+            # No bindings: with host networking every port is on the host anyway.
+            if ! mode=$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name" 2>/dev/null); then
+                check_warn "OpenHands sandbox ports: cannot inspect $name"
+                unread=$(( unread + 1 ))
+            elif [ "$mode" = "host" ]; then
+                check_warn "OpenHands sandbox ports: $name uses host networking, so its ports are not limited to $bind_ip"
+                other=$(( other + 1 ))
+            fi
+            continue
+        fi
+        # Read every binding: a wildcard may follow another address. Not through $(...),
+        # which would drop an empty HostIp in last place.
+        odd=""
         while IFS= read -r ip; do
             case "$ip" in
-                ""|0.0.0.0|::) bad+=("$name (HostIp '$ip')"); break ;;
+                ""|0.0.0.0|::) bad+=("$name (HostIp '$ip')"); odd=""; break ;;
                 "$bind_ip"|127.*|::1) ;;
-                *)
-                    check_warn "OpenHands sandbox ports: $name is bound to $ip, not $bind_ip"
-                    other=$(( other + 1 ))
-                    break ;;
+                *) odd=${odd:-$ip} ;;
             esac
         done < <(grep -o '"HostIp":"[^"]*"' <<<"$json" | sed 's/^"HostIp":"//; s/"$//')
+        if [ -n "$odd" ]; then
+            check_warn "OpenHands sandbox ports: $name is bound to $odd, not $bind_ip"
+            other=$(( other + 1 ))
+        fi
     done <<<"$names"
 
     if [ "${#bad[@]}" -gt 0 ]; then

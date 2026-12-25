@@ -30,6 +30,7 @@ log_has()   { grep -qF -- "$1" "$LOG"; }
 REPO="$WORK/repo"
 STUB="$WORK/bin"
 CTR="$WORK/containers"   # <name>.running or <name>.stopped, holding PortBindings JSON
+NET="$WORK/netmode"       # <name>: NetworkMode, "bridge" when there is no file
 LOG="$WORK/docker.log"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$STUB"
 cp "$ROOT/scripts/security-hardening-audit.sh" "$REPO/scripts/"
@@ -50,14 +51,18 @@ case "$1" in
     inspect)
         name=${!#}
         [[ "$name" != "${STUB_GONE:-}" ]] || exit 1
-        cat "$CTR/$name".* 2>/dev/null || exit 1 ;;
+        if [[ "$*" == *NetworkMode* ]]; then
+            cat "$NET/$name" 2>/dev/null || echo bridge
+        else
+            cat "$CTR/$name".* 2>/dev/null || exit 1
+        fi ;;
 esac
 exit 0
 STUBEOF
 for c in curl sudo; do printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB/$c"; done
 chmod +x "$STUB"/*
 
-reset() { rm -rf "$CTR"; mkdir -p "$CTR"; : > "$LOG"; rm -f "$REPO/docker/.env"; }
+reset() { rm -rf "$CTR" "$NET"; mkdir -p "$CTR" "$NET"; : > "$LOG"; rm -f "$REPO/docker/.env"; }
 ctr() { # ctr <name> <running|stopped> <HostIp...>
     local name=$1 state=$2 ip port=30000 sep="" json="{"
     shift 2
@@ -69,7 +74,7 @@ ctr() { # ctr <name> <running|stopped> <HostIp...>
     echo "$json}" > "$CTR/$name.$state"
 }
 run() { # run [VAR=value ...]: sets OUT and RC, and BAD = the audit's FAIL lines about sandboxes
-    OUT=$(env PATH="$STUB:$PATH" LOG="$LOG" CTR="$CTR" "$@" \
+    OUT=$(env PATH="$STUB:$PATH" LOG="$LOG" CTR="$CTR" NET="$NET" "$@" \
         timeout 60 bash "$REPO/scripts/security-hardening-audit.sh" 2>&1 </dev/null)
     RC=$?
     BAD=$(grep -c '✗ .*OpenHands sandbox' <<<"$OUT")
@@ -83,7 +88,8 @@ reset
 echo '{"80/tcp":[{"HostIp":"","HostPort":"80"}]}' > "$CTR/openhands.running"
 run
 check "passes"                                  says '✓ No OpenHands sandbox containers'
-check "another container is not inspected for it" no_fail
+check "another container is not inspected for it" \
+    bash -c '! grep -Eq "^docker inspect .*HostConfig.* openhands$" "$0"' "$LOG"
 
 echo "all bound to the bridge gateway or loopback"
 reset
@@ -130,6 +136,37 @@ run
 check "warns"                                   says '⊘ OpenHands sandbox ports: openhands-runtime-lan is bound to 192.168.1.103'
 check "no PASS"                                 lacks '✓ OpenHands sandbox'
 check "no FAIL"                                 no_fail
+
+for order in "192.168.1.5 0.0.0.0" "0.0.0.0 192.168.1.5"; do
+    echo "one container bound to $order"
+    reset
+    # shellcheck disable=SC2086  # two addresses, one per port
+    ctr openhands-runtime-mixed stopped $order
+    run
+    check "fails"                               fails_once
+    check "names the wildcard"                  says "openhands-runtime-mixed (HostIp '0.0.0.0')"
+done
+
+echo "a wildcard after another address and an empty HostIp last"
+reset
+ctr openhands-runtime-mixed stopped 192.168.1.5 172.17.0.1 ""
+run
+check "fails"                                   fails_once
+
+echo "two other addresses on one container"
+reset
+ctr openhands-runtime-lan running 192.168.1.5 192.168.1.6
+run
+check "warns once"                              test "$(grep -c '⊘ OpenHands sandbox' <<<"$OUT")" -eq 1
+
+echo "host networking"
+reset
+echo 'null' > "$CTR/openhands-runtime-host.stopped"
+echo host > "$NET/openhands-runtime-host"
+run
+check "warns"                                   says '⊘ OpenHands sandbox ports: openhands-runtime-host uses host networking'
+check "no PASS"                                 lacks '✓ OpenHands sandbox'
+check "changes nothing"                         read_only
 
 echo "OPENHANDS_SANDBOX_BIND_IP from docker/.env"
 reset
