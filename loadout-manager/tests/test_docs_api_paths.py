@@ -12,8 +12,10 @@ the short list in OTHER):
 
 A path written without a method may name a group (`/api/admin/*`, `/api/mcp`).
 ``<name>``, ``{name}``, ``$name`` and ``*`` stand for one segment, ``a|b`` and
-``{a,b}`` for each of them. Not read: plan/ (design specs), docs/validation/
-(dated reports), CHANGELOG.md and scripts/archive/ (history).
+``{a,b}`` for each of them. plan/deployment/ is read like the docs. Not read:
+the rest of plan/ (plan/steps/ and plan/UI/ are design specs that keep routes as
+first planned), docs/validation/ (dated reports), CHANGELOG.md and
+scripts/archive/ (history).
 """
 
 import itertools
@@ -24,19 +26,22 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
-# Code-span /api paths that are not routes of this app. An entry nothing names
-# any more fails the run.
+# Code-span /api paths that are not routes of this app, each allowed only in the
+# files named here. A path its file no longer names fails the run.
 OTHER = {
-    "/api/ps": "the Whisper server's loaded-model list",
-    "/api/settings": "OpenHands",
-    "/api/auth/users": "removed in #288; the security doc says it answers 404",
+    # The Whisper server's loaded-model list.
+    "/api/ps": {"docs/troubleshooting-runbook.md"},
+    # OpenHands' own settings route.
+    "/api/settings": {"docs/runbooks/adapress-catchup-2026-12.md"},
+    # Removed in #288; the security doc says it answers 404.
+    "/api/auth/users": {"docs/security-api-access.md"},
 }
 
 # Read for URLs only: its /api paths are those of the apps behind Caddy.
 NO_SPANS = {"docs/runbooks/caddy-subpaths.md"}
 
 PROSE = ("README.md", "scripts/README.md", "docs/*.md", "docs/runbooks/*.md", "docs/security/*.md",
-         "ui/src/components/help/sections/*.jsx")
+         "plan/deployment/*.md", "ui/src/components/help/sections/*.jsx")
 COMMANDS = PROSE + ("scripts/*.sh", "scripts/*.ps1", "scripts/*.py", "scripts/lib/*.sh", "configs/**/*")
 
 URL = re.compile(r":(8800|8801)(/[^\s'\"`|;,()\[\]\\]*)")
@@ -155,14 +160,16 @@ def test_api_paths_in_docs_and_help_are_served(apps):
             seen += 1
             if served(apps["8800"], methods, path):
                 continue
-            other = next((o for o in OTHER if path == o or path.startswith((o + "/", o + "?"))), None)
+            other = next((o for o, files in OTHER.items() if name in files
+                          and (path == o or path.startswith((o + "/", o + "?")))), None)
             if other:
-                used.add(other)
+                used.add((other, name))
             else:
                 wrong.append(f"{name}: {methods or 'any method'} {path}")
     assert seen > 50, "the scan found almost nothing; did the docs move?"
     assert not wrong, "no such route:\n" + "\n".join(wrong)
-    assert used == set(OTHER), f"OTHER names paths no doc uses: {set(OTHER) - used}"
+    unused = {(o, f) for o, files in OTHER.items() for f in files} - used
+    assert not unused, f"OTHER allows paths these files no longer name: {unused}"
 
 
 @pytest.mark.parametrize("methods,path,expected", [

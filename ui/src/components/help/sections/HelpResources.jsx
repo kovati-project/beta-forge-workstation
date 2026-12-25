@@ -29,7 +29,7 @@ export function HelpResources() {
       <Panel title="Datasets Tab">
         <div className="help-body">
           <div className="help-warn">
-            <strong>Not available yet:</strong> this tab cannot list datasets, and there is no upload endpoint, so dropping or choosing a file ends in an error. Copy datasets onto the workstation instead: text to <span className="help-code">/data/datasets/text/</span>, images to <span className="help-code">/data/datasets/images/</span>.
+            <strong>Not available yet:</strong> this tab cannot list datasets, and there is no upload endpoint, so dropping or choosing a file ends in an error. Copy datasets onto the workstation instead: the text LoRA file to <span className="help-code">/data/datasets/text/formatted/train.jsonl</span>, image LoRA images to a folder such as <span className="help-code">/data/datasets/images/tagged/10_myconcept/</span> (see Help → Training).
           </div>
           <h3 style={{marginTop: 10}}>Dataset format for text LoRA</h3>
           <p>Axolotl expects JSONL with one JSON object per line. Recommended format (instruction tuning):</p>
@@ -41,7 +41,7 @@ export function HelpResources() {
 
       <Panel title="Checkpoints Tab">
         <div className="help-body">
-          <p>Listing checkpoints is not available yet. Training runs write them under <span className="help-code">/data/checkpoints/</span> on the workstation; they also appear under Models → Local models.</p>
+          <p>Listing checkpoints is not available yet. On the workstation, text runs write to <span className="help-code">/data/checkpoints/axolotl/</span> (Unsloth: <span className="help-code">/data/checkpoints/unsloth/</span>), and these also appear under Models → Local models. Image LoRA files go to <span className="help-code">/data/models/comfyui/loras/</span>.</p>
         </div>
       </Panel>
 

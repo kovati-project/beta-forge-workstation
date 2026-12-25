@@ -9,13 +9,13 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Fine-tune a model with my own data',
-      desc: 'Copy a dataset to the workstation, activate training-lora-text and run the job inside its container. The Training page cannot start jobs yet.',
+      desc: 'Copy train.jsonl to the workstation, stop the active loadout and activate training-lora-text, which starts the run. The Training page cannot start jobs yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },
     {
       title: 'Train an image LoRA (Stable Diffusion)',
-      desc: 'Activate training-lora-image and run Kohya on your image dataset. The Training page cannot start jobs yet.',
+      desc: 'Stop the active loadout, activate training-lora-image and run Kohya on your image dataset. The Training page cannot start jobs yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },
@@ -39,7 +39,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Add a training dataset',
-      desc: 'Copy it to /data/datasets/text/ or /data/datasets/images/ on the workstation. Uploading through the browser is not available yet.',
+      desc: 'On the workstation, copy text data to /data/datasets/text/formatted/train.jsonl, or images and captions to /data/datasets/images/tagged/10_myconcept/. Uploading through the browser is not available yet.',
       section: 'resources',
       tags: [{ label: '/#/resources', color: 'amber' }],
     },
@@ -57,7 +57,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Check why a service is not working',
-      desc: 'Check the service status under Operations → Services and view its log.',
+      desc: 'Check the service status under Operations → Services and view its log. Operations → Diagnostics checks the GPUs, Docker and disk space.',
       section: 'operations',
       tags: [{ label: '/#/operations', color: 'amber' }],
     },

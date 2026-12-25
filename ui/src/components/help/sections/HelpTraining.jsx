@@ -6,7 +6,7 @@ export function HelpTraining() {
       <div className="help-section-header">
         <h2 className="help-section-title">Training</h2>
         <p className="help-section-subtitle">
-          Text LoRA uses Axolotl to fine-tune LLMs; Image LoRA uses Kohya to fine-tune diffusion models. Jobs run inside the training containers: the Training page cannot start, stop or export one yet.
+          Text LoRA uses Axolotl (or Unsloth) to fine-tune LLMs; Image LoRA uses Kohya to fine-tune diffusion models. Jobs run inside the training containers: the Training page cannot start, stop or export one yet.
         </p>
       </div>
 
@@ -42,11 +42,18 @@ export function HelpTraining() {
                   <td>Image folder + captions</td>
                   <td>LoRA adapter weights</td>
                 </tr>
+                <tr>
+                  <td><strong>Unsloth</strong></td>
+                  <td><span className="help-code">training-unsloth</span></td>
+                  <td>Unsloth Studio (GPU 0+3)</td>
+                  <td>Text dataset</td>
+                  <td>What you save in the Studio</td>
+                </tr>
               </tbody>
             </table>
           </div>
           <div className="help-warn" style={{marginTop: 10}}>
-            <strong>Before you start:</strong> activating a training loadout stops the services of the current one, so inference and image generation in it are interrupted.
+            <strong>Before you start:</strong> training takes inference offline. The manager refuses to activate a training loadout while most other loadouts (the inference ones among them) are active, so stop the active one first: <strong>Stop All</strong> on the Dashboard, or activate <span className="help-code">idle</span>. A training loadout stays active after its job ends; stop it before you activate inference again.
           </div>
         </div>
       </Panel>
@@ -57,25 +64,32 @@ export function HelpTraining() {
             <span className="help-step-number">1</span>
             <div className="help-step-body">
               <strong className="help-step-title">Dataset</strong>
-              Copy a JSONL file (instruction-tuning format) to <span className="help-code">/data/datasets/text/formatted/</span> on the workstation.
+              Put your instruction-tuning JSONL at <span className="help-code">/data/datasets/text/formatted/train.jsonl</span> on the workstation. The default config reads that file name only.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong className="help-step-title">Config</strong>
-              Edit a config in <span className="help-code">configs/axolotl/</span>: base model, dataset, LoRA rank and alpha, learning rate, epochs and batch size. <span className="help-code">AXOLOTL_CONFIG</span> in <span className="help-code">docker/.env</span> names the file to use (default <span className="help-code">qlora_4gpu.yml</span>).
+              <strong className="help-step-title">Base model</strong>
+              The default config trains <span className="help-code">/data/models/vllm/qwen2.5-14b</span> (Hugging Face format), which must already be there. If it is not, download it under Resources → Models with the local name <span className="help-code">qwen2.5-14b</span>.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
-              <strong className="help-step-title">Activate the loadout</strong>
-              Activate <span className="help-code">training-lora-text</span> on the Loadout page. This starts the Axolotl run at once.
+              <strong className="help-step-title">Config</strong>
+              Change base model, dataset, LoRA rank and alpha, learning rate, epochs or batch size in <span className="help-code">configs/axolotl/qlora_4gpu.yml</span>. To use another file in that folder, name it in <span className="help-code">AXOLOTL_CONFIG</span> in <span className="help-code">docker/.env</span>. Paths in the config are the container's: <span className="help-code">/data/models/vllm/</span> is <span className="help-code">/workspace/models/</span>.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">4</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Stop, then activate</strong>
+              Stop the active loadout, then activate <span className="help-code">training-lora-text</span> on the Loadout page. It takes all four GPUs, so inference stops, and the Axolotl run starts at once.
+            </div>
+          </li>
+          <li className="help-step">
+            <span className="help-step-number">5</span>
             <div className="help-step-body">
               <strong className="help-step-title">Follow the run</strong>
               Open Monitor → Log Viewer and select <span className="help-code">axolotl</span> to read loss, progress and errors. Stopping the loadout stops the run.
@@ -85,14 +99,52 @@ export function HelpTraining() {
       </Panel>
 
       <Panel title="Running an Image LoRA Job">
+        <ol className="help-steps">
+          <li className="help-step">
+            <span className="help-step-number">1</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Dataset</strong>
+              Put the images and their caption files (<span className="help-code">.txt</span>) in a folder named <span className="help-code">&lt;repeats&gt;_&lt;name&gt;</span>, for example <span className="help-code">/data/datasets/images/tagged/10_myconcept/</span> (each image used 10 times per epoch). Kohya trains only from such subfolders of <span className="help-code">tagged/</span>; images placed anywhere else are ignored.
+            </div>
+          </li>
+          <li className="help-step">
+            <span className="help-step-number">2</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Base model</strong>
+              The SDXL base checkpoint must be at <span className="help-code">/data/models/comfyui/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors</span>.
+            </div>
+          </li>
+          <li className="help-step">
+            <span className="help-step-number">3</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Stop, then activate</strong>
+              Stop the active loadout, then activate <span className="help-code">training-lora-image</span> (GPU 1+2) on the Loadout page.
+            </div>
+          </li>
+          <li className="help-step">
+            <span className="help-step-number">4</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Start the job</strong>
+              Either run it with <span className="help-code">configs/kohya/sdxl_lora.toml</span> (its first lines give the command), or set it up in Kohya at <span className="help-code">https://kohya.ai.local</span>. Kohya runs in a container, so there the images are <span className="help-code">/dataset/tagged</span> (the parent folder), the base model is <span className="help-code">/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors</span> and the output folder to enter is <span className="help-code">/output/loras</span>.
+            </div>
+          </li>
+        </ol>
+      </Panel>
+
+      <Panel title="Using Unsloth">
         <div className="help-body">
-          <p>Put the images and their caption files (<span className="help-code">.txt</span>) in <span className="help-code">/data/datasets/images/</span>, activate <span className="help-code">training-lora-image</span> (GPU 1+2), and open Kohya at <span className="help-code">https://kohya.ai.local</span>. Start the job there, or with <span className="help-code">configs/kohya/sdxl_lora.toml</span> (its first lines give the command).</p>
+          <p>Stop the active loadout, activate <span className="help-code">training-unsloth</span> and open Unsloth Studio at <span className="help-code">https://unsloth.ai.local</span> (password: <span className="help-code">UNSLOTH_STUDIO_PASSWORD</span> in <span className="help-code">docker/.env</span>). Inside the container, <span className="help-code">/data/datasets/text/</span> is <span className="help-code">/workspace/host/datasets</span> and <span className="help-code">/data/models/vllm/</span> is <span className="help-code">/workspace/host/models</span>. Save results to <span className="help-code">/workspace/host/outputs</span>, which is <span className="help-code">/data/checkpoints/unsloth/</span> on the workstation.</p>
         </div>
       </Panel>
 
       <Panel title="Using the Result">
         <div className="help-body">
-          <p>Runs write their output under <span className="help-code">/data/checkpoints/axolotl/</span> or <span className="help-code">/data/checkpoints/kohya/</span>; there is no export step. vLLM cannot load a text adapter at runtime: merge it into the base model, put the merged model in <span className="help-code">/data/models/vllm/</span> and load it into a slot under Resources → Models.</p>
+          <p>There is no export step; each mode writes to its own place on the workstation:</p>
+          <ul>
+            <li><strong>Text LoRA</strong>: <span className="help-code">/data/checkpoints/axolotl/qlora-run-001/</span> (the config's <span className="help-code">output_dir</span>). vLLM cannot load an adapter at runtime: merge it into the base model, put the merged model in <span className="help-code">/data/models/vllm/</span> and load it into a slot under Resources → Models.</li>
+            <li><strong>Image LoRA</strong>: <span className="help-code">/data/models/comfyui/loras/</span>, the LoRA folder ComfyUI reads. Training logs go to <span className="help-code">/data/checkpoints/kohya/logs/</span>.</li>
+            <li><strong>Unsloth</strong>: <span className="help-code">/data/checkpoints/unsloth/</span>, if you saved to <span className="help-code">/workspace/host/outputs</span>.</li>
+          </ul>
         </div>
       </Panel>
     </div>
