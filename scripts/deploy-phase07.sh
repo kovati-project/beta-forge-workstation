@@ -99,6 +99,7 @@ else
         echo "     PHASE07_FORCE_JUPYTERLAB=1 bash scripts/deploy-phase07.sh to share GPU0 anyway."
     fi
 fi
+ensure_workstation_network
 # With no target, `up -d` would start every unprofiled service (label-studio).
 if (( ${#targets[@]} )); then
     docker compose -f "$REPO_ROOT/docker/compose.training.yml" up -d "${targets[@]}"

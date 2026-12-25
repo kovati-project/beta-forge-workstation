@@ -450,6 +450,7 @@ def _isolate_from_host() -> Path:
     os.environ["ALERT_HISTORY_PATH"] = str(Path(tmp) / "alert-history.json")
     os.environ["ACTIVITY_LOG_PATH"] = str(Path(tmp) / "activity.jsonl")
     os.environ["API_KEYS_FILE"] = str(Path(tmp) / "api_keys.json")
+    os.environ["SECRET_ROTATIONS_PATH"] = str(Path(tmp) / "secret_rotations.json")
     os.environ["SYSTEMD_UNIT_DIR"] = str(Path(tmp) / "systemd")
     # The rest of the host paths read or written outside a fixture that
     # redirects them: backups, models, checkpoints, the stack's rollback
