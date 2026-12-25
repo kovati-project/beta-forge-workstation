@@ -1082,10 +1082,37 @@ def _remove_legacy_whisper() -> Optional[str]:
 _SEE_LOG = "see the loadout-manager log"
 
 
+# What last_error said about an unfinished docker/.env write, kept so that it can
+# be superseded once the write is no longer pending.
+_pending_said = set()
+_ROLLBACK_PENDING = "as a write of docker/.env did not finish"
+
+
+def _pending_text(e: EnvPendingError) -> str:
+    """``e`` as last_error words it: it names docker/.env copies only."""
+    text = str(e).rstrip(".")
+    _pending_said.add(text)
+    return text
+
+
+def _supersede_pending_error() -> None:
+    """Called before last_error is reported. It outlives the switch that set it,
+    so what it says about an unfinished write is reworded once that is over; what
+    happened to the loadouts stays."""
+    said = state["last_error"]
+    if not said:
+        return
+    now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
+    for text in _pending_said:
+        now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
+    if now != said and _env_write_pending_state() is None:
+        state["last_error"] = now
+
+
 def _error_kind(e: BaseException) -> str:
     """What last_error may say about an exception."""
     if isinstance(e, EnvPendingError):
-        return str(e)       # names docker/.env copies only
+        return _pending_text(e)
     return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
 
 
@@ -1163,7 +1190,7 @@ def _env_write_pending_state() -> Optional[Dict]:
 def _abort_if_env_pending(profile_name: str, profile: Dict) -> None:
     pending = _env_pending_refusal(profile)
     if pending:
-        raise _SwitchAborted(f"Not switching to '{profile_name}': {str(pending).rstrip('.')}")
+        raise _SwitchAborted(f"Not switching to '{profile_name}': {_pending_text(pending)}")
 
 
 async def _set_phase(phase: Optional[str]) -> None:
@@ -1250,7 +1277,7 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
         return (f"'{outgoing}' was running before but is no longer defined, so it was "
                 f"not restarted; nothing is running now")
     if _env_pending_refusal(outgoing_profile):
-        return (f"'{outgoing}' was not restarted, as a write of docker/.env did not finish; "
+        return (f"'{outgoing}' was not restarted, {_ROLLBACK_PENDING}; "
                 f"nothing is running now")
     await _set_phase("rolling_back")
     logger.info(f"Rolling back to profile: {outgoing}")
@@ -1424,6 +1451,7 @@ _ws_clients = set()
 
 
 def _state_event(running: Optional[set] = None) -> Dict:
+    _supersede_pending_error()
     return {
         "type": "state",
         "active_profile": state["active_profile"],
@@ -1517,6 +1545,7 @@ def get_status():
     # while they answer must not leave the reply half before and half after it.
     running = _running_for_skipped()
     telemetry = get_gpu_telemetry(cached=True)
+    _supersede_pending_error()
     now = dict(state)
     return {
         "active_profile": now["active_profile"],
@@ -1758,6 +1787,7 @@ class _AssistantOps:
     def status(self) -> Dict:
         running = _running_for_skipped()
         telemetry = get_gpu_telemetry(cached=True)
+        _supersede_pending_error()
         now = dict(state)                              # as in get_status()
         return {
             "active_loadout": now["active_profile"],

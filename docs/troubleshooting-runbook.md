@@ -172,6 +172,26 @@ To replace the passwords themselves (not just re-align them), use
 
 ---
 
+### A `docker/.env` Write Did Not Finish
+
+The UI shows a banner, actions answer `409 env_write_pending`, and the host scripts refuse to start
+anything. For the restore or remove steps, run in the repository directory on the host:
+
+```bash
+bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
+```
+
+The command it prints writes `docker/.env` in place, which loadout-manager sees at once. If you
+repair the file yourself, edit it in place too. `sed -i` and many editors instead replace it with a
+new file, and loadout-manager mounts that one file
+(`docker/compose.loadout.yml`): it can then keep reading the old content, or read the new one but no
+longer be able to write it (Secrets, Settings and the setup wizard fail). After such a repair, or
+when unsure, recreate it:
+
+```bash
+docker compose -f docker/compose.loadout.yml up -d --no-build --force-recreate loadout-manager
+```
+
 ## GPU & CUDA Issues
 
 ### GPU Out of Memory (CUDA OOM)

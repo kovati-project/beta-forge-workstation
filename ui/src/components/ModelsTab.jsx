@@ -28,6 +28,21 @@ const SLOT_TO_SERVICE = {
   '4gpu':   'vllm-4gpu',
 };
 
+// /status env_write_pending as it is now; `lastPolled` when it cannot be read
+// (the API still refuses the start then).
+async function readEnvWritePending(lastPolled) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 5000);
+  try {
+    const res = await fetch('/status', { signal: abort.signal });
+    return res.ok ? (await res.json()).env_write_pending : lastPolled;
+  } catch {
+    return lastPolled;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Hugging Face pipeline tags offered as a task filter ('' = any task).
 const HF_TASKS = [
   ['', 'Any task'],
@@ -329,11 +344,6 @@ function VllmModelsSection({ refreshKey, dl }) {
       confirmLabel: 'Restart',
     }))) return;
     if (restartingRef.current) return;
-    // The start would be refused (409) after the stop had been done: do neither.
-    if (envPendingRef.current) {
-      setRestartError({ text: `Restart of ${svc} refused: ${envPendingRef.current.message}`, busy: false });
-      return;
-    }
     restartingRef.current = true;
     setRestarting(slot);
     setRestartError(null);
@@ -352,6 +362,13 @@ function VllmModelsSection({ refreshKey, dl }) {
             throw error;
           }
         };
+        // The start would be refused (409) after the stop had been done: do neither.
+        // Asked now, as the last poll may be from before a write failed.
+        const pending = await readEnvWritePending(envPendingRef.current);
+        if (pending) {
+          setRestartError({ text: `Restart of ${svc} refused: ${pending.message}`, busy: false });
+          return;
+        }
         try {
           await call('stop');
           stopped = true;
