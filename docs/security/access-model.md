@@ -41,8 +41,9 @@ LAN client -> workstation:<published port> -> service     (no gate)
   `https://openhands.ai.local`), and since #213 ComfyUI `:8188`, InvokeAI `:9090`, rembg
   `:8190`, Kohya `:7860`, Unsloth `:8501` / `:8889`, Qdrant `:6333/6334`, Postgres `:5432`,
   Prometheus `:9091`, Alertmanager `:9093`, cAdvisor `:8989`, dcgm-exporter `:9400`,
-  Piper `:5000` and SearXNG `:8080`, and since #329 dify-api `:5001` (Dify is reached at
-  `https://dify.ai.local`; dify-web and Caddy call the API by container name).
+  Piper `:5000` and SearXNG `:8080`, since #329 dify-api `:5001` and since #369 dify-web
+  `:3010` (Dify is reached at `https://dify.ai.local`; Caddy calls dify-web and dify-api,
+  and dify-web the API, by container name).
   node-exporter `:9100` runs in the host network namespace since #290 (accurate host
   network stats) and listens on `127.0.0.1` and the docker0 gateway
   (`NODE_EXPORTER_DOCKER_GATEWAY`, default `172.17.0.1`) only, where Prometheus reaches
@@ -79,7 +80,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 |---|---|---|
 | UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
-| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329) | #68, FR-08, #213, #329 | closed in the repo |
+| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329, dify-web in #369) | #68, FR-08, #213, #329, #369 | closed in the repo |
 | Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
 | vLLM backends have no `--api-key` | FR-08 | open |
 | Caddy/Authentik forward-auth incomplete | #50 | open |
@@ -111,6 +112,9 @@ Two mitigations:
    depend on firewall state. It requires editing every compose file and
    recreating services, so it is intentionally not part of the UFW work. Done for
    the services listed above (#213); the rest are still `0.0.0.0`.
+   `loadout-manager/tests/test_compose_exposure.py` fails on any port in
+   `docker/compose.*.yml` published on all interfaces that is not on its allow-list
+   (`ALL_INTERFACES`, with the reason for each), so a new one cannot slip in (#369).
 
 Use both eventually: the firewall is the safety net, the bind is the control.
 
