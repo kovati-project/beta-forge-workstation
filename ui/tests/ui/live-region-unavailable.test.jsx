@@ -81,7 +81,8 @@ describe('Operations', () => {
     held = true;
     const answer = async (index) => {
       await act(async () => { gates[index]({ available: false, reason: `reason ${index}`, logs: [] }); });
-      await settle(api);
+      // answered in order: the requests after this one are still held
+      await settle(api, { held: gates.length - 1 - index });
     };
     // the mock waits for a promise an override returns
     await act(async () => { fireEvent.click(button(page, 'Refresh')); });
