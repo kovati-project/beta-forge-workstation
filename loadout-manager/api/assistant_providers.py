@@ -36,7 +36,8 @@ from urllib.parse import quote, unquote, unquote_plus, urlsplit, urlunsplit
 import httpx
 
 from .secrets import redact
-from .url_mask import mask_url, request_logged_as
+from .url_mask import (misread_userinfo, parseable, request_logged_as, requestable,
+                       shown_request, userinfo_of)
 
 ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com"
@@ -58,6 +59,8 @@ class AssistantUnavailable(RuntimeError):
 
 ERROR_CHARS = 300           # of an upstream's text, shown in an error
 _SCAN_CHARS = 100_000       # of it, searched by the slower patterns
+INVALID_URL = "The saved URL is not valid. Re-enter it."
+_ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 _CREDENTIAL_HEADERS = ("authorization", "x-api-key", "x-amz-security-token")
 
 
@@ -65,14 +68,24 @@ def _echo_forms(value: str) -> Set[str]:
     """``value`` as sent, decoded or encoded again, and as JSON or HTML write it."""
     decoded = unquote(value)
     plain = {value, decoded, unquote_plus(value), quote(decoded, safe=""), html.escape(decoded)}
+    plain |= {_ESCAPE.sub(lambda m: m.group().lower(), v) for v in plain}       # %2f as %2F
     in_json = {json.dumps(v)[1:-1] for v in plain}
     return plain | in_json | {v.replace("/", "\\/") for v in in_json}      # PHP writes "\\/"
 
 
 def _url_secrets(url: str) -> List[str]:
     """The userinfo, query and fragment of a saved URL, whole and in parts."""
-    parts = urlsplit(url)
-    found = [parts.fragment]
+    found: List[str] = []
+    if misread_userinfo(url):       # a password that urlsplit reads as path or query
+        hidden = userinfo_of(url)
+        found += [hidden, *re.split(r"[/?#:@]", hidden)]
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return found
+    if misread_userinfo(url):
+        found.append(parts.netloc)      # "user:start-of-password"
+    found.append(parts.fragment)
     userinfo = parts.netloc.rpartition("@")[0]
     if userinfo:
         user, _, password = userinfo.partition(":")
@@ -112,6 +125,17 @@ def _truncated() -> AssistantUnavailable:
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
+
+def _host_of(shown: str) -> str:
+    """The host an error names. A mask of a misread URL need not be parseable."""
+    return (parseable(shown) and urlsplit(shown).hostname) or "the model server"
+
+
+def require_url(url: str) -> None:
+    """Refuse a saved URL no request can be made to, without repeating it."""
+    if not requestable(url):
+        raise AssistantUnavailable(INVALID_URL)
+
 
 def validate_region(region: Any) -> str:
     if not isinstance(region, str) or not REGION_RE.fullmatch(region.strip()):
@@ -193,9 +217,10 @@ async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: floa
                 cfg: Dict) -> Dict:
     """POST and return the JSON body of a 200; anything else is AssistantUnavailable.
     Redirects are not followed."""
-    host = httpx.URL(url).host
+    shown = shown_request(cfg.get("base_url") or "", url)       # bedrock has no base_url
+    host = _host_of(shown)
     try:
-        with request_logged_as(mask_url(url)):
+        with request_logged_as(shown):
             async with httpx.AsyncClient(timeout=timeout) as c:
                 r = await c.post(url, headers=headers, content=payload)
     except httpx.HTTPError as e:
@@ -295,6 +320,7 @@ def from_anthropic(body: Dict) -> Dict:
 
 
 async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
+    require_url(cfg["base_url"])
     payload = {"model": cfg["model"], "max_tokens": MAX_TOKENS, **to_anthropic(messages, tools)}
     body = await _post(anthropic_url(cfg["base_url"], "messages"), anthropic_headers(cfg),
                        json.dumps(payload).encode(), cfg.get("timeout_s", 120), cfg)
@@ -302,10 +328,11 @@ async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict])
 
 
 async def anthropic_list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
+    require_url(cfg["base_url"])
     url = anthropic_url(cfg["base_url"], "models")
     join = "&limit=100" if urlsplit(url).query else "?limit=100"    # params= drops a query
-    url, shown = url + join, mask_url(url) + join                   # limit is no secret
-    host = httpx.URL(url).host
+    url, shown = url + join, shown_request(cfg["base_url"], url) + join  # limit is no secret
+    host = _host_of(shown)
     headers = anthropic_headers(cfg)
     try:
         with request_logged_as(shown):

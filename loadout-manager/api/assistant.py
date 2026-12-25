@@ -64,7 +64,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 
 import httpx
 
@@ -75,7 +75,8 @@ except ImportError:
 
 from . import assistant_providers as providers
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
-from .url_mask import mask_url as _mask_url, request_logged_as
+from .url_mask import (mask_url as _mask_url, misread_userinfo, request_logged_as,
+                       parseable, requestable, shown_request, userinfo_of)
 
 logger = logging.getLogger(__name__)
 
@@ -162,17 +163,45 @@ def clear_proposals() -> None:
 
 # ── Config ───────────────────────────────────────────────────────────────────
 
+NOT_A_URL = "base_url is not a valid URL; check the host and port"
+NO_SECRETS_IN_URL = "base_url must not contain credentials, a query or a fragment"
+
+
+def _parse_url(url: str):
+    try:
+        return urlparse(url)
+    except ValueError:          # its text quotes the authority, a password included
+        raise ValueError(NOT_A_URL)
+
+
+def _hostname(url: str) -> str:
+    try:
+        return urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _refuse_secrets(url: str, has_query_or_fragment: bool) -> None:
+    """Refuse a new URL that holds, or may hold, a secret, and a mask of one."""
+    if userinfo_of(url) is not None or has_query_or_fragment:
+        hint = " (write an '@' in the path as %40)" if misread_userinfo(url) else ""
+        raise ValueError(NO_SECRETS_IN_URL + hint)
+    if "***" in url:
+        raise ValueError("base_url holds a masked value ('***'); enter the whole URL")
+    if not parseable(url):
+        raise ValueError(NOT_A_URL)
+
+
 def normalize_base_url(url: str) -> str:
     if not isinstance(url, str):
         raise ValueError("base_url must be a string")
     url = url.strip().rstrip("/")
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url must be an http(s) URL, e.g. http://vllm-4gpu:8000/v1")
     # The key has its own write-only field (api_key); a credential in the URL
     # would be part of a setting that GET /api/assistant/config shows.
-    if "@" in parsed.netloc or "?" in url or "#" in url:
-        raise ValueError("base_url must not contain credentials, a query or a fragment")
+    _refuse_secrets(url, "?" in url or "#" in url)
     if parsed.path in ("", "/"):
         url += "/v1"
     return url
@@ -225,13 +254,16 @@ def check_target(url: str) -> None:
     exists to stop the casual probe, and the caller could save the same URL
     through PUT /api/assistant/config anyway (which runs this check too).
     """
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
     host = (parsed.hostname or "").rstrip(".").lower()
     if not host:
         raise ValueError("base_url has no host")
     if host in _METADATA_NAMES:
         raise ValueError(f"{host} is a cloud metadata name; refusing to use it as a backend")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:          # its text quotes what stands for the port
+        raise ValueError(NOT_A_URL)
     for addr in _resolve(host, port):
         why = _blocked_reason(addr)
         if why:
@@ -387,13 +419,12 @@ def normalize_anthropic_url(url: Any) -> str:
     if not isinstance(url, str):
         raise ValueError("base_url must be a string")
     url = url.strip().rstrip("/")
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url must be an http(s) URL, e.g. https://api.anthropic.com")
     if parsed.scheme == "http" and not _is_private_host(parsed.hostname):
         raise ValueError("base_url must be https unless the host is local or on your LAN")
-    if parsed.query or parsed.fragment or parsed.username or parsed.password:
-        raise ValueError("base_url must not contain credentials, a query or a fragment")
+    _refuse_secrets(url, bool(parsed.query or parsed.fragment))
     return url[:-3] if url.endswith("/v1") else url
 
 
@@ -408,7 +439,7 @@ def is_hosted(cfg: Dict) -> bool:
     if provider == "bedrock":
         return True
     if provider == "anthropic":
-        return not _is_private_host(urlparse(cfg.get("base_url") or "").hostname or "")
+        return not _is_private_host(_hostname(cfg.get("base_url") or ""))
     return False
 
 
@@ -483,10 +514,13 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         url = update["base_url"]
         # The settings form always sends the URL it shows: the mask of the saved
         # one keeps the saved one, and with it the key.
-        if not (provider == base.get("provider") and _is_shown_mask(url, base.get("base_url"))):
+        kept = provider == base.get("provider") and _is_shown_mask(url, base.get("base_url"))
+        if not kept:
             normalize = normalize_anthropic_url if provider == "anthropic" else normalize_base_url
             cfg["base_url"] = normalize(url)
-        check_target(cfg["base_url"])               # blocking DNS; callers are threads
+        # A kept URL that cannot be requested has nothing to check: nothing is sent to it.
+        if not kept or requestable(cfg["base_url"]):
+            check_target(cfg["base_url"])           # blocking DNS; callers are threads
     if "region" in update:
         cfg["region"] = providers.validate_region(update["region"])
     if "auth" in update:
@@ -598,8 +632,9 @@ def _is_shown_mask(url: Any, stored: Optional[str]) -> bool:
     URL is validated like a new one; so is a mask with anything else edited."""
     if not stored:
         return False
-    has_refused_part = "@" in urlsplit(stored).netloc or "?" in stored or "#" in stored
-    return has_refused_part and url == _mask_url(stored)
+    shown = _mask_url(stored)
+    has_refused_part = shown != stored or "?" in stored or "#" in stored
+    return has_refused_part and url == shown
 
 
 def public_config(cfg: Dict) -> Dict:
@@ -634,7 +669,18 @@ def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
         return {"service": None, "reason": "runs_on is set to external"}
     if runs_on != "auto":
         return {"service": runs_on, "reason": "runs_on is set explicitly"}
-    parsed = urlparse(cfg.get("base_url") or "")
+    url = cfg.get("base_url") or ""
+    if not parseable(url):
+        return {"service": None, "reason": "the saved URL is not valid; re-enter it"}
+    found = _service_at(url, catalog)
+    if misread_userinfo(url):       # its host and port may be pieces of a password
+        found["reason"] = "decided from the saved URL, which is shown masked"
+    return found
+
+
+def _service_at(url: str, catalog: Dict[str, Dict]) -> Dict:
+    """The managed service a parseable URL points at."""
+    parsed = urlparse(url)
     host = canonical_host(parsed.hostname or "")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     for name, entry in catalog.items():
@@ -686,8 +732,9 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if provider == "bedrock":
         raise AssistantUnavailable("Bedrock has no model list here; enter a model or "
                                    "inference profile ID")
+    providers.require_url(cfg["base_url"])
     url = providers.join_url(cfg["base_url"], "models")
-    shown = _mask_url(url)                          # errors reach the client
+    shown = shown_request(cfg["base_url"], url)     # errors reach the client
     try:
         with request_logged_as(shown):
             async with httpx.AsyncClient(timeout=timeout) as c:
@@ -744,9 +791,10 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         return await providers.bedrock_complete(cfg, messages, tools)
     body = {"model": cfg["model"], "messages": messages, "tools": tools,
             "tool_choice": "auto", "temperature": 0.2, "max_tokens": 1500}
+    providers.require_url(cfg["base_url"])
     url = providers.join_url(cfg["base_url"], "chat/completions")
     try:
-        with request_logged_as(_mask_url(url)):
+        with request_logged_as(shown_request(cfg["base_url"], url)):
             async with httpx.AsyncClient(timeout=cfg.get("timeout_s", 120)) as c:
                 r = await c.post(url, headers=_headers(cfg), json=body)
     except httpx.HTTPError as e:
