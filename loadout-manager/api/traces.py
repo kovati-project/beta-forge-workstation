@@ -13,6 +13,7 @@ except ImportError:
 
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
 from .envfile import read_env
+from .errors import unavailable
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +31,6 @@ _KEYS_HELP = (
     "set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY in docker/.env "
     "(Langfuse UI: project settings -> API keys) or save them on the Settings page"
 )
-
-
-def _unavailable(reason: str) -> Dict:
-    """Body for 'Langfuse cannot be queried'. HTTP 200 so the UI can show the reason."""
-    return {"available": False, "reason": reason, "traces": [], "count": 0, "total": None}
 
 
 def _clean(value: str) -> str:
@@ -75,10 +71,14 @@ async def get_traces(
     """
     Get LLM traces from Langfuse with server-side filtering.
     All filter params are pushed to the Langfuse API directly — not post-filtered.
+
+    503 {"detail": {"message": ...}} when Langfuse cannot be queried (no API
+    keys, keys rejected, unreachable); until #289 that was 200
+    {"available": false, "reason": ...}.
     """
     auth = _langfuse_auth()
     if auth is None:
-        return _unavailable(f"Langfuse API keys are not configured: {_KEYS_HELP}")
+        raise unavailable(f"Langfuse API keys are not configured: {_KEYS_HELP}")
 
     params: Dict = {"limit": limit, "page": page}
 
@@ -97,7 +97,7 @@ async def get_traces(
                 auth=auth,
             )
             if resp.status_code == 401:
-                return _unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
+                raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
             if resp.status_code != 200:
                 raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
 
@@ -126,6 +126,6 @@ async def get_traces(
         raise
     except httpx.HTTPError as e:
         logger.error("Langfuse is unreachable at %s: %s: %s", LANGFUSE_URL, type(e).__name__, e)
-        return _unavailable(
+        raise unavailable(
             "Langfuse is unreachable; check that the langfuse container is running"
         )

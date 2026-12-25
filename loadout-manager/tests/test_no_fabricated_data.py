@@ -135,12 +135,14 @@ def test_service_ports_are_the_published_compose_ports(dk):
     assert by["vllm-pair-a"]["profiles"] == ["pair-a"]
 
 
-def test_services_unavailable_when_docker_is_not(dk):
+def test_services_unavailable_when_docker_is_not(dk, caplog):
     dk.host.error = dk.host.DockerException("Error while fetching server API version")
-    body = _services(dk)
-    assert body["available"] is False
-    assert "Docker" in body["reason"] and "fetching server API version" in body["reason"]
-    assert body["services"] == [] and body["running"] == 0
+    with caplog.at_level("WARNING", logger="api.operations"):
+        r = dk.client.get("/api/operations/services")
+    # #289: 503, not 200 {"available": false}; Docker's text goes to the log (it can name the socket)
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": "Docker cannot be queried; see the loadout-manager log"}}
+    assert "fetching server API version" in caplog.text
 
 
 # ── GET /api/operations/logs ─────────────────────────────────────────────────
@@ -183,14 +185,15 @@ def test_logs_for_a_service_not_in_compose_is_404(dk):
 
 
 def test_logs_of_an_undeployed_service_say_so(dk):
-    body = dk.client.get("/api/operations/logs", params={"service": "langfuse"}).json()
-    assert body["available"] is False and "does not exist" in body["reason"] and body["logs"] == []
+    r = dk.client.get("/api/operations/logs", params={"service": "langfuse"})
+    assert r.status_code == 503 and "does not exist" in r.json()["detail"]["message"]
 
 
 def test_logs_unavailable_when_docker_is_not(dk):
     dk.host.error = dk.host.DockerException("no socket")
-    body = dk.client.get("/api/operations/logs").json()
-    assert body["available"] is False and "no socket" in body["reason"]
+    r = dk.client.get("/api/operations/logs")
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": "Docker cannot be queried; see the loadout-manager log"}}
 
 
 # ── GET /api/operations/diagnostics ──────────────────────────────────────────
@@ -474,12 +477,12 @@ def test_backup_timer_from_a_visible_unit_file(api, monkeypatch):
 def test_unimplemented_actions_answer_501_and_do_nothing(api, method, path, kwargs):
     r = getattr(api.client, method)(path, **kwargs)
     assert r.status_code == 501
-    assert len(r.json()["detail"]) > 40
+    assert len(r.json()["detail"]["message"]) > 40
     assert not api.exec.calls and not api.docker.calls
 
 
 def test_training_501_says_what_to_do_instead(api):
-    detail = api.client.post("/api/training/start").json()["detail"]
+    detail = api.client.post("/api/training/start").json()["detail"]["message"]
     assert "training-lora-text" in detail and "/activate/" in detail
 
 
@@ -701,7 +704,7 @@ def test_promote_fails_loudly_if_authentik_did_not_apply_it(ak):
     pk = ak.fake.add_user("bob")
     ak.fake.ignore_membership = True
     r = ak.client.post(f"/api/auth/users/{pk}/promote")
-    assert r.status_code == 502 and "does not report them as an admin" in r.json()["detail"]
+    assert r.status_code == 502 and "does not report them as an admin" in r.json()["detail"]["message"]
 
 
 def test_promote_with_several_superuser_groups_needs_a_choice(ak):
@@ -709,7 +712,7 @@ def test_promote_with_several_superuser_groups_needs_a_choice(ak):
     ak.auth.ADMIN_GROUP = "Nonexistent"
     pk = ak.fake.add_user("bob")
     r = ak.client.post(f"/api/auth/users/{pk}/promote")
-    assert r.status_code == 409 and "AUTHENTIK_ADMIN_GROUP" in r.json()["detail"]
+    assert r.status_code == 409 and "AUTHENTIK_ADMIN_GROUP" in r.json()["detail"]["message"]
     assert ak.fake.writes() == []
     ak.auth.ADMIN_GROUP = "Ops"                                                # a configured name resolves it
     assert ak.client.post(f"/api/auth/users/{pk}/promote").json()["group"] == "Ops"
@@ -719,7 +722,7 @@ def test_promote_without_any_superuser_group_is_409(ak):
     ak.fake.groups[ADMINS]["is_superuser"] = False
     pk = ak.fake.add_user("bob")
     r = ak.client.post(f"/api/auth/users/{pk}/promote")
-    assert r.status_code == 409 and "no superuser group" in r.json()["detail"]
+    assert r.status_code == 409 and "no superuser group" in r.json()["detail"]["message"]
 
 
 def test_demote_removes_superuser_membership_and_verifies(ak):
@@ -734,7 +737,7 @@ def test_demote_removes_superuser_membership_and_verifies(ak):
 def test_demote_refuses_the_last_admin(ak):
     pk = ak.fake.add_user("alice", [ADMINS])
     r = ak.client.post(f"/api/auth/users/{pk}/demote")
-    assert r.status_code == 409 and "only active admin" in r.json()["detail"]
+    assert r.status_code == 409 and "only active admin" in r.json()["detail"]["message"]
     assert ak.fake.users[pk]["groups"] == [ADMINS] and ak.fake.writes() == []
 
 
@@ -755,7 +758,7 @@ def test_demote_fails_loudly_if_authentik_did_not_apply_it(ak):
     pk = ak.fake.add_user("alice", [ADMINS])
     ak.fake.ignore_membership = True
     r = ak.client.post(f"/api/auth/users/{pk}/demote")
-    assert r.status_code == 502 and "still reports them as an admin" in r.json()["detail"]
+    assert r.status_code == 502 and "still reports them as an admin" in r.json()["detail"]["message"]
 
 
 def test_delete_removes_the_user_from_authentik(ak):
@@ -818,16 +821,17 @@ def test_oauth2_apps_come_from_authentik_providers(ak):
 
 def test_oauth2_apps_unavailable_without_a_token_has_no_stub_data(ak, monkeypatch):
     _no_token(ak, monkeypatch)
-    body = ak.client.get("/api/admin/oauth2-apps").json()
-    assert body["available"] is False and "AUTHENTIK_TOKEN" in body["reason"]
-    assert body["applications"] == [] and ak.fake.calls == []
+    r = ak.client.get("/api/admin/oauth2-apps")
+    body = r.json()
+    assert r.status_code == 503 and "AUTHENTIK_TOKEN" in body["detail"]["message"]
+    assert ak.fake.calls == []
     assert "Stub" not in json.dumps(body) and "10.10.10.2" not in json.dumps(body)
 
 
 def test_oauth2_apps_unavailable_when_authentik_rejects_the_token(ak):
     ak.fake.fail[("GET", "/api/v3/providers/oauth2/")] = 403
-    body = ak.client.get("/api/admin/oauth2-apps").json()
-    assert body["available"] is False and "403" in body["reason"] and body["applications"] == []
+    r = ak.client.get("/api/admin/oauth2-apps")
+    assert r.status_code == 503 and "403" in r.json()["detail"]["message"]
 
 
 # ── GET /api/admin/security-policies ─────────────────────────────────────────
@@ -896,15 +900,15 @@ def test_auth_logs_limit_trims_the_merged_list_but_total_is_authentiks(ak):
 
 def test_auth_logs_unavailable_without_a_token(ak, monkeypatch):
     _no_token(ak, monkeypatch)
-    body = ak.client.get("/api/admin/auth-logs").json()
-    assert body["available"] is False and body["logs"] == [] and body["total"] == 0
-    assert "AUTHENTIK_TOKEN" in body["reason"] and ak.fake.calls == []
+    r = ak.client.get("/api/admin/auth-logs")
+    assert r.status_code == 503
+    assert "AUTHENTIK_TOKEN" in r.json()["detail"]["message"] and ak.fake.calls == []
 
 
 def test_auth_logs_unavailable_when_authentik_errors(ak):
     ak.fake.fail[("GET", "/api/v3/events/events/")] = 403
-    body = ak.client.get("/api/admin/auth-logs").json()
-    assert body["available"] is False and "403" in body["reason"] and body["logs"] == []
+    r = ak.client.get("/api/admin/auth-logs")
+    assert r.status_code == 503 and "403" in r.json()["detail"]["message"]
 
 
 # ── access control covers the data that is now real ──────────────────────────

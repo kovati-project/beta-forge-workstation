@@ -50,7 +50,7 @@ def test_rebinding_host_is_refused_with_enforcement_off(lm, access, method, path
     r = _client(lm, LAN_IP).request(method, path, headers={"Host": "rebind.attacker.net:8800"})
     assert r.status_code in (400, 403), (method, path, r.status_code)
     if r.status_code == 400:
-        assert "LOADOUT_ALLOWED_HOSTS" in r.json()["detail"]
+        assert "LOADOUT_ALLOWED_HOSTS" in r.json()["detail"]["message"]
 
 
 def test_rebinding_host_is_refused_with_enforcement_on_even_with_a_key(lm, enforce):

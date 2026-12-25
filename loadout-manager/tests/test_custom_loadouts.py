@@ -130,7 +130,7 @@ def test_gates_apply_to_custom_loadouts(lm):
     assert _create(lm).status_code == 201
     lm.make_active("inference-4gpu")
     r = lm.activate("pair-b-comfy")
-    assert r.status_code == 409 and "incompatible" in r.json()["detail"]
+    assert r.status_code == 409 and "incompatible" in r.json()["detail"]["message"]
     assert not lm.docker.starts
 
 
@@ -178,7 +178,7 @@ def test_deleting_a_loadout_another_one_lists_as_incompatible_is_refused(lm):
     assert _create(lm, name="needs-base", services=["comfyui"], vram_required_gb=10,
                    incompatible_with=["base-one"]).status_code == 201
     r = lm.client.delete("/loadouts/base-one")
-    assert r.status_code == 409 and "needs-base" in r.json()["detail"]
+    assert r.status_code == 409 and "needs-base" in r.json()["detail"]["message"]
     assert "needs-base" in lm.main.load_profiles()
     assert lm.client.delete("/loadouts/needs-base").status_code == 200
     assert lm.client.delete("/loadouts/base-one").status_code == 200
@@ -199,5 +199,5 @@ def test_refusal_names_why_an_active_custom_loadout_vanished(lm):
         "    vram_required_gb: 10\n")
     lm.main.state.update(active_profile="gone", running_services=["removed-service"])
     r = lm.activate("inference-4gpu")
-    assert r.status_code == 409 and "removed-service" in r.json()["detail"]
+    assert r.status_code == 409 and "removed-service" in r.json()["detail"]["message"]
     assert lm.activate("idle").status_code == 200          # the way out stays open

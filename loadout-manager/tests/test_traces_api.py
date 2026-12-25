@@ -49,11 +49,8 @@ def test_missing_keys_is_unavailable_with_reason_and_no_request(api, lf, pub, se
 
     r = api.client.get("/api/traces")
 
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["available"] is False
-    assert "LANGFUSE_PUBLIC_KEY" in body["reason"]
-    assert body["traces"] == []
+    assert r.status_code == 503, r.text      # #289: was 200 {"available": false}
+    assert "LANGFUSE_PUBLIC_KEY" in r.json()["detail"]["message"]
     assert lf.seen == []  # no bare 401 round trip
 
 
@@ -64,10 +61,8 @@ def test_langfuse_unreachable_is_unavailable_with_reason(api, lf):
 
     r = api.client.get("/api/traces")
 
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["available"] is False
-    assert "unreachable" in body["reason"]
+    assert r.status_code == 503, r.text
+    assert "unreachable" in r.json()["detail"]["message"]
 
 
 def test_langfuse_401_is_unavailable_not_a_bare_401(api, lf):
@@ -75,10 +70,8 @@ def test_langfuse_401_is_unavailable_not_a_bare_401(api, lf):
 
     r = api.client.get("/api/traces")
 
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["available"] is False
-    assert "rejected" in body["reason"]
+    assert r.status_code == 503, r.text
+    assert "rejected" in r.json()["detail"]["message"]
 
 
 def test_other_langfuse_error_is_502(api, lf):
@@ -128,7 +121,7 @@ def test_compose_passes_keys_and_in_network_url():
 def test_keys_saved_in_env_file_take_effect_without_restart(api, lf):
     lf.monkeypatch.setattr(lf.traces, "LANGFUSE_PUBLIC_KEY", "")
     lf.monkeypatch.setattr(lf.traces, "LANGFUSE_SECRET_KEY", "")
-    assert api.client.get("/api/traces").json()["available"] is False
+    assert api.client.get("/api/traces").status_code == 503
 
     r = api.client.patch("/api/config/LANGFUSE_PUBLIC_KEY", json={"value": "pk-live"})
     assert r.status_code == 200
@@ -148,8 +141,7 @@ def test_env_file_value_wins_and_clearing_it_disables_traces(api, lf):
         "Basic " + base64.b64encode(b"pk-file:sk-file").decode()
 
     api.env_file.write_text("LANGFUSE_PUBLIC_KEY=\nLANGFUSE_SECRET_KEY=sk-file\n")
-    body = api.client.get("/api/traces").json()
-    assert body["available"] is False and len(lf.seen) == 1
+    assert api.client.get("/api/traces").status_code == 503 and len(lf.seen) == 1
 
 
 def test_start_up_environment_is_the_fallback(api, lf):

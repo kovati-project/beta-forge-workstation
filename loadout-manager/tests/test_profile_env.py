@@ -183,7 +183,7 @@ def test_bad_profile_is_refused_on_activation_only(lm, monkeypatch, tmp_path):
     assert lm.main.load_profiles()["idle"]
     lm.make_active("idle")
     r = lm.activate("demo")
-    assert r.status_code == 409 and "LD_PRELOAD" in r.json()["detail"]
+    assert r.status_code == 409 and "LD_PRELOAD" in r.json()["detail"]["message"]
     assert lm.docker.calls == []
     assert lm.state["active_profile"] == "idle" and lm.state["switching"] is False
     assert lm.activate("idle").status_code == 200          # the rest still switch
@@ -194,7 +194,7 @@ def test_a_bad_value_in_the_file_is_refused_on_activation(lm, monkeypatch, tmp_p
         tmp_path, '    environment:\n      VLLM_TENSOR_PARALLEL_SIZE: "2 --x"\n'))
     lm.make_active("idle")
     r = lm.activate("demo")
-    assert r.status_code == 409 and "VLLM_TENSOR_PARALLEL_SIZE" in r.json()["detail"]
+    assert r.status_code == 409 and "VLLM_TENSOR_PARALLEL_SIZE" in r.json()["detail"]["message"]
     assert lm.docker.calls == []
 
 

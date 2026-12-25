@@ -42,7 +42,7 @@ def test_voice_unreachable_is_fixed_and_logged(api, upstream, caplog, verb, path
     with caplog.at_level(logging.ERROR, logger="api.voice"):
         r = getattr(api.client, verb)(path, **kw)
     assert r.status_code == 502
-    assert r.json()["detail"] == f"{name} unreachable"
+    assert r.json()["detail"]["message"] == f"{name} unreachable"
     assert SECRET not in r.text
     assert SECRET in caplog.text
 
@@ -53,7 +53,7 @@ def test_voice_upstream_body_is_logged_not_returned(api, upstream, caplog, verb,
     with caplog.at_level(logging.ERROR, logger="api.voice"):
         r = getattr(api.client, verb)(path, **kw)
     assert r.status_code == 502
-    assert r.json()["detail"] == f"{name} returned HTTP 500"
+    assert r.json()["detail"]["message"] == f"{name} returned HTTP 500"
     assert SECRET not in r.text
     assert SECRET in caplog.text
 
@@ -128,7 +128,7 @@ def test_mcp_probe_errors_are_fixed_and_logged(lm, mcp, caplog, monkeypatch):
     monkeypatch.setattr(mod.MCPSession, "initialize", bad_json)
     r = lm.client.post("/api/mcp/mcp-fetch/test")
     assert r.status_code == 502
-    assert r.json()["detail"] == "The MCP server sent an unreadable response"
+    assert r.json()["detail"]["message"] == "The MCP server sent an unreadable response"
 
 
 def test_mcp_jsonrpc_error_message_is_logged_not_returned(lm, mcp, caplog, monkeypatch):
@@ -141,7 +141,7 @@ def test_mcp_jsonrpc_error_message_is_logged_not_returned(lm, mcp, caplog, monke
     with caplog.at_level(logging.WARNING, logger="api.mcp"):
         r = lm.client.post("/api/mcp/mcp-fetch/test")
     assert r.status_code == 502
-    assert r.json()["detail"] == "JSON-RPC error -32000"
+    assert r.json()["detail"]["message"] == "JSON-RPC error -32000"
     assert SECRET in caplog.text
 
 
@@ -151,8 +151,8 @@ def test_traces_unreachable_reason_has_no_url_or_exception(api, lf, caplog):
     lf.state["handler"] = boom
     with caplog.at_level(logging.ERROR, logger="api.traces"):
         r = api.client.get("/api/traces")
-    assert r.status_code == 200
-    reason = r.json()["reason"]
+    assert r.status_code == 503
+    reason = r.json()["detail"]["message"]
     assert "unreachable" in reason
     assert "langfuse.test" not in reason and SECRET not in reason
     assert "http://langfuse.test:3000" in caplog.text and SECRET in caplog.text

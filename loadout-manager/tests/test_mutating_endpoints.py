@@ -266,7 +266,7 @@ def test_failed_recreate_is_a_502_that_says_the_value_was_saved(cfg):
     cfg.exec.on(lambda a: "up" in a, rc=1, lines=["Error response from daemon: boom"])
     r = _patch_config(cfg, "HUGGINGFACE_TOKEN", "hf_new")
     assert r.status_code == 502
-    detail = r.json()["detail"]
+    detail = r.json()["detail"]["message"]
     assert "saved" in detail and "not applied" in detail
     assert "axolotl" in detail and "exit 1" in detail
     assert "boom" not in detail          # docker output goes to the log
@@ -280,7 +280,7 @@ def test_the_masked_placeholder_is_refused_and_nothing_changes(cfg, value):
     _running(cfg, "axolotl")
     r = _patch_config(cfg, "HUGGINGFACE_TOKEN", value)
     assert r.status_code == 400
-    assert "masked placeholder" in r.json()["detail"]
+    assert "masked placeholder" in r.json()["detail"]["message"]
     assert _env(cfg)["HUGGINGFACE_TOKEN"] == "old"
     assert _ups(cfg) == []
 
@@ -296,8 +296,8 @@ def test_status_check_failure_is_a_502(cfg):
     cfg.exec.on(lambda a: "ps" in a, rc=1, lines=["cannot connect to the Docker daemon"])
     r = _patch_config(cfg, "HUGGINGFACE_TOKEN", "hf_new")
     assert r.status_code == 502
-    assert "ps failed (exit 1)" in r.json()["detail"]
-    assert "cannot connect" not in r.json()["detail"]
+    assert "ps failed (exit 1)" in r.json()["detail"]["message"]
+    assert "cannot connect" not in r.json()["detail"]["message"]
 
 
 def test_setting_with_no_affected_services_runs_nothing(cfg):
@@ -459,8 +459,8 @@ def test_failed_write_is_500_and_leaves_the_original_and_no_temp_file(am, monkey
         raise OSError(30, "Read-only file system")
     monkeypatch.setattr(os, "replace", boom)
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
-    assert r.status_code == 500 and "Failed to write" in r.json()["detail"]
-    assert "Read-only" not in r.json()["detail"]
+    assert r.status_code == 500 and "Failed to write" in r.json()["detail"]["message"]
+    assert "Read-only" not in r.json()["detail"]["message"]
     assert am.path.read_text() == am.original
     assert _leftovers(am) == []
     assert am.fake.calls == []
@@ -510,7 +510,7 @@ def test_alertmanager_rejecting_the_reload_restores_the_old_config(am, caplog):
     with caplog.at_level(logging.ERROR, logger="api.operations"):
         r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     assert r.status_code == 502
-    detail = r.json()["detail"]
+    detail = r.json()["detail"]["message"]
     # Alertmanager's text can name its config path: logged, not returned (#364)
     assert "rejected" in detail and "restored" in detail and "unmarshal" not in detail
     assert "unmarshal" in caplog.text
@@ -522,8 +522,8 @@ def test_unreachable_alertmanager_is_reported_and_the_old_config_restored(am):
     am.fake.error = httpx.ConnectError("name resolution failed")
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     assert r.status_code == 502
-    assert "unreachable" in r.json()["detail"]
-    assert "name resolution failed" not in r.json()["detail"]
+    assert "unreachable" in r.json()["detail"]["message"]
+    assert "name resolution failed" not in r.json()["detail"]["message"]
     assert am.path.read_text() == am.original
 
 
@@ -541,7 +541,7 @@ def test_failed_restore_is_reported_too(am, monkeypatch):
     monkeypatch.setattr(os, "replace", flaky)
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     assert r.status_code == 502
-    assert "ALSO failed" in r.json()["detail"] and "No space left" in r.json()["detail"]
+    assert "ALSO failed" in r.json()["detail"]["message"] and "No space left" in r.json()["detail"]["message"]
 
 
 def test_missing_config_is_404(am):

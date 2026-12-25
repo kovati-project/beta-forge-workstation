@@ -138,7 +138,7 @@ def test_third_party_and_self_managed_keys_cannot_be_rotated(seeded, key):
 def test_non_rotatable_secret_is_refused_with_reason(seeded, key):
     before = seeded.env_file.read_text()
     r = seeded.client.post(f"/api/secrets/{key}/rotate")
-    assert r.status_code == 409 and "cannot be rotated" in r.json()["detail"]
+    assert r.status_code == 409 and "cannot be rotated" in r.json()["detail"]["message"]
     assert seeded.env_file.read_text() == before
     assert seeded.exec.calls == []
 
@@ -246,9 +246,9 @@ def test_failed_alter_role_leaves_env_and_services_alone(seeded, caplog):
     seeded.exec.on(_is_psql(), rc=2, lines=['psql: error: role "langfuse" does not exist'])
     with caplog.at_level(logging.ERROR, logger="api.secrets"):
         r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and r.json()["detail"] == ROTATION_ROLLED_BACK
+    assert r.status_code == 502 and r.json()["detail"]["message"] == ROTATION_ROLLED_BACK
     assert "ALTER ROLE langfuse" in caplog.text           # the reason is in the log (#356)
-    assert "does not exist" not in r.json()["detail"]
+    assert "does not exist" not in r.json()["detail"]["message"]
     assert seeded.env_file.read_text() == before
     assert seeded.exec.find("up") == []
 
@@ -277,7 +277,7 @@ def test_failed_revert_is_reported(seeded, caplog):
             return calls["n"] == 2
     seeded.exec.on(second_shared_call_fails, rc=2, lines=["server closed the connection"])
     with caplog.at_level(logging.ERROR, logger="api.secrets"):
-        detail = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()["detail"]
+        detail = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()["detail"]["message"]
     assert detail == ROTATION_NOT_ROLLED_BACK
     assert "could NOT restore role dify in postgres" in caplog.text
 
@@ -304,7 +304,7 @@ def test_stopped_database_container_blocks_rotation(seeded, caplog):
     before = seeded.env_file.read_text()
     with caplog.at_level(logging.ERROR, logger="api.secrets"):
         r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and r.json()["detail"] == ROTATION_DB_STOPPED
+    assert r.status_code == 502 and r.json()["detail"]["message"] == ROTATION_DB_STOPPED
     assert "dify-db is stopped" in caplog.text
     assert seeded.env_file.read_text() == before
     assert _alters(seeded) == []                  # nothing changed anywhere

@@ -38,6 +38,7 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import errors as api_errors
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
@@ -45,6 +46,10 @@ from api.activity import log_event
 secrets_api.bind_host(sys.modules[__name__])
 
 app = FastAPI(title="Loadout Manager", version=version_api.get_version())
+
+# Every error response has one body shape: {"detail": {"message": ..., "errors": [...]?}}
+# (api/errors.py, #289). Routes keep raising HTTPException with a string.
+api_errors.install(app)
 
 # ── Middleware ───────────────────────────────────────────────────────────────
 
@@ -99,7 +104,7 @@ async def auth_middleware(request: Request, call_next):
             # X-Authentik-Username from any source when enforcement was off.)
             denied = api_access.authenticate_request(request)
             if denied is not None:
-                return HTMLResponse(content="Unauthorized", status_code=401)
+                return denied
         denied = api_access.check_permissions(request)
         if denied is not None:
             return denied

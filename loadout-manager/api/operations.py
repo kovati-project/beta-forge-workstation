@@ -6,7 +6,7 @@ Endpoints for diagnostics, backups, service control, and operations
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
 import httpx
@@ -27,6 +27,7 @@ from . import backup as backup_api
 from . import runtime
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
+from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
 
 router = APIRouter(tags=["operations"])
@@ -106,15 +107,16 @@ async def service_status():
 
     Each service is what Docker reports for its container (running, exited,
     restarting, ...) or ``not_deployed`` when it was never created on this host.
-    When Docker cannot be queried nothing is guessed:
-    ``{"available": false, "reason": ...}``.
+    When Docker cannot be queried nothing is guessed: 503
+    ``{"detail": {"message": ...}}`` (until #289, 200 ``{"available": false}``).
     """
     catalog = runtime.compose_catalog()
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
-        return {"available": False, "reason": str(e), "services": [], "total": len(catalog),
-                "running": 0, "timestamp": datetime.utcnow().isoformat()}
+        # The Docker error can name the socket path: log it, answer fixed text (#364).
+        logger.warning("Service status: Docker unavailable: %s", e)
+        raise unavailable(DOCKER_UNAVAILABLE)
 
     services = [{
         "name": s["name"],
@@ -445,6 +447,9 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
     itself).
     Read from `docker logs`; the level is taken from the line when it carries
     one, else UNKNOWN. ``total`` is the number of lines returned.
+
+    503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
+    container does not exist (until #289, 200 ``{"available": false}``).
     """
     service = (service or DEFAULT_LOG_SERVICE).strip()
     entry = runtime.find_service(service)
@@ -455,10 +460,10 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
     try:
         raw = await runtime.container_logs(entry["container"], limit)
     except runtime.DockerUnavailable as e:
-        return {**base, "available": False, "reason": str(e)}
+        logger.warning("Logs of %s: Docker unavailable: %s", entry["container"], e)
+        raise unavailable(DOCKER_UNAVAILABLE)
     if raw is None:
-        return {**base, "available": False,
-                "reason": f"container {entry['container']} does not exist on this host"}
+        raise unavailable(f"container {entry['container']} does not exist on this host")
     logs = _parse_logs(raw)
     return {**base, "available": True, "logs": logs, "total": len(logs)}
 
@@ -484,9 +489,95 @@ class AlertRoutingUpdate(BaseModel):
     inhibit_rules: Optional[list] = None
 
 
+# GET and PATCH /operations/alert-routing use one shape (#289): GET returns
+# {route, receivers, inhibit_rules} with each receiver as a full object, and
+# PATCH accepts that same body. A receiver can hold credentials (a webhook or
+# ntfy topic URL, an SMTP password, a Slack/PagerDuty/Telegram key), so GET puts
+# RECEIVER_SECRET_MASK in place of every such value, and PATCH puts the stored
+# value back wherever it receives the mask. Sending GET's body back unchanged
+# therefore leaves every secret as it was.
+RECEIVER_SECRET_MASK = "••••••"
+_RECEIVER_SECRET_KEYS = frozenset({
+    "url", "api_url", "webhook_url",              # webhook / Slack / Discord / Teams / ntfy URLs carry the token
+    "auth_password", "auth_secret", "password",  # email, basic auth
+    "api_key", "routing_key", "service_key",     # Opsgenie, VictorOps, PagerDuty
+    "token", "user_key", "bot_token",            # Pushover, Telegram
+    "bearer_token", "credentials", "client_secret", "secret_key", "api_secret",
+})
+
+
+def _is_mask(value: Any) -> bool:
+    # Any run of the mask character counts, as in api/config.py.
+    return isinstance(value, str) and bool(value.strip()) and set(value.strip()) == {RECEIVER_SECRET_MASK[0]}
+
+
+def _mask_secrets(node: Any) -> Any:
+    """A copy of ``node`` with every non-empty secret value replaced by the mask."""
+    if isinstance(node, dict):
+        return {k: (RECEIVER_SECRET_MASK if k in _RECEIVER_SECRET_KEYS and isinstance(v, str) and v
+                    else _mask_secrets(v))
+                for k, v in node.items()}
+    if isinstance(node, list):
+        return [_mask_secrets(v) for v in node]
+    return node
+
+
+def _restore_secrets(new: Any, old: Any, path: str, problems: List[str]) -> Any:
+    """``new`` with each mask replaced by the value at the same place in ``old``;
+    a mask with nothing stored behind it is reported in ``problems``."""
+    if isinstance(new, dict):
+        out = {}
+        for k, v in new.items():
+            here = f"{path}.{k}"
+            stored = old.get(k) if isinstance(old, dict) else None
+            if _is_mask(v):
+                if isinstance(stored, str) and stored:
+                    out[k] = stored
+                else:
+                    problems.append(f"{here} is the masked placeholder but no value is stored "
+                                    "there; send the real value")
+                    out[k] = v
+            else:
+                out[k] = _restore_secrets(v, stored, here, problems)
+        return out
+    if isinstance(new, list):
+        return [_restore_secrets(v, old[i] if isinstance(old, list) and i < len(old) else None,
+                                 f"{path}[{i}]", problems)
+                for i, v in enumerate(new)]
+    return new
+
+
+def _restore_receivers(new: Any, stored: Any) -> Tuple[Any, List[str]]:
+    """PATCH's receivers with masked secrets put back from the stored receiver of
+    the same name (then the same position inside it)."""
+    if not isinstance(new, list):
+        return new, []
+    by_name = {r.get("name"): r for r in (stored or []) if isinstance(r, dict)}
+    problems: List[str] = []
+    out = []
+    for i, r in enumerate(new):
+        name = r.get("name") if isinstance(r, dict) else None
+        out.append(_restore_secrets(r, by_name.get(name), f"receivers[{i}]", problems))
+    return out, problems
+
+
+def _routing_view(config: Dict[str, Any]) -> Dict[str, Any]:
+    """The part of the Alertmanager config GET returns and PATCH accepts."""
+    return {
+        "route": config.get("route") or {},
+        "receivers": _mask_secrets(config.get("receivers") or []),
+        "inhibit_rules": config.get("inhibit_rules") or [],
+    }
+
+
 @router.get("/operations/alert-routing")
 async def get_alert_routing():
-    """Read the current AlertManager routing configuration."""
+    """Read the current AlertManager routing configuration.
+
+    ``{route, receivers, inhibit_rules, config_path}``: the same shape PATCH
+    accepts (``config_path`` is informational and ignored by PATCH). Receivers
+    are full objects with credentials masked (see RECEIVER_SECRET_MASK); until
+    #289 they were a list of names."""
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed — run: pip install pyyaml")
     if not os.path.exists(ALERTMANAGER_CONFIG):
@@ -494,13 +585,8 @@ async def get_alert_routing():
         raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
         with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = yaml.safe_load(f)
-        return {
-            "config_path": ALERTMANAGER_CONFIG,
-            "route": config.get("route", {}),
-            "receivers": [r.get("name") for r in config.get("receivers", [])],
-            "inhibit_rules": config.get("inhibit_rules", []),
-        }
+            config = yaml.safe_load(f) or {}
+        return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
     except Exception as e:
         logger.exception("Failed to read the Alertmanager config")
         raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")
@@ -599,6 +685,8 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
     """
     Patch the AlertManager routing config and reload it.
     Only fields present in the payload are updated; others are preserved.
+    The body has the shape GET returns; a receiver value equal to the mask GET
+    shows in place of a secret keeps the stored value.
 
     The merged config is validated before anything is written, written
     atomically, and Alertmanager is reloaded. If the reload fails (Alertmanager
@@ -629,7 +717,11 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         if payload.route is not None:
             config["route"] = payload.route
         if payload.receivers is not None:
-            config["receivers"] = payload.receivers
+            receivers, problems = _restore_receivers(payload.receivers, config.get("receivers"))
+            if problems:
+                raise HTTPException(status_code=422, detail={
+                    "message": "Invalid Alertmanager config; nothing was written", "errors": problems})
+            config["receivers"] = receivers
         if payload.inhibit_rules is not None:
             config["inhibit_rules"] = payload.inhibit_rules
 

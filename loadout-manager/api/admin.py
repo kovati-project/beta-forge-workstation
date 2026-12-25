@@ -16,12 +16,13 @@ logger = logging.getLogger(__name__)
 
 from . import access
 from .envfile import read_env
+from .errors import unavailable
 
 router = APIRouter(tags=["admin"])
 
 AUTHENTIK_URL = os.getenv("AUTHENTIK_URL", "http://host.docker.internal:9080")
 AUTHENTIK_TOKEN = os.getenv("AUTHENTIK_TOKEN", "")
-# `reason` of the {"available": false} answers when there is no token.
+# Message of the 503 answers when there is no token.
 _NO_TOKEN = "AUTHENTIK_TOKEN is not configured (set it under Settings)"
 
 
@@ -210,7 +211,7 @@ async def get_admin_status():
 async def list_groups():
     """List Authentik groups (the roles that can be assigned to users)."""
     if not _token():
-        return _unavailable(_NO_TOKEN, groups=[])
+        raise unavailable(_NO_TOKEN)
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -227,7 +228,7 @@ async def list_groups():
 async def list_users():
     """List users via Authentik API, each with its group names."""
     if not _token():
-        return _unavailable(_NO_TOKEN, users=[], count=0)
+        raise unavailable(_NO_TOKEN)
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -371,17 +372,13 @@ async def delete_user(user_id: int):
         logger.exception("Authentik delete user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not delete the user; see the loadout-manager log")
 
-# ── Read-only Authentik views: real data, or {"available": false, "reason": ...} ──
+# ── Read-only Authentik views: real data, or 503 with the reason ────────────
 #
 # These used to return hand-written entries (a fake admin@example.com, stub
 # redirect URIs, 2026-06-06 log lines). Now each is read from Authentik, or says
-# why it cannot be (#124). They answer 200 with ``available: false`` rather than
-# an error status: "no token yet" and "Authentik is down" are states the panel
-# shows, not failures of this API.
-
-def _unavailable(reason: str, **empty) -> Dict:
-    return {"available": False, "reason": reason, **empty}
-
+# why it cannot be (#124). "No token yet" and "Authentik is down" answer 503
+# {"detail": {"message": <reason>}} (until #289 they were 200
+# {"available": false, "reason": ...}); the panel shows the message.
 
 def _authentik_problem(resp: httpx.Response, what: str) -> str:
     if resp.status_code in (401, 403):
@@ -423,16 +420,15 @@ def _redirect_uris(raw) -> List[str]:
 async def list_oauth2_apps():
     """OAuth2 providers configured in Authentik, with the application each serves."""
     if not _token():
-        return _unavailable(_NO_TOKEN,
-                            applications=[], count=0)
+        raise unavailable(_NO_TOKEN)
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             providers = await _fetch_paged(client, "/api/v3/providers/oauth2/")
     except AuthentikError as e:
-        return _unavailable(str(e), applications=[], count=0)
+        raise unavailable(str(e))
     except Exception as e:
         logger.error("Authentik is unreachable: %s", e or type(e).__name__)
-        return _unavailable("Authentik is unreachable", applications=[], count=0)
+        raise unavailable("Authentik is unreachable")
 
     apps = [{
         "name": p.get("assigned_application_name") or p.get("name"),
@@ -494,8 +490,7 @@ async def get_auth_logs(limit: int = 50):
     authorisation) from Authentik's event log, newest first. ``total`` is how
     many such events Authentik holds, not how many are returned."""
     if not _token():
-        return _unavailable(_NO_TOKEN,
-                            logs=[], total=0)
+        raise unavailable(_NO_TOKEN)
     limit = max(1, min(limit, 200))
 
     async def fetch(client, action):
@@ -510,10 +505,10 @@ async def get_auth_logs(limit: int = 50):
         async with httpx.AsyncClient(timeout=5.0) as client:
             pages = await asyncio.gather(*(fetch(client, a) for a in AUTH_EVENT_ACTIONS))
     except AuthentikError as e:
-        return _unavailable(str(e), logs=[], total=0)
+        raise unavailable(str(e))
     except Exception as e:
         logger.error("Authentik is unreachable: %s", e or type(e).__name__)
-        return _unavailable("Authentik is unreachable", logs=[], total=0)
+        raise unavailable("Authentik is unreachable")
 
     events = sorted((e for results, _ in pages for e in results),
                     key=lambda e: e.get("created") or "", reverse=True)[:limit]

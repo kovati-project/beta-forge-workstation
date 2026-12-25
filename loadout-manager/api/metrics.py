@@ -15,6 +15,7 @@ try:
 except ImportError:
     from ..config import PROMETHEUS_URL
 from . import runtime
+from .errors import unavailable
 from .gpu import cached_gpu_telemetry
 
 router = APIRouter()
@@ -166,7 +167,8 @@ async def get_container_metrics() -> Dict:
     oom_killed}]}. A field is null when its source did not answer (CPU: the CPU
     query failed; restarts / oom_killed: Docker unreachable or the container is not
     known to it); it is never filled with a default. Memory is the container list's
-    source: when Prometheus cannot answer, {"available": false, "reason": ...}.
+    source: when Prometheus cannot answer, 503 {"detail": {"message": ...}} (until
+    #289, 200 {"available": false, "reason": ...}).
     """
     try:
         async with httpx.AsyncClient(timeout=5) as client:
@@ -181,8 +183,8 @@ async def get_container_metrics() -> Dict:
                 cpu = None
     except Exception as e:
         logger.warning("Container metrics query failed: %s", e)
-        return {"available": False,
-                "reason": f"Prometheus could not be queried for container metrics ({type(e).__name__})"}
+        raise unavailable(
+            f"Prometheus could not be queried for container metrics ({type(e).__name__})")
 
     try:
         states: Optional[Dict[str, Dict]] = await runtime.container_states()

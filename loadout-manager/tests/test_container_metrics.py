@@ -117,9 +117,10 @@ def test_a_container_without_a_cpu_sample_is_null(cm):
 
 def test_prometheus_down_is_unavailable_not_an_empty_list(cm):
     cm.fail = httpx.ConnectError("refused")
-    body = cm.client.get("/api/metrics/containers").json()
-    assert body["available"] is False and body["reason"]
-    assert "containers" not in body
+    r = cm.client.get("/api/metrics/containers")
+    assert r.status_code == 503             # #289: was 200 {"available": false}
+    assert r.json() == {"detail": {
+        "message": "Prometheus could not be queried for container metrics (ConnectError)"}}
 
 
 def test_no_containers_reported_is_available_and_empty(cm):

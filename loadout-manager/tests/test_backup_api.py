@@ -109,7 +109,7 @@ def test_config_reports_the_real_schedule_and_last_run(api):
 
 def test_schedule_cannot_be_changed_from_the_api(api):
     r = api.client.patch("/api/backup/config", params={"schedule": "0 3 * * *"})
-    assert r.status_code == 501 and "install-backup-timer.sh" in r.json()["detail"]
+    assert r.status_code == 501 and "install-backup-timer.sh" in r.json()["detail"]["message"]
 
 
 # ── running a backup ────────────────────────────────────────────────────────
@@ -274,7 +274,7 @@ async def test_a_second_client_can_follow_a_running_job(api, monkeypatch):
 def test_restore_is_not_offered(api):
     _make_run(api, "20261001-020000")
     r = api.client.post("/api/backup/restore/20261001-020000")
-    assert r.status_code == 501 and "MANIFEST.txt" in r.json()["detail"]
+    assert r.status_code == 501 and "MANIFEST.txt" in r.json()["detail"]["message"]
     assert api.exec.calls == []
 
 
@@ -303,8 +303,8 @@ def test_failed_delete_is_reported(api, caplog):
     with caplog.at_level(logging.ERROR, logger="api.backup"):
         r = api.client.delete("/api/backup/20261001-020000")
     # the helper's output names host paths: logged, not returned (#364)
-    assert r.status_code == 500 and "failed" in r.json()["detail"]
-    assert "Read-only" not in r.json()["detail"] and "Read-only" in caplog.text
+    assert r.status_code == 500 and "failed" in r.json()["detail"]["message"]
+    assert "Read-only" not in r.json()["detail"]["message"] and "Read-only" in caplog.text
 
 
 # ── deployment ──────────────────────────────────────────────────────────────

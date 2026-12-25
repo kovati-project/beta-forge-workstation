@@ -331,7 +331,7 @@ def test_confirm_is_refused_when_the_active_config_became_a_local_anthropic_serv
     (prop,) = _chat(lm).json()["proposals"]
     _create(lm, "local-claude", activate=True, provider="anthropic", base_url="http://vllm-4gpu:8000")
     r = lm.client.post("/api/assistant/confirm", json={"id": prop["id"]})
-    assert r.status_code == 409 and "vllm-4gpu" in r.json()["detail"]
+    assert r.status_code == 409 and "vllm-4gpu" in r.json()["detail"]["message"]
     assert not lm.docker.calls
 
 
@@ -385,7 +385,7 @@ def test_confirm_checks_self_protection_against_the_config_active_now(lm, http):
     (prop,) = _chat(lm).json()["proposals"]
     assert lm.client.post("/api/assistant/configs/default/activate").status_code == 200
     r = lm.client.post("/api/assistant/confirm", json={"id": prop["id"]})
-    assert r.status_code == 409 and "vllm-4gpu" in r.json()["detail"]
+    assert r.status_code == 409 and "vllm-4gpu" in r.json()["detail"]["message"]
     assert not lm.docker.calls
 
 
@@ -395,7 +395,7 @@ def test_anthropic_errors_are_502_and_never_echo_the_key(lm, http):
         "type": "authentication_error", "message": f"invalid x-api-key {ANTHROPIC_KEY}"}}))
     r = _chat(lm)
     assert r.status_code == 502
-    assert "HTTP 401" in r.json()["detail"] and "refused" in r.json()["detail"]
+    assert "HTTP 401" in r.json()["detail"]["message"] and "refused" in r.json()["detail"]["message"]
     assert ANTHROPIC_KEY not in r.text
 
 
@@ -406,7 +406,7 @@ def test_anthropic_unreachable_is_502_and_never_echoes_the_key(lm, http):
         raise httpx.ConnectError(f"cannot connect with {ANTHROPIC_KEY}")
     http.script.append(boom)
     r = _chat(lm)
-    assert r.status_code == 502 and "unreachable" in r.json()["detail"]
+    assert r.status_code == 502 and "unreachable" in r.json()["detail"]["message"]
     assert ANTHROPIC_KEY not in r.text
 
 
@@ -494,7 +494,7 @@ def test_bedrock_without_aws_credentials_says_so(lm, http, monkeypatch):
     _create(lm, "bedrock", activate=True, provider="bedrock", region="us-east-1", auth="aws",
             model="m.v1:0")
     r = _chat(lm)
-    assert r.status_code == 502 and "No AWS credentials" in r.json()["detail"]
+    assert r.status_code == 502 and "No AWS credentials" in r.json()["detail"]["message"]
     assert http.requests == []                      # nothing was sent unsigned
 
 
@@ -503,7 +503,7 @@ def test_bedrock_without_boto3_says_so_and_api_keys_still_work(lm, http, monkeyp
     _create(lm, "aws", activate=True, provider="bedrock", region="us-east-1", auth="aws",
             model="m.v1:0")
     r = _chat(lm)
-    assert r.status_code == 502 and "boto3 is not installed" in r.json()["detail"]
+    assert r.status_code == 502 and "boto3 is not installed" in r.json()["detail"]["message"]
     _create(lm, "key", activate=True, **BEDROCK)
     http.script.append(_converse_reply({"text": "hi"}))
     assert _chat(lm).status_code == 200
@@ -514,7 +514,7 @@ def test_bedrock_needs_a_model_and_has_no_default(lm, http):
             api_key=BEDROCK_KEY)
     assert _summary(lm, "bedrock")["model"] == ""
     r = _chat(lm)
-    assert r.status_code == 422 and "model" in r.json()["detail"].lower()
+    assert r.status_code == 422 and "model" in r.json()["detail"]["message"].lower()
     assert http.requests == []
 
 
@@ -522,7 +522,7 @@ def test_bedrock_error_replies_never_echo_the_key(lm, http):
     _create(lm, "bedrock", activate=True, **BEDROCK)
     http.script.append(httpx.Response(403, json={"message": f"bad token {BEDROCK_KEY}"}))
     r = _chat(lm)
-    assert r.status_code == 502 and "HTTP 403" in r.json()["detail"]
+    assert r.status_code == 502 and "HTTP 403" in r.json()["detail"]["message"]
     assert BEDROCK_KEY not in r.text
 
 
@@ -632,7 +632,7 @@ def test_test_unknown_config_is_404(lm):
 ])
 def test_invalid_configs_are_refused_with_the_reason(lm, cfg, why):
     r = lm.client.post("/api/assistant/configs", json={"name": "x", **cfg})
-    assert r.status_code == 422 and why.lower() in r.json()["detail"].lower(), r.text
+    assert r.status_code == 422 and why.lower() in r.json()["detail"]["message"].lower(), r.text
     assert [c["name"] for c in lm.client.get("/api/assistant/configs").json()["configs"]] == ["default"]
 
 
@@ -804,7 +804,7 @@ def test_create_list_edit_activate_delete(lm):
 
 def test_the_active_config_cannot_be_deleted_so_there_is_always_one(lm):
     r = lm.client.delete("/api/assistant/configs/default")
-    assert r.status_code == 409 and "active" in r.json()["detail"]
+    assert r.status_code == 409 and "active" in r.json()["detail"]["message"]
     _create(lm, "claude", **CLAUDE)
     assert lm.client.delete("/api/assistant/configs/default").status_code == 409
     lm.client.post("/api/assistant/configs/claude/activate")
@@ -966,7 +966,7 @@ def test_a_truncated_anthropic_tool_call_is_not_run(lm, http):
         "content": [_tool_use("create_loadout", {"name": "solo-pair-b", "descr": "cut o"})],
         "stop_reason": "max_tokens"}))
     r = _chat(lm)
-    assert r.status_code == 502 and "max_tokens" in r.json()["detail"] and "not run" in r.json()["detail"]
+    assert r.status_code == 502 and "max_tokens" in r.json()["detail"]["message"] and "not run" in r.json()["detail"]["message"]
     assert "solo-pair-b" not in lm.main.load_profiles() and len(http.requests) == 1
 
 
@@ -976,7 +976,7 @@ def test_a_truncated_bedrock_tool_call_is_not_run(lm, http):
         "output": {"message": {"content": [{"toolUse": {"toolUseId": "t", "name": "create_loadout", "input": {}}}]}},
         "stopReason": "max_tokens"}))
     r = _chat(lm)
-    assert r.status_code == 502 and "max_tokens" in r.json()["detail"]
+    assert r.status_code == 502 and "max_tokens" in r.json()["detail"]["message"]
     assert len(http.requests) == 1
 
 

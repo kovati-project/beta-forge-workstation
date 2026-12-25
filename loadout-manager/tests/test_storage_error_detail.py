@@ -31,7 +31,7 @@ def data(api, monkeypatch, tmp_path):
 
 def _check(r, caplog, status, detail):
     assert r.status_code == status
-    assert r.json()["detail"] == detail
+    assert r.json()["detail"]["message"] == detail
     assert SECRET not in r.text
     assert "Errno" not in r.text
     assert SECRET in caplog.text
@@ -80,7 +80,7 @@ def test_mount_check_error_is_fixed_and_logged(api, data, monkeypatch, caplog):
     with caplog.at_level(logging.ERROR, logger="api.storage"):
         r = api.client.delete("/api/storage/file", params={"path": "datasets/text/a.jsonl"})
     assert r.status_code == 503
-    assert r.json()["detail"] == "Cannot check running containers' mounts, refusing to delete"
+    assert r.json()["detail"]["message"] == "Cannot check running containers' mounts, refusing to delete"
     assert SECRET not in r.text
     assert SECRET in caplog.text
     assert (data / "datasets" / "text" / "a.jsonl").exists()
