@@ -35,9 +35,10 @@ fsdp_config:
   fsdp_state_dict_type: FULL_STATE_DICT
   fsdp_sharding_strategy: FULL_SHARD
 
-activation_checkpointing:
-  enabled: true
-  reentrant: false
+# The pinned image (axolotl 0.5) ignores the newer `activation_checkpointing`.
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
 
 datasets:
   # /data/datasets/text is mounted at /workspace/datasets, so the host path

@@ -39,7 +39,7 @@ export async function revokeAPIKey(name) {
   try {
     const response = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (response.ok) return await response.json();
-    throw new Error('Failed to revoke key');
+    throw await apiError(response, `HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to revoke API key:', error);
     throw error;

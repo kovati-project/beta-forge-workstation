@@ -37,8 +37,17 @@
 
   ```bash
   sudo ss -ltnup | grep -vE '127\.0\.0\.|docker-proxy'
-  sudo ufw allow from 192.168.1.0/24 to any port 445 proto tcp   # example: SMB
   ```
+
+  Then add a rule for each one you need, for example SMB:
+
+  ```bash
+  sudo ufw allow from 192.168.1.0/24 to any port 445 proto tcp
+  ```
+
+- With `--docker-user`, loading the block **empties the `DOCKER-USER` chain**. Look
+  at it first (`sudo iptables -S DOCKER-USER`) and note any rule that you or
+  another tool put there: it will be gone.
 
 ## Procedure
 
@@ -46,15 +55,19 @@
 # 0. Read-only snapshot of the current state
 sudo scripts/setup-ufw.sh --status
 
-# 1. Dry run (default). Prints every ufw command; changes nothing; no root needed.
+# 1. Dry run (default). Prints every ufw command, changes nothing, no root needed.
 scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user
+```
 
-# 2. Review: management CIDRs, detected SSH port, the port list, the
-#    DOCKER-USER block. Edit PORT_TABLE in the script if a port is wrong.
+2. Review the dry run: management CIDRs, detected SSH port, the port list, the
+   DOCKER-USER block. Edit `PORT_TABLE` in the script if a port is wrong.
 
-# 3. Apply (second SSH session open!)
+```bash
+# 3. Apply, with a second SSH session open
 sudo scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user --apply
+```
 
+```bash
 # 4. Verify
 sudo ufw status verbose
 sudo iptables -S DOCKER-USER
@@ -63,6 +76,7 @@ sudo scripts/setup-ufw.sh --status
 ```
 
 Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.168.2.50`.
+`sudo` drops exported variables, so write it on the same line, after `sudo`.
 
 ### The lockout guard
 
@@ -104,8 +118,10 @@ it cannot open new SSH sessions).
    present and stops if it cannot**.
 2. Allows the Docker bridge subnets (`172.16.0.0/12`, override with
    `UFW_DOCKER_SUBNETS`, disable with `--no-docker-subnets`) so containers can
-   still reach host-published ports through the host IP (Caddy, Prometheus, Open
-   WebUI to vLLM, ...). Without this those paths break under default-deny.
+   still reach host-published ports through the host IP (Prometheus scraping
+   node-exporter on the Docker gateway, loadout-manager asking Authentik on 9080,
+   OpenHands reaching its sandboxes, ...). Without this those paths break under
+   default-deny.
 3. Allows each service port in `PORT_TABLE` from the management CIDRs.
 4. `ufw default deny incoming` / `ufw default allow outgoing`.
 5. With `--docker-user`: backs up `/etc/ufw/after.rules` to
@@ -113,6 +129,7 @@ it cannot open new SSH sessions).
    (`# BEGIN/END BETA-WORKSTATION UFW-DOCKER`) that hooks `DOCKER-USER`. New
    connections to published ports are dropped unless they come from a management
    CIDR or a Docker subnet, matched on the host port (`--ctorigdstport`).
+   Loading the block empties `DOCKER-USER` first.
 6. `ufw --force enable` (or `ufw reload` if already active and the block changed).
 
 Re-running is safe: existing rules are skipped and the after.rules block is
@@ -121,11 +138,16 @@ replaced in place (no backup is taken when nothing changes).
 ### Editing the port list
 
 `PORT_TABLE` at the top of `scripts/setup-ufw.sh`: one line per service,
-`GROUP PORT PROTO SCOPE LABEL`. Commented lines are off by default (PostgreSQL,
-exporters, SearXNG; the MCP servers are no longer published at all): containers still reach them via the Docker-subnet
-rule, the LAN cannot. Port 5201 was seen listening in TASK-071 but is defined in no
-compose file here; identify it before allowing it. After editing, re-run with
-`--apply`; rules for entries you removed are **not** deleted automatically
+`GROUP PORT PROTO SCOPE LABEL`. Commented lines are off: mostly services published
+on `127.0.0.1` only (the model APIs, Qdrant, PostgreSQL, Langfuse, n8n, the
+exporters, SearXNG, ...), reached through Caddy or from the host itself; the MCP
+servers are not published at all. Containers reach each other by name on the Docker
+networks, which these rules do not touch. The Docker-subnet rule is for what listens
+on a host address, such as node-exporter on the Docker gateway. Port 5201 was seen
+listening in TASK-071 but is defined in no compose file here; identify it before
+allowing it. After editing, re-run with `--apply` and the same `--allow-from` and
+`--docker-user` (without the latter the old block stays, removed ports included);
+UFW rules for entries you removed are **not** deleted automatically
 (`sudo ufw status numbered`, then `sudo ufw delete <n>`; they carry the comment
 `beta-ws: <label>`).
 
@@ -137,37 +159,74 @@ From a machine **outside** the management CIDRs:
 curl --max-time 5 http://<workstation-ip>:3000/   # must time out
 ```
 
-From a machine inside them it must answer. Also check a container-to-host path
-that previously worked (e.g. Open WebUI reaching vLLM) and the Prometheus targets.
+From a machine inside them it must answer. Also check the Prometheus targets: the
+node-exporter one is a container-to-host path (`host.docker.internal:9100`).
 
 ## Rollback
 
-Fastest, restores the pre-change posture (UFW off; the DOCKER-USER block is only
-loaded while UFW is enabled):
+`ufw disable`, `ufw reload` and `ufw reset` do **not** remove the Docker rules that
+are already loaded: published ports stay filtered until the `DOCKER-USER` chain is
+flushed (or the host reboots; restarting Docker does not clear it).
+
+Fastest, turns UFW off:
 
 ```bash
 sudo ufw disable
-# If published ports still seem blocked, check for a leftover jump and clear it
-# (an empty DOCKER-USER chain simply returns, Docker keeps working):
 sudo iptables -S DOCKER-USER
+```
+
+If that still shows `-j ufw-mgmt-docker`, flush the chain. This drops every rule in
+it; an empty `DOCKER-USER` chain simply returns and Docker keeps working.
+
+```bash
 sudo iptables -F DOCKER-USER
 ```
 
-Remove only the Docker block (keep UFW on for host processes):
+Remove only the Docker block (keep UFW on for host processes), or go back to an
+earlier version of it. Both ways below clear the chain **before** the reload: the
+reload then loads what the file holds. Do not flush afterwards, that would open every
+published port while UFW looks active. Published ports are unfiltered for the moment
+between the two commands.
+
+Restore a backup (the oldest one is from before the script first changed the file;
+later ones hold an earlier block, which filters published ports again):
 
 ```bash
-ls /etc/ufw/after.rules.bak-*
-sudo cp -p /etc/ufw/after.rules.bak-<timestamp> /etc/ufw/after.rules   # restore backup
-# or strip just the managed block:
-sudo sed -i '/^# BEGIN BETA-WORKSTATION UFW-DOCKER/,/^# END BETA-WORKSTATION UFW-DOCKER/d' /etc/ufw/after.rules
-sudo ufw reload
-sudo iptables -S DOCKER-USER      # duplicates of the jump are harmless; a Docker restart clears them
+ls -l /etc/ufw/after.rules.bak-*
 ```
 
-Remove all rules and reset to defaults (destructive; UFW is left disabled):
+```bash
+BACKUP=
+# fill in BACKUP on the line above with one file from the list, then run
+sudo cp -p "${BACKUP:?set BACKUP to a file from the list}" /etc/ufw/after.rules &&
+  sudo iptables -F DOCKER-USER &&
+  sudo ufw reload
+```
+
+or strip just the managed block:
 
 ```bash
-sudo ufw --force reset
+sudo cp -p /etc/ufw/after.rules /etc/ufw/after.rules.before-strip &&
+  sudo sed -i '/^# BEGIN BETA-WORKSTATION UFW-DOCKER/,/^# END BETA-WORKSTATION UFW-DOCKER/d' /etc/ufw/after.rules &&
+  sudo iptables -F DOCKER-USER &&
+  sudo ufw reload
+```
+
+Check the result: `-j ufw-mgmt-docker` shows if the file you restored holds a block,
+and is gone otherwise:
+
+```bash
+sudo iptables -S DOCKER-USER
+```
+
+If the reload failed, or the jump is missing although the file holds a block, published
+ports are open: fix the error and run `sudo ufw reload` again.
+
+Remove all rules and reset to defaults (destructive; UFW is left disabled; it keeps
+dated copies of its rule files in `/etc/ufw/`), then clear the Docker rules:
+
+```bash
+sudo ufw --force reset && sudo iptables -F DOCKER-USER
 ```
 
 If locked out of SSH: use the console/BMC, then `sudo ufw disable`.
@@ -188,8 +247,9 @@ If locked out of SSH: use the console/BMC, then `sudo ufw disable`.
   direct SSH connection (a VPN's own SSH server, a tunnel that ends on this host).
   Keep the console/BMC at hand.
 - The DOCKER-USER block follows the ufw-docker pattern but was **not exercised
-  against a live Docker + UFW stack**. After `ufw reload` the jump into
-  `ufw-mgmt-docker` may appear more than once in `DOCKER-USER`; this is harmless.
+  against a live Docker + UFW stack**. What this runbook says about reload, disable
+  and the `DOCKER-USER` chain was seen with Ubuntu's ufw and iptables-nft in a
+  scratch network namespace without Docker.
   The script syntax-checks the block with `iptables-restore --test` before writing it.
 - Docker custom `default-address-pools` outside `172.16.0.0/12` (e.g. `10.x`,
   `192.168.x`) need `UFW_DOCKER_SUBNETS` set accordingly, or container-to-host
