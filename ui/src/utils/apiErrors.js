@@ -69,12 +69,13 @@ export async function apiError(response, fallback) {
 export const namingService = (name, message) => (message.includes(name) ? message : `${name}: ${message}`);
 
 // The 409 of an action that is refused because one is already running: the claim
-// of a service (loadout-manager/api/service_locks.py) or the stack lock
-// (api/stack.py). The page can have lost track of its own request (a reload).
-// An older server sends no `code`, so its text is matched too.
-// An update that lost the race for the lock says so as a line of its stream.
+// of a service (loadout-manager/api/service_locks.py), the stack lock
+// (api/stack.py), or a profile switch, stop or secret rotation (main.py,
+// api/secrets.py). The page can have lost track of its own request (a reload).
+// An older server sends no `code`, so the text of the first two is matched too.
+// An update that lost the race for a lock says so as a line of its stream.
 export const isBusyRefusal = (error) => error.code === 'busy'
-  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running/.test(error.message);
+  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;/.test(error.message);
 
 // The text every screen shows, in amber, for a busy refusal; null for any other
 // error. `name` is the service the action was for, if there is one.

@@ -11,7 +11,8 @@ validate a document (custom loadouts, Alertmanager routing). A few routes add
 their own fields next to ``message`` so a client can branch on them without
 parsing text: ``GET /api/admin/status`` (``authentik``, ``url``) and
 ``GET /api/voice/status`` (``whisper``, ``piper``). The 409 for "already
-running" (``busy``) carries ``code: "busy"``.
+running" (``busy``: a held service claim or stack lock, or a profile switch,
+stop, secret rotation or other recreate in the way) carries ``code: "busy"``.
 
 Route code keeps raising ``HTTPException(status, "text")`` (or a dict with
 ``message``); the handlers installed here turn every form into the shape above,

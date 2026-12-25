@@ -32,7 +32,7 @@ from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
 from . import progress  # noqa: E402
 from . import service_locks  # noqa: E402
-from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
+from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
@@ -247,7 +247,7 @@ def _gpu_gate(name: str, action: str):
                     + f". {hint}."))
     label = f"{action} {name}"
     if not lm._claim_maintenance(label):
-        raise HTTPException(status_code=409, detail="Profile switch in progress")
+        raise busy("Profile switch in progress")
     return lm, label
 
 
