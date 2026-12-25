@@ -203,6 +203,16 @@
   font-weight: 500;
 }
 
+/* A table too wide for a narrow screen scrolls sideways (the panel would clip
+   it) rather than breaking a loadout name in two. */
+.help-table-scroll {
+  overflow-x: auto;
+}
+
+.help-table-scroll .help-code {
+  white-space: nowrap;
+}
+
 /* Step list */
 
 .help-steps {
