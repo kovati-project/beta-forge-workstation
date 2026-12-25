@@ -11,6 +11,11 @@ Nothing here talks to a GPU, a Docker daemon, or the live workstation:
   pause costs nothing (and so tests can park a switch mid-transition).
 * State/schedule files are redirected into a temp dir; ``/data`` is never touched.
 
+Tests must not depend on the order they run in. Check with
+``pytest --order=reverse`` (CI runs it) or ``--order=random``. Before every
+test the app's module state is restored (pristine.py) and the scratch host
+directory is emptied, so a test starts from a freshly imported app.
+
 What this can NOT prove: that real ``docker compose`` honours the command lines
 we assert on, that real NVML reports what the stub reports, or any timing of the
 real stack. See docs/validation/TASK-025-026-027-loadout-gating.md.
@@ -19,6 +24,8 @@ real stack. See docs/validation/TASK-025-026-027-loadout-gating.md.
 import asyncio
 import importlib
 import os
+import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +37,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import pristine
+
 LM_DIR = Path(__file__).resolve().parents[1]
 
 # Tests change the fake NVML between requests; a reused read (api/gpu.py
@@ -37,6 +46,39 @@ LM_DIR = Path(__file__).resolve().parents[1]
 # tests/test_event_loop_274.py turns the cache on where it is under test.
 os.environ.setdefault("LOADOUT_GPU_TELEMETRY_TTL", "0")
 GIB = 1024 ** 3
+
+
+# ── test order ───────────────────────────────────────────────────────────────
+# A test that passes only because of what ran before it is a bug. --order runs
+# the collected tests in another order; a shuffle prints its seed so that a
+# failure can be repeated.
+
+def pytest_addoption(parser):
+    parser.addoption("--order", default="default",
+                     help="order to run the tests in: default, reverse, random (new seed) "
+                          "or seed:N (repeat a shuffle)")
+
+
+def pytest_configure(config):
+    order = config.getoption("--order", default="default")
+    if order == "random":
+        order = f"seed:{random.randrange(1_000_000)}"
+    if order not in ("default", "reverse") and not (order.startswith("seed:") and order[5:].isdigit()):
+        raise pytest.UsageError(f"--order={order}: use default, reverse, random or seed:N")
+    config._test_order = order
+
+
+def pytest_collection_modifyitems(config, items):
+    order = config._test_order
+    if order == "reverse":
+        items.reverse()
+    elif order != "default":
+        random.Random(int(order[5:])).shuffle(items)
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    if config._test_order != "default":      # printed with -q too, unlike the header
+        terminalreporter.write_line(f"tests ran with --order={config._test_order}")
 
 
 # ── pynvml stub ──────────────────────────────────────────────────────────────
@@ -384,9 +426,12 @@ def anyio_backend():
     return "asyncio"
 
 
-@pytest.fixture(scope="session")
-def main_module():
-    """Import loadout-manager/main.py once, with every host dependency stubbed."""
+def _isolate_from_host() -> Path:
+    """Stub the host libraries and point every host path at a scratch dir.
+
+    Runs when conftest is imported, before any test: api/* binds pynvml, docker
+    and these paths at import, so a test that imported one of them before the
+    app did would otherwise leave the real ones there for every later test."""
     tmp = tempfile.mkdtemp(prefix="loadout-tests-")
     os.environ["LOADOUT_STATE_PATH"] = str(Path(tmp) / "state.json")
     os.environ["LOADOUT_SCHEDULE_PATH"] = str(Path(tmp) / "schedule.json")
@@ -424,9 +469,44 @@ def main_module():
         _stub_if_missing(dep)
 
     sys.path.insert(0, str(LM_DIR))
+    return Path(tmp)
+
+
+_SCRATCH = _isolate_from_host()
+
+
+@pytest.fixture(scope="session")
+def main_module():
+    """Import loadout-manager/main.py once, with every host dependency stubbed."""
     main = importlib.import_module("main")
-    _redirect_fixed_host_paths(Path(tmp) / "data")
+    _redirect_fixed_host_paths(_SCRATCH / "data")
     return main
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _as_imported(main_module):
+    """The app's state right after import. Autouse, so that every test sees the
+    app imported and its fixed paths redirected, whichever test runs first."""
+    # The compose scans are part of that state: taken warm, so that restoring
+    # it does not make every test parse the repo's compose files again.
+    from api import custom_loadouts, runtime, secrets, services
+    custom_loadouts.compose_catalog(secrets.COMPOSE_DIR, main_module.MANAGED_COMPOSE_FILES)
+    runtime.compose_catalog()
+    services._gpu_services({})
+    return pristine.Snapshot()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_app_state(_as_imported):
+    """Undo what earlier tests left in the app: module state, the fake NVML and
+    the files under the scratch host paths (schedule, alert history, keys, ...)."""
+    _as_imported.restore()
+    NVML.reset()
+    for left in _SCRATCH.iterdir():
+        if left.is_dir() and not left.is_symlink():
+            shutil.rmtree(left, ignore_errors=True)
+        else:
+            left.unlink(missing_ok=True)
 
 
 def _redirect_fixed_host_paths(data: Path) -> None:
