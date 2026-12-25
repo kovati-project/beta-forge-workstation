@@ -117,7 +117,7 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 | LoRA output | `/output/loras` | `/data/models/comfyui/loras` |
 | Logs | `/output/checkpoints/logs` | `/data/checkpoints/kohya/logs` |
 
-The template says `train_data_dir = "/dataset/images/tagged"`, which does not exist in the container: use `/dataset/tagged`. Other values to set: `output_name`, `max_train_epochs = 20` (adjust for dataset size), `learning_rate = 1e-4`.
+The template has `train_data_dir = "/dataset/tagged"`. Other values to set: `output_name`, `max_train_epochs = 20` (adjust for dataset size), `learning_rate = 1e-4`.
 
 The LoRA in `/data/models/comfyui/loras/` is immediately usable in ComfyUI.
 

@@ -1,3 +1,9 @@
+# SDXL LoRA settings for kohya's sd-scripts (kohya service, compose.training.yml).
+# This folder is mounted read-only in the container as /configs. With the
+# training-lora-image loadout active, on the workstation:
+#   docker exec -w /app/sd-scripts kohya accelerate launch --num_processes 1 \
+#     --mixed_precision bf16 sdxl_train_network.py --config_file /configs/sdxl_lora.toml
+# Keys are sd-scripts option names; an unknown one is ignored without a message.
 [model_arguments]
 pretrained_model_name_or_path = "/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors"
 v_parameterization = false
@@ -7,7 +13,7 @@ v_parameterization = false
 # example /dataset/tagged/10_myconcept/. Images placed directly in it are ignored.
 train_data_dir = "/dataset/tagged"
 resolution = "1024,1024"
-batch_size = 2
+train_batch_size = 2
 enable_bucket = true
 
 [training_arguments]
@@ -20,6 +26,9 @@ lr_scheduler = "cosine_with_restarts"
 optimizer_type = "AdamW8bit"
 mixed_precision = "bf16"
 gradient_checkpointing = true
+# PyTorch's memory-saving attention. sd-scripts uses none unless one is chosen.
+sdpa = true
+network_module = "networks.lora"
 network_dim = 32
 network_alpha = 16
 

@@ -39,6 +39,10 @@ class Traced:
             hidden += piece.hidden
         return cls("".join(text), at, hidden)
 
+    def __getitem__(self, part: slice) -> "Traced":
+        """str slicing."""
+        return Traced(self.text[part], self.at[part], self.hidden)
+
     def __add__(self, added: str) -> "Traced":
         return Traced(self.text + added, self.at + [ADDED] * len(added), self.hidden)
 

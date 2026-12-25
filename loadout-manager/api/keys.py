@@ -247,7 +247,7 @@ async def list_api_keys() -> Dict:
 
 
 def _validate_name(name: str) -> None:
-    if not NAME_RE.match(name):
+    if not NAME_RE.fullmatch(name):
         raise HTTPException(
             status_code=400,
             detail="Key name must be 1-64 characters: letters, digits, '.', '_' or '-'")

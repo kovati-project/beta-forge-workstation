@@ -112,7 +112,7 @@ def _run_dirs() -> List[Path]:
     """The run directories, newest name first."""
     if not BACKUP_ROOT.is_dir():
         return []
-    runs = [d for d in BACKUP_ROOT.iterdir() if RUN_ID.match(d.name) and _may_be_dir(d)]
+    runs = [d for d in BACKUP_ROOT.iterdir() if RUN_ID.fullmatch(d.name) and _may_be_dir(d)]
     return sorted(runs, key=lambda d: d.name, reverse=True)
 
 
@@ -229,7 +229,9 @@ def _host_repo() -> Optional[str]:
 
 def _helper_command(repo: str) -> List[str]:
     return [
-        "docker", "run", "--rm", "--name", HELPER_NAME,
+        # --sig-proxy=false: stopping the CLI (the API shutting down) must not
+        # reach the container. backup.sh would end there and mark the run FAILED.
+        "docker", "run", "--rm", "--sig-proxy=false", "--name", HELPER_NAME,
         "-v", "/var/run/docker.sock:/var/run/docker.sock",
         "-v", f"{DATA_ROOT}:{DATA_ROOT}",
         "-v", f"{repo}:{repo}:ro",
@@ -317,17 +319,24 @@ _job_task: Optional["asyncio.Task"] = None
 async def _execute(job: Job, repo: str) -> None:
     """Run backup.sh in the helper container (jobs.launch ends the job on errors)."""
     job.add("Running scripts/backup.sh in a helper container...")
-    proc = await asyncio.create_subprocess_exec(
-        *_helper_command(repo),
+    # env_gate=False: applies no stack, and matters while something is broken
+    proc = await secrets_api.start_process(
+        *_helper_command(repo), env_gate=False,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     name_in_use = False
-    async for line in proc.stdout:
-        text = ANSI.sub("", line.decode(errors="replace")).rstrip()
-        if text:
-            name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
-            # the script's tools can name credentials in their errors (#480)
-            job.add(secrets_api.redact_log(text))
-    rc = await proc.wait()
+    try:
+        async for line in proc.stdout:
+            text = ANSI.sub("", line.decode(errors="replace")).rstrip()
+            if text:
+                name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
+                # the script's tools can name credentials in their errors (#480)
+                job.add(secrets_api.redact_log(text))
+        rc = await proc.wait()
+    except BaseException:
+        # The CLI and what it started here; the backup itself runs in the helper
+        # container and goes on (see _helper_command).
+        await secrets_api.stop_process(proc)
+        raise
     job.rc = rc
     if rc == 0:
         job.finish("success", "✓ Backup complete")
@@ -390,7 +399,7 @@ async def restore_backup(backup_id: str):
 
 @router.delete("/backup/{backup_id}")
 async def delete_backup(backup_id: str) -> Dict:
-    if not RUN_ID.match(backup_id):
+    if not RUN_ID.fullmatch(backup_id):
         raise HTTPException(status_code=400, detail="Invalid backup id")
     if not (BACKUP_ROOT / backup_id).is_dir():
         raise HTTPException(status_code=404, detail=f"Backup {backup_id} not found")
@@ -399,11 +408,15 @@ async def delete_backup(backup_id: str) -> Dict:
     # Run files are root-owned mode 600 and BACKUP_ROOT is read-only here, so
     # the delete runs as root in a throwaway container.
     root = BACKUP_ROOT.as_posix()
-    proc = await asyncio.create_subprocess_exec(
+    proc = await secrets_api.start_process(
         "docker", "run", "--rm", "-v", f"{root}:{root}", "alpine",
-        "rm", "-rf", f"{root}/{backup_id}",
+        "rm", "-rf", f"{root}/{backup_id}", env_gate=False,     # applies no stack
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    out, _ = await proc.communicate()
+    try:
+        out, _ = await proc.communicate()
+    except BaseException:
+        await secrets_api.stop_process(proc)
+        raise
     if proc.returncode != 0:
         # The helper's output names host paths (#364): log it, do not return it.
         logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
