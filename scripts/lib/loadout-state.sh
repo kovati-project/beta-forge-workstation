@@ -124,6 +124,26 @@ loadout_activate() {
     return 1
 }
 
+# loadout_start_service <name>: POST /api/services/<name>/start (a SERVICE_MAP
+# name, e.g. whisper-stt). The manager creates the container when there is none,
+# and refuses (409) a GPU service that is not in the active loadout. The answer
+# body of a refusal is printed to stderr. Returns 0 only on a 2xx answer.
+loadout_start_service() {
+    local name="$1" code body_file
+    local -a auth=()
+    [[ -n "${LOADOUT_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $LOADOUT_API_KEY")
+    body_file=$(mktemp)
+    code=$(curl -sS --max-time 120 -o "$body_file" -w '%{http_code}' -X POST \
+        ${auth[@]+"${auth[@]}"} "$LOADOUT_API/api/services/$name/start") || code="000"
+    if [[ "$code" == 2* ]]; then
+        rm -f "$body_file"
+        return 0
+    fi
+    echo "  POST /api/services/$name/start failed (HTTP $code): $(cat "$body_file" 2>/dev/null)" >&2
+    rm -f "$body_file"
+    return 1
+}
+
 # loadout_load_api_key: when LOADOUT_API_KEY is not already in the environment,
 # read it from $REPO_ROOT/docker/.env (never printed). No-op when neither has it.
 loadout_load_api_key() {
