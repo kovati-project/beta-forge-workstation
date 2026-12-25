@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Test harness for validate-phase04/05/06/10.sh: pass and fail paths, exit
+# Test harness for validate-phase04/05/06/09/10.sh: pass and fail paths, exit
 # codes, missing dependencies, arguments. test-validate-scripts.sh already covers
 # "every check fails" for 04-06 (#278); nothing covered a passing run or 10.
 #
 # The scripts run in a throwaway repo against stub `docker` and `curl`; /data is
 # rewritten to a scratch directory. jq is the real one (validate-phase06/10
-# parse with it). Nothing touches Docker or the network.
+# parse with it); `pg_isready` is stubbed too. Nothing touches Docker or the network.
 #
 # `known_gap` asserts the behaviour a script should have and does not yet: it
 # passes while the assertion fails, and fails once the gap is fixed.
@@ -45,14 +45,19 @@ crosses()   { [[ "$(grep -c '✗' <<<"$OUT")" -eq "$1" ]]; }
 REPO="$WORK/repo"
 DATA="$WORK/data"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/configs/searxng" "$WORK/elsewhere" \
-    "$REPO/configs/prometheus" "$REPO/configs/grafana/provisioning/datasources"
-for n in 04 05 06 10; do
+    "$REPO/configs/prometheus" "$REPO/configs/grafana/provisioning/datasources" \
+    "$REPO/loadout-manager" "$REPO/configs/postgres"
+for n in 04 05 06 09 10; do
     sed "s#/data/#$DATA/#g" "$ROOT/scripts/validate-phase$n.sh" > "$REPO/scripts/validate-phase$n.sh"
 done
 cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
 cp "$ROOT/docker/compose.monitoring.yml" "$REPO/docker/"
 cp "$ROOT/configs/prometheus/prometheus.yml" "$ROOT/configs/prometheus/alerts.yml" "$REPO/configs/prometheus/"
 cp "$ROOT/configs/grafana/provisioning/datasources/prometheus.yml" "$REPO/configs/grafana/provisioning/datasources/"
+
+for f in configs/postgres/init.sql scripts/sync-checkpoints.sh scripts/setup-qdrant.py scripts/ingest-documents.py; do
+    : > "$REPO/$f"
+done
 
 # ── what a healthy workstation answers ────────────────────────────────────────
 WWW="$WORK/www"
@@ -71,13 +76,16 @@ healthy() { # restore every answer and file to the healthy state
     echo '{"gpus":[{"index":0}]}' > "$WWW/status"
     echo '{"data":[{"id":"nomic-embed-text"}]}' > "$WWW/embed"
     echo '{"data":{"activeTargets":[{"labels":{"job":"node"},"health":"up"}],"droppedTargets":[]}}' > "$WWW/targets"
+    cp "$ROOT/loadout-manager/profiles.yaml" "$REPO/loadout-manager/"
     echo '{"data":{"groups":[{"rules":[{},{}]},{"rules":[{}]}]}}' > "$WWW/rules"
     printf '%s\n' '"Env": ["WEBUI_SECRET_KEY=not-a-real-secret",' '"ENABLE_SIGNUP=false"],' > "$WWW/inspect.open-webui"
-    echo '"DeviceIDs": ["0"]' > "$WWW/inspect.comfyui"
+    echo 0 > "$WWW/gpus.comfyui"
+    rm -rf "$REPO/configs/searxng/settings.yml"
     echo 'secret_key: "not-a-real-secret"' > "$REPO/configs/searxng/settings.yml"
     mkdir -p "$DATA/models/comfyui/upscale_models" "$DATA/models/comfyui/checkpoints"
     : > "$DATA/models/comfyui/upscale_models/4x.pth"
     : > "$DATA/models/comfyui/checkpoints/sdxl.safetensors"
+    mkdir -p "$DATA/minio" "$DATA/documents/research" "$DATA/documents/code" "$DATA/documents/security"
 }
 
 # ── stubs ─────────────────────────────────────────────────────────────────────
@@ -91,13 +99,27 @@ cat > "$STUB/docker" <<'STUBEOF'
 echo "docker $*" >> "$LOG"
 case "$1" in
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
-  inspect) cat "$WWW/inspect.${!#}" 2>/dev/null || exit 1 ;;
+  inspect)
+    if [[ "${!#}" != comfyui ]]; then cat "$WWW/inspect.${!#}" 2>/dev/null || exit 1; exit 0; fi
+    # gpus.comfyui holds the reserved device IDs, one per line
+    if [[ "${2:-}" == --format ]]; then
+      [[ "$3" == '{{range .HostConfig.DeviceRequests}}{{range .DeviceIDs}}{{println .}}{{end}}{{end}}' ]] || exit 1
+      cat "$WWW/gpus.comfyui"; echo
+    else
+      # the whole document, with the other "0" strings a real one can hold
+      ids=$(sed 's/.*/"&"/' "$WWW/gpus.comfyui" | paste -sd,)
+      printf '%s\n' '[{"State": {"ExitCode": 0},' ' "Config": {"User": "0"},' \
+        ' "HostConfig": {"PortBindings": {"8188/tcp": [{"HostPort": "0"}]},' \
+        "  \"DeviceRequests\": [{\"Count\": 0, \"DeviceIDs\": [$ids]}]}}]"
+    fi ;;
   exec) exit "${STUB_EXEC_RC:-0}" ;;
   run) exit "${STUB_RUN_RC:-0}" ;;
   compose)
     [[ -z "${STUB_COMPOSE_RC:-}" ]] || exit "$STUB_COMPOSE_RC"
     [[ " $* " == *" config"* ]] || exit 0
-    services=${STUB_SERVICES-prometheus grafana dcgm-exporter node-exporter cadvisor}
+    services="prometheus grafana dcgm-exporter node-exporter cadvisor"
+    [[ " $* " == *compose.storage.yml* ]] && services="minio qdrant postgres langfuse"
+    services=${STUB_SERVICES-$services}
     if [[ " $* " == *" --services "* ]]; then
       printf '%s\n' $services
     else
@@ -125,6 +147,7 @@ case "$url" in
 esac
 exit 0
 STUBEOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/pg_isready"
 chmod +x "$STUB"/*
 export LOG WWW
 unset WORKSTATION_HOST
@@ -159,10 +182,10 @@ run_without() { # run_without <path-dir> <nn> [VAR=value ...]
     OUT=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$OUT")
 }
 
-# ── all four ──────────────────────────────────────────────────────────────────
+# ── all five ──────────────────────────────────────────────────────────────────
 echo "invocation"
 healthy
-for n in 04 05 06 10; do
+for n in 04 05 06 09 10; do
     OUT=$(sh "$REPO/scripts/validate-phase$n.sh" 2>&1); RC=$?
     if [[ -n "$(sh -c 'echo "${BASH_VERSION:-}"')" ]]; then
         echo "  skip phase$n under sh: sh is bash here"
@@ -198,9 +221,12 @@ run 04 STUB_PS="$UP04" STUB_EXEC_RC=1
 check "ComfyUI Manager missing: fails"                    says '✗ ComfyUI Manager installed'
 run 04 STUB_PS="$UP04 invokeai"
 check "InvokeAI running: fails"                           says '✗ InvokeAI NOT running'
-echo '"DeviceIDs": ["1"]' > "$WWW/inspect.comfyui"
-run 04 STUB_PS="$UP04"
-check "ComfyUI on another GPU: fails"                     says '✗ ComfyUI assigned to GPU0'
+for gpus in 1 '0 1' ''; do
+    printf '%s\n' $gpus > "$WWW/gpus.comfyui"
+    run 04 STUB_PS="$UP04"
+    check "ComfyUI on GPUs '$gpus', other \"0\"s around: fails" says '✗ ComfyUI assigned to GPU0'
+    check "...and only that"                              rc_is 1
+done
 healthy; rm "$DATA"/models/comfyui/*/*
 run 04 STUB_PS="$UP04"
 check "no upscale model and no checkpoint: two failures"  rc_is 2
@@ -237,7 +263,8 @@ check "default WEBUI_SECRET_KEY: fails"                   says '✗ WEBUI_SECRET
 check "signup enabled: fails"                             says '✗ ENABLE_SIGNUP=false set'
 printf '%s\n' '"WEBUI_SECRET_KEY=",' '"ENABLE_SIGNUP=false"' > "$WWW/inspect.open-webui"
 run 05 STUB_PS="$UP05"
-known_gap "an empty WEBUI_SECRET_KEY passes 'not default'" says '✗ WEBUI_SECRET_KEY not default'
+check "an empty WEBUI_SECRET_KEY: fails"                  says '✗ WEBUI_SECRET_KEY not default'
+check "...and only that"                                  rc_is 1
 for placeholder in change-this-to-a-random-32-char-string @SEARXNG_SECRET_KEY@; do
     healthy; echo "secret_key: \"$placeholder\"" > "$REPO/configs/searxng/settings.yml"
     run 05 STUB_PS="$UP05"
@@ -246,6 +273,18 @@ done
 healthy; rm "$REPO/configs/searxng/settings.yml"
 run 05 STUB_PS="$UP05"
 check "no SearXNG settings.yml: fails"                    says '✗ SearXNG secret_key not placeholder'
+healthy; rm "$REPO/configs/searxng/settings.yml"; mkdir "$REPO/configs/searxng/settings.yml"
+run 05 STUB_PS="$UP05"
+check "settings.yml is a directory: fails"                says '✗ SearXNG secret_key not placeholder'
+healthy; : > "$REPO/configs/searxng/settings.yml"
+run 05 STUB_PS="$UP05"
+check "settings.yml is empty: fails"                      says '✗ SearXNG secret_key not placeholder'
+if (( EUID != 0 )); then
+    healthy; chmod 000 "$REPO/configs/searxng/settings.yml"
+    run 05 STUB_PS="$UP05"
+    check "settings.yml not readable: fails"              says '✗ SearXNG secret_key not placeholder'
+    chmod 644 "$REPO/configs/searxng/settings.yml"
+fi
 healthy; echo 'secret_key: "change-this-to-a-random-32-char-string"' > "$REPO/configs/searxng/settings.yml"
 RUN_DIR="$WORK/elsewhere" run 05 STUB_PS="$UP05"
 check "placeholder is found from any directory"           says '✗ SearXNG secret_key not placeholder'
@@ -270,8 +309,20 @@ run 06 STUB_PS="$UP06"
 check "a custom profile on top: still passes"             rc_is 0
 echo '{"inference-4gpu":{},"training-lora-text":{}}' > "$WWW/loadouts"
 run 06 STUB_PS="$UP06"
-check "most profiles missing: the count fails"            says '✗ At least 8 profiles defined'
-check "...and only the count"                             rc_is 1
+check "most profiles missing: fails"                      says '✗ Every profile in profiles.yaml is listed'
+check "...and only that"                                  rc_is 1
+jq 'del(.idle)' "$WWW/loadouts.pristine" > "$WWW/loadouts"
+run 06 STUB_PS="$UP06"
+check "one shipped profile missing: fails"                says '✗ Every profile in profiles.yaml is listed'
+healthy; printf '\n  new-in-checkout:  # not served\n    services: []\n' >> "$REPO/loadout-manager/profiles.yaml"
+RUN_DIR="$WORK/elsewhere" run 06 STUB_PS="$UP06"
+check "a profile the checkout adds, from elsewhere: fails" says '✗ Every profile in profiles.yaml is listed'
+healthy; RUN_DIR="$WORK/elsewhere" run 06 STUB_PS="$UP06"
+check "healthy from another directory: exits 0"           rc_is 0
+rm "$REPO/loadout-manager/profiles.yaml"
+run 06 STUB_PS="$UP06"
+check "no profiles.yaml: fails"                           says '✗ Every profile in profiles.yaml is listed'
+healthy
 jq 'del(."inference-4gpu")' "$WWW/loadouts.pristine" > "$WWW/loadouts"
 run 06 STUB_PS="$UP06"
 check "inference-4gpu missing: fails"                     says '✗ inference-4gpu profile exists'
@@ -293,6 +344,18 @@ check "no jq: the five jq checks fail"                    rc_is 5
 check "no jq: the summary still prints"                   says 'Result: 4 passed, 5 failed'
 run_without "$NO_DOCKER" 06 STUB_PS="$UP06"
 check "no docker: both docker checks fail"                rc_is 2
+
+# ── phase 09 ──────────────────────────────────────────────────────────────────
+echo "validate-phase09.sh"
+healthy; run 09
+check "healthy: exits 0"                                  rc_is 0
+check "healthy: says READY"                               says 'Phase 09 READY'
+for s in minio qdrant postgres langfuse; do
+    check "healthy: $s is found"                          says "✓ Service defined: $s"
+done
+run 09 STUB_SERVICES="minio qdrant postgres langfuse-worker"
+check "a service gone from compose: named"                says '✗ Service not defined: langfuse'
+check "a service gone from compose: exits 1"              rc_is 1
 
 # ── phase 10 ──────────────────────────────────────────────────────────────────
 echo "validate-phase10.sh"
@@ -346,10 +409,36 @@ check "no docker: exits 1"                                rc_is 1
 run_without "$NO_CURL" 10
 check "no curl: does not report READY"                    lacks 'Phase 10 READY'
 check "no curl: exit status is not 0"                     rc_fails
-echo '404 page not found' > "$WWW/targets"
+for answer in '404 page not found' '{"status":"error"}' ''; do
+    echo "$answer" > "$WWW/targets"
+    run 10
+    check "targets answer '$answer': exits 1"             rc_is 1
+    check "...with a verdict"                             says 'Phase 10 has 1 issue(s)'
+done
+targets() { # targets <job:health[:gated]>...
+    local t job health gated list=""
+    for t in "$@"; do
+        IFS=: read -r job health gated <<<"$t"
+        list+="${list:+,}{\"labels\":{\"job\":\"$job\"${gated:+,\"profile_gated\":\"true\"}},\"health\":\"$health\"}"
+    done
+    echo "{\"data\":{\"activeTargets\":[$list],\"droppedTargets\":[]}}" > "$WWW/targets"
+}
+targets node:up gpu-dcgm:down
 run 10
-check "targets not JSON: exit status is not 0"            rc_fails
-known_gap "targets not JSON: the script stops before its verdict" says 'issue(s)'
+check "a target down: named"                              says '✗ Prometheus targets down: gpu-dcgm'
+check "a target down: not READY"                          lacks 'Phase 10 READY'
+check "a target down: exits 1"                            rc_is 1
+targets node:up vllm-4gpu:down:gated
+run 10
+check "an inactive loadout's target down: still passes"   rc_is 0
+check "...and is listed"                                  says 'vllm-4gpu: down'
+targets node:unknown
+run 10
+check "a target not scraped yet: a warning"               says '⊘ Prometheus targets not scraped yet: node'
+check "a target not scraped yet: exits 0"                 rc_is 0
+targets
+run 10
+check "no targets at all: fails"                          says '✗ Prometheus has no active targets'
 
 echo ""
 echo "$PASSES passed, $FAILS failed"
