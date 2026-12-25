@@ -32,6 +32,7 @@ from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
+from .url_mask import mask_url
 
 router = APIRouter(tags=["operations"])
 
@@ -561,7 +562,9 @@ def _mask_url(value: str) -> str:
     if not value:
         return value
     try:
-        parts = urlsplit(value)
+        # url_mask first: urlsplit reads a password with an unencoded "/", "?"
+        # or "#" as host and path.
+        parts = urlsplit(mask_url(value))
     except ValueError:          # malformed ("http://[x"): show nothing of it
         return RECEIVER_SECRET_MASK
     if not parts.netloc:

@@ -58,7 +58,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .activity import log_event
-from .url_mask import misread_userinfo, request_logged_as, requestable
+from .url_mask import request_logged_as, requestable
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,8 @@ def webhook_config() -> Optional[Dict[str, Any]]:
     if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
         raise ConfigError("ALERT_WEBHOOK_URL is not an http(s):// URL")
     if not requestable(url):
-        raise ConfigError("ALERT_WEBHOOK_URL is not a valid URL (check the host and port)")
+        raise ConfigError("ALERT_WEBHOOK_URL is not a valid URL (check the host and port, "
+                          "and write an '@' after the host as %40)")
     token = _secret("ALERT_WEBHOOK_BEARER_TOKEN")
     user = _env("ALERT_WEBHOOK_BASIC_USER")
     password = _secret("ALERT_WEBHOOK_BASIC_PASSWORD")
@@ -172,11 +173,9 @@ def webhook_config() -> Optional[Dict[str, Any]]:
         # Credentials are still sent (the operator may be on a private network);
         # the status endpoint shows the scheme so it is visible.
         logger.warning("Alert webhook sends %s credentials over plain http", auth)
-    # For the log: the path or query of a webhook URL is often its token. With an
-    # unencoded "/", "?" or "#" in a password, the "host" is a piece of it.
-    hidden = misread_userinfo(url)
-    shown = f"{parts.scheme}://{'***' if hidden else parts.netloc.rpartition('@')[2]}/***"
-    return {"url": url, "shown": shown, "host": "***" if hidden else parts.hostname,
+    # For the log: the path or query of a webhook URL is often its token.
+    shown = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}/***"
+    return {"url": url, "shown": shown, "host": parts.hostname,
             "scheme": parts.scheme,
             "token": token, "user": user, "password": password, "auth": auth, "format": fmt}
 

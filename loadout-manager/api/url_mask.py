@@ -21,10 +21,18 @@ import httpx
 # can quote it. The functions here therefore work on the text.
 _PREFIX = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//")
 _AUTHORITY_END = re.compile(r"[/?#]")
-# An authority that is a server and not the start of "user:password": a dotted
-# name or address, [IPv6] or localhost, with a port number if any.
-_SERVER = re.compile(r"(?:\[[0-9A-Fa-f:.]+(?:%[\w.-]+)?\]|localhost|[\w-]+(?:\.[\w-]+)+\.?)"
-                     r"(?::(\d{1,5}))?")
+_PATH_END = re.compile(r"[?#]")
+_HOST_END = re.compile(r"[/?#@\\]")
+# An authority that reads as a server: an address ([IPv6], IPv4) or localhost,
+# or a dotted name, with a port number if any. A dotted name can also be a user
+# name, and ":1234" the start of its password ("john.doe:1234"); an address or
+# localhost is taken not to be one.
+_SERVER = re.compile(r"(?:(?P<address>\[[0-9A-Fa-f:.]+(?:%[\w.-]+)?\]|localhost"
+                     r"|(?:[0-9]{1,3}\.){3}[0-9]{1,3})"
+                     r"|[\w-]+(?:\.[\w-]+)+\.?)(?::(?P<port>[0-9]{1,5}))?")
+# A host with no dot and no port: a name with a letter in it ("vllm", but not
+# the "20240229" of "claude@20240229").
+_BARE_NAME = re.compile(r"[\w-]*[^\W\d_][\w-]*")
 
 
 def _start(url: str) -> int:
@@ -33,22 +41,40 @@ def _start(url: str) -> int:
     return prefix.end() if prefix else 0
 
 
+def _host_after_at(body: str, may_be_user: bool) -> bool:
+    """After an authority that reads as a server, is there an "@" with something
+    like a host behind it, which may then be the end of userinfo?
+
+    A dotted name, a name with a port and localhost count behind an "@" of the
+    path. Where the authority may be a user name (``may_be_user``) and a ":"
+    comes before the "@", as in "user:password@", a name without a dot counts
+    too, and so does an "@" of the query or fragment: the password may hold the
+    "?" or "#" that seems to start them."""
+    path = _PATH_END.split(body, maxsplit=1)[0]
+    at = body.find("@")
+    while at >= 0:
+        password = may_be_user and ":" in path[:at]
+        if at < len(path) or password:
+            host = _HOST_END.split(body[at + 1:], maxsplit=1)[0].strip()
+            if ("." in host or ":" in host or host.lower() == "localhost"
+                    or (password and _BARE_NAME.fullmatch(host))):
+                return True
+        at = body.find("@", at + 1)
+    return False
+
+
 def userinfo_of(url: str) -> Optional[str]:
     """What is, or may be, the userinfo of ``url``: everything between "//" and
     the last "@". None when no "@" can be the end of userinfo, which is only so
-    after a server address, with nothing like a host following an "@" of the path.
-    Anything doubtful counts as userinfo."""
+    after a server address, with nothing like a host following an "@" (see
+    _host_after_at). Anything doubtful counts as userinfo."""
     body = url[_start(url):]
     if "@" not in body:
         return None
-    authority = _AUTHORITY_END.split(body, maxsplit=1)[0]
-    server = _SERVER.fullmatch(authority)
-    if server and int(server.group(1) or 0) <= 65535:
-        path = re.split(r"[?#]", body, maxsplit=1)[0]       # a query is blanked anyway
-        following = (part.split("/", 1)[0] for part in path.split("@")[1:])
-        if not any("." in host or ":" in host or host.lower() == "localhost"
-                   for host in following):
-            return None
+    server = _SERVER.fullmatch(_AUTHORITY_END.split(body, maxsplit=1)[0])
+    if (server and int(server.group("port") or 0) <= 65535
+            and not _host_after_at(body, may_be_user=not server.group("address"))):
+        return None
     return body.rpartition("@")[0]
 
 
@@ -100,10 +126,13 @@ def parseable(url: str) -> bool:
 
 
 def requestable(url: str) -> bool:
-    """Can ``url`` be turned into a request at all? httpx is stricter than
-    urlsplit, and its errors quote the URL too."""
+    """May a request be made to ``url``? Not where its userinfo is misread: the
+    host it would go to, key and all, may be a piece of the password. Nor where
+    httpx, which is stricter than urlsplit and whose errors quote the URL too,
+    cannot read it."""
     try:
-        return parseable(url) and bool(httpx.URL(url).host)
+        return (not misread_userinfo(url) and parseable(url)
+                and bool(httpx.URL(url).host))
     except (ValueError, httpx.InvalidURL):
         return False
 

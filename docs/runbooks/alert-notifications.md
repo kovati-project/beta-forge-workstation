@@ -82,7 +82,9 @@ ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/<id>/<token>
 The URL is a secret: whoever has it can read (ntfy) or post to (Discord) the
 channel. It is never logged or returned; `GET /api/alerts/channels` and the UI
 show only its scheme and host. `ALERT_WEBHOOK_URL_FILE` can point to a file
-holding it instead.
+holding it instead. Write an `@` in its path or query as `%40`
+(`?email=me%40example.com`): some URLs with a bare `@` there cannot be told from
+one with an unencoded password and are refused.
 
 Optional settings:
 

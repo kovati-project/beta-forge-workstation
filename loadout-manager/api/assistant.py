@@ -184,7 +184,7 @@ def _hostname(url: str) -> str:
 def _refuse_secrets(url: str, has_query_or_fragment: bool) -> None:
     """Refuse a new URL that holds, or may hold, a secret, and a mask of one."""
     if userinfo_of(url) is not None or has_query_or_fragment:
-        hint = " (write an '@' in the path as %40)" if misread_userinfo(url) else ""
+        hint = " (write an '@' after the host as %40)" if misread_userinfo(url) else ""
         raise ValueError(NO_SECRETS_IN_URL + hint)
     if "***" in url:
         raise ValueError("base_url holds a masked value ('***'); enter the whole URL")
@@ -670,12 +670,10 @@ def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
     if runs_on != "auto":
         return {"service": runs_on, "reason": "runs_on is set explicitly"}
     url = cfg.get("base_url") or ""
-    if not parseable(url):
+    # a misread URL gets no request, and its host and port may be part of a password
+    if not parseable(url) or misread_userinfo(url):
         return {"service": None, "reason": "the saved URL is not valid; re-enter it"}
-    found = _service_at(url, catalog)
-    if misread_userinfo(url):       # its host and port may be pieces of a password
-        found["reason"] = "decided from the saved URL, which is shown masked"
-    return found
+    return _service_at(url, catalog)
 
 
 def _service_at(url: str, catalog: Dict[str, Dict]) -> Dict:
