@@ -194,8 +194,9 @@ case "$*" in *driver_version*) echo 590.00; exit 0 ;; esac
 exit 0
 SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
-# `update-system.sh check` also asks apt: keep it off the host's.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
+# `update-system.sh check` / `driver latest` ask apt: keep it off the host's.
+# STUB_APT_LIST = what `apt list --upgradable` prints (default nothing).
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/apt"
 # systemctl: a no-op that records its arguments in $WORK/systemctl.log.
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
@@ -227,6 +228,8 @@ rc_is()   { [ "$RC" = "$1" ]; }
 rc_nonzero() { [ "$RC" != 0 ]; }
 
 COMPOSE_FILES=$(cd "$REAL_ROOT/docker" && ls compose.*.yml)
+# shellcheck source=../lib/databases.sh
+source "$REAL_ROOT/scripts/lib/databases.sh"   # which stacks hold a database
 
 # ══ reset-secrets.sh ══════════════════════════════════════════════════════════
 echo "reset-secrets.sh"
@@ -454,7 +457,9 @@ check "lint: ignores comments and the helper"                empty pipefail_dock
 
 # ══ systemd ExecStop ══════════════════════════════════════════════════════════
 echo "systemd units"
-# check_unit <file>: one single-project `down --profile '*'` per compose file.
+# check_unit <file>: one single-project `down --profile '*'` per compose file, or
+# `stop` for a stack that holds a database: `down` would remove the database
+# container and the next start would recreate it from the new image (#406).
 unit_stop_lines() { grep '^ExecStop=' "$1"; }
 unit_ok() {
     local unit=$1 line n_expected got want
@@ -462,7 +467,10 @@ unit_ok() {
     [ "$(unit_stop_lines "$unit" | wc -l | tr -d ' ')" = "$n_expected" ] || return 1
     while IFS= read -r line; do
         [ "$(grep -o ' -f ' <<< "$line" | wc -l | tr -d ' ')" = 1 ] || return 1   # one project per down
-        [[ "$line" == *" --profile '*' down" ]] || return 1
+        local file verb=down
+        file=$(grep -o 'compose\.[a-z]*\.yml' <<< "$line")
+        [[ "$DB_SERVICES" == *" $file:"* ]] && verb=stop
+        [[ "$line" == *" --profile '*' $verb" ]] || return 1
     done < <(unit_stop_lines "$unit")
     got=$(unit_stop_lines "$unit" | grep -o 'compose\.[a-z]*\.yml' | sort)
     want=$(echo "$COMPOSE_FILES" | sort)
@@ -474,7 +482,7 @@ unit_stop_timeout_ok() { local t; t=$(sed -n 's/^TimeoutStopSec=//p' "$1"); [ "$
 
 # The committed unit is a template (#279): placeholders, no one machine's home dir.
 TEMPLATE="$REAL_ROOT/configs/systemd/ai-workstation.service.in"
-check "unit template: one down --profile '*' per stack"     unit_ok "$TEMPLATE"
+check "unit template: one down --profile '*' per stack (stop for database stacks)" unit_ok "$TEMPLATE"
 check "unit template: no ExecStop merges projects"          unit_no_merge "$TEMPLATE"
 check "unit template: one failure does not skip the rest"   unit_tolerates_failure "$TEMPLATE"
 check "unit template: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$TEMPLATE"
@@ -488,11 +496,11 @@ run_in "$WORK/elsewhere" '' setup-systemd-service.sh SUDO_USER=opsuser
 GEN="$WORK/systemd/ai-workstation.service"
 check "setup-systemd-service.sh (stubbed) exits 0"           rc_is 0
 check "generated unit exists"                                test -s "$GEN"
-check "generated unit: one down --profile '*' per stack"     unit_ok "$GEN"
+check "generated unit: one down --profile '*' per stack (stop for database stacks)" unit_ok "$GEN"
 check "generated unit: no ExecStop merges projects"          unit_no_merge "$GEN"
 check "generated unit: one failure does not skip the rest"   unit_tolerates_failure "$GEN"
 check "generated unit: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$GEN"
-check "generated unit: paths point at the project dir"       grep -q "^ExecStop=-docker compose -f $REPO/docker/compose.storage.yml" "$GEN"
+check "generated unit: paths point at the project dir"       grep -q "^ExecStop=-docker compose -f $REPO/docker/compose.storage.yml --profile '\*' stop$" "$GEN"
 check "generated unit: ExecStart and WorkingDirectory too"   bash -c 'grep -qx "ExecStart=$1/scripts/start-all.sh" "$0" && grep -qx "WorkingDirectory=$1" "$0"' "$GEN" "$REPO"
 check "generated unit: runs as the sudo user"                grep -qx 'User=opsuser' "$GEN"
 check "generated unit: no placeholder left"                  bash -c '! grep -q "@[A-Z_]*@" "$0"' "$GEN"
@@ -590,7 +598,9 @@ check "images: points at /activate for GPU services"         out_has 'activate/<
 check "images: no longer advises a bare up -d --force-recreate" bash -c '! grep -q "up -d --force-recreate" "$0" "$1"' "$WORK/out" "$WORK/err"
 
 # `driver`: needs a "yes", a backup script, apt (via sudo stub).
-driver_run() { run_in "$REPO" 'yes\n' update-system.sh driver 590 "$@"; }
+RESUME="$REPO/scripts/.resume-loadout"
+driver_run() { rm -f "$RESUME"; driver_keep "$@"; }
+driver_keep() { run_in "$REPO" 'yes\n' update-system.sh driver 590 LOADOUT_STATE_FILE="$WORK/no-such-state.json" "$@"; }
 driver_run
 check "driver: stops inference with --profile '*'"           log_has "compose -f $REPO/docker/compose.inference.yml --profile \\* down"
 check "driver: stops training with --profile '*'"            log_has "compose -f $REPO/docker/compose.training.yml --profile \\* down"
@@ -648,10 +658,130 @@ driver_run STUB_SMI_FAIL=1
 check "driver: nvidia-smi not answering is a warning, not an abort" bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
 check "driver: ...and says the GPUs were not verified"       out_has 'not verifying that the GPUs are free'
 
+# The loadout is recorded before /stop clears it, so start-all.sh restores it (#406).
+ON_4GPU='{"active_profile": "inference-4gpu", "switching": false, "last_switched": 1700000000.25, "running_services": ["vllm-4gpu"], "last_error": null}'
+NOTHING='{"active_profile": null, "switching": false, "last_switched": 1700000000.25, "running_services": [], "last_error": null}'
+marker_is() { [ "$(cat "$RESUME" 2>/dev/null)" = "$(printf '%s\n%s' "$1" "$2")" ]; }
+driver_run STUB_STATUS="$ON_4GPU"
+check "driver: records the active loadout"                   marker_is inference-4gpu 1700000000.25
+check "driver: prints it"                                    out_has 'Active loadout: inference-4gpu'
+check "driver: names it again before the reboot"             out_has 'Loadout to be restored: inference-4gpu'
+# aborted runs keep the record: the loadout is already stopped on the second try
+driver_run STUB_STATUS="$ON_4GPU" STUB_FAIL_DOWN="compose.inference.yml"
+check "driver: an abort keeps the record"                    marker_is inference-4gpu 1700000000.25
+driver_keep STUB_STATUS="$NOTHING"
+check "driver: a re-run with the loadout already stopped keeps it" marker_is inference-4gpu 1700000000.25
+check "driver: ...and still names it"                        out_has 'Loadout to be restored: inference-4gpu'
+printf 'inference-4gpu\n1600000000.0\n' > "$RESUME"
+driver_keep STUB_STATUS="$NOTHING"
+check "driver: a record older than a later activation is dropped" test ! -e "$RESUME"
+check "driver: ...and not announced"                         bash -c '! grep -q "Loadout to be restored" "$0"' "$WORK/out"
+driver_run STUB_STATUS="$ON_4GPU"
+driver_keep STUB_STATUS='{"active_profile": "idle", "switching": false, "last_switched": 1700000500.0, "last_error": null}'
+check "driver: 'idle' active: nothing to restore"            test ! -e "$RESUME"
+driver_run
+check "driver: unreadable state is said, nothing recorded"   bash -c 'grep -q "Cannot read the active loadout" "$0" && [ ! -e "$1" ]' "$WORK/out" "$RESUME"
+driver_run STUB_STATUS="$ON_4GPU" LOADOUT_RESUME_FILE="$WORK/no-such-dir/marker"
+check "driver: a record that cannot be written gives the command" out_has 'curl -X POST .*/activate/inference-4gpu'
+rm -f "$RESUME"
+run_in "$REPO" 'no\n' update-system.sh driver 590 STUB_STATUS="$ON_4GPU"
+check "driver: cancelled: nothing recorded"                  test ! -e "$RESUME"
+
 run_in "$REPO" 'yes\n' update-system.sh driver 590 --bogus
 check "driver: unknown option is rejected before anything runs" bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
 run_in "$REPO" 'yes\n' update-system.sh driver 570
 check "driver: versions below 580 are still refused"         bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
+
+# ══ update-system.sh driver latest (#407) ═════════════════════════════════════
+echo "update-system.sh driver latest"
+apt_line() { echo "$1/noble-updates $2.95.05-0ubuntu1 amd64 [upgradable from: $2.82.07-0ubuntu1]"; }
+latest_run() { run_in "$REPO" 'yes\n' update-system.sh driver latest "STUB_APT_LIST=$1"; }
+latest_run "Listing...
+$(apt_line libnvidia-compute-590 590)
+$(apt_line nvidia-driver-580-open 580)
+$(apt_line nvidia-driver-590-open 590)"
+check "latest: an upgrade is found and installed"            log_has '^sudo apt install -y nvidia-driver-590-open$'
+check "latest: exits 0"                                      rc_is 0
+check "latest: says which package before asking"             out_has 'will install nvidia-driver-590-open'
+latest_run "$(apt_line nvidia-driver-580-server 580)"
+check "latest: a -server driver stays a -server driver"      log_has '^sudo apt install -y nvidia-driver-580-server$'
+latest_run "$(apt_line nvidia-driver-580 580)"
+check "latest: the plain driver"                             log_has '^sudo apt install -y nvidia-driver-580$'
+latest_run "$(apt_line libnvidia-compute-590 590)"
+check "latest: no driver package listed: says so"            out_has 'Already on latest driver'
+check "latest: ...and touches nothing"                       bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
+latest_run "$(apt_line nvidia-driver-570 570)"
+check "latest: a branch below 580 is still refused"          bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
+
+# ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
+echo "setup-minio-buckets.sh / sync-checkpoints.sh"
+# A docker that runs the in-container script for real, and an mc that records its
+# arguments and, for `alias set`, what it got on stdin.
+MSTUB="$WORK/minio-bin"
+mkdir -p "$MSTUB"
+cat > "$MSTUB/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_DOCKER_LOG"
+case "$1" in
+  inspect) echo true ;;
+  exec)
+    while [ "$1" != sh ]; do shift; done
+    exec "$@" ;;
+esac
+EOF
+cat > "$MSTUB/mc" <<'EOF'
+#!/usr/bin/env bash
+echo "mc $*" >> "$STUB_DOCKER_LOG"
+case "$1 $2" in
+  "alias set") cat > "$WORK/mc.stdin" ;;
+  "alias ls") exit 1 ;;
+  "ilm rule") echo '{"Expiration":{"Days":90}}' ;;
+esac
+exit 0
+EOF
+chmod +x "$MSTUB"/*
+cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts/"
+PW='p@ss:w0rd/ "q" $x `y` \n %20'
+for s in setup-minio-buckets.sh sync-checkpoints.sh; do
+    : > "$WORK/mc.stdin"
+    # sync-checkpoints.sh sources docker/.env, so the value is quoted there
+    if [ "$s" = sync-checkpoints.sh ]; then
+        printf "MINIO_ROOT_PASSWORD='%s'\n" "$PW" > "$REPO/docker/.env"
+    else
+        printf 'MINIO_ROOT_PASSWORD=%s\n' "$PW" > "$REPO/docker/.env"
+    fi
+    run_in "$REPO" '' "$s" "PATH=$MSTUB:$PATH"
+    check "$s: exits 0"                                      rc_is 0
+    check "$s: saves the alias backup.sh uses"               log_has '^mc alias set local http://localhost:9000$'
+    check "$s: the password is on no command line"           bash -c '! grep -qF -- "$1" "$STUB_DOCKER_LOG"' _ "$PW"
+    check "$s: mc gets user and password on stdin, as is"    bash -c '[ "$(cat "$WORK/mc.stdin")" = "admin"$'\''\n'\''"$1" ]' _ "$PW"
+done
+: > "$REPO/docker/.env"
+
+# ══ storage setup: owner and modes (#407) ═════════════════════════════════════
+echo "setup-storage*.sh"
+# `id` is stubbed so the result does not depend on who runs the tests.
+ISTUB="$WORK/id-bin"
+mkdir -p "$ISTUB" "$WORK/data/models" "$WORK/data/outputs"
+printf '#!/usr/bin/env bash\ncase "$1" in -u) echo "${STUB_UID:-4242}" ;; -g) echo "${STUB_GID:-4343}" ;; esac\n' > "$ISTUB/id"
+chmod +x "$ISTUB/id"
+for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
+    sed "s#/data\([/ \"']\|\$\)#$WORK/data\1#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
+done
+for s in setup-storage.sh setup-storage-phase04.sh; do
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
+    check "$s: exits 0"                                      rc_is 0
+    check "$s: chowns to the invoking user"                  log_has '^sudo chown -R 4242:4343 '
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID=1234 SUDO_GID=1235
+    check "$s: under sudo, chowns to the user behind it, not root" log_has '^sudo chown -R 1234:1235 '
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
+    check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep -q "chown" "$STUB_DOCKER_LOG"'
+done
+run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH"
+check "phase07 storage: exits 0"                             rc_is 0
+check "phase07 storage: no recursive chmod"                  bash -c '! grep -q "^sudo chmod -R" "$STUB_DOCKER_LOG"'
+check "phase07 storage: the top directories are still 755"   log_has "^sudo chmod 755 .*$WORK/data/models( |\$)"
+check "deploy-phase09: no recursive chmod of documents"      bash -c '! grep -q "chmod -R" "$1"' _ "$REAL_ROOT/scripts/deploy-phase09.sh"
 
 # ══ update-system.sh images (#169) ════════════════════════════════════════════
 echo "update-system.sh images"

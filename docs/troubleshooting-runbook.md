@@ -511,18 +511,22 @@ docker exec n8n npm run start
 ### n8n LLM nodes can't reach vLLM
 
 n8n reads no environment variable for an LLM endpoint (the old `N8N_AI_OPENAI_*` lines in
-`compose.agentic.yml` were never read and were removed in #271). Workflows reach vLLM through a
-credential:
+`compose.agentic.yml` were never read and were removed in #271). Workflows reach the LLM through a
+credential pointing at loadout-manager's stable address (#290,
+[runbooks/stable-llm-endpoint.md](runbooks/stable-llm-endpoint.md)):
 
-1. In n8n, **Credentials → New → OpenAI**: API key any non-empty string (vLLM does not check it
-   unless started with `--api-key`), **Base URL** `http://vllm-4gpu:8000/v1`.
-2. Use it in an **OpenAI Chat Model** node (or the OpenAI node), model name as served by vLLM
-   (`curl -s http://localhost:8000/v1/models`).
-3. A loadout with `vllm-4gpu` must be active; with another loadout the name does not resolve.
+1. In n8n, **Credentials → New → OpenAI**: API key `LLM_PROXY_API_KEY` from `docker/.env`, or any
+   non-empty string while that is unset, **Base URL** `http://loadout-manager:8801/v1`.
+2. Use it in an **OpenAI Chat Model** node (or the OpenAI node) with model `kovati-chat`, which is
+   always the active loadout's chat model.
+3. A loadout with a vLLM chat server must be active. The error says which case applies:
+   `loadout_switching`, `no_active_model` or `model_not_ready` (503; vLLM is still loading
+   after a switch). A credential still on `http://vllm-4gpu:8000/v1` works only while an
+   `inference-4gpu` loadout is active: re-point it.
 
 ```bash
 # From inside the n8n container
-docker exec n8n wget -qO- http://vllm-4gpu:8000/v1/models
+docker exec n8n wget -qO- http://loadout-manager:8801/v1/models
 ```
 
 ### n8n after an upgrade
@@ -810,7 +814,7 @@ bash scripts/backup.sh volumes
 bash scripts/healthcheck.sh > /tmp/health.txt
 cat /tmp/health.txt
 
-# 3. Stop everything (one compose project per file, so one `down` per stack;
+# 3. Stop everything (one compose project per file, so one command per stack;
 #    --profile '*' includes the profiled GPU services). Stack names are the
 #    compose.<stack>.yml files, the systemd unit stops them all in this order.
 #    THIS IS A FULL OUTAGE: it also stops loadout-manager (8800), Caddy and
@@ -818,8 +822,13 @@ cat /tmp/health.txt
 #    Bring everything back with `bash scripts/start-all.sh` (it re-activates the
 #    loadout that was active), or just the manager with
 #    `docker compose -f docker/compose.loadout.yml up -d`.
-for stack in webui agentic codegen voice training studio inference loadout caddy auth monitoring storage; do
+#    The stacks with a database are only stopped: `down` would remove the database
+#    containers and the next start would recreate them, without a backup.
+for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
+done
+for stack in agentic auth storage; do
+  docker compose -f docker/compose.$stack.yml --profile '*' stop
 done
 
 # 4. Check logs
@@ -832,8 +841,9 @@ cat /tmp/logs.txt
 docker compose -f docker/compose.<tier>.yml up -d <service>
 
 # 6. If that fails, restart the entire tier (GPU tiers: inference, training,
-#    studio start nothing on a bare `up -d`; use /activate)
-docker compose -f docker/compose.<tier>.yml --profile '*' down
+#    studio start nothing on a bare `up -d`; use /activate). For agentic, auth and
+#    storage, back up first (step 1): their `up -d` can recreate the database.
+docker compose -f docker/compose.<tier>.yml --profile '*' stop
 docker compose -f docker/compose.<tier>.yml up -d
 
 # 7. If that fails, consider restore from backup

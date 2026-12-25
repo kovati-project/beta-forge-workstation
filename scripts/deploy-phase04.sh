@@ -8,9 +8,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 COMFYUI_TIMEOUT="${PHASE04_COMFYUI_TIMEOUT:-300}"
+REMBG_TIMEOUT="${PHASE04_REMBG_TIMEOUT:-180}"
 
 echo "=== Phase 04: Image Inference Deploy ==="
 echo ""
@@ -33,21 +36,27 @@ done
 echo "  ✓ Storage directories present"
 
 # ── 2. Start core services ────────────────────────────────────────────────────
-echo "[2/3] Starting ComfyUI and Rembg..."
-remove_orphan comfyui ai-studio
+# Rembg (CPU) only. ComfyUI takes GPU0, so it belongs to a loadout (image-studio)
+# and the loadout manager starts it: started here, after phase 03, its first job
+# could run GPU0 out of memory under vLLM (#406).
+echo "[2/3] Starting Rembg..."
+remove_orphan comfyui ai-studio   # a stopped leftover would keep the loadout from creating it
 remove_orphan rembg ai-studio
-docker compose -f "$REPO_ROOT/docker/compose.studio.yml" up -d comfyui rembg
-echo "  Waiting for ComfyUI (up to ${COMFYUI_TIMEOUT}s)..."
-if wait_for_url http://localhost:8188/system_stats "$COMFYUI_TIMEOUT" 5; then
-    echo "  ✓ ComfyUI running"
+docker compose -f "$REPO_ROOT/docker/compose.studio.yml" up -d rembg
+echo "  Waiting for Rembg (up to ${REMBG_TIMEOUT}s)..."
+if wait_for_url http://localhost:8190/api "$REMBG_TIMEOUT" 5; then
+    echo "  ✓ Rembg running"
 else
-    echo "  ✗ ComfyUI not responding after ${COMFYUI_TIMEOUT}s — check: docker logs comfyui"
+    echo "  ✗ Rembg not responding after ${REMBG_TIMEOUT}s — check: docker logs rembg"
     exit 1
 fi
 
 # ── 3. ComfyUI Manager ────────────────────────────────────────────────────────
 echo "[3/3] Installing ComfyUI Manager..."
-if docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager 2>/dev/null; then
+if ! container_running comfyui; then
+    echo "  -  Skipped: ComfyUI is not running. It starts with the image-studio loadout; activate it"
+    echo "     (UI, or: curl -X POST http://localhost:8800/activate/image-studio) and run this script again."
+elif docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager 2>/dev/null; then
     echo "  ✓ ComfyUI Manager already installed"
 else
     docker exec comfyui bash -c "
@@ -85,8 +94,9 @@ echo "    Accept the license, then:"
 echo "    huggingface-cli login"
 echo "    huggingface-cli download black-forest-labs/FLUX.1-dev \\"
 echo "      --local-dir /data/models/comfyui/checkpoints/flux1-dev --include '*.safetensors'"
-echo "    WARNING: FLUX.1-dev fills all 24GB of GPU0. Only use when LLM inference is idle."
+echo "    WARNING: FLUX.1-dev fills all 24GB of GPU0."
 echo ""
 echo "  After downloading, install recommended custom nodes via ComfyUI Manager UI:"
 echo "    https://comfyui.ai.local (or http://localhost:8188 on this machine) → Manager → Install Missing Custom Nodes"
+echo "    (ComfyUI runs while the image-studio loadout is active)"
 echo "    Recommended: Impact Pack, Efficiency Nodes, ControlNet Aux, WAS Node Suite"

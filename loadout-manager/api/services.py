@@ -24,6 +24,7 @@ except ImportError:
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                           BATCH_SERVICES, SECRETS_REQUIRED)
 
+from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
 
@@ -118,7 +119,7 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
-        env=_active_profile_env() if subcommand == "up" else None,
+        env=secrets_api.compose_env(_active_profile_env() if subcommand == "up" else None),
     )
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)

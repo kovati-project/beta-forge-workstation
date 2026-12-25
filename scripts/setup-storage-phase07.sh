@@ -2,6 +2,8 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Setup Phase 07: Dataset and checkpoint directories
 set -euo pipefail
+# sudo adds the caller's umask to its own: keep new directories traversable
+umask 022
 
 echo "=== Phase 07: Storage Setup ==="
 echo ""
@@ -38,7 +40,8 @@ sudo mkdir -p /data/n8n-files
 # Set ownership to current user
 echo "Setting permissions..."
 sudo chown -R "$(id -u):$(id -g)" /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio /data/n8n /data/n8n-files
-sudo chmod -R 755 /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio
+# Not recursive: a re-run must not rewrite the modes of the files in these trees (#407)
+sudo chmod 755 /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio
 # n8n runs as uid 1000 inside the container
 sudo chown -R 1000:1000 /data/n8n /data/n8n-files
 

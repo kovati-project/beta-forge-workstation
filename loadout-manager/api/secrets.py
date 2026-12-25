@@ -23,7 +23,7 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
-from .envfile import read_env, set_env_values
+from .envfile import compose_environment, read_env, restore, set_env_values
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -65,7 +65,10 @@ class RotationError(Exception):
 async def _run(argv: List[str], stdin: Optional[str] = None,
                env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """Run a command, return (exit code, combined output). Never raises.
-    ``env`` replaces the process environment when given (None inherits)."""
+    ``env`` replaces the process environment when given (None inherits, except
+    for `docker compose`: see compose_env)."""
+    if env is None and argv[:2] == ["docker", "compose"]:
+        env = compose_env()
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -121,6 +124,13 @@ async def _set_role_password(container: str, user: str, db: str, role: str, valu
          "-v", "ON_ERROR_STOP=1", "-q"],
         stdin=sql)
     return rc, _redact_psql(out, value)
+
+
+def compose_env(profile_env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, str]]:
+    """``env=`` for a `docker compose` subprocess: the active profile's
+    environment if there is one, else one in which docker/.env is not outranked
+    by what this container was created with (envfile.compose_environment)."""
+    return profile_env if profile_env is not None else compose_environment(ENV_FILE)
 
 
 def deps_flag(compose_file: str, service: str) -> List[str]:
@@ -211,16 +221,18 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
                     public = ROTATION_NOT_ROLLED_BACK
             raise RotationError(msg, public=public)
         changed.append(role)
+    before = None
     try:
+        before = ENV_FILE.read_text() if ENV_FILE.exists() else None
         set_env_values(ENV_FILE, {key: new})
+        # the consumers get what compose reads, not what was meant to be written
+        if read_env(ENV_FILE).get(key) != new:
+            raise RuntimeError(f"{key} does not read back with the new value")
     except Exception as e:
         logger.error("writing %s failed: %s", ENV_FILE, e)
         # strerror is the OS reason ("Read-only file system"): actionable, no addresses
         msg = f"writing {ENV_FILE} failed: {getattr(e, 'strerror', None) or type(e).__name__}"
-        try:
-            intact = read_env(ENV_FILE).get(key) == old
-        except Exception:
-            intact = False
+        intact = before is not None and restore(ENV_FILE, before)
         public = ROTATION_ROLLED_BACK
         if not intact:
             msg += (f"; {ENV_FILE} could not be verified and may be damaged, check "

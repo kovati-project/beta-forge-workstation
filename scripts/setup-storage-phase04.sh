@@ -16,7 +16,13 @@ sudo mkdir -p /data/outputs/invokeai
 sudo mkdir -p /data/outputs/upscaled
 sudo mkdir -p /data/outputs/rembg
 
-sudo chown -R kasemo:kasemo /data/models/comfyui /data/models/invokeai /data/outputs
+# The invoking user owns these trees, also under `sudo bash ...`. As plain root
+# there is no such user: ownership is left as it is.
+OWNER_UID="${SUDO_UID:-$(id -u)}"
+OWNER_GID="${SUDO_GID:-$(id -g)}"
+if [ "$OWNER_UID" != 0 ]; then
+    sudo chown -R "$OWNER_UID:$OWNER_GID" /data/models/comfyui /data/models/invokeai /data/outputs
+fi
 
 echo "Phase 04 storage layout created."
 ls -la /data/models/ /data/outputs/

@@ -41,6 +41,10 @@ Everything is protected except:
 * `POST /api/keys/bootstrap` (guards itself, see below)
 * `OPTIONS` (CORS preflight)
 
+`/api/activity` is open because the dashboard polls it without credentials, so
+its events carry no alert text (name and severity only; the rest is in
+`/api/alerts/history`) and no assistant backend URL (#409).
+
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
 (the Prometheus-backed Monitor graphs), `/schedule`, `/docs`,
@@ -94,6 +98,7 @@ These need the admin role on top of authentication: `/api/admin/*`,
   `POST /api/operations/restart-service` (force-recreates a service),
 * (#302) `POST /api/training/start|stop|export`,
   `POST /api/models/vllm/activate|download` (and `.../download/cancel`, #361),
+  `DELETE /api/models/vllm/incomplete/{name}` (deletes a partial download, #398),
   `POST /schedule` and
   `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
   large models and changing scheduled loadout switches,
@@ -310,7 +315,7 @@ docker compose -f docker/compose.loadout.yml down
 docker network rm ai-loadout 2>/dev/null || true
 docker compose -f docker/compose.loadout.yml up -d
 docker compose -f docker/compose.caddy.yml up -d     # recreated with the fixed address
-docker logs loadout-manager 2>&1 | grep 'trusted proxies'   # ... 172.29.250.254/32
+docker exec loadout-manager python -c 'from api import access; print(*access.trusted_proxies())'   # 172.29.250.254/32
 ```
 
 If `172.29.250.0/24` is taken (`docker network ls`; `docker network inspect`), set

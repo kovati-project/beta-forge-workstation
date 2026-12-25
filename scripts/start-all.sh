@@ -34,6 +34,11 @@ source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
+source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
+source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#385)
+
+unknown_disabled=$(unknown_disabled_services)
+[ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -152,12 +157,71 @@ start_service() {
     }
 }
 
+# wait_db_healthy <container>: give a database that was just started its
+# healthcheck before its clients start (they are started with --no-deps, so
+# compose does not wait for them). DB_WAIT_TIMEOUT seconds, default 180.
+wait_db_healthy() {
+    local name="$1" waited=0 health limit="${DB_WAIT_TIMEOUT:-180}"
+    while true; do
+        health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null) || return 0
+        case "$health" in starting|unhealthy) ;; *) return 0 ;; esac
+        [ "$waited" -lt "$limit" ] || return 1
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+
+# up_keeping_databases <compose file>: `up -d` on the file's default services, except
+# that a database container is only created when it is missing and started when it is
+# stopped, never recreated (#233, #406). update.sh leaves a new database image or
+# definition for the operator to apply after a backup; a start must not do it instead.
+up_keeping_databases() {
+    local file="$1" full="$BASE/$1" all svc container
+    local -a kept_dbs=() new_dbs=() with_init=() others=()
+    all=$($COMPOSE -f "$full" config --services) || return 1
+    for svc in $all; do
+        if service_disabled "$svc"; then
+            log_step "  $svc is in DISABLED_SERVICES; not starting it."
+        elif is_db_service "$file" "$svc"; then
+            if container_exists "$(container_of "$file" "$svc")"; then kept_dbs+=("$svc")
+            else new_dbs+=("$svc"); fi
+        elif [[ "$svc" == *-init-permissions ]] && grep -qx -- "${svc%-init-permissions}" <<< "$all"; then
+            continue  # a one-shot that runs with its service (#68), never on its own
+        elif grep -qx -- "$svc-init-permissions" <<< "$all"; then with_init+=("$svc")
+        else others+=("$svc"); fi
+    done
+
+    # A new database gets its dependencies: qdrant's init has to hand it its volume.
+    # An existing one does not (--no-deps), which keeps that init away from a
+    # container that may predate the non-root qdrant.
+    if [ "${#kept_dbs[@]}" -gt 0 ]; then
+        $COMPOSE -f "$full" up -d --no-recreate --no-deps "${kept_dbs[@]}" || return 1
+    fi
+    if [ "${#new_dbs[@]}" -gt 0 ]; then
+        $COMPOSE -f "$full" up -d --no-recreate "${new_dbs[@]}" || return 1
+    fi
+    for svc in "${kept_dbs[@]}" "${new_dbs[@]}"; do
+        container=$(container_of "$file" "$svc")
+        if ! wait_db_healthy "$container"; then
+            log_error "$container is not healthy yet; check: docker logs $container"
+            START_FAILED=1
+        fi
+    done
+    # Init-backed services without --no-deps, so compose runs the init first (their
+    # only dependency). Everything else with it, so no database is recreated on the way.
+    if [ "${#with_init[@]}" -gt 0 ]; then
+        $COMPOSE -f "$full" up -d "${with_init[@]}" || return 1
+    fi
+    if [ "${#others[@]}" -gt 0 ]; then
+        $COMPOSE -f "$full" up -d --no-deps "${others[@]}" || return 1
+    fi
+}
+
 # 1. Storage layer (everything depends on this)
-# A plain `up -d` (#279): compose recreates a container only when its config or
-# image changed, so a start no longer restarts langfuse every time. No --no-deps:
-# minio and qdrant wait for their init-permissions containers (#68).
+# compose recreates a container only when its config or image changed (#279), so a
+# start does not restart langfuse every time. Databases are never recreated.
 log_step "Starting Storage stack (MinIO, Qdrant, PostgreSQL, Langfuse)..."
-$COMPOSE -f "$BASE/compose.storage.yml" up -d || exit 1
+up_keeping_databases compose.storage.yml || exit 1
 sleep 5
 
 # 2. Monitoring (start early to catch startup metrics)
@@ -165,7 +229,8 @@ start_service "Monitoring stack (Prometheus, Grafana, DCGM)" "compose.monitoring
 sleep 3
 
 # 3. Authentication (before user-facing services)
-start_service "Authentication (Authentik)" "compose.auth.yml" || exit 1
+log_step "Starting Authentication (Authentik)..."
+up_keeping_databases compose.auth.yml || { log_error "Failed to start Authentication (Authentik)"; exit 1; }
 
 # Wait for Authentik to be healthy (replaces a blind sleep; cold start can take ~60s).
 # Uses the container healthcheck from compose.auth.yml when present, otherwise
@@ -250,7 +315,25 @@ fi
 # when LOADOUT_REQUIRE_AUTH is on: take it from docker/.env unless exported (#394).
 loadout_load_api_key
 GPU_NOTE=""
-if ! loadout_read_state; then
+STATE_READ=1
+loadout_read_state || STATE_READ=0
+# A loadout that update-system.sh stopped for a driver update (#406). It is used
+# once, and only when nothing was chosen since; it stays until the manager has
+# accepted the activation, so a failed one is retried by the next start.
+RESUME_PROFILE=""
+[ "$STATE_READ" = 1 ] && RESUME_PROFILE=$(loadout_resume_profile)
+if [ -n "$RESUME_PROFILE" ]; then
+    if loadout_resume_superseded; then
+        log_step "Not resuming '$RESUME_PROFILE' (stopped for a driver update): a loadout was chosen since."
+        rm -f "$(loadout_resume_file)"
+        RESUME_PROFILE=""
+    else
+        log_step "Resuming '$RESUME_PROFILE', stopped for a driver update."
+        LOADOUT_ACTIVE_PROFILE="$RESUME_PROFILE"
+        LOADOUT_RUNNING_SERVICES=""
+    fi
+fi
+if [ "$STATE_READ" = 0 ]; then
     GPU_NOTE="loadout state unreadable (no /status, no $LOADOUT_STATE_FILE)"
     log_step "No GPU loadout restored: $GPU_NOTE. Nothing started on the GPUs."
 elif [ "$LOADOUT_SWITCHING" = "true" ]; then
@@ -273,6 +356,7 @@ else
         # manager bring the whole profile up.
         log_step "Activating persisted loadout '$LOADOUT_ACTIVE_PROFILE' (source: $LOADOUT_SOURCE)..."
         if loadout_activate "$LOADOUT_ACTIVE_PROFILE"; then
+            [ -z "$RESUME_PROFILE" ] || rm -f "$(loadout_resume_file)"
             GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' activating (models keep loading in the background)"
             sleep 8  # vLLM keeps loading in the background; clients retry until it is up
         else
@@ -329,7 +413,9 @@ fi
 
 # 7. Training support services that do not use a GPU. Kohya, JupyterLab and the
 # trainers sit behind compose profiles and run only inside a training loadout.
-if [ -f "$BASE/compose.training.yml" ]; then
+if service_disabled label-studio; then
+    log_step "Label Studio is in DISABLED_SERVICES; not starting it."
+elif [ -f "$BASE/compose.training.yml" ]; then
     log_step "Starting Label Studio (CPU)..."
     $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio || log_error "Label Studio failed to start (optional)"
     sleep 3
@@ -343,15 +429,28 @@ log_step "Starting agentic services (n8n, MCP servers)..."
 # A failure here is reported and makes the final exit non-zero (#188), but the
 # remaining stacks are still started: n8n and the MCP servers are not a
 # prerequisite of the web UI, codegen or voice.
-if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d n8n mcp-filesystem mcp-fetch mcp-browser; then
+agentic_services="n8n"
+for svc in mcp-filesystem mcp-fetch mcp-browser; do
+    if service_disabled "$svc"; then
+        log_step "  $svc is in DISABLED_SERVICES; not starting it."
+    else
+        agentic_services="$agentic_services $svc"
+    fi
+done
+# shellcheck disable=SC2086  # one word per service
+if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d $agentic_services; then
     log_error "Agentic services (n8n, MCP servers) failed to start; continuing with the other stacks"
     log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
     AGENTIC_FAILED=1
     START_FAILED=1
 fi
-log_step "Starting code generation services (OpenHands)..."
-$COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
-sleep 3
+if service_disabled openhands; then
+    log_step "OpenHands is in DISABLED_SERVICES; not starting it."
+else
+    log_step "Starting code generation services (OpenHands)..."
+    $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
+    sleep 3
+fi
 
 # 10. Start voice services
 # Piper is CPU, so it is always on. Whisper (speech-to-text) uses GPU memory, so
@@ -380,11 +479,7 @@ echo "  n8n:            http://${WORKSTATION_HOST}:5678"
 echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"
 echo ""
 log_step "Running health check..."
-if [ -f "./scripts/healthcheck.sh" ]; then
-    bash ./scripts/healthcheck.sh || true
-elif [ -f "$HOME/ai-workstation/scripts/healthcheck.sh" ]; then
-    bash "$HOME/ai-workstation/scripts/healthcheck.sh" || true
-fi
+bash "$SCRIPT_DIR/healthcheck.sh" || true
 
 echo ""
 log_step "GPU loadout: ${GPU_NOTE}"

@@ -525,7 +525,12 @@ docker run -d --rm --name dcgm-exporter-test --gpus all --cap-add SYS_ADMIN \
   -e DCGM_EXPORTER_COLLECTORS=/etc/dcgm-exporter/counters.csv \
   -v "$PWD/configs/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro" \
   nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04
-sleep 15; docker ps --filter name=dcgm-exporter-test
+# The first metrics take about 45 s (30 s collect interval): wait up to 90 s for 4 GPUs.
+for _ in $(seq 18); do
+  [ "$(curl -s localhost:9401/metrics | grep -c '^DCGM_FI_DEV_GPU_TEMP')" = 4 ] && break
+  sleep 5
+done
+docker ps --filter name=dcgm-exporter-test
 docker logs dcgm-exporter-test 2>&1 | tail -20
 curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_THERMAL_VIOLATION'
 curl -s localhost:9401/metrics | grep '^DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL'
@@ -786,6 +791,10 @@ Expect: services up or healthy, and JSON, not an HTTP 500. Then create the admin
 **OpenAI-API-compatible** plugin and add your model with base URL
 `http://vllm-huihui-coder-fp8:8000/v1` or `http://vllm-huihui-fp8:8000/v1`
 (the model name is in `curl -s localhost:8005/v1/models` / `:8004`).
+The checkout this runbook uses has no stable LLM address yet. After a later
+update that includes #410, re-point this provider to `http://loadout-manager:8801/v1`,
+model `kovati-chat`, which follows the active loadout
+([stable-llm-endpoint.md](stable-llm-endpoint.md), CHANGELOG upgrade notes for #290).
 
 **Langfuse.**
 

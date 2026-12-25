@@ -34,7 +34,7 @@ Creates:
 ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase04.sh"
 ```
 
-This starts ComfyUI, Real-ESRGAN, and Rembg, then installs ComfyUI Manager inside the container. InvokeAI is **not** started (it's behind the `studio` profile).
+Starts Rembg (CPU). ComfyUI takes GPU0, so this script does not start it: it belongs to the `image-studio` loadout (`curl -X POST http://10.10.10.2:8800/activate/image-studio`, or pick it in the UI, once Phase 06 is deployed). While ComfyUI is running, the script also installs ComfyUI Manager inside it, so run it again after the first activation. InvokeAI is not started (it's behind the `studio` profile).
 
 Monitor ComfyUI startup:
 
@@ -126,7 +126,7 @@ Then manually confirm in the browser (`http://10.10.10.2:8188`):
 
 ```bash
 # Start/stop ComfyUI
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.studio.yml up -d comfyui"
+ssh kasemo@10.10.10.2 "curl -X POST http://localhost:8800/activate/image-studio"
 ssh kasemo@10.10.10.2 "docker stop comfyui"
 
 # Start InvokeAI (studio mode — stop ComfyUI first to free GPU0)

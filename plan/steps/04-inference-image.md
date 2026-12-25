@@ -165,8 +165,8 @@ wget -P /data/models/comfyui/upscale_models \
 Essential custom nodes for production use:
 
 ```bash
-# Start ComfyUI first
-docker compose -f ~/ai-workstation/docker/compose.studio.yml up -d comfyui
+# Start ComfyUI first: it takes GPU0, so it comes with the image-studio loadout
+curl -X POST http://localhost:8800/activate/image-studio
 
 # Install ComfyUI Manager (installs all other nodes via UI)
 docker exec comfyui bash -c "
