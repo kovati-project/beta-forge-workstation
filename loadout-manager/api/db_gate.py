@@ -24,7 +24,7 @@ from typing import AbstractSet, Callable, Dict, List, NamedTuple, Optional, Set,
 import yaml
 
 from . import secrets as secrets_api  # _run, ENV_FILE
-from .envfile import EnvFileError, check_env_values, escape_line, read_env, reference_line
+from .envfile import compose_value, escape_line, reference_line
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,9 @@ REDIS_PASSWORD_KEYS = {"authentik-redis": "AUTHENTIK_REDIS_PASSWORD",
 
 _STATE_FORMAT = ("{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} "
                  "{{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}")
+
+# what `docker inspect` says of a container that does not exist
+_NO_CONTAINER = re.compile(r"no such (object|container)", re.IGNORECASE)
 
 _sleep = asyncio.sleep
 
@@ -184,21 +187,18 @@ async def has_old_password(container: str) -> bool:
     """True when the Redis ``container`` was created with another password than
     docker/.env has now, say after a recreate that failed in an earlier operation.
     False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
-    or a value in docker/.env that only compose can resolve or that read_env() does
-    not return in full). The output of the inspect holds the password: it is never
-    logged."""
+    or a value in docker/.env that only compose can resolve). The output of the
+    inspect holds the password: it is never logged."""
     key = REDIS_PASSWORD_KEYS.get(container)
     if key is None:
         return False
     env_file = secrets_api.ENV_FILE
     try:
-        # A later `KEY: value`, say, which compose takes and read_env() does not:
-        # comparing the older value would report a Redis that has the right one.
-        check_env_values(env_file, [key])
-        want = read_env(env_file).get(key)
+        # compose's value, not read_env()'s: that one misses a later `KEY: value`, say
+        want = compose_value(env_file, key)
         if not want or reference_line(env_file, key) or escape_line(env_file, key):
             return False
-    except (OSError, UnicodeError, EnvFileError):
+    except (OSError, UnicodeError):
         return False
     rc, out = await secrets_api._run(
         ["docker", "inspect", "--format", "{{json .Config.Env}}", container])
@@ -226,7 +226,8 @@ def _password_consumers(compose_dir: Path, compose_file: str, redis: str) -> Lis
 
 class RedisFirst(List[str]):
     """The Redis containers to recreate before a service. ``idle``: the services given
-    their passwords that have no running container, which how_to_recreate leaves out."""
+    their passwords that are known to have no running container, which
+    how_to_recreate leaves out."""
     idle: AbstractSet[str] = frozenset()
 
 
@@ -239,7 +240,9 @@ async def with_idle(compose_dir: Path, compose_file: str, first: List[str]) -> R
             rc, out = await secrets_api._run(
                 ["docker", "inspect", "--format", _STATE_FORMAT,
                  container_of(compose_dir, compose_file, service)])
-            if rc != 0 or out.split()[1:2] == ["false"]:
+            # A failed inspect that is not "no such container" (timeout, daemon
+            # error) tells nothing: the service stays in the hint.
+            if (_NO_CONTAINER.search(out) if rc != 0 else out.split()[1:2] == ["false"]):
                 idle.add(service)
     result.idle = idle
     return result
