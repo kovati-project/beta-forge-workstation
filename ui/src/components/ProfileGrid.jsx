@@ -49,7 +49,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     if ((state.activeProfile || unknown) && !(await confirm({
       title: `Switch to "${profileName}"?`,
       message: unknown
-        ? 'The stack status could not be read. A switch stops the services of the active loadout first.'
+        ? `${state.statusError ? 'The stack status could not be read.' : 'The stack status has not been read yet.'} A switch stops the services of the active loadout first.`
         : `This stops the services of the active loadout "${state.activeProfile}" first.`,
       confirmLabel: 'Switch',
     }))) {

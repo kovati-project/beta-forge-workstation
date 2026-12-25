@@ -191,6 +191,13 @@ describe('Loadout > Activate when the active loadout is not known', () => {
     expect(api.calls.filter((c) => c.path.startsWith('/activate/'))).toHaveLength(0);
   });
 
+  it('says the status has not been read yet, not that it failed, while /status is pending', async () => {
+    const { container, api } = await open('/loadout', { 'GET /status': never }, 1);
+    await click(api, activate(container), { held: 1 });
+    expect(text(openDialog())).toMatch(/has not been read yet/);
+    expect(text(openDialog())).not.toMatch(/could not be read/);
+  });
+
   it('does not ask when /status says nothing is active', async () => {
     const { container, api } = await open('/loadout', {
       'GET /status': () => ({ ...d.status(), active_profile: null }),
@@ -284,6 +291,19 @@ describe('Training > dataset list', () => {
     expect(shown).not.toMatch(/No files found/);
   });
 
+  it('is loading again on the way back from Upload after a failure', async () => {
+    let answer = () => error(500, 'boom');
+    const { container, api } = await open('/training', { 'GET /api/storage/list': (req) => answer(req) });
+    const button = (name) => within(container).getByRole('button', { name });
+    await click(api, button(/Text Model/));
+    answer = never;
+    await click(api, button(/Upload \.jsonl/));
+    await click(api, button(/Browse \/data/), { held: 1 });
+    const shown = text(container.querySelector('.browse-list').parentElement);
+    expect(shown).toMatch(/Loading files/);
+    expect(shown).not.toMatch(/Failed to load|No files found/);
+  });
+
   it('says "No files found" for an empty folder', async () => {
     expect(await browse(() => ({ files: [] }))).toMatch(/No files found/);
   });
@@ -297,6 +317,15 @@ describe('Resources > local models', () => {
     const { container } = await open('/resources', { 'GET /api/models/local': fail });
     expect(local(container)).toMatch(/Local models could not be read/);
     expect(local(container)).not.toMatch(/No models found|Scanning/);
+  });
+
+  it('does not say "No models found" when a rescan fails after an empty answer', async () => {
+    let answer = () => ({ roots: ['/data/models'], models: [] });
+    const { container, api } = await open('/resources', { 'GET /api/models/local': (req) => answer(req) });
+    answer = () => error(500, 'boom');
+    await click(api, within(container).getByRole('button', { name: 'Rescan' }));
+    expect(local(container)).toMatch(/Local models could not be read/);
+    expect(local(container)).not.toMatch(/No models found/);
   });
 
   it('says "No models found" for an empty answer', async () => {

@@ -644,6 +644,7 @@ function VllmModelsSection({ refreshKey, dl }) {
 
 function LocalModelsSection({ refreshKey, onRegistered }) {
   const [data, setData]         = useState(null);    // null until a scan is answered
+  const [scanFailed, setScanFailed] = useState(false);  // the last scan: `data` may be an older one
   const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
   const [rescanning, setRescanning] = useState(false);
   const [error, setError]       = useState(null);
@@ -658,8 +659,9 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
   // from whether the scan for the current refreshKey has finished.
   const scan = useCallback((key, asked) => getLocalModels().then(
-    (d) => { setData(d); setError(null); forget(); },
+    (d) => { setData(d); setScanFailed(false); setError(null); forget(); },
     (e) => {
+      setScanFailed(true);
       setError(e.message);
       if (asked) deliver('error');
       else forget();
@@ -699,7 +701,7 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
   const roots = data?.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
   let emptyText = `No models found under ${roots.join(' or ')}`;
   if (scanning) emptyText = 'Scanning…';
-  else if (!data) emptyText = 'Local models could not be read';
+  else if (scanFailed) emptyText = 'Local models could not be read';
 
   return (
     <div className="vllm-section">

@@ -35,6 +35,14 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
     return () => { cancelled = true; };
   }, [mode]);
 
+  // Back to Browse lists the folder again: the last answer no longer counts.
+  const showBrowse = () => {
+    if (mode === 'browse') return;
+    setLoading(true);
+    setError(null);
+    setMode('browse');
+  };
+
   const handleFileSelect = async (file) => {
     const path = filePath(file);
     setSelected(path);
@@ -117,7 +125,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         <button
           className={`mode-tab ${mode === 'browse' ? 'active' : ''}`}
           aria-pressed={mode === 'browse'}
-          onClick={() => setMode('browse')}
+          onClick={showBrowse}
         >
           ● Browse /data/training/text/formatted/
         </button>
