@@ -244,7 +244,8 @@ render_postgres_init() {
     done
 
     local content
-    content="$(cat "$PG_INIT_TEMPLATE"; printf x)"
+    content="$(cat "$PG_INIT_TEMPLATE" && printf x)" \
+        || { err "could not read $PG_INIT_TEMPLATE - not rendering"; return 1; }
     content="${content%x}"
     for name in LANGFUSE_DB_PASSWORD N8N_DB_PASSWORD DIFY_DB_PASSWORD; do
         if [[ "$content" != *"@${name}@"* ]]; then
@@ -342,15 +343,55 @@ set_for_compose_only() {
 # not reach the line compose reads, the earlier lines are left as they are. Fails with 4,
 # the reason on stderr, when a quote is never closed.
 write_mode() {
-    local rc=0 why
+    local rc=0 why found=0
     why=$(env_file_can_edit "$ENV_FILE" "$1" 2>&1) || rc=$?
     case "$rc" in
-        0) if env_file_assigns "$ENV_FILE" "$1"; then echo fill; else echo append; fi ;;
+        0) env_file_assigns "$ENV_FILE" "$1" || found=$?
+           case "$found" in
+               0) echo fill ;;
+               1) echo append ;;
+               *) err "could not search $ENV_FILE for $1 - not written"; return 1 ;;
+           esac ;;
         3) warn "$1: the earlier line in $ENV_FILE that names it is left as it is (it holds more than a KEY=value of $1); a new last line is added, which compose takes" >&2
            echo append ;;
         *) printf '%s\n' "$why" >&2
            return "$rc" ;;
     esac
+}
+
+# Every ensure_* starts with this: if sed cannot search docker/.env, the reader finds no
+# value in it, and a key that has one would be taken for missing.
+env_searchable() {
+    local rc=0
+    env_file_assigns "$ENV_FILE" WORKSTATION_HOST || rc=$?
+    (( rc < 2 )) && return 0
+    err "could not search $ENV_FILE (sed failed) - nothing written"
+    return 1
+}
+
+# Rewrite the KEY= lines of docker/.env as KEY=VALUE, through the same inode (not
+# mv/sed -i: loadout-manager bind-mounts this single file). The new content is built
+# first and written only if every step succeeded and it has as many lines as the old:
+# the rewrite never adds or removes one. Needs pipefail (set above); prints no value.
+env_fill() { # KEY VALUE
+    local LC_ALL=C   # bytes, for the line count
+    local assigns skip old new old_breaks new_breaks
+    assigns=$(env_file_key_pattern "$1") || return 1
+    skip=$(env_file_sed_skip "$ENV_FILE") || return 1
+    old="$(cat "$ENV_FILE" && printf x)" || { err "could not read $ENV_FILE - not written"; return 1; }
+    old="${old%x}"
+    # `&& printf x`, not `; printf x`: the status has to be that of the pipeline
+    new="$(printf '%s' "$old" | LC_ALL=C sed -E "${skip}s|(${assigns}).*\$|\1$2|" && printf x)" \
+        || { err "the rewrite of $1 failed - $ENV_FILE not written"; return 1; }
+    new="${new%x}"
+    old_breaks=${old//[!$'\n']/} new_breaks=${new//[!$'\n']/}
+    if [[ "$new" != *"$2"* || ${#new_breaks} -ne ${#old_breaks} ]] \
+            || { [[ "$old" == *$'\n' ]] && [[ "$new" != *$'\n' ]]; } \
+            || { [[ "$old" != *$'\n' ]] && [[ "$new" == *$'\n' ]]; }; then
+        err "the rewrite of $1 would lose lines of $ENV_FILE or not set it - not written"
+        return 1
+    fi
+    printf '%s' "$new" > "$ENV_FILE"
 }
 
 # Upgrade path for hosts whose docker/.env predates ALERTMANAGER_WEBHOOK_TOKEN (#161):
@@ -361,6 +402,7 @@ ensure_webhook_token() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
+    env_searchable || return 1
     if reader_value_holds "$key"; then
         log "$key already set in $ENV_FILE - leaving it"
         return 0
@@ -374,20 +416,10 @@ ensure_webhook_token() {
         how=$(write_mode "$key") || return $?
     fi
     local token
-    token=$(openssl rand -hex 16)
-    local assigns
-    assigns=$(env_file_key_pattern "$key")
+    token=$(openssl rand -hex 16) || return 1
+    [[ -n "$token" ]] || return 1
     if [[ "$how" == fill ]]; then
-        # Present but empty: fill it in. Write through the same inode (cat >), not
-        # mv/sed -i: loadout-manager bind-mounts this single file.
-        local tmp
-        tmp=$(umask 077; mktemp) || return 1
-        if ! LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|" "$ENV_FILE" > "$tmp" \
-                || ! cat "$tmp" > "$ENV_FILE"; then
-            rm -f "$tmp"
-            return 1
-        fi
-        rm -f "$tmp"
+        env_fill "$key" "$token" || return 1   # present but empty: fill it in
     else
         [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE" || return 1
         printf '%s=%s\n' "$key" "$token" >> "$ENV_FILE" || return 1
@@ -410,6 +442,7 @@ ensure_langfuse_salt() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
+    env_searchable || return 1
     if reader_value_holds LANGFUSE_SALT; then
         log "LANGFUSE_SALT already set in $ENV_FILE"
         return 0
@@ -417,20 +450,18 @@ ensure_langfuse_salt() {
     ! set_for_compose_only LANGFUSE_SALT || return 0
     local how
     how=$(write_mode LANGFUSE_SALT) || return $?
-    local salt content assigns
+    local salt content
     salt=$(openssl rand -hex 32) || return 1
     [[ -n "$salt" ]] || return 1
-    content="$(cat "$ENV_FILE" && printf x)" || return 1
-    content="${content%x}"
-    assigns=$(env_file_key_pattern LANGFUSE_SALT)
     if [[ "$how" == fill ]]; then
-        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${salt}|"; printf x)"
-        content="${content%x}"
+        env_fill LANGFUSE_SALT "$salt" || return 1
     else
+        content="$(cat "$ENV_FILE" && printf x)" || return 1
+        content="${content%x}"
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="LANGFUSE_SALT=${salt}"$'\n'
+        printf '%s' "$content" > "$ENV_FILE" || return 1
     fi
-    printf '%s' "$content" > "$ENV_FILE" || return 1
     log "LANGFUSE_SALT generated and written to $ENV_FILE"
     warn "Recreate langfuse to use it: docker compose -f docker/compose.storage.yml up -d --force-recreate langfuse"
 }
@@ -443,6 +474,7 @@ ensure_mcp_token() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
+    env_searchable || return 1
     if reader_value_holds MCP_AUTH_TOKEN; then
         log "MCP_AUTH_TOKEN already set in $ENV_FILE"
         return 0
@@ -450,22 +482,20 @@ ensure_mcp_token() {
     ! set_for_compose_only MCP_AUTH_TOKEN || return 0
     local how
     how=$(write_mode MCP_AUTH_TOKEN) || return $?
-    local token content assigns
+    local token content
     # `|| return 1`: callers run this under `||`, where set -e does not apply, and a
     # failed openssl must never write an empty token (or touch docker/.env at all).
     token=$(openssl rand -hex 32) || return 1
     [[ -n "$token" ]] || return 1
-    content="$(cat "$ENV_FILE" && printf x)" || return 1
-    content="${content%x}"
-    assigns=$(env_file_key_pattern MCP_AUTH_TOKEN)
     if [[ "$how" == fill ]]; then
-        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|"; printf x)"
-        content="${content%x}"
+        env_fill MCP_AUTH_TOKEN "$token" || return 1
     else
+        content="$(cat "$ENV_FILE" && printf x)" || return 1
+        content="${content%x}"
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="MCP_AUTH_TOKEN=${token}"$'\n'
+        printf '%s' "$content" > "$ENV_FILE" || return 1
     fi
-    printf '%s' "$content" > "$ENV_FILE" || return 1
     log "MCP_AUTH_TOKEN generated and written to $ENV_FILE"
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
@@ -480,24 +510,23 @@ ensure_hex_keys() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    local name value content assigns how
+    env_searchable || return 1
+    local name value content how
     for name in "$@"; do
         ! reader_value_holds "$name" || continue
         ! set_for_compose_only "$name" || continue
         how=$(write_mode "$name") || return $?
         value=$(openssl rand -hex "${HEX_KEY_BYTES:-32}") || return 1
         [[ -n "$value" ]] || return 1
-        content="$(cat "$ENV_FILE" && printf x)" || return 1
-        content="${content%x}"
-        assigns=$(env_file_key_pattern "$name")
         if [[ "$how" == fill ]]; then
-            content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${value}|"; printf x)"
-            content="${content%x}"
+            env_fill "$name" "$value" || return 1
         else
+            content="$(cat "$ENV_FILE" && printf x)" || return 1
+            content="${content%x}"
             [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
             content+="${name}=${value}"$'\n'
+            printf '%s' "$content" > "$ENV_FILE" || return 1
         fi
-        printf '%s' "$content" > "$ENV_FILE" || return 1
         log "$name generated and written to $ENV_FILE"
         ADDED_KEYS=1
     done
@@ -551,6 +580,7 @@ ensure_jupyter_token() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
+    env_searchable || return 1
     if reader_value_holds JUPYTER_TOKEN; then
         log "JUPYTER_TOKEN already set in $ENV_FILE"
         [[ "$(read_env_value "$ENV_FILE" JUPYTER_TOKEN)" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
@@ -559,20 +589,18 @@ ensure_jupyter_token() {
     ! set_for_compose_only JUPYTER_TOKEN || return 0
     local how
     how=$(write_mode JUPYTER_TOKEN) || return $?
-    local token content assigns
+    local token content
     token=$(openssl rand -hex 16) || return 1
     [[ -n "$token" ]] || return 1
-    content="$(cat "$ENV_FILE" && printf x)" || return 1
-    content="${content%x}"
-    assigns=$(env_file_key_pattern JUPYTER_TOKEN)
     if [[ "$how" == fill ]]; then
-        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|"; printf x)"
-        content="${content%x}"
+        env_fill JUPYTER_TOKEN "$token" || return 1
     else
+        content="$(cat "$ENV_FILE" && printf x)" || return 1
+        content="${content%x}"
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="JUPYTER_TOKEN=${token}"$'\n'
+        printf '%s' "$content" > "$ENV_FILE" || return 1
     fi
-    printf '%s' "$content" > "$ENV_FILE" || return 1
     log "JUPYTER_TOKEN generated and written to $ENV_FILE"
     warn "The JupyterLab login token changed; recreate jupyterlab to use it (a loadout switch does that)."
 }
@@ -589,6 +617,7 @@ ensure_webui_admin() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
+    env_searchable || return 1
     if reader_value_holds WEBUI_ADMIN_PASSWORD; then
         log "WEBUI_ADMIN_PASSWORD already set in $ENV_FILE"
         return 0
@@ -596,20 +625,18 @@ ensure_webui_admin() {
     ! set_for_compose_only WEBUI_ADMIN_PASSWORD || return 0
     local how
     how=$(write_mode WEBUI_ADMIN_PASSWORD) || return $?
-    local pw content email assigns
+    local pw content email
     pw=$(openssl rand -hex 16) || return 1
     [[ -n "$pw" ]] || return 1
-    content="$(cat "$ENV_FILE" && printf x)" || return 1
-    content="${content%x}"
-    assigns=$(env_file_key_pattern WEBUI_ADMIN_PASSWORD)
     if [[ "$how" == fill ]]; then
-        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${pw}|"; printf x)"
-        content="${content%x}"
+        env_fill WEBUI_ADMIN_PASSWORD "$pw" || return 1
     else
+        content="$(cat "$ENV_FILE" && printf x)" || return 1
+        content="${content%x}"
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="WEBUI_ADMIN_PASSWORD=${pw}"$'\n'
+        printf '%s' "$content" > "$ENV_FILE" || return 1
     fi
-    printf '%s' "$content" > "$ENV_FILE" || return 1
     email="$(read_env_value "$ENV_FILE" WEBUI_ADMIN_EMAIL)"
     log "WEBUI_ADMIN_PASSWORD generated and written to $ENV_FILE"
     warn "Open WebUI creates this admin (${email:-admin@kovati.local}) the next time open-webui starts, if it has no users;"
