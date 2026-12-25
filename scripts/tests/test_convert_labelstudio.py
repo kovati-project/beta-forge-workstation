@@ -4,7 +4,10 @@
 Standard library only; run via scripts/tests/test-convert-labelstudio.sh.
 """
 
+import importlib.util
 import json
+import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -66,5 +69,75 @@ with tempfile.TemporaryDirectory() as tmp:
     check("0 records names the flag",
           "0 records from 2 tasks" in r.stderr and "--default-instruction" in r.stderr, r.stderr)
     check("0 records leaves the output file alone", out.read_text() == "previous dataset\n")
+
+    r = run("unannotated.json", out)
+    check("success replaces an existing file", r.returncode == 0 and len(records(out)) == 1,
+          r.stderr)
+
+    r = run("two-annotations.json", out)
+    check("first submitted annotation with text wins",
+          r.returncode == 0 and records(out) == [
+              {"instruction": "First was empty.", "input": "", "output": "From the second."},
+              {"instruction": "Both have text.", "input": "", "output": "Kept."}],
+          r.stdout + r.stderr)
+
+    for fixture, name, wanted in (
+            ("predictions-only.json", "predictions only", "Predictions are not used"),
+            ("json-min.json", "JSON-MIN export", "export from Label Studio in the JSON format"),
+            ("empty-text.json", "value.text []", "fill in the TextArea"),
+            ("choices-only.json", "Choices only", "contain only: choices. This converter needs")):
+        out.write_text("previous dataset\n")
+        r = run(fixture, out)
+        check(f"{name}: exit 1, hint matches",
+              r.returncode == 1 and wanted in r.stderr and "Traceback" not in r.stderr, r.stderr)
+        check(f"{name}: output file left alone", out.read_text() == "previous dataset\n")
+
+    spec = importlib.util.spec_from_file_location("converter", SCRIPT)
+    converter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(converter)
+
+    # Fail on the second record, after the first has been written
+    out.write_text("previous dataset\n")
+    before = sorted(os.listdir(tmp))
+    real_dumps = json.dumps
+    calls = []
+
+    def failing_dumps(obj):
+        calls.append(obj)
+        if len(calls) == 2:
+            raise OSError("No space left on device")
+        return real_dumps(obj)
+
+    converter.json.dumps = failing_dumps
+    try:
+        converter.convert(str(FIXTURES / "annotated.json"), str(out))
+        failed = False
+    except OSError:
+        failed = True
+    finally:
+        converter.json.dumps = real_dumps
+    check("failure mid-write is raised", failed and len(calls) == 2, str(calls))
+    check("failure mid-write keeps the old file", out.read_text() == "previous dataset\n")
+    check("failure mid-write leaves no temp file", sorted(os.listdir(tmp)) == before,
+          str(os.listdir(tmp)))
+
+    out.chmod(0o640)
+    run("annotated.json", out)
+    check("existing file keeps its mode", stat.S_IMODE(out.stat().st_mode) == 0o640)
+
+    new = Path(tmp) / "new.jsonl"
+    umask = os.umask(0o022)
+    run("annotated.json", new)
+    os.umask(umask)
+    check("new file follows the umask", stat.S_IMODE(new.stat().st_mode) == 0o644)
+
+    link = Path(tmp) / "link.jsonl"
+    link.symlink_to(new)
+    new.write_text("previous dataset\n")
+    run("annotated.json", link)
+    check("symlinked output stays a link", link.is_symlink() and len(records(new)) == 2)
+
+    r = run("annotated.json", Path("/dev/null"))
+    check("a device is written directly", r.returncode == 0, r.stderr)
 
 sys.exit(1 if failures else 0)

@@ -214,6 +214,9 @@ Unannotated and cancelled (skipped in the UI) tasks, and tasks without textarea
 text or an instruction, are left out and counted in the summary. If no record is
 left, the script exits 1 and does not write the output file.
 
+A task with several annotations gives one record, from the first annotation in
+export order that is not cancelled and has textarea text.
+
 The Image Captioning template has no `instruction` field, so give one for all tasks
 that lack it (tasks with their own keep it):
 

@@ -5,11 +5,86 @@ Each task needs an annotation with textarea text (the output) and an
 instruction: its own data.instruction, else --default-instruction (for
 templates without one, such as Image Captioning).
 
-Exits 1, without touching the output file, when no record is produced.
+A task with several annotations gives one record: the first annotation, in
+export order, that is not cancelled (skipped in the UI) and has textarea text
+wins; the others are ignored. Predictions are not used.
+
+Exits 1, without touching the output file, when no record is produced. The
+output file is replaced in one step, so a failed run leaves it as it was.
 """
 import argparse
 import json
+import os
+import stat
 import sys
+import tempfile
+
+
+def textarea_text(annotation: dict) -> str:
+    """Return the annotation's textarea text, or "" if it has none."""
+    text = ""
+    for r in annotation.get("result", []):
+        if r.get("type") == "textarea" and r["value"]["text"] and r["value"]["text"][0]:
+            text = r["value"]["text"][0]
+    return text
+
+
+def write_jsonl(records: list, output_path: str) -> None:
+    """Write one record per line, replacing output_path only once all are written.
+
+    An existing file keeps its permissions; a symlink keeps pointing at its
+    target, which is what gets replaced. A pipe or device is written directly.
+    """
+    try:
+        mode = os.stat(output_path).st_mode
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = stat.S_IFREG | (0o666 & ~umask)
+    if not stat.S_ISREG(mode):
+        with open(output_path, "w") as f:
+            for r in records:
+                f.write(json.dumps(r) + "\n")
+        return
+
+    target = os.path.realpath(output_path)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(target),
+                                    prefix=os.path.basename(target) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            for r in records:
+                f.write(json.dumps(r) + "\n")
+            f.flush()
+            os.fchmod(f.fileno(), stat.S_IMODE(mode))
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        os.unlink(tmp_path)
+        raise
+
+
+def no_records_hint(tasks: list, skipped: dict) -> str:
+    """Say what to do about an export that gave no record, from what is in it."""
+    if skipped["no instruction"]:
+        return ('The tasks have no data.instruction: pass --default-instruction '
+                '"Describe this image."')
+    if not tasks:
+        return "The export holds no tasks."
+    if not any("annotations" in t for t in tasks):
+        return ('The tasks have no "annotations" key (a JSON-MIN export looks like this): '
+                "export from Label Studio in the JSON format.")
+    if skipped["no textarea text"]:
+        types = {r.get("type", "unknown")
+                 for t in tasks for a in t.get("annotations") or []
+                 if not a.get("was_cancelled") for r in a.get("result", [])}
+        if types and "textarea" not in types:
+            return (f"The annotation results contain only: {', '.join(sorted(types))}. "
+                    "This converter needs a TextArea in the labeling template.")
+        return "No annotation holds text: fill in the TextArea, submit, then export again."
+    hint = "No task has a submitted annotation: annotate and submit, then export again."
+    if any(t.get("predictions") for t in tasks):
+        hint += " Predictions are not used until they are submitted as annotations."
+    return hint
 
 
 def convert(input_path: str, output_path: str, default_instruction: str = "") -> int:
@@ -21,19 +96,15 @@ def convert(input_path: str, output_path: str, default_instruction: str = "") ->
     skipped = {"unannotated": 0, "cancelled": 0, "no instruction": 0, "no textarea text": 0}
     for task in tasks:
         annotations = task.get("annotations") or []
-        ann = next((a for a in annotations if not a.get("was_cancelled")), None)
-        if ann is None:
+        submitted = [a for a in annotations if not a.get("was_cancelled")]
+        if not submitted:
             skipped["cancelled" if annotations else "unannotated"] += 1
             continue
 
         instruction = task["data"].get("instruction") or default_instruction
         input_text = task["data"].get("input", "")
-        output_text = ""
-
-        # Extract text from annotation results
-        for r in ann.get("result", []):
-            if r.get("type") == "textarea" and r["value"]["text"]:
-                output_text = r["value"]["text"][0]
+        # The first submitted annotation that has text wins
+        output_text = next(filter(None, map(textarea_text, submitted)), "")
 
         # Only include complete records
         if not output_text:
@@ -53,18 +124,10 @@ def convert(input_path: str, output_path: str, default_instruction: str = "") ->
     if not records:
         print(f"Error: 0 records from {len(tasks)} tasks{summary}; {output_path} not written.",
               file=sys.stderr)
-        if skipped["no instruction"]:
-            print("The tasks have no data.instruction: pass --default-instruction "
-                  '"Describe this image."', file=sys.stderr)
-        else:
-            print("Export from Label Studio in the JSON format (not JSON-MIN or CSV) "
-                  "after annotating the tasks.", file=sys.stderr)
+        print(no_records_hint(tasks, skipped), file=sys.stderr)
         return 0
 
-    # Write JSONL format (one record per line)
-    with open(output_path, "w") as f:
-        for r in records:
-            f.write(json.dumps(r) + "\n")
+    write_jsonl(records, output_path)
 
     print(f"Converted {len(records)} records → {output_path}{summary}")
     return len(records)
@@ -72,7 +135,9 @@ def convert(input_path: str, output_path: str, default_instruction: str = "") ->
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Convert a Label Studio JSON export to Alpaca JSONL.")
+        description="Convert a Label Studio JSON export to Alpaca JSONL.",
+        epilog="A task with several annotations gives one record: the first annotation, "
+               "in export order, that is not cancelled and has textarea text.")
     parser.add_argument("input", help="Label Studio export (JSON format)")
     parser.add_argument("output", help="Alpaca JSONL file to write")
     parser.add_argument("--default-instruction", default="", metavar="TEXT",
