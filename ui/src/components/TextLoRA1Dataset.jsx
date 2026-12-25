@@ -17,6 +17,8 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
   const [preview, setPreview] = useState([]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(mode === 'browse');
+  // The folder could not be listed: not the same as an empty one.
+  const [listFailed, setListFailed] = useState(false);
 
   // List the folder whenever Browse is shown. State is set only when the answer
   // arrives (and not after unmount).
@@ -26,6 +28,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
     getStorageList(DATASET_DIR).then(({ files: list, error: listError }) => {
       if (cancelled) return;
       setError(listError ? `Failed to load files: ${listError}` : null);
+      setListFailed(Boolean(listError));
       setFiles(list.filter((f) => !f.is_dir));
       setLoading(false);
     });
@@ -131,7 +134,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         <div className="browse-list">
           {loading ? (
             <div className="loading">Loading files...</div>
-          ) : files.length === 0 ? (
+          ) : listFailed ? null : files.length === 0 ? (
             <div className="empty">No files found in /data/training/text/formatted/</div>
           ) : (
             <table className="files-table">

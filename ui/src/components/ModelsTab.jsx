@@ -95,6 +95,7 @@ function formatBytes(n) {
 function useVllmDownload(onDone) {
   const [dlStatus, setDlStatus] = useState({});
   const [dlError, setDlError]   = useState(null);
+  const [stale, setStale]       = useState(false);  // the last status poll failed
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);  // two clicks in one tick both see the old state
   const statusRef = useRef(null);     // the last status; null until the backend has answered
@@ -105,6 +106,7 @@ function useVllmDownload(onDone) {
   const { confirm } = useDialogs();
 
   const show = (status) => {
+    setStale(false);
     statusRef.current = status;
     setDlStatus(status);
   };
@@ -116,8 +118,12 @@ function useVllmDownload(onDone) {
     if (before && !ACTIVE_DL.has(before.status)) return;
     const writes = writesRef.current;
     const s = await getVllmDownloadStatus();
-    // A failed poll (null) keeps the last status: the next one tries again.
-    if (!s || !active() || writes !== writesRef.current) return;
+    if (!active() || writes !== writesRef.current) return;
+    // A failed poll (null) keeps the last status and says it is old: the next one tries again.
+    if (!s) {
+      setStale(true);
+      return;
+    }
     show(s);
     // done, error or cancelled: the model lists have changed
     if (before && !ACTIVE_DL.has(s.status)) onDoneRef.current?.();
@@ -173,7 +179,7 @@ function useVllmDownload(onDone) {
 
   const running = ACTIVE_DL.has(dlStatus?.status);
   // `busy`: no other download can be started.
-  return { dlStatus, dlError, start, cancel, running, starting, busy: running || starting };
+  return { dlStatus, dlError, stale, start, cancel, running, starting, busy: running || starting };
 }
 
 function DownloadProgress({ s }) {
@@ -219,7 +225,7 @@ function DownloadProgress({ s }) {
 }
 
 function DownloadStatus({ dl }) {
-  const { dlStatus, dlError } = dl;
+  const { dlStatus, dlError, stale } = dl;
   const status = dlStatus?.status;
   return (
     <>
@@ -236,6 +242,9 @@ function DownloadStatus({ dl }) {
             </Btn>
           </div>
           <DownloadProgress s={dlStatus} />
+          <LiveStatus className="busy-message">
+            {stale && 'The download status could not be read; this is the last progress received. Retrying.'}
+          </LiveStatus>
         </div>
       )}
       {status === 'done' && (
@@ -634,7 +643,7 @@ function VllmModelsSection({ refreshKey, dl }) {
 }
 
 function LocalModelsSection({ refreshKey, onRegistered }) {
-  const [data, setData]         = useState({ roots: [], models: [] });
+  const [data, setData]         = useState(null);    // null until a scan is answered
   const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
   const [rescanning, setRescanning] = useState(false);
   const [error, setError]       = useState(null);
@@ -687,7 +696,10 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
     }
   };
 
-  const roots = data.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
+  const roots = data?.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
+  let emptyText = `No models found under ${roots.join(' or ')}`;
+  if (scanning) emptyText = 'Scanning…';
+  else if (!data) emptyText = 'Local models could not be read';
 
   return (
     <div className="vllm-section">
@@ -722,10 +734,10 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
           </tr>
         </thead>
         <tbody>
-          {data.models.length === 0 ? (
+          {!data?.models.length ? (
             <tr>
               <td colSpan="4" className="empty">
-                {scanning ? 'Scanning…' : `No models found under ${roots.join(' or ')}`}
+                {emptyText}
               </td>
             </tr>
           ) : (

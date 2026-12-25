@@ -43,10 +43,14 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const handleActivate = async (profileName) => {
     if (activatingRef.current) return;
     // A switch stops the running loadout's services first: say so. With nothing
-    // active there is nothing to lose, so no question.
-    if (state.activeProfile && !(await confirm({
+    // active there is nothing to lose, so no question; that has to be known,
+    // though, and it is not before /status answers or after it fails.
+    const unknown = !state.activeProfile && (!state.gpuTelemetry || Boolean(state.statusError));
+    if ((state.activeProfile || unknown) && !(await confirm({
       title: `Switch to "${profileName}"?`,
-      message: `This stops the services of the active loadout "${state.activeProfile}" first.`,
+      message: unknown
+        ? 'The stack status could not be read. A switch stops the services of the active loadout first.'
+        : `This stops the services of the active loadout "${state.activeProfile}" first.`,
       confirmLabel: 'Switch',
     }))) {
       return;
