@@ -49,24 +49,48 @@ container_of() { # <compose file> <service>
     esac
 }
 
+# db_wait_seconds <variable> <default> <min> <max>: the variable if it is one to four
+# ASCII digits (with ASCII blanks around them or not) in that range; else the default,
+# with a warning unless it is unset or blank. The warning names only the variable: the
+# value may be anything, a mispasted secret included. _seconds in
+# loadout-manager/api/db_gate.py has the same rule, and both are checked against
+# scripts/tests/db-wait-settings.cases.
+db_wait_seconds() {
+    local LC_ALL=C   # elsewhere [0-9] and [[:space:]] match more than ASCII
+    local raw="${!1:-}" value
+    if [[ "$raw" =~ ^[[:space:]]*([0-9]{1,4})[[:space:]]*$ ]]; then
+        value=$((10#${BASH_REMATCH[1]}))
+        if [ "$value" -ge "$3" ] && [ "$value" -le "$4" ]; then
+            echo "$value"
+            return 0
+        fi
+    fi
+    [[ "$raw" =~ ^[[:space:]]*$ ]] || echo "$1 is not a whole number from $3 to $4; using $2." >&2
+    echo "$2"
+}
+
 # wait_db_healthy <container>...: give databases (and Redis) that were just started
 # their healthchecks before their clients start (they are started with --no-deps, so
 # compose does not wait for them). All are looked at in turn until each is healthy or
 # one shared deadline passes: several that fail cost one timeout together, not one
 # each, which keeps a boot within the systemd unit's TimeoutStartSec.
 # A container without a healthcheck (a database made before the compose file had one,
-# and never recreated) has to be running and not restarting at two checks
-# DB_STABLE_INTERVAL seconds (default 5) apart, with the same start time, so that a
-# crash loop does not pass. A container that cannot be inspected is not healthy.
-# DB_WAIT_TIMEOUT seconds, default 180. Returns 1 if any is not healthy;
-# NOT_HEALTHY names those.
+# and never recreated) has to be running, not restarting and have kept one start
+# time for DB_STABLE_INTERVAL seconds (default 5, 1 to 300; for DB_WAIT_TIMEOUT
+# when that is shorter), so that a crash loop does not pass. A container that cannot
+# be inspected is not healthy. The deadline is DB_WAIT_TIMEOUT seconds (default 180,
+# 0 to 3600) of pauses, none of which passes it. The same rules and ranges as
+# loadout-manager/api/db_gate.py. Returns 1 if any is not healthy; NOT_HEALTHY
+# names those.
 wait_db_healthy() {
-    local waited=0 limit="${DB_WAIT_TIMEOUT:-180}" gap="${DB_STABLE_INTERVAL:-5}"
+    local waited=0 limit gap need
     local name state health running restarting started pause
     local -a pending=("$@") still
-    local -A seen=()
+    local -A seen=() since=()   # since: when the start time in seen was first looked at
     NOT_HEALTHY=""
-    [[ "$gap" =~ ^[1-9][0-9]*$ ]] || gap=5
+    limit=$(db_wait_seconds DB_WAIT_TIMEOUT 180 0 3600)
+    gap=$(db_wait_seconds DB_STABLE_INTERVAL 5 1 300)
+    need=$((gap < limit ? gap : limit))
     while [ "${#pending[@]}" -gt 0 ]; do
         still=()
         pause=2
@@ -82,8 +106,12 @@ wait_db_healthy() {
                 none)
                     pause=$gap
                     if [[ "$running" == true && "$restarting" == false ]]; then
-                        [[ -z "${seen[$name]:-}" || "$started" != "${seen[$name]}" ]] || continue
-                        seen[$name]=$started
+                        if [[ -z "${seen[$name]:-}" || "$started" != "${seen[$name]}" ]]; then
+                            seen[$name]=$started
+                            since[$name]=$waited
+                        elif [ $((waited - since[$name])) -ge "$need" ]; then
+                            continue
+                        fi
                     else
                         seen[$name]=""
                     fi ;;
@@ -92,6 +120,7 @@ wait_db_healthy() {
         done
         pending=(${still[@]+"${still[@]}"})
         [ "${#pending[@]}" -gt 0 ] && [ "$waited" -lt "$limit" ] || break
+        [ "$pause" -le $((limit - waited)) ] || pause=$((limit - waited))
         sleep "$pause"
         waited=$((waited + pause))
     done
