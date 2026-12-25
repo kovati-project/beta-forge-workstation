@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+# Test harness for validate-phase04/05/06/10.sh: pass and fail paths, exit
+# codes, missing dependencies, arguments. test-validate-scripts.sh already covers
+# "every check fails" for 04-06 (#278); nothing covered a passing run or 10.
+#
+# The scripts run in a throwaway repo against stub `docker` and `curl`; /data is
+# rewritten to a scratch directory. jq is the real one (validate-phase06/10
+# parse with it). Nothing touches Docker or the network.
+#
+# `known_gap` asserts the behaviour a script should have and does not yet: it
+# passes while the assertion fails, and fails once the gap is fixed.
+#
+# Usage: bash scripts/tests/test-validate-phases.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; sed 's/^/       /' <<<"${OUT:-}" | tail -12; fi
+}
+known_gap() { # known_gap <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then fail "known gap now passes, make it a check: $desc"; else pass "known gap: $desc"; fi
+}
+says()      { grep -qF -- "$1" <<<"$OUT"; }
+lacks()     { ! grep -qF -- "$1" <<<"$OUT"; }
+rc_is()     { [[ "$RC" -eq "$1" ]]; }
+rc_fails()  { [[ "$RC" -ne 0 ]]; }
+log_has()   { grep -Eq -- "$1" "$LOG"; }
+log_lacks() { ! grep -Eq -- "$1" "$LOG"; }
+crosses()   { [[ "$(grep -c '✗' <<<"$OUT")" -eq "$1" ]]; }
+
+# ── throwaway repo ────────────────────────────────────────────────────────────
+REPO="$WORK/repo"
+DATA="$WORK/data"
+mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/configs/searxng" "$WORK/elsewhere" \
+    "$REPO/configs/prometheus" "$REPO/configs/grafana/provisioning/datasources"
+for n in 04 05 06 10; do
+    sed "s#/data/#$DATA/#g" "$ROOT/scripts/validate-phase$n.sh" > "$REPO/scripts/validate-phase$n.sh"
+done
+cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+cp "$ROOT/docker/compose.monitoring.yml" "$REPO/docker/"
+cp "$ROOT/configs/prometheus/prometheus.yml" "$ROOT/configs/prometheus/alerts.yml" "$REPO/configs/prometheus/"
+cp "$ROOT/configs/grafana/provisioning/datasources/prometheus.yml" "$REPO/configs/grafana/provisioning/datasources/"
+
+# ── what a healthy workstation answers ────────────────────────────────────────
+WWW="$WORK/www"
+mkdir -p "$WWW"
+# every profile the repo ships
+awk '/^  [a-z0-9-]+:[[:space:]]*$/ { sub(":.*", ""); print $1 }' "$ROOT/loadout-manager/profiles.yaml" \
+    | jq -R . | jq -s 'map({(.): {}}) | add' > "$WWW/loadouts.pristine"
+# the page a built UI serves, and the one main.py serves when it was not built
+cp "$ROOT/ui/index.html" "$WWW/ui.pristine"
+awk '/def ui_fallback/ { f = 1; next } f && /<\/html>"""/ { print "</html>"; exit } f' \
+    "$ROOT/loadout-manager/main.py" | sed 's/^ *return """//' > "$WWW/ui.fallback"
+
+healthy() { # restore every answer and file to the healthy state
+    cp "$WWW/loadouts.pristine" "$WWW/loadouts"
+    cp "$WWW/ui.pristine" "$WWW/ui"
+    echo '{"gpus":[{"index":0}]}' > "$WWW/status"
+    echo '{"data":[{"id":"nomic-embed-text"}]}' > "$WWW/embed"
+    echo '{"data":{"activeTargets":[{"labels":{"job":"node"},"health":"up"}],"droppedTargets":[]}}' > "$WWW/targets"
+    echo '{"data":{"groups":[{"rules":[{},{}]},{"rules":[{}]}]}}' > "$WWW/rules"
+    printf '%s\n' '"Env": ["WEBUI_SECRET_KEY=not-a-real-secret",' '"ENABLE_SIGNUP=false"],' > "$WWW/inspect.open-webui"
+    echo '"DeviceIDs": ["0"]' > "$WWW/inspect.comfyui"
+    echo 'secret_key: "not-a-real-secret"' > "$REPO/configs/searxng/settings.yml"
+    mkdir -p "$DATA/models/comfyui/upscale_models" "$DATA/models/comfyui/checkpoints"
+    : > "$DATA/models/comfyui/upscale_models/4x.pth"
+    : > "$DATA/models/comfyui/checkpoints/sdxl.safetensors"
+}
+
+# ── stubs ─────────────────────────────────────────────────────────────────────
+STUB="$WORK/bin"
+LOG="$WORK/calls.log"
+mkdir -p "$STUB"
+# docker: STUB_PS = running containers; `compose config` indents services by two
+# spaces, as compose prints it.
+cat > "$STUB/docker" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$LOG"
+case "$1" in
+  ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+  inspect) cat "$WWW/inspect.${!#}" 2>/dev/null || exit 1 ;;
+  exec) exit "${STUB_EXEC_RC:-0}" ;;
+  run) exit "${STUB_RUN_RC:-0}" ;;
+  compose)
+    [[ -z "${STUB_COMPOSE_RC:-}" ]] || exit "$STUB_COMPOSE_RC"
+    [[ " $* " == *" config"* ]] || exit 0
+    services=${STUB_SERVICES-prometheus grafana dcgm-exporter node-exporter cadvisor}
+    if [[ " $* " == *" --services "* ]]; then
+      printf '%s\n' $services
+    else
+      echo "name: monitoring"; echo "services:"
+      for s in $services; do printf '  %s:\n    image: stub\n' "$s"; done
+    fi ;;
+esac
+exit 0
+STUBEOF
+# curl: answers by URL. STUB_DOWN = "port ..." refuses those ports.
+cat > "$STUB/curl" <<'STUBEOF'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do [[ "$a" == http* ]] && url=$a; done
+echo "curl $url" >> "$LOG"
+port=${url#*://*:}; port=${port%%/*}
+[[ " ${STUB_DOWN:-} " == *" $port "* ]] && exit 7
+case "$url" in
+  *:8800/loadouts) cat "$WWW/loadouts" ;;
+  *:8800/status)   cat "$WWW/status" ;;
+  *:8800/)         cat "$WWW/ui" ;;
+  *:8003/v1/models)  cat "$WWW/embed" ;;
+  *:9091/api/v1/targets) cat "$WWW/targets" ;;
+  *:9091/api/v1/rules)   cat "$WWW/rules" ;;
+esac
+exit 0
+STUBEOF
+chmod +x "$STUB"/*
+export LOG WWW
+unset WORKSTATION_HOST
+
+run() { # run <nn> [VAR=value ...]: sets OUT and RC; runs from the repo root
+    local n=$1
+    shift
+    : > "$LOG"
+    OUT=$(cd "${RUN_DIR:-$REPO}" && env PATH="$STUB:$PATH" "$@" timeout 60 bash "$REPO/scripts/validate-phase$n.sh" ${ARGS:-} 2>&1 </dev/null)
+    RC=$?
+    OUT=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$OUT")
+}
+
+# A PATH with the given stubs and the plain tools only, to leave one dependency out.
+min_path() { # min_path <name> <command...>: prints the directory
+    local dir="$WORK/min-$1" c
+    shift
+    mkdir -p "$dir"
+    for c in bash env timeout dirname printenv cat ls grep sed awk tr head "$@"; do
+        if [[ -x "$STUB/$c" ]]; then ln -sf "$STUB/$c" "$dir/$c"; else ln -sf "$(command -v "$c")" "$dir/$c"; fi
+    done
+    echo "$dir"
+}
+NO_DOCKER=$(min_path docker curl jq)
+NO_CURL=$(min_path curl docker jq)
+NO_JQ=$(min_path jq docker curl)
+run_without() { # run_without <path-dir> <nn> [VAR=value ...]
+    local dir=$1 n=$2
+    shift 2
+    OUT=$(cd "$REPO" && env PATH="$dir" "$@" "$dir/timeout" 60 "$dir/bash" "scripts/validate-phase$n.sh" 2>&1 </dev/null)
+    RC=$?
+    OUT=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$OUT")
+}
+
+# ── all four ──────────────────────────────────────────────────────────────────
+echo "invocation"
+healthy
+for n in 04 05 06 10; do
+    OUT=$(sh "$REPO/scripts/validate-phase$n.sh" 2>&1); RC=$?
+    if [[ -n "$(sh -c 'echo "${BASH_VERSION:-}"')" ]]; then
+        echo "  skip phase$n under sh: sh is bash here"
+    else
+        check "phase$n: run with sh, it asks for bash" says 'needs bash'
+        check "phase$n: ...and exits 1"                rc_is 1
+    fi
+done
+
+# ── phase 04 ──────────────────────────────────────────────────────────────────
+echo "validate-phase04.sh"
+UP04="comfyui rembg"
+healthy; run 04 STUB_PS="$UP04"
+check "healthy: exits 0"                                  rc_is 0
+check "healthy: says READY"                               says 'Phase 04 READY'
+check "healthy: 8 checks, 4 manual"                       says 'Result: 8 passed, 0 failed, 4 manual checks'
+ARGS="--no-such-option extra" run 04 STUB_PS="$UP04"
+check "arguments are ignored"                             rc_is 0
+RUN_DIR="$WORK/elsewhere" run 04 STUB_PS="$UP04"
+check "runs from any directory"                           rc_is 0
+healthy; run 04 STUB_PS=rembg
+check "ComfyUI stopped: still exits 0"                    rc_is 0
+check "ComfyUI stopped: says how to check it"             says 'ComfyUI is not running (activate the image-studio loadout'
+check "ComfyUI stopped: its API is not asked"             log_lacks 'curl .*:8188'
+check "ComfyUI stopped: nothing is exec'd in it"          log_lacks 'docker exec'
+run 04 STUB_PS=comfyui
+check "rembg not running: that check fails"               says '✗ Rembg container running'
+check "rembg not running: exit status is the count"       rc_is 1
+run 04 STUB_PS="$UP04" STUB_DOWN=8190
+check "rembg API down: that check fails"                  says '✗ Rembg API responding'
+check "rembg API down: exits 1"                           rc_is 1
+run 04 STUB_PS="$UP04" STUB_EXEC_RC=1
+check "ComfyUI Manager missing: fails"                    says '✗ ComfyUI Manager installed'
+run 04 STUB_PS="$UP04 invokeai"
+check "InvokeAI running: fails"                           says '✗ InvokeAI NOT running'
+echo '"DeviceIDs": ["1"]' > "$WWW/inspect.comfyui"
+run 04 STUB_PS="$UP04"
+check "ComfyUI on another GPU: fails"                     says '✗ ComfyUI assigned to GPU0'
+healthy; rm "$DATA"/models/comfyui/*/*
+run 04 STUB_PS="$UP04"
+check "no upscale model and no checkpoint: two failures"  rc_is 2
+check "...and NOT READY"                                  says 'Phase 04 NOT READY'
+healthy; run_without "$NO_DOCKER" 04 STUB_PS="$UP04"
+check "no docker: fails, still prints the summary"        says 'Result:'
+check "no docker: exit status is not 0"                   rc_fails
+run_without "$NO_CURL" 04 STUB_PS="$UP04"
+check "no curl: both API checks fail"                     rc_is 2
+
+# ── phase 05 ──────────────────────────────────────────────────────────────────
+echo "validate-phase05.sh"
+UP05="open-webui searxng"
+healthy; run 05 STUB_PS="$UP05" WORKSTATION_HOST=ws.example.test
+check "healthy: exits 0"                                  rc_is 0
+check "healthy: 10 checks, 6 manual"                      says 'Result: 10 passed, 0 failed, 6 manual checks'
+check "healthy: the manual check names WORKSTATION_HOST"  says 'http://ws.example.test:3000'
+check "healthy: the secret key is not printed"            lacks 'not-a-real-secret'
+ARGS="--no-such-option" run 05 STUB_PS="$UP05"
+check "arguments are ignored"                             rc_is 0
+run 05 STUB_PS=""
+check "containers stopped: two failures"                  rc_is 2
+for p in 3000:'Open WebUI HTTP' 8080:'SearXNG API' 8002:'vllm-4gpu reachable' 8188:'ComfyUI reachable'; do
+    run 05 STUB_PS="$UP05" STUB_DOWN="${p%%:*}"
+    check "port ${p%%:*} down: '${p#*:}' fails"           says "✗ ${p#*:}"
+    check "port ${p%%:*} down: only that one"             rc_is 1
+done
+echo '{"data":[{"id":"other-model"}]}' > "$WWW/embed"
+run 05 STUB_PS="$UP05"
+check "embed model not served: fails"                     says '✗ vllm-embed has nomic-embed-text'
+healthy; printf '%s\n' '"WEBUI_SECRET_KEY=change-this-please",' '"ENABLE_SIGNUP=true"' > "$WWW/inspect.open-webui"
+run 05 STUB_PS="$UP05"
+check "default WEBUI_SECRET_KEY: fails"                   says '✗ WEBUI_SECRET_KEY not default'
+check "signup enabled: fails"                             says '✗ ENABLE_SIGNUP=false set'
+printf '%s\n' '"WEBUI_SECRET_KEY=",' '"ENABLE_SIGNUP=false"' > "$WWW/inspect.open-webui"
+run 05 STUB_PS="$UP05"
+known_gap "an empty WEBUI_SECRET_KEY passes 'not default'" says '✗ WEBUI_SECRET_KEY not default'
+for placeholder in change-this-to-a-random-32-char-string @SEARXNG_SECRET_KEY@; do
+    healthy; echo "secret_key: \"$placeholder\"" > "$REPO/configs/searxng/settings.yml"
+    run 05 STUB_PS="$UP05"
+    check "SearXNG placeholder $placeholder: fails"       says '✗ SearXNG secret_key not placeholder'
+done
+healthy; rm "$REPO/configs/searxng/settings.yml"
+run 05 STUB_PS="$UP05"
+check "no SearXNG settings.yml: fails"                    says '✗ SearXNG secret_key not placeholder'
+healthy; echo 'secret_key: "change-this-to-a-random-32-char-string"' > "$REPO/configs/searxng/settings.yml"
+RUN_DIR="$WORK/elsewhere" run 05 STUB_PS="$UP05"
+check "placeholder is found from any directory"           says '✗ SearXNG secret_key not placeholder'
+healthy; RUN_DIR="$WORK/elsewhere" run 05 STUB_PS="$UP05"
+check "healthy from another directory: exits 0"           rc_is 0
+healthy; run_without "$NO_DOCKER" 05 STUB_PS="$UP05"
+check "no docker: the four docker checks fail"            rc_is 4
+run_without "$NO_CURL" 05 STUB_PS="$UP05"
+check "no curl: the five HTTP checks fail"                rc_is 5
+
+# ── phase 06 ──────────────────────────────────────────────────────────────────
+echo "validate-phase06.sh"
+UP06="loadout-manager"
+healthy; run 06 STUB_PS="$UP06"
+check "healthy, with the repo's profiles and UI: exits 0" rc_is 0
+check "healthy: 9 checks"                                says 'Result: 9 passed, 0 failed'
+check "healthy: says READY"                               says 'Phase 06 READY'
+ARGS="--no-such-option" run 06 STUB_PS="$UP06"
+check "arguments are ignored"                             rc_is 0
+jq '. + {"my-custom": {}}' "$WWW/loadouts.pristine" > "$WWW/loadouts"
+run 06 STUB_PS="$UP06"
+check "a custom profile on top: still passes"             rc_is 0
+echo '{"inference-4gpu":{},"training-lora-text":{}}' > "$WWW/loadouts"
+run 06 STUB_PS="$UP06"
+check "most profiles missing: the count fails"            says '✗ At least 8 profiles defined'
+check "...and only the count"                             rc_is 1
+jq 'del(."inference-4gpu")' "$WWW/loadouts.pristine" > "$WWW/loadouts"
+run 06 STUB_PS="$UP06"
+check "inference-4gpu missing: fails"                     says '✗ inference-4gpu profile exists'
+healthy; cp "$WWW/ui.fallback" "$WWW/ui"
+run 06 STUB_PS="$UP06"
+check "the fallback page is the one main.py serves"       grep -q 'React UI not built yet' "$WWW/ui"
+check "UI not built: 'Web UI loads' fails"                says '✗ Web UI loads'
+check "UI not built: only that one"                       rc_is 1
+healthy; echo '{"gpus":[]}' > "$WWW/status"
+run 06 STUB_PS="$UP06"
+check "no GPU in /status: fails"                          says '✗ GET /status returns GPU info'
+healthy; run 06 STUB_PS=""
+check "manager container stopped: fails"                  says '✗ Loadout Manager container running'
+run 06 STUB_PS="$UP06" STUB_DOWN=8800
+check "API down: the seven HTTP checks fail"              rc_is 7
+check "API down: NOT READY"                               says 'Phase 06 NOT READY'
+run_without "$NO_JQ" 06 STUB_PS="$UP06"
+check "no jq: the five jq checks fail"                    rc_is 5
+check "no jq: the summary still prints"                   says 'Result: 4 passed, 5 failed'
+run_without "$NO_DOCKER" 06 STUB_PS="$UP06"
+check "no docker: both docker checks fail"                rc_is 2
+
+# ── phase 10 ──────────────────────────────────────────────────────────────────
+echo "validate-phase10.sh"
+healthy; run 10
+check "healthy: exits 0"                                  rc_is 0
+check "healthy: says READY"                               says 'Phase 10 READY'
+check "healthy: all five services are found"              says '✓ Service defined: cadvisor'
+check "healthy: 16 checks"                                says 'Automated checks: 16 passed, 0 failed'
+check "healthy: target health is listed"                  says 'node: up'
+check "healthy: alert rules are counted"                  says 'Alert rules loaded: 3 rules'
+check "it only reads compose"                             log_lacks 'compose .* (up|down|pull|restart)'
+ARGS="--no-such-option" run 10
+check "arguments are ignored"                             rc_is 0
+for p in 9091:'Prometheus not responding' 3001:'Grafana not responding' \
+         9400:'DCGM Exporter not responding' 9100:'Node Exporter not responding'; do
+    run 10 STUB_DOWN="${p%%:*}"
+    check "port ${p%%:*} down: '${p#*:}'"                 says "✗ ${p#*:}"
+    check "port ${p%%:*} down: exits 1"                   rc_is 1
+done
+run 10 STUB_DOWN=9091
+check "Prometheus down: the summary still prints"         says 'issue(s)'
+run 10 STUB_DOWN=8989
+check "cAdvisor down: a warning only"                     says '⊘ cAdvisor not responding'
+check "cAdvisor down: exits 0"                            rc_is 0
+run 10 STUB_RUN_RC=1
+check "promtool unavailable: a warning only"              says '⊘ Prometheus config validation skipped'
+check "promtool unavailable: exits 0"                     rc_is 0
+run 10 STUB_SERVICES="prometheus grafana dcgm-exporter node-exporter"
+check "a service gone from compose: named"                says '✗ Service not defined: cadvisor'
+check "a service gone from compose: exits 1"              rc_is 1
+run 10 STUB_COMPOSE_RC=1
+check "compose file invalid: fails"                       says 'compose.monitoring.yml syntax error'
+check "compose file invalid: all five services fail"      says 'Phase 10 has 6 issue(s)'
+rm "$REPO/configs/prometheus/alerts.yml"
+run 10
+check "a config file missing: named"                      says '✗ File missing: configs/prometheus/alerts.yml'
+check "a config file missing: exits 1"                    rc_is 1
+cp "$ROOT/configs/prometheus/alerts.yml" "$REPO/configs/prometheus/"
+RUN_DIR="$WORK/elsewhere" run 10
+check "from another directory: fails, does not pass"      rc_is 1
+echo '{"data":{"groups":[]}}' > "$WWW/rules"
+run 10
+check "no alert rules: a warning"                         says '⊘ No alert rules loaded'
+check "no alert rules: exits 0"                           rc_is 0
+healthy; run_without "$NO_JQ" 10
+check "no jq: names it"                                   says 'jq: command not found'
+check "no jq: does not report READY"                      lacks 'Phase 10 READY'
+check "no jq: exit status is not 0"                       rc_fails
+run_without "$NO_DOCKER" 10
+check "no docker: exits 1"                                rc_is 1
+run_without "$NO_CURL" 10
+check "no curl: does not report READY"                    lacks 'Phase 10 READY'
+check "no curl: exit status is not 0"                     rc_fails
+echo '404 page not found' > "$WWW/targets"
+run 10
+check "targets not JSON: exit status is not 0"            rc_fails
+known_gap "targets not JSON: the script stops before its verdict" says 'issue(s)'
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[[ "$FAILS" -eq 0 ]]

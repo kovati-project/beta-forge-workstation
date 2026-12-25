@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- Phase validation scripts reported the wrong result: `validate-phase04.sh` passed the Rembg API check even when Rembg did not answer; `validate-phase05.sh` passed the SearXNG secret check when `settings.yml` was missing or it was run from another directory; `validate-phase06.sh` failed on a healthy install (it looked for the old UI title and for exactly 8 profiles); `validate-phase10.sh` reported every monitoring service as not defined. Stubbed tests cover the four scripts, `lib/jupyter-gpu.sh` and `lib/loadout-network.sh`.
+
 ### Security
 
 - Follow-up to #582: rewording a resolved `last_error` can no longer overwrite the error of a switch or stop that ended meanwhile. Only `last_error` is reworded: past schedule entries (`GET /schedule`) keep the original "did not finish" wording as the record of that run. The banner says Stop All and `idle` can fail if `docker/.env` was cut off, however it was cut. The test that lists launch sites sees more `getattr` forms, module aliases, star imports, image builds and some raw docker API posts.
