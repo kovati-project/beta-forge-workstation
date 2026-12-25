@@ -34,7 +34,11 @@ export function SecretsSection({ isAppliance }) {
   });
 
   const failedServices = (result) =>
-    (result.services || []).filter((s) => s.status === 'error').map((s) => s.service);
+    (result.services || []).filter((s) => s.status === 'error');
+  const names = (services) => services.map((s) => s.service).join(', ');
+  // What failed and how to go on: a stopped service must not just be started.
+  const withDetail = (services) =>
+    services.filter((s) => s.detail).map((s) => `${s.service}: ${s.detail}`);
 
   // Running services left alone because their database or Redis is not ready;
   // `detail` says which, and how to apply the new value afterwards.
@@ -56,7 +60,7 @@ export function SecretsSection({ isAppliance }) {
     if (rotating) return;
     if (!(await confirm({
       title: `Rotate ${key}?`,
-      message: 'Running services that use it will be recreated with the new value.',
+      message: 'Services that use it are recreated with the new value: a running one restarts, a stopped one stays stopped. Their old container logs are lost.',
       confirmLabel: 'Rotate',
       danger: true,
     }))) return;
@@ -70,7 +74,7 @@ export function SecretsSection({ isAppliance }) {
       if (result.status !== 'rotated') {
         const failed = failedServices(result);
         const parts = [`${key} was rotated, but not every service has the new value.`];
-        if (failed.length) parts.push(`Recreating ${failed.join(', ')} failed; recreate manually.`);
+        if (failed.length) parts.push(`Recreating ${names(failed)} failed.`, ...withDetail(failed));
         parts.push(...heldBack(result));
         setError(parts.join(' '));
       }
@@ -89,7 +93,7 @@ export function SecretsSection({ isAppliance }) {
     if (rotating) return;
     if (!(await confirm({
       title: `Rotate ${rotatable.length} secrets?`,
-      message: 'Running services that use them will be recreated with the new values.',
+      message: 'Services that use them are recreated with the new values: running ones restart, stopped ones stay stopped. Their old container logs are lost.',
       confirmLabel: 'Continue',
       danger: true,
     }))) return;
@@ -109,7 +113,8 @@ export function SecretsSection({ isAppliance }) {
         const failedKeys = (result.failed || []).map((f) => f.key);
         const parts = [];
         if (failedKeys.length) parts.push(`not rotated: ${failedKeys.join(', ')}`);
-        if (failedServices(result).length) parts.push(`recreate failed: ${failedServices(result).join(', ')}`);
+        const failed = failedServices(result);
+        if (failed.length) parts.push(`recreate failed: ${names(failed)}`, ...withDetail(failed));
         parts.push(...heldBack(result));
         setError(`Rotation incomplete (${parts.join('; ')}).`);
       }
