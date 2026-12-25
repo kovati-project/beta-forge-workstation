@@ -9,6 +9,7 @@ expects it to run afterwards.
 docker is FakeDocker (conftest.py); docker/.env is the per-test file.
 """
 
+import ast
 import json
 import re
 import subprocess
@@ -479,6 +480,12 @@ def test_a_silent_docker_is_not_asked_again_on_every_report(lm, monkeypatch):
         lm.main._running_for_skipped()
         assert len(asked) == 2
 
+        clock[0] += lm.main.SKIPPED_PS_RETRY_S      # docker answers again
+        lm.docker.rules.clear()
+        _ps(lm, ["kohya"])
+        assert lm.main._running_for_skipped() == {"kohya"}
+        assert lm.main._skipped_ps_failed_at is None
+
 
 @pytest.mark.parametrize("read", ["route", "assistant"])
 def test_status_is_one_snapshot_when_a_stop_ends_while_docker_answers(lm, read):
@@ -509,6 +516,39 @@ def test_status_asks_docker_nothing_when_nothing_was_left_out(lm):
     assert reported(lm) == []
 
     assert [c for c in lm.docker.calls[before:] if c.cmd[:3] == ["docker", "ps", "--format"]] == []
+
+
+# ── wording ──────────────────────────────────────────────────────────────────
+
+# The active loadout's Activate button is disabled: "re-activate" cannot be done.
+REACTIVATE = re.compile(r"re-?activat", re.IGNORECASE)
+
+
+def test_the_runbook_says_to_stop_the_loadout_before_activating_it_again(lm):
+    r = lm.client.get("/api/operations/runbook")
+
+    assert r.status_code == 200, r.text
+    assert "stop the loadout and activate it again" in r.text
+    assert not REACTIVATE.search(r.text)
+
+
+def test_no_api_or_ui_string_says_re_activate():
+    """String literals of the API (docstrings are not shown to anyone) and the
+    UI's sources."""
+    found = []
+    lm_dir = REPO / "loadout-manager"
+    for path in [lm_dir / "main.py", lm_dir / "config.py", *sorted((lm_dir / "api").rglob("*.py"))]:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docstrings = {id(n.value) for n in ast.walk(tree)
+                      if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+        found += [(path.name, n.value) for n in ast.walk(tree)
+                  if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                  and id(n) not in docstrings and REACTIVATE.search(n.value)]
+    sources = [p for p in (REPO / "ui" / "src").rglob("*") if p.suffix in (".js", ".jsx")]
+    assert sources
+    found += [(p.name, line.strip()) for p in sources
+              for line in p.read_text(encoding="utf-8").splitlines() if REACTIVATE.search(line)]
+    assert found == []
 
 
 # ── invariants ───────────────────────────────────────────────────────────────
