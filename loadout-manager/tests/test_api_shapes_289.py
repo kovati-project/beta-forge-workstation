@@ -270,7 +270,7 @@ def test_an_edited_entry_that_keeps_a_mask_needs_the_real_value(am_secrets):
     phone["webhook_configs"][0]["send_resolved"] = False
     r = am_secrets.client.patch("/api/operations/alert-routing", json={"receivers": body["receivers"]})
     assert r.status_code == 422
-    assert any("webhook_configs[0].url" in e and "send the real value" in e
+    assert any("webhook_configs[0].url" in e and "Send the real URL or secret" in e
                for e in r.json()["detail"]["errors"])
     phone["webhook_configs"][0]["url"] = NTFY
     assert am_secrets.client.patch("/api/operations/alert-routing",
