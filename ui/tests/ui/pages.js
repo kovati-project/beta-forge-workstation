@@ -4,14 +4,14 @@ export const PAGES = [
   {
     id: 'Dashboard', route: '/dashboard', title: 'Dashboard',
     normal: [/GPU 0/, /GPU 3/, /ACTIVITY/i, /inference-4gpu/],
-    unavailable: [/Telemetry unavailable/, /No active profile/],
+    unavailable: [/Telemetry unavailable/, /No active loadout/],
     failed: [/API unreachable/, /Unavailable: services/, /Telemetry unavailable/, /Unavailable: active loadout/],
   },
   {
     id: 'Loadout', route: '/loadout', title: 'Loadout',
     normal: [/Loadout assistant/, /inference-4gpu/, /inference-pair-a/, /my-coder-pair/, /custom/],
-    unavailable: [/No profiles found/],
-    failed: [/Failed to load profiles/],
+    unavailable: [/No loadouts found/],
+    failed: [/Failed to load loadouts/],
   },
   {
     id: 'Tools', route: '/tools', title: 'Tools',

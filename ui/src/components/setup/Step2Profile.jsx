@@ -52,7 +52,7 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
 
   return (
     <div className="setup-step">
-      <h2>Step 2: Recommended Profile</h2>
+      <h2>Step 2: Recommended Loadout</h2>
 
       {loading ? (
         <p>Analyzing hardware...</p>
@@ -60,8 +60,8 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
         <>
           <p className="step-description">
             {hardware
-              ? `Based on your hardware (${hardware.total_vram_gb}GB VRAM, ${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred profile. Pick the one to start with:`
-              : 'Pick the profile to start with:'}
+              ? `Based on your hardware (${hardware.total_vram_gb}GB VRAM, ${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred loadout. Pick the one to start with:`
+              : 'Pick the loadout to start with:'}
           </p>
 
           <div className="profiles-grid" role="radiogroup" aria-label="Profile">

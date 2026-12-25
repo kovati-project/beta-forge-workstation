@@ -3,14 +3,13 @@ import { OpenAIEndpointsSection } from '../components/OpenAIEndpointsSection';
 import { MCPServersSection } from '../components/MCPServersSection';
 import { APIKeysSection } from '../components/APIKeysSection';
 import { ExternalAccessSection } from '../components/ExternalAccessSection';
+import { PageHeader } from '../components/PageHeader';
 import './Expose.css';
 
 export function Expose() {
   return (
     <div className="expose-page">
-      <div className="page-header">
-        <h1>Expose</h1>
-      </div>
+      <PageHeader title="Expose" />
 
       <Panel title="OpenAI-Compatible Endpoints">
         <OpenAIEndpointsSection />

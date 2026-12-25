@@ -105,7 +105,7 @@ export default function Step7Handoff({ profile }) {
 
       <div className="handoff-content">
         <div className="handoff-section">
-          <h3>Profile</h3>
+          <h3>Loadout</h3>
           <p>Chosen: {profile || 'none'}</p>
           {statusError ? (
             <p className="detail" role="alert">Could not read the stack status: {statusError}</p>

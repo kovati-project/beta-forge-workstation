@@ -1,11 +1,12 @@
 import { Panel } from '../../Panel';
+import { PRODUCT_NAME } from '../../../utils/productName';
 
 export function HelpExpose() {
   const endpoints = [
     { service: 'vLLM (4-GPU)', port: '8002', path: '/v1', desc: 'Default: Qwen3.8-27B for chat, coding agents and autocomplete (all 4 GPUs)' },
     { service: 'vLLM (embeddings)', port: '8003', path: '/v1', desc: 'nomic-embed-text for RAG and codebase search' },
-    { service: 'vLLM (pair-a)', port: '8000', path: '/v1', desc: 'Optional profile: 34B–40B models via GPU 0+3' },
-    { service: 'vLLM (pair-b)', port: '8001', path: '/v1', desc: 'Optional profile: second model on GPU 1+2' },
+    { service: 'vLLM (pair-a)', port: '8000', path: '/v1', desc: 'Optional loadout: 34B–40B models via GPU 0+3' },
+    { service: 'vLLM (pair-b)', port: '8001', path: '/v1', desc: 'Optional loadout: second model on GPU 1+2' },
     { service: 'Whisper STT', port: '9099', path: '/v1/audio/transcriptions', desc: 'Speech-to-text (audio → text)' },
     { service: 'Piper TTS', port: '5000', path: '/v1/audio/speech', desc: 'Text-to-speech (text → audio)' },
   ];
@@ -22,7 +23,7 @@ export function HelpExpose() {
       <div className="help-section-header">
         <h2 className="help-section-title">Expose</h2>
         <p className="help-section-subtitle">
-          The Expose page manages how Kovati OS makes its services available to external clients: AI tools, API consumers, and MCP-compatible agents.
+          The Expose page manages how {PRODUCT_NAME} makes its services available to external clients: AI tools, API consumers, and MCP-compatible agents.
         </p>
       </div>
 
@@ -101,7 +102,7 @@ export function HelpExpose() {
 
       <Panel title="API Keys">
         <div className="help-body">
-          <p>API keys protect programmatic access to the Kovati API and inference endpoints.</p>
+          <p>API keys protect programmatic access to the {PRODUCT_NAME} API and inference endpoints.</p>
           <h3>Generating a key</h3>
           <ol className="help-steps" style={{marginTop: 6}}>
             <li className="help-step">

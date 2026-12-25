@@ -3,11 +3,13 @@ import { ActiveLoadoutBanner } from '../components/ActiveLoadoutBanner';
 import { SystemMetrics } from '../components/SystemMetrics';
 import { ServiceHealthGrid } from '../components/ServiceHealthGrid';
 import { ActivityFeed } from '../components/ActivityFeed';
+import { PageHeader } from '../components/PageHeader';
 import './Dashboard.css';
 
 export function Dashboard() {
   return (
     <div className="dashboard">
+      <PageHeader title="Dashboard" hidden />
       {/* GPU Status Row */}
       <GpuStatusRow />
 

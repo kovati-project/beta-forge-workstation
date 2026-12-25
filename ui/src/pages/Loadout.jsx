@@ -3,6 +3,7 @@ import { SwitchingBanner } from '../components/SwitchingBanner';
 import { ProfileGrid } from '../components/ProfileGrid';
 import { LoadoutAssistant } from '../components/LoadoutAssistant';
 import { useLoadouts } from '../hooks/useLoadouts';
+import { PageHeader } from '../components/PageHeader';
 import './Loadout.css';
 
 export function Loadout() {
@@ -10,6 +11,7 @@ export function Loadout() {
 
   return (
     <div className="loadout-page">
+      <PageHeader title="Loadout" hidden />
       <NVLinkTopology />
       <SwitchingBanner />
       <LoadoutAssistant onChanged={refresh} />
