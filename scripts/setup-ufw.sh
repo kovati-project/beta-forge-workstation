@@ -1397,6 +1397,10 @@ EOF
             say "              curl --max-time 5 http://<workstation-ip>:3000/"
         fi
         say "Rollback: see docs/runbooks/ufw-setup.md  (quick: sudo ufw disable)"
+        # Also for a block that an earlier run installed.
+        if (( DOCKER_USER )) || grep -qxF -- "$DOCKER_BEGIN" "$UFW_ETC_DIR/after.rules" 2>/dev/null; then
+            say "          published ports stay filtered until you also run:  sudo iptables -F DOCKER-USER"
+        fi
     else
         if (( UFW_ACTIVE )); then
             if (( DOCKER_BLOCK_CHANGED )); then

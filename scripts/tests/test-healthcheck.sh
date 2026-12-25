@@ -325,12 +325,13 @@ hc_apps STUB_N8N='{"data": {"userManagement": {"showSetupOnFirstLoad": true}}}' 
 rc=$?
 check "unclaimed: a warning, still exit 0" test "$rc" -eq 0
 for a in n8n "Open WebUI" Dify; do check "unclaimed: $a named" said "$a: has no owner account yet"; done
+check "unclaimed: Dify's line mentions its setup password" said "Dify: .*unless DIFY_INIT_PASSWORD was set"
 check "open API: named" said "API: answers without a key"
 check "unclaimed: points to the fix" said "fix: docs/troubleshooting-runbook.md"
 check "unclaimed: repeated at the end" \
     bash -c 'tail -n 6 "$0" | grep -q "anyone who reaches it: n8n, Open WebUI, Dify, Loadout Manager API"' "$WORK/out"
 section=$(sed -n 's/^FIRST_OWNER_DOC=.*, \\"\(.*\)\\""$/\1/p' "$HERE/../lib/first-owner.sh")
-check "the section it points to exists" grep -qix "### $section" "$HERE/../../docs/troubleshooting-runbook.md"
+check "the section it points to exists" grep -qx "### $section" "$HERE/../../docs/troubleshooting-runbook.md"
 
 hc_apps STUB_N8N='<html>starting</html>' STUB_WEBUI='{}' STUB_DIFY='' STUB_SCHEDULE_CODE=500
 for a in n8n "Open WebUI" Dify; do check "unexpected answer: $a is unknown, not fine" said "$a: cannot tell"; done
@@ -345,6 +346,10 @@ done
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 check "not running: skipped" said "Dify (not running)"
 check "not running: not asked" not_probed "rest/settings\|api/config\|console/api/setup\|8800/schedule"
+# Open WebUI is "claimed" when "onboarding" is missing, checked in its source at this tag.
+# When the tag moves: check that /api/config still has it, then change the tag here.
+check "Open WebUI is still the version its answer was checked for" \
+    grep -qF 'OPEN_WEBUI_TAG:-v0.13.5}' "$HERE/../../docker/compose.webui.yml"
 # the route it asks must be one that needs a key
 check "GET /schedule is not an open route" bash -c 'o=$(sed -n "/^OPEN_PATHS/,/^BOOTSTRAP_PATH/p" "$0"); [ -n "$o" ] && ! grep -q "\"/schedule\"" <<<"$o"' \
     "$HERE/../../loadout-manager/api/access.py"
