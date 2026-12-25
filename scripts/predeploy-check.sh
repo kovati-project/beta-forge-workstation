@@ -106,10 +106,15 @@ done < <(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)
 
 echo
 echo "Keys in docker/.env.example missing from $(basename "$ENV_FILE") (names only):"
+# A key counts as present in every line form the reader takes (lib/env-file.sh:
+# `export KEY=`, indented, `KEY =`); group 2 of the pattern is its name.
 # LC_ALL=C: comm must see the order sort wrote, whatever the host locale is.
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"
+assigns="$(env_file_key_pattern '([A-Z][A-Z0-9_]*)')"
 missing="$(LC_ALL=C comm -23 \
     <(grep -oE '^#? ?[A-Z][A-Z0-9_]*=' "$COMPOSE_DIR/.env.example" | tr -d '# =' | LC_ALL=C sort -u) \
-    <(grep -oE '^[A-Z][A-Z0-9_]*=' "$ENV_FILE" | tr -d '=' | LC_ALL=C sort -u))"
+    <(LC_ALL=C sed -nE "s/$assigns.*/\2/p" "$ENV_FILE" | LC_ALL=C sort -u))"
 if [[ -n "$missing" ]]; then
     sed 's/^/  /' <<<"$missing"
     echo "  (commented keys in .env.example are optional)"

@@ -97,6 +97,9 @@ mkdir -p "$STUB"
 #                           (default: the one `config <service>` answers)
 #   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_UNHEALTHY="a b"    containers whose healthcheck reports unhealthy
+#   STUB_NO_HEALTHCHECK="a" containers without a healthcheck, running steadily
+#   STUB_CRASHLOOP="a b"    no healthcheck, restarted between any two looks
+#   STUB_NO_INSPECT="a b"   `docker inspect` of them fails (the health probe only)
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
 #   STUB_KILL="verb:file"   the same call kills the script that made it (SIGKILL)
@@ -127,6 +130,16 @@ case "$1" in
     # the container name is the argument that is not --format or its value
     allargs="$*"; shift; name=""
     while [ $# -gt 0 ]; do case "$1" in --format) shift 2 ;; *) name=$1; shift ;; esac; done
+    # The health probe of lib/databases.sh. Answered for any name (an `up` made it).
+    if [[ "$allargs" == *State.Restarting* ]]; then
+      listed() { [[ " $1 " == *" $name "* ]]; }
+      if listed "${STUB_NO_INSPECT:-}"; then echo "Error: No such object: $name" >&2; exit 1
+      elif listed "${STUB_UNHEALTHY:-}"; then echo "unhealthy true false t0"
+      elif listed "${STUB_CRASHLOOP:-}"; then echo "none true false t$(grep -c '^docker inspect' "$STUB_DOCKER_LOG")"
+      elif listed "${STUB_NO_HEALTHCHECK:-}"; then echo "none true false t0"
+      else echo "healthy true false t0"; fi
+      exit 0
+    fi
     case " ${STUB_CONTAINERS:-} ${STUB_RUNNING:-} authentik " in *" $name "*) ;; *) echo "Error: No such object: $name" >&2; exit 1 ;; esac
     [ -n "${STUB_NO_LABEL:-}" ] && [[ "$allargs" == *config-hash* ]] && exit 0
     case "$allargs" in
@@ -1050,7 +1063,8 @@ check "db first install: postgres and qdrant are created (their init runs)" has_
 check "db first install: authentik's postgres is created"  has_up auth '-d --no-recreate postgres'
 check "db first install: minio runs after its init"        has_up storage '-d minio'
 check "db first install: langfuse is started"              has_up storage '-d --no-deps langfuse'
-check "db first install: authentik, worker and redis are started" has_up auth '-d --no-deps redis authentik authentik-worker'
+check "db first install: redis is started"                 has_up auth '-d --no-deps redis'
+check "db first install: authentik and worker are started" has_up auth '-d --no-deps authentik authentik-worker'
 check "db first install: no database is recreated"         dbs_never_recreated
 check "db first install: no up without a service list"     no_bare_db_up
 check "db first install: no init container is named on an up" bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -q init-permissions'
@@ -1072,7 +1086,7 @@ check "db unhealthy: reported, exit non-zero"              bash -c '[ "$RC" != 0
 check "db unhealthy: the other stacks are still started"   up_names '^compose.webui.yml\|'
 check "db unhealthy: langfuse, which needs it, is not"     bash -c '! positional up | grep -q " langfuse"'
 check "db unhealthy: minio is still started"               has_up storage '-d minio'
-check "db unhealthy: authentik is still started"           has_up auth '-d --no-deps redis authentik authentik-worker'
+check "db unhealthy: authentik is still started"           has_up auth '-d --no-deps authentik authentik-worker'
 check "db unhealthy: named again in the summary"           err_has 'Unhealthy database\(s\): postgres\.'
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="authentik-postgres" STUB_RUNNING="" STUB_UNHEALTHY="authentik-postgres" DB_WAIT_TIMEOUT=4
 check "auth db unhealthy: exits non-zero and names it"     bash -c '[ "$RC" != 0 ] && grep -q "Authentik needs authentik-postgres, which is not healthy" "$WORK/err"'
@@ -1084,6 +1098,85 @@ run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.storage.yml"
 check "storage up fails: exits non-zero at once"           bash -c '[ "$RC" != 0 ] && ! positional up | grep -q "compose.monitoring.yml"'
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.auth.yml"
 check "auth up fails: exits non-zero"                      rc_nonzero
+
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="authentik-postgres authentik-redis" STUB_RUNNING="" STUB_UNHEALTHY="authentik-redis" DB_WAIT_TIMEOUT=4
+check "auth redis unhealthy: exits non-zero and names it"  bash -c '[ "$RC" != 0 ] && grep -q "Authentik needs authentik-redis, which is not healthy" "$WORK/err"'
+check "auth redis unhealthy: authentik and worker not started" bash -c '! positional up | grep "compose.auth.yml" | grep -q " authentik"'
+
+# ── update.sh: databases and Redis first, what depends on them held back ──────
+echo "update.sh and unhealthy databases"
+STORAGE_C="langfuse minio qdrant postgres"
+AUTH_C="authentik authentik-worker authentik-postgres authentik-redis"
+DIFY_C="n8n dify-db dify-redis dify-api dify-worker dify-beat dify-plugin-daemon"
+state_is() { [ "$(cat "$UPDATE_STATE_FILE" 2>/dev/null)" = "$1" ]; }
+# named on any up, whatever the flags
+upped_in() { grep -Eq "(^| )$2( |\$)" < <(ups_of "$1"); }
+# line number of the first up in compose.auth.yml naming the service
+auth_up_line() { grep -nE "^compose\|compose.auth.yml\|up\|.* $1( |\$)" "$STUB_COMPOSE_LOG" | head -n1 | cut -d: -f1; }
+run_storage() { run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$STORAGE_C" STUB_STATUS_JSON="$NONE" "$@"; }
+run_auth() { run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="$AUTH_C" STUB_STATUS_JSON="$NONE" "$@"; }
+
+run_storage
+check "update, healthy: exits 0"                           rc_is 0
+check "...langfuse is force-recreated"                     has_up storage '-d --force-recreate --no-deps langfuse'
+check "...the databases are only started"                  has_up storage '-d --no-recreate --no-deps qdrant postgres'
+check "...no database is recreated"                        dbs_never_recreated
+
+run_storage STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4 STUB_RUNNING="$STORAGE_C"
+check "update, unhealthy postgres: fails"                  rc_nonzero
+check "...and names it"                                    err_has 'postgres is not healthy'
+check "...langfuse is neither started nor recreated"       bash -c '! positional up | grep "compose.storage.yml" | grep -q langfuse'
+check "...and the summary says so"                         err_has 'not applied, because they depend on postgres: langfuse'
+check "...minio, which needs no database, is applied"      has_up storage '-d minio'
+check "...no database is recreated"                        dbs_never_recreated
+check "...the run is not recorded as applied"              state_is aaaaaaa1111
+check "...langfuse stays in the record for the retry"      grep -qx 'compose.storage.yml langfuse' "$UPDATE_STATE_FILE.running"
+KEEP_STATE=1
+run_storage STUB_NO_PULL=1
+KEEP_STATE=
+check "update, retry once healthy: exits 0"                rc_is 0
+check "...langfuse is applied then"                        has_up storage '-d --no-deps langfuse'
+check "...and the run is recorded"                         state_is bbbbbbb2222
+
+run_storage STUB_UNHEALTHY=qdrant DB_WAIT_TIMEOUT=4
+check "update, unhealthy qdrant: fails"                    rc_nonzero
+check "...langfuse, which does not need it, is applied"    upped_in storage langfuse
+check "...nothing is reported as held back"                bash -c '! grep -q "because they depend on" "$WORK/err"'
+
+run_storage STUB_CRASHLOOP=postgres DB_WAIT_TIMEOUT=20
+check "update, crash-looping postgres without a healthcheck: fails" rc_nonzero
+check "...langfuse is left alone"                          bash -c '! positional up | grep "compose.storage.yml" | grep -q langfuse'
+run_storage STUB_NO_HEALTHCHECK="postgres qdrant"
+check "update, steady databases without a healthcheck: exits 0" rc_is 0
+check "...langfuse is applied"                             upped_in storage langfuse
+run_storage STUB_NO_INSPECT=postgres
+check "update, postgres cannot be inspected: fails"        rc_nonzero
+check "...says why"                                        err_has 'Cannot inspect the container postgres'
+check "...langfuse is left alone"                          bash -c '! positional up | grep "compose.storage.yml" | grep -q langfuse'
+
+run_auth
+check "update auth, healthy: exits 0"                      rc_is 0
+check "...redis is applied, recreating if it changed"      has_up auth '-d --no-deps redis'
+check "...before authentik"                                test "$(auth_up_line redis)" -lt "$(auth_up_line authentik)"
+check "...authentik and worker are applied"                has_up auth '-d --no-deps authentik authentik-worker'
+run_auth STUB_UNHEALTHY=authentik-redis DB_WAIT_TIMEOUT=4
+check "update, unhealthy authentik-redis: fails"           rc_nonzero
+check "...authentik is not applied"                        bash -c '! positional up | grep "compose.auth.yml" | grep -q " authentik"'
+check "...and the summary says so"                         err_has 'depend on authentik-redis: authentik authentik-worker'
+run_auth STUB_UNHEALTHY=authentik-postgres DB_WAIT_TIMEOUT=4
+check "update, unhealthy authentik-postgres: fails"        rc_nonzero
+check "...authentik is not applied"                        bash -c '! positional up | grep "compose.auth.yml" | grep -q " authentik"'
+check "...redis, which needs no database, is"              upped_in auth redis
+check "...no database is recreated"                        dbs_never_recreated
+
+for d in dify-db dify-redis; do
+    run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$DIFY_C" STUB_RUNNING="$DIFY_C" \
+        STUB_STATUS_JSON="$NONE" STUB_UNHEALTHY="$d" DB_WAIT_TIMEOUT=4
+    check "update, unhealthy $d: fails"                    rc_nonzero
+    check "...no Dify service that needs it is applied"    bash -c '! positional up | grep -Eq "dify-(api|worker|beat)( |$)"'
+    check "...n8n is applied and force-recreated as before" has_up agentic '-d --force-recreate --no-deps n8n'
+done
+check "...the plugin daemon, which needs redis, is held"   bash -c '! positional up | grep -q "dify-plugin-daemon"'
 
 # ── #406: a loadout stopped for a driver update is restored once ─────────────
 echo "start-all.sh resume marker (#406)"
