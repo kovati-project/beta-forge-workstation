@@ -2,6 +2,7 @@
 
 Static checks on the compose files; nothing is started.
 """
+import re
 from pathlib import Path
 
 import pytest
@@ -41,14 +42,35 @@ def test_stop_grace_period_is_at_least_its_floor(compose, service):
     assert _seconds(svc["stop_grace_period"]) >= FLOORS[(compose, service)]
 
 
+DATABASE_IMAGES = {"postgres", "pgvector", "redis", "redis-stack", "redis-stack-server"}
+
+
+def _image_name(image):
+    """The last part of an image's repository: no registry, tag or digest."""
+    image = re.sub(r"\$\{\w+:?-([^}]*)\}", r"\1", image)  # ${VAR:-default}
+    return image.split("@")[0].rsplit("/", 1)[-1].split(":")[0]
+
+
+@pytest.mark.parametrize("image,name", [
+    ("postgres:16.16-alpine", "postgres"),
+    ("docker.io/library/redis:7", "redis"),
+    ("postgres@sha256:0123", "postgres"),
+    ("${DB_IMAGE:-postgres:16}", "postgres"),
+    ("redis:${REDIS_TAG:-7}", "redis"),
+    ("registry.example:5000/pgvector/pgvector:pg16", "pgvector"),
+    ("redis/redis-stack:7", "redis-stack"),
+])
+def test_image_name(image, name):
+    assert _image_name(image) == name
+
+
 def test_every_database_server_has_a_floor():
     """A new postgres or redis service must be given a grace period too."""
     found = set()
-    for path in DOCKER.glob("compose*.yml"):
+    for path in [*DOCKER.glob("compose*.yml"), *DOCKER.glob("compose*.yaml")]:
         for name, svc in _services(path.name).items():
-            repo = svc.get("image", "").split(":")[0].rsplit("/", 1)[-1]
             # restart "no": the one-shot init containers that borrow these images.
-            if repo in ("postgres", "redis") and svc.get("restart") != "no":
+            if _image_name(svc.get("image", "")) in DATABASE_IMAGES and svc.get("restart") != "no":
                 found.add((path.name, name))
     assert found
     assert found <= set(FLOORS)
