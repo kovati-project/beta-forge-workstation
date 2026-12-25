@@ -33,9 +33,9 @@ import socket
 # ipaddress calls much of the unassigned and deprecated IPv6 space "global" (fec0::1,
 # ::a00:1), so IPv6 is allowed from 2000::/3 only.
 _GLOBAL_UNICAST6 = ipaddress.ip_network("2000::/3")
-# Refused although ipaddress may call them global: Teredo and 6to4 (they carry an
-# IPv4 address), IETF protocol assignments and the old 6to4 relay.
-_ALSO_BLOCKED = [ipaddress.ip_network(n) for n in ("192.0.0.0/24", "192.88.99.0/24", "2001::/32", "2002::/16")]
+# Refused although ipaddress may call them global: IETF protocol assignments (all of
+# 2001::/23, Teredo included), 6to4 (it carries an IPv4 address) and the old 6to4 relay.
+_ALSO_BLOCKED = [ipaddress.ip_network(n) for n in ("192.0.0.0/24", "192.88.99.0/24", "2001::/23", "2002::/16")]
 _INET = (socket.AF_INET, socket.AF_INET6)
 
 
