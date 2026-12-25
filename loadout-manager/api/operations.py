@@ -467,7 +467,8 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
 
 ALERTMANAGER_CONFIG = os.getenv(
     "ALERTMANAGER_CONFIG",
-    "/configs/prometheus/alertmanager.yml",
+    # the live file, outside the git tree (#401); configs/alertmanager/init.sh creates it
+    "/data/loadout-manager/alertmanager/alertmanager.yml",
 )
 ALERTMANAGER_URL = os.getenv("ALERTMANAGER_URL", "http://alertmanager:9093")
 
