@@ -41,8 +41,9 @@ LAN client -> workstation:<published port> -> service     (no gate)
   `https://openhands.ai.local`), and since #213 ComfyUI `:8188`, InvokeAI `:9090`, rembg
   `:8190`, Kohya `:7860`, Unsloth `:8501` / `:8889`, Qdrant `:6333/6334`, Postgres `:5432`,
   Prometheus `:9091`, Alertmanager `:9093`, cAdvisor `:8989`, dcgm-exporter `:9400`,
-  Piper `:5000` and SearXNG `:8080`, and since #329 dify-api `:5001` (Dify is reached at
-  `https://dify.ai.local`; dify-web and Caddy call the API by container name).
+  Piper `:5000` and SearXNG `:8080`, since #329 dify-api `:5001` and since #369 dify-web
+  `:3010` (Dify is reached at `https://dify.ai.local`; Caddy calls dify-web and dify-api,
+  and dify-web the API, by container name).
   node-exporter `:9100` runs in the host network namespace since #290 (accurate host
   network stats) and listens on `127.0.0.1` and the docker0 gateway
   (`NODE_EXPORTER_DOCKER_GATEWAY`, default `172.17.0.1`) only, where Prometheus reaches
@@ -79,7 +80,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 |---|---|---|
 | UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
-| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329) | #68, FR-08, #213, #329 | closed in the repo |
+| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329, dify-web in #369) | #68, FR-08, #213, #329, #369 | closed in the repo |
 | Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
 | vLLM backends have no `--api-key` | FR-08 | open |
 | Caddy/Authentik forward-auth incomplete | #50 | open |
@@ -87,6 +88,47 @@ LAN client -> workstation:<published port> -> service     (no gate)
 
 Until the first two rows are closed, "no service port reachable from outside the
 LAN" depends on the network perimeter alone, not on this host.
+
+## OpenHands sandbox ports (#217)
+
+OpenHands starts one `openhands-runtime-<id>` container per conversation through the
+Docker socket. Each publishes four host ports from 30000-59999 (command server, VS
+Code, two app ports), by default on `0.0.0.0`; the command server runs commands in
+the sandbox and this repo sets no key for it. `compose.codegen.yml` binds them to the
+Docker bridge gateway instead (`SANDBOX_RUNTIME_BINDING_ADDRESS`, 172.17.0.1) and
+points `host.docker.internal` at the same address. `127.0.0.1` is not an option:
+`openhands` is on a bridge network and cannot reach the host's loopback, and OpenHands
+0.59 takes one URL for all sandboxes, so it cannot address them by container name.
+
+Still reachable, and accepted:
+
+- The host itself and any container on it can connect to `172.17.0.1:<port>`, as
+  they could before.
+- A machine on the same LAN segment that adds a route to 172.17.0.1 through the
+  workstation is not stopped by the bind alone. The `--docker-user` block below
+  drops it (no sandbox port is in `PORT_TABLE`); until that is applied it stays open.
+
+Behaviour change: the "Open in VS Code" link and app preview URLs no longer work from
+another machine, nor as `localhost` on the workstation. To use one, tunnel it
+(`ssh -L <port>:172.17.0.1:<port> <user>@<workstation>`, then open it as
+`http://localhost:<port>/...`), or on the workstation replace the host in the URL
+with `172.17.0.1`.
+
+Check after a deploy, with a conversation running (all read-only; not yet run on the
+host):
+
+```bash
+docker ps --format '{{.Names}} {{.Ports}}' | grep runtime     # 172.17.0.1:..., no 0.0.0.0
+# includes stopped sandboxes, which keep the bind they were created with:
+docker ps -aq --filter name=openhands-runtime- |
+  xargs -r docker inspect --format '{{.Name}} {{json .HostConfig.PortBindings}}'
+```
+
+From another machine, `curl -m 5 http://<workstation-ip>:<port>/` must be refused or
+time out, and the conversation must reach "ready" and run a command.
+
+Not covered: choosing the `invariant` security analyzer in OpenHands settings (not the
+default) starts a further container that publishes a port on `0.0.0.0`.
 
 ## Docker bypasses UFW
 
@@ -111,6 +153,9 @@ Two mitigations:
    depend on firewall state. It requires editing every compose file and
    recreating services, so it is intentionally not part of the UFW work. Done for
    the services listed above (#213); the rest are still `0.0.0.0`.
+   `loadout-manager/tests/test_compose_exposure.py` fails on any port in
+   `docker/compose.*.yml` published on all interfaces that is not on its allow-list
+   (`ALL_INTERFACES`, with the reason for each), so a new one cannot slip in (#369).
 
 Use both eventually: the firewall is the safety net, the bind is the control.
 

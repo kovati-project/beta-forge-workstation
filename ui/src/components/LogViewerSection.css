@@ -24,7 +24,7 @@
   border: 1px solid var(--border);
   border-radius: 2px;
   padding: 4px 6px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text);
   font-family: 'JetBrains Mono', monospace;
 }
@@ -44,7 +44,7 @@
   border: 1px solid var(--border);
   border-radius: 2px;
   padding: 4px 8px;
-  font-size: 7px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   color: var(--text3);
   cursor: pointer;
@@ -58,7 +58,7 @@
 }
 
 .level-btn.active {
-  background-color: rgba(0, 217, 255, 0.1);
+  background-color: var(--cyan-a10);
   border-color: var(--cyan);
   color: var(--cyan);
 }
@@ -68,7 +68,7 @@
   border: 1px solid var(--border);
   border-radius: 2px;
   padding: 4px 6px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text);
   flex: 1;
   min-width: 150px;
@@ -83,7 +83,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   cursor: pointer;
 }
@@ -103,7 +103,7 @@
   padding: 8px;
   overflow-y: auto;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   line-height: 1.5;
   height: 300px;
   white-space: pre-wrap;
@@ -117,8 +117,9 @@
   color: var(--text3);
 }
 
-.log-line {
+:where(.log-viewer-section) .log-line {
   color: var(--text2);
+  margin: 1px 0 0.3rem; /* rendered value: LiveTrainingView and SetupWizard .log-line rules used to apply here (#354) */
 }
 
 .log-line.level-error {
@@ -138,8 +139,13 @@
   color: var(--text3);
 }
 
+/* rendered value: SetupWizard's .log-line:first-child used to apply here (#354) */
+:where(.log-viewer-section) .log-line:first-child {
+  color: var(--text);
+}
+
 .grep-highlight {
-  background-color: rgba(255, 179, 71, 0.3);
+  background-color: var(--amber-a30);
   border-radius: 2px;
   padding: 0 2px;
 }
@@ -151,7 +157,7 @@
 }
 
 .log-footer {
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   text-align: right;
   padding: 0 4px;

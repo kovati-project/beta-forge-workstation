@@ -19,12 +19,12 @@
 
 .btn-md {
   padding: 5px 12px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
 .btn-sm {
   padding: 2px 8px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 /* Variants */
@@ -36,8 +36,8 @@
 }
 
 .btn-cyan:hover:not(:disabled) {
-  background-color: #00b8d4;
-  border-color: #00b8d4;
+  background-color: var(--cyan-hover);
+  border-color: var(--cyan-hover);
 }
 
 .btn-gray {
@@ -47,20 +47,20 @@
 }
 
 .btn-gray:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.05);
+  background-color: var(--white-a04);
   color: var(--text);
   border-color: var(--border);
 }
 
 .btn-red {
   background-color: var(--red);
-  color: white;
+  color: var(--white);
   border-color: var(--red);
 }
 
 .btn-red:hover:not(:disabled) {
-  background-color: #f76d6d;
-  border-color: #f76d6d;
+  background-color: var(--red-hover);
+  border-color: var(--red-hover);
 }
 
 .btn-amber {
@@ -70,6 +70,6 @@
 }
 
 .btn-amber:hover:not(:disabled) {
-  background-color: #f5a83a;
-  border-color: #f5a83a;
+  background-color: var(--amber-hover);
+  border-color: var(--amber-hover);
 }

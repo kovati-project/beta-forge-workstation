@@ -9,7 +9,7 @@
   background-color: var(--surface2);
   border-radius: 4px;
   color: var(--text3);
-  font-size: 9px;
+  font-size: var(--fs-xs);
   text-align: center;
 }
 
@@ -17,7 +17,7 @@
   text-align: center;
   color: var(--text3);
   padding: 20px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
 .config-category {
@@ -27,7 +27,7 @@
 }
 
 .config-category-title {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
@@ -40,7 +40,7 @@
 .config-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -72,7 +72,7 @@
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.2px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .config-table td {
@@ -87,30 +87,30 @@
 }
 
 .config-table tbody tr:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
 .config-table tbody tr.editing {
-  background-color: rgba(0, 217, 255, 0.04);
+  background-color: var(--cyan-a04);
 }
 
 .config-key {
   color: var(--cyan);
   font-weight: 500;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   white-space: nowrap;
 }
 
 .config-desc {
   color: var(--text3);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   max-width: 260px;
 }
 
 .config-value {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .value-set {
@@ -127,33 +127,33 @@
   white-space: nowrap;
 }
 
-.edit-btn {
-  background-color: rgba(0, 217, 255, 0.1);
+:where(.config-section) .edit-btn {
+  background-color: var(--cyan-a10);
   border: 1px solid var(--cyan);
   border-radius: 2px;
   padding: 4px 8px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--cyan);
   cursor: pointer;
   transition: all 0.15s ease;
   font-weight: 500;
 }
 
-.edit-btn:hover:not(:disabled) {
-  background-color: rgba(0, 217, 255, 0.2);
+:where(.config-section) .edit-btn:hover:not(:disabled) {
+  background-color: var(--cyan-a20);
 }
 
-.edit-btn:disabled {
+:where(.config-section) .edit-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-.save-btn {
-  background-color: rgba(0, 255, 136, 0.1);
+:where(.config-section) .save-btn {
+  background-color: var(--green-a10);
   border: 1px solid var(--green);
   border-radius: 2px;
   padding: 4px 8px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--green);
   cursor: pointer;
   font-weight: 500;
@@ -161,32 +161,32 @@
   transition: all 0.15s ease;
 }
 
-.save-btn:hover:not(:disabled) {
-  background-color: rgba(0, 255, 136, 0.2);
+:where(.config-section) .save-btn:hover:not(:disabled) {
+  background-color: var(--green-a20);
 }
 
-.save-btn:disabled {
+:where(.config-section) .save-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.cancel-btn {
+:where(.config-section) .cancel-btn {
   background: none;
   border: 1px solid var(--border);
   border-radius: 2px;
   padding: 4px 8px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.cancel-btn:hover:not(:disabled) {
+:where(.config-section) .cancel-btn:hover:not(:disabled) {
   border-color: var(--text3);
   color: var(--text2);
 }
 
-.cancel-btn:disabled {
+:where(.config-section) .cancel-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -209,7 +209,7 @@
   border: 1px solid var(--cyan);
   border-radius: 2px;
   padding: 4px 6px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text);
   font-family: 'JetBrains Mono', monospace;
   outline: none;
@@ -218,14 +218,14 @@
 
 .config-input:focus {
   border-color: var(--cyan);
-  box-shadow: 0 0 0 1px rgba(0, 217, 255, 0.2);
+  box-shadow: 0 0 0 1px var(--cyan-a20);
 }
 
 .toggle-vis-btn {
   background: none;
   border: none;
   cursor: pointer;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   padding: 2px 4px;
   opacity: 0.7;
   transition: opacity 0.15s;
@@ -236,10 +236,10 @@
 }
 
 .restart-notice {
-  background-color: rgba(255, 179, 71, 0.1);
+  background-color: var(--amber-a10);
   border: 1px solid var(--amber);
   border-radius: 2px;
   padding: 4px 6px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--amber);
 }

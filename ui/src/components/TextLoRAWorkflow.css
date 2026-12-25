@@ -4,23 +4,23 @@
   gap: 24px;
 }
 
-.workflow-content {
+:where(.text-lora-workflow) .workflow-content {
   background-color: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 24px;
 }
 
-.workflow-back-btn {
+:where(.text-lora-workflow) .workflow-back-btn {
   background: none;
   border: none;
   color: var(--text3);
   cursor: pointer;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   text-decoration: underline;
   transition: color 0.15s ease;
 }
 
-.workflow-back-btn:hover {
+:where(.text-lora-workflow) .workflow-back-btn:hover {
   color: var(--text);
 }

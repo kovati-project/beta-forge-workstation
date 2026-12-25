@@ -566,6 +566,23 @@ newgrp docker
 docker restart openhands
 ```
 
+### OpenHands Conversation Never Starts Its Sandbox
+
+**Symptom:** the runtime fails to start with `cannot assign requested address`, or
+stays "starting" until it times out.
+
+**Cause:** sandbox ports are bound to the Docker bridge gateway, 172.17.0.1 (#217,
+`docs/security/access-model.md`). The host's default bridge uses another address.
+
+**Diagnosis:**
+```bash
+docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'
+docker logs openhands 2>&1 | grep -i runtime | tail -20
+```
+
+**Fix:** set `OPENHANDS_SANDBOX_BIND_IP=<that gateway>` in `docker/.env`, then
+`docker compose -f docker/compose.codegen.yml up -d openhands`.
+
 ---
 
 ## Training Pipeline Issues
