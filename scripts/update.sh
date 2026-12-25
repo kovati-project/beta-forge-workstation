@@ -151,13 +151,21 @@ echo ""
 log "Fetching latest code..."
 cd "$REPO_ROOT"
 
+STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
 BEFORE=$(git rev-parse HEAD)
+# No record yet: write where this run starts BEFORE pulling (#405). A run cut
+# short after the pull (power loss, Ctrl-C, set -e) then still leaves the
+# pre-pull commit behind, and the next run applies the pulled changes instead of
+# seeing BEFORE == AFTER and reporting "Already up to date".
+if [[ ! -s "$STATE_FILE" ]]; then
+    echo "$BEFORE" > "$STATE_FILE" 2>/dev/null \
+        || warn "could not write $STATE_FILE; if this run is cut short, the next one may skip its changes"
+fi
 git pull
 AFTER=$(git rev-parse HEAD)
 
 # Last commit applied without failures (#188). Empty when there is none yet or
 # it is no longer in the repository; then only this pull's changes count.
-STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
 APPLIED=""
 if [[ -r "$STATE_FILE" ]]; then
     APPLIED=$(head -n1 "$STATE_FILE" | tr -d '[:space:]')
@@ -219,7 +227,11 @@ if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
     GHCR_USER=$(grep  "^GHCR_USER="  "$REPO_ROOT/docker/.env" | cut -d= -f2-)
     if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USER" ]]; then
         log "Refreshing ghcr.io login..."
-        echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+        # Only the kohya image (a GPU service, never pulled here) needs it: a
+        # failed login warns and the update goes on (#405).
+        if ! echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin; then
+            warn "ghcr.io login failed (continuing): pulling the kohya image may fail until GHCR_TOKEN in docker/.env is renewed"
+        fi
     fi
 fi
 
