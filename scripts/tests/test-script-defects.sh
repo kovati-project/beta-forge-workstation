@@ -892,6 +892,102 @@ check "running container in the right project: exits 0"      rc_is 0
 orphan vllm-4gpu ai-inference STUB_ORPHANS=""
 check "no such container: nothing to do"                     rc_is 0
 
+# ══ phases 03, 07 and 12 report a service that is down (#291) ═════════════════
+echo "deploy-phase03.sh / deploy-phase07.sh / deploy-phase12.sh"
+for s in deploy-phase03.sh deploy-phase07.sh deploy-phase12.sh validate-phase07.sh; do
+    sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
+done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/setup-storage-phase07.sh"
+mkdir -p "$WORK/data/models/vllm/qwen3.8-27b-fp8" "$WORK/data/models/hf-cache" "$WORK/binph"
+echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
+ln -sfn qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
+# curl: GET /status says no loadout is active. STUB_DOWN="8081 ..." ports never
+# answer; with STUB_SLOW=n each other port refuses its first n probes.
+cat > "$WORK/binph/curl" <<'PHEOF'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do case "$a" in http*) url=$a ;; esac; done
+case "$url" in
+  */status) echo '{"active_profile":"idle","switching":false,"running_services":[],"gpus":[]}'; exit 0 ;;
+  *:8800/*) exit 0 ;;   # the loadout manager phase 07 requires
+esac
+port=${url#*://*:}; port=${port%%/*}
+[[ " ${STUB_DOWN:-} " == *" $port "* ]] && exit 7
+if [ -n "${STUB_SLOW:-}" ]; then
+  n=$(cat "$STUB_SLOW_DIR/$port" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_SLOW_DIR/$port"
+  [ "$n" -ge "$STUB_SLOW" ] || exit 7
+fi
+exit 0
+PHEOF
+chmod +x "$WORK/binph/curl"
+export STUB_SLOW_DIR="$WORK/slow"
+unset DISABLED_SERVICES JUPYTER_TOKEN
+ph_env() { printf 'JUPYTER_TOKEN=%s\nLABEL_STUDIO_PASSWORD=x\n' "${1:-tok-not-a-real-secret}" > "$REPO/docker/.env"; }
+ph() { # ph <script> [VAR=value ...]
+    local script=$1
+    shift
+    rm -rf "$STUB_SLOW_DIR"; mkdir -p "$STUB_SLOW_DIR"
+    run_in "$WORK/elsewhere" '' "$script" PATH="$WORK/binph:$STUB:$PATH" \
+        PHASE07_TIMEOUT=12 PHASE12_TIMEOUT=12 PHASE03_MODEL_TIMEOUT=0 PHASE03_EMBED_TIMEOUT=0 "$@"
+}
+no_complete() { ! grep -Eq 'Deploy complete|Setup Complete' "$WORK/out"; }
+log_lacks()   { ! grep -Eq -- "$1" "$STUB_DOCKER_LOG"; }
+
+ph_env
+ph deploy-phase07.sh
+check "phase07: both answer: exits 0"                        rc_is 0
+ph deploy-phase07.sh STUB_SLOW=2
+check "phase07: slow to start: waits, exits 0"               rc_is 0
+ph deploy-phase07.sh STUB_DOWN=8081
+check "phase07: Label Studio down: fails"                    rc_nonzero
+check "phase07: Label Studio down: names it"                 err_has 'Phase 07 FAILED: not responding: label-studio'
+check "phase07: Label Studio down: not reported as complete" no_complete
+ph deploy-phase07.sh STUB_DOWN=8888
+check "phase07: JupyterLab down: fails and names it"         err_has 'not responding: jupyterlab'
+ph deploy-phase07.sh STUB_DOWN=8081 DISABLED_SERVICES=label-studio
+check "phase07: label-studio disabled: exits 0"              rc_is 0
+check "phase07: label-studio disabled: not started"          log_lacks 'up -d.*label-studio'
+check "phase07: label-studio disabled: jupyterlab starts"    log_has 'up -d jupyterlab$'
+ph deploy-phase07.sh DISABLED_SERVICES=label-studio STUB_PS=jupyterlab
+check "phase07: disabled + jupyter running: no bare up -d"   log_lacks 'compose.training.yml up'
+ph_env changeme
+ph deploy-phase07.sh STUB_DOWN=8888
+check "phase07: token 'changeme': exits 0"                   rc_is 0
+check "phase07: token 'changeme': jupyterlab not started"    log_lacks 'up -d.*jupyterlab'
+check "phase07: token 'changeme': says why"                  out_has "blocked: JUPYTER_TOKEN is not set in docker/.env, or is still 'changeme'"
+ph deploy-phase07.sh STUB_DOWN=8888 STUB_PS=jupyterlab
+check "phase07: crash-looping on 'changeme': exits 0"        rc_is 0
+check "phase07: crash-looping on 'changeme': says why"       out_has 'JupyterLab refuses to start'
+ph_env
+ph deploy-phase07.sh STUB_DOWN=8888 STUB_PS=jupyterlab
+check "phase07: running with a good token but down: fails"   rc_nonzero
+
+ph validate-phase07.sh DISABLED_SERVICES=label-studio
+check "validate-phase07: a disabled label-studio is not checked" bash -c '! grep -q "Label Studio container running" "$WORK/out"'
+ph validate-phase07.sh
+check "validate-phase07: otherwise it is"                    out_has 'Label Studio container running'
+
+ph deploy-phase12.sh
+check "phase12: Piper answers: exits 0"                      rc_is 0
+ph deploy-phase12.sh STUB_SLOW=2
+check "phase12: Piper slow to start: waits, exits 0"         rc_is 0
+ph deploy-phase12.sh STUB_DOWN=9099
+check "phase12: Whisper absent: still exits 0"               rc_is 0
+ph deploy-phase12.sh STUB_DOWN=5000
+check "phase12: Piper down: fails"                           rc_nonzero
+check "phase12: Piper down: names it"                        err_has 'Phase 12 FAILED: Piper is not serving'
+check "phase12: Piper down: no 'Setup Complete'"             no_complete
+
+ph deploy-phase03.sh
+check "phase03: exits 0"                                     rc_is 0
+check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
+hint=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
+cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+check "phase03: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
+rm -f "$REPO/docker/.env"
+
 # ══ runbook ═══════════════════════════════════════════════════════════════════
 echo "runbook deploy-integration-2026-11.md"
 RUNBOOK="$REAL_ROOT/docs/runbooks/deploy-integration-2026-11.md"
