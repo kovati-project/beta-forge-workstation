@@ -30,6 +30,8 @@ from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
+from . import receiver_mask  # noqa: E402
+from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
 
 router = APIRouter()
 
@@ -600,6 +602,13 @@ async def _stop(name: str) -> Dict:
 MAX_LOG_LINES = 20000
 
 
+def _redact_logs_of(name: str, text: str) -> str:
+    """A service's container log as a response may hold it (secrets blanked).
+    Blocking."""
+    return receiver_mask.log_redactor(SERVICE_MAP.get(name),
+                                      operations_api.ALERTMANAGER_CONFIG)(text)
+
+
 def _log_lines(text: str) -> list:
     """Docker's timestamped log text as the lines GET /logs and the stream both send.
 
@@ -624,7 +633,7 @@ def _log_lines(text: str) -> list:
 async def get_logs(name: str, n: int = 200, download: bool = False):
     """Get last N log lines for a service (1..MAX_LOG_LINES, else 400).
 
-    Secret values in them are blanked (secrets.redact_log), as in the stream.
+    Secret values in them are blanked (_redact_logs_of), as in the stream.
     ``download=1`` returns the whole text as a text/plain attachment, carriage
     returns included.
     """
@@ -635,8 +644,8 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     try:
         # Blocking Docker SDK call, and redacting up to MAX_LOG_LINES lines:
         # keep both off the event loop.
-        logs = await asyncio.to_thread(lambda: secrets_api.redact_log(
-            container.logs(tail=n, timestamps=True).decode('utf-8', errors='ignore')))
+        logs = await asyncio.to_thread(lambda: _redact_logs_of(
+            name, container.logs(tail=n, timestamps=True).decode('utf-8', errors='ignore')))
     except Exception:
         logger.exception("Reading logs of %s failed", name)
         raise HTTPException(status_code=500, detail=f"Could not read the logs of {name}; see the loadout-manager log")
@@ -727,7 +736,7 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                 return _end
             # no strip(): "<timestamp> " (an empty line) must keep its space, or
             # the timestamp is not recognised and can be redacted (#480)
-            return _log_lines(secrets_api.redact_log(chunk.decode('utf-8', errors='ignore')))
+            return _log_lines(_redact_logs_of(name, chunk.decode('utf-8', errors='ignore')))
 
         try:
             job = _log_stream_pool.submit(
