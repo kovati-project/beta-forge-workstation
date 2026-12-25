@@ -270,7 +270,8 @@ switch ($Method) {
             "--exclude=/configs/searxng/settings.yml",
             "--exclude=/loadout-manager/static/",
             "--exclude=/scripts/.deployed-commit",
-            "--exclude=/scripts/.last-applied-commit"
+            "--exclude=/scripts/.last-applied-commit",
+            "--exclude=/scripts/.resume-loadout"
         )
         if ($Delete) { $rsyncArgs += "--delete" }
         if ($DryRun) { $rsyncArgs += "--dry-run" }

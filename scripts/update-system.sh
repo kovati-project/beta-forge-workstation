@@ -157,13 +157,21 @@ cmd_driver() {
 
     echo -e "${BLUE}=== NVIDIA Driver Update ===${NC}"
     
+    local package="nvidia-driver-$version"
     if [ "$version" = "latest" ]; then
         log_step "Finding latest NVIDIA driver..."
-        version=$(apt list --upgradable 2>/dev/null | grep nvidia-driver | grep -oE '[0-9]+$' | head -1)
-        if [ -z "$version" ]; then
-            log_warn "Already on latest driver"
+        # apt's lines end in "[upgradable from: ...]"; the package name is what
+        # precedes the first "/" (#407). It is installed under that whole name,
+        # so an -open or -server driver is not swapped for another flavour.
+        # Several branches listed: the highest.
+        package=$(apt list --upgradable 2>/dev/null | cut -d/ -f1 \
+            | grep -E '^nvidia-driver-[0-9]+(-server)?(-open)?$' | LC_ALL=C sort -t- -k3,3n | tail -n 1)
+        if [ -z "$package" ]; then
+            log_warn "Already on latest driver (as of the last 'sudo apt update')"
             return 0
         fi
+        version=${package#nvidia-driver-}
+        version=${version%%-*}
     fi
     
     # vLLM's pinned image is built on CUDA 13.0, which needs driver >= 580.
@@ -172,7 +180,7 @@ cmd_driver() {
         return 1
     fi
 
-    log_warn "This will stop all GPU services and reboot the system"
+    log_warn "This will install $package, stop all GPU services and reboot the system"
     echo -n "Continue? (yes/no): "
     read -r confirm
     if [ "$confirm" != "yes" ]; then
@@ -261,7 +269,7 @@ cmd_driver() {
     # Update driver
     log_step "Updating NVIDIA driver to version $version..."
     sudo apt update
-    sudo apt install -y "nvidia-driver-$version" || {
+    sudo apt install -y "$package" || {
         log_error "Driver installation failed"
         return 1
     }

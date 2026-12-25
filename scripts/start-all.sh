@@ -479,11 +479,7 @@ echo "  n8n:            http://${WORKSTATION_HOST}:5678"
 echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"
 echo ""
 log_step "Running health check..."
-if [ -f "./scripts/healthcheck.sh" ]; then
-    bash ./scripts/healthcheck.sh || true
-elif [ -f "$HOME/ai-workstation/scripts/healthcheck.sh" ]; then
-    bash "$HOME/ai-workstation/scripts/healthcheck.sh" || true
-fi
+bash "$SCRIPT_DIR/healthcheck.sh" || true
 
 echo ""
 log_step "GPU loadout: ${GPU_NOTE}"
