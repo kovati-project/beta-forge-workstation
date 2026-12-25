@@ -74,6 +74,8 @@ jobs:
       - run: bash scripts/tests/test-gpu-safe-start.sh
       # #405: deploy-ui.sh does not restart loadout-manager mid-switch.
       - run: bash scripts/tests/test-deploy-ui-switch.sh
+      # #401: update.sh applies changed monitoring configs to the running services.
+      - run: bash scripts/tests/test-update-monitoring.sh
       # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
       # update-system advice, runbook step 6.
       - run: bash scripts/tests/test-script-defects.sh
@@ -168,6 +170,11 @@ jobs:
           docker run --rm --entrypoint sh -v "$PWD/configs/prometheus:/work:ro" \
             prom/prometheus:v3.15.0 -c \
             'promtool check rules /work/alerts.yml && promtool test rules /work/tests/alerts_test.yml'
+      # #401: the shipped Alertmanager default, with the image compose runs.
+      - name: check the Alertmanager config
+        run: |
+          docker run --rm --entrypoint amtool -v "$PWD/configs/alertmanager:/work:ro" \
+            prom/alertmanager:v0.35.1 check-config /work/alertmanager.yml
 
   ui:
     name: ui (vite build)
