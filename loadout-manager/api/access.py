@@ -197,7 +197,9 @@ def _setting(key: str, default: str) -> str:
             value = _env_file_values().get(key)
         except OSError:
             value = None
-    value = (value or "").strip().strip('"').strip("'")
+    # read_env and compose have already removed the quotes (#408); stripping
+    # them again would eat a quote that is part of the value (#429).
+    value = (value or "").strip()
     return value or default
 
 
