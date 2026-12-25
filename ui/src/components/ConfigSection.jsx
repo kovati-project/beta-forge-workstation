@@ -8,6 +8,11 @@ import { useDialogs } from '../hooks/useDialogs';
 import { busyText } from '../utils/apiErrors';
 import './ConfigSection.css';
 
+// Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
+// recreated, so that its log is kept.
+const TRAINING_JOBS = ['axolotl', 'unsloth'];
+const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s)).join(', ');
+
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
   const { confirm } = useDialogs();
@@ -56,10 +61,12 @@ export function ConfigSection({ isAppliance }) {
   async function handleSave(entry) {
     const { key } = entry;
     if (!canSave(entry)) return;
+    const jobs = trainingJobs(entry.affects || []);
     if (entry.affects?.length > 0
         && !(await confirm({
           title: `Save ${key}?`,
-          message: `This recreates ${entry.affects.join(', ')} if running; anything using them is interrupted.`,
+          message: `This recreates ${entry.affects.join(', ')}. A running service restarts, which interrupts anything using it; a stopped one stays stopped and loses its old container log.`
+            + (jobs ? ` A stopped training job (${jobs}) is not recreated, to keep its log: it keeps the old value until you recreate it.` : ''),
           confirmLabel: 'Save',
         }))) {
       return;
@@ -145,7 +152,10 @@ export function ConfigSection({ isAppliance }) {
                         <div className="config-edit-row">
                           {entry.affects?.length > 0 && (
                             <div className="restart-notice">
-                              Saving will restart: {entry.affects.join(', ')}
+                              Saving recreates: {entry.affects.join(', ')}
+                              {trainingJobs(entry.affects) && (
+                                <>. A stopped training job ({trainingJobs(entry.affects)}) is not recreated and keeps the old value.</>
+                              )}
                             </div>
                           )}
                           <div className="config-input-row">
@@ -175,6 +185,12 @@ export function ConfigSection({ isAppliance }) {
                               </button>
                             )}
                           </div>
+                          {draft.includes('$') && (
+                            <div className="literal-notice">
+                              A changed value is saved as typed: {'${NAME}'} in it is not filled in.
+                              To use a variable, edit docker/.env on the host.
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <span className={entry.value_set ? 'value-set' : 'value-unset'}>

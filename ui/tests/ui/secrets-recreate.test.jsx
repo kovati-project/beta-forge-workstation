@@ -102,3 +102,46 @@ describe('secret rotation that holds services back', () => {
     expect(alert).toContain(`authentik: ${held.detail}`);
   });
 });
+
+describe('secret rotation of stopped services', () => {
+  const failed = {
+    service: 'authentik',
+    status: 'error',
+    detail: 'it is stopped, and docker compose up --no-start failed (exit 1). Check that it was recreated before starting it.',
+  };
+
+  function answer(body) {
+    globalThis.fetch = window.fetch = vi.fn(async (url) => {
+      if (url === '/api/secrets/WEBUI_SECRET_KEY/rotate' || url === '/api/secrets/rotate-all') return json(body);
+      return json({ secrets: [{ key: 'WEBUI_SECRET_KEY', affects: [], rotatable: true }] });
+    });
+    const asked = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<SecretsSection />);
+    return asked;
+  }
+
+  it('asks saying that stopped services are recreated too and lose their logs', async () => {
+    const asked = answer({ status: 'rotated', services: [] });
+    await rotate(0);
+    expect(asked.mock.calls[0].join(' ')).toMatch(/a stopped one stays stopped\. Their old container logs are lost/);
+  });
+
+  it('says why a recreate failed, not only which', async () => {
+    answer({ status: 'partial', services: [failed] });
+    await rotate(0);
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(alert).toContain('Recreating authentik failed.');
+    expect(alert).toContain(`authentik: ${failed.detail}`);
+    expect(alert).not.toContain('manually');
+  });
+
+  it('says why in a rotate-all too', async () => {
+    const asked = answer({ status: 'partial', failed: [], services: [failed] });
+    vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
+    fireEvent.click(await screen.findByRole('button', { name: /rotate all/i }));
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(asked.mock.calls[0].join(' ')).toMatch(/stopped ones stay stopped\. Their old container logs are lost/);
+    expect(alert).toContain('recreate failed: authentik');
+    expect(alert).toContain(`authentik: ${failed.detail}`);
+  });
+});
