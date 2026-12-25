@@ -63,11 +63,17 @@ export function ActiveLoadoutBanner() {
     }
   };
 
+  // The /status poll is failing: what the banner shows is from the last good one.
+  const stale = state.statusError ? (
+    <Unavailable what="active loadout refresh" reason={`${state.statusError}. This is the last status received.`} />
+  ) : null;
+
   // Checked first: a switch from "no profile" (or a stop) is still a switch.
   if (state.switching) {
     return (
       <div className="loadout-banner loadout-banner-switching">
         <div className="loadout-banner-content">
+          {stale}
           <div className="loadout-switching-header">
             <span className="loadout-switching-icon">⟳</span>
             <span>
@@ -120,6 +126,7 @@ export function ActiveLoadoutBanner() {
     <div className="loadout-banner">
       <div className="loadout-banner-content">
         <div className="loadout-banner-title">ACTIVE LOADOUT</div>
+        {stale}
         
         <div className="loadout-profile-name">{state.activeProfile}</div>
         

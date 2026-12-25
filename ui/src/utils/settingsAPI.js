@@ -36,13 +36,13 @@ export async function rotateAllSecrets() {
 
 // Resolves to the network config, or {unavailable: reason} when it cannot be
 // read: the caller shows the reason instead of blank or default values.
-export async function getNetwork() {
+export async function getNetwork({ signal } = {}) {
   try {
-    const response = await fetch('/api/network');
+    const response = await fetch('/api/network', { signal });
     if (response.ok) return await response.json();
     return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
-    console.error('Failed to fetch network config:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch network config:', error);
     return { unavailable: error.message };
   }
 }
