@@ -42,3 +42,6 @@ scripts/.deployed-commit
 
 # Last commit update.sh applied without failures (retry state)
 scripts/.last-applied-commit
+
+# Loadout stopped for a driver update, re-activated by start-all.sh
+scripts/.resume-loadout

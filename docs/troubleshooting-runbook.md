@@ -814,7 +814,7 @@ bash scripts/backup.sh volumes
 bash scripts/healthcheck.sh > /tmp/health.txt
 cat /tmp/health.txt
 
-# 3. Stop everything (one compose project per file, so one `down` per stack;
+# 3. Stop everything (one compose project per file, so one command per stack;
 #    --profile '*' includes the profiled GPU services). Stack names are the
 #    compose.<stack>.yml files, the systemd unit stops them all in this order.
 #    THIS IS A FULL OUTAGE: it also stops loadout-manager (8800), Caddy and
@@ -822,8 +822,13 @@ cat /tmp/health.txt
 #    Bring everything back with `bash scripts/start-all.sh` (it re-activates the
 #    loadout that was active), or just the manager with
 #    `docker compose -f docker/compose.loadout.yml up -d`.
-for stack in webui agentic codegen voice training studio inference loadout caddy auth monitoring storage; do
+#    The stacks with a database are only stopped: `down` would remove the database
+#    containers and the next start would recreate them, without a backup.
+for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
+done
+for stack in agentic auth storage; do
+  docker compose -f docker/compose.$stack.yml --profile '*' stop
 done
 
 # 4. Check logs
@@ -836,8 +841,9 @@ cat /tmp/logs.txt
 docker compose -f docker/compose.<tier>.yml up -d <service>
 
 # 6. If that fails, restart the entire tier (GPU tiers: inference, training,
-#    studio start nothing on a bare `up -d`; use /activate)
-docker compose -f docker/compose.<tier>.yml --profile '*' down
+#    studio start nothing on a bare `up -d`; use /activate). For agentic, auth and
+#    storage, back up first (step 1): their `up -d` can recreate the database.
+docker compose -f docker/compose.<tier>.yml --profile '*' stop
 docker compose -f docker/compose.<tier>.yml up -d
 
 # 7. If that fails, consider restore from backup

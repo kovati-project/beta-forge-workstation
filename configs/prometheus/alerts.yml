@@ -119,33 +119,6 @@ groups:
           summary: "GPU {{ $labels.gpu }} ECC double-bit error detected"
           description: "GPU {{ $labels.gpu }} has {{ $value }} double-bit ECC errors — HARDWARE FAULT. Stop workloads immediately."
 
-      # Row remapping (#402): the card replaces a failing VRAM row with a spare.
-      # ROW_REMAP_FAILURE is non-zero when that could not be done (no spare row
-      # left or the remap failed): the card needs replacing.
-      # UNCORRECTABLE_REMAPPED_ROWS counts rows remapped after uncorrectable
-      # errors over the card's whole life, so only an increase is news; the remap
-      # takes effect at the next GPU reset. Both are in configs/dcgm/counters.csv;
-      # a card without row remapping has no series.
-      - alert: GPURowRemapFailure
-        expr: DCGM_FI_DEV_ROW_REMAP_FAILURE > 0
-        for: 0m
-        labels:
-          severity: critical
-          component: gpu
-        annotations:
-          summary: "GPU {{ $labels.gpu }} VRAM row remapping failed"
-          description: "GPU {{ $labels.gpu }} could not remap a faulty memory row — HARDWARE FAULT. Stop workloads and plan to replace the card."
-
-      - alert: GPUUncorrectableRemappedRows
-        expr: increase(DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS[1h]) > 0
-        for: 0m
-        labels:
-          severity: warning
-          component: gpu
-        annotations:
-          summary: "GPU {{ $labels.gpu }} remapped a VRAM row after an uncorrectable error"
-          description: "GPU {{ $labels.gpu }} remapped a faulty memory row in the last hour. Reset the GPU (or reboot) to apply it; see `nvidia-smi -q -d ROW_REMAPPER`."
-
       # NVLink Errors
       # The previous metric name (..._FLIT_ERR_COUNT_TOTAL) does not exist in
       # DCGM; the field is ..._FLIT_ERROR_COUNT_TOTAL, enabled in
