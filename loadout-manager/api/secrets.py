@@ -137,6 +137,13 @@ _YAML_VALUE = re.compile(
     r"""(?P<value>[^\s"']\S*)(?=[ \t\r]*$)""", re.IGNORECASE | re.MULTILINE)
 _URL = re.compile(r"""://[^\s"']*""")
 _PORT_AND_PATH = re.compile(r"\d{1,5}/")
+# what may hold userinfo: up to the path, query or fragment, or a character no
+# URL has unencoded (`<a href=http://host>bob@...`, a `\n` written out)
+_AUTHORITY = re.compile(r"""[^/?#<>\\`{}|]*""")
+# `?sig=...`, `&X-Amz-Signature=...`: signed URLs. token, key, access_token and
+# the like are names _NAMED_VALUE already knows.
+_SIGNATURE_PARAM = re.compile(
+    r"""([?&](?:x-(?:amz|goog)-)?sig(?:nature)?=)[^&#\s"']+""", re.IGNORECASE)
 # `[::1]` as a host: what follows its first `:` is no password
 _IPV6_HOST = re.compile(r"\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?![\w-])")
 
@@ -170,12 +177,24 @@ def _blank_value(m: re.Match) -> str:
     return f"{m['head']}{quote}***{end}"
 
 
-def _blank_url_passwords(m: re.Match) -> str:
+def _blank_url_credentials(m: re.Match) -> str:
     """`://user:password@` blanked, up to the LAST `@`: a password that was not
     percent-encoded may hold `/` or `@`. Only `://host:8080/...@...`, with no
-    `@` before the `/`, is read as a port and a path."""
+    `@` before the `/`, is read as a port and a path. A user name without a
+    password (`://token@`, `://token:@`) is blanked too, as it is often the key;
+    not after ssh, where it is a login (`ssh://git@host`)."""
     parts = m.group().split("://")
     for i in range(1, len(parts)):
+        authority = _AUTHORITY.match(parts[i]).group()
+        at = authority.rfind("@")
+        # the end of the scheme: before the match for its first `://`
+        scheme = parts[i - 1][-3:] if i > 1 else m.string[max(m.start() - 3, 0):m.start()]
+        colon = authority.find(":", 0, at)
+        # `token:@`, unless a later `@` says the password starts with one
+        no_password = colon < 0 or (colon == at - 1 and "@" not in parts[i][at + 1:])
+        if at > 0 and no_password and scheme.lower() != "ssh":
+            parts[i] = f"***{parts[i][at:]}"
+            continue
         user, colon, rest = parts[i].partition(":")
         at = rest.rfind("@")
         if not colon or at <= 0 or "/" in user or "@" in user or _IPV6_HOST.match(parts[i]):
@@ -205,15 +224,16 @@ def redactor() -> Callable[[str], str]:
             text = text.replace(form, "***")
         if unset:
             text = unset.sub(r"\1***\2", text)
-        text = _URL.sub(_blank_url_passwords, text)
+        text = _URL.sub(_blank_url_credentials, text)
+        text = _SIGNATURE_PARAM.sub(r"\1***", text)
         return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
 
     return apply
 
 
 def redact(text: str) -> str:
-    """``text`` with secret values, `password=...` / `NAME_PASSWORD: ...` and URL
-    passwords blanked."""
+    """``text`` with secret values, `password=...` / `NAME_PASSWORD: ...`, URL
+    credentials and URL signatures blanked."""
     return redactor()(text)
 
 
