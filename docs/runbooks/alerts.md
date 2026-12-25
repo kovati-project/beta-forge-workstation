@@ -1,0 +1,489 @@
+# Runbook: what to do when an alert fires
+
+One section per alert rule in `configs/prometheus/alerts.yml`. Each rule's
+`runbook_url` annotation links to its section here, and the ntfy, Discord and email
+notifications print that link under the alert (`docs/runbooks/alert-notifications.md`).
+The heading of each section is the alert name, exactly; `loadout-manager/tests/test_alert_runbooks.py`
+fails when a rule has no section or its link points nowhere.
+
+Each section says what the alert means, what to look at first (read-only), the
+likely causes with their fix, and when to escalate. The commands run on the
+workstation, from the repository checkout. Where to look:
+
+| What | Where |
+|---|---|
+| Firing alerts, alert history, notification channels | Loadout Manager UI → Monitor → Alerts (`https://ai.local/loadout/#/monitor/alerts`) |
+| GPUs, active loadout, service health, activity | Loadout Manager UI → Dashboard |
+| Hotspots and resource history | Monitor → Overview; Grafana at `https://ai.local/grafana/` |
+| Container logs | Monitor → Logs, or `docker logs --since 1h <container>` |
+| Every service at once | `bash scripts/healthcheck.sh` (exit 0 = no failures) |
+| Loadout state | `curl -s http://localhost:8800/status \| jq '{active_profile, switching, last_error, running_services}'` |
+| Prometheus rules, alerts and targets | `http://localhost:9091/alerts`, `/rules`, `/targets` (loopback only) |
+
+**Escalate** means: stop guessing and get help. For a hardware fault, the card or
+board vendor's support (RMA); for anything else, an issue on the repository with the
+output of `bash scripts/healthcheck.sh`, `nvidia-smi` and the relevant `docker logs`.
+Read logs before sharing them: they can hold secrets. More background is in
+[the troubleshooting runbook](../troubleshooting-runbook.md).
+
+---
+
+## GPUHighTemperature
+
+**Means:** a GPU has been above 83 °C for 2 minutes. The cards run at 82-86 °C under
+full load, so a short visit is normal; a long one costs clock speed and card life.
+
+**Check:**
+```bash
+nvidia-smi --query-gpu=index,temperature.gpu,fan.speed,utilization.gpu,power.draw --format=csv
+nvidia-smi --query-gpu=index,clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown --format=csv
+```
+Dashboard → GPU status row shows the same per card.
+
+**Causes and fix:** heavy sustained load (training, a long batch) with warm room
+air, a slow or stopped fan, dust in the heatsink, blocked airflow between adjacent
+cards. Lower the load (stop the loadout from the Loadout page, or
+`curl -X POST http://localhost:8800/stop`), improve airflow, clean the cooler at the
+next shutdown. See "GPU Temperature Issues" in the troubleshooting runbook.
+
+**Escalate:** if one card stays hot at idle or its fan reads 0 % while others spin:
+a fan or cooler fault.
+
+## GPUCriticalTemperature
+
+**Means:** a GPU has been above 90 °C for 1 minute. The driver throttles hard and
+will shut the card down if it keeps rising. While it fires, `GPUHighTemperature` and
+`GPUThermalThrottling` for the same GPU are held back by Alertmanager.
+
+**Check:** the same `nvidia-smi` queries as [GPUHighTemperature](#gpuhightemperature),
+and whether the fan of that card spins.
+
+**Causes and fix:** as for GPUHighTemperature, but act now: stop the GPU work
+(`curl -X POST http://localhost:8800/stop`, or Stop on the Loadout page), then find the
+cause before activating a loadout again. If the temperature does not fall with the
+GPUs idle, shut the host down and let it cool.
+
+**Escalate:** at once if it fires with the GPUs idle, or comes back right after
+cooling down: cooling hardware fault.
+
+## GPUVRAMCritical
+
+**Means:** a GPU has had less than 1 GiB of free VRAM for 1 minute. The next
+allocation on that card can fail with CUDA out of memory.
+
+**Check:**
+```bash
+nvidia-smi --query-compute-apps=pid,used_memory,name --format=csv,noheader
+nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv
+curl -s http://localhost:8800/status | jq '{active_profile, running_services}'
+```
+
+**Causes and fix:** two services on one card (a loadout plus something started by
+hand, or whisper next to a vLLM on the same GPU), a `--gpu-memory-utilization` set too
+high in `docker/compose.inference.yml`, a training run with too large a batch, or
+memory left by a process that crashed. Stop what does not belong to the active
+loadout, or re-activate the loadout so only its services run
+(`curl -X POST http://localhost:8800/activate/<profile>`). See "GPU Out of Memory
+(CUDA OOM)" in the troubleshooting runbook.
+
+**Escalate:** if VRAM stays used with no process listed by `nvidia-smi`: a driver
+problem that needs a GPU reset or reboot.
+
+## GPUThermalThrottling
+
+**Means:** the GPU's clocks have been cut because of heat for 5 minutes (the DCGM
+thermal-violation counter keeps rising). Work still runs, slower.
+
+**Check:** the `clocks_throttle_reasons` query under
+[GPUHighTemperature](#gpuhightemperature); `Active` means throttled now.
+
+**Causes and fix:** the same as GPUHighTemperature: load, airflow, fans, dust. Power
+capping is not this alert (230 W at full load is normal for the A5500).
+
+**Escalate:** when a card throttles while its neighbours under the same load do not.
+
+## GPUXidError
+
+**Means:** the NVIDIA driver reported a new XID error on a GPU in the last 15
+minutes. XIDs range from an application fault (13, 31, 43) to a card that fell off
+the bus (79) or a memory fault (48, 63, 64, 94, 95).
+
+**Check:**
+```bash
+sudo dmesg -T | grep -i xid | tail -20    # the code, the GPU (PCI address) and the process
+nvidia-smi                                 # a card missing or showing ERR! is serious
+docker ps --filter health=unhealthy
+```
+
+**Causes and fix:** 13/31/43 are usually the application (a crashed vLLM or
+trainer): read its `docker logs`, re-activate the loadout. 79 (fallen off the bus),
+48 and 94/95 (memory) are hardware or power: stop the GPU work and reboot; check
+[GPUECCDoublebitError](#gpueccdoublebiterror) and [GPURowRemapFailure](#gpurowremapfailure).
+Look the code up in NVIDIA's XID catalog.
+
+**Escalate:** XID 79, 48, 64, 95, or any XID that repeats after a reboot.
+
+## GPUECCDoublebitError
+
+**Means:** a GPU's memory had a double-bit (uncorrectable) ECC error since the driver
+loaded. Data in VRAM was corrupted: results from that card are not to be trusted.
+
+**Check:**
+```bash
+nvidia-smi -q -d ECC -i <gpu>
+nvidia-smi -q -d ROW_REMAPPER -i <gpu>
+sudo dmesg -T | grep -i xid | tail
+```
+
+**Causes and fix:** failing VRAM. Stop the workloads on that card
+(`curl -X POST http://localhost:8800/stop`). A reboot resets the volatile counter and
+applies a pending row remap; if the errors come back, the card is failing. The
+counter only exists with ECC on (`docs/runbooks/dcgm-counters.md`).
+
+**Escalate:** always: hardware fault, plan an RMA. Do not run training on that card
+until it is replaced.
+
+## GPURowRemapFailure
+
+**Means:** the GPU could not replace a faulty VRAM row with a spare (none left, or
+the remap failed). The card cannot repair its memory any more.
+
+**Check:**
+```bash
+nvidia-smi -q -d ROW_REMAPPER -i <gpu>
+nvidia-smi -q -d ECC -i <gpu>
+```
+
+**Causes and fix:** worn or failing VRAM. Stop the workloads on that card and keep
+it out of the loadouts until it is replaced.
+
+**Escalate:** always: replace the card.
+
+## GPUUncorrectableRemappedRows
+
+**Means:** in the last hour the GPU remapped a VRAM row after an uncorrectable
+error. The card has a spare row in place, but the remap only takes effect at the
+next GPU reset.
+
+**Check:**
+```bash
+nvidia-smi -q -d ROW_REMAPPER -i <gpu>    # "Pending: Yes" = a reset is needed
+```
+
+**Causes and fix:** a VRAM fault that the card handled. Reset the GPU or reboot the
+host when its work allows, then check that `Pending` reads `No` and the count does not
+keep rising.
+
+**Escalate:** if it happens again on the same card, or together with
+[GPURowRemapFailure](#gpurowremapfailure).
+
+## NVLinkErrors
+
+**Means:** NVLink CRC/FLIT errors rose in the last 15 minutes: the link between a
+GPU pair is retransmitting. Multi-GPU work (tensor-parallel vLLM, training) slows
+down or fails with NCCL errors.
+
+**Check:**
+```bash
+bash scripts/check-nvlink.sh                 # exit 0 when every link is up
+nvidia-smi nvlink --errorcounters -i <gpu>
+```
+
+**Causes and fix:** a loose or dirty NVLink bridge, heat (check
+[GPUThermalThrottling](#gputhermalthrottling)), or a failing link. Power the host off,
+reseat the bridge, power on and watch the counters. "NVLink Issues" in the
+troubleshooting runbook has the NCCL fallback (`NCCL_P2P_DISABLE=1`).
+
+**Escalate:** if the errors return after reseating the bridge, or a link stays down.
+
+## CPUHighTemperature
+
+**Means:** a CPU sensor (`k10temp` on the Threadripper, `coretemp` on Intel) has
+been above 85 °C for 5 minutes.
+
+**Check:**
+```bash
+sensors                                    # lm-sensors, if installed
+uptime; top -o %CPU -n 1 | head -20
+```
+Monitor → Overview shows CPU load and its history.
+
+**Causes and fix:** sustained CPU load (data preprocessing, a build, a runaway
+container: `docker stats --no-stream`), a CPU fan or pump fault, dust. Stop the heavy
+job; check the cooler.
+
+**Escalate:** if it is hot with low load: cooler or pump failure.
+
+## SystemHighLoad
+
+**Means:** the 5-minute load average has been above the number of CPUs for 5
+minutes. Processes wait for CPU or for disk I/O (I/O wait counts in the load too).
+
+**Check:**
+```bash
+uptime
+top -o %CPU -n 1 | head -20
+docker stats --no-stream
+vmstat 1 5                                 # a high "wa" column = waiting for disk
+```
+
+**Causes and fix:** a container using all cores (tokenising a dataset, a build), a
+backup compressing archives, a process stuck in disk I/O on a full or slow disk
+(see [FilesystemCritical](#filesystemcritical)). Let a planned job finish; stop or
+limit one that is not.
+
+**Escalate:** if the load is high with nothing busy in `top`: processes stuck in
+I/O (state `D`), which points at a disk or mount problem.
+
+## SystemMemoryLow
+
+**Means:** less than 10 % of the host's RAM has been available for 3 minutes. Next
+comes swapping, then the kernel's OOM killer, which picks a process to kill.
+
+**Check:**
+```bash
+free -h
+docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}' | sort -k2 -h
+sudo dmesg -T | grep -i -E 'out of memory|oom' | tail
+```
+
+**Causes and fix:** a training run with many data-loader workers, a model loaded
+into RAM (CPU offload), a leaking container. Stop or restart the container that
+grew (`docker restart <container>`, or Tools → Restart).
+
+**Escalate:** if the OOM killer has already killed loadout-manager, a database or
+Docker itself, or memory grows again after every restart.
+
+## FilesystemCritical
+
+**Means:** an ext4/xfs filesystem has been more than 90 % full for 2 minutes. At 100 %
+databases, Prometheus and Docker stop writing, and backups fail.
+
+**Check:**
+```bash
+df -h
+sudo du -xsh /data/* /var/lib/docker 2>/dev/null | sort -rh | head
+docker system df
+```
+
+**Causes and fix:** models, checkpoints and outputs under `/data`, old Docker images
+and build cache, backup runs under `/data/backups`. "Disk Full" in the troubleshooting
+runbook lists what is safe to remove and how. Remove only what you can download or
+rebuild again.
+
+**Escalate:** if `df` shows space but writes still fail (inodes: `df -i`), or the
+filesystem reports errors in `dmesg`.
+
+## NetworkInterfaceDown
+
+**Means:** a host network interface the rule watches (`eth0` or `eno1`) has been down
+for 2 minutes. The rule's interface names are a guess (see the comment in
+`configs/prometheus/alerts.yml`); check them against the host.
+
+**Check:**
+```bash
+ip -br link
+ip -br addr
+```
+
+**Causes and fix:** an unplugged or faulty cable, a switch port down, or an interface
+that is meant to be unused. If the interface is not meant to be up, the rule's device
+list needs changing, not the host. Otherwise reseat the cable and check the switch.
+
+**Escalate:** if the link stays down with a known-good cable and port: the NIC.
+
+## ServiceDown
+
+**Means:** Prometheus has not been able to scrape an always-on target (`job` label)
+for 1 minute: the container is stopped, crash-looping or not answering on its
+metrics port.
+
+**Check:**
+```bash
+docker ps -a --filter name=<container>
+docker logs --since 1h <container> 2>&1 | tail -50
+bash scripts/healthcheck.sh
+```
+Prometheus `http://localhost:9091/targets` shows the scrape error for the job.
+
+**Causes and fix:** the container stopped or keeps restarting (its log says why), or
+it runs but not on the network or port in `configs/prometheus/prometheus.yml`. Start
+it again with its compose file (`docker compose -f docker/compose.<stack>.yml up -d
+<service>`) or Tools → Restart. For `loadout-manager`, the backup alerts go quiet
+while it is down. "Prometheus Not Scraping Targets" in the troubleshooting runbook
+has more.
+
+**Escalate:** if it will not stay up after a restart and the log shows no cause.
+
+## ProfileServiceDown
+
+**Means:** a GPU service that the active loadout should be running (`service` label,
+profile in `profile`) has not answered a scrape for 10 minutes. That is longer than a
+large model takes to load.
+
+**Check:**
+```bash
+curl -s http://localhost:8800/status | jq '{active_profile, switching, last_error, running_services}'
+docker ps -a --filter name=<service>
+docker logs --since 1h <service> 2>&1 | tail -50
+nvidia-smi
+```
+
+**Causes and fix:** vLLM failed to load the model (out of memory, a missing or wrong
+model directory, a bad flag), or the container exited. The log says which. Fix the
+cause, then re-activate the loadout from the Loadout page or with
+`curl -X POST http://localhost:8800/activate/<profile>`. For out of memory, see
+[GPUVRAMCritical](#gpuvramcritical).
+
+**Escalate:** if the same profile fails again after a clean activate with the
+model files in place.
+
+## HighScrapeFail
+
+**Means:** Prometheus has been rejecting more than 0.1 scraped samples per second for
+5 minutes (sample or body size limit, out-of-order, out-of-bounds or duplicate
+timestamps). Some metrics are missing, so other alerts can miss.
+
+**Check:**
+```bash
+docker logs --since 1h prometheus 2>&1 | grep -iE 'sample|out of order|out of bounds|duplicate' | tail
+```
+Prometheus `http://localhost:9091/targets` shows which target has the error.
+
+**Causes and fix:** an exporter that sends the same series twice or with timestamps
+in the past (often after a clock jump: check `timedatectl`), or a target that grew
+past a scrape limit. Restart the exporter named in the log; fix the host clock.
+
+**Escalate:** if it continues after restarting the exporter.
+
+## vLLMHighLatency
+
+**Means:** for 5 minutes the 95th percentile of the time requests waited in a vLLM
+queue has been above 10 s. The server has more requests than it can run at once.
+Long generations alone do not fire it.
+
+**Check:**
+```bash
+docker logs --since 15m <vllm-container> 2>&1 | grep -iE 'running|waiting|preempt' | tail
+nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv
+```
+
+**Causes and fix:** many concurrent clients (agents, a batch job, n8n workflows), very
+long prompts, or a KV cache too small (see [vLLMKVCacheHigh](#vllmkvcachehigh)). Slow
+down or spread the clients, or use a loadout with more GPUs for the model.
+
+**Escalate:** if it fires with a single client: the server is not performing as it
+should; compare with the model's usual throughput.
+
+## vLLMKVCacheHigh
+
+**Means:** a vLLM server's KV cache has been more than 95 % used for 10 minutes. New
+requests wait, running ones may be preempted and recomputed.
+
+**Check:**
+```bash
+docker logs --since 15m <vllm-container> 2>&1 | grep -iE 'preempt|kv cache|waiting' | tail
+```
+
+**Causes and fix:** many long-context requests at once. Reduce concurrent long
+requests, lower `--max-model-len` or give vLLM more memory or GPUs for this model in
+`docker/compose.inference.yml`, then re-activate the loadout. See
+[vLLMHighLatency](#vllmhighlatency).
+
+**Escalate:** not normally: this is capacity, not a fault.
+
+## GPUPressure
+
+**Means:** a GPU has averaged more than 95 % utilization for 30 minutes. Severity
+`info`: during training or a batch run this is what should happen.
+
+**Check:** Dashboard → GPU status row, and whether a training run or batch job is
+meant to be running.
+
+**Causes and fix:** none if the work is planned. If nothing should be running, find
+the process with `nvidia-smi --query-compute-apps=pid,used_memory,name --format=csv`
+and stop it.
+
+**Escalate:** no.
+
+## LoadoutServiceDegraded
+
+**Means:** a service is running but cannot do its job, as loadout-manager sees it:
+whisper's model did not load, a vLLM server does not list its model on `/v1/models`,
+or piper returns no audio. The `service` label is the container.
+
+**Check:**
+```bash
+docker logs --since 1h <service> 2>&1 | grep -iE 'error|cuda|memory' | tail
+curl -s http://localhost:8800/status | jq '.running_services'
+```
+Dashboard → Service health shows the service's status detail.
+
+**Causes and fix:** a model that failed to load (wrong name, missing files, out of
+GPU memory), a crash loop, or a hung server. The troubleshooting runbook has a
+section for each: "Speech-to-text fails or whisper shows degraded" and "A vLLM
+service or piper shows degraded". A restart (`docker restart <service>`) clears a
+hang; a load failure needs its cause fixed first.
+
+**Escalate:** if the model loads and works by hand but the service still reports
+degraded.
+
+## BackupLastRunFailed
+
+**Means:** the last finished backup run failed or stopped before the end.
+
+**Check:**
+```bash
+journalctl -u ai-workstation-backup -n 50 --no-pager
+curl -s http://localhost:8800/metrics | grep '^loadout_backup'
+sudo ls -lt /data/backups | head          # the run's MANIFEST.txt lists what failed
+```
+Settings → Backups shows the same verdict.
+
+**Causes and fix:** a container or volume that could not be archived, too little
+free space ([FilesystemCritical](#filesystemcritical)), Docker not reachable. Fix
+the cause named under `## FAILED` in the run's `MANIFEST.txt`, then start a run:
+`sudo systemctl start ai-workstation-backup.service`. "Backup alerts" in the
+troubleshooting runbook has more.
+
+**Escalate:** if two runs in a row fail for a reason you cannot fix.
+
+## BackupOverdue
+
+**Means:** no backup run has succeeded for more than 26 hours, or none of the runs on
+disk ever succeeded.
+
+**Check:**
+```bash
+systemctl list-timers ai-workstation-backup.timer --no-pager   # no line: stopped or not installed
+journalctl -u ai-workstation-backup -n 50 --no-pager
+```
+
+**Causes and fix:** the timer was stopped (e.g. after maintenance): start it with
+`sudo systemctl start ai-workstation-backup.timer`; not installed:
+`sudo bash scripts/install-backup-timer.sh`. Runs that keep failing: see
+[BackupLastRunFailed](#backuplastrunfailed).
+
+**Escalate:** if the timer runs and the runs still do not succeed after the fixes
+above.
+
+## BackupNoData
+
+**Means:** loadout-manager found no finished backup run under `/data/backups`, or it
+is up but exports no backup metrics at all, so nothing shows that the data is backed
+up.
+
+**Check:**
+```bash
+curl -s http://localhost:8800/metrics | grep '^loadout_backup'
+systemctl list-timers ai-workstation-backup.timer --no-pager
+docker logs --since 1h loadout-manager 2>&1 | grep -i backup | tail
+```
+
+**Causes and fix:** backups never ran (install the timer:
+`sudo bash scripts/install-backup-timer.sh`), `/data/backups` is not mounted into
+loadout-manager or not readable, or loadout-manager is an older build without the
+backup metrics: recreate it with `docker compose -f docker/compose.loadout.yml up -d`.
+
+**Escalate:** if runs exist under `/data/backups` and loadout-manager still reports
+none.

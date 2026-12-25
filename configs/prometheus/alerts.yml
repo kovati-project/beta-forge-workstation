@@ -11,6 +11,11 @@
 # commented out are called out per rule. DCGM reports framebuffer in MiB.
 # vLLM metric names are colon-named (vllm:...) and histograms need
 # rate(..._bucket[...]) + `le` for histogram_quantile.
+#
+# Every rule's annotations.runbook_url links to its section of
+# docs/runbooks/alerts.md on GitHub (main); the anchor is the alert name in lower
+# case, as GitHub makes it from the heading. A new rule needs a section there and
+# the link here (loadout-manager/tests/test_alert_runbooks.py).
 
 groups:
   - name: gpu_alerts
@@ -26,6 +31,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} high temperature"
           description: "GPU {{ $labels.gpu }} temperature {{ $value }}°C exceeds 83°C threshold for 2 minutes"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuhightemperature"
 
       # GPU Critical Temperature
       - alert: GPUCriticalTemperature
@@ -37,6 +43,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} CRITICAL temperature"
           description: "GPU {{ $labels.gpu }} temperature {{ $value }}°C — throttling or shutdown imminent"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpucriticaltemperature"
 
       # VRAM Critical (< 1 GiB free). DCGM_FI_DEV_FB_FREE is in MiB.
       - alert: GPUVRAMCritical
@@ -48,6 +55,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} VRAM nearly full"
           description: "GPU {{ $labels.gpu }} has only {{ $value | printf \"%.0f\" }} MiB free VRAM"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuvramcritical"
 
       # No plain "VRAM low" warning: vLLM preallocates --gpu-memory-utilization
       # (0.84-0.92) of each GPU at start, so FB_FREE sits near 1.9 GiB for as
@@ -81,6 +89,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} thermally throttled"
           description: "GPU {{ $labels.gpu }} has been clock-throttled by temperature for 5 minutes"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gputhermalthrottling"
       # DCGM_FI_DEV_POWER_VIOLATION is deliberately NOT a candidate: power
       # capping at full load is normal for this card (see above).
 
@@ -102,6 +111,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} reported an XID error"
           description: "GPU {{ $labels.gpu }} reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuxiderror"
 
       # GPU ECC Double-Bit Errors (hardware fault)
       # DCGM_FI_DEV_ECC_DBE_VOL_TOTAL is enabled in configs/dcgm/counters.csv
@@ -118,6 +128,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} ECC double-bit error detected"
           description: "GPU {{ $labels.gpu }} has {{ $value }} double-bit ECC errors — HARDWARE FAULT. Stop workloads immediately."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpueccdoublebiterror"
 
       # Row remapping (#402): the card replaces a failing VRAM row with a spare.
       # ROW_REMAP_FAILURE is non-zero when that could not be done (no spare row
@@ -135,6 +146,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} VRAM row remapping failed"
           description: "GPU {{ $labels.gpu }} could not remap a faulty memory row — HARDWARE FAULT. Stop workloads and plan to replace the card."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpurowremapfailure"
 
       - alert: GPUUncorrectableRemappedRows
         expr: increase(DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS[1h]) > 0
@@ -145,6 +157,7 @@ groups:
         annotations:
           summary: "GPU {{ $labels.gpu }} remapped a VRAM row after an uncorrectable error"
           description: "GPU {{ $labels.gpu }} remapped a faulty memory row in the last hour. Reset the GPU (or reboot) to apply it; see `nvidia-smi -q -d ROW_REMAPPER`."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuuncorrectableremappedrows"
 
       # NVLink Errors
       # The previous metric name (..._FLIT_ERR_COUNT_TOTAL) does not exist in
@@ -160,6 +173,7 @@ groups:
         annotations:
           summary: "NVLink errors on GPU {{ $labels.gpu }}"
           description: "NVLink CRC/FLIT errors detected — interconnect degradation"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#nvlinkerrors"
 
   - name: system_alerts
     interval: 30s
@@ -184,6 +198,7 @@ groups:
         annotations:
           summary: "CPU temperature high"
           description: "CPU sensor {{ $labels.sensor }} ({{ $labels.chip_name }}) temperature {{ $value }}°C exceeds 85°C for 5 minutes"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#cpuhightemperature"
 
       # System Load Alert (5-minute load above the number of CPUs for 5 min).
       # The CPU count comes from node-exporter (one idle-mode series per CPU), not
@@ -200,6 +215,7 @@ groups:
         annotations:
           summary: "System load very high"
           description: "5-minute load average {{ $value }} exceeds the CPU count"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#systemhighload"
 
       # Available Memory Low (< 10% free)
       - alert: SystemMemoryLow
@@ -211,6 +227,7 @@ groups:
         annotations:
           summary: "System memory low"
           description: "Available memory {{ $value | humanizePercentage }} — consider stopping tasks"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#systemmemorylow"
 
       # Filesystem Critical (> 90% full), including the root filesystem.
       # The previous expression excluded mountpoint="/" despite being described
@@ -227,6 +244,7 @@ groups:
         annotations:
           summary: "Filesystem {{ $labels.device }} nearly full"
           description: "Filesystem {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#filesystemcritical"
 
       # Network Interface Down
       # node-exporter runs in the host network namespace since #290, so these are
@@ -243,6 +261,7 @@ groups:
         annotations:
           summary: "Network interface {{ $labels.device }} down"
           description: "Interface {{ $labels.device }} is not operational"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
 
   - name: service_alerts
     interval: 30s
@@ -262,6 +281,7 @@ groups:
         annotations:
           summary: "Service {{ $labels.job }} unavailable"
           description: "Service {{ $labels.job }} ({{ $labels.instance }}) is not responding to scrape"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#servicedown"
 
       # Profile Service Down -- a profile-gated service the active loadout
       # profile should be running cannot be scraped.
@@ -292,6 +312,7 @@ groups:
         annotations:
           summary: "Profile service {{ $labels.service }} unavailable"
           description: "{{ $labels.service }} should be running for loadout profile {{ $labels.profile }} but has not answered a scrape for 10 minutes"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#profileservicedown"
 
       # DISABLED -- Prometheus Storage Warning (> 80% used)
       # This used node_filesystem_*{mountpoint="/prometheus"}, but /prometheus is
@@ -335,6 +356,7 @@ groups:
         annotations:
           summary: "Prometheus scrape failures"
           description: "Prometheus is rejecting scraped samples at {{ $value | printf \"%.2f\" }} per second"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#highscrapefail"
 
   - name: inference_alerts
     interval: 30s
@@ -365,6 +387,7 @@ groups:
         annotations:
           summary: "vLLM requests queueing"
           description: "vLLM p95 queue time {{ $value | humanizeDuration }} on {{ $labels.job }} ({{ $labels.instance }}, model {{ $labels.model_name }}): the server is saturated"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#vllmhighlatency"
 
       # vLLM KV cache nearly full (replaces the old free-VRAM warning, FR-18).
       # vLLM v0.23 exposes vllm:kv_cache_usage_perc (0-1); older releases name
@@ -382,6 +405,7 @@ groups:
         annotations:
           summary: "vLLM KV cache nearly full"
           description: "vLLM KV cache {{ $value | humanizePercentage }} used on {{ $labels.job }} ({{ $labels.instance }}, model {{ $labels.model_name }}) for 10 minutes"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#vllmkvcachehigh"
 
   - name: training_alerts
     interval: 30s
@@ -420,6 +444,7 @@ groups:
         annotations:
           summary: "GPU sustained high utilization"
           description: "GPU {{ $labels.gpu }} sustained > 95% average utilization for 30+ min (normal for training)"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpupressure"
 
   # A service that is up but cannot do its job, as loadout-manager sees it (#403).
   - name: loadout_service_health
@@ -439,6 +464,7 @@ groups:
         annotations:
           summary: "{{ $labels.service }} is up but not working"
           description: "{{ $labels.service }} has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs {{ $labels.service }}."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#loadoutservicedegraded"
 
   # The nightly backup (#578). loadout-manager reads the manifests of the runs under
   # /data/backups (api/backup.py health()) and exports the verdict on /metrics. A run
@@ -456,6 +482,7 @@ groups:
         annotations:
           summary: "Last backup failed"
           description: "The last finished backup run failed or died before the end. See its MANIFEST.txt under /data/backups and `journalctl -u ai-workstation-backup`."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backuplastrunfailed"
 
       # 93600 s = 26 h: a nightly run plus slack. Runs with no successful one among
       # them have no age series, so they are matched separately.
@@ -470,6 +497,7 @@ groups:
         annotations:
           summary: "No successful backup for more than 26 hours"
           description: "No backup run has succeeded in the last 26 hours. Check the timer (`systemctl list-timers ai-workstation-backup.timer`) and `journalctl -u ai-workstation-backup`."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupoverdue"
 
       # No finished run to read (never ran, wrong BACKUP_ROOT, unreadable), or a
       # scraped loadout-manager with no such series at all (an older build still
@@ -486,3 +514,4 @@ groups:
         annotations:
           summary: "No backup data to read"
           description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupnodata"

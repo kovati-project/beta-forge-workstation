@@ -52,6 +52,11 @@ What is sent: warning and critical alerts (`ALERT_NOTIFY_MIN_SEVERITY`, default
 `alertmanager.yml` (`repeat_interval` 1 h critical GPU, 2 h other critical, 30 min
 other training alerts, 4 h default).
 
+Each firing alert in the ntfy, Discord and email text is followed by a
+`runbook:` line: the rule's `runbook_url` annotation, a link to its section of
+[alerts.md](alerts.md) (what it means, what to check, the fix). The JSON format
+passes every annotation on unchanged, `runbook_url` included.
+
 ## Configure
 
 Put settings in `docker/.env` (never committed; `docker/.env.example` lists every
