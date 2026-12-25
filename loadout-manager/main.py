@@ -1105,7 +1105,11 @@ def _supersede_pending_error() -> None:
     now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
     for text in _pending_said:
         now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
-    if now != said and _env_write_pending_state() is None:
+    if now == said or _env_write_pending_state() is not None:
+        return
+    # /status runs this in a worker thread: a switch or stop may have set a new
+    # value while docker/.env was read, and that one stays.
+    if state["last_error"] is said:
         state["last_error"] = now
 
 
