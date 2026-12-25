@@ -65,6 +65,9 @@ fi
 # docker/.env, its copies and the rendered configs hold the generated secrets by design
 # (all gitignored, see .gitignore), so they are left out; source code, docs and tests
 # too. A finding names the file, line and key, never the value.
+# The check goes by NAME only (NAME=value, NAME: value, ${NAME:-value}). It does not find
+# a secret under another name, in a URL (user:pass@host, ?token=), after a space
+# (--requirepass x, --password x), in SQL (PASSWORD '...') or in source code.
 scan_hardcoded_secrets() {
     local dirs=() dir
     for dir in docker configs; do
@@ -77,9 +80,9 @@ scan_hardcoded_secrets() {
         \( -name .env.example -o ! \( -name .env -o -name '.env.*' \) \) \
         ! -name '*.bak' ! -name '*.bak[-.]*' ! -name '*.swp' ! -name '*.swo' \
         ! -path configs/postgres/init.sql ! -path 'configs/postgres/.init.sql.*' \
-        ! -path configs/searxng/settings.yml \
+        ! -path configs/searxng/settings.yml ! -path 'configs/searxng/settings.yml.tmp.*' \
         ! -name '*.py' ! -name '*.js' ! -name '*.mjs' ! -name '*.cjs' \
-        ! -name '*.md' ! -name '*.txt' ! -name '*.in' \
+        ! -name '*.md' ! -name '*.txt' ! -name 'requirements*.in' \
         -print0 | LC_ALL=C sort -z | LC_ALL=C xargs -0 -r awk -v sq="'" '
         # A value that is no secret: nothing, a placeholder or a switch.
         function harmless(v) {
@@ -88,39 +91,58 @@ scan_hardcoded_secrets() {
                 || v ~ /^(replace|change[-_]this|your[-_])/ \
                 || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/
         }
+        # Whether a key of this name holds a secret.
+        function secret_name(n) {
+            n = tolower(n)
+            if (n ~ /(password|passwd|secret|token|credentials|rediscli_auth)$/) return 1
+            if (n ~ /(daemon|server|encryption|secret[_-]?access)[_-]?key$/) return 1
+            if (n ~ /(^|[_.-])(salt|pass|pwd)$/) return 1
+            # Anywhere in the name (INNER_API_KEY_FOR_PLUGIN), unless it only says where to look.
+            return n ~ /(api|secret)[_-]?key/ && n !~ /[_.-](file|path|header|name|url|env)$/
+        }
         {
             line = $0
             sub(/\r$/, "", line)
             comment = line ~ /^[ \t]*(#|\/\/)/
-            low = tolower(line)
+            rest = line
             done = 0
-            # A NAME ending in one of these words, then = or :
-            while (match(low, "(password|passwd|secret|secret_?key|api_?keys?|token)[\"" sq "]?[ \t]*[=:][ \t]*")) {
-                head = substr(line, 1, done + RSTART - 1)
-                sep = substr(line, done + RSTART, RLENGTH)
-                v = substr(line, done + RSTART + RLENGTH)
+            # Every NAME followed by = or :
+            while (match(rest, "[A-Za-z0-9_.-]+[\"" sq "]?[ \t]*[=:][ \t]*")) {
+                before = substr(line, 1, done + RSTART - 1)
+                pair = substr(rest, RSTART, RLENGTH)
                 done += RSTART + RLENGTH - 1
-                low = substr(low, RSTART + RLENGTH)
+                rest = substr(rest, RSTART + RLENGTH)
+                v = rest
 
-                name = head
-                sub(/.*[^A-Za-z0-9_.-]/, "", name)
-                before = substr(head, 1, length(head) - length(name))
-                word = sep
-                sub(/[^A-Za-z_].*/, "", word)
-                # "$TOKEN" = x compares a variable; prose in a comment has colons.
-                if (before ~ /\$$/) continue
-                if (comment && sep !~ /=/) continue
+                name = pair
+                sub("[\"" sq "]?[ \t]*[=:][ \t]*$", "", name)
+                sep = substr(pair, length(name) + 1)
+                sub(/^[-.]+/, "", name)
+                if (name !~ /^[A-Za-z_][A-Za-z0-9_.-]*$/ || !secret_name(name)) continue
+                # Only where a key can stand, so that part of a value (a URL, say) is never
+                # taken for a name and printed. "$TOKEN" = x compares a variable.
+                if (before != "" && before !~ ("[ \t\"" sq "{,;#(\\[]$") && before !~ /\$\{$/ \
+                    && before !~ /(^|[ \t])(Environment|--env|-e)=$/) continue
                 if (before ~ /\$\{$/) {
                     # ${NAME:-default}: only the default is written here.
                     if (sep !~ /:$/ || v !~ /^-/) continue
                     v = substr(v, 2)
                 }
+                sub(/^\[[ \t]*/, "", v)
                 sub("^[\"" sq "]", "", v)
                 while (v ~ /^\$\{[A-Za-z0-9_]+:?-/) sub(/^\$\{[A-Za-z0-9_]+:?-/, "", v)
-                if (v ~ /^\$/) continue
+                if (v ~ /^\$/ || v ~ /^\{(\{|\})/) continue # a reference, {} or {{ template }}
+                tail = v
                 sub("[ \t\"" sq ",}\\]].*", "", v)
                 if (harmless(v)) continue
-                print FILENAME ":" FNR " " name word
+                # In a comment, "# NAME: value" alone is a commented-out key; a colon with
+                # more words around it is prose.
+                if (comment && sep !~ /=/) {
+                    tail = substr(tail, length(v) + 1)
+                    if (before !~ ("^[ \t]*(#|//)[ \t]*(-[ \t]+)?[\"" sq "]?$") \
+                        || tail !~ ("^[\"" sq "]?,?[ \t]*(#.*)?$")) continue
+                }
+                print FILENAME ":" FNR " " name
                 break
             }
         }'
