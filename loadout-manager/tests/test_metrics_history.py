@@ -7,8 +7,8 @@ Monitor history endpoints (#198):
 Prometheus is replaced by an httpx.MockTransport behind api.metrics_history's
 AsyncClient; nothing leaves the process. This proves the request we send (only
 allow-listed queries, a bounded step per range), how the answer is reshaped, and
-that every failure comes back as {"available": false, "reason": ...} instead of
-data that was not measured. It can NOT prove that a live Prometheus accepts
+that every failure comes back as a 503 whose detail.message says why (#289)
+instead of data that was not measured. It can NOT prove that a live Prometheus accepts
 these PromQL expressions or that dcgm-exporter / node-exporter label their series
 the way the fake does (`gpu`, `mountpoint`); see the PR's host checks.
 """
