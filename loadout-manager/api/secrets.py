@@ -182,7 +182,9 @@ def _blank_url_credentials(m: re.Match) -> str:
     percent-encoded may hold `/` or `@`. Only `://host:8080/...@...`, with no
     `@` before the `/`, is read as a port and a path. A user name without a
     password (`://token@`, `://token:@`) is blanked too, as it is often the key;
-    not after ssh, where it is a login (`ssh://git@host`)."""
+    not after ssh, where it is a login (`ssh://git@host`). A user name that holds
+    an `@` itself (`://bob@corp.com:password@`) is blanked with the password: it
+    cannot be told from a token and a host."""
     parts = m.group().split("://")
     for i in range(1, len(parts)):
         authority = _AUTHORITY.match(parts[i]).group()
@@ -192,15 +194,22 @@ def _blank_url_credentials(m: re.Match) -> str:
         colon = authority.find(":", 0, at)
         # `token:@`, unless a later `@` says the password starts with one
         no_password = colon < 0 or (colon == at - 1 and "@" not in parts[i][at + 1:])
-        if at > 0 and no_password and scheme.lower() != "ssh":
+        user, sep, rest = parts[i].partition(":")
+        end = rest.rfind("@")
+        # where the host starts if `user` holds an `@`: after its last one
+        host = user.rfind("@") + 1
+        password = (bool(sep) and end > 0 and "/" not in user
+                    and not _IPV6_HOST.match(parts[i], host))
+        if host:
+            # then the `:` starts a password only inside the authority (else it
+            # is in a path, query or text), and only if no port follows it
+            password = (password and len(user) < len(authority)
+                        and not authority[len(user) + 1:].isdigit())
+        if at > 0 and no_password and scheme.lower() != "ssh" and not (host and password):
             parts[i] = f"***{parts[i][at:]}"
             continue
-        user, colon, rest = parts[i].partition(":")
-        at = rest.rfind("@")
-        if not colon or at <= 0 or "/" in user or "@" in user or _IPV6_HOST.match(parts[i]):
-            continue
-        if "@" in rest.partition("/")[0] or not _PORT_AND_PATH.match(rest):
-            parts[i] = f"{user}:***{rest[at:]}"
+        if password and ("@" in rest.partition("/")[0] or not _PORT_AND_PATH.match(rest)):
+            parts[i] = f"***{rest[end:]}" if host else f"{user}:***{rest[end:]}"
     return "://".join(parts)
 
 
