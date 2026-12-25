@@ -4,7 +4,6 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
@@ -96,7 +95,7 @@ echo ""
 echo "=== Deploy complete ==="
 echo ""
 echo "Services deployed (${READY}/${#SERVICES[@]}):"
-echo "  n8n              → http://${WORKSTATION_HOST}:5678"
+echo "  n8n              → https://ai.local/n8n/ (port 5678 is loopback only)"
 service_disabled mcp-filesystem || echo "  MCP filesystem   → mcp-filesystem:3100/mcp (Docker network only, bearer token)"
 service_disabled mcp-fetch      || echo "  MCP fetch        → mcp-fetch:3103/mcp (Docker network only, bearer token)"
 service_disabled mcp-browser    || echo "  MCP browser      → mcp-browser:3101/mcp (Docker network only, bearer token)"
@@ -104,7 +103,7 @@ service_disabled mcp-browser    || echo "  MCP browser      → mcp-browser:3101
 [[ " ${SERVICES[*]} " == *" mcp-code-exec "* ]] && echo "  MCP code-exec    → mcp-code-exec:3102/mcp (Docker network only, bearer token)"
 echo ""
 echo "Next steps:"
-echo "  1. Visit http://${WORKSTATION_HOST}:5678 and create owner account"
+echo "  1. Visit https://ai.local/n8n/ and create the owner account at once"
 echo "  2. Configure the LLM: Credentials → OpenAI, base URL http://loadout-manager:8801/v1 (model kovati-chat, docs/runbooks/stable-llm-endpoint.md)"
 echo "  3. Add MCP server connections in n8n credentials"
 echo "  4. Build first workflow: Health Monitor (check Loadout Manager every 5 min)"

@@ -3,7 +3,6 @@
 # Validate Phase 08: Agentic Workflows & MCP
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
-source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -103,7 +102,7 @@ check "n8n files directory exists" "[[ -d /data/n8n-files ]]"
 
 # Manual checks
 echo ""
-warn "n8n owner account created (visit http://${WORKSTATION_HOST}:5678)"
+warn "n8n owner account created (visit https://ai.local/n8n/)"
 warn "n8n LLM credential configured (OpenAI, http://loadout-manager:8801/v1, model kovati-chat)"
 warn "Can create and save n8n workflows"
 warn "MCP tool calls work (docs/validation/TASK-101-mcp-filesystem.md, re-run section)"
