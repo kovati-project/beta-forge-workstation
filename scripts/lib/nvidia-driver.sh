@@ -55,14 +55,15 @@ nvidia_detect_installed() {
     # (a failed DKMS build leaves iF / iU) still counts. Not "n" (not installed)
     # or "c" (only config files left).
     # Exit 1 means a pattern matched nothing. Its messages are kept for the error
-    # below; they do not look like a status line to awk.
+    # below. A two-line warning's continuation (" missing 'Description' field")
+    # passes for a status line, so awk also requires a package name it asked for.
     listing=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' 'nvidia-*' 'linux-modules-nvidia-*' 2>&1) || rc=$?
     if [ "$rc" -gt 1 ]; then
         log_error "dpkg-query failed (exit $rc): cannot tell which NVIDIA driver is installed. Nothing was changed."
         tail -n 5 <<< "$listing" | sed 's/^/    /' >&2
         return 1
     fi
-    listing=$(awk '$1 ~ /^.[iUFHWt]/ {print $2, $3}' <<< "$listing")
+    listing=$(awk '$1 ~ /^.[iUFHWt]/ && $2 ~ /^(nvidia|linux-modules-nvidia)-/ {print $2, $3}' <<< "$listing")
     installed=$(awk '{print $1}' <<< "$listing")
     for tier in \
         '^nvidia-(driver-[0-9]+(-server)?(-open)?|open(-[0-9]+)?)$' \

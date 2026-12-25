@@ -459,7 +459,10 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
 
     api_key: omitted = keep, "" = clear. A key belongs to the endpoint it was
     saved for, so changing the provider, base_url, region or Bedrock auth drops
-    it unless the same update brings a new one."""
+    it unless the same update brings a new one.
+
+    base_url: the mask a reader was shown, sent back for the same provider,
+    means "unchanged" (see _is_shown_mask)."""
     if not isinstance(update, dict):
         raise ValueError("the body must be a JSON object")
     provider = update.get("provider", base.get("provider", "openai"))
@@ -476,10 +479,12 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
     cfg["provider"] = provider
 
     if "base_url" in update:
-        if provider == "anthropic":
-            cfg["base_url"] = normalize_anthropic_url(update["base_url"])
-        else:
-            cfg["base_url"] = normalize_base_url(update["base_url"])
+        url = update["base_url"]
+        # The settings form always sends the URL it shows: the mask of the saved
+        # one keeps the saved one, and with it the key.
+        if not (provider == base.get("provider") and _is_shown_mask(url, base.get("base_url"))):
+            normalize = normalize_anthropic_url if provider == "anthropic" else normalize_base_url
+            cfg["base_url"] = normalize(url)
         check_target(cfg["base_url"])               # blocking DNS; callers are threads
     if "region" in update:
         cfg["region"] = providers.validate_region(update["region"])
@@ -599,6 +604,35 @@ def _mask_url(url: str) -> str:
                        "***" if parts.query else "", "***" if parts.fragment else ""))
 
 
+def _is_shown_mask(url: Any, stored: Optional[str]) -> bool:
+    """Is `url` what a reader is shown for `stored`, a saved URL that could not be
+    typed in again (it has userinfo, a query or a fragment)? Any other unchanged
+    URL is validated like a new one; so is a mask with anything else edited."""
+    if not stored:
+        return False
+    has_refused_part = "@" in urlsplit(stored).netloc or "?" in stored or "#" in stored
+    return has_refused_part and url == _mask_url(stored)
+
+
+class _MaskLoggedURL(logging.Filter):
+    """httpx logs each request with its full URL at INFO, and this container's
+    log can be read in the UI. A URL saved before credentials were refused would
+    put them there. Only such URLs are changed: userinfo, a fragment, or a query
+    with a "/" in it, which is a saved query with the request path appended to it
+    (queries built from parameters have "/" percent-encoded)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _mask_url(str(a)) if isinstance(a, httpx.URL)
+                and (a.userinfo or a.fragment or b"/" in a.query) else a
+                for a in record.args)
+        return True
+
+
+logging.getLogger("httpx").addFilter(_MaskLoggedURL())
+
+
 def public_config(cfg: Dict) -> Dict:
     """For the UI and any caller who may read: never the key, and no credential
     that is part of the URL."""
@@ -683,17 +717,18 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if provider == "bedrock":
         raise AssistantUnavailable("Bedrock has no model list here; enter a model or "
                                    "inference profile ID")
+    shown = _mask_url(cfg["base_url"])              # errors reach the client
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.get(f"{cfg['base_url']}/models", headers=_headers(cfg))
     except httpx.HTTPError as e:
-        raise AssistantUnavailable(f"{cfg['base_url']} unreachable: {type(e).__name__}: {e}")
+        raise AssistantUnavailable(f"{shown} unreachable: {type(e).__name__}: {e}")
     if r.status_code != 200:
-        raise AssistantUnavailable(f"{cfg['base_url']}/models returned HTTP {r.status_code}")
+        raise AssistantUnavailable(f"{shown}/models returned HTTP {r.status_code}")
     try:
         return [m["id"] for m in r.json().get("data", []) if m.get("id")]
     except Exception:
-        raise AssistantUnavailable(f"{cfg['base_url']}/models returned an unexpected body")
+        raise AssistantUnavailable(f"{shown}/models returned an unexpected body")
 
 
 async def probe(cfg: Dict) -> List[str]:
@@ -742,7 +777,8 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
             r = await c.post(f"{cfg['base_url']}/chat/completions",
                              headers=_headers(cfg), json=body)
     except httpx.HTTPError as e:
-        raise AssistantUnavailable(f"{cfg['base_url']} unreachable: {type(e).__name__}: {e}")
+        raise AssistantUnavailable(f"{_mask_url(cfg['base_url'])} unreachable: "
+                                   f"{type(e).__name__}: {e}")
     if r.status_code != 200:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
                                    f"{r.text[:300]}")
@@ -899,7 +935,7 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                              "profile ID in the assistant settings.")
         models = await list_models(cfg)
         if not models:
-            raise AssistantUnavailable(f"{describe_endpoint(cfg)} serves no models")
+            raise AssistantUnavailable(f"{_mask_url(describe_endpoint(cfg))} serves no models")
         cfg = {**cfg, "model": models[0]}
 
     convo = [{"role": "system",
