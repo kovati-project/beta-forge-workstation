@@ -35,6 +35,7 @@ source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
+source "$REPO_ROOT/scripts/lib/boot-services.sh"       # caddy_disabled; update.sh mirrors this script
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -289,8 +290,7 @@ done
 # manager, just started), so it starts here. Only once phase 13 has deployed the
 # Caddyfile, unless CADDY_ENABLED=false; a failure here is reported, not fatal.
 CADDYFILE="${CADDYFILE:-/data/caddy/Caddyfile}"
-CADDY_ENABLED_SETTING="$(sed -n 's/^CADDY_ENABLED=//p' "$BASE/.env" 2>/dev/null | tail -n 1 | tr -d '\r"'"'"' ' | tr '[:upper:]' '[:lower:]')"
-if [ "$CADDY_ENABLED_SETTING" = "false" ]; then
+if caddy_disabled; then
     log_step "Caddy is disabled (CADDY_ENABLED=false); not starting it."
 elif [ ! -f "$BASE/compose.caddy.yml" ]; then
     log_step "No compose.caddy.yml; not starting Caddy."
@@ -311,9 +311,10 @@ loadout_load_api_key
 GPU_NOTE=""
 STATE_READ=1
 loadout_read_state || STATE_READ=0
-# A loadout that update-system.sh stopped for a driver update (#406). It is used
-# once, and only when nothing was chosen since; it stays until the manager has
-# accepted the activation, so a failed one is retried by the next start.
+# A loadout that update-system.sh stopped for a driver update (#406). Used only when
+# nothing was chosen or stopped since. The record stays until the switch has
+# succeeded: a refused or failed one is reported and tried once more by the next
+# start (one attempt per start), until a loadout is activated or stopped.
 RESUME_PROFILE=""
 [ "$STATE_READ" = 1 ] && RESUME_PROFILE=$(loadout_resume_profile)
 if [ -n "$RESUME_PROFILE" ]; then
@@ -350,9 +351,24 @@ else
         # manager bring the whole profile up.
         log_step "Activating persisted loadout '$LOADOUT_ACTIVE_PROFILE' (source: $LOADOUT_SOURCE)..."
         if loadout_activate "$LOADOUT_ACTIVE_PROFILE"; then
-            [ -z "$RESUME_PROFILE" ] || rm -f "$(loadout_resume_file)"
             GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' activating (models keep loading in the background)"
-            sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+            if [ -z "$RESUME_PROFILE" ]; then
+                sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+            else
+                # /activate only accepts the switch: wait for its outcome before
+                # the record is dropped.
+                switch_rc=0
+                loadout_wait_switched "$RESUME_PROFILE" || switch_rc=$?
+                case "$switch_rc" in
+                    0) rm -f "$(loadout_resume_file)" ;;
+                    1) log_error "Resuming '$RESUME_PROFILE' FAILED; GPUs not restored. The next start tries once more unless you activate or stop a loadout first."
+                       log_error "  Retry now: curl -X POST $LOADOUT_API/activate/$RESUME_PROFILE"
+                       GPU_NOTE="activating '$RESUME_PROFILE' FAILED"
+                       START_FAILED=1 ;;
+                    *) log_step "The switch to '$RESUME_PROFILE' has not finished; check $LOADOUT_API/status. The record is kept."
+                       GPU_NOTE="loadout '$RESUME_PROFILE' still switching" ;;
+                esac
+            fi
         else
             log_error "Failed to activate '$LOADOUT_ACTIVE_PROFILE'; GPUs left idle"
             GPU_NOTE="activating '$LOADOUT_ACTIVE_PROFILE' FAILED"

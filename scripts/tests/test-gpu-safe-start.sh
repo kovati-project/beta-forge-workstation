@@ -219,6 +219,14 @@ if [ "$method" = POST ]; then
 fi
 case "$url" in
   */status)
+    # after an accepted POST /activate/<p> the switch has succeeded, unless
+    # STUB_AFTER_ACTIVATE_JSON says otherwise
+    activated=$(sed -n 's#.*/activate/##p' "$STUB_CURL_LOG" | tail -n1)
+    if [ -n "$activated" ] && [ "${STUB_ACTIVATE_CODE:-200}" = 200 ]; then
+      if [ -n "${STUB_AFTER_ACTIVATE_JSON:-}" ]; then echo "$STUB_AFTER_ACTIVATE_JSON"
+      else echo "{\"active_profile\":\"$activated\",\"switching\":false,\"last_error\":null}"; fi
+      exit 0
+    fi
     [ -n "${STUB_STATUS_FAIL:-}" ] && exit 22
     echo "${STUB_STATUS_JSON:-{\}}" ;;
   */activate/*)
@@ -324,7 +332,7 @@ NONE='{"active_profile":null,"switching":false,"running_services":[],"gpus":[]}'
 
 # ── update.sh ─────────────────────────────────────────────────────────────────
 echo "update.sh"
-run update.sh STUB_CHANGED="$ALL_COMPOSE" STUB_CONTAINERS="$EXISTING" STUB_RUNNING="vllm-4gpu vllm-embed" \
+run update.sh STUB_CHANGED="$ALL_COMPOSE" STUB_CONTAINERS="$EXISTING" STUB_RUNNING="vllm-4gpu vllm-embed rembg" \
     STUB_STATUS_JSON="$ACTIVE_4GPU"
 check "exits 0 when every stack applies"                   rc_is 0
 check "no GPU service is ever named on up"                 bash -c '! gpu_up_issued'
@@ -411,6 +419,62 @@ check "db: ...with the command"                            out_has 'sudo bash sc
 run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE" \
     SYSTEMD_UNIT_FILE="$REAL_ROOT/configs/systemd/ai-workstation.service.in"
 check "db: the current unit is not warned about"           bash -c '! grep -q "removes the database containers" "$0"' "$WORK/out"
+
+# A rerun that has nothing to apply still says it (the run that delivered #406
+# was the previous script).
+run update.sh STUB_NO_PULL=1 STUB_CONTAINERS="piper" SYSTEMD_UNIT_FILE="$WORK/old.service"
+check "db: nothing to do: the old unit is still warned about" bash -c 'grep -q "Nothing to do" "$0" && grep -q "removes the database containers" "$0"' "$WORK/out"
+
+# #406: with the unit's `stop`, Dify's containers are still there (stopped) after
+# a reboot; start-all.sh never starts them, so an update must not either.
+DIFY="dify-db dify-redis dify-api dify-worker dify-init-permissions dify-plugin-db-init"
+dify_upped() { grep -Eq '^compose\.agentic\.yml\|.*dify' < <(positional up); }
+export -f dify_upped
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n mcp-fetch $DIFY" STUB_RUNNING="" \
+    STUB_STATUS_JSON="$NONE" STUB_WANT_HASH=h2
+check "stopped Dify: exits 0"                              rc_is 0
+check "stopped Dify: no Dify service is started"           bash -c '! dify_upped'
+check "stopped Dify: says it is left stopped"              out_has 'left stopped: .*dify-api'
+check "stopped Dify: its images are still pulled"          grep -Eq '^compose\|compose\.agentic\.yml\|pull\|.*dify-api' "$STUB_COMPOSE_LOG"
+check "stopped Dify: its database is still reported"       out_has 'Manual update needed: dify-db'
+check "stopped Dify: what a boot starts is still applied"  up_names '^compose.agentic.yml\|.*n8n'
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n $DIFY" \
+    STUB_RUNNING="n8n dify-db dify-redis dify-api dify-worker" STUB_STATUS_JSON="$NONE"
+for svc in dify-api dify-init-permissions dify-plugin-db-init; do
+    check "running Dify: $svc is applied"                  up_names "^compose.agentic.yml\|.*$svc( |\$)"
+done
+run update.sh STUB_CHANGED="docker/compose.studio.yml" STUB_CONTAINERS="rembg" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
+check "stopped rembg (no boot starts studio): left stopped" bash -c '! positional up | grep -q rembg'
+run update.sh STUB_CHANGED="docker/compose.caddy.yml" STUB_CONTAINERS="caddy caddy-init-permissions" STUB_RUNNING="" \
+    STUB_STATUS_JSON="$NONE"
+check "stopped caddy, enabled: started as a boot would"    up_names '^compose.caddy.yml\|.*caddy'
+echo "CADDY_ENABLED=false" >> "$REPO/docker/.env"
+run update.sh STUB_CHANGED="docker/compose.caddy.yml" STUB_CONTAINERS="caddy caddy-init-permissions" STUB_RUNNING="" \
+    STUB_STATUS_JSON="$NONE"
+check "stopped caddy, CADDY_ENABLED=false: left stopped"   bash -c '! positional up | grep -q caddy'
+seed_env
+
+# The list update.sh goes by is what start-all.sh really starts in the stacks
+# where it names services; every one-shot is recognised by its name.
+boot_parity() {
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+    local file svc named listed
+    for file in agentic training voice studio; do
+        named=$(positional up | awk -F'|' -v f="compose.$file.yml" '$1==f{print $2}' | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
+        listed=$(for svc in $(awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{gsub(/[: ]/,"");print}' "$REPO/docker/compose.$file.yml"); do
+            ( source "$REPO/scripts/lib/boot-services.sh"; boot_starts "compose.$file.yml" "$svc" ) && echo "$svc"
+        done | LC_ALL=C sort -u)
+        [ "$named" = "$listed" ] || { echo "compose.$file.yml: start-all ups [$named], boot_starts says [$listed]"; return 1; }
+    done
+}
+check "boot_starts matches what start-all.sh starts"       boot_parity
+one_shots_named() {
+    local svc
+    for svc in $(awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/{s=$1; sub(/:$/,"",s)} /^    restart: *"no"/{print s}' "$REPO"/docker/compose.*.yml); do
+        ( source "$REPO/scripts/lib/boot-services.sh"; is_one_shot "$svc" ) || { echo "one-shot not recognised: $svc"; return 1; }
+    done
+}
+check "every restart:\"no\" service is recognised as a one-shot" one_shots_named
 
 # #379: when a side of the comparison is missing, say so; never report it as current.
 for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
@@ -808,6 +872,7 @@ rm -f "$RESUME"
 marker inference-huihui-4gpu 1700000000.25
 run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING=""
 check "resume: the recorded loadout is activated"          posted inference-huihui-4gpu
+check "resume: exits 0"                                    rc_is 0
 check "resume: says so"                                    out_has "Resuming 'inference-huihui-4gpu'"
 check "resume: the marker is consumed"                     test ! -e "$RESUME"
 run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING=""
@@ -840,6 +905,26 @@ check "resume refused: the marker is kept for the next start" test -e "$RESUME"
 marker inference-huihui-4gpu 1700000000.25
 run start-all.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="" STUB_RUNNING=""
 check "resume: state unreadable: nothing activated, marker kept" bash -c '! [ -s "$STUB_CURL_LOG" ] && [ -e "$0" ]' "$RESUME"
+# the operator pressed Stop afterwards (last_switched does not change then)
+STOPPED_AGAIN="${STOPPED/\"gpus\"/\"last_stopped\":1700000500.5,\"gpus\"}"
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED_AGAIN" STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: a later Stop cancels it"                    bash -c '! [ -s "$STUB_CURL_LOG" ] && [ ! -e "$0" ]' "$RESUME"
+printf 'inference-huihui-4gpu\n1700000000.25\n1700000500.5\n' > "$RESUME"
+run start-all.sh STUB_STATUS_JSON="$STOPPED_AGAIN" STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: a Stop from before the record does not"     posted inference-huihui-4gpu
+# accepted, then the background switch fails
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" \
+    STUB_AFTER_ACTIVATE_JSON='{"active_profile":null,"switching":false,"last_error":"stub: compose up failed"}'
+check "resume failed switch: exits non-zero"               rc_nonzero
+check "resume failed switch: says why and how to retry"    bash -c 'grep -q "stub: compose up failed" "$WORK/err" && grep -q "Retry now: .*/activate/inference-huihui-4gpu" "$WORK/err"'
+check "resume failed switch: the record is kept"           test -e "$RESUME"
+check "resume failed switch: one attempt in this start"    bash -c '[ "$(grep -c /activate/ "$STUB_CURL_LOG")" = 1 ]'
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_SWITCH_WAIT=4 \
+    STUB_AFTER_ACTIVATE_JSON='{"active_profile":null,"switching":true,"last_error":null}'
+check "resume still switching: exits 0, record kept"       bash -c '[ "$RC" = 0 ] && [ -e "$0" ] && grep -q "has not finished" "$WORK/out"' "$RESUME"
 rm -f "$RESUME"
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \

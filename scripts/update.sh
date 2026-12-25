@@ -10,7 +10,9 @@
 # Detects what changed and only rebuilds what's necessary:
 #   UI / Python changed  → rebuild Docker image + restart loadout-manager
 #   Compose files changed → pull + up -d for the NON-GPU services that already
-#                           exist; GPU services are never started or recreated
+#                           exist; GPU services are never started or recreated.
+#                           A stopped service that start-all.sh does not start
+#                           (e.g. Dify) is pulled but left stopped
 #   Scripts changed       → logged (takes effect on next run)
 #
 # Database containers (scripts/lib/databases.sh) are never recreated (#233): their image
@@ -53,6 +55,7 @@ source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
+source "$REPO_ROOT/scripts/lib/boot-services.sh"       # boot_starts: what start-all.sh starts
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -220,6 +223,8 @@ if [[ "$BEFORE" == "$AFTER" && ( -z "$APPLIED" || "$APPLIED" == "$AFTER" ) ]]; t
     log "Already up to date ($(git rev-parse --short HEAD))"
     echo "$AFTER" > "$STATE_FILE" 2>/dev/null || true
     echo ""
+    # the run that brought #406 was the old script: this is where a rerun sees it
+    warn_stale_unit
     echo "Nothing to do."
     exit 0
 fi
@@ -334,9 +339,10 @@ fi
 
 # ── 6. Apply changed compose stacks ──────────────────────────────────────────
 # Per changed file: the services in it that already have a container (running
-# or stopped) and are not GPU services get pulled and `up -d` by name. Never a
-# bare `up -d`: that would create every default service in the file, including
-# new ones nobody asked for.
+# or stopped) and are not GPU services get pulled and `up -d` by name, except a
+# stopped one that start-all.sh does not start (boot_starts): that one is only
+# pulled. Never a bare `up -d`: that would create every default service in the
+# file, including new ones nobody asked for.
 GPU_STACK_CHANGED=""   # compose files whose GPU services were left alone
 
 # existing_services <compose-file>: services of the file that have a container.
@@ -348,6 +354,24 @@ existing_services() {
     for svc in $all; do
         if grep -qx -- "$(container_of "$(basename "$full")" "$svc")" <<< "$existing"; then echo "$svc"; fi
     done
+}
+
+# in_use <compose file> <service>: its container is running. A one-shot is exited
+# by nature, so for one: a service it prepares (same name prefix) is running.
+# Reads $existing (the file's services) and $running (container names).
+in_use() {
+    local other prefix="${2%%-*}"
+    if ! is_one_shot "$2"; then
+        grep -qx -- "$(container_of "$1" "$2")" <<< "$running"
+        return
+    fi
+    for other in $existing; do
+        if ! is_one_shot "$other" && [[ "$other" == "$prefix" || "$other" == "$prefix"-* ]] \
+            && in_use "$1" "$other"; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 if [[ -n "$COMPOSE_CHANGED" ]]; then
@@ -371,9 +395,15 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         fi
         targets=()      # pulled, started if stopped, and recreated if changed
         databases=()    # pulled and started if stopped, never recreated
+        stopped=()      # stopped and not started by a boot either: pulled only
         skipped_gpu=()
+        if ! running=$(docker ps --format '{{.Names}}'); then
+            fail "$compose_file: could not list running containers (docker ps failed)"
+            continue
+        fi
         for svc in $existing; do
             if is_gpu_service "$svc"; then skipped_gpu+=("$svc")
+            elif ! boot_starts "$compose_file" "$svc" && ! in_use "$compose_file" "$svc"; then stopped+=("$svc")
             elif is_db_service "$compose_file" "$svc"; then databases+=("$svc")
             else targets+=("$svc"); fi
         done
@@ -411,7 +441,10 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             fi
         done
         targets=("${kept[@]}")
-        present=("${targets[@]}" "${with_init[@]}" "${databases[@]}")
+        present=("${targets[@]}" "${with_init[@]}" "${databases[@]}" "${stopped[@]}")
+        if [[ ${#stopped[@]} -gt 0 ]]; then
+            warn "$compose_file: stopped, and start-all.sh does not start them either, so left stopped: ${stopped[*]}. They get the new definition when you next bring them up."
+        fi
         if [[ ${#present[@]} -eq 0 ]]; then
             log "$compose_file: no existing non-GPU services to apply"
             continue
@@ -463,8 +496,8 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             docker compose -f "$full" up -d --no-deps "${targets[@]}" \
                 || fail "$compose_file: apply failed (${targets[*]})"
         fi
-        for svc in "${databases[@]}"; do
-            report_database "$full" "$svc"
+        for svc in "${databases[@]}" "${stopped[@]}"; do
+            ! is_db_service "$compose_file" "$svc" || report_database "$full" "$svc"
         done
     done
 
