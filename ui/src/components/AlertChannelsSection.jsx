@@ -6,6 +6,7 @@ import {
 import { Btn } from './Btn';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { LiveStatus } from './LiveStatus';
 import './AlertChannelsSection.css';
 
@@ -18,6 +19,7 @@ export function AlertChannelsSection() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null); // { results } | { error }
 
+  const failed = useDeliveredFailure(); // the channels, read again after a test
   const load = useCallback(async () => {
     setData(await getAlertChannels());
   }, []);
@@ -37,7 +39,8 @@ export function AlertChannelsSection() {
       setTestResult({ error: err.message });
     } finally {
       setTesting(false);
-      load(); // the test updates each channel's last result
+      // the test updates each channel's last result
+      load().then(() => failed.deliver('channels'));
     }
   };
 
@@ -45,7 +48,7 @@ export function AlertChannelsSection() {
     return <div className="loading">Loading alert channels...</div>;
   }
   if (!data.available) {
-    return <Unavailable what="alert channels" reason={data.reason} />;
+    return <Unavailable key={failed.key('channels')} role={failed.role('channels')} what="alert channels" reason={data.reason} />;
   }
 
   const channels = data.channels || {};

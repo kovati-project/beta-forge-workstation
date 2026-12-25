@@ -246,7 +246,8 @@ describe('Alert channels test button', () => {
     const { container, api } = await renderPage('/monitor/alerts');
     await click(api, button(container, 'Send test'));
     expect(api.callsTo('/api/alerts/channels/test', 'POST')).toHaveLength(1);
-    expect(within(container).getByRole('status', { name: '' }).textContent).toMatch(/Webhook: delivered/);
+    expect(within(container.querySelector('.alert-channels-section'))
+      .getByRole('status').textContent).toMatch(/Webhook: delivered/);
     // the channels are read again: the test updates each one's last result
     expect(api.callsTo('/api/alerts/channels', 'GET')).toHaveLength(2);
   });

@@ -272,6 +272,37 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
 rc=$?
 check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
 
+# A write of docker/.env that did not finish (#561): the scripts that start stacks refuse,
+# so the check says why services may be down. A copy of the scripts, with a fake docker/.env.
+echo "an unfinished write of docker/.env"
+R="$WORK/repo"
+mkdir -p "$R/scripts" "$R/docker"
+cp "$SCRIPT" "$R/scripts/"
+cp -R "$HERE/../lib" "$R/scripts/"
+printf 'A=fake' > "$R/docker/.env"
+printf 'A=fake-a\nB=fake-b\n' > "$R/docker/.env.bak-write-abc123"
+SCRIPT="$R/scripts/healthcheck.sh"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "pending write: a warning, exit 0 with healthy services" test "$rc" -eq 0
+check "pending write: says so"                 said "docker/.env: a write of it did not finish"
+check "pending write: counted as a warning"    said "2 warning(s)"   # and no deploy stamp
+check "pending write: repeated at the end, where systemctl status shows it" \
+    bash -c 'tail -n 6 "$0" | grep -q "write of docker/.env did not finish"' "$WORK/out"
+check "pending write: no value is printed"     bash -c '! grep -q "fake-a\|fake-b" "$0"' "$WORK/out"
+check "pending write: nothing changed"         bash -c '[ "$(cat "$0/.env")" = A=fake ] && [ -f "$0/.env.bak-write-abc123" ]' "$R/docker"
+steps=$(sed -n 's/.*For the steps, run: //p' "$WORK/out" | head -n1)
+( cd "$WORK" && eval "$steps" ) > "$WORK/steps" 2>&1
+check "pending write: the command it gives prints the steps" grep -q 'test -s .*\.env\.bak-write-abc123 && cat ' "$WORK/steps"
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_STATUS_DOWN=1
+rc=$?
+check "pending write with services down: fails and says why" \
+    bash -c '[ "$1" -ne 0 ] && grep -q "did not finish" "$2"' _ "$rc" "$WORK/out"
+cp "$R/docker/.env" "$R/docker/.env.bak-write-abc123"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+check "a copy equal to docker/.env: nothing said, kept" \
+    bash -c '! grep -q "did not finish" "$0" && [ -f "$1" ]' "$WORK/out" "$R/docker/.env.bak-write-abc123"
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

@@ -380,29 +380,95 @@ env_file_assigns() {
 # empty FILE, which the shell opens before cat finds nothing to read.
 _env_file_restore() { printf 'test -s %q && cat %q > %q && rm %q' "$1" "$1" "$2" "$1"; }
 
-# env_file_complete FILE: fails, saying what to do, while a write of FILE by env_file_write
-# is unfinished: a FILE.bak-write-* that differs from FILE. FILE may then be cut short, so
-# nothing may be added to it or applied from it. Every script that does either calls this
-# first; read-only status checks do not. A copy equal to FILE is left over from a write
-# stopped after the copy (or restored by hand): it is removed. Never prints a content.
-env_file_complete() {
-    local file=$1 copy newest="" restore
-    [[ "$file" == /* ]] || file=$PWD/$file
+# env_file_pending FILE: true while a write of FILE by env_file_write is unfinished: a
+# FILE.bak-write-* that differs from FILE. ENV_FILE_PENDING then gets every copy, oldest
+# first, one equal to FILE too (restored by hand while the others are still there); else it
+# is empty. Changes and prints nothing, so the read-only checks can use it.
+env_file_pending() {
+    local file=$1 copy i differs=0
+    ENV_FILE_PENDING=()
     for copy in "$file".bak-write-*; do
         [[ -f "$copy" ]] || continue
-        if cmp -s "$copy" "$file"; then
-            rm -f "$copy" 2>/dev/null || true
-            continue
-        fi
-        [[ -n "$newest" && ! "$copy" -nt "$newest" ]] || newest=$copy
+        cmp -s "$copy" "$file" || differs=1
+        for (( i = ${#ENV_FILE_PENDING[@]}; i > 0; i-- )); do
+            [[ "$copy" -ot "${ENV_FILE_PENDING[i-1]}" ]] || break
+            ENV_FILE_PENDING[i]=${ENV_FILE_PENDING[i-1]}
+        done
+        ENV_FILE_PENDING[i]=$copy
     done
-    [[ -n "$newest" ]] || return 0
-    restore=$(_env_file_restore "$newest" "$file")
+    (( differs )) || ENV_FILE_PENDING=()
+    (( differs ))
+}
+
+# env_file_complete FILE: fails, saying what to do, while a write of FILE is unfinished
+# (env_file_pending). FILE may then be cut short, so nothing may be added to it or applied
+# from it. Every script that does either calls this first; read-only status checks use
+# env_file_pending instead. With one copy it prints the command that finishes the write.
+# With several it prints none for a given copy: any but the first may have been made from
+# the cut file. Copies that all equal FILE are left over from a write stopped after the
+# copy (or restored by hand): they are removed. So are the temporary files a killed run
+# left (below). Never prints a content.
+env_file_complete() {
+    local file=$1 copy restore
+    [[ "$file" == /* ]] || file=$PWD/$file
+    # FILE.bak-new-* (env_file_write) and .bak-n8n-* (n8n-key.sh) hold secrets and are never
+    # a recovery source. Another run may be writing one right now; that takes moments, so
+    # only one older than 10 minutes goes. Removing a live one would only make that run
+    # fail with FILE untouched.
+    find "${file%/*}" -maxdepth 1 -type f -mmin +10 \
+        \( -name "${file##*/}.bak-new-*" -o -name "${file##*/}.bak-n8n-*" \) \
+        -exec rm -f {} + 2>/dev/null || true
+    if ! env_file_pending "$file"; then
+        for copy in "$file".bak-write-*; do
+            [[ -f "$copy" ]] && cmp -s "$copy" "$file" && rm -f "$copy" 2>/dev/null || true
+        done
+        return 0
+    fi
+    if (( ${#ENV_FILE_PENDING[@]} > 1 )); then
+        _env_file_choose "$file" "${ENV_FILE_PENDING[@]}" >&2
+        return 1
+    fi
+    copy=${ENV_FILE_PENDING[0]}
+    restore=$(_env_file_restore "$copy" "$file")
     # a file that is gone is created by the command: not readable by others
     [[ -e "$file" ]] || restore="(umask 077; $restore)"
     printf '[!] %s: a write of it did not finish, so it may be cut short or empty.\n    The content that was being written is kept in %s (mode 600).\n    Nothing is added to it or started from it until this is resolved. Compare the two\n    (both hold secrets). To finish that write:\n      %s\n    If %s is already as you want it (repaired or edited since), remove the copy instead:\n      rm %q\n' \
-        "$file" "$newest" "$restore" "$file" "$newest" >&2
+        "$file" "$copy" "$restore" "$file" "$copy" >&2
+    # a failed write leaves FILE as the start of its copy
+    [[ ! -e "$file" ]] || head -c "$(wc -c < "$file")" "$copy" | cmp -s - "$file" \
+        || printf '    CAUTION: %s is not the start of that copy, so it is not just cut short: it was\n    changed after the write failed, or the copy is not complete. Finishing the write may\n    lose content.\n' "$file" >&2
     return 1
+}
+
+# _env_file_choose FILE COPY...: what env_file_complete says when there are several copies
+# (oldest first): names, sizes and times, no contents, and how to go on from them.
+_env_file_choose() {
+    local file=$1 copy same size when pick keep
+    shift
+    printf '[!] %s: writes of it did not finish, so it may be cut short or empty.\n    Content that was being written is kept in these copies (mode 600), oldest first:\n' "$file"
+    for copy; do
+        same=""
+        ! cmp -s "$copy" "$file" || same="  <- same content as $file now"
+        size=$(wc -c < "$copy") || size="?"
+        when=$(date -r "$copy" '+%Y-%m-%d %H:%M:%S') || when="?"
+        printf '      %s  %s bytes, written %s%s\n' "$copy" "$size" "$when" "$same"
+    done
+    printf -v keep 'for c in %q.bak-write-*; do mv "$c" "${c/.bak-write-/.bak-kept-}"; done' "$file"
+    pick="test -s \"\$chosen\" && cat \"\$chosen\" > $(printf '%q' "$file") && $keep"
+    [[ -e "$file" ]] || pick="(umask 077; $pick)"
+    printf '    Nothing is added to it or started from it until this is resolved. No command is given\n    for one of them: usually the oldest is the complete one, and later ones were made from\n    the cut file, so they are shorter or lack keys. Check that in an editor (all hold\n    secrets). Then set chosen to the complete copy and run the second line, which also\n    renames every copy so that none is offered again:\n      chosen=<one of the paths above>\n      %s\n    If %s is already as you want it, only rename the copies:\n      %s\n    Delete the .bak-kept-* files once nothing needs them.\n' \
+        "$pick" "$file" "$keep"
+}
+
+# env_file_pending_note FILE: one line for the read-only checks, after env_file_pending
+# found FILE's write unfinished.
+env_file_pending_note() {
+    local lib=${BASH_SOURCE[0]} file=$1
+    [[ "$lib" == /* ]] || lib=$PWD/$lib
+    [[ "$file" == /* ]] || file=$PWD/$file
+    printf '%s: a write of it did not finish (%d cop%s, %s.bak-write-*). start-all.sh (also at boot), the deploy scripts and update.sh start nothing until it is resolved. For the steps, run: bash -c '\''source "$1"; env_file_complete "$2"'\'' _ %q %q' \
+        "$1" "${#ENV_FILE_PENDING[@]}" "$( (( ${#ENV_FILE_PENDING[@]} > 1 )) && echo ies || echo y)" \
+        "${1##*/}" "$lib" "$file"
 }
 
 # env_file_write FILE CONTENT: replaces what FILE holds with CONTENT (no newline added),

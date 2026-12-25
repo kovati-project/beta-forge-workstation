@@ -296,6 +296,31 @@ check "a failing down names the stack"                       err_has 'could not 
 check "the other stacks are still stopped"                   log_has 'compose.storage.yml --profile \* down'
 check "the summary lists the stack that did not stop"        out_has 'did not stop cleanly: docker/compose.webui.yml'
 
+# copies kept by a write that did not finish: init-secrets.sh must not offer the old
+# secrets from them after the reset
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+printf 'GHCR_TOKEN=ghp_older\n' > "$REPO/docker/.env.bak-write-def456"
+chmod 600 "$REPO"/docker/.env.bak-write-*
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "pending copies: exits 0"                              rc_is 0
+check "pending copies: none left under the restore name"     bash -c '! compgen -G "$0/docker/.env.bak-write-*"' "$REPO"
+check "pending copies: kept under another name, mode 600"    bash -c 'set -- "$0"/docker/.env.bak-*-write-def456; grep -qx GHCR_TOKEN=ghp_older "$1" && [ "$(stat -c %a "$1")" = 600 ] && [ -e "${1%def456}abc123" ]' "$REPO"
+check "pending copies: named before the question and after"  bash -c 'grep -q "docker/.env.bak-write-def456" "$0" && grep -Eq "bak-write-def456 renamed to docker/.env.bak-[0-9-]+-write-def456" "$0"' "$WORK/out"
+check "pending copies: no value is printed"                  bash -c '! grep -q "ghp_\|tok-keep-me" "$0" "$1"' "$WORK/out" "$WORK/err"
+check "pending copies: a later write is not refused"         bash -c 'printf "A=fake\n" > "$0/docker/.env"; source "$0/scripts/lib/env-file.sh"; env_file_complete "$0/docker/.env"' "$REPO"
+
+seed_secret_files
+rm "$REPO/docker/.env"
+printf 'GHCR_TOKEN=ghp_older\n' > "$REPO/docker/.env.bak-write-def456"
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "no docker/.env, a pending copy: renamed all the same" bash -c '! compgen -G "$0/docker/.env.bak-write-*" && compgen -G "$0/docker/.env.bak-*-write-def456"' "$REPO"
+
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
+check "answering n keeps a pending copy as it is"            test -f "$REPO/docker/.env.bak-write-abc123"
+
 seed_secret_files
 run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
 check "answering n stops nothing"                            bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"

@@ -4,6 +4,7 @@ import { getStorageSummary, getBackupHistory } from '../utils/resourcesAPI';
 import { getBackupConfig } from '../utils/settingsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { VBar } from './VBar';
 import { backupState } from '../utils/backupStatus';
 import { Btn } from './Btn';
@@ -108,7 +109,7 @@ function ScheduleValue({ config }) {
   );
 }
 
-function BackupSection({ backupConfig, backups, historyError, backup }) {
+function BackupSection({ backupConfig, backups, historyError, historyFailed, backup }) {
   return (
     <>
       <section className="storage-section">
@@ -132,7 +133,7 @@ function BackupSection({ backupConfig, backups, historyError, backup }) {
 
       <section className="storage-section">
         <h3>Backup History</h3>
-        {historyError ? <Unavailable what="backup history" reason={historyError} /> : (
+        {historyError ? <Unavailable key={historyFailed.key('history')} role={historyFailed.role('history')} what="backup history" reason={historyError} /> : (
         <table className="backups-table">
           <thead>
             <tr>
@@ -201,11 +202,13 @@ export function StorageTab() {
     });
   }, []);
 
+  const historyFailed = useDeliveredFailure();
   // After a run: the history only, so the page does not blank out to "Loading".
   const reloadHistory = async () => {
     const history = await settle(getBackupHistory());
     setBackups(history.value?.backups ?? []);
     setHistoryError(reasonOf(history));
+    historyFailed.deliver('history');
   };
   const backup = useBackupRun({ onFinished: reloadHistory });
 
@@ -332,6 +335,7 @@ export function StorageTab() {
       <BackupSection
         backupConfig={backupConfig}
         historyError={historyError}
+        historyFailed={historyFailed}
         backups={backups}
         backup={backup}
       />
