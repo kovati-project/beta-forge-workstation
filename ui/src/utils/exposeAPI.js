@@ -1,5 +1,5 @@
 // Expose API utilities
-import { formatDetail } from './apiErrors.js';
+import { apiError, formatDetail } from './apiErrors.js';
 
 // GET /api/keys answers {keys: [...], count}. Resolves to that, or
 // { keys: [], error } when it could not be read.
@@ -78,8 +78,7 @@ export async function toggleMCPService(name, enabled, send) {
     const endpoint = enabled ? 'start' : 'stop';
     const response = await send(endpoint);
     if (response.ok) return await response.json();
-    const body = await response.json().catch(() => null);
-    throw new Error(formatDetail(body?.detail) || `Failed to ${endpoint} ${name}`);
+    throw await apiError(response, `Failed to ${endpoint} ${name}`);
   } catch (error) {
     console.error('Failed to toggle MCP service:', error);
     throw error;

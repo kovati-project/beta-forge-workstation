@@ -516,14 +516,22 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
     # crash-loops. Neither `docker start` nor `up --no-deps` looks. A running one
     # is not changed by a start, so it is not waited for.
     if compose_file and (container is None or container.status != "running"):
-        blocked = await progress.wait_for_databases(
+        held = await progress.wait_for_databases(
             _COMPOSE_DIR, compose_file, svc, report,
             f"What {name} depends on is healthy; starting it…")
-        if blocked:
+        if held:
+            if held.first:
+                # An existing container keeps the password it was created with, so it
+                # is recreated; one that was never created can only be started.
+                hint = db_gate.how_to_recreate(
+                    _COMPOSE_DIR, compose_file, svc, held.first,
+                    then=None if container else f"start {name}")
+                todo = f"Once that is fixed, {hint}"
+            else:
+                todo = ("Start that first; bash scripts/start-all.sh starts "
+                        "the databases before their clients.")
             raise HTTPException(status_code=409,
-                                detail=f"Cannot start {name}, {db_gate.why_held(blocked)}. "
-                                       f"Start that first; bash scripts/start-all.sh starts "
-                                       f"the databases before their clients.")
+                                detail=f"Cannot start {name}, {held.why}. {todo}")
 
     if container:
         try:

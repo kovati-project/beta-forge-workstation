@@ -198,7 +198,8 @@ async def restart_service(
     * loadout-manager itself (it cannot recreate its own container).
     * a service the host opted out of (DISABLED_SERVICES).
     * a service with no container on this host (never deployed): nothing to restart.
-    * a service whose database or Redis is not running and healthy.
+    * a service whose database or Redis is not running and healthy, or whose Redis
+      still has another password than docker/.env (recreate the Redis first).
     * a log-only service (config.LOG_ONLY_SERVICES) that is not running or
       restarting: restarting one in place is allowed, starting one is not.
     * a service another action is running on (api/service_locks.py).
@@ -275,12 +276,16 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     if database:
         argv = ["docker", "restart", entry["container"]]
     else:
-        blocked = await progress.wait_for_databases(
+        held = await progress.wait_for_databases(
             secrets_api.COMPOSE_DIR, entry["compose_file"], label, report,
             f"What {label} depends on is healthy; recreating it…")
-        if blocked:
-            raise HTTPException(status_code=409,
-                                detail=f"{label} was not recreated, {db_gate.why_held(blocked)}")
+        if held:
+            detail = f"{label} was not recreated, {held.why}"
+            if held.first:
+                hint = db_gate.how_to_recreate(
+                    secrets_api.COMPOSE_DIR, entry["compose_file"], label, held.first)
+                detail += f". Once that is fixed, {hint}"
+            raise HTTPException(status_code=409, detail=detail)
         argv = secrets_api._compose(entry["compose_file"], profile) \
             + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label),
                "--force-recreate", label]

@@ -82,7 +82,7 @@ export async function updateAllServices() {
       method: 'POST',
     });
     if (response.ok) return response; // Return response for streaming
-    throw new Error(await errorDetail(response, `Update failed: HTTP ${response.status}`));
+    throw await apiError(response, `Update failed: HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to update services:', error);
     throw error;
