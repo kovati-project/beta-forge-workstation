@@ -86,7 +86,9 @@ STUB="$WORK/bin"
 mkdir -p "$STUB"
 
 # docker stub. Knobs (env):
-#   STUB_CONTAINERS="a b"   containers that exist (`docker ps -a`)
+#   STUB_CONTAINERS="a b"   containers that exist (`docker ps -a`). `inspect` knows
+#                           these, STUB_RUNNING and what a compose `up` of this run
+#                           named (STUB_UPPED); any other is "No such object"
 #   STUB_RUNNING="a b"      containers that are running (`docker ps`)
 #   STUB_RUNNING_HASH / STUB_WANT_HASH  compose config-hash label of the running
 #                           container / `config --hash` answer (default both h1)
@@ -130,7 +132,12 @@ case "$1" in
     # the container name is the argument that is not --format or its value
     allargs="$*"; shift; name=""
     while [ $# -gt 0 ]; do case "$1" in --format) shift 2 ;; *) name=$1; shift ;; esac; done
-    # The health probe of lib/databases.sh. Answered for any name (an `up` made it).
+    # only a container that was there before, or that an `up` of this run made
+    case " ${STUB_CONTAINERS:-} ${STUB_RUNNING:-} " in
+      *" $name "*) ;;
+      *) grep -qx -- "$name" "$STUB_UPPED" || { echo "Error: No such object: $name" >&2; exit 1; } ;;
+    esac
+    # The health probe of lib/databases.sh.
     if [[ "$allargs" == *State.Restarting* ]]; then
       listed() { [[ " $1 " == *" $name "* ]]; }
       if listed "${STUB_NO_INSPECT:-}"; then echo "Error: No such object: $name" >&2; exit 1
@@ -140,7 +147,6 @@ case "$1" in
       else echo "healthy true false t0"; fi
       exit 0
     fi
-    case " ${STUB_CONTAINERS:-} ${STUB_RUNNING:-} authentik " in *" $name "*) ;; *) echo "Error: No such object: $name" >&2; exit 1 ;; esac
     [ -n "${STUB_NO_LABEL:-}" ] && [[ "$allargs" == *config-hash* ]] && exit 0
     case "$allargs" in
       *'{{.Image}}'*) echo sha256:old ;;
@@ -181,6 +187,14 @@ case "$1" in
     [ "$verb" = up ] && [ -n "${STUB_FULL_ON_UP:-}" ] && ln -sfn /dev/full "$STUB_FULL_ON_UP"
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
+    fi
+    # the containers an `up` made, under the name the file gives the service
+    if [ "$verb" = up ]; then
+      for a in "$@"; do
+        case "$a" in -*) continue ;; esac
+        c=$(awk -v s="$a" '/^  [^ #]/{f=($1==s":")} f && /^    container_name:/{print $2; exit}' "$file")
+        echo "${c:-$a}" >> "$STUB_UPPED"
+      done
     fi
     if [ "$verb" = config ] && [ -n "${1:-}" ] && [ "${1#-}" = "$1" ]; then
       # like compose: the service and what it depends on, here an init container after it
@@ -320,6 +334,7 @@ chmod +x "$STUB"/*
 
 # ── runner ────────────────────────────────────────────────────────────────────
 export STUB_DOCKER_LOG="$WORK/docker.log" STUB_COMPOSE_LOG="$WORK/compose.log"
+export STUB_UPPED="$WORK/upped"
 export STUB_CURL_LOG="$WORK/curl.log" STUB_GIT_N="$WORK/git.n"
 export STUB_TOKEN_LOG="$WORK/token.log" STUB_ENV_FILE="$REPO/docker/.env" STUB_AUTH_LOG="$WORK/auth.log"
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
@@ -339,7 +354,7 @@ RC=0
 run() {
     local script=$1
     shift
-    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; : > "$STUB_AUTH_LOG"; rm -f "$STUB_GIT_N" "$STUB_STORAGE_SETUP_LOG"
+    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_UPPED"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; : > "$STUB_AUTH_LOG"; rm -f "$STUB_GIT_N" "$STUB_STORAGE_SETUP_LOG"
     [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE" "$UPDATE_STATE_FILE.running" "$UPDATE_STATE_FILE.running.tmp"
     RC=0
     env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/$script" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
@@ -369,7 +384,7 @@ export RC GPU_RE WORK
 export -f positional gpu_up_issued gpu_pull_issued bare_up_issued bare_pull_issued up_names posted no_post
 
 ALL_COMPOSE="docker/compose.inference.yml docker/compose.training.yml docker/compose.studio.yml docker/compose.voice.yml docker/compose.storage.yml docker/compose.webui.yml docker/compose.agentic.yml docker/compose.monitoring.yml"
-EXISTING="vllm-4gpu vllm-embed kohya jupyterlab label-studio comfyui rembg whisper piper piper-openai n8n langfuse minio qdrant open-webui searxng"
+EXISTING="vllm-4gpu vllm-embed kohya jupyterlab label-studio comfyui rembg whisper piper piper-openai n8n langfuse minio qdrant postgres open-webui searxng"
 ACTIVE_4GPU='{"active_profile":"inference-4gpu","switching":false,"running_services":["vllm-4gpu","vllm-embed"],"gpus":[]}'
 ACTIVE_HUIHUI='{"active_profile":"inference-huihui-4gpu","switching":false,"running_services":["vllm-huihui","vllm-huihui-coder","vllm-embed"],"gpus":[]}'
 NONE='{"active_profile":null,"switching":false,"running_services":[],"gpus":[]}'
@@ -599,7 +614,7 @@ KEEP_STATE=
 rm -f "$UPDATE_STATE_FILE"
 printf 'compose.agentic.yml dify-api\n' > "$RECORD"
 KEEP_STATE=1
-run update.sh STUB_NO_PULL=1 STUB_CONTAINERS="dify-api" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
+run update.sh STUB_NO_PULL=1 STUB_CONTAINERS="dify-api dify-db dify-redis" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
 KEEP_STATE=
 check "leftover record, no diff: the service is started"   upped agentic dify-api
 check "leftover record, no diff: then removed"             bash -c '[ "$RC" = 0 ] && [ ! -e "$0" ]' "$RECORD"
@@ -1126,7 +1141,7 @@ run_storage STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4 STUB_RUNNING="$STORAGE_C"
 check "update, unhealthy postgres: fails"                  rc_nonzero
 check "...and names it"                                    err_has 'postgres is not healthy'
 check "...langfuse is neither started nor recreated"       bash -c '! positional up | grep "compose.storage.yml" | grep -q langfuse'
-check "...and the summary says so"                         err_has 'not applied, because they depend on postgres: langfuse'
+check "...and the summary says so"                         err_has 'not applied: langfuse, which depends on postgres$'
 check "...minio, which needs no database, is applied"      has_up storage '-d minio'
 check "...no database is recreated"                        dbs_never_recreated
 check "...the run is not recorded as applied"              state_is aaaaaaa1111
@@ -1141,7 +1156,7 @@ check "...and the run is recorded"                         state_is bbbbbbb2222
 run_storage STUB_UNHEALTHY=qdrant DB_WAIT_TIMEOUT=4
 check "update, unhealthy qdrant: fails"                    rc_nonzero
 check "...langfuse, which does not need it, is applied"    upped_in storage langfuse
-check "...nothing is reported as held back"                bash -c '! grep -q "because they depend on" "$WORK/err"'
+check "...nothing is reported as held back"                bash -c '! grep -q "which depends on" "$WORK/err"'
 
 run_storage STUB_CRASHLOOP=postgres DB_WAIT_TIMEOUT=20
 check "update, crash-looping postgres without a healthcheck: fails" rc_nonzero
@@ -1162,7 +1177,7 @@ check "...authentik and worker are applied"                has_up auth '-d --no-
 run_auth STUB_UNHEALTHY=authentik-redis DB_WAIT_TIMEOUT=4
 check "update, unhealthy authentik-redis: fails"           rc_nonzero
 check "...authentik is not applied"                        bash -c '! positional up | grep "compose.auth.yml" | grep -q " authentik"'
-check "...and the summary says so"                         err_has 'depend on authentik-redis: authentik authentik-worker'
+check "...and the summary says so"                         eval 'err_has "not applied: authentik, which depends on authentik-redis$" && err_has "not applied: authentik-worker, which depends on authentik-redis$"'
 run_auth STUB_UNHEALTHY=authentik-postgres DB_WAIT_TIMEOUT=4
 check "update, unhealthy authentik-postgres: fails"        rc_nonzero
 check "...authentik is not applied"                        bash -c '! positional up | grep "compose.auth.yml" | grep -q " authentik"'
@@ -1177,6 +1192,102 @@ for d in dify-db dify-redis; do
     check "...n8n is applied and force-recreated as before" has_up agentic '-d --force-recreate --no-deps n8n'
 done
 check "...the plugin daemon, which needs redis, is held"   bash -c '! positional up | grep -q "dify-plugin-daemon"'
+
+# dify_run <containers> <running> [VAR=value ...]: an update of compose.agentic.yml
+dify_run() {
+    local have=$1 up=$2
+    shift 2
+    run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$have" STUB_RUNNING="$up" \
+        STUB_STATUS_JSON="$NONE" "$@"
+}
+# the line number of the first up naming the service in compose.agentic.yml
+agentic_up_line() { grep -nE "^compose\|compose.agentic.yml\|up\|.* $1( |\$)" "$STUB_COMPOSE_LOG" | head -n1 | cut -d: -f1; }
+dify_applied() { local s; for s in dify-api dify-worker dify-beat; do upped_in agentic "$s" || return 1; done; }
+dify_held() { ! grep -Eq "dify-(api|worker|beat|plugin-daemon)( |$)" < <(positional up); }
+probed() { grep -q "^docker inspect .*State.Restarting.* $1\$" "$STUB_DOCKER_LOG"; }
+
+dify_run "$DIFY_C" "$DIFY_C"
+check "update, healthy Dify: exits 0"                      rc_is 0
+check "...dify-api, dify-worker and dify-beat are applied" dify_applied
+check "...after dify-db and dify-redis were looked at"     eval 'probed dify-db && probed dify-redis'
+
+# a stopped one (Dify's are not boot-started) that a running service needs is started
+NO_DB="n8n dify-redis dify-api dify-worker dify-beat"
+dify_run "$DIFY_C" "$NO_DB"
+check "update, dify-db stopped under a running Dify: exits 0" rc_is 0
+check "...it is started, never recreated"                  has_up agentic '-d --no-recreate --no-deps dify-db'
+check "...before dify-api"                                 eval 'test "$(agentic_up_line dify-db)" -lt "$(agentic_up_line dify-api)"'
+check "...and waited for"                                  probed dify-db
+check "...then Dify is applied"                            dify_applied
+check "...the run says why it was started"                 out_has 'dify-db is stopped, but a service being applied depends on it'
+check "...and does not say it is left stopped"             eval '! out_has "left stopped: .*dify-db"'
+dify_run "$DIFY_C" "$NO_DB" STUB_UNHEALTHY=dify-db DB_WAIT_TIMEOUT=4
+check "update, stopped dify-db that stays unhealthy: fails" rc_nonzero
+check "...what needs it is not applied"                    dify_held
+dify_run "$DIFY_C" "n8n dify-db dify-api dify-worker dify-beat"
+check "update, dify-redis stopped under a running Dify: exits 0" rc_is 0
+check "...it is started"                                   has_up agentic '-d --no-deps dify-redis'
+check "...before dify-api"                                 eval 'test "$(agentic_up_line dify-redis)" -lt "$(agentic_up_line dify-api)"'
+check "...and waited for"                                  probed dify-redis
+dify_run "$DIFY_C dify-plugin-db-init" "n8n"
+check "update, all of Dify stopped: exits 0"               rc_is 0
+check "...nothing of it is started for its own sake"       eval '! grep -q dify < <(positional up)'
+
+# partly stopped, with the plugin db job's container there: a one-shot counts as in
+# use while anything of Dify runs, but by itself it gets no database started
+PARTLY="$DIFY_C dify-plugin-db-init dify-init-permissions dify-sandbox dify-ssrf-proxy dify-web"
+pulled() { grep -Eq "^compose\|compose.agentic.yml\|pull\|.* $1( |\$)" "$STUB_COMPOSE_LOG"; }
+for only in dify-redis dify-sandbox dify-ssrf-proxy; do
+    dify_run "$PARTLY" "n8n $only"
+    check "update, only $only of Dify running: exits 0"    rc_is 0
+    check "...dify-db is not started"                      eval '! upped_in agentic dify-db'
+    check "...the plugin db job is not run"                eval '! upped_in agentic dify-plugin-db-init'
+    check "...which it says, and why"                      out_has 'not run: dify-plugin-db-init, which needs dify-db'
+    check "...its image is still pulled"                   pulled dify-plugin-db-init
+    check "...$only is applied"                            upped_in agentic "$only"
+    check "...and so is the job that needs no database"    upped_in agentic dify-init-permissions
+done
+# only through what is applied: dify-api stays stopped, so dify-web needs no database
+dify_run "$PARTLY" "n8n dify-web"
+check "update, dify-web over a stopped dify-api: exits 0"  rc_is 0
+check "...neither dify-db nor dify-redis is started"       eval '! upped_in agentic dify-db && ! upped_in agentic dify-redis'
+check "...dify-web is applied"                             upped_in agentic dify-web
+check "...dify-api stays stopped"                          eval '! upped_in agentic dify-api'
+web_only=${PARTLY/ dify-db / }
+dify_run "$web_only" "n8n dify-web"
+check "update, the same without a dify-db container: exits 0" rc_is 0
+check "...dify-web is applied"                             upped_in agentic dify-web
+# a running plugin daemon does need it, also when the exited job was pruned
+dify_run "$DIFY_C" "n8n dify-redis dify-plugin-daemon"
+check "update, plugin daemon running, dify-db stopped, job pruned: exits 0" rc_is 0
+check "...dify-db is started"                              has_up agentic '-d --no-recreate --no-deps dify-db'
+dify_run "$PARTLY" "n8n dify-redis dify-plugin-daemon"
+check "update, plugin daemon running, job there: dify-db is started" has_up agentic '-d --no-recreate --no-deps dify-db'
+check "...and the job is run"                              upped_in agentic dify-plugin-db-init
+
+# one without a container is not created, so what needs it is held back
+for d in dify-db dify-redis; do
+    others=${DIFY_C/ $d/}
+    dify_run "$others" "$others"
+    check "update, $d has no container: fails"             rc_nonzero
+    check "...says so, with the command to create it"      err_has "$d has no container, and update.sh does not create it .*compose.agentic.yml up -d --no-recreate $d"
+    check "...it is not created"                           eval '! upped_in agentic '"$d"
+    check "...what needs it is not applied"                dify_held
+    check "...n8n is applied"                              upped_in agentic n8n
+done
+run_storage STUB_CONTAINERS="langfuse minio qdrant"
+check "update, postgres has no container: fails"           rc_nonzero
+check "...langfuse is left alone"                          eval '! upped_in storage langfuse'
+check "...minio is applied"                                upped_in storage minio
+check "...postgres is not created"                         eval '! upped_in storage postgres'
+
+# each held back service is listed with what it needs, not with every unhealthy one
+run_storage STUB_UNHEALTHY="postgres qdrant" DB_WAIT_TIMEOUT=4
+check "update, postgres and qdrant unhealthy: both named"  eval 'err_has "postgres is not healthy" && err_has "qdrant is not healthy"'
+check "...langfuse is held back for postgres only"         err_has 'not applied: langfuse, which depends on postgres$'
+dify_run "$DIFY_C dify-plugin-db-init" "$DIFY_C" STUB_UNHEALTHY="dify-db dify-redis" DB_WAIT_TIMEOUT=4
+check "...the plugin db job needs dify-db only"            err_has 'not applied: dify-plugin-db-init, which depends on dify-db$'
+check "...dify-api needs both"                             err_has 'not applied: dify-api, which depends on dify-db, dify-redis$'
 
 # ── #406: a loadout stopped for a driver update is restored once ─────────────
 echo "start-all.sh resume marker (#406)"

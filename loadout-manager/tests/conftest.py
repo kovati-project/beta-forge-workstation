@@ -596,6 +596,9 @@ class FakeExec:
                 return await self._real(*argv, **kwargs)
             if out is not None:
                 return self._keep(argv, FakeProc(*out))
+        # the fake host's databases and Redis are healthy unless a rule says otherwise
+        if argv[:2] == ["docker", "inspect"] and "State.Health" in argv[-2]:
+            return self._keep(argv, FakeProc(0, ["healthy true false 2026-01-01T00:00:00Z"]))
         return self._keep(argv, FakeProc(0, []))
 
     def _keep(self, argv, proc):

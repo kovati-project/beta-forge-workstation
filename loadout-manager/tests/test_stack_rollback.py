@@ -335,7 +335,8 @@ def _fake_images(api, before=OLD, after=NEW, ref=REF):
     """`docker inspect <container>` says the container runs `before`; the tag then
     points at `after` (what the pull fetched)."""
     api.exec.on(_is("ps"), lines=["c0ffee"])
-    api.exec.on(lambda a: a[:2] == ["docker", "inspect"], lines=[f"{before} {ref}"])
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "State.Health" not in a[-2],
+                lines=[f"{before} {ref}"])
     api.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"], lines=[after])
 
 
@@ -376,7 +377,8 @@ def test_update_does_not_record_a_failed_up(stack):
 
 def test_update_says_when_the_previous_image_could_not_be_read(stack):
     stack.exec.on(_is("ps"), lines=["c0ffee"])
-    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"], rc=1, lines=["no such container"])
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "State.Health" not in a[-2],
+                  rc=1, lines=["no such container"])
     lines = _post_update(stack)
     assert any(l.startswith("Note: grafana: could not read its previous image") for l in lines)
     assert lines[-1] == "Update complete"      # the update itself is not failed by this
@@ -590,8 +592,8 @@ def _db_fake(api, latest=NEW, configured=None, want_hash="h1", have_hash="h1"):
                           if "--hash" in a else None)
     api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "config-hash" in a[-2], lines=[have_hash])
     for container, (_f, svc, ref) in DATABASES.items():
-        api.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"] and a[-1] == c,
-                    lines=[f"{OLD} {ref}"])
+        api.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"] and a[-1] == c
+                    and "State.Health" not in a[-2], lines=[f"{OLD} {ref}"])
         api.exec.on(lambda a, f=_f, s=svc: a[-2:] == ["config", s]
                     and a[a.index("-f") + 1].endswith(f),
                     lines=['time="x" level=warning msg="unset"', "name: x", "services:",

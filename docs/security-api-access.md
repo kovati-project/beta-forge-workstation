@@ -102,7 +102,8 @@ These need the admin role on top of authentication: `/api/admin/*`,
   and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
   stopping a service and triggering a backup. The same applies to the Operations
   page's routes for these, `POST /api/operations/backup` (the same backup run) and
-  `POST /api/operations/restart-service` (force-recreates a service),
+  `POST /api/operations/restart-service` (force-recreates a service; restarts a database
+  container without recreating it),
 * (#302) `POST /api/training/start|stop|export`,
   `POST /api/models/vllm/activate|download` (and `.../download/cancel`, #361),
   `DELETE /api/models/vllm/incomplete/{name}` (deletes a partial download, #398),
