@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from overseer.api import create_app
+from overseer.runner import StaleDecision
 from overseer.store import Store
 
 TOKEN = "s" * 32
@@ -46,7 +47,12 @@ class FakeOverseer:
         t = self.store.task(tid)
         return t and {"id": tid, "status": t["status"], "review_due": True, "log": "[#1] RUN: ls"}
 
-    async def decide(self, tid, action, reason, message="", notes=""):
+    def problems(self):
+        return []
+
+    async def decide(self, tid, action, reason, message="", notes="", cursor=None):
+        if action != "stop" and not cursor:
+            raise StaleDecision("send the cursor")
         if self.store.task(tid)["status"] != "running":
             return None
         self.decided = (tid, action, reason, message, notes)
@@ -105,15 +111,19 @@ def test_digest_and_decision(client):
     assert client.get("/tasks/nope/digest", headers=AUTH).status_code == 404
 
     url = f"/tasks/{tid}/decision"
-    assert client.post(url, json={"action": "done", "reason": "ok"}, headers=AUTH).status_code == 409
+    assert client.post(url, json={"action": "done", "reason": "ok", "cursor": "c1:1"}, headers=AUTH).status_code == 409
     client.ov.store.update(tid, status="running")
     assert client.post(url, json={"action": "steer", "reason": "x"}, headers=AUTH).status_code == 422
     assert client.post(url, json={"action": "escalate", "reason": "x"}, headers=AUTH).status_code == 422
-    r = client.post(url, json={"action": "steer", "reason": "lost", "message": "Run pytest."}, headers=AUTH)
+    r = client.post(url, json={"action": "steer", "reason": "lost", "message": "Run pytest.", "cursor": "c1:1"},
+                    headers=AUTH)
     assert r.json() == {"applied": "steer", "ended": False}
     assert client.ov.decided == (tid, "steer", "lost", "Run pytest.", "")
-    r = client.post(url, json={"action": "done", "reason": "verified", "notes": "all good"}, headers=AUTH)
+    r = client.post(url, json={"action": "done", "reason": "verified", "notes": "all good", "cursor": "c1:1"},
+                    headers=AUTH)
     assert r.json() == {"applied": "done", "ended": True}
+    r = client.post(url, json={"action": "continue", "reason": "x"}, headers=AUTH)
+    assert r.status_code == 409 and "cursor" in r.json()["detail"]
     assert client.post("/tasks/nope/decision", json={"action": "done", "reason": "x"},
                        headers=AUTH).status_code == 404
 
@@ -151,4 +161,12 @@ def test_the_api_schema_is_not_served():
     """Caddy lets any Bearer value through; only the token may reveal more than /health."""
     with TestClient(create_app(lambda: (FakeOverseer(), TOKEN))) as c:
         for path in ("/docs", "/redoc", "/openapi.json"):
-            assert c.get(path, headers={"Authorization": "Bearer x"}).status_code == 404, path
+            assert c.get(path, headers={"Authorization": "Bearer x"}).status_code == 401, path
+            assert c.get(path, headers=AUTH).status_code == 404, path
+
+
+def test_the_body_is_not_read_before_the_token_is_checked(client):
+    r = client.post("/tasks", content=b"{not json", headers={"Authorization": "Bearer x"})
+    assert r.status_code == 401
+    r = client.post("/tasks", json={"task": "A valid task text.", "branch": "x" * 301}, headers=AUTH)
+    assert r.status_code == 422

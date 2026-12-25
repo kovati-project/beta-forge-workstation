@@ -321,8 +321,11 @@ while IFS= read -r f; do
             ;;
         overseer/tests/*|overseer/pytest.ini|overseer/requirements-dev.txt) ;;   # not in the image
         overseer/*)
-            # built locally too (overseer/Dockerfile)
-            add_compose compose.codegen.yml
+            # built locally too (overseer/Dockerfile). Without the overseer (opt-in) its
+            # code is no reason to pull and re-apply OpenHands.
+            if overseer_configured || docker inspect --format '{{.Name}}' openhands-overseer > /dev/null 2>&1; then
+                add_compose compose.codegen.yml
+            fi
             ;;
         configs/prometheus/tests/*|configs/alertmanager/*.md) ;;   # nothing reads them
         configs/prometheus/*)   PROM_CONFIG_CHANGED=true;    add_compose compose.monitoring.yml ;;

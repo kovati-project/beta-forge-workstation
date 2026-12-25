@@ -73,7 +73,7 @@ async def test_stopping_a_queued_task_ends_it_without_a_conversation(harness):
 # ── OpenHands errors ────────────────────────────────────────────────────────
 
 async def test_transient_openhands_errors_are_retried(harness):
-    ov, oh, _, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
+    ov, oh, _, _ = harness([decision("done")], scripts=[[WORK + FINISH]])
     oh.event_errors = MAX_OPENHANDS_ERRORS - 1
     _, t = await run_task(ov)
     assert t["status"] == "done"
@@ -218,7 +218,7 @@ async def test_last_event_id_is_saved_at_review_not_at_fetch(harness):
     d = await ov.digest(tid, wait=5)
     assert d["review_due"]
     assert ov.store.task(tid)["last_event_id"] == -1  # fetched, not reviewed yet
-    await ov.decide(tid, "continue", "fine")
+    await ov.decide(tid, "continue", "fine", cursor=(await ov.digest(tid))["cursor"])
     assert ov.store.task(tid)["last_event_id"] == 5
     await ov.stop_task(tid)
     await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
@@ -244,8 +244,9 @@ async def test_external_mode_enforces_the_review_limit(harness):
     ov, oh, _, _ = harness(None, cfg=make_config(max_reviews=1), scripts=[[WORK, ASK, [state(6, "running")],
                                                                          [state(7, "awaiting_user_input")]]])
     tid = ov.submit("Create hello.py that prints hello, with a test.")
-    assert (await ov.digest(tid, wait=5))["review_due"]
-    assert await ov.decide(tid, "steer", "it asked", "Yes, add tests.") is False
+    d = await ov.digest(tid, wait=5)
+    assert d["review_due"]
+    assert await ov.decide(tid, "steer", "it asked", "Yes, add tests.", cursor=d["cursor"]) is False
     await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
     t = ov.store.task(tid)
     assert t["status"] == "stopped" and t["outcome"] == "review limit (1)"
@@ -471,10 +472,10 @@ async def test_an_external_decision_that_failed_can_be_repeated(harness):
     before = await ov.digest(tid)
     oh.message_errors = 1
     with pytest.raises(httpx.ConnectError):
-        await ov.decide(tid, "steer", "not tested", "Add a test.")
+        await ov.decide(tid, "steer", "not tested", "Add a test.", cursor=before["cursor"])
     after = await ov.digest(tid)
     assert after["review_due"] and after["log"] == before["log"]
-    assert await ov.decide(tid, "steer", "not tested", "Add a test.") is False
+    assert await ov.decide(tid, "steer", "not tested", "Add a test.", cursor=before["cursor"]) is False
     assert [m for _, m in oh.messages] == ["Add a test."]
     await ov.stop_task(tid)
     await asyncio.wait_for(ov.runs[tid].handle, timeout=5)

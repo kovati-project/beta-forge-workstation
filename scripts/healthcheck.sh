@@ -31,6 +31,7 @@ WARNINGS=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"  # overseer_configured
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
@@ -182,6 +183,10 @@ check_overseer() {
     if ! container_running openhands-overseer; then
         if service_disabled openhands; then   # deploy-phase11.sh does not start it then
             echo -e "  ${YELLOW}◇${NC} $name (needs openhands, which is disabled)"
+        elif [ -n "$(env_file_value "$REPO_DIR/docker/.env" OVERSEER_API_TOKEN 2>/dev/null)" ] \
+                && ! REPO_ROOT="$REPO_DIR" overseer_configured; then   # nor then
+            echo -e "  ${YELLOW}⚠${NC} $name (not started: OVERSEER_SUPERVISOR=bedrock needs both BEDROCK_AWS_* keys in docker/.env)"
+            WARNINGS=$(( WARNINGS + 1 ))
         elif [ -n "$(env_file_value "$REPO_DIR/docker/.env" OVERSEER_API_TOKEN 2>/dev/null)" ]; then
             echo -e "  ${RED}✗${NC} $name (not running, but OVERSEER_API_TOKEN is set in docker/.env; start it: bash scripts/deploy-phase11.sh)"
             UNHEALTHY=$(( UNHEALTHY + 1 ))
@@ -202,6 +207,9 @@ check_overseer() {
         HEALTHY=$(( HEALTHY + 1 ))
         if grep -Eq '"openhands": ?false' <<<"$body"; then
             echo -e "  ${YELLOW}⚠${NC} The overseer cannot reach OpenHands: no task can start until it can"
+            WARNINGS=$(( WARNINGS + 1 ))
+        elif grep -Eq '"problems": ?\["' <<<"$body"; then
+            echo -e "  ${YELLOW}⚠${NC} The overseer cannot start new tasks: it is still cleaning up after an earlier one (docker logs openhands-overseer)"
             WARNINGS=$(( WARNINGS + 1 ))
         fi
     fi

@@ -14,7 +14,7 @@ import httpx
 from anthropic import BetaFallbackState
 
 from .config import Config
-from .digest import IDLE_STATES, Signals, render, scan
+from .digest import IDLE_STATES, Signals, redact, render, scan, visible
 from .store import Store
 from .supervisor import Decision, ReviewInput
 
@@ -48,10 +48,17 @@ STOP_CHECK_SECONDS = 3    # a stop takes effect within this long during a backof
 # A settings swap for escalation in progress: recorded before OpenHands' saved
 # settings change, so a crash in the middle is undone on the next start.
 SWAP_KEY = "settings_swap"
+# Conversations of ended tasks that could not be stopped. They still work in the
+# shared /workspace, so none is started until each of these is stopped.
+UNSTOPPED_KEY = "unstopped_conversations"
 
 
 class StopRequested(Exception):
     """The operator stopped the task while its conversation was starting."""
+
+
+class StaleDecision(Exception):
+    """A decision that does not match what its reviewer can have seen."""
 
 
 def is_transient(e: BaseException) -> bool:
@@ -78,6 +85,7 @@ class Overseer:
         self.slot = asyncio.Lock()
         self.runs: dict[str, "TaskRun"] = {}
         self._recovery: asyncio.Task | None = None
+        self._cleanup: asyncio.Task | None = None
 
     def submit(self, task: str, repository: str | None = None, branch: str | None = None) -> str:
         tid = self.store.create_task(task, repository, branch)
@@ -88,7 +96,9 @@ class Overseer:
         """After a restart: undo an escalation settings swap that a crash left
         in place, then keep watching tasks that were running and queue the rest."""
         if self.store.get_meta(SWAP_KEY):
-            self.recover_settings_later()  # holds `lock` until done, so before any task starts
+            self.recover_settings_later()
+        if self.store.get_meta(UNSTOPPED_KEY):
+            self.stop_leftovers_later()
         tasks = self.store.tasks_with_status("queued", "running")
         # Running tasks (they own a live conversation) go to the front of the queue.
         for t in sorted(tasks, key=lambda t: t["status"] != "running"):
@@ -105,6 +115,7 @@ class Overseer:
         if not run or not run.handle or run.handle.done() or run.ended:
             return False
         run.stop_reason = reason
+        run.stop_event.set()
         if run.phase == "queued":
             # Still waiting for its turn: nothing to wait for, end it now.
             run.handle.cancel()
@@ -129,52 +140,112 @@ class Overseer:
     async def restore_settings(self, swap: dict) -> bool:
         """Put the local model and key back. Never raises; False if it failed."""
         try:
-            await self.oh.save_settings({"llm_model": swap.get("llm_model"),
-                                         # null would keep Bedrock's URL
-                                         "llm_base_url": swap.get("llm_base_url") or "",
-                                         "llm_api_key": self.cfg.local_llm_api_key})
+            await self._save_local_settings(swap)
             return True
         except Exception:  # noqa: BLE001
             log.exception("could not restore OpenHands' local model settings")
             return False
+
+    async def _save_local_settings(self, swap: dict) -> None:
+        await self.oh.save_settings({"llm_model": swap.get("llm_model"),
+                                     # null would keep Bedrock's URL
+                                     "llm_base_url": swap.get("llm_base_url") or "",
+                                     "llm_api_key": self.cfg.local_llm_api_key})
 
     def recover_settings_later(self) -> None:
         if self._recovery is None or self._recovery.done():
             self._recovery = asyncio.create_task(self._recover_swap(), name="settings-recovery")
 
     async def _recover_swap(self) -> None:
-        """Restore the settings a recorded swap replaced, retrying until it
-        works; stop an escalated conversation that no task ever recorded."""
+        """Retry recover_swap until it works. `lock` is held only for each attempt, so
+        a task that wants to start makes its own attempt and can report the failure."""
         delay = 5.0
-        async with self.lock:
-            while True:
-                swap = self.store.get_meta(SWAP_KEY)
-                if not swap:
-                    return
-                if await self.restore_settings(swap):
-                    orphan = swap.get("conversation")
-                    task = self.store.task(swap.get("task") or "")
-                    if orphan and (not task or task["conversation"] != orphan):
-                        try:
-                            await self.oh.stop(orphan)
-                        except Exception:  # noqa: BLE001
-                            log.warning("could not stop orphaned conversation %s", orphan)
-                    self.store.delete_meta(SWAP_KEY)
-                    log.info("restored OpenHands' local model settings after an interrupted escalation")
-                    return
-                await self.sleep(delay)
-                delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
+        while True:
+            try:
+                async with self.lock:
+                    await self.recover_swap()
+                return
+            except Exception as e:  # noqa: BLE001
+                log.error("OpenHands still has the cloud model saved; next attempt in %ss: %r", delay, e)
+            await self.sleep(delay)
+            delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
+
+    async def recover_swap(self) -> None:
+        """Restore the settings a recorded swap replaced and stop an escalated
+        conversation that no task ever recorded. Raises if the restore fails.
+        Call it with `lock` held."""
+        swap = self.store.get_meta(SWAP_KEY)
+        if not swap:
+            return
+        await self._save_local_settings(swap)
+        orphan = swap.get("conversation")
+        task = self.store.task(swap.get("task") or "")
+        if orphan and (not task or task["conversation"] != orphan):
+            self.remember_unstopped(orphan)
+        self.store.delete_meta(SWAP_KEY)
+        log.info("restored OpenHands' local model settings after an interrupted escalation")
+        if orphan:
+            self.stop_leftovers_later()
+
+    # ── conversations that could not be stopped ─────────────────────────────
+
+    def remember_unstopped(self, cid: str) -> None:
+        cids = self.store.get_meta(UNSTOPPED_KEY) or []
+        if cid not in cids:
+            self.store.set_meta(UNSTOPPED_KEY, [*cids, cid])
+
+    async def stop_leftovers(self) -> None:
+        """Stop every remembered conversation; raises if one cannot be stopped.
+        Call it with `lock` held."""
+        for cid in self.store.get_meta(UNSTOPPED_KEY) or []:
+            try:
+                await self.oh.stop(cid)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code not in (404, 410):  # gone is as good as stopped
+                    raise
+            left = [c for c in self.store.get_meta(UNSTOPPED_KEY) or [] if c != cid]
+            if left:
+                self.store.set_meta(UNSTOPPED_KEY, left)
+            else:
+                self.store.delete_meta(UNSTOPPED_KEY)
+            log.info("stopped leftover conversation %s", cid)
+
+    def stop_leftovers_later(self) -> None:
+        if self._cleanup is None or self._cleanup.done():
+            self._cleanup = asyncio.create_task(self._stop_leftovers_loop(), name="stop-leftovers")
+
+    async def _stop_leftovers_loop(self) -> None:
+        delay = 5.0
+        while True:
+            try:
+                async with self.lock:
+                    await self.stop_leftovers()
+                return
+            except Exception as e:  # noqa: BLE001
+                log.error("a conversation of an ended task is still running; next attempt in %ss: %r", delay, e)
+            await self.sleep(delay)
+            delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
+
+    def problems(self) -> list[str]:
+        """What keeps new tasks from starting, for /health."""
+        out = []
+        if self.store.get_meta(SWAP_KEY) and not self.lock.locked():
+            out.append("OpenHands' local model settings are not restored after an escalation")
+        if self.store.get_meta(UNSTOPPED_KEY):
+            out.append("a conversation of an ended task could not be stopped")
+        return out
 
     async def decide(self, tid: str, action: str, reason: str, message: str = "",
-                     notes: str = "") -> bool | None:
+                     notes: str = "", cursor: str | None = None) -> bool | None:
         """An external decision. Returns whether the run ended, or None if the
-        task is not running here."""
+        task is not running here. `cursor` is the one of the digest it is based on
+        (not needed to stop); raises StaleDecision if it does not fit."""
         run, t = self.runs.get(tid), self.store.task(tid)
         if not run or not t or t["status"] != "running":
             return None
         d = Decision(action=action, reason=reason, message_to_agent=message,
                      progress_summary=notes or t["notes"], risk_flags=[])
-        return await run.decide(d)
+        return await run.decide(d, cursor)
 
     async def digest(self, tid: str, wait: float = 0) -> dict | None:
         """The activity since the last decision. With `wait`, block up to that
@@ -197,7 +268,7 @@ class Overseer:
         """Cancel the runners and wait for them: one that is starting a conversation
         still has to stop it, which needs the HTTP client the caller closes next."""
         tasks = [run.handle for run in self.runs.values() if run.handle]
-        tasks = [t for t in (*tasks, self._recovery) if t and not t.done()]
+        tasks = [t for t in (*tasks, self._recovery, self._cleanup) if t and not t.done()]
         for t in tasks:
             t.cancel()
         if tasks:
@@ -211,6 +282,7 @@ class TaskRun:
         self.handle: asyncio.Task | None = None
         self.phase = "queued"  # queued -> starting -> watching
         self.stop_reason: str | None = None
+        self.stop_event = asyncio.Event()  # set with stop_reason
         self.fallback_state = BetaFallbackState()
         # Loop state, shared with decide() and digest(); `busy` keeps a poll
         # and an external decision from interleaving.
@@ -307,14 +379,14 @@ class TaskRun:
 
     async def _create_once(self, message: str, repository=None, branch=None) -> str:
         async with self.ov.lock:
+            # If either fails, _create tries again and says why: never start on the
+            # cloud model, and never put two agents in the same /workspace.
+            await self.ov.recover_swap()
             leftover = self.store.task(self.tid)["conversation"]
-            if leftover:  # two agents must not work in the same /workspace
-                try:
-                    await self.oh.stop(leftover)
-                except httpx.HTTPError as e:
-                    if is_transient(e):
-                        raise  # _create tries again
+            if leftover:
+                self.ov.remember_unstopped(leftover)
                 self.store.update(self.tid, conversation=None)
+            await self.ov.stop_leftovers()
             cid = await self.oh.create_conversation(message, AGENT_INSTRUCTIONS, repository, branch)
             # Recorded before it runs, so a crash from here on does not leak it.
             self.store.update(self.tid, conversation=cid)
@@ -353,8 +425,10 @@ class TaskRun:
                    report: str | None = None) -> None:
         t = self.store.task(self.tid)
         cid = t["conversation"]
-        if stop_conversation and cid:
-            await self._stop_quietly(cid)
+        if stop_conversation and cid and not await self._stop_quietly(cid):
+            self.ov.remember_unstopped(cid)
+            self.ov.stop_leftovers_later()
+            reason += "; its conversation could not be stopped yet, retrying"
         self.store.add_decision(self.tid, cid, source, "end", reason=f"{status}: {reason}")
         self.store.update(self.tid, status=status, outcome=reason, report=report)
         self.ended = True
@@ -405,6 +479,24 @@ class TaskRun:
         if unreviewed:
             self.last_activity = now
 
+    async def _fetch(self, t: dict, now: float) -> None:
+        """Read the conversation's new events."""
+        cid = t["conversation"]
+        if self.rebuild:
+            await self._rebuild(cid, t["last_event_id"], now)
+            self.rebuild = False
+        new = await self.oh.events_since(cid, self.seen_id)
+        if new:
+            scan(new, self.sig)
+            self.pending.extend(new)
+            self.last_activity = now
+            self.seen_id = new[-1]["id"]
+
+    def _state_at(self, event_id: int) -> str | None:
+        """The agent's state as a reviewer who saw events up to `event_id` knows it."""
+        covered = scan([e for e in self.pending if e["id"] <= event_id])
+        return covered.agent_state or self.reviewed_state
+
     async def _poll(self) -> bool:
         """One look at the conversation. Returns True when the run has ended."""
         cfg, ov = self.cfg, self.ov
@@ -416,16 +508,7 @@ class TaskRun:
             await self._end("stopped", self.stop_reason, "operator", stop_conversation=True)
             return True
 
-        if self.rebuild:
-            await self._rebuild(cid, t["last_event_id"], now)
-            self.rebuild = False
-
-        new = await self.oh.events_since(cid, self.seen_id)
-        if new:
-            scan(new, self.sig)
-            self.pending.extend(new)
-            self.last_activity = now
-            self.seen_id = new[-1]["id"]
+        await self._fetch(t, now)
 
         if now - self._started(t) > cfg.max_runtime_minutes * 60:
             await self._end("stopped", f"runtime limit ({cfg.max_runtime_minutes} min)",
@@ -468,7 +551,7 @@ class TaskRun:
             error_streak=self.sig.error_streak,
         )
         try:
-            decision, usage = await asyncio.to_thread(ov.supervisor.review, review, self.fallback_state)
+            result = await self._review(review)
         except Exception as e:  # noqa: BLE001 - SupervisorError, API, auth and network errors alike
             self.failures += 1
             self.store.add_decision(self.tid, cid, "error", "review_failed", reason=str(e)[:500])
@@ -479,8 +562,39 @@ class TaskRun:
                 return True
             self.retry_after = now + SUPERVISOR_RETRY_SECONDS * self.failures
             return False
+        if self.stop_reason:
+            if result:
+                self._discard(*result, "stopped by the operator during the review")
+            await self._end("stopped", self.stop_reason, "operator", stop_conversation=True)
+            return True
         self.failures = 0
-        return await self._take(decision, usage, "supervisor", now, idle)
+        decision, usage = result
+        upto = self.seen_id
+        if decision.action == "done":  # not if the agent went on during the review
+            await self._fetch(t, now)
+            if visible([e for e in self.pending if e["id"] > upto]):
+                self._discard(decision, usage, "the agent did more during the review")
+                self.store.update(self.tid, reviews=t["reviews"] + 1)
+                return False
+        return await self._take(decision, usage, "supervisor", now, upto)
+
+    async def _review(self, review: ReviewInput) -> tuple[Decision, dict] | None:
+        """Ask the supervisor, in a thread. None if the operator stops the task first."""
+        call = asyncio.ensure_future(asyncio.to_thread(self.ov.supervisor.review, review, self.fallback_state))
+        stop = asyncio.ensure_future(self.stop_event.wait())
+        try:
+            await asyncio.wait({call, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if call.done():
+                return call.result()
+            # The thread cannot be interrupted; its answer is not used.
+            call.add_done_callback(lambda c: c.cancelled() or c.exception())
+            return None
+        finally:
+            stop.cancel()
+
+    def _discard(self, d: Decision, usage: dict | None, why: str) -> None:
+        self.store.add_decision(self.tid, self.store.task(self.tid)["conversation"], "supervisor", "discarded",
+                                f"{d.action} not applied, {why}: {d.reason}", risk_flags=d.risk_flags, usage=usage)
 
     def _due(self, now: float, idle: bool) -> list[str]:
         """Why a review is due now (empty: not due)."""
@@ -500,12 +614,18 @@ class TaskRun:
             reasons.append("no agent activity")
         return reasons
 
-    async def _take(self, d: Decision, usage: dict | None, source: str, now: float, idle: bool) -> bool:
+    async def _take(self, d: Decision, usage: dict | None, source: str, now: float, upto: int) -> bool:
         """Record a decision and carry it out. Returns True when the run has ended.
+
+        `upto` is the last event the reviewer saw. Anything after it stays unreviewed.
 
         If OpenHands fails meanwhile, what was to be reviewed stays unreviewed: the
         run is reviewed again (or the caller, who gets the error, decides again)."""
         t = self.store.task(self.tid)
+        reviewed_state = self._state_at(upto)
+        # An agent that stopped after the reviewer looked is not nudged on: that stop
+        # still has to be reviewed.
+        idle = self.sig.agent_state in IDLE_STATES and reviewed_state in IDLE_STATES
         self.store.add_decision(self.tid, t["conversation"], source, d.action, d.reason,
                                 d.message_to_agent, d.progress_summary, d.risk_flags, usage)
         try:
@@ -515,13 +635,15 @@ class TaskRun:
                                     reason=f"{d.action}: {e!r}"[:500])
             self.store.update(self.tid, reviews=t["reviews"] + 1)  # it still cost a review
             raise
-        # Everything fetched so far has now been reviewed; a restart resumes after it.
-        self.store.update(self.tid, reviews=t["reviews"] + 1, notes=d.progress_summary,
-                          last_event_id=self.seen_id)
+        if d.action == "escalate" and not ended:  # a new conversation, nothing seen yet
+            upto, self.pending = -1, []
+        # What the reviewer saw is now reviewed; a restart resumes after it.
+        self.store.update(self.tid, reviews=t["reviews"] + 1, notes=d.progress_summary, last_event_id=upto)
         if ended:
             return True
-        self.pending, self.sig.risky = [], []
-        self.last_review, self.reviewed_state = now, self.sig.agent_state
+        self.pending = [e for e in self.pending if e["id"] > upto]
+        self.sig.risky = scan(self.pending).risky
+        self.last_review, self.reviewed_state = now, reviewed_state
         self.due_reasons = []
         self.due_event.clear()
 
@@ -533,31 +655,55 @@ class TaskRun:
 
     # ── external supervisor (an operator or Claude Code, through the API) ────
 
-    async def decide(self, d: Decision) -> bool | None:
+    async def decide(self, d: Decision, cursor: str | None) -> bool | None:
         """Apply a decision from outside. None if the run is not being watched."""
         async with self.busy:
             # Not before the run is watching: a resumed task still waiting for
             # its turn has not read its events yet.
             if self.ended or self.phase != "watching":
                 return None
-            idle = self.sig.agent_state in IDLE_STATES
-            return await self._take(d, None, "operator", self.ov.clock(), idle)
+            now, upto = self.ov.clock(), self.seen_id
+            if d.action != "stop":  # a stop is right whatever has happened since
+                t = self.store.task(self.tid)
+                upto = self._cursor_event(t, cursor)
+                await self._fetch(t, now)
+                if not t["last_event_id"] <= upto <= self.seen_id:
+                    raise StaleDecision("another decision already covered that digest; read the digest again")
+                if d.action == "done" and visible([e for e in self.pending if e["id"] > upto]):
+                    raise StaleDecision("the agent did more after that digest; read the digest again")
+                if d.action != "done" and t["reviews"] >= self.cfg.max_reviews:
+                    await self._end("stopped", f"review limit ({self.cfg.max_reviews})", "limit",
+                                    stop_conversation=True)
+                    return True
+            return await self._take(d, None, "operator", now, upto)
+
+    @staticmethod
+    def _cursor_event(t: dict, cursor: str | None) -> int:
+        cid, _, event = (cursor or "").rpartition(":")
+        if not cid or not event.removeprefix("-").isdecimal():
+            raise StaleDecision("send the `cursor` of the digest this decision is based on")
+        if cid != t["conversation"]:
+            raise StaleDecision("that digest is of an earlier conversation; read the digest again")
+        return int(event)
 
     async def digest(self) -> dict:
         """What a reviewer needs: the activity since the last decision."""
         t = self.store.task(self.tid)
-        sig = self.sig
-        return {
+        sig, cid = self.sig, t["conversation"]
+        # Everything up to the await is one moment: `cursor` names exactly what `log` shows.
+        out = {
             "id": self.tid, "status": t["status"], "task": t["task"],
             "review_due": bool(self.due_reasons), "due_reasons": list(self.due_reasons),
             "agent_state": sig.agent_state,
             "elapsed_minutes": round((self.ov.clock() - self._started(t)) / 60, 1),
             "steers_used": t["steers"], "steers_left": max(self.cfg.max_steers - t["steers"], 0),
             "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": t["notes"],
-            "last_agent_message": sig.last_agent_message,
-            "changed_files": await self._changed_files(t["conversation"]) if t["conversation"] else [],
+            "last_agent_message": redact(sig.last_agent_message),
             "log": render(self.pending, self.cfg.digest_chars),
+            "cursor": f"{cid}:{self.seen_id}" if cid else None,
         }
+        out["changed_files"] = await self._changed_files(cid) if cid else []
+        return out
 
     async def _changed_files(self, cid: str) -> list[str]:
         return [f"{c.get('status', '?')} {c.get('path', '')}" for c in await self.oh.git_changes(cid)]
@@ -616,6 +762,9 @@ class TaskRun:
             "The previous attempt's files are still in /workspace; inspect them before changing anything."
         )
         async with self.ov.lock:
+            if self.stop_reason:
+                raise StopRequested()
+            await self.ov.recover_swap()  # an earlier swap: else its settings would be lost
             original = await self.oh.settings()
             # Record the swap before making it: if the overseer dies before the
             # restore below, resume() restores these settings.
@@ -636,8 +785,9 @@ class TaskRun:
                 await self._wait_running(new)
                 started = True
             finally:
-                if new and not started:
-                    await self._stop_quietly(new)
+                if new and not started and not await self._stop_quietly(new):
+                    self.ov.remember_unstopped(new)
+                    self.ov.stop_leftovers_later()
                 # A conversation keeps the model it started with; restore the
                 # local model for everything that starts after it.
                 restored = await self.ov.restore_settings(swap)

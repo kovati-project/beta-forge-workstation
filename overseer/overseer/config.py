@@ -4,8 +4,15 @@ import os
 from dataclasses import dataclass
 
 
-def _int(name: str, default: int) -> int:
-    return int(os.environ.get(name, default))
+def _int(name: str, default: int, least: int = 1) -> int:
+    raw = os.environ.get(name) or str(default)
+    try:
+        value = int(raw)
+    except ValueError:
+        value = least - 1
+    if value < least:
+        raise SystemExit(f"{name} must be a whole number of at least {least}, not {raw!r}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -66,7 +73,7 @@ class Config:
             idle_review_seconds=_int("IDLE_REVIEW_SECONDS", 600),
             max_runtime_minutes=_int("MAX_RUNTIME_MINUTES", 120),
             max_reviews=_int("MAX_REVIEWS", 40),
-            max_steers=_int("MAX_STEERS", 8),
-            max_escalations=_int("MAX_ESCALATIONS", 1),
+            max_steers=_int("MAX_STEERS", 8, 0),
+            max_escalations=_int("MAX_ESCALATIONS", 1, 0),
             digest_chars=_int("DIGEST_CHARS", 24000),
         )

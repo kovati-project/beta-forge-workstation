@@ -152,12 +152,13 @@ async def test_external_supervisor_flags_the_run_and_applies_decisions(harness):
     assert d["review_due"] and d["due_reasons"] == ["agent is awaiting_user_input"]
     assert "Should I add tests?" in d["log"] and d["changed_files"] == ["A hello.py"]
 
-    assert await ov.decide(tid, "steer", "it asked", "Yes, add a pytest test.", "asked about tests") is False
+    assert await ov.decide(tid, "steer", "it asked", "Yes, add a pytest test.", "asked about tests",
+                           cursor=d["cursor"]) is False
     assert oh.messages == [("c1", "Yes, add a pytest test.")]
     d = await ov.digest(tid)
     assert not d["review_due"] and d["log"] == "(no new activity)" and d["notes"] == "asked about tests"
 
-    assert await ov.decide(tid, "done", "verified") is True
+    assert await ov.decide(tid, "done", "verified", cursor=d["cursor"]) is True
     await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
     t = ov.store.task(tid)
     assert t["status"] == "done" and t["steers"] == 1 and "hello.py" in t["report"]

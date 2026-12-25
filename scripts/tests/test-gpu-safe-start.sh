@@ -549,6 +549,9 @@ run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhan
     STUB_STATUS_JSON="$NONE"
 check "overseer stopped, no token: left stopped"           bash -c '! positional up | grep -q overseer'
 check "overseer stopped, no token: not built"              bash -c '! positional build | grep -q overseer'
+run update.sh STUB_CHANGED="overseer/overseer/runner.py" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
+    STUB_STATUS_JSON="$NONE"
+check "overseer code changed, overseer off: openhands is left alone" bash -c '! grep -q "compose.codegen.yml|\(pull\|up\)" "$STUB_COMPOSE_LOG"'
 echo "OVERSEER_API_TOKEN=fake-token" >> "$REPO/docker/.env"
 check "overseer configured: boot_starts matches start-all.sh" boot_parity
 check "overseer configured: a start brings it up"          up_names '^compose.codegen.yml\|.*openhands-overseer'

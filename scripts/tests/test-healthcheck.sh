@@ -337,6 +337,10 @@ run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_STATUS_JSON="$HUIHUI_J
     STUB_OVERSEER_BODY='{"ok": true, "openhands": false, "active_tasks": 0}'
 rc=$?
 check "overseer cannot reach OpenHands: a warning, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "cannot reach OpenHands" "$2"' _ "$rc" "$WORK/out"
+run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    STUB_OVERSEER_BODY='{"ok":true,"openhands":true,"problems":["settings not restored"],"active_tasks":0}'
+rc=$?
+check "overseer still cleaning up: a warning, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "cannot start new tasks" "$2"' _ "$rc" "$WORK/out"
 
 COPY="$WORK/copy"
 mkdir -p "$COPY/scripts/lib" "$COPY/docker"
@@ -354,6 +358,10 @@ check "overseer configured: the token is never printed" bash -c '! grep -q "$1" 
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES=openhands
 rc=$?
 check "overseer configured, openhands disabled: skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "needs openhands, which is disabled" "$2"' _ "$rc" "$WORK/out"
+printf 'OVERSEER_API_TOKEN=%s\nOVERSEER_SUPERVISOR=bedrock\n' "$SECRET_TOKEN" > "$COPY/docker/.env"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "overseer in bedrock mode without keys: a warning, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "needs both BEDROCK_AWS_" "$2"' _ "$rc" "$WORK/out"
 printf 'OVERSEER_API_TOKEN=\n' > "$COPY/docker/.env"
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?

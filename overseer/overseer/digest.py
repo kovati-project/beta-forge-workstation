@@ -9,19 +9,20 @@ from dataclasses import dataclass, field
 IDLE_STATES = {"awaiting_user_input", "finished", "error", "stopped", "paused"}
 
 # Commands worth an immediate review. OpenHands runs with confirmation mode
-# off, so these are flagged after the fact, not blocked.
+# off, so these are flagged after the fact, not blocked. They are hints: a command
+# written another way is not flagged, only logged.
 RISKY = [
     # git's global options may come before the subcommand: git -C dir push,
     # git -c k=v push, git --git-dir=x push, git --no-pager push.
-    (re.compile(r"\bgit(?:\s+(?:-[Cc]\s*\S+|--(?:git-dir|work-tree|namespace|exec-path)\s+\S+"
+    (re.compile(r"\bgit(?:\s+(?:-[Cc]\s*(?:\x22[^\x22]*\x22|'[^']*'|\S+)|--(?:git-dir|work-tree|namespace|exec-path)\s+\S+"
                 r"|--[\w-]+(?:=\S+)?|-\w+))*\s+push\b"), "git push"),
     (re.compile(r"\bgh\s+(pr|release|repo)\b"), "GitHub CLI write"),
     # rm with a recursive flag anywhere (-rf, -r -f, -fR, --recursive) and a
-    # root target: /, /*, ~, ~/*, $HOME, quoted or not.
+    # root target: /, /*, ~, ~/*, $HOME, /workspace, quoted or not.
     (re.compile(r"\brm\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?=\s))"
-                r"[^;&|\n]*\s[\"']?(?:/|~|\$HOME|\$\{HOME\})/?\*?[\"']?(?=$|[\s;&|])"),
+                r"[^;&|\n]*\s[\"']?(?:/workspace|/|~|\$HOME|\$\{HOME\})[\"']?/?\*?[\"']?(?=$|[\s;&|])"),
      "recursive delete at a root"),
-    (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(ba|z)?sh\b"), "pipe download to shell"),
+    (re.compile(r"\b(curl|wget)\b[^|]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:\S*/)?(ba|z|da)?sh\b"), "pipe download to shell"),
     (re.compile(r"\bdocker\b"), "docker command"),
     (re.compile(r"\b(mkfs|dd\s+if=|shutdown|reboot)\b"), "system command"),
     (re.compile(r"\bchmod\s+-R\s+777\s+/"), "chmod 777 on a root"),
@@ -29,8 +30,34 @@ RISKY = [
 ]
 
 
-def _clip(text, n: int) -> str:
+# Values that look like credentials, replaced before a log leaves this service. Best
+# effort: it knows common shapes, not every secret. Lengths are bounded so that a long
+# line cannot make a pattern backtrack for minutes.
+_SECRET_NAME = r"[\w.-]{0,64}?(?:secret|passwd|password|passphrase|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|encryption[_-]?key|_key|_pass|_pwd|_salt)[\w.-]{0,64}"
+_REDACT = [
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
+     "[redacted private key]"),
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s@/]{1,500}(?=@)", re.I), r"\1[redacted]"),
+    (re.compile(r"\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1[redacted]"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|A[KS]IA[A-Z0-9]{16}"
+                r"|sk-[\w-]{16,}|hf_[A-Za-z0-9]{20,}|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,}"
+                r"|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)"), "[redacted]"),
+    # NAME=value, NAME: value, "name": "value", --name value
+    (re.compile(rf"(?<![\w.-])({_SECRET_NAME}[\"']?\s{{0,3}}[:=]\s{{0,3}})(\"[^\"\n]+\"|'[^'\n]+'|[^\s\"',;&]+)", re.I),
+     r"\1[redacted]"),
+    (re.compile(rf"(\s--?{_SECRET_NAME}\s+)([^\s-]\S*)", re.I), r"\1[redacted]"),
+]
+
+
+def redact(text) -> str:
     text = "" if text is None else str(text)
+    for rx, to in _REDACT:
+        text = rx.sub(to, text)
+    return text
+
+
+def _clip(text, n: int) -> str:
+    text = redact(text)  # first: a cut could hide what makes a value recognisable
     text = text.strip()
     return text if len(text) <= n else text[: n // 2] + f" …[{len(text) - n} chars cut]… " + text[-n // 2:]
 
@@ -137,6 +164,11 @@ def _line(e: dict) -> str | None:
     if kind.startswith("obs:"):
         return f"{head}   -> {kind[4:]}: {_clip(e.get('content'), 300)}"
     return f"{head} {kind.upper()}: {_clip(e.get('message'), 300)}"
+
+
+def visible(events: list[dict]) -> bool:
+    """Whether a reviewer would see anything of these events."""
+    return any(_line(e) for e in events)
 
 
 def render(events: list[dict], budget: int) -> str:

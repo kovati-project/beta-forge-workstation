@@ -73,7 +73,8 @@ services:
   # Starts OpenHands conversations for submitted tasks, watches them and flags
   # each run for review: continue, steer, stop or done. By default
   # (OVERSEER_SUPERVISOR=external) the reviewer is you or Claude Code through
-  # the API and nothing leaves the workstation. With =bedrock, Claude on Amazon
+  # the API, and the overseer itself sends nothing out (what Claude Code reads goes
+  # to Anthropic). With =bedrock, Claude on Amazon
   # Bedrock reviews (and can escalate), and what it reviews is sent to AWS.
   # See docs/runbooks/openhands-overseer.md.
   # Refuses to start without OVERSEER_API_TOKEN; its API needs that token.

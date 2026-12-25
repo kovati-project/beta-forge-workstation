@@ -109,10 +109,13 @@ fi
 # 9. OpenHands overseer (opt-in, #291): checked only when docker/.env has its token,
 #    which is when deploy-phase11.sh starts it (not with openhands in DISABLED_SERVICES).
 OVERSEER_ENV="$(dirname "${BASH_SOURCE[0]}")/../docker/.env"
-# shellcheck source=lib/optional-services.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"
+# shellcheck source=lib/boot-services.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"   # overseer_configured
 if service_disabled openhands; then
     check_warn "Overseer not checked: openhands is in DISABLED_SERVICES"
+elif [ -n "$(env_file_value "$OVERSEER_ENV" OVERSEER_API_TOKEN 2>/dev/null)" ] \
+        && ! REPO_ROOT="$(dirname "${BASH_SOURCE[0]}")/.." overseer_configured; then
+    check_warn "Overseer not started: OVERSEER_SUPERVISOR=bedrock needs both BEDROCK_AWS_* keys in docker/.env"
 elif [ -n "$(env_file_value "$OVERSEER_ENV" OVERSEER_API_TOKEN 2>/dev/null)" ]; then
     if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' openhands-overseer 2>/dev/null)" = healthy ]; then
         check_pass "openhands-overseer container healthy"

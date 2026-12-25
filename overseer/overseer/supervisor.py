@@ -8,6 +8,8 @@ from typing import Literal
 from anthropic import AnthropicBedrockMantle, BetaFallbackState, BetaRefusalFallbackMiddleware
 from pydantic import BaseModel, ConfigDict
 
+from .digest import redact
+
 Action = Literal["continue", "steer", "stop", "done", "escalate"]
 
 
@@ -102,7 +104,7 @@ class ReviewInput:
 def render_review(r: ReviewInput) -> str:
     files = "\n".join(f"- {f}" for f in r.changed_files[:60]) or "(none reported)"
     risky = "\n".join(f"- {x}" for x in r.risky) or "(none)"
-    return (
+    return redact(
         f"<task>\n{r.task}\n</task>\n\n"
         f"<run_status>\nelapsed_minutes: {r.elapsed_minutes:.0f}\n"
         f"agent_state: {r.agent_state or 'unknown'}\n"

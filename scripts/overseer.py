@@ -10,8 +10,10 @@
 
 Reviewing runs yourself (SUPERVISOR=external, the default):
     python scripts/overseer.py next <id>              # waits until a review is due, prints the digest
-    python scripts/overseer.py decide <id> steer "Run the tests before finishing" --reason "skipped verification"
-    python scripts/overseer.py decide <id> done --reason "tests pass" [--notes "..."]
+    python scripts/overseer.py decide <id> steer "Run the tests before finishing" --reason "skipped verification" --cursor <cursor>
+    python scripts/overseer.py decide <id> done --reason "tests pass" --cursor <cursor> [--notes "..."]
+`next` prints the cursor: it says which activity you reviewed, so that anything the agent did
+since stays up for review. `stop` needs none.
 
 OVERSEER_URL defaults to https://overseer.ai.local, the Caddy site in front of the
 overseer (its port 3004 is bound to loopback on the workstation, #291). The client needs
@@ -130,6 +132,7 @@ def next_review(tid: str, wait: int, as_json: bool) -> None:
         print("\nFlagged commands:\n" + "\n".join(f"  ! {r}" for r in d["risky"]))
     print("\nChanged files:\n" + ("\n".join(f"  {c}" for c in d["changed_files"]) or "  (none)"))
     print("\nNew activity:\n" + d["log"])
+    print(f"\nDecide with: --cursor {d['cursor']}")
 
 
 def main() -> None:
@@ -159,7 +162,10 @@ def main() -> None:
     s.add_argument("message", nargs="?", default="", help="message to the agent (steer)")
     s.add_argument("--reason", required=True)
     s.add_argument("--notes", default="", help="replace the running notes")
+    s.add_argument("--cursor", help="from the digest you reviewed; required unless you stop the run")
     a = p.parse_args()
+    if a.cmd == "decide" and a.action != "stop" and not a.cursor:
+        p.error("decide needs the --cursor that `next` printed (except for stop)")
 
     if a.cmd == "submit":
         tid = call("POST", "/tasks", {"task": a.task, "repository": a.repo, "branch": a.branch})["id"]
@@ -182,7 +188,8 @@ def main() -> None:
         next_review(a.id, min(max(a.wait, 0), 300), a.json)
     elif a.cmd == "decide":
         r = call("POST", f"/tasks/{a.id}/decision",
-                 {"action": a.action, "reason": a.reason, "message": a.message, "notes": a.notes})
+                 {"action": a.action, "reason": a.reason, "message": a.message, "notes": a.notes,
+                  "cursor": a.cursor})
         print(f"Applied {r['applied']}." + (" The run has ended." if r["ended"] else ""))
 
 

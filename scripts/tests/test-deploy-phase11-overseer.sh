@@ -130,6 +130,8 @@ set_env "OVERSEER_API_TOKEN=$TOKEN\nOVERSEER_SUPERVISOR=bedrock\nBEDROCK_AWS_ACC
 run deploy-phase11.sh
 check "bedrock without the secret key: skipped, exit 0"       bash -c '[ "$1" -eq 0 ] && grep -q "OVERSEER_SUPERVISOR=bedrock needs" <<<"$2"' _ "$RC" "$OUT"
 check "bedrock without credentials: not started"              not_called "up .*openhands-overseer"
+run validate-phase11.sh STUB_HEALTH=missing STUB_OVERSEER_DOWN=1
+check "bedrock without credentials: validate warns, no failure" bash -c 'grep -q "Overseer not started" <<<"$1" && ! grep -q "container not healthy" <<<"$1"' _ "$OUT"
 
 set_env "OVERSEER_API_TOKEN=''\n"
 run deploy-phase11.sh
