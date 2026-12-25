@@ -247,7 +247,7 @@ there is no window where a service starts with a password the database rejects.
 2. **Services are healthy on the new credentials.**
 
    ```bash
-   curl -sf http://localhost:3002/api/health && echo langfuse ok
+   curl -sf "http://localhost:3002/api/public/health?failIfDatabaseUnavailable=true" && echo langfuse ok
    docker logs --since 10m langfuse 2>&1 | grep -iE 'password|auth(entication)? failed' || echo "no auth errors"
    docker logs --since 10m dify-api 2>&1 | grep -iE 'password|auth(entication)? failed' || echo "no auth errors"
    ```
@@ -297,7 +297,7 @@ passwords), run `bash scripts/init-secrets.sh --sync-db-role-passwords` instead:
 Once Langfuse is healthy, give loadout-manager API keys:
 
 1. Check Langfuse is up: `docker logs langfuse --tail 20` shows no
-   `password authentication failed`, and `curl -s localhost:3002/api/health` answers
+   `password authentication failed`, and `curl -s "localhost:3002/api/public/health?failIfDatabaseUnavailable=true"` answers
    `{"status":"OK",...}`.
 2. Open the Langfuse UI (`https://langfuse.ai.local`; port 3002 is loopback only).
    On a fresh database, create the first account (sign-up is off by default:
