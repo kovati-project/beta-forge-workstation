@@ -1,6 +1,6 @@
 import { Btn } from './Btn';
 import { Tag } from './Tag';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import './ProfileCard.css';
 
 function MiniGpuDiagram({ profile }) {

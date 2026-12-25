@@ -8,7 +8,7 @@ import { FakeEventSource } from './setup.js';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 import { startPoll } from '../../src/utils/poll.js';
-import { appReducer } from '../../src/context/AppContext.jsx';
+import { appReducer } from '../../src/context/appReducer';
 import { useLogStream } from '../../src/hooks/useTraining.js';
 
 afterEach(() => {

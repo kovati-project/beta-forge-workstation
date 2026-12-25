@@ -1,5 +1,5 @@
 import { useState, useCallback, useMemo } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { displayGroups } from '../utils/serviceRegistry';

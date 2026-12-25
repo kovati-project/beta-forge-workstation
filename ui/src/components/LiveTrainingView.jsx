@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
 import { VBar } from './VBar';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { useLogStream } from '../hooks/useTraining';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
 import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';

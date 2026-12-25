@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { ServiceCard } from './ServiceCard';
 import './ServiceGroup.css';
 
