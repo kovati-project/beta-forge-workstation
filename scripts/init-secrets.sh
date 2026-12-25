@@ -64,8 +64,10 @@
 #     gitignored); it is the only record of the old generated secrets
 #   - keys this script does not generate (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN,
 #     VLLM_TAG, LOADOUT_API_KEY, anything you added) are carried over unchanged
-#     (a quoted value over several lines too; with a quote that is never closed,
-#     nothing is written)
+#     (a quoted value over several lines too; with a quote that is never closed, or
+#     such a value after another one on the same line, nothing is written). Not
+#     carried: `KEY: value` lines and names with a dot or dash, which compose reads;
+#     they stay in the backup. A line with two assignments goes by its first key
 #   - a blank GitHub username/PAT keeps the old GHCR_USER / GHCR_TOKEN
 #
 # configs/postgres/init.sql is NEVER committed. The tracked source of truth is
@@ -306,12 +308,12 @@ ensure_webhook_token() {
     token=$(openssl rand -hex 16)
     local assigns
     assigns=$(env_file_key_pattern "$key")
-    if grep -qE "$assigns" "$ENV_FILE"; then
+    if env_file_assigns "$ENV_FILE" "$key"; then
         # Present but empty: fill it in. Write through the same inode (cat >), not
         # mv/sed -i: loadout-manager bind-mounts this single file.
         local tmp
         tmp=$(umask 077; mktemp)
-        sed -E "s|(${assigns}).*\$|\1${token}|" "$ENV_FILE" > "$tmp"
+        LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|" "$ENV_FILE" > "$tmp"
         cat "$tmp" > "$ENV_FILE"
         rm -f "$tmp"
     else
@@ -346,8 +348,8 @@ ensure_langfuse_salt() {
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
     assigns=$(env_file_key_pattern LANGFUSE_SALT)
-    if grep -qE "$assigns" "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${salt}|"; printf x)"
+    if env_file_assigns "$ENV_FILE" LANGFUSE_SALT; then
+        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${salt}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -378,8 +380,8 @@ ensure_mcp_token() {
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
     assigns=$(env_file_key_pattern MCP_AUTH_TOKEN)
-    if grep -qE "$assigns" "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${token}|"; printf x)"
+    if env_file_assigns "$ENV_FILE" MCP_AUTH_TOKEN; then
+        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -408,8 +410,8 @@ ensure_hex_keys() {
         content="$(cat "$ENV_FILE"; printf x)"
         content="${content%x}"
         assigns=$(env_file_key_pattern "$name")
-        if grep -qE "$assigns" "$ENV_FILE"; then
-            content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${value}|"; printf x)"
+        if env_file_assigns "$ENV_FILE" "$name"; then
+            content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${value}|"; printf x)"
             content="${content%x}"
         else
             [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -482,8 +484,8 @@ ensure_jupyter_token() {
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
     assigns=$(env_file_key_pattern JUPYTER_TOKEN)
-    if grep -qE "$assigns" "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${token}|"; printf x)"
+    if env_file_assigns "$ENV_FILE" JUPYTER_TOKEN; then
+        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -516,8 +518,8 @@ ensure_webui_admin() {
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
     assigns=$(env_file_key_pattern WEBUI_ADMIN_PASSWORD)
-    if grep -qE "$assigns" "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${pw}|"; printf x)"
+    if env_file_assigns "$ENV_FILE" WEBUI_ADMIN_PASSWORD; then
+        content="$(printf '%s' "$content" | LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${pw}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -762,35 +764,37 @@ fi
 # written, and kept_keys to their names; the last definition of a key wins. Found with
 # the reader's pattern (lib/env-file.sh), so `export KEY=`, indented and `KEY =` lines
 # count too. A quoted value that does not close on its line goes on, as compose reads
-# it, up to the closing quote: the block is one entry, and nothing inside it is taken
-# for a key. Returns 1 if a quote is never closed, naming the key only.
+# it, up to the closing quote (_env_file_line, the reader's rule): the block is one
+# entry, and nothing inside it is taken for a key. A BOM is not carried. Returns 1,
+# naming the key only, if a quote is never closed, or if such a value starts after
+# another one on its line: the entry would be kept or dropped by the first key alone.
 collect_carried_lines() {
     # Bytes, not characters: under a UTF-8 locale `read` lets a stray lead byte at the
     # end of a line swallow the newline, which joins that line with the next one.
     local LC_ALL=C
-    local assigns opens closes line entry key name quote
+    local assigns line entry key bom=$'\xEF\xBB\xBF'
+    local _env_quote="" _env_key="" _env_chained=0
     assigns=$(env_file_key_pattern '([A-Za-z_][A-Za-z0-9_]*)')
-    # A value that opens with a quote. Wider than $assigns (`KEY: value`, a dot or dash
-    # in the name): those are not carried over, but their inner lines must be skipped too.
-    opens='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*[=:][[:space:]]*(["'\''])'
     local -A kept_line=()
     kept_keys=()
     while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line#"$bom"} bom=""   # the first line only
         entry=$line
-        if [[ "$line" =~ $opens ]]; then
-            name=${BASH_REMATCH[2]} quote=${BASH_REMATCH[3]}
-            line=${line:${#BASH_REMATCH[0]}}
-            # the closing quote: one not after an odd number of backslashes
-            closes='(^|[^\\])(\\\\)*'$quote
-            until [[ "$line" =~ $closes ]]; do
-                if ! IFS= read -r line && [[ -z "$line" ]]; then
-                    err "$1: the quoted value of $name has no closing quote - nothing changed."
-                    err "  Compose cannot read such a file either: fix that line and run this again."
-                    return 1
-                fi
-                entry+=$'\n'$line
-            done
-        fi
+        _env_file_line "$line"
+        while [[ -n "$_env_quote" ]]; do
+            if (( _env_chained )); then
+                err "$1: the quoted value of $_env_key opens after another value on its line and goes on to the next - nothing changed."
+                err "  Put each KEY=value on its own line and run this again."
+                return 1
+            fi
+            if ! IFS= read -r line && [[ -z "$line" ]]; then
+                err "$1: the quoted value of $_env_key has no closing quote - nothing changed."
+                err "  Compose cannot read such a file either: fix that line and run this again."
+                return 1
+            fi
+            entry+=$'\n'$line
+            _env_file_line "$line"
+        done
         [[ "$entry" =~ $assigns ]] || continue
         key=${BASH_REMATCH[2]}
         [[ "$GENERATED_KEYS" != *" $key "* ]] || continue
@@ -984,7 +988,10 @@ render_searxng_settings || warn "SearXNG settings.yml was not rendered (see abov
 
 # ── Gitignore ─────────────────────────────────────────────────────────────────
 for entry in "docker/.env" "configs/authentik/.env" "configs/postgres/init.sql" "configs/searxng/settings.yml"; do
-    grep -qF "$entry" .gitignore 2>/dev/null || echo "$entry" >> .gitignore
+    if ! grep -qF "$entry" .gitignore 2>/dev/null; then
+        [[ -z "$(tail -c1 .gitignore 2>/dev/null)" ]] || printf '\n' >> .gitignore
+        echo "$entry" >> .gitignore
+    fi
 done
 log ".gitignore updated"
 

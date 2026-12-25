@@ -34,7 +34,7 @@ n8n_retire_env_key() {
     local env_key cfg_key backup assigns
     assigns=$(env_file_key_pattern N8N_ENCRYPTION_KEY)
 
-    grep -qE "$assigns" "$env_file" 2>/dev/null || return 0
+    env_file_assigns "$env_file" N8N_ENCRYPTION_KEY || return 0
 
     env_key=$(env_file_value "$env_file" N8N_ENCRYPTION_KEY)
 
@@ -58,7 +58,11 @@ n8n_retire_env_key() {
     # file into loadout-manager, and `sed -i` would leave it reading the old one.
     local tmp
     tmp=$(mktemp) || return 0
-    grep -vE "$assigns" "$env_file" > "$tmp" || true
+    if ! LC_ALL=C sed -E "$(env_file_sed_skip "$env_file")/$assigns/d" "$env_file" > "$tmp"; then
+        rm -f "$tmp"
+        echo "[!] Could not rewrite $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
+        return 0
+    fi
     cat "$tmp" > "$env_file"
     rm -f "$tmp"
 

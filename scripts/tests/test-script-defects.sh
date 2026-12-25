@@ -475,6 +475,45 @@ for case in 'BROKEN|A=1\nexport BROKEN="fake-open\nHUGGINGFACE_TOKEN=fake-hf\n' 
     check "unterminated $key: no value is printed"           unprinted 'fake-open|fake-hf'
 done
 
+# A UTF-8 BOM (compose strips it) must not hide the first key, nor move down with it.
+regen '\xEF\xBB\xBFHUGGINGFACE_TOKEN=fake-hf\nAFTER=1\n' "${utf8[@]}"
+check "bom: exits 0"                                         rc_is 0
+check "bom: the first key is carried"                        has_line 'HUGGINGFACE_TOKEN=fake-hf'
+check "bom: the BOM is not carried into the new file"        lacks_text $'\xEF\xBB\xBF'
+regen '\xEF\xBB\xBFGHCR_TOKEN=fake-ghcr\nGHCR_USER=octo\n'
+check "bom: a GHCR_TOKEN on the first line survives"         has_line 'GHCR_TOKEN=fake-ghcr'
+
+regen 'GHCR_TOKEN=fake-real\nGHCR_USER=octo\nNOTES="x\nGHCR_TOKEN=fake-inner\nGHCR_USER=inner\n"\n'
+check "block: exits 0"                                       rc_is 0
+check "block: GHCR_TOKEN inside a value is not taken"        has_line 'GHCR_TOKEN=fake-real'
+check "block: nor is GHCR_USER"                              has_line 'GHCR_USER=octo'
+
+# Compose reads on after a closing quote, so a second value on the line may go on to the
+# next one. Carried by its first key only, it lost its end: stop before writing.
+for case in 'TWO|A=1\nONE="x" TWO="fake-start\nfake-end"\n' \
+            'TWO|ONE="fake-start\nfake-end" TWO="x\ny"\n' \
+            'TWO|GF_ADMIN_PASSWORD="x" TWO=\047fake-start\nfake-end\047\n'; do
+    key=${case%%|*}
+    regen "${case#*|}"
+    check "two on a line: fails"                             rc_nonzero
+    check "two on a line: names the key"                     err_has "value of $key opens after another value"
+    check "two on a line: docker/.env is unchanged"          cmp -s "$WORK/old.env" "$REPO/docker/.env"
+    check "two on a line: no backup, no init.sql"            bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && [ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
+    check "two on a line: no value is printed"               unprinted 'fake-start|fake-end'
+done
+regen 'ONE="x" TWO="y" # THREE="z\nFOUR="a" FIVE=b SIX="c\nAFTER=1\n'
+check "two on a line, all closed: exits 0"                   rc_is 0
+check "two on a line, all closed: kept as written"           has_line 'ONE="x" TWO="y" # THREE="z'
+check "...a quote in an unquoted second value opens nothing" has_line 'AFTER=1'
+
+# .gitignore: an entry is not glued onto a last line that has no newline
+fresh_init_repo
+printf 'node_modules' > "$REPO/.gitignore"
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "gitignore without a final newline: last line intact"  grep -qx 'node_modules' "$REPO/.gitignore"
+check "gitignore without a final newline: entry added"       grep -qx 'docker/.env' "$REPO/.gitignore"
+check "gitignore: no blank line is added"                    bash -c '! grep -qx "" "$0"' "$REPO/.gitignore"
+
 # The real file (not the /dev/tty-less copy) must run quietly when there is no
 # controlling terminal (before, every keystroke read printed a /dev/tty error). setsid drops it; without setsid the check is skipped.
 if command -v setsid >/dev/null 2>&1; then
