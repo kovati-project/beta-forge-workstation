@@ -90,7 +90,7 @@ mkdir -p "$STUB"
 #   STUB_LATEST_IMAGE=      (set but empty) the pulled image cannot be inspected
 #   STUB_KOHYA_IMAGE=ref    image reported for the kohya container
 #   STUB_QDRANT_REF=ref     image reference the qdrant container was created with
-#                           (default: the one `config --images` answers)
+#                           (default: the one `config <service>` answers)
 #   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_UNHEALTHY="a b"    containers whose healthcheck reports unhealthy
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
@@ -131,7 +131,7 @@ case "$1" in
           kohya) echo "${STUB_KOHYA_IMAGE:-ghcr.io/bmaltais/kohya-ss-gui:v26}" ;;
           langfuse) echo langfuse/langfuse:2 ;;
           n8n) echo n8nio/n8n ;;
-          # the database containers run the reference `config --images` answers
+          # the database containers run the reference `config <service>` answers
           postgres|authentik-postgres) echo img-postgres ;;
           qdrant) echo "${STUB_QDRANT_REF:-img-qdrant}" ;;
           dify-db) echo img-dify-db ;;
@@ -159,8 +159,11 @@ case "$1" in
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
-    if [ "$verb" = config ] && [ "${1:-}" = --images ]; then
-      echo "img-$2"
+    if [ "$verb" = config ] && [ -n "${1:-}" ] && [ "${1#-}" = "$1" ]; then
+      # like compose: the service and what it depends on, here an init container after it
+      printf 'services:\n  %s:\n    image: img-%s\n  %s-init-permissions:\n    image: img-of-init\nnetworks:\n  default:\n    name: x\n' "$1" "$1" "$1"
+    elif [ "$verb" = config ] && [ "${1:-}" = --images ]; then
+      echo "img-$2"; echo img-of-init    # compose lists the dependencies' images too
     elif [ "$verb" = config ] && [ "${1:-}" = --hash ]; then
       echo "$2 ${STUB_WANT_HASH:-h1}"
     elif [ "$verb" = config ]; then
