@@ -1088,7 +1088,7 @@ cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts
 PW='p@ss:w0rd/ "q" $x `y` \n %20'
 for s in setup-minio-buckets.sh sync-checkpoints.sh; do
     : > "$WORK/mc.stdin"
-    # sync-checkpoints.sh sources docker/.env, so the value is quoted there
+    # sync-checkpoints.sh takes the value as compose does, so it is quoted there
     if [ "$s" = sync-checkpoints.sh ]; then
         printf "MINIO_ROOT_PASSWORD='%s'\n" "$PW" > "$REPO/docker/.env"
     else
