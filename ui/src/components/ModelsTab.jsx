@@ -10,7 +10,7 @@ import { useInFlight } from '../hooks/useInFlight';
 import { useApp } from '../context/useApp';
 import { withService } from '../utils/serviceActions';
 import { usePoll } from '../hooks/usePoll';
-import { apiError, busyText } from '../utils/apiErrors';
+import { apiError, asSentence, busyText } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
 import './ModelsTab.css';
 
@@ -340,7 +340,7 @@ function VllmModelsSection({ refreshKey, dl }) {
           const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
           // Not "has not been started": whoever holds the service may be starting it.
           const left = stopped ? ` This restart stopped ${svc} but did not start it.` : '';
-          setRestartError({ text: busy ? busy + left : `Restart of ${svc} failed: ${why}`, busy: Boolean(busy) });
+          setRestartError({ text: busy ? (left ? asSentence(busy) + left : busy) : `Restart of ${svc} failed: ${why}`, busy: Boolean(busy) });
         } finally {
           await refreshServices();
           serviceActionEnded(svc);

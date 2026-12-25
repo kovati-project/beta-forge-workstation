@@ -29,21 +29,6 @@
   font-size: var(--fs-xs);
 }
 
-.warning-banner {
-  background-color: var(--amber-a10);
-  border: 1px solid var(--amber);
-  border-radius: 4px;
-  padding: 8px;
-  color: var(--amber);
-  font-size: var(--fs-xs);
-}
-
-.warning-banner ul {
-  margin: 4px 0 0;
-  padding-left: 16px;
-  word-break: break-word;
-}
-
 .update-all-btn {
   background-color: var(--green-a10);
   border: 1px solid var(--green);
