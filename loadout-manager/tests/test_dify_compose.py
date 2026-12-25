@@ -314,6 +314,7 @@ def test_ensure_dify_keys_adds_a_30_hex_init_password_and_keeps_existing(tree):
 
 # ── SSRF proxy (#305) ───────────────────────────────────────────────────────
 
+import functools  # noqa: E402
 import ipaddress  # noqa: E402
 import random  # noqa: E402
 
@@ -377,6 +378,7 @@ def _squid():
     return lines
 
 
+@functools.cache
 def _denied_networks():
     return [ipaddress.ip_network(l[3]) for l in _squid()
             if l[:3] == ["acl", "to_private_networks", "dst"]]
