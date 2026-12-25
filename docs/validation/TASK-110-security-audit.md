@@ -33,7 +33,7 @@ five of six planned networks were never created, so services that were meant to 
 isolated from each other are sharing whatever network they landed on.
 
 *Note (2026-12-25):* the check itself is fixed in code. It now looks for the networks
-the compose files define, by exact name, and that the database networks are internal.
+the compose files define, by exact name, and checks that the database networks are internal.
 The stacks sharing `ai-workstation` is still true; the audit warns about it (#68).
 
 **Secrets — all three warn:** no Docker secrets, `.env` missing, `.env` not

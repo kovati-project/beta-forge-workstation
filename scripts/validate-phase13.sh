@@ -93,8 +93,21 @@ else
     fi
 
     # Isolation: the database networks must have no route outside.
+    ISOLATED=()
     for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
-        network_listed "$net" "$NET_NAMES" || continue
+        # A missing one is already reported above.
+        if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
+    done
+    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
+        if ! names=$(dify_network_names "$key"); then
+            check_fail "Network '$key' not checked: cannot query docker"
+        elif [ -z "$names" ]; then
+            echo "Network '$key' not present (Dify not deployed): not checked"
+        else
+            while IFS= read -r net; do ISOLATED+=("$net"); done <<< "$names"
+        fi
+    done
+    for net in "${ISOLATED[@]}"; do
         if [ "$(network_internal "$net")" = "true" ]; then
             check_pass "Network '$net' is internal"
         else

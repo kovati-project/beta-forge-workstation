@@ -60,11 +60,13 @@ PYEOF
 }
 sorted() { printf '%s\n' "$@" | sort; }
 if NETS_FROM_COMPOSE=$(compose_networks); then
-    check "required + optional are the networks compose defines" \
-        test "$(sorted "${PHASE13_NETWORKS[@]}" "${PHASE13_OPTIONAL_NETWORKS[@]}")" \
+    # the test reads the shipped project name; the scripts do not depend on it
+    DIFY=("${PHASE13_DIFY_NETWORKS[@]/#/ai-agentic_}")
+    check "required + Dify are the networks compose defines" \
+        test "$(sorted "${PHASE13_NETWORKS[@]}" "${DIFY[@]}")" \
            = "$(awk '{print $1}' <<<"$NETS_FROM_COMPOSE" | sort)"
     check "the internal list is what compose marks internal" \
-        test "$(sorted "${PHASE13_INTERNAL_NETWORKS[@]}")" \
+        test "$(sorted "${PHASE13_INTERNAL_NETWORKS[@]}" "${DIFY[@]}")" \
            = "$(awk '$2 == 1 {print $1}' <<<"$NETS_FROM_COMPOSE" | sort)"
 else
     fail "cannot read the compose files (PyYAML?)"
@@ -85,13 +87,17 @@ printf 'AUTHENTIK_PG_PASSWORD=a\nAUTHENTIK_REDIS_PASSWORD=b\nAUTHENTIK_SECRET_KE
 chmod 600 "$REPO/docker/.env"
 
 # docker: STUB_NETS are the networks there are, STUB_INTERNAL the internal ones.
-# `network ls` without --format prints the table, as docker does.
+# `network ls` without --format prints the table, as docker does. The compose
+# network label of <project>_<key> is <key>.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
     "network ls")
         [[ -z "${STUB_LS_FAIL:-}" ]] || exit 1
-        if [[ "$*" == *--format* ]]; then
+        if [[ "$*" == *label=com.docker.compose.network=* ]]; then
+            key=${4#label=com.docker.compose.network=}
+            for n in $STUB_NETS; do [[ "$n" != *"_$key" ]] || echo "$n"; done
+        elif [[ "$*" == *--format* ]]; then
             printf '%s\n' $STUB_NETS
         else
             echo "NETWORK ID     NAME     DRIVER    SCOPE"
@@ -132,6 +138,7 @@ check "...with the four required networks"         says '✓ All required networ
 check "...and the database network internal"       says "✓ Network 'ai-auth-backend' is internal"
 run validate-phase13.sh "$(without ai-agentic_dify-internal ai-agentic_dify-backend)"
 check "without Dify it passes too"                 rc_is 0
+check "...and says Dify was not checked"           says "Network 'dify-backend' not present (Dify not deployed): not checked"
 for net in ai-workstation ai-auth; do
     run validate-phase13.sh "$(without "$net")"
     check "without $net it fails"                  rc_is 1
@@ -144,6 +151,14 @@ check "a database network that is not internal fails"  rc_is 1
 check "...and is named"                            says "✗ Network 'ai-auth-backend' is not confirmed internal"
 run validate-phase13.sh "$CLEAN" STUB_LS_FAIL=1
 check "docker network ls failing is a failure"     says '✗ Docker networks not checked'
+
+OTHER="$(without ai-agentic_dify-internal ai-agentic_dify-backend) myproj_dify-internal myproj_dify-backend"
+run validate-phase13.sh "$OTHER" STUB_INTERNAL="ai-auth-backend myproj_dify-internal myproj_dify-backend"
+check "another compose project name: Dify is found" says "✓ Network 'myproj_dify-backend' is internal"
+check "...and passes"                              rc_is 0
+run validate-phase13.sh "$OTHER" STUB_INTERNAL="ai-auth-backend myproj_dify-internal"
+check "...and a non-internal one fails"            says "✗ Network 'myproj_dify-backend' is not confirmed internal"
+check "...with a non-zero exit"                    rc_is 1
 
 # ── security-hardening-audit.sh ───────────────────────────────────────────────
 # Its exit status depends on other checks too: only the network lines are read.
@@ -163,11 +178,17 @@ run security-hardening-audit.sh "$(without ai-workstation) ai-workstation_defaul
 check "look-alike names do not count"              says "⊘ Network 'ai-workstation' not found"
 check "...and no tier network is expected"         lacks "Network 'ai-storage'"
 run security-hardening-audit.sh "$(without ai-agentic_dify-internal ai-agentic_dify-backend)"
-check "without Dify: its networks are not checked" says "Network 'ai-agentic_dify-internal' not present (Dify not deployed)"
+check "without Dify: its networks are not checked" says "Network 'dify-internal' not present (Dify not deployed)"
 check "...and not reported missing"                lacks "' not found"
 run security-hardening-audit.sh "$CLEAN" STUB_INTERNAL=""
 check "a database network that is not internal fails"  says "✗ Network 'ai-auth-backend' is not internal"
 check "...so the audit fails"                      rc_is 1
+run security-hardening-audit.sh "$OTHER" STUB_INTERNAL="ai-auth-backend myproj_dify-internal"
+check "another compose project name: a non-internal Dify network fails" \
+    says "✗ Network 'myproj_dify-backend' is not internal"
+run security-hardening-audit.sh "$CLEAN"
+check "the section ends with a blank line" \
+    grep -qx '' <<<"$(grep -B1 -F 'Secrets Management:' <<<"$OUT" | head -1)"
 run security-hardening-audit.sh "$CLEAN" STUB_LS_FAIL=1
 check "docker network ls failing is a warning"     says '⊘ Docker networks not checked'
 

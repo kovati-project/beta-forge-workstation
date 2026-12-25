@@ -179,14 +179,21 @@ else
     done
 
     # Isolation: the database networks must have no route outside.
+    ISOLATED=()
     for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
-        if ! network_listed "$net" "$NET_NAMES"; then
-            # A missing required network is already reported above.
-            if network_listed "$net" "$(printf '%s\n' "${PHASE13_OPTIONAL_NETWORKS[@]}")"; then
-                echo "Network '$net' not present (Dify not deployed): not checked"
-            fi
-            continue
+        # A missing one is already reported above.
+        if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
+    done
+    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
+        if ! names=$(dify_network_names "$key"); then
+            check_warn "Network '$key' not checked: cannot query docker"
+        elif [ -z "$names" ]; then
+            echo "Network '$key' not present (Dify not deployed): not checked"
+        else
+            while IFS= read -r net; do ISOLATED+=("$net"); done <<< "$names"
         fi
+    done
+    for net in "${ISOLATED[@]}"; do
         case $(network_internal "$net") in
             true)  check_pass "Network '$net' is internal" ;;
             false) check_fail "Network '$net' is not internal: its databases have a route outside" ;;
@@ -195,6 +202,8 @@ else
     done
 fi
 check_warn "No per-tier segmentation: the service stacks share ai-workstation (#68)"
+
+echo ""
 
 # ========== SECRETS MANAGEMENT CHECKS ==========
 echo "Secrets Management:"
