@@ -5,6 +5,7 @@
 
 import { withBase } from './basePath.js';
 import { errorDetail, unavailableFrom } from './apiErrors';
+import { fetchWithProgress } from './progress.js';
 import { readSSE } from './sse';
 
 // A streamed action (backup, image update) answers 200 once it starts; whether it
@@ -38,12 +39,13 @@ export const operationsAPI = {
 
   // `service` is a compose service or container name; the container name is
   // unambiguous (two compose services are both called "postgres").
-  async restartService(service) {
-    const res = await fetch('/api/operations/restart-service', {
+  // `onProgress` gets a line while the restart waits for a database.
+  async restartService(service, onProgress) {
+    const res = await fetchWithProgress('/api/operations/restart-service', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ service }),
-    });
+    }, onProgress);
     if (!res.ok) throw new Error(await errorDetail(res, `Restart: ${res.status}`));
     return res.json();
   },

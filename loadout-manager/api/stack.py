@@ -9,7 +9,7 @@ import re
 import tempfile
 from datetime import datetime
 from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import StreamingResponse
 import docker
 import yaml
@@ -24,6 +24,7 @@ except ImportError:
 from . import db_gate
 from . import service_locks
 from . import optional_services  # DISABLED_SERVICES
+from . import progress
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
 from .db_gate import REPORT_ONLY  # the database containers, never recreated (#233)
@@ -634,7 +635,7 @@ _LABELS_FORMAT = ('{{index .Config.Labels "com.docker.compose.project"}}|'
 
 
 @router.post("/stack/rollback/{service}")
-async def rollback_service(service: str) -> Dict:
+async def rollback_service(service: str, request: Request = None) -> Dict:
     """Put a service back on the image it ran before the last update that changed it.
 
     ``service`` is what the UI lists: a container name (or a compose service
@@ -661,7 +662,15 @@ async def rollback_service(service: str) -> Dict:
     host (pruned), when the named container belongs to a different compose
     project or service than resolved, and while an update is running; 502 when
     docker or compose fails or the outcome does not verify.
+
+    With ``Accept: text/event-stream``, a wait for a database is streamed as
+    progress lines, then the outcome (api/progress.py).
     """
+    return await progress.respond(request, lambda report: _rollback(service, report))
+
+
+async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
+    """Body of POST /stack/rollback/{service}."""
     try:
         entry = runtime.find_service(service)   # a container name wins over a service name
     except Exception:
@@ -734,7 +743,9 @@ async def rollback_service(service: str) -> Dict:
     async with _rollback_hold(f"a stack rollback of {container}",
                               [container] + [c for _, c in companions]):
         # first, so a refusal leaves the tag and the containers as they are
-        blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc)
+        blocked = await progress.wait_for_databases(
+            secrets_api.COMPOSE_DIR, compose_file, svc, report,
+            f"What {container} depends on is healthy; rolling it back…")
         if blocked:
             raise HTTPException(status_code=409,
                                 detail=f"{container} was not rolled back, {db_gate.why_held(blocked)}")
