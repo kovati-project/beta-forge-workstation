@@ -16,7 +16,8 @@ published on all interfaces, and its auth is opt-in.
 
 Auth. Not needed by default: only containers on those networks can reach the
 listener, and they can already reach every vLLM container directly (which has no
-key either). LLM_PROXY_API_KEY, when set, makes the proxy require
+key either). LLM_PROXY_API_KEY in docker/.env (read per request, #429), when set,
+makes the proxy require
 `Authorization: Bearer <key>`. The client's Authorization header is never sent on
 to vLLM.
 
@@ -59,6 +60,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
+from . import access
+
 try:
     from config import VLLM_URLS
 except ImportError:
@@ -76,6 +79,7 @@ OWNED_BY = "kovati"
 EMBED_SERVICES = {"vllm-embed"}
 
 DEFAULT_PORT = 8801
+API_KEY_SETTING = "LLM_PROXY_API_KEY"
 DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 DEFAULT_CONNECT_TIMEOUT = 5.0
 # Between two bytes from vLLM, not for the whole answer: a long streamed generation
@@ -282,8 +286,22 @@ async def resolve(model: Optional[str]) -> Tuple[str, str, Optional[str]]:
 app = FastAPI(title="Kovati LLM endpoint", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def _api_key() -> str:
+    """LLM_PROXY_API_KEY from docker/.env, read on each request (cached until the
+    file changes), so it is always the key compose gives OpenHands (#429). A key
+    present in the file wins, even when empty; the environment is the fallback
+    (tests, or a run outside the container)."""
+    try:
+        file_env = access._env_file_values()
+    except OSError:
+        file_env = {}
+    if API_KEY_SETTING in file_env:
+        return file_env[API_KEY_SETTING].strip()
+    return os.environ.get(API_KEY_SETTING, "").strip()
+
+
 def _authorized(request: Request) -> bool:
-    key = os.environ.get("LLM_PROXY_API_KEY", "")
+    key = _api_key()
     if not key:
         return True
     auth = request.headers.get("authorization", "")

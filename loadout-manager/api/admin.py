@@ -50,7 +50,7 @@ def _token() -> str:
     except OSError:
         file_env = {}
     if "AUTHENTIK_TOKEN" in file_env:
-        return file_env["AUTHENTIK_TOKEN"].strip().strip('"').strip("'")
+        return file_env["AUTHENTIK_TOKEN"].strip()   # read_env unquotes (#408, #429)
     return AUTHENTIK_TOKEN
 
 # Upper bound on pages followed when listing every group (Authentik pages at 100).

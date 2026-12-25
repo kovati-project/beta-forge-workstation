@@ -38,7 +38,8 @@ def _unavailable(reason: str) -> Dict:
 
 
 def _clean(value: str) -> str:
-    return (value or "").strip().strip('"').strip("'")
+    # read_env unquotes as compose does (#408); no second pass (#429).
+    return (value or "").strip()
 
 
 def _langfuse_auth():

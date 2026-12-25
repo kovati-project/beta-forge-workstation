@@ -618,8 +618,12 @@ def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
         if host in (name.lower(), str(entry.get("container_name", "")).lower()):
             return {"service": name, "reason": f"{host} is the managed container {name}"}
     local = set(_LOCAL_HOSTS)
-    if os.environ.get("WORKSTATION_HOST"):
-        local.add(os.environ["WORKSTATION_HOST"].lower())
+    # From docker/.env, read now (#429): the container environment no longer
+    # carries it, and a copy there would go stale after a change in Settings.
+    from .access import WORKSTATION_HOST_SETTING, _setting
+    workstation_host = _setting(WORKSTATION_HOST_SETTING, "")
+    if workstation_host:
+        local.add(workstation_host.lower())
     if host in local:
         for name, entry in catalog.items():
             if port in entry.get("host_ports", []):

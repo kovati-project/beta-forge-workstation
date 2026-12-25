@@ -88,9 +88,10 @@ services:
       - ALERT_EMAIL_FROM=${ALERT_EMAIL_FROM:-}
       - ALERT_NOTIFY_MIN_SEVERITY=${ALERT_NOTIFY_MIN_SEVERITY:-}
       - ALERT_NOTIFY_RESOLVED=${ALERT_NOTIFY_RESOLVED:-}
-      # browser-facing address shown in the runbook. No default: unset shows a
-      # <WORKSTATION_HOST> placeholder rather than an address nobody chose (#124).
-      - WORKSTATION_HOST=${WORKSTATION_HOST:-}
+      # WORKSTATION_HOST is not passed in (#429): the API reads it from the mounted
+      # docker/.env (runbook address, Host/Origin allowlist, the assistant's
+      # same-box check), so a change on the Settings page applies without
+      # recreating this container. Unset shows a <WORKSTATION_HOST> placeholder (#124).
       # Optional build info shown by GET /api/version; "unknown" while empty. Set
       # them in docker/.env if wanted. No script injects them: a value that only
       # some commands set would change the config hash and make compose recreate
@@ -133,9 +134,10 @@ services:
       - MCP_HOST=mcp-{name}
       # Stable LLM address on :8801 (#290, api/llm_proxy.py, docker/.env.example).
       # LLM_PROXY_API_KEY empty = no key (the port is on the Docker networks only);
-      # set, clients must send it as a Bearer token. Body limit in bytes and the
-      # longest wait for the next byte from vLLM, in seconds.
-      - LLM_PROXY_API_KEY=${LLM_PROXY_API_KEY:-}
+      # set, clients must send it as a Bearer token. Not passed in (#429): the
+      # proxy reads it from the mounted docker/.env on each request, the same
+      # value compose gives OpenHands, so the two cannot disagree after a change.
+      # Body limit in bytes and the longest wait for the next byte from vLLM, in seconds.
       - LLM_PROXY_MAX_BODY_BYTES=${LLM_PROXY_MAX_BODY_BYTES:-16777216}
       - LLM_PROXY_READ_TIMEOUT=${LLM_PROXY_READ_TIMEOUT:-600}
     extra_hosts:
