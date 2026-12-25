@@ -4,6 +4,9 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-token.sh"      # jupyter_token_usable
+source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-gpu.sh"        # jupyter_gpu0_free
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -43,8 +46,21 @@ else
     check "Label Studio container running" "container_running label-studio"
     check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
 fi
-check "JupyterLab container running" "container_running jupyterlab"
-check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+# Absent for a reason deploy-phase07.sh does not start it for: nothing to check.
+JUPYTER_SKIP=""
+if ! jupyter_token_usable; then
+    # it may be restarting by design, which `docker ps` still lists
+    curl -sf --max-time 5 -o /dev/null http://localhost:8888/jupyter/login 2>/dev/null \
+        || JUPYTER_SKIP="JUPYTER_TOKEN is empty or 'changeme' in docker/.env, so it refuses to start"
+elif ! container_running jupyterlab && ! jupyter_gpu0_free; then
+    JUPYTER_SKIP="not running, $JUPYTER_GPU0_REASON"
+fi
+if [[ -n "$JUPYTER_SKIP" ]]; then
+    echo "-  JupyterLab not checked: $JUPYTER_SKIP"
+else
+    check "JupyterLab container running" "container_running jupyterlab"
+    check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+fi
 
 # Compose validation
 echo ""

@@ -4,6 +4,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -70,12 +71,19 @@ PY
 echo "=== Phase 08 Validation ==="
 echo ""
 
+# opted_out <service>: in DISABLED_SERVICES and not there, so nothing to check
+# (as healthcheck.sh).
+opted_out() {
+    service_disabled "$1" && ! container_running "$1" || return 1
+    echo "-  $1 is in DISABLED_SERVICES; not checked"
+}
+
 # Services running
 check "n8n container running" "container_running n8n"
 check "n8n HTTP responding" "curl -sf http://localhost:5678/"
-check "MCP filesystem: initialize with the token works, without it 401 (3100, not published)" "mcp_auth_init mcp-filesystem 3100"
-check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
-check "MCP browser: initialize with the token works, without it 401 (3101, not published)" "mcp_auth_init mcp-browser 3101 node"
+opted_out mcp-filesystem || check "MCP filesystem: initialize with the token works, without it 401 (3100, not published)" "mcp_auth_init mcp-filesystem 3100"
+opted_out mcp-fetch || check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
+opted_out mcp-browser || check "MCP browser: initialize with the token works, without it 401 (3101, not published)" "mcp_auth_init mcp-browser 3101 node"
 if container_running mcp-code-exec; then
     check "MCP code-exec: initialize with the token works, without it 401 (3102, not published)" "mcp_auth_init mcp-code-exec 3102"
 else
