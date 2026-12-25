@@ -274,6 +274,7 @@ state = {
     "running_services": [],
     # [{service, reason}]: what the active loadout was started without, because
     # the host opted out of it (DISABLED_SERVICES, api/optional_services.py).
+    # A record of that start: what is reported is skipped_now().
     "skipped_services": [],
     # Why the last switch or stop did not complete, or None. Not persisted:
     # it describes this process's last attempt, not the stack's state. /status
@@ -364,6 +365,41 @@ def left_out_now(services: List[str]) -> set:
     return set(disabled) & set(services)
 
 
+def _running_containers(timeout: int = 15) -> Optional[set]:
+    """Names of the running containers, or None when docker cannot say. Blocking."""
+    try:
+        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=timeout)
+    except Exception as e:
+        logger.warning(f"docker ps failed: {e}")
+        return None
+    return set(out.stdout.split()) if out.returncode == 0 else None
+
+
+def _running_for_skipped() -> Optional[set]:
+    """What skipped_now() needs: docker is asked only if something was left out,
+    as this is on the path of every /status. Blocking."""
+    return _running_containers(timeout=5) if state["skipped_services"] else None
+
+
+def skipped_now(running: Optional[set]) -> List[Dict]:
+    """What to report as left out of the active loadout. The record is from when
+    it was started; since then the service may have been started (dropped here;
+    back if it stops) or DISABLED_SERVICES changed (the reason follows the list
+    as it is now; kept as recorded while docker/.env cannot be read). `running`:
+    the running containers, None when unknown."""
+    skipped = [e for e in state["skipped_services"] if e["service"] not in (running or ())]
+    if not skipped:
+        return []
+    disabled = _disabled_services()
+    if disabled is None:
+        return skipped
+    return [{"service": e["service"],
+             "reason": optional_services.opt_out_reason(e["service"], disabled)
+             or optional_services.no_longer_opted_out_reason(e["service"])}
+            for e in skipped]
+
+
 def reconcile_state() -> None:
     """Adopt a profile whose services are already running.
 
@@ -375,7 +411,9 @@ def reconcile_state() -> None:
 
     A profile is a candidate when all of its services are running, except
     config.OPTIONAL_LOADOUT_SERVICES (whisper may be down) and those the host
-    opted out of (DISABLED_SERVICES), which a switch does not start. Other
+    opted out of (DISABLED_SERVICES), which a switch does not start. An opted-out
+    service that is running anyway counts like any other. While docker/.env
+    cannot be read, nothing is taken as opted out. Other
     managed services may run next to it (comfyui, rembg and label-studio run
     beside vllm-4gpu on Adapress), so an exact match is too strict. The
     candidate is adopted when its services include every other candidate's
@@ -386,22 +424,19 @@ def reconcile_state() -> None:
     """
     if state["active_profile"] or state["switching"]:
         return
-    try:
-        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
-                             capture_output=True, text=True, timeout=15)
-    except Exception as e:
-        logger.warning(f"reconcile: docker ps failed: {e}")
-        return
-    if out.returncode != 0:
+    running = _running_containers()
+    if running is None:
         return
     profiles = load_profiles()
     managed = {s for p in profiles.values() for s in p.get("services") or []}
-    live = set(out.stdout.split()) & managed
+    live = running & managed
     if not live:
         return
     optional = config.OPTIONAL_LOADOUT_SERVICES
-    disabled = _disabled_services()
-    off = {e["service"] for e in optional_services.left_out(managed, disabled)}
+    # Unreadable is "nothing opted out" here, unlike for a switch: nothing gets
+    # started, and guessing would adopt a loadout that is only partly up.
+    disabled = _disabled_services() or frozenset()
+    off = (disabled & managed) - live
     candidates = {}
     for n, p in profiles.items():
         declared = set(p.get("services") or [])
@@ -1326,7 +1361,7 @@ async def do_switch(profile_name: str):
 _ws_clients = set()
 
 
-def _state_event() -> Dict:
+def _state_event(running: Optional[set] = None) -> Dict:
     return {
         "type": "state",
         "active_profile": state["active_profile"],
@@ -1334,16 +1369,23 @@ def _state_event() -> Dict:
         "phase": state["phase"],
         "last_switched": state["last_switched"],
         "running_services": state["running_services"],
-        "skipped_services": state["skipped_services"],
+        "skipped_services": skipped_now(running),
         "last_error": state["last_error"],
     }
+
+
+async def _current_state_event() -> Dict:
+    """_state_event(), with docker asked off the event loop."""
+    running = (await asyncio.to_thread(_running_for_skipped)
+               if state["skipped_services"] else None)
+    return _state_event(running)
 
 
 async def broadcast_state() -> None:
     """Push current state to every connected client, dropping any that fail."""
     if not _ws_clients:
         return
-    event = _state_event()
+    event = await _current_state_event()
     for ws in list(_ws_clients):
         try:
             await ws.send_json(event)
@@ -1365,7 +1407,7 @@ async def ws_events(websocket: WebSocket):
     await websocket.accept()
     _ws_clients.add(websocket)
     try:
-        await websocket.send_json(_state_event())
+        await websocket.send_json(await _current_state_event())
         while True:
             # There is no client->server protocol yet. Receiving parks the
             # coroutine and gives us a disconnect signal without a poll loop.
@@ -1418,8 +1460,9 @@ def get_status():
         "last_switched": state["last_switched"],
         "last_stopped": state["last_stopped"],
         "running_services": state["running_services"],
-        # [{service, reason}] the active loadout was started without.
-        "skipped_services": state["skipped_services"],
+        # [{service, reason}] the active loadout was started without and that
+        # are still not running.
+        "skipped_services": skipped_now(_running_for_skipped()),
         "last_error": state["last_error"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
@@ -1644,7 +1687,8 @@ class _AssistantOps:
         return {
             "active_loadout": state["active_profile"],
             "switching": state["switching"],
-            "skipped_services": [e["service"] for e in state["skipped_services"]],
+            "skipped_services": [e["service"]
+                                 for e in skipped_now(_running_for_skipped())],
             "last_error": self._outbound(state["last_error"]),
             "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
                       "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],

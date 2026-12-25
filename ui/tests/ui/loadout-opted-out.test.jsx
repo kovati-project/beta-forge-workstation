@@ -14,7 +14,16 @@ describe('Loadout with opted-out services', () => {
     const { container } = await renderPage('/dashboard', {
       overrides: { 'GET /status': () => ({ ...status(), skipped_services: SKIPPED }) },
     });
-    expect(container.querySelector('.loadout-skipped').textContent).toBe(`Not started: ${REASON}`);
+    expect(container.querySelector('.loadout-skipped').textContent).toBe(REASON);
+  });
+
+  // The API's reasons are whole sentences: nothing is put in front of them.
+  it('does not repeat "not started" before a reason that says it', async () => {
+    const reason = 'label-studio was not started: docker/.env cannot be read, so DISABLED_SERVICES cannot be checked';
+    const { container } = await renderPage('/dashboard', {
+      overrides: { 'GET /status': () => ({ ...status(), skipped_services: [{ service: 'label-studio', reason }] }) },
+    });
+    expect(container.querySelector('.loadout-skipped').textContent).toBe(reason);
   });
 
   it('shows no note when nothing was left out', async () => {
