@@ -30,6 +30,7 @@ WARNINGS=0
 # scripts/.deployed-commit (key=value lines) into the synced tree.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -90,6 +91,16 @@ check_optional() {
         check_service "$name" "$@"
     else
         echo -e "  ${YELLOW}◇${NC} $name (not running)"
+    fi
+}
+
+# check_wanted NAME CONTAINER: required, unless the host opted out of the service
+# (DISABLED_SERVICES, #385) and it is not running.
+check_wanted() {
+    if service_disabled "$2" && ! container_running "$2"; then
+        echo -e "  ${YELLOW}◇${NC} $1 (disabled)"
+    else
+        check_command "$1" "container_running $2"
     fi
 }
 
@@ -368,8 +379,8 @@ if container_running dify-db; then
 else
     echo -e "  ${YELLOW}◇${NC} Dify PostgreSQL (not running)"
 fi
-check_command "MCP Filesystem Server" "container_running mcp-filesystem"
-check_command "MCP Fetch Server" "container_running mcp-fetch"
+check_wanted "MCP Filesystem Server" mcp-filesystem
+check_wanted "MCP Fetch Server" mcp-fetch
 
 # 9. Voice services
 echo ""

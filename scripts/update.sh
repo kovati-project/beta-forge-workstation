@@ -2,13 +2,18 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # update.sh — Pull latest code and apply changes to the running system.
 #
+# With --to <tag|commit> the current branch is fast-forwarded to that commit
+# instead of pulling (#384). Only a descendant of HEAD is accepted: a detached
+# HEAD, an unknown ref, or an older or diverged target is refused and nothing
+# changes.
+#
 # Detects what changed and only rebuilds what's necessary:
 #   UI / Python changed  → rebuild Docker image + restart loadout-manager
 #   Compose files changed → pull + up -d for the NON-GPU services that already
 #                           exist; GPU services are never started or recreated
 #   Scripts changed       → logged (takes effect on next run)
 #
-# Database containers (DB_SERVICES below) are never recreated (#233): their image
+# Database containers (scripts/lib/databases.sh) are never recreated (#233): their image
 # is pulled, and when it or their compose definition differs from the running
 # container the run says so, with the
 # commands to back up and recreate by hand. Same list as POST /api/stack/update.
@@ -34,7 +39,7 @@
 # fetched, so a run that failed (or a manual `git pull` after it) is retried by
 # the next run instead of reporting "Already up to date".
 #
-# Usage: bash scripts/update.sh
+# Usage: bash scripts/update.sh [--to <tag|commit>]
 
 set -euo pipefail
 
@@ -47,6 +52,7 @@ source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
+source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -65,6 +71,22 @@ err()  { echo -e "${RED}[✗]${NC} $1" >&2; }
 FAILURES=()
 fail() { err "$1"; FAILURES+=("$1"); }
 
+# Arguments. An unknown one stops the run: a mistyped --to must not pull the latest.
+usage() { echo "Usage: bash scripts/update.sh [--to <tag|commit>]"; }
+TARGET_REF=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --to|--to=*)
+            if [[ "$1" == --to ]]; then TARGET_REF="${2:-}"; shift; else TARGET_REF="${1#--to=}"; fi
+            if [[ -z "$TARGET_REF" || "$TARGET_REF" == -* ]]; then
+                err "--to needs a tag or a commit"; usage >&2; exit 2
+            fi
+            [[ $# -eq 0 ]] || shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) err "Unknown argument: $1"; usage >&2; exit 2 ;;
+    esac
+done
+
 # Compose services that reserve a GPU. update.sh never starts, recreates or
 # pulls these; the loadout-manager owns them. scripts/tests and
 # loadout-manager/tests/test_gpu_compose_gating.py fail if a compose service
@@ -74,20 +96,14 @@ GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-hui
  kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
 is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
 
-# Database containers, as <compose file>:<compose service>. Never recreated here.
-# Keep in step with REPORT_ONLY in loadout-manager/api/stack.py (a test checks it).
-DB_SERVICES=" compose.storage.yml:postgres compose.storage.yml:qdrant \
- compose.auth.yml:postgres compose.agentic.yml:dify-db "
-is_db_service() { [[ "$DB_SERVICES" == *" $1:$2 "* ]]; }   # <compose file> <service>
-
-# The container name of a compose service; it differs from the service name only
-# in compose.auth.yml (`postgres` is also the shared database's container name).
-container_of() { # <compose file> <service>
-    case "$1:$2" in
-        compose.auth.yml:postgres) echo authentik-postgres ;;
-        compose.auth.yml:redis)    echo authentik-redis ;;
-        *)                         echo "$2" ;;
-    esac
+# configured_image <compose file path> <service>: the image reference compose resolves
+# for that service. Not `config --images <service>`: it also prints the images of the
+# services it depends on, in no fixed order (qdrant's init container runs postgres).
+configured_image() {
+    docker compose -f "$1" config "$2" 2>/dev/null | awk -v s="$2" '
+        /^[^ ]/     { in_services = ($0 == "services:"); in_svc = 0; next }
+        in_services && /^  [^ ]/ { in_svc = ($0 == "  " s ":"); next }
+        in_svc && /^    image: / { sub(/^    image: /, ""); gsub(/["\047]/, ""); print }'
 }
 
 MANUAL=()   # databases to recreate by hand, repeated in the summary
@@ -105,7 +121,7 @@ report_database() {
         cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
     fi
     running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
-    ref=$(docker compose -f "$full" config --images "$svc" 2>/dev/null | tail -n1) || ref=""
+    ref=$(configured_image "$full" "$svc") || ref=""
     latest=""
     if [[ -n "$ref" ]]; then
         latest=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || latest=""
@@ -133,7 +149,19 @@ report_database() {
     fi
 }
 
+# A unit installed before #406 removes the database containers at shutdown, so the
+# next boot creates them from whatever image and definition the repo has by then.
+warn_stale_unit() {
+    local unit="${SYSTEMD_UNIT_FILE:-/etc/systemd/system/ai-workstation.service}"
+    [[ -r "$unit" ]] || return 0
+    grep -Eq '^ExecStop=.*compose\.(storage|auth|agentic)\.yml.* down' "$unit" || return 0
+    warn "The installed $unit still removes the database containers at shutdown, so the next"
+    warn "  reboot would recreate them without a backup. Before rebooting: sudo bash scripts/setup-systemd-service.sh"
+    echo ""
+}
+
 print_manual() {
+    warn_stale_unit
     [[ ${#MANUAL[@]} -gt 0 ]] || return 0
     warn "Databases are never recreated by this script. Manual update needed:"
     local m
@@ -151,6 +179,25 @@ echo ""
 log "Fetching latest code..."
 cd "$REPO_ROOT"
 
+# --to: resolve and check the target before anything is written or changed.
+TARGET=""
+if [[ -n "$TARGET_REF" ]]; then
+    if ! git symbolic-ref -q HEAD >/dev/null; then
+        err "HEAD is detached; check out a branch first (git checkout main). Nothing was changed."
+        exit 1
+    fi
+    git fetch --tags || { err "git fetch failed; nothing was changed"; exit 1; }
+    if ! TARGET=$(git rev-parse --verify --quiet "${TARGET_REF}^{commit}"); then
+        err "Unknown ref '$TARGET_REF': no such tag or commit after fetching. Nothing was changed."
+        exit 1
+    fi
+    if ! git merge-base --is-ancestor HEAD "$TARGET"; then
+        err "'$TARGET_REF' ($(git rev-parse --short "$TARGET")) is not a descendant of HEAD ($(git rev-parse --short HEAD)); only a fast-forward is allowed. Nothing was changed."
+        exit 1
+    fi
+    log "Updating to '$TARGET_REF' ($(git rev-parse --short "$TARGET"))"
+fi
+
 STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
@@ -161,7 +208,11 @@ if [[ ! -s "$STATE_FILE" ]]; then
     echo "$BEFORE" > "$STATE_FILE" 2>/dev/null \
         || warn "could not write $STATE_FILE; if this run is cut short, the next one may skip its changes"
 fi
-git pull
+if [[ -n "$TARGET" ]]; then
+    git merge --ff-only "$TARGET"
+else
+    git pull
+fi
 AFTER=$(git rev-parse HEAD)
 
 # Last commit applied without failures (#188). Empty when there is none yet or
@@ -471,7 +522,10 @@ if [[ ${#FAILURES[@]} -gt 0 ]]; then
     # instead of reporting "Already up to date" (an existing record is kept).
     [[ -e "$STATE_FILE" ]] || echo "$FROM" > "$STATE_FILE" 2>/dev/null || true
     log "Commit: $(git log --oneline -1)"
-    log "Not recorded as applied: run scripts/update.sh again after fixing the above; it retries these changes."
+    # a pinned run is retried pinned: a bare rerun would pull past the target
+    pin=""
+    [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
+    log "Not recorded as applied: run scripts/update.sh$pin again after fixing the above; it retries these changes."
     exit 1
 fi
 # Everything up to AFTER is applied: the next run starts from here.

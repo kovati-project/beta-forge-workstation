@@ -28,9 +28,15 @@ warn() {
 echo "=== Phase 04 Validation ==="
 echo ""
 
-# Core services
-check "ComfyUI container running"      "container_running comfyui"
-check "ComfyUI API responding"         "curl -sf http://localhost:8188/system_stats"
+# Core services. ComfyUI is a loadout member (image-studio), not part of the
+# phase deploy (#406): it is checked only while it runs.
+COMFYUI=0
+container_running comfyui && COMFYUI=1
+if (( COMFYUI )); then
+    check "ComfyUI API responding"     "curl -sf http://localhost:8188/system_stats"
+else
+    warn "ComfyUI is not running (activate the image-studio loadout, then run this again)"
+fi
 check "Rembg container running"        "container_running rembg"
 check "Rembg API responding"           "curl -sf http://localhost:8190/ 2>/dev/null || true"
 check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/upscale_models/"
@@ -38,11 +44,13 @@ check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/
 # Models
 echo ""
 check "At least one ComfyUI checkpoint exists"  "output_has '.' ls /data/models/comfyui/checkpoints/"
-check "ComfyUI Manager installed"               "docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager"
 
-# GPU assignment
-echo ""
-check "ComfyUI assigned to GPU0"  "output_has '\"0\"' docker inspect comfyui"
+# ComfyUI Manager and GPU assignment
+if (( COMFYUI )); then
+    check "ComfyUI Manager installed"  "docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager"
+    echo ""
+    check "ComfyUI assigned to GPU0"   "output_has '\"0\"' docker inspect comfyui"
+fi
 
 # InvokeAI should NOT be running
 echo ""

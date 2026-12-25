@@ -479,7 +479,7 @@ def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
 
 # ── Authentik: the worker follows the server ─────────────────────────────────
 
-AK_REF = "ghcr.io/goauthentik/server:2025.2.4"
+AK_REF = "beryju/authentik:2025.2.4"
 
 
 def _auth_ups(api):
@@ -592,9 +592,14 @@ def _db_fake(api, latest=NEW, configured=None, want_hash="h1", have_hash="h1"):
     for container, (_f, svc, ref) in DATABASES.items():
         api.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"] and a[-1] == c,
                     lines=[f"{OLD} {ref}"])
-        api.exec.on(lambda a, f=_f, s=svc: "--images" in a and a[-1] == s
+        api.exec.on(lambda a, f=_f, s=svc: a[-2:] == ["config", s]
                     and a[a.index("-f") + 1].endswith(f),
-                    lines=['time="x" level=warning msg="unset"', (configured or {}).get(container, ref)])
+                    lines=['time="x" level=warning msg="unset"', "name: x", "services:",
+                           # compose prints the services it depends on too, before or after
+                           "  a-init-permissions:", "    image: img-of-init",
+                           f"  {svc}:", f"    image: {(configured or {}).get(container, ref)}",
+                           "  z-init-permissions:", "    image: img-of-init",
+                           "networks:", "  default:", "    name: x"])
         api.exec.on(lambda a, r=ref: a[:3] == ["docker", "image", "inspect"] and a[-1] == r, lines=[latest])
 
 
@@ -686,13 +691,14 @@ def test_a_database_is_never_rolled_back_even_with_an_old_record(stack, containe
 
 
 def test_update_sh_keeps_the_same_database_list(stack):
-    text = (DOCKER.parent / "scripts" / "update.sh").read_text()
+    # update.sh and start-all.sh both take the list from scripts/lib/databases.sh
+    text = (DOCKER.parent / "scripts" / "lib" / "databases.sh").read_text()
     listed = re.search(r'^DB_SERVICES="([^"]*)"', text, re.M).group(1).replace("\\\n", " ").split()
     assert set(listed) == {f"{f}:{s}" for f, s in stack.stack.REPORT_ONLY.values()}
 
 
 def test_update_sh_knows_every_container_name_that_differs_from_its_service(stack):
-    text = (DOCKER.parent / "scripts" / "update.sh").read_text()
+    text = (DOCKER.parent / "scripts" / "lib" / "databases.sh").read_text()
     for path in DOCKER.glob("compose.*.yml"):
         for svc, spec in yaml.safe_load(path.read_text())["services"].items():
             name = spec.get("container_name", svc)
