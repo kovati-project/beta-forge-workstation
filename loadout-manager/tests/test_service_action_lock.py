@@ -106,6 +106,7 @@ async def test_second_action_on_a_busy_service_is_409(svc, async_client, parked,
         assert two.status_code == 409, two.text
         assert message(two) == (f"n8n is busy: a {first} is in progress. "
                                 f"Try again when it has finished.")
+        assert two.json()["detail"]["code"] == "busy"
         c.release.set()
         assert (await one).status_code == 200
         # released on success, and before the answer is sent
@@ -221,7 +222,7 @@ async def test_several_services_are_claimed_together_or_not_at_all():
     release = service_locks.claim("a stop", "authentik-worker")
     with pytest.raises(HTTPException) as refused:
         service_locks.claim("a rollback", "authentik", "authentik-worker")
-    assert refused.value.detail.startswith("authentik-worker is busy: a stop")
+    assert refused.value.detail["message"].startswith("authentik-worker is busy: a stop")
     assert service_locks.current("authentik") is None
     release()
 
@@ -415,7 +416,7 @@ async def test_rollback_of_a_busy_service_or_companion_is_409(api, monkeypatch):
         with pytest.raises(HTTPException) as refused:
             await stack.rollback_service("authentik")
         assert refused.value.status_code == 409
-        assert refused.value.detail.startswith(f"{busy} is busy: a restart")
+        assert refused.value.detail["message"].startswith(f"{busy} is busy: a restart")
         assert api.exec.calls == []
         assert not stack._stack_lock.locked() and not api.secrets._main()._maintenance
         release()

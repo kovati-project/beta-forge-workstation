@@ -70,5 +70,15 @@ check "quoted block: exit 0"                   '[ "$rc" = 0 ]'
 check "quoted block: a key inside is missing"  'grep -qx "  MCPB" <<<"$out"'
 check "quoted block: no value printed"         '! grep -q "fake-v" <<<"$out"'
 
+# Compose also reads a second assignment on a line and `KEY: value`: those are not missing.
+printf 'ZED="1" MCP_A=fake-v8\nX="a\nb" MCPB=fake-v9\nOPTIONAL_KEY: fake-v10\n' > "$TMP/repo/docker/.env"
+run
+check "second assignments: exit 0"              '[ "$rc" = 0 ]'
+check "second assignments: nothing is missing"  'grep -qx "  none" <<<"$out"'
+check "second assignments: no value printed"    '! grep -q "fake-v" <<<"$out"'
+printf 'ZED="1" X=MCP_A=fake\nMCPB=x OPTIONAL_KEY=fake\n' > "$TMP/repo/docker/.env"
+run
+check "part of a value: still missing"          'grep -qx "  MCP_A" <<<"$out" && grep -qx "  OPTIONAL_KEY" <<<"$out"'
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

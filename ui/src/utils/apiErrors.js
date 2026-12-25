@@ -51,3 +51,23 @@ export async function unavailableFrom(response, empty = {}) {
   const reason = await errorDetail(response, `HTTP ${response.status}`);
   return { ...empty, available: false, reason };
 }
+
+// errorDetail() as an Error that also carries the body's `code`, when it has one.
+export async function apiError(response, fallback) {
+  let detail;
+  try {
+    detail = (await response.json()).detail;
+  } catch {
+    // body was not JSON
+  }
+  const error = new Error(formatDetail(detail) || fallback);
+  if (detail?.code) error.code = detail.code;
+  return error;
+}
+
+// The 409 of an action that is refused because one is already running: the claim
+// of a service (loadout-manager/api/service_locks.py) or the stack lock
+// (api/stack.py). The page can have lost track of its own request (a reload).
+// An older server sends no `code`, so its text is matched too.
+export const isBusyRefusal = (error) => error.code === 'busy'
+  || /\bis busy: .+ is in progress|^A stack update or rollback is already running/.test(error.message);
