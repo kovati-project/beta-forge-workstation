@@ -67,7 +67,7 @@ export const PAGES = [
   {
     id: 'Voice', route: '/voice', title: 'Voice',
     normal: [/Voice Chat/, /STT: Ready/, /TTS: Ready/],
-    unavailable: [/Voice Chat/, /Voice init failed: Status: 503/],
+    unavailable: [/Voice Chat/, /Speech-to-text is not ready \(ConnectError\)/],
     failed: [/Voice init failed/],
   },
   {

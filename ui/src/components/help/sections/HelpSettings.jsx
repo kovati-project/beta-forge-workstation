@@ -47,15 +47,15 @@ export function HelpSettings() {
 
       <Panel title="Stack Management">
         <div className="help-body">
-          <p>Controls the Docker Compose stacks that make up the {PRODUCT_NAME} service layer:</p>
+          <p>The container images of the {PRODUCT_NAME} services:</p>
           <ul>
-            <li><strong>List stacks</strong> — shows all compose stacks and their current state (running, stopped, degraded)</li>
-            <li><strong>Update from repo</strong> — pulls the latest compose file definitions from the Git repository and applies changes (equivalent to <span className="help-code">docker compose pull && docker compose up -d</span>)</li>
-            <li><strong>Force rebuild</strong> — rebuilds service images from scratch, ignoring the layer cache</li>
-            <li><strong>Prune unused</strong> — removes dangling images and orphaned volumes to free disk space</li>
+            <li><strong>Update Images</strong> — pulls the images and recreates the running services whose image changed. GPU services and databases are not recreated.</li>
+            <li><strong>Refresh</strong> — reads the list of images again</li>
+            <li><strong>Roll back</strong> — puts a service back on an earlier image, where one is available</li>
           </ul>
+          <p>New versions of the compose files and scripts come from the Git repository and are applied on the host with <span className="help-code">bash scripts/update.sh</span>.</p>
           <div className="help-warn">
-            <strong>Warning:</strong> Force rebuilding images is time-consuming (15–45 minutes) and will take the affected services offline. Only use this if standard updates are failing.
+            <strong>Warning:</strong> An update can restart services, and it takes no backup first. Run a backup before you update.
           </div>
         </div>
       </Panel>

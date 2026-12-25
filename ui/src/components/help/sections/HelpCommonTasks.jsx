@@ -75,7 +75,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Back up my configuration',
-      desc: 'Trigger a manual backup of configs, model metadata, and data from the Settings page.',
+      desc: 'Run a backup of volumes, service data, databases and configs from the Settings page.',
       section: 'settings',
       tags: [{ label: '/#/settings', color: 'green' }],
     },
