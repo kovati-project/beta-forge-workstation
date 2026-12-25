@@ -119,6 +119,8 @@ jobs:
       - run: bash scripts/tests/test-predeploy-env-keys.sh
       # #475: stale Postgres role passwords are reported, and synced only on request.
       - run: bash scripts/tests/test-db-role-passwords.sh
+      # #24: Label Studio export -> Alpaca JSONL, on fixture exports.
+      - run: bash scripts/tests/test-convert-labelstudio.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

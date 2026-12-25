@@ -1,0 +1,64 @@
+[
+  {
+    "id": 1,
+    "data": {
+      "instruction": "Never annotated."
+    },
+    "annotations": []
+  },
+  {
+    "id": 2,
+    "data": {
+      "instruction": "Skipped in the UI."
+    },
+    "annotations": [
+      {
+        "id": 21,
+        "was_cancelled": true,
+        "result": []
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "data": {
+      "instruction": "Submitted empty."
+    },
+    "annotations": [
+      {
+        "id": 22,
+        "was_cancelled": false,
+        "result": []
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "data": {
+      "instruction": "Redone after a skip."
+    },
+    "annotations": [
+      {
+        "id": 23,
+        "was_cancelled": true,
+        "result": []
+      },
+      {
+        "id": 24,
+        "was_cancelled": false,
+        "result": [
+          {
+            "from_name": "response",
+            "to_name": "instruction",
+            "type": "textarea",
+            "value": {
+              "text": [
+                "Second try."
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

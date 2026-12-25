@@ -147,7 +147,7 @@ sudo bash scripts/setup-systemd-service.sh
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
 | `ingest-documents.py` | Chunk and embed documents from `/data/documents/` into Qdrant |
 | `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |
-| `convert_labelstudio_to_alpaca.py` | Convert Label Studio exports to Alpaca fine-tuning format |
+| `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); exits 1 if no record is produced |
 
 ```bash
 pip3 install -q qdrant-client requests

@@ -1,0 +1,33 @@
+[
+  {
+    "id": 1,
+    "data": {
+      "captioning": "/data/local-files/?d=images/cat.jpg"
+    },
+    "annotations": [
+      {
+        "id": 31,
+        "was_cancelled": false,
+        "result": [
+          {
+            "from_name": "caption",
+            "to_name": "image",
+            "type": "textarea",
+            "value": {
+              "text": [
+                "A cat on a chair."
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "data": {
+      "captioning": "/data/local-files/?d=images/dog.jpg"
+    },
+    "annotations": []
+  }
+]
