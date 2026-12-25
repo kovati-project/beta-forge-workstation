@@ -98,6 +98,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- UI, log viewer: a failed download's alert came back after switching to another service and back, and a slow download left the button disabled and saying "Downloading…" for the newly selected service. Both now belong to the service being saved. The Monitor help page said the service dropdown lists only running services (it is a fixed list) and called the grep filter a search box.
 - The next steps printed by `deploy-phase09.sh` and `validate-phase09.sh` ran `ingest-documents.py` with the system `python3`, which lacks its packages; they now show the venv setup and its interpreter (#26).
 - The NVIDIA driver detection no longer passes the continuation line of a two-line `dpkg-query` warning on as an installed package (it matched nothing later, so no choice changed) (#500).
 - `start-all.sh`, `deploy-phase09.sh` and `deploy-phase13.sh` no longer start the services that depend on a database that does not get healthy (they started them anyway, then reported the failure). Langfuse waits for `postgres`, Authentik and its worker for `authentik-postgres`; the dependencies are read from `depends_on` in the compose file. The message names the database and what was not started, and the script exits non-zero. Other services of the stack still start. `start-all.sh` now stops at once when `authentik-postgres` is unhealthy, instead of waiting for Authentik to time out.
