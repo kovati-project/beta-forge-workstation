@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Added
+
+- When each platform secret was last rotated (#580): Settings > Secrets shows the time, and `GET /api/secrets` returns it as `last_rotated`, with `rotation_record` (`"recorded"` or `"not_recorded"`) and `all_services_recreated`. Only a rotation through the UI or API that changed the value is recorded; a failed or rolled back one leaves the earlier time. Times only, never a value or a hash, in `/data/loadout-manager/secret_rotations.json`. "Not recorded" is not "never rotated": changes made by hand, by `scripts/init-secrets.sh` or by restoring `docker/.env`, and rotations made before this, are not tracked (`docs/runbooks/rotate-postgres-passwords.md`).
+
 ### Fixed
 
 - The Kohya template `configs/kohya/sdxl_lora.toml` points at `/dataset/tagged`, where the tagged images are mounted (it named `/dataset/images/tagged`); the troubleshooting runbook's network tests use the shared `ai-workstation` network, not `ai-inference`, which does not exist; `scripts/validate-phase08.sh` checks for the `/data/n8n` bind mount instead of an `n8n-data` volume, so that check no longer fails on a correct install; and `scripts/deploy-phase04.sh` prints the `hf-hub.sh` setup command before its `huggingface-cli` download commands.

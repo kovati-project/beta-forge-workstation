@@ -7,6 +7,19 @@ import { RefreshButton } from './RefreshButton';
 import { LiveStatus } from './LiveStatus';
 import './SecretsSection.css';
 
+// No time means there is no record, not that the secret was never rotated (#580).
+function LastRotated({ secret }) {
+  if (!secret.last_rotated) return 'Not recorded';
+  return (
+    <>
+      <time dateTime={secret.last_rotated}>{new Date(secret.last_rotated).toLocaleString()}</time>
+      {secret.all_services_recreated === false && (
+        <span className="rotation-incomplete">Not every service confirmed recreated</span>
+      )}
+    </>
+  );
+}
+
 export function SecretsSection({ isAppliance }) {
   const [secrets, setSecrets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -162,6 +175,12 @@ export function SecretsSection({ isAppliance }) {
         </>)}
       </LiveStatus>
 
+      <p className="rotation-hint">
+        Last Rotated covers rotations made on this page or through the API since they have been
+        recorded. A change made by hand, with scripts/init-secrets.sh or by restoring docker/.env
+        is not tracked: &quot;Not recorded&quot; does not mean never rotated.
+      </p>
+
       <table className="secrets-table">
         <thead>
           <tr>
@@ -182,7 +201,7 @@ export function SecretsSection({ isAppliance }) {
             displayedSecrets.map((secret) => (
               <tr key={secret.key}>
                 <td className="key-name">{secret.key}</td>
-                <td className="last-rotated">{secret.last_rotated || '—'}</td>
+                <td className="last-rotated"><LastRotated secret={secret} /></td>
                 <td className="affects">
                   {secret.affects?.join(', ') || '—'}
                 </td>
