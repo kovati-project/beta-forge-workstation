@@ -26,6 +26,8 @@ cd "$REPO_ROOT"
 if [ -f "$REPO_ROOT/docker/.env" ]; then
     ensure_langfuse_salt || echo "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
 fi
+# a write of docker/.env that did not finish: apply nothing from a cut-short file
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # For lib/databases.sh
 log_step()  { echo "$1"; }

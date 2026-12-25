@@ -30,8 +30,11 @@
 # Env: N8N_CONFIG_FILE (default /data/n8n/config)
 # Usage: source "$REPO_ROOT/scripts/lib/n8n-key.sh"
 #        n8n_retire_env_key "$REPO_ROOT/docker/.env"
-# Prints notices on stdout/stderr; returns 0 (never aborts the caller), except 1 when a
-# failed write left docker/.env incomplete: nothing should be started from it.
+# Prints notices on stdout/stderr. Returns
+#   0  done, or the line was left on purpose (the reasons above)
+#   1  docker/.env is incomplete (a write of it did not finish, this one or an earlier one,
+#      env_file_complete): the caller must start nothing from it
+#   2  no file could be created next to docker/.env: the line is left, the file unchanged
 
 # shellcheck source=env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
@@ -41,6 +44,7 @@ n8n_retire_env_key() {
     local env_key cfg_key backup assigns
     assigns=$(env_file_key_pattern N8N_ENCRYPTION_KEY)
 
+    env_file_complete "$env_file" || return 1
     env_file_assigns "$env_file" N8N_ENCRYPTION_KEY || return 0
 
     if ! env_key=$(env_file_value "$env_file" N8N_ENCRYPTION_KEY); then
@@ -66,7 +70,11 @@ n8n_retire_env_key() {
 
     local tmp new
     # next to docker/.env, not in /tmp: it holds the other secrets
-    tmp=$(umask 077; mktemp "$env_file.bak-n8n-XXXXXX") || return 0
+    if ! tmp=$(umask 077; mktemp "$env_file.bak-n8n-XXXXXX"); then
+        echo "[!] Could not create a file next to $env_file (is its directory writable? disk full?)." >&2
+        echo "    N8N_ENCRYPTION_KEY was not removed; $env_file is unchanged." >&2
+        return 2
+    fi
     if ! LC_ALL=C sed -E "$(env_file_sed_skip "$env_file")/$assigns/d" "$env_file" > "$tmp"; then
         rm -f "$tmp"
         echo "[!] Could not rewrite $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2

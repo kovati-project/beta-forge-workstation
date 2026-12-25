@@ -791,6 +791,21 @@ timed wait_for_containers 6 nothing
 check "wait_for_containers: gives up"              rc_is 1
 check "wait_for_containers: near its 6 s limit"    test "$TOOK" -le 12
 
+# ── a write of docker/.env that did not finish: no phase applies it (#555) ───
+echo "an unfinished write of docker/.env"
+cp "$ROOT"/scripts/{deploy-phase10,deploy-all}.sh "$REPO/scripts/"
+mkdir -p "$REPO/configs/prometheus"
+: > "$REPO/configs/prometheus/prometheus.yml"; : > "$REPO/configs/prometheus/alerts.yml"
+env_token tok-not-a-real-secret
+printf 'JUPYTER_TOKEN=fake-complete-content\n' > "$REPO/docker/.env.bak-write-abc123"
+for script in deploy-phase09.sh deploy-phase10.sh deploy-all.sh; do
+    db "$script"
+    check "$script, unfinished write: fails"           rc_is 1
+    check "$script: says how to restore"               says 'docker/.env && rm '
+    check "$script: applies nothing"                   log_lacks 'compose .* up '
+done
+rm -f "$REPO/docker/.env.bak-write-abc123"
+
 # ── phase 09 when init.sql cannot be rendered ────────────────────────────────
 # A line of docker/.env in the way is for the operator to edit: a new full set of
 # secrets is not the advice. The real init-secrets.sh, on the temp docker/.env.

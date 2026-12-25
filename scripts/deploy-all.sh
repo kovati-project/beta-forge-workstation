@@ -139,6 +139,12 @@ if [[ ! -f "$REPO_ROOT/docker/.env" ]] && [[ "$DRY_RUN" == false ]]; then
     exit 1
 fi
 
+# A write of docker/.env that did not finish: no phase may apply a cut-short file.
+# (env_file_complete: lib/env-file.sh, sourced by workstation-host.sh)
+if [[ "$DRY_RUN" == false ]]; then
+    env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+fi
+
 # ── Check /data/ directories exist ───────────────────────────────────────────
 if [[ ! -d /data/models/vllm ]] && [[ "$DRY_RUN" == false ]]; then
     err "/data/models/vllm not found. Run:  sudo bash scripts/setup-storage.sh"

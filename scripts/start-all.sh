@@ -98,7 +98,11 @@ fi
 # /data/n8n/config. A leftover line in docker/.env is dropped, but only when
 # that file holds a key, and the file itself is never deleted (#134): it is the
 # only copy of the key the stored credentials were encrypted with.
-n8n_retire_env_key "$REPO_ROOT/docker/.env"
+# Status 1: docker/.env is incomplete (also after a failed step above), start nothing
+# from it. 2: only the line could not be removed (said above), go on.
+n8n_rc=0
+n8n_retire_env_key "$REPO_ROOT/docker/.env" || n8n_rc=$?
+(( n8n_rc != 1 )) || exit 1
 
 # ── Pre-flight: ghcr.io login for auth-gated images (e.g. kohya-ss) ─────────
 # Only the optional kohya image needs it. A failed login (expired PAT, ghcr down,

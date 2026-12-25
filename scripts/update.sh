@@ -37,6 +37,10 @@
 # #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
 # and the run exits non-zero.
 #
+# While a write of docker/.env is unfinished (a docker/.env.bak-write-* that differs from
+# it, env_file_complete in scripts/lib/env-file.sh), before the pull or after a failed
+# step of this run, it stops: nothing is added to the file and no stack is applied.
+#
 # GPU services (vLLM, training, studio, whisper) belong to the loadout-manager.
 # A bare `docker compose up -d` on their stacks would start services on top of
 # the loadout that is serving and evict or OOM it (#123), so this script leaves
@@ -233,6 +237,17 @@ fi
 # it: a daemon left behind by git (credential cache, auto gc, fsmonitor), a
 # docker credential helper or npm would otherwise keep the lock (#469).
 {
+# require_complete_env WHAT: stop while docker/.env may be cut short (env_file_complete):
+# the pre-flight steps would add new secrets to it, and stacks would be applied from it.
+require_complete_env() {
+    env_file_complete "$BASE/.env" && return 0
+    local pin=""
+    [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
+    err "Update stopped: $1 Resolve the above, then run scripts/update.sh$pin again."
+    exit 1
+}
+require_complete_env "nothing was pulled or changed."
+
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
 # short after the pull (power loss, Ctrl-C, set -e) then still leaves the
@@ -336,7 +351,10 @@ fi
 # ── 4. Pre-flight: n8n key cleanup ───────────────────────────────────────────
 # Drops a leftover N8N_ENCRYPTION_KEY line, but never deletes n8n's own key
 # file /data/n8n/config (the only copy of the key its credentials use; #134).
-n8n_retire_env_key "$REPO_ROOT/docker/.env"
+n8n_rc=0   # 2: the line is left and docker/.env is unchanged (said by the function)
+n8n_retire_env_key "$REPO_ROOT/docker/.env" || n8n_rc=$?
+require_complete_env "no stack was applied."
+(( n8n_rc != 1 )) || exit 1
 
 # What to do about an --ensure-* that failed: $1 its status, $2 the flag. With 4 a quote
 # in docker/.env is never closed (named above): running the flag again would not help.
@@ -357,6 +375,7 @@ ensure_advice() {
 MCP_TOKEN_OK=true
 mcp_rc=0
 ensure_mcp_token || mcp_rc=$?
+require_complete_env "no stack was applied."
 if (( mcp_rc )); then
     MCP_TOKEN_OK=false
     fail "MCP_AUTH_TOKEN could not be ensured; compose.agentic.yml and compose.webui.yml are not applied ($(ensure_advice "$mcp_rc" --ensure-mcp-token), then docker compose -f docker/compose.agentic.yml up -d)"
@@ -368,6 +387,7 @@ fi
 # (GPU service, a loadout owns it), so a failure only warns.
 jupyter_rc=0
 ensure_jupyter_token || jupyter_rc=$?
+require_complete_env "no stack was applied."
 if (( jupyter_rc )); then
     warn "JUPYTER_TOKEN could not be ensured: JupyterLab will refuse to start until it is set ($(ensure_advice "$jupyter_rc" --ensure-jupyter-token))"
 fi
@@ -378,6 +398,7 @@ fi
 # Langfuse is affected) and says so.
 salt_rc=0
 ensure_langfuse_salt || salt_rc=$?
+require_complete_env "no stack was applied."
 if (( salt_rc )); then
     warn "LANGFUSE_SALT could not be ensured: Langfuse will refuse to start until it is set ($(ensure_advice "$salt_rc" --ensure-langfuse-salt))"
 fi
@@ -388,6 +409,7 @@ fi
 # starts without it, so a failure only warns.
 webui_rc=0
 ensure_webui_admin || webui_rc=$?
+require_complete_env "no stack was applied."
 if (( webui_rc )); then
     warn "WEBUI_ADMIN_PASSWORD could not be ensured: the first visitor to Open WebUI becomes admin ($(ensure_advice "$webui_rc" --ensure-webui-admin))"
 fi
