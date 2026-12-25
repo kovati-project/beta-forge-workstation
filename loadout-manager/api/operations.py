@@ -26,6 +26,7 @@ except ImportError:
     _YAML_AVAILABLE = False
 
 from . import backup as backup_api
+from . import db_gate
 from . import optional_services  # DISABLED_SERVICES
 from . import runtime
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
@@ -170,6 +171,8 @@ async def restart_service(
     service: Optional[str] = Query(None),
 ) -> Dict:
     """Recreate one service's container (`up -d --force-recreate --no-deps`).
+    A database container (db_gate.REPORT_ONLY) is restarted as it is instead
+    (`docker restart`), never recreated (#233); the response then has a ``note``.
 
     ``service`` is a compose service or container name, in the JSON body (what
     the UI sends) or as a query parameter. Recreate rather than `restart`, so a
@@ -180,6 +183,7 @@ async def restart_service(
     * loadout-manager itself (it cannot recreate its own container).
     * a service the host opted out of (DISABLED_SERVICES).
     * a service with no container on this host (never deployed): nothing to restart.
+    * a service whose database or Redis is not running and healthy.
 
     404 for a name that is not in the compose files, 502 when compose fails or
     the container is not running afterwards.
@@ -232,27 +236,42 @@ async def restart_service(
 async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
     label = entry["name"]
     profile = entry["profiles"][0] if entry["profiles"] else None
-    argv = secrets_api._compose(entry["compose_file"], profile) \
-        + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label), "--force-recreate", label]
+    database = db_gate.is_database(entry["compose_file"], label)
+    if database:
+        argv = ["docker", "restart", entry["container"]]
+    else:
+        blocked = await db_gate.unhealthy_dependencies(
+            secrets_api.COMPOSE_DIR, entry["compose_file"], label)
+        if blocked:
+            raise HTTPException(status_code=409,
+                                detail=f"{label} was not recreated, {db_gate.why_held(blocked)}")
+        argv = secrets_api._compose(entry["compose_file"], profile) \
+            + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label),
+               "--force-recreate", label]
     # A switch tears down the managed stacks; recreating one of their
     # services at the same time is refused, in both directions.
     with secrets_api.outside_switch(f"restarting {label}"):
         async with _restart_lock:
             rc, out = await secrets_api._run(argv)
+    doing, done = ("Restarting", "restarted") if database else ("Recreating", "recreated")
     if rc != 0:
-        logger.error("Recreating %s failed (exit %s): %s", label, rc, secrets_api.log_tail(out))
+        logger.error("%s %s failed (exit %s): %s", doing, label, rc, secrets_api.log_tail(out))
         raise HTTPException(status_code=502,
-                            detail=f"Recreating {label} failed (exit {rc}); see the loadout-manager log")
+                            detail=f"{doing} {label} failed (exit {rc}); see the loadout-manager log")
     try:
         after = runtime.service_status(entry, await runtime.container_states())["status"]
     except runtime.DockerUnavailable:
         after = None
     if after is not None and after != "running":
         raise HTTPException(status_code=502,
-                            detail=f"{label} was recreated but is {after}; see its logs "
+                            detail=f"{label} was {done} but is {after}; see its logs "
                                    f"(GET /api/operations/logs?service={label})")
-    return {"status": "restarted", "service": label, "container": entry["container"],
-            "previous_status": previous_status, "current_status": after or "unknown"}
+    result = {"status": "restarted", "service": label, "container": entry["container"],
+              "previous_status": previous_status, "current_status": after or "unknown"}
+    if database:
+        result["note"] = ("It holds a database, so it was not recreated: a new image or "
+                          "definition is not applied by a restart.")
+    return result
 
 
 @router.post("/operations/system-update")

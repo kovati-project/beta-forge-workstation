@@ -59,5 +59,16 @@ printf 'ZED=fake\xff\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
 LC_CTYPE=C.UTF-8 run
 check "non-UTF-8 value: nothing is missing" 'grep -qx "  none" <<<"$out"'
 
+# A UTF-8 BOM does not hide the first key; a line inside a quoted value assigns nothing.
+printf '\xEF\xBB\xBFZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+run
+check "BOM: exit 0"              '[ "$rc" = 0 ]'
+check "BOM: nothing is missing"  'grep -qx "  none" <<<"$out"'
+printf 'ZED=1\nMCP_A="x\nMCPB=fake-v7\n"\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+run
+check "quoted block: exit 0"                   '[ "$rc" = 0 ]'
+check "quoted block: a key inside is missing"  'grep -qx "  MCPB" <<<"$out"'
+check "quoted block: no value printed"         '! grep -q "fake-v" <<<"$out"'
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

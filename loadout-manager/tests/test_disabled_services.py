@@ -65,6 +65,17 @@ def secrets_set(svc):
     ("DISABLED_SERVICES=openhands\nDISABLED_SERVICES=label-studio\n", ["label-studio"]),
     ("DISABLED_SERVICES=openhands\nDISABLED_SERVICES=\n", []),
     ("NOTE=caf\udce9\nDISABLED_SERVICES=openhands\n", ["openhands"]),   # not UTF-8 elsewhere
+    ("\ufeffDISABLED_SERVICES=openhands\n", ["openhands"]),
+    # a line inside another key's quoted value over several lines is no assignment
+    ('NOTE="a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('DISABLED_SERVICES=openhands\nNOTE="a\nDISABLED_SERVICES=\nb"\n', ["openhands"]),
+    ("NOTE='a\nDISABLED_SERVICES=openhands\n'\nDISABLED_SERVICES=label-studio\n", ["label-studio"]),
+    ('NOTE="a \\" b\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('note.x: "a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('A="x" B="\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('NOTE="never closed\nDISABLED_SERVICES=openhands\n', ["openhands"]),
+    ('NOTE="one line" # "\nDISABLED_SERVICES=openhands\n', ["openhands"]),
+    ('DISABLED_SERVICES="openhands\nlabel-studio"\n', ["openhands"]),
 ])
 def test_parsed_as_the_host_scripts_parse_it(lm, tmp_path, text, expected):
     from api.optional_services import disabled_services

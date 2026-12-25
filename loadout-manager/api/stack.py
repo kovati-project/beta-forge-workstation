@@ -21,9 +21,11 @@ except ImportError:
     from ..config import (COMPOSE_FILES, COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT, SERVICE_MAP,
                           SERVICE_PROFILES, NOT_STACK_UPDATED)
 
+from . import db_gate
 from . import optional_services  # DISABLED_SERVICES
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
+from .db_gate import REPORT_ONLY  # the database containers, never recreated (#233)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -244,19 +246,6 @@ _DETACHED: set = set()   # strong refs so detached apply tasks are not garbage c
 # and about the task protocol.
 LOCKSTEP: Dict[str, List[str]] = {"authentik": ["authentik-worker"]}
 
-# Containers that hold a database with data on disk: {container: (compose file,
-# compose service)}. The update pulls their image but NEVER recreates them (#233,
-# owner decision); it reports when one is behind, and recreating it is a deliberate
-# act after a backup. Not listed, so still applied: the redis containers (session
-# cache and job queue) and MinIO (object store, pinned and built locally).
-# scripts/lib/databases.sh keeps the same list for update.sh and start-all.sh.
-REPORT_ONLY: Dict[str, Tuple[str, str]] = {
-    "postgres": ("compose.storage.yml", "postgres"),          # Langfuse, Dify, n8n roles/DBs
-    "authentik-postgres": ("compose.auth.yml", "postgres"),
-    "dify-db": ("compose.agentic.yml", "dify-db"),
-    "qdrant": ("compose.storage.yml", "qdrant"),              # storage format upgrades are one-way
-}
-
 # Start of a stream line about a database the operator has to recreate by hand; the
 # UI (StackManagementSection) lists these lines separately.
 MANUAL_PREFIX = "Manual update needed: "
@@ -273,7 +262,8 @@ def _apply_rank(name: str) -> int:
 
 
 async def _apply_service(name: str, compose_file: str):
-    """Recreate one service if its image changed (only if it is running).
+    """Recreate one service if its image changed (only if it is running, and only
+    once the databases and Redis it depends on are healthy: db_gate).
     Returns (stream lines, error text or None)."""
     svc = _compose_service(name)
     rc, out = await secrets_api._run(
@@ -283,6 +273,11 @@ async def _apply_service(name: str, compose_file: str):
                 f"{name}: could not check whether it is running")
     if not out:
         return [], None  # stopped: left stopped, it starts on the new image
+    blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc)
+    if blocked:
+        return ([f"ERROR: {name}: not applied, {db_gate.why_held(blocked)}. "
+                 f"Run the update again once that is fixed."],
+                f"{name}: held back, {' and '.join(blocked)} not healthy")
     before = await _running_image(out.splitlines()[0])
     rc, out = await secrets_api._run(
         secrets_api._compose(compose_file) + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc],
@@ -425,7 +420,9 @@ async def update_all_services():
        the client connection, because recreating Caddy drops this stream. Stopped services are left stopped.
        Authentik's worker (LOCKSTEP) is recreated right after the server so both run
        the same image. Database containers (REPORT_ONLY) are never recreated by
-       the update, only reported when their image or definition is behind. GPU and profile services are
+       the update, only reported when their image or definition is behind. A
+       service whose database or Redis is not running and healthy (after up to
+       DB_WAIT_TIMEOUT seconds) is left as it is and named as an error. GPU and profile services are
        skipped with a message: the loadout brings them up, so activate the
        current loadout again to move them onto the new images.
 
@@ -609,7 +606,8 @@ async def rollback_service(service: str) -> Dict:
     docker/.env), the response is an error and the tag is put back as it was.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
-    image recorded; 409 for database containers (REPORT_ONLY: an older image on
+    image recorded; 409 while a database or Redis the service depends on is not
+    healthy, for database containers (REPORT_ONLY: an older image on
     newer data is a downgrade), for GPU/loadout services (the loadout owns them), for
     references pinned by digest, when the recorded image is no longer on this
     host (pruned), when the named container belongs to a different compose
@@ -686,6 +684,11 @@ async def rollback_service(service: str) -> Dict:
         raise HTTPException(status_code=409,
                             detail="A stack update or rollback is already running; try again when it finishes")
     async with _rollback_hold(f"a stack rollback of {container}"):
+        # first, so a refusal leaves the tag and the containers as they are
+        blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc)
+        if blocked:
+            raise HTTPException(status_code=409,
+                                detail=f"{container} was not rolled back, {db_gate.why_held(blocked)}")
         # The container that carries this name must be this compose service in this
         # project; never act on a look-alike. (Absent container: nothing to check.)
         for c_svc, c_container in [(svc, container)] + companions:

@@ -27,6 +27,7 @@ except ImportError:
 from .envfile import read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
+from . import db_gate  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 
@@ -523,6 +524,13 @@ async def _start(name: str) -> Dict:
         raise HTTPException(status_code=400, detail=f"No compose file for {name}")
     svc = _compose_service(name)
     profile = SERVICE_PROFILES.get(name)
+    # nor does compose look at the database with --no-deps
+    blocked = await db_gate.unhealthy_dependencies(_COMPOSE_DIR, compose_file, svc)
+    if blocked:
+        raise HTTPException(status_code=409,
+                            detail=f"Cannot start {name}, {db_gate.why_held(blocked)}. "
+                                   f"Start that first; bash scripts/start-all.sh starts "
+                                   f"the databases before their clients.")
     # --no-deps, except for a service that waits for a one-shot init container (#68)
     deps = deps_flag(_COMPOSE_DIR, compose_file, svc)
     rc, output = await _compose(compose_file, "up", "-d", *deps, svc, profile=profile)
