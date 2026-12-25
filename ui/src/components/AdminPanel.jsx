@@ -43,14 +43,18 @@ const SERVICE_TYPES = ['service_account', 'internal_service_account'];
 /** Label beside the username of an account that is not known to be a person's. */
 function AccountBadge({ type }) {
   if (PERSON_TYPES.includes(type)) return null;
+  // The space keeps copied and screen-reader text from joining it to the username.
   return (
-    <span className="account-badge">
-      {SERVICE_TYPES.includes(type) ? 'service account' : 'unknown type'}
-    </span>
+    <>
+      {' '}
+      <span className="account-badge">
+        {SERVICE_TYPES.includes(type) ? 'service account' : 'unknown type'}
+      </span>
+    </>
   );
 }
 
-// GET /api/admin/status:'ready', or the 503 detail's authentik value.
+// GET /api/admin/status: 'ready', or the 503 detail's authentik value.
 const AUTHENTIK_STATES = {
   ready: { label: '● Ready', cls: 'ready' },
   token_not_configured: { label: '● Token not configured', cls: 'error' },

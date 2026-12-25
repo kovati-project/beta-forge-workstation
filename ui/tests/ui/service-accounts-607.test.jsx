@@ -37,6 +37,12 @@ describe('Admin > Users: service accounts', () => {
     });
   });
 
+  it('keeps a space between the username and the label', async () => {
+    const rows = await usersTable();
+    expect(rows.app.querySelector('.col-username').textContent).toBe('app service account');
+    expect(rows.alice.querySelector('.col-username').textContent).toBe('alice');
+  });
+
   it('offers Delete only for a person\'s account', async () => {
     const rows = await usersTable();
     for (const name of ['alice', 'bob']) {
