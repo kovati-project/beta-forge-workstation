@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: syntax check
-        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
+        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/*.sh scripts/tests/*.sh; do bash -n "$f"; done
       # #291: shellcheck at warning level (style/info are not gated). Repo-wide
       # exclusions, with the reason for each, are in .shellcheckrc. Pinned release
       # binary, so a runner image update cannot add new warnings.
@@ -62,7 +62,7 @@ jobs:
           v=v0.12.0
           curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$v/shellcheck-$v.linux.x86_64.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/shellcheck-$v/shellcheck" --version
-          "$RUNNER_TEMP/shellcheck-$v/shellcheck" -S warning scripts/*.sh scripts/lib/*.sh scripts/tests/*.sh configs/drivers/verify-drivers.sh
+          "$RUNNER_TEMP/shellcheck-$v/shellcheck" -S warning scripts/*.sh scripts/lib/*.sh scripts/tests/*.sh configs/drivers/*.sh
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh

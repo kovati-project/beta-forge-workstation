@@ -7,6 +7,11 @@
 # This script handles everything up to and including the first reboot.
 # After the reboot, re-run with: bash scripts/deploy-phase02.sh --post-reboot
 #
+# Step 2 keeps the installed NVIDIA kernel module flavour (open or proprietary);
+# with no driver it installs proprietary, or open when a GPU needs it (Blackwell
+# and newer). DRIVER_FLAVOUR=open|proprietary overrides, DRIVER_VERSION=<n> picks
+# the branch.
+#
 # Steps:
 #   1. Base OS hardening + packages (including nodejs, npm)
 #   2. Blacklist nouveau + NVIDIA driver install  → REBOOT
@@ -39,6 +44,11 @@ step()  { echo ""; echo -e "${GREEN}[Phase 02]${NC} $*"; }
 ok()    { echo -e "  ${GREEN}✓${NC} $*"; }
 warn()  { echo -e "  ${YELLOW}⚠${NC} $*"; }
 fail()  { echo -e "  ${RED}✗${NC} $*" >&2; exit 1; }
+# What scripts/lib/nvidia-driver.sh reports through.
+log_warn()  { warn "$*"; }
+log_error() { echo -e "  ${RED}✗${NC} $*" >&2; }
+# shellcheck source=lib/nvidia-driver.sh
+source "$REPO_ROOT/scripts/lib/nvidia-driver.sh"
 
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        Phase 02 — Host OS & Driver Baseline      ║"
@@ -56,6 +66,16 @@ sudo -n true 2>/dev/null || fail "Passwordless sudo required. Add to /etc/sudoer
 # PRE-REBOOT STEPS (1 & 2)
 # ═══════════════════════════════════════════════════════════════════════════════
 if ! $POST_REBOOT; then
+
+# ── Which driver step 2 installs ──────────────────────────────────────────────
+# Decided before anything is changed, so a refusal leaves the host as it was.
+# 595 is what the reference workstation runs; the floor is 580 because the pinned
+# vLLM image is built on CUDA 13.0 (see configs/drivers/install-nvidia.sh).
+DRIVER_VERSION="${DRIVER_VERSION:-595}"
+if [[ ! "$DRIVER_VERSION" =~ ^[0-9]+$ ]] || (( DRIVER_VERSION < 580 )); then
+  fail "DRIVER_VERSION must be a driver branch number >= 580 (got '${DRIVER_VERSION}'); vLLM needs CUDA 13.0"
+fi
+nvidia_resolve_install "$DRIVER_VERSION"
 
 # ── Step 1: Base OS packages ──────────────────────────────────────────────────
 step "Step 1/8 — Base OS hardening & packages"
@@ -115,15 +135,9 @@ sudo dpkg -i "/tmp/$KEYRING_DEB"
 sudo apt-get update -q
 ok "NVIDIA CUDA repo added"
 
-# Install driver. 595 is what the reference workstation runs; the floor is 580
-# because the pinned vLLM image is built on CUDA 13.0 (see
-# configs/drivers/install-nvidia.sh). Override with DRIVER_VERSION=<n>.
-DRIVER_VERSION="${DRIVER_VERSION:-595}"
-if [[ ! "$DRIVER_VERSION" =~ ^[0-9]+$ ]] || (( DRIVER_VERSION < 580 )); then
-  fail "DRIVER_VERSION must be a driver branch number >= 580 (got '${DRIVER_VERSION}'); vLLM needs CUDA 13.0"
-fi
-sudo apt-get install -y -q "nvidia-driver-${DRIVER_VERSION}" "nvidia-utils-${DRIVER_VERSION}"
-ok "nvidia-driver-${DRIVER_VERSION} installed"
+# Install driver (package chosen above).
+sudo apt-get install -y -q "$NV_PACKAGE" "$NV_UTILS_PACKAGE"
+ok "$NV_PACKAGE installed"
 
 echo ""
 echo "  ╔─────────────────────────────────────────────╗"

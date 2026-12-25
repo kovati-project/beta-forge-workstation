@@ -5,6 +5,13 @@
 # Installs the NVIDIA driver on Ubuntu 26.04 LTS Server (595 by default, the
 # version the reference workstation runs). Override with DRIVER_VERSION=<n>.
 #
+# Keeps the installed kernel module flavour (open or proprietary); with no driver
+# it installs proprietary, or open when a GPU needs it (Blackwell and newer).
+# DRIVER_FLAVOUR=open|proprietary overrides.
+#
+# Run it from a checkout of the repository: it uses scripts/lib/nvidia-driver.sh
+# and stops, changing nothing, when that file is not there.
+#
 # The floor is 580: the pinned vLLM image is built on CUDA 13.0 (driver >= 580)
 # and the Unsloth image on CUDA 12.8 (>= 570). The container toolkit refuses to
 # start an image whose NVIDIA_REQUIRE_CUDA the host driver cannot meet, so an
@@ -29,6 +36,21 @@ if (( DRIVER_VERSION < MIN_DRIVER_VERSION )); then
     echo "DRIVER_VERSION=${DRIVER_VERSION} is below ${MIN_DRIVER_VERSION}; the vLLM and Unsloth images need CUDA 12.8+/13.0." >&2
     exit 1
 fi
+
+# Which driver step 3 installs. Decided before anything is changed, so a refusal
+# leaves the host as it was.
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+NVIDIA_LIB="${SCRIPT_DIR}/../../scripts/lib/nvidia-driver.sh"
+if [[ ! -f "$NVIDIA_LIB" ]]; then
+    echo "Missing ${NVIDIA_LIB}: run this script from a checkout of the repository. Nothing was changed." >&2
+    exit 1
+fi
+log_warn() { echo "[WARN] $1"; }
+log_error() { echo "[ERROR] $1" >&2; }
+# shellcheck source=../../scripts/lib/nvidia-driver.sh
+source "$NVIDIA_LIB"
+nvidia_resolve_install "$DRIVER_VERSION"
+
 CUDA_KEYRING_DEB="cuda-keyring_1.1-1_all.deb"
 CUDA_REPO_URL="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64"
 
@@ -68,14 +90,14 @@ fi
 # ---------------------------------------------------------------------------
 # 3. Install NVIDIA driver
 # ---------------------------------------------------------------------------
-if ! dpkg -l "nvidia-driver-${DRIVER_VERSION}" &>/dev/null; then
-    echo "[3/4] Installing nvidia-driver-${DRIVER_VERSION} and nvidia-utils-${DRIVER_VERSION}..."
-    sudo apt-get install -y \
-        "nvidia-driver-${DRIVER_VERSION}" \
-        "nvidia-utils-${DRIVER_VERSION}"
+# Status "?i" is installed (held included). `dpkg -l` also succeeds for a removed
+# package with config files left, which a flavour change leaves behind.
+if [[ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$NV_PACKAGE" 2>/dev/null)" != ?i* ]]; then
+    echo "[3/4] Installing ${NV_PACKAGE} and ${NV_UTILS_PACKAGE}..."
+    sudo apt-get install -y "$NV_PACKAGE" "$NV_UTILS_PACKAGE"
     echo "      Driver installed."
 else
-    echo "[3/4] nvidia-driver-${DRIVER_VERSION} already installed — skipping."
+    echo "[3/4] ${NV_PACKAGE} already installed — skipping."
 fi
 
 # ---------------------------------------------------------------------------
