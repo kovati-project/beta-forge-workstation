@@ -21,7 +21,7 @@ source "$REPO_ROOT/scripts/lib/databases.sh"       # up_keeping_databases (#233)
 cd "$REPO_ROOT"
 
 # compose.storage.yml has no LANGFUSE_SALT default (#197): Langfuse refuses to start without
-# one. Add it to docker/.env if it is missing (never rotated), before the file is sourced
+# one. Add it to docker/.env if it is missing (never rotated), before compose reads the file
 # below. If that fails the deploy goes on; only Langfuse is affected.
 if [ -f "$REPO_ROOT/docker/.env" ]; then
     ensure_langfuse_salt || echo "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
@@ -33,11 +33,9 @@ log_error() { echo "ERROR: $1" >&2; }
 warn()      { echo "WARNING: $1"; }
 MANUAL=()
 
-# Load generated secrets (e.g. MINIO_ROOT_PASSWORD) so we never hardcode them below.
-if [ -f "$REPO_ROOT/docker/.env" ]; then
-    # shellcheck disable=SC1091
-    source "$REPO_ROOT/docker/.env"
-fi
+# docker/.env is not sourced: it is not shell (an unquoted `DISABLED_SERVICES=a b` would run
+# `b`), and it would override exported variables. compose reads it itself, and the helpers
+# read the keys they need from it.
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 
@@ -135,7 +133,9 @@ echo "✓ MinIO image built"
 DB_WAIT_TIMEOUT="${DB_WAIT_TIMEOUT:-$PG_TIMEOUT}"
 up_keeping_databases compose.storage.yml
 report_kept_databases compose.storage.yml
-echo "✓ Containers started"
+if [ "${START_FAILED:-0}" -ne 1 ]; then
+    echo "✓ Containers started"
+fi
 echo ""
 
 if [ "$PG_FIRST_INIT" -eq 1 ]; then
@@ -160,6 +160,13 @@ if [ "$PG_FIRST_INIT" -eq 1 ]; then
         exit 1
     fi
     echo ""
+fi
+
+# As in deploy-phase13.sh: a database that did not get healthy fails the phase. Checked after
+# the first-init wait above, which says how to recover a half-initialised PostgreSQL.
+if [ "${START_FAILED:-0}" -eq 1 ]; then
+    echo "ERROR: a storage database is not healthy (see above); fix it and re-run this script"
+    exit 1
 fi
 
 # Wait for services to be ready

@@ -416,6 +416,31 @@ check "phase09, langfuse opted out: exits 0"                rc_is 0
 check "...it is not started"                                log_lacks 'compose .* up .*langfuse'
 check "...and says so"                                      says 'Langfuse is in DISABLED_SERVICES; not started'
 
+# docker/.env is read, not run: an exported DISABLED_SERVICES wins over the file's
+printf 'DISABLED_SERVICES=\n' > "$REPO/docker/.env"
+db deploy-phase09.sh DISABLED_SERVICES=langfuse
+check "phase09, exported opt-out over an empty one in .env"  rc_is 0
+check "...langfuse is not started"                          log_lacks 'compose .* up .*langfuse'
+# ...and a space separated list without quotes is not a command
+printf 'DISABLED_SERVICES=langfuse mcp-fetch\n' > "$REPO/docker/.env"
+printf '#!/usr/bin/env bash\necho "mcp-fetch $*" >> "$LOG"\nexit 127\n' > "$WORK/dbbin/mcp-fetch"
+chmod +x "$WORK/dbbin/mcp-fetch"
+db deploy-phase09.sh
+check "phase09, unquoted list in .env: exits 0"             rc_is 0
+check "...no word of it is run"                             log_lacks '^mcp-fetch'
+check "...langfuse is not started"                          log_lacks 'compose .* up .*langfuse'
+rm "$WORK/dbbin/mcp-fetch"
+env_token tok-not-a-real-secret
+
+for d in postgres qdrant; do
+    db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY="$d" DB_WAIT_TIMEOUT=4
+    check "phase09, unhealthy $d: fails"                    rc_is 1
+    check "...and names it"                                 says "$d is not healthy"
+    check "...without claiming the containers started"      lacks 'Containers started'
+    check "...or going on to the service checks"            lacks 'Setup Complete'
+    check "...without recreating it"                        no_db_recreate
+done
+
 db deploy-phase13.sh
 check "phase13, fresh install: exits 0"                     rc_is 0
 check "...authentik's postgres is created"                  has_up auth '-d --no-recreate postgres'
