@@ -775,7 +775,7 @@ check "flavour: an open driver stays open"                   installs nvidia-dri
 # Nothing later shows a stray entry, so look at the list itself: the first tier
 # grep reads the whole filtered list on stdin.
 (
-    export PATH="$STUB:$PATH" "$HAS_OPEN" \
+    export PATH="$STUB:$PATH" "${HAS_OPEN?}" \
         "STUB_DPKG_WARN=dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 5 package 'foo':\n missing 'Description' field"
     log_error() { echo "$*" >&2; }
     grep() {
