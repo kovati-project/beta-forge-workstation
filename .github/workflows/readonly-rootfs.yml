@@ -1,0 +1,56 @@
+name: readonly-rootfs
+
+# #68: starts the services compose runs with a read-only root filesystem from
+# their own compose files and checks that they still work.
+# The four MCP servers are covered by mcp-code-exec.yml.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docker/compose.agentic.yml"
+      - "docker/compose.auth.yml"
+      - "docker/compose.caddy.yml"
+      - "docker/compose.monitoring.yml"
+      - "docker/compose.storage.yml"
+      - "docker/compose.voice.yml"
+      - "docker/compose.webui.yml"
+      - "docker/piper-openai/**"
+      - "configs/alertmanager/**"
+      - "configs/caddy/**"
+      - "configs/grafana/**"
+      - "configs/postgres/**"
+      - "configs/prometheus/**"
+      - "configs/searxng/**"
+      - "scripts/tests/test-readonly-rootfs.sh"
+      - ".github/workflows/readonly-rootfs.yml"
+  pull_request:
+    paths:
+      - "docker/compose.agentic.yml"
+      - "docker/compose.auth.yml"
+      - "docker/compose.caddy.yml"
+      - "docker/compose.monitoring.yml"
+      - "docker/compose.storage.yml"
+      - "docker/compose.voice.yml"
+      - "docker/compose.webui.yml"
+      - "docker/piper-openai/**"
+      - "configs/alertmanager/**"
+      - "configs/caddy/**"
+      - "configs/grafana/**"
+      - "configs/postgres/**"
+      - "configs/prometheus/**"
+      - "configs/searxng/**"
+      - "scripts/tests/test-readonly-rootfs.sh"
+      - ".github/workflows/readonly-rootfs.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  services:
+    name: read-only services (real images)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/tests/test-readonly-rootfs.sh

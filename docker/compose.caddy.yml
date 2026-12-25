@@ -35,6 +35,9 @@ services:
     # affects this container. (Docker 20.10+ already defaults it to 0; this pins it.)
     sysctls:
       - net.ipv4.ip_unprivileged_port_start=0
+    # Read-only root (#68): Caddy writes only to /data, /config and its log
+    # directory, all mounted below.
+    read_only: true
     depends_on:
       caddy-init-permissions:
         condition: service_completed_successfully
@@ -76,6 +79,7 @@ services:
     restart: "no"
     user: "0:0"
     network_mode: none
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
