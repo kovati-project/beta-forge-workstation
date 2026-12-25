@@ -224,3 +224,66 @@ def test_a_fetch_from_a_data_page_goes_through_the_filter():
     _session(calls)
     logs = subprocess.run(["docker", "logs", CONTAINER], capture_output=True, text=True, timeout=30)
     assert "egress: refused mcp-filesystem:3199" in logs.stdout + logs.stderr   # a port no other test uses
+
+
+# WebRTC does not use the HTTP proxy for UDP (egress-browser.json turns that
+# off). A UDP listener in mcp-filesystem stands for an internal service.
+_UDP_LISTENER = """
+const s = require('node:dgram').createSocket('udp4');
+s.on('message', (m) => console.log(m.toString('latin1') === 'kovati-control' ? 'control' : 'from-webrtc'));
+s.bind(34780, () => console.log('listening'));
+setTimeout(() => process.exit(0), 90000);
+"""
+
+# STUN, TURN over UDP and TCP, and a connectivity check to a private "peer".
+_WEBRTC = """async () => {
+  const auth = { username: 'u', credential: 'p' };
+  const a = new RTCPeerConnection({ iceServers: [
+    { urls: 'stun:HOST:34780' }, { urls: 'turn:HOST:34780', ...auth },
+    { urls: 'turn:HOST:34781?transport=tcp', ...auth }] });
+  a.createDataChannel('x');
+  await a.setLocalDescription(await a.createOffer());
+  const b = new RTCPeerConnection();
+  await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());
+  const sdp = b.localDescription.sdp.split('\\r\\n').filter((l) => !l.startsWith('a=candidate')).join('\\r\\n');
+  await a.setRemoteDescription({ type: 'answer', sdp });
+  await a.addIceCandidate({ candidate: 'candidate:1 1 udp 2130706431 HOST 34780 typ host',
+                            sdpMid: '0', sdpMLineIndex: 0 });
+  await new Promise((r) => setTimeout(r, 5000));
+  return 'webrtc-ran';
+}"""
+
+
+def test_webrtc_sends_nothing_to_internal_addresses():
+    host = subprocess.run(
+        ["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", "mcp-filesystem"],
+        capture_output=True, text=True, timeout=30, check=True).stdout.split()[0]
+    listener = subprocess.Popen(["docker", "exec", "mcp-filesystem", "node", "-e", _UDP_LISTENER],
+                                stdout=subprocess.PIPE, text=True)
+    try:
+        assert listener.stdout.readline().strip() == "listening"
+
+        async def calls(s):
+            await s.call_tool("browser_navigate", {"url": "data:text/html,<title>webrtc</title>"})
+            res = await s.call_tool("browser_evaluate", {"function": _WEBRTC.replace("HOST", host)})
+            return _text(res)
+
+        assert "webrtc-ran" in _session(calls)
+        # Control: the listener does hear the browser container when it sends directly.
+        subprocess.run(["docker", "exec", CONTAINER, "node", "-e",
+                        "const s = require('node:dgram').createSocket('udp4');"
+                        f"s.send('kovati-control', 34780, '{host}', () => s.close())"], timeout=30, check=True)
+        heard = []
+        for line in listener.stdout:          # ends when the listener exits, at the latest
+            heard.append(line.strip())
+            if heard[-1] == "control":
+                break
+        assert heard == ["control"], f"{len(heard) - 1} WebRTC datagrams reached an internal address"
+    finally:
+        listener.kill()
+        listener.wait(10)
+        listener.stdout.close()
+    # TURN over TCP goes through the proxy, which refuses it.
+    logs = subprocess.run(["docker", "logs", CONTAINER], capture_output=True, text=True, timeout=30)
+    assert f"egress: refused {host}:34781" in logs.stdout + logs.stderr

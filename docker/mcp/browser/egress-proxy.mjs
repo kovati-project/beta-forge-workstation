@@ -20,16 +20,20 @@
  * (DNS rebinding). Container names resolve to the Docker networks' private
  * addresses and are refused like any other private address.
  *
- * Not covered here: WebRTC (UDP, not proxied). The network isolation of #68 is
- * the layer for that. Stdlib only.
+ * WebRTC does not use the HTTP proxy for UDP: egress-browser.json, which
+ * auth-proxy.mjs forces on Playwright MCP, turns non-proxied UDP off, so its
+ * TCP connections come through here like any other. Stdlib only.
  */
 
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import net from 'node:net';
 
-// Everything that is not a public unicast address. IPv4-mapped, NAT64, 6to4
-// and Teredo IPv6 forms can carry an IPv4 address, so they are refused whole.
+// Everything that is not a public unicast address. For IPv6 only 2000::/3 is
+// public unicast, so all else is refused (loopback, unique local, link-local,
+// site-local, multicast, IPv4-mapped/-compatible, NAT64, ...) and the IPv6
+// entries below are the exceptions inside that block. 6to4 and Teredo forms
+// carry an IPv4 address, so they are refused whole.
 const BLOCKED = [
   ['0.0.0.0', 8, 'ipv4'],         // "this network"
   ['10.0.0.0', 8, 'ipv4'],        // RFC1918
@@ -46,30 +50,25 @@ const BLOCKED = [
   ['203.0.113.0', 24, 'ipv4'],    // documentation
   ['224.0.0.0', 4, 'ipv4'],       // multicast
   ['240.0.0.0', 4, 'ipv4'],       // reserved, broadcast
-  ['::', 96, 'ipv6'],             // unspecified, loopback, IPv4-compatible
-  ['::ffff:0:0', 96, 'ipv6'],     // IPv4-mapped
-  ['64:ff9b::', 96, 'ipv6'],      // NAT64
-  ['64:ff9b:1::', 48, 'ipv6'],    // local NAT64
-  ['100::', 64, 'ipv6'],          // discard
   ['2001::', 23, 'ipv6'],         // IETF protocol assignments, Teredo
   ['2001:db8::', 32, 'ipv6'],     // documentation
   ['2002::', 16, 'ipv6'],         // 6to4
-  ['fc00::', 7, 'ipv6'],          // unique local
-  ['fe80::', 10, 'ipv6'],         // link-local
-  ['fec0::', 10, 'ipv6'],         // site-local
-  ['ff00::', 8, 'ipv6'],          // multicast
+  ['3fff::', 20, 'ipv6'],         // documentation
 ];
 
 // One list per family: a BlockList matches IPv4 queries against IPv4-mapped
 // IPv6 rules, so a single list with ::ffff:0:0/96 would block every IPv4 address.
 const blockLists = { ipv4: new net.BlockList(), ipv6: new net.BlockList() };
 for (const [address, prefix, type] of BLOCKED) blockLists[type].addSubnet(address, prefix, type);
+const globalUnicast6 = new net.BlockList();
+globalUnicast6.addSubnet('2000::', 3, 'ipv6');
 
 /** True unless `address` is a public unicast IP address. Anything that is not an IP is blocked. */
 export function isBlockedAddress(address) {
   const family = net.isIP(address);
   if (family === 0) return true;
   const type = family === 4 ? 'ipv4' : 'ipv6';
+  if (family === 6 && !globalUnicast6.check(address, type)) return true;
   return blockLists[type].check(address, type);
 }
 
