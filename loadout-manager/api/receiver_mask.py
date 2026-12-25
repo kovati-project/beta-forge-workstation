@@ -194,6 +194,7 @@ _GO_VALUE = re.compile(r"(!!\w+ )`[^`]*`")          # Go: the start of the value
 # depends on what the line holds before them
 _YAML_QUOTED = re.compile(r"(?=(!!\w+ )(`[^`]*`))")
 _TOKEN_CHARS = 16           # a last path segment this long may be a token
+_MAX_PLACES = 100_000       # of URL parts in a line, each judged for itself
 # parameters of a fragment whose value is searched for on its own
 _SECRET_PARAM = re.compile(r"token|secret|pass|pwd|credential|key|auth|sig", re.IGNORECASE)
 # a header value, whose credential may be quoted without its scheme
@@ -359,6 +360,19 @@ def _occurrences(text: str, form: str):
         at = text.find(form, at + 1)
 
 
+def _covered(text: str, form: str):
+    """The ranges of ``text`` that ``form`` covers, occurrences that overlap or
+    touch as one. Not each is looked at: from one, the next is the last that
+    starts in it or right after."""
+    at = text.find(form)
+    while at >= 0:
+        start = last = at
+        while last >= 0:
+            at, last = last, text.rfind(form, last + 1, last + 2 * len(form))
+        yield start, at + len(form)
+        at = text.find(form, at + len(form) + 1)
+
+
 def _url_hides(url: str, at: int) -> tuple:
     """The ranges to hide so that the ``url`` found at ``at`` shows no more than
     alert routing would."""
@@ -395,11 +409,17 @@ def _is_word(char: str) -> bool:
 def _words(text: str, parts: list, hidden: bytearray) -> list:
     """Where the ``parts`` stand as words of their own in ``text``: what is
     beside one is no word character, or is hidden, by another of them for
-    instance. Linear: a candidate waits for the positions it needs."""
+    instance. Linear: a candidate waits for the positions it needs. Past
+    _MAX_PLACES (only a line made to be slow gets there) every place counts,
+    word of its own or not."""
     waiting: dict = {}              # position -> the candidates that need it hidden
     ready = []
+    places = 0
     for form, bounded_left in parts:
         for at in _occurrences(text, form):
+            places += 1
+            if places > _MAX_PLACES:
+                return [r for form, _ in parts for r in _covered(text, form)]
             end = at + len(form)
             needs = []
             if bounded_left and at and not hidden[at - 1] and _is_word(text[at - 1]):
@@ -454,7 +474,7 @@ def _finder(configs: tuple) -> Callable[[str], bytearray]:
     def find(text: str) -> bytearray:
         ranges: list = []
         for form in secrets:
-            ranges += ((at, at + len(form)) for at in _occurrences(text, form))
+            ranges += _covered(text, form)
         for form, literal in urls:
             end = -1
             for at in _occurrences(text, form):
@@ -524,19 +544,25 @@ _config_scrubber = FileCache()      # a log stream asks once per line
 
 
 def _load_scrubber(config_path: str) -> Callable[..., Traced]:
-    """The trace of the scrubber for the config at ``config_path``."""
+    """The trace of the scrubber for the config at ``config_path``. A file that
+    cannot be read or parsed leaves only URLs masked. Whatever else fails, there
+    or in building the scrubber, shows nothing of the log: its secrets are then
+    not known."""
     try:
-        with open(config_path, "r") as f:
-            return scrubber(load_config(f)).trace
-    except (OSError, ValueError, yaml.YAMLError) as e:
-        # no message: a parse error quotes the line or value it failed on
-        logger.warning("Alertmanager config not readable (%s): only URLs are masked in its log",
+        try:
+            with open(config_path, "r") as f:
+                config = load_config(f)
+        except (OSError, ValueError, yaml.YAMLError) as e:
+            # no message: a parse error quotes the line or value it failed on
+            logger.warning("Alertmanager config not readable (%s): only URLs are masked in "
+                           "its log", type(e).__name__)
+            config = None
+        # outside: a ValueError from here (a lone surrogate) is no parse error
+        return scrubber(config).trace
+    except Exception as e:
+        logger.warning("Alertmanager config not usable (%s): its log is not shown",
                        type(e).__name__)
-        return scrubber(None).trace
-    except Exception as e:      # PyYAML on some broken values: show nothing of the log
-        logger.warning("Alertmanager config not readable (%s): its log is not shown",
-                       type(e).__name__)
-        note = f"(not shown: the Alertmanager config cannot be read: {type(e).__name__})"
+        note = f"(not shown: scrubbing it failed with {type(e).__name__})"
         return lambda text, redact=None, end="": Traced.of("", bytearray()) + note + end
 
 

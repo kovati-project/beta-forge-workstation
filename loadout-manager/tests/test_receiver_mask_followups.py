@@ -244,11 +244,60 @@ def test_the_log_view_survives_any_config(api, tmp_path, caplog, doc):
         redact = receiver_mask.log_redactor("alertmanager", str(path))
         shown = redact(f"{STAMP}get https://h.example.com/tok-9f3a REASON\n")
     if b"!!bool" in doc or b"!!timestamp" in doc:       # not one of the usual errors
-        assert shown.startswith(f"{STAMP}(not shown: the Alertmanager config cannot be read: ")
+        assert shown.startswith(f"{STAMP}(not shown: scrubbing it failed with ")
         assert "9f3a" not in shown and "REASON" not in shown and shown.endswith("\n")
     else:
         assert shown == f"{STAMP}get https://h.example.com/•••••• REASON\n"
     assert "9f3a" not in caplog.text
+
+
+# A lone surrogate parses, and then fails where the secrets' encoded forms are
+# made (a ValueError): that is no reason to mask only URLs.
+UNUSABLE = [
+    'oauth2: {endpoint_params: {audience: "\\uD800"}}',
+    'proxy_connect_header: {X: ["\\uD83D\\uDE00"]}',
+    'oauth2: {client_secret: "\\uD800"}',
+]
+
+
+@pytest.mark.parametrize("extra", UNUSABLE)
+def test_a_value_the_scrubber_cannot_take_shows_nothing(api, tmp_path, extra):
+    from api import receiver_mask
+    path = tmp_path / "alertmanager.yml"
+    path.write_text("receivers:\n- name: a\n  webhook_configs:\n  - url: http://h.example/\n"
+                    "    http_config:\n      basic_auth: {password: fake-9f3a}\n"
+                    f"      {extra}\n")
+    note = "(not shown: scrubbing it failed with UnicodeEncodeError)"
+    view = receiver_mask.log_redactor("alertmanager", str(path))
+    assert view(f"{STAMP}pw=fake-9f3a\nmore fake-9f3a\n") == f"{STAMP}{note}\n{note}\n"
+    config = receiver_mask.load_config(path.read_text())
+    assert receiver_mask.scrub_error("pw=fake-9f3a", config) == note
+
+
+@pytest.mark.parametrize("where", ["_rewriter", "_finder"])
+@pytest.mark.parametrize("error", [ValueError, OSError, yaml.YAMLError, RecursionError])
+def test_a_failure_to_build_the_scrubber_shows_nothing(api, tmp_path, monkeypatch, where, error):
+    from api import receiver_mask
+
+    def fail(configs):
+        if any(c is not None for c in configs):
+            raise error("fake-9f3a")
+        return lambda text: text
+
+    monkeypatch.setattr(receiver_mask, where, fail)
+    shown = _view(api, tmp_path, _one(basic_auth={"password": "fake-9f3a"}), "pw=fake-9f3a")
+    assert shown == f"(not shown: scrubbing it failed with {error.__name__})"
+
+
+def test_a_failure_to_scrub_a_line_shows_nothing_of_it(api, tmp_path, monkeypatch):
+    from api import traced
+
+    def fail(self, limit=None):
+        raise ValueError("fake-9f3a")
+
+    monkeypatch.setattr(traced.Traced, "shown", fail)
+    shown = _view(api, tmp_path, _one(), f"{STAMP}pw=fake-9f3a\n")
+    assert shown == f"{STAMP}(not shown: scrubbing it failed with ValueError)\n"
 
 
 @pytest.mark.parametrize("receivers", ["5", "[{name: [x]}]", "nonsense"])
@@ -314,6 +363,12 @@ def test_one_byte_chunks_give_whole_lines(stream):         # as for a tty contai
 def test_lines_that_share_a_chunk_are_not_held(stream):
     lines = stream(lambda: iter([b"one\ntwo\nthr", b"ee\n"]))
     assert lines == ["one", "two", "three"]
+
+
+def test_a_carriage_return_sends_what_is_held(stream):
+    lines = stream(lambda: iter([b"10%\r20%", b"\r30% /services/T000/B000/XyZsl", b"ack9f3a\r",
+                                 b"\ndone\r", b"\n", b"\nlast"]))
+    assert lines == ["10%", "20%", "30% /***", "done", "", "last"]
 
 
 def test_an_endless_line_is_sent_in_pieces(stream, monkeypatch):
@@ -758,3 +813,30 @@ def test_a_long_line_is_scrubbed_in_time(api, url, line):
     start = time.perf_counter()
     scrub.trace(line, redact).shown()
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("config,line", [
+    (lambda v: _one(basic_auth={"password": v}), "a"),
+    (lambda v: _one(f"https://h.example/x?t={v}"), "a"),
+    (lambda v: _one(f"https://h.example/x?t={v.replace('aaaa', '-ab1')}"), "-ab1"),
+])
+def test_many_overlapping_secrets_are_scrubbed_in_time(api, config, line):
+    from api import receiver_mask, secrets
+    redact = secrets.redactor()
+    values = ["a" * n for n in range(4, 64)]
+    scrub = receiver_mask.scrubber(*(config(v) for v in values))
+    line = line * (100_000 // len(line))
+    start = time.perf_counter()
+    scrub.trace(line, redact).shown()
+    assert time.perf_counter() - start < 2.0        # one by one they took up to 7 s
+
+
+def test_overlapping_occurrences_are_covered_as_each_would_be():
+    from api.receiver_mask import _covered
+    rng = random.Random(542)
+    for _ in range(3000):
+        text = "".join(rng.choice("aab-") for _ in range(rng.randint(0, 40)))
+        form = "".join(rng.choice("aab-") for _ in range(rng.randint(1, 6)))
+        each = {i for at in range(len(text)) if text.startswith(form, at)
+                for i in range(at, at + len(form))}
+        assert {i for a, b in _covered(text, form) for i in range(a, b)} == each, (text, form)
