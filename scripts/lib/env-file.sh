@@ -19,7 +19,8 @@
 #   - `$` expansion and backslash escapes (a value on one line ends at the first quote of
 #     its kind)
 #   - a value over several lines: only its first line is returned, opening quote included
-#   - `KEY: value`, and a name with a dot or dash (KEY is a plain variable name)
+#   - `KEY: value`, and a name with a dot, a dash, whitespace or a letter outside ASCII (KEY
+#     is a plain variable name); their quoted values are followed all the same
 #   - a second assignment on a line (`A="x" B=y`, which compose accepts): B is not read.
 #     env_file_value warns on stderr, naming only the key, when compose would take that
 #     one for the key asked for
@@ -62,14 +63,22 @@ env_file_key_pattern() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]
 # A caller that also declares _env_collect=1 and the array _env_pairs gets appended to it,
 # for each assignment LINE makes, the name and what follows its separator.
 _env_file_line() {
-    local line=$1 assign closes name
+    local line=$1 assign exported closes name c gap inner sep rest
     # `KEY: value` and dotted, dashed or bracketed names (`a.b`, `A[0]`, `1A`) are not
-    # read, but compose takes them: their quoted values must be followed too.
-    assign='^[[:space:]]*(export[[:space:]]+)?([][A-Za-z0-9_.-]+)[[:space:]]*[=:][[:space:]]*'
+    # read, but compose takes them: their quoted values must be followed too. So must
+    # those of a name with a letter outside ASCII (here: any byte above it) or a tab or
+    # other whitespace but a space inside. `export` is tried first, as a part of its own.
+    c=$'[][A-Za-z0-9_.\x80-\xff-]'
+    gap=$'([[:space:]]|\xc2\x85|\xc2\xa0)*'
+    inner=$'[\t\v\f\r]'   # in a name
+    sep=$'[ \t\f\r]'       # after `export`
+    rest="($c+($inner+$c+)*)[[:space:]]*[=:]$gap"
+    exported="^[[:space:]]*export$sep+$gap$rest"
+    assign="^([[:space:]]*)$rest"      # a first group too: the name is the second in both
     _env_names=${_env_quote:+$_env_key}
     while true; do
         if [[ -z "$_env_quote" ]]; then
-            [[ "$line" =~ $assign ]] || return 0
+            [[ "$line" =~ $exported || "$line" =~ $assign ]] || return 0
             name=${BASH_REMATCH[2]}
             line=${line:${#BASH_REMATCH[0]}}
             _env_names+=${_env_names:+ }$name

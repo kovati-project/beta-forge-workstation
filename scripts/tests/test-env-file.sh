@@ -83,6 +83,11 @@ table=(
     'an unquoted second value takes the rest of the line|A="1" B=2 C="x\nKEY=abc\n|abc'
     'an unterminated quote hides nothing|A="x\nKEY=abc\n|abc'
     'a commented quote opens nothing|# A="x\nKEY=abc\n# "\n|abc'
+    'inside the block of a non-ASCII name|\xc3\xa9="\nKEY=in\n"\n|'
+    'inside the block of a name with a tab or other whitespace in it|A\tB="\nKEY=in\n"\nA\vB="\nKEY=in\n"\nA\fB="\nKEY=in\n"\n|'
+    'inside the block of an exported such name|export\t\xc3\xa9\tB="\nKEY=in\n"\n|'
+    'inside a block that opens after a non-breaking space|A=\xc2\xa0"\nKEY=in\n"\nB=\xc2\x85"\nKEY=in\n"\n|'
+    'after the block of a non-ASCII name|\xc3\xa9="\nKEY=in\n"\nKEY=out\n|out'
 )
 for row in "${table[@]}"; do
     name=${row%%|*}; rest=${row#*|}; content=${rest%|*}; want=${rest##*|}
@@ -90,6 +95,8 @@ for row in "${table[@]}"; do
     printf "$content" > "$TMP/env"
     is "$name" "$want" "$(env_file_value "$TMP/env" KEY)"
 done
+printf 'KEY=abc\x1c\n' > "$TMP/env"
+is "a trailing control character is kept" $'abc\x1c' "$(env_file_value "$TMP/env" KEY)"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \
@@ -475,6 +482,9 @@ is "inside another value: not set"  "1 []"  "$(compose_line 'A="\nKEY=a\n"\n')"
 is "part of an unquoted value"      "1 []"  "$(compose_line 'A=x KEY=a\n')"
 is "unclosed quote: compose fails"  "1 []"  "$(compose_line 'KEY=a\nA="x\n')"
 is "missing key"                    "1 []"  "$(compose_line 'A=a\n')"
+is "after a non-ASCII name"         "0 [2]" "$(compose_line 'A=x\n\xc3\xa9=\x27\x27KEY=b\n')"
+is "after a name with a tab in it"  "0 [1]" "$(compose_line 'A\tB=\x27\x27KEY=b\n')"
+is "inside a non-ASCII name's value" "1 []" "$(compose_line '\xc3\xa9="\nKEY=b"\n')"
 printf 'A="x" KEY="a b" # c\n' > "$TMP/env"
 env_file_compose "$TMP/env" KEY
 is "the value is parsed like the reader's" "a b" "$ENV_FILE_VALUE"

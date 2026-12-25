@@ -18,11 +18,19 @@ _QUOTED = {'"': re.compile(r'"((?:\\.|[^"\\])*)"', re.S),
            "'": re.compile(r"'((?:\\.|[^'\\])*)'", re.S)}
 
 
+# Go's unicode.IsSpace, which compose trims an unquoted value's end with; str.strip()
+# also takes \x1c-\x1f, which compose keeps.
+_GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+             "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+# what compose skips after the separator (and allows inside a name, the space excepted)
+_GAP_CHARS = "\t\v\f\r \x85\xa0"
+
+
 def _value(raw: str) -> str:
     """The value compose takes from the text after ``=``: matching quotes
     removed, ``$$`` and (in double quotes) backslash escapes resolved, and a
     `` #`` comment dropped from an unquoted value. ``${VAR}`` is left as written."""
-    raw = raw.strip()
+    raw = raw.lstrip(_GAP_CHARS)
     quote = raw[:1]
     if quote in _QUOTED:
         m = _QUOTED[quote].match(raw)
@@ -33,33 +41,48 @@ def _value(raw: str) -> str:
         return re.sub(r"\\(.)|\$\$",
                       lambda e: "$" if e.group(1) is None else _ESCAPES.get(e.group(1), e.group(0)),
                       m.group(1))
-    comment = raw.find(" #", 1)  # a leading '#' is part of the value
-    if comment > 0:
-        raw = raw[:comment].rstrip()
-    return raw.replace("$$", "$")
+    comment = raw.find(" #")     # a leading '#' is part of the value
+    if comment >= 0:
+        raw = raw[:comment]
+    return raw.rstrip(_GO_SPACE).replace("$$", "$")
 
 
 _BOM = "\ufeff"
 _WS = r"[ \t\r\f\v]"
-# the start of an assignment, up to its value. `KEY: value` is one to compose too, and
-# so are dotted, dashed and bracketed names.
-_ASSIGN = re.compile(rf"{_WS}*(?:export{_WS}+)?([A-Za-z0-9_.\[\]-]+){_WS}*[=:]{_WS}*")
+_GAP = f"[{_GAP_CHARS}]"
+_LEAD = f"[{_GO_SPACE.replace(chr(10), '')}]"      # before a statement
+# A name as compose takes it: letters and numbers of any script, `_.-[]`, and inside
+# it any whitespace it skips but a space (checked with `docker compose config`, v5.8.1).
+_NAME_CHAR = r"[\w.\[\]-]"
+_NAME = rf"{_NAME_CHAR}+(?:[\t\v\f\r\x85\xa0]+{_NAME_CHAR}+)*"
+
+
+def _assign_pattern(lead: str, name: str, gap: str) -> "re.Pattern[str]":
+    """The start of an assignment, up to its value; group 1 is the name. `KEY: value`
+    is one to compose too. `export` is followed by no \\v or non-ASCII space."""
+    return re.compile(rf"{lead}*(?:export[ \t\f\r]+{gap}*)?({name}){gap}*[=:]{gap}*")
+
+
+_ASSIGN = _assign_pattern(_LEAD, _NAME, _GAP)
+# The same as env-file.sh has it, for bytes read as latin-1 (shell_value): any byte
+# above ASCII goes with a name.
+_BYTE_NAME_CHAR = r"[A-Za-z0-9_.\[\]\x80-\xff-]"
+_ASSIGN_BYTES = _assign_pattern(
+    _WS, rf"{_BYTE_NAME_CHAR}+(?:[\t\v\f\r]+{_BYTE_NAME_CHAR}+)*",
+    r"(?:\xc2[\x85\xa0]|[ \t\v\f\r])")
 # the rest of a quoted value: up to the first quote no backslash escapes
 _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 # what compose accepts after a closing quote: nothing, a comment or the next
 # statement (NAME, NAME=..., NAME: ...). It rejects the file for anything else.
 _AFTER_QUOTE = re.compile(
-    rf"{_WS}*(?:#.*|(?:export{_WS}+)?[\w.\[\]-]+{_WS}*(?:[=:].*)?)?")
-_EXPORT = re.compile(rf"^export{_WS}+")
+    rf"{_LEAD}*(?:#.*|(?:export{_WS}+{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
+_EXPORT = re.compile(rf"^export{_WS}+{_GAP}*")
 _SPACE = " \t\n\r\f\v"    # [[:space:]] in the C locale, as env-file.sh has it
 # What compose accepts where a statement starts: nothing, a comment, or a name
-# (any whitespace in it but a space) alone or followed by `=` or `:`. It rejects
-# the file for anything else (checked with `docker compose config`, v5.8.1).
+# alone or followed by `=` or `:`. It rejects the file for anything else.
 _STATEMENT = re.compile(
-    r"\s*(?:#.*|(?:export\s+)?[\w.\[\]-]+(?:[^\S ]+[\w.\[\]-]+)*\s*(?:[=:].*)?)?")
+    rf"{_LEAD}*(?:#.*|(?:export{_WS}+{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
 _BARE_EXPORT = re.compile(r"\s*export\s+")          # "key cannot be empty"
-# a name _ASSIGN does not follow (compose takes `é`, or a tab inside), its value quoted
-_OTHER_OPENING = re.compile(r"""\s*(?:export\s+)?[\w.\[\]-]+\s*[=:]\s*(["'])""")
 # What compose substitutes in a value: `$NAME` and `${...}`. `$$` is a literal
 # `$`, and between double quotes so is `\$`.
 _REFERENCE_QUOTED = re.compile(r"\\.|\$\$|(\$)(?=[A-Za-z_{])", re.S)
@@ -89,7 +112,7 @@ class _Parsed(NamedTuple):
     junk: Optional[Tuple[str, int, int]]
 
 
-def _entries(lines: List[str]) -> _Parsed:
+def _entries(lines: List[str], pattern: "re.Pattern[str]" = _ASSIGN) -> _Parsed:
     """The lines grouped as compose reads them (_env_file_line in env-file.sh).
     A quote that is never closed hides nothing."""
     entries: List[_Entry] = []
@@ -98,7 +121,7 @@ def _entries(lines: List[str]) -> _Parsed:
     while i < len(lines):
         names, end, rest = [], i, lines[i]
         while True:
-            assign = _ASSIGN.match(rest)
+            assign = pattern.match(rest)
             if not assign:
                 break
             names.append(assign.group(1))
@@ -151,10 +174,6 @@ def _check_readable(lines: List[str], entries: List[_Entry]) -> None:
     reject the file. The message never quotes the line: it may be a pasted secret."""
     for entry in entries:
         line, at = lines[entry.first], entry.first + 1
-        if not entry.names:
-            opening = _OTHER_OPENING.match(line)
-            if opening and not _CLOSING[opening.group(1)].match(line, opening.end()):
-                return      # its value runs on: the lines below cannot be told apart
         ending = "\n" if entry.first < len(lines) - 1 else ""
         if not _STATEMENT.fullmatch(line) or _BARE_EXPORT.fullmatch(line + ending):
             raise EnvFileError(
@@ -281,7 +300,7 @@ def shell_value(path: Path, key: str) -> str:
     lines = path.read_bytes().decode("latin-1").split("\n")
     scanned = [line.replace("\0", "") for line in lines]
     lines[0], scanned[0] = lines[0].removeprefix(bom), scanned[0].removeprefix(bom)
-    for entry in _entries(scanned).entries:
+    for entry in _entries(scanned, _ASSIGN_BYTES).entries:
         m = assigns.match(lines[entry.first])
         if m:
             value = lines[entry.first][m.end():]
@@ -296,11 +315,11 @@ def shell_value(path: Path, key: str) -> str:
 
 def _pair(line: str) -> Optional[Tuple[str, str]]:
     """(key, value) of a line that reads as ``KEY=value``, else None."""
-    line = line.strip()
+    line = line.strip(_GO_SPACE)
     if not line or line.startswith("#") or "=" not in line:
         return None
     key, value = line.split("=", 1)
-    return _EXPORT.sub("", key.strip()), _value(value)
+    return _EXPORT.sub("", key.strip(_GO_SPACE)), _value(value)
 
 
 def every_assignment(path: Path) -> List[Tuple[str, str]]:
@@ -319,7 +338,9 @@ _OPENING = re.compile(r"""[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*
 
 def multiline_values(path: Path) -> List[Tuple[str, str]]:
     """(key, value) of the quoted values that run over several lines, which
-    compose allows and read_env() does not follow. For redaction (#454)."""
+    compose allows and read_env() does not follow. For redaction (#454): a value
+    compose resolves to other text than the file has (an escape, `$$`) is returned
+    both ways, as its error messages quote the file."""
     if not path.exists():
         return []
     lines = read_text(path).removeprefix(_BOM).splitlines()
@@ -341,7 +362,9 @@ def multiline_values(path: Path) -> List[Tuple[str, str]]:
             after = lines[j][closing.end():].strip()
             if not after or after.startswith("#"):      # else compose refuses the file
                 body.append(closing.group())
-                found.append((key, _value(quote + "\n".join(body))))
+                raw = "\n".join(body)[:-1]
+                value = _value(f"{quote}{raw}{quote}")
+                found.extend((key, form) for form in dict.fromkeys((value, raw)))
                 i = j + 1
             break
     return found
