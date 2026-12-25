@@ -1,7 +1,7 @@
 # Known gaps as of 2026-12-25
 
 The source of truth for open work is the
-[GitHub project board](https://github.com/users/KasemOmary/projects/2) and the
+[GitHub project board](https://github.com/orgs/kovati-project/projects/1) and the
 open issues in kovati-project/beta-forge-workstation. This page is a dated
 summary of them, grouped by `section:` label, plus the gaps that have no issue
 yet. It deliberately has no completeness percentages; if it disagrees with the
@@ -28,12 +28,12 @@ The 2026-06-06 audits it replaces are archived, and out of date, in
 An issue with two section labels is listed once.
 
 ### section:security
-- #75 Deploy main to the host, rotate the leaked passwords, enable UFW: rotation and firewall steps left on the host
+- #75 Deploy main to the host, rotate the leaked passwords, enable UFW: steps 16 to 20 of the catch-up runbook left on the host (among them the API key, the firewall and the backup timer), and the first accounts of n8n, Dify and Langfuse
 - #68 Container hardening: non-root GPU services (draft #372) and an isolated network for the browser and fetch MCP servers (prototype to be built)
 - #60 TASK-112: Admin user CRUD against live Authentik: code checked against the pinned version; the owner creates, edits and deletes a test user
 - #50 TASK-114: Caddy forward-auth end to end: a signed-in request still to be confirmed
 - #217 OpenHands sandbox ports: check the address of a real sandbox while a conversation runs
-- #607 Refuse to delete Authentik service accounts: not built
+- #607 Refuse to delete Authentik service accounts: draft #628
 
 ### section:operations
 - #45 TASK-121: Backup script: a complete run on the host
@@ -49,17 +49,17 @@ An issue with two section labels is listed once.
 - #276 Overseer fixes: done on the overseer branch, not on `main` (draft #567)
 - #244 Dify: runs on the host; the owner creates the admin and adds a model provider
 - #245 Open WebUI admin and models (also security): one sign-in and a chat answer left
-- #58 TASK-103: MCP browser, code-exec and fetch servers: host check
+- #58 TASK-103: MCP browser, code-exec and fetch servers: host parts met; one call to each through Open WebUI left, which the owner may waive
 
 ### section:resources
 - #27 TASK-052: Open WebUI RAG pipeline end to end: wiring checked; an upload and a question in the browser left
 
 ### section:expose
-- #33 TASK-071: UFW rules: audit script exists; the rules are not confirmed on the host
+- #33 TASK-071: UFW rules: the audit script exists; the rules still have to be applied on the host (step 18 of the catch-up runbook)
 
 ### section:voice
 - #36 TASK-090: Whisper transcriptions: re-run with Whisper on GPU 2
-- #38 TASK-092: Open WebUI voice mode: needs a browser with a microphone
+- #38 TASK-092: Open WebUI voice mode: needs Whisper running (#36) and a browser with a microphone
 - #445 Whisper watch follow-ups: two measurements while Whisper runs
 
 ### section:settings
@@ -68,8 +68,8 @@ An issue with two section labels is listed once.
 - #580 Record when each secret was last rotated: draft #615
 
 ### section:training
-- #22 TASK-040: Kohya_ss UI and GPU assignment: needs a loadout switch
-- #23 TASK-041: Axolotl config and NCCL on 4 GPUs: needs a loadout switch
+- #22 TASK-040: Kohya_ss UI and GPU assignment: the config fix is merged (#611); needs a loadout switch
+- #23 TASK-041: Axolotl config and NCCL on 4 GPUs: the config fix is merged (#611); needs a loadout switch
 
 ### section:loadout
 - #12, #13, #14 TASK-022 to TASK-024: activate `inference-pair-a`, `inference-pair-b` and `inference-4gpu`: need a loadout switch
@@ -84,7 +84,7 @@ An issue with two section labels is listed once.
 - #8 TASK-013: Switching state display: needs a loadout switch
 
 ### section:env-setup
-- #291 Scripts and docs cleanup: done on `main` except two overseer items, which are in #567
+- #291 Scripts and docs cleanup: done on `main` except the overseer parts, which are in draft #567
 
 ### No section label
 - #290 Compose healthchecks, image pins and monitoring rules: the Authentik upgrade (draft #370) and a host check after the next deploy
@@ -92,17 +92,19 @@ An issue with two section labels is listed once.
 
 ## Gaps without an issue
 
-Checked against `main` on 2026-12-25. Open an issue before working on one.
+No open issue covers these. Checked against `main` on 2026-12-25. Open an issue
+before working on one.
 
 ### Not built
-- **Training jobs from the UI or API.** `POST /api/training/start` and
-  `/api/training/stop` answer 501, and the status route cannot say whether a job
+- **Training jobs from the UI or API.** `POST /api/training/start`,
+  `/api/training/stop` and `/api/training/export` answer 501, and the status route cannot say whether a job
   is running (`loadout-manager/api/training.py`).
 - **Dataset upload.** The Datasets tab calls `/api/storage/upload`, which does not
   exist. It needs a decision on where files go and how large they may be.
 - **Re-embedding a collection.** The Vectors tab calls `/api/vectors/re-embed`,
   which does not exist. It needs a decision on the model and its GPU memory. Both
-  calls are listed in `loadout-manager/tests/test_ui_api_contract.py`.
+  calls are listed in `loadout-manager/tests/test_ui_api_contract.py`, and were part
+  of #243, which was closed without them.
 
 ### Wrong or incomplete
 - **Packed samples in Axolotl.** Both files in `configs/axolotl/` set
