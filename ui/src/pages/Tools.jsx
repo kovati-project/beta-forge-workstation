@@ -3,7 +3,7 @@ import { useApp } from '../context/useApp';
 import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { displayGroups } from '../utils/serviceRegistry';
-import { errorDetail } from '../utils/apiErrors';
+import { apiError, busyText } from '../utils/apiErrors';
 import { withService } from '../utils/serviceActions';
 import { PageHeader } from '../components/PageHeader';
 import './Tools.css';
@@ -13,7 +13,7 @@ export function Tools() {
   // (after a start/stop) instead of a request of this page's own (#287). It
   // never throws: a failed poll keeps the list and records why.
   const { state, refreshServices, serviceActionStarted, serviceActionEnded } = useApp();
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null);  // { text, busy }
 
   const handleToggleService = useCallback(
     (serviceName, shouldStart) => withService(serviceName, async (send) => {
@@ -31,12 +31,13 @@ export function Tools() {
         if (!response.ok) {
           // GPU services are refused (409) outside the active loadout; the
           // API's detail says which loadout to activate.
-          throw new Error(await errorDetail(response, `Failed to ${action} service`));
+          throw await apiError(response, `Failed to ${action} service`);
         }
 
         setError(null);
       } catch (err) {
-        setError(`Error ${action}ing ${serviceName}: ${err.message}`);
+        const busy = busyText(err, serviceName);
+        setError({ text: busy || `Error ${action}ing ${serviceName}: ${err.message}`, busy: Boolean(busy) });
       } finally {
         // Back to what the server says: fetch the list, then drop the pending
         // status (either way, so a failed action is never stuck on "starting").
@@ -62,10 +63,10 @@ export function Tools() {
       <ServicesNotice />
 
       {error && (
-        <div className="tools-error" role="alert">
+        <div className={error.busy ? 'tools-busy' : 'tools-error'} role={error.busy ? 'status' : 'alert'}>
           <span className="error-icon" aria-hidden="true">⚠</span>
-          <span className="error-message">{error}</span>
-          <button onClick={() => setError(null)} aria-label="Dismiss error">×</button>
+          <span className={error.busy ? 'busy-message' : 'error-message'}>{error.text}</span>
+          <button onClick={() => setError(null)} aria-label={error.busy ? 'Dismiss notice' : 'Dismiss error'}>×</button>
         </div>
       )}
 
