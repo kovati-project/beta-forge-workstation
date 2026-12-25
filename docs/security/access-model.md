@@ -91,6 +91,47 @@ LAN client -> workstation:<published port> -> service     (no gate)
 Until the first two rows are closed, "no service port reachable from outside the
 LAN" depends on the network perimeter alone, not on this host.
 
+## OpenHands sandbox ports (#217)
+
+OpenHands starts one `openhands-runtime-<id>` container per conversation through the
+Docker socket. Each publishes four host ports from 30000-59999 (command server, VS
+Code, two app ports), by default on `0.0.0.0`; the command server runs commands in
+the sandbox and this repo sets no key for it. `compose.codegen.yml` binds them to the
+Docker bridge gateway instead (`SANDBOX_RUNTIME_BINDING_ADDRESS`, 172.17.0.1) and
+points `host.docker.internal` at the same address. `127.0.0.1` is not an option:
+`openhands` is on a bridge network and cannot reach the host's loopback, and OpenHands
+0.59 takes one URL for all sandboxes, so it cannot address them by container name.
+
+Still reachable, and accepted:
+
+- The host itself and any container on it can connect to `172.17.0.1:<port>`, as
+  they could before.
+- A machine on the same LAN segment that adds a route to 172.17.0.1 through the
+  workstation is not stopped by the bind alone. The `--docker-user` block below
+  drops it (no sandbox port is in `PORT_TABLE`); until that is applied it stays open.
+
+Behaviour change: the "Open in VS Code" link and app preview URLs no longer work from
+another machine, nor as `localhost` on the workstation. To use one, tunnel it
+(`ssh -L <port>:172.17.0.1:<port> <user>@<workstation>`, then open it as
+`http://localhost:<port>/...`), or on the workstation replace the host in the URL
+with `172.17.0.1`.
+
+Check after a deploy, with a conversation running (all read-only; not yet run on the
+host):
+
+```bash
+docker ps --format '{{.Names}} {{.Ports}}' | grep runtime     # 172.17.0.1:..., no 0.0.0.0
+# includes stopped sandboxes, which keep the bind they were created with:
+docker ps -aq --filter name=openhands-runtime- |
+  xargs -r docker inspect --format '{{.Name}} {{json .HostConfig.PortBindings}}'
+```
+
+From another machine, `curl -m 5 http://<workstation-ip>:<port>/` must be refused or
+time out, and the conversation must reach "ready" and run a command.
+
+Not covered: choosing the `invariant` security analyzer in OpenHands settings (not the
+default) starts a further container that publishes a port on `0.0.0.0`.
+
 ## Docker bypasses UFW
 
 Docker publishes a port by DNAT in the `nat` table. Packets to a published port

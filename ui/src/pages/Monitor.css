@@ -4,21 +4,8 @@
   gap: 16px;
 }
 
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.page-header h1 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--text);
-}
-
 .system-mode {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.3px;
@@ -35,7 +22,7 @@
   align-items: center;
   gap: 6px;
   padding: 10px 16px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text3);
   text-decoration: none;
@@ -59,7 +46,7 @@
   border-radius: 8px;
   background-color: var(--amber-dim);
   color: var(--amber);
-  font-size: 9px;
+  font-size: var(--fs-xs);
   text-align: center;
 }
 

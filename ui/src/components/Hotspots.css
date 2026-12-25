@@ -12,14 +12,14 @@
 }
 
 .hs-heading {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
 
 .hs-note {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
 }
 
@@ -41,7 +41,7 @@
 }
 
 .hs-gpu-name {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text);
 }
@@ -57,7 +57,7 @@
   display: flex;
   justify-content: space-between;
   gap: 4px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .hs-cell-label {
@@ -82,7 +82,7 @@
 .hs-core {
   aspect-ratio: 1;
   border-radius: 1px;
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--white-a04);
   min-width: 0;
 }
 
@@ -97,7 +97,7 @@
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 56px;
   gap: 8px;
   align-items: center;
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .hs-container-name {

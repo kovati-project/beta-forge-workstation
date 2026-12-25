@@ -1,4 +1,4 @@
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import './NVLinkTopology.css';
 
 export function NVLinkTopology() {
@@ -38,39 +38,16 @@ export function NVLinkTopology() {
     return gpu.service_type || 'inference'; // Default to inference
   };
 
-  const getGpuColors = (gpu) => {
-    if (!gpu || gpu.vram_used_gb < 5) {
-      return {
-        fill: '#2e3560',
-        stroke: '#2e3560',
-      };
-    }
-    const serviceType = getServiceType(gpu);
-    if (serviceType === 'training') {
-      return {
-        fill: '#ffb347',
-        stroke: '#ffb347',
-      };
-    }
-    if (serviceType === 'image') {
-      return {
-        fill: '#c084fc',
-        stroke: '#c084fc',
-      };
-    }
-    return {
-      fill: '#00d9ff',
-      stroke: '#00d9ff',
-    };
+  // Colour by what the GPU does: the tones are classes in NVLinkTopology.css,
+  // so the diagram uses the design tokens (#354).
+  const toneOf = (serviceType) => {
+    if (serviceType === 'training' || serviceType === 'image') return serviceType;
+    return serviceType ? 'inference' : 'idle';
   };
-
-  const getBridgeStroke = (bridgeGpus) => {
+  const gpuTone = (gpu) => (!gpu || gpu.vram_used_gb < 5 ? 'idle' : toneOf(getServiceType(gpu)));
+  const bridgeTone = (bridgeGpus) => {
     const activeGpu = bridgeGpus.find((g) => g && g.vram_used_gb > 1);
-    if (!activeGpu) return '#2e3560';
-    const serviceType = getServiceType(activeGpu);
-    if (serviceType === 'training') return '#ffb347';
-    if (serviceType === 'image') return '#c084fc';
-    return '#00d9ff';
+    return activeGpu ? toneOf(getServiceType(activeGpu)) : 'idle';
   };
 
   // What a GPU is doing, in words: the colour alone does not say it (#286).
@@ -91,26 +68,10 @@ export function NVLinkTopology() {
   const renderGpuBox = (gpu, x, y) => {
     if (!gpu) return null;
 
-    const colors = getGpuColors(gpu);
     const vramPct = (gpu.vram_used_gb / gpu.vram_total_gb) * 100;
 
-    // Determine fill color with opacity
-    let fillColor;
-    if (gpu.vram_used_gb < 5) {
-      fillColor = 'rgba(46, 53, 96, 0.2)';
-    } else {
-      const serviceType = getServiceType(gpu);
-      if (serviceType === 'training') {
-        fillColor = 'rgba(255, 179, 71, 0.12)';
-      } else if (serviceType === 'image') {
-        fillColor = 'rgba(192, 132, 252, 0.12)';
-      } else {
-        fillColor = 'rgba(0, 217, 255, 0.12)';
-      }
-    }
-
     return (
-      <g key={`gpu-${gpu.index}`}>
+      <g key={`gpu-${gpu.index}`} className={`nvl-tone--${gpuTone(gpu)}`}>
         <title>{describeGpu(gpu)}</title>
         {/* GPU Box */}
         <rect
@@ -118,8 +79,6 @@ export function NVLinkTopology() {
           y={y}
           width="80"
           height="56"
-          fill={fillColor}
-          stroke={colors.stroke}
           strokeWidth="1"
           rx="3"
           className="gpu-box"
@@ -131,8 +90,8 @@ export function NVLinkTopology() {
           y={y + 50}
           width={(vramPct / 100) * 80}
           height="6"
-          fill={colors.stroke}
           rx="1"
+          className="gpu-vram-bar"
         />
 
         {/* GPU Label */}
@@ -140,9 +99,6 @@ export function NVLinkTopology() {
           x={x + 40}
           y={y + 14}
           textAnchor="middle"
-          fontSize="10"
-          fontWeight="600"
-          fill="#e0e0e0"
           className="gpu-label"
         >
           GPU {gpu.index}
@@ -153,8 +109,6 @@ export function NVLinkTopology() {
           x={x + 40}
           y={y + 28}
           textAnchor="middle"
-          fontSize="9"
-          fill="#9aa0c0"
           className="gpu-vram"
         >
           {gpu.vram_used_gb.toFixed(1)}/{gpu.vram_total_gb}GB
@@ -165,8 +119,6 @@ export function NVLinkTopology() {
           x={x + 40}
           y={y + 40}
           textAnchor="middle"
-          fontSize="8"
-          style={{ fill: 'var(--text3)' }}
           className="gpu-util"
         >
           {gpu.utilization_pct}% · {gpu.temp_c}°C
@@ -176,8 +128,6 @@ export function NVLinkTopology() {
         <text
           x={x + 84}
           y={y + 54}
-          fontSize="8"
-          fill={colors.stroke === '#2e3560' ? '#9aa0c0' : colors.stroke}
           className="gpu-role"
         >
           {gpuRole(gpu)}
@@ -198,10 +148,9 @@ export function NVLinkTopology() {
           y1="38"
           x2="270"
           y2="38"
-          stroke={getBridgeStroke(bridgeA)}
           strokeWidth="2"
           strokeDasharray={isActiveBridge(bridgeA) ? '6,3' : '4,4'}
-          className={isActiveBridge(bridgeA) ? 'bridge-active' : 'bridge-idle'}
+          className={`bridge-line nvl-tone--${bridgeTone(bridgeA)} ${isActiveBridge(bridgeA) ? 'bridge-active' : 'bridge-idle'}`}
         />
 
         {/* Bridge A Label */}
@@ -209,9 +158,7 @@ export function NVLinkTopology() {
           x="180"
           y="32"
           textAnchor="middle"
-          fontSize="9"
-          fill={getBridgeStroke(bridgeA)}
-          className="bridge-label"
+          className={`bridge-label nvl-tone--${bridgeTone(bridgeA)}`}
         >
           Bridge A · 56.25 GB/s
         </text>
@@ -227,10 +174,9 @@ export function NVLinkTopology() {
           y1="108"
           x2="270"
           y2="108"
-          stroke={getBridgeStroke(bridgeB)}
           strokeWidth="2"
           strokeDasharray={isActiveBridge(bridgeB) ? '6,3' : '4,4'}
-          className={isActiveBridge(bridgeB) ? 'bridge-active' : 'bridge-idle'}
+          className={`bridge-line nvl-tone--${bridgeTone(bridgeB)} ${isActiveBridge(bridgeB) ? 'bridge-active' : 'bridge-idle'}`}
         />
 
         {/* Bridge B Label */}
@@ -238,9 +184,7 @@ export function NVLinkTopology() {
           x="180"
           y="102"
           textAnchor="middle"
-          fontSize="9"
-          fill={getBridgeStroke(bridgeB)}
-          className="bridge-label"
+          className={`bridge-label nvl-tone--${bridgeTone(bridgeB)}`}
         >
           Bridge B · 56.25 GB/s
         </text>

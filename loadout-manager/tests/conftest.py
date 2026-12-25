@@ -403,8 +403,18 @@ def main_module():
     os.environ["COMPOSE_DIR"] = str(LM_DIR.parent / "docker")
     os.environ["ENV_FILE"] = str(Path(tmp) / "env" / ".env")
     os.environ["ALERT_HISTORY_PATH"] = str(Path(tmp) / "alert-history.json")
+    os.environ["ACTIVITY_LOG_PATH"] = str(Path(tmp) / "activity.jsonl")
     os.environ["API_KEYS_FILE"] = str(Path(tmp) / "api_keys.json")
     os.environ["SYSTEMD_UNIT_DIR"] = str(Path(tmp) / "systemd")
+    # The rest of the host paths read or written outside a fixture that
+    # redirects them: backups, models, checkpoints, the stack's rollback
+    # record and the Alertmanager config (#289 follow-up).
+    os.environ["BACKUP_ROOT"] = str(Path(tmp) / "data" / "backups")
+    os.environ["LOADOUT_MODELS_ROOT"] = str(Path(tmp) / "data" / "models")
+    os.environ["LOADOUT_CHECKPOINTS_ROOT"] = str(Path(tmp) / "data" / "checkpoints")
+    os.environ["STACK_PREVIOUS_IMAGES_PATH"] = str(
+        Path(tmp) / "data" / "loadout-manager" / "stack-previous-images.json")
+    os.environ["ALERTMANAGER_CONFIG"] = str(Path(tmp) / "configs" / "alertmanager.yml")
     for var in ("LOADOUT_SCHEDULE_TZ", "AUTHENTIK_TOKEN", "LOADOUT_REQUIRE_AUTH"):
         os.environ.pop(var, None)
 
@@ -414,7 +424,29 @@ def main_module():
         _stub_if_missing(dep)
 
     sys.path.insert(0, str(LM_DIR))
-    return importlib.import_module("main")
+    main = importlib.import_module("main")
+    _redirect_fixed_host_paths(Path(tmp) / "data")
+    return main
+
+
+def _redirect_fixed_host_paths(data: Path) -> None:
+    """Point the paths that have no env override at the session's scratch dir.
+
+    config.DATA_DIR is a fixed /data, and api/setup.py and api/storage.py bind
+    it (and paths built from it) at import; models.VLLM_MODEL_DIR is a fixed
+    /data/models/vllm. On the workstation itself these are real: the setup
+    flag decided whether setup counted as done, and the model listing and
+    storage browser saw the host's files. Fixtures that need them monkeypatch
+    them further, which restores these scratch values afterwards (#289)."""
+    from api import models, setup, storage
+    storage.DATA_DIR = data
+    setup.DATA_DIR = data
+    setup.SETUP_COMPLETE_FLAG = data / "loadout-manager" / ".kovati-setup-complete"
+    setup.LEGACY_SETUP_COMPLETE_FLAG = data / ".kovati-setup-complete"
+    setup.SETUP_RESET_FLAG = data / "loadout-manager" / ".kovati-setup-reset"
+    setup.WIREGUARD_DIR = data / "loadout-manager" / "wireguard"
+    setup.LEGACY_WIREGUARD_DIR = data / "wireguard"
+    models.VLLM_MODEL_DIR = data / "models" / "vllm"
 
 
 def _numeric_only_resolve(host, port):
@@ -490,6 +522,10 @@ def lm(main_module, monkeypatch, tmp_path):
     from api import setup as setup_api
     for mod in (main.secrets_api, setup_api):
         monkeypatch.setattr(mod, "ENV_FILE", tmp_path / "env" / ".env")
+    # Per test, like .env: events one test logs must not reach the next one's
+    # file (api/activity.py persists the feed, #361).
+    from api import activity as activity_api
+    monkeypatch.setattr(activity_api, "ACTIVITY_LOG_PATH", tmp_path / "activity.jsonl")
 
     ws = FakeWS()
     main._ws_clients.add(ws)

@@ -19,11 +19,33 @@ jobs:
           python-version: "3.12"   # matches loadout-manager/Dockerfile (python:3.12.16-slim)
           cache: pip
           cache-dependency-path: loadout-manager/requirements*.txt
-      - run: pip install -r loadout-manager/requirements-dev.txt
+      # #374: the locks must be what lock.sh generates from the .in files with the
+      # pinned uv; a hand edit or an .in change without a regenerate fails here.
+      - name: dependency locks match requirements*.in
+        working-directory: loadout-manager
+        run: |
+          pip install --require-hashes -r requirements-uv.txt
+          ./lock.sh
+          git diff --exit-code -- requirements.txt requirements-dev.txt \
+            || { echo "::error::loadout-manager locks are out of date: run loadout-manager/lock.sh and commit the result"; exit 1; }
+      # Hashed lock (runtime + test tools): any file whose sha256 is not in it is refused.
+      - run: pip install --require-hashes -r loadout-manager/requirements-dev.txt
       # Strict xfails document known bugs; a fix makes its test XPASS and fails
       # the run until the marker is removed.
       - run: python -m pytest -q -rxXs
         working-directory: loadout-manager
+
+  image:
+    name: loadout-manager (docker build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The image installs the lock with --require-hashes (#374), so the build fails
+      # if the lock lacks the hash of a file the image picks (cp312 manylinux wheels).
+      # static/ is the UI build, made by deploy-ui.sh before the real build.
+      - run: mkdir -p loadout-manager/static && docker build -q -t loadout-manager:ci loadout-manager
+      - run: |
+          docker run --rm --entrypoint sh loadout-manager:ci -c 'pip check && python -c "import fastapi, uvicorn, uvloop, yaml, pynvml, docker, httpx, minio, jinja2, multipart, psutil, huggingface_hub, boto3, psycopg2"'
 
   scripts:
     name: shell scripts (stubbed harness)
@@ -95,7 +117,18 @@ jobs:
           python-version: "3.11"
       # CPU-only torch wheel: the test builds tiny tensors, no GPU (#291). safetensors.torch
       # needs numpy to write files, and the CPU wheel does not pull it in.
-      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch && pip install safetensors numpy
+      # #376: a hashed lock (torch 2.16.0+cpu from the pytorch CPU index, the rest from
+      # PyPI) that must be what .github/requirements/lock.sh generates from fp8-convert.in.
+      - name: dependency lock matches fp8-convert.in
+        run: |
+          pip install --require-hashes -r loadout-manager/requirements-uv.txt
+          .github/requirements/lock.sh fp8-convert
+          git diff --exit-code -- .github/requirements/fp8-convert.txt \
+            || { echo "::error::fp8-convert.txt is out of date: run .github/requirements/lock.sh fp8-convert and commit the result"; exit 1; }
+      - run: >-
+          pip install --require-hashes --only-binary :all:
+          --extra-index-url https://download.pytorch.org/whl/cpu
+          -r .github/requirements/fp8-convert.txt
       - run: bash scripts/tests/test-fp8-convert.sh
 
   psscriptanalyzer:

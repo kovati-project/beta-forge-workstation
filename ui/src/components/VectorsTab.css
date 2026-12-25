@@ -7,7 +7,7 @@
 .vectors-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -35,7 +35,7 @@
 }
 
 .vectors-table tbody tr:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
 .collection-name {
@@ -44,39 +44,34 @@
 }
 
 .vectors-table .actions {
+  text-align: center;
   display: flex;
   gap: 6px;
 }
 
-.action-btn {
+:where(.vectors-tab) .action-btn {
   background: none;
-  border: none;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 4px 8px;
+  margin-right: 4px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   cursor: pointer;
-  font-size: 9px;
-  padding: 2px 6px;
   transition: color 0.15s ease;
 }
 
-.action-btn:hover:not(:disabled) {
+:where(.vectors-tab) .action-btn:hover:not(:disabled) {
   color: var(--cyan);
 }
 
-.action-btn:disabled {
+:where(.vectors-tab) .action-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.action-btn.delete:hover:not(:disabled) {
+:where(.vectors-tab) .action-btn.delete:hover:not(:disabled) {
   color: var(--red);
-}
-
-.loading,
-.empty {
-  text-align: center;
-  color: var(--text3);
-  padding: 20px;
-  font-size: 10px;
 }
 
 .delete-modal {
@@ -85,7 +80,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background-color: rgba(0, 0, 0, 0.7);
+  background-color: var(--black-a70);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -103,14 +98,14 @@
 
 .delete-dialog h3 {
   margin: 0 0 8px 0;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text);
 }
 
 .delete-dialog p {
   margin: 0 0 8px 0;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
 }
 
@@ -129,7 +124,7 @@
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 6px 8px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text);
   box-sizing: border-box;
   margin-bottom: 12px;
@@ -146,23 +141,23 @@
   justify-content: flex-end;
 }
 
-.btn-cancel,
+:where(.vectors-tab) .btn-cancel,
 .btn-delete {
   background: none;
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 6px 12px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.btn-cancel {
+:where(.vectors-tab) .btn-cancel {
   color: var(--text3);
 }
 
-.btn-cancel:hover {
+:where(.vectors-tab) .btn-cancel:hover {
   border-color: var(--text3);
   color: var(--text);
 }

@@ -1,0 +1,11 @@
+# tests.yml's fp8-convert job (scripts/tests/test-fp8-convert.sh): CPU-only torch,
+# no GPU. safetensors.torch needs numpy to write files and the CPU wheel does not
+# pull it in. Edit this file, never fp8-convert.txt, then run lock.sh (#376).
+#
+# torch is pinned here, not only in the lock: download.pytorch.org publishes no
+# upload times, so --exclude-newer cannot hold it back and a new torch release
+# would otherwise change the lock (and fail the drift check) on its own. To move
+# to a newer torch, change this pin and rerun lock.sh.
+torch==2.16.0
+safetensors
+numpy

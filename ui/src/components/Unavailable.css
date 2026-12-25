@@ -1,4 +1,7 @@
-.unavailable {
+/* Only the Unavailable component (it has a reason line): other components use
+   `unavailable` as a state modifier (.vram-check.unavailable, .status-badge.unavailable)
+   and must not get this box (#354). :where() keeps the specificity of `.unavailable`. */
+.unavailable:where(:has(> .unavailable-reason)) {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -7,7 +10,7 @@
   border: 1px solid var(--amber);
   border-radius: 6px;
   color: var(--amber);
-  font-size: 13px;
+  font-size: var(--fs-lg);
 }
 
 .unavailable-reason {

@@ -6,19 +6,19 @@
   border-radius: 4px;
   border: 1px solid var(--border);
   background-color: var(--surface);
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
   white-space: nowrap;
   overflow: hidden;
 }
 
 .alert-summary-firing {
-  background-color: rgba(255, 179, 71, 0.08);
-  border-color: rgba(255, 179, 71, 0.3);
+  background-color: var(--amber-a08);
+  border-color: var(--amber-a30);
 }
 
 .alert-summary-unknown {
-  border-color: rgba(255, 179, 71, 0.3);
+  border-color: var(--amber-a30);
   color: var(--amber);
 }
 

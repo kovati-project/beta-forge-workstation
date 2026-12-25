@@ -317,8 +317,8 @@ describe('Setup wizard', () => {
 
   it('goes on to the profile step with what the probe found', async () => {
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
-    await click(api, button(container, /Next: Profile/));
-    expect(pageText(container)).toMatch(/Step 2: Recommended Profile/);
+    await click(api, button(container, /Next: Loadout/));
+    expect(pageText(container)).toMatch(/Step 2: Recommended Loadout/);
     expect(pageText(container)).toMatch(/4\s*GPUs|4 GPU/);
     expect(api.callsTo('/api/setup/recommend', 'POST')[0].body.gpus).toHaveLength(4);
     expect(api.callsTo('/api/setup/recommend', 'POST')).toHaveLength(1);
@@ -327,7 +327,7 @@ describe('Setup wizard', () => {
 
   it('generates the secrets once and says how many are new', async () => {
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
-    await click(api, button(container, /Next: Profile/));
+    await click(api, button(container, /Next: Loadout/));
     await click(api, button(container, /Next: Secrets/));
     expect(api.callsTo('/api/setup/generate-secrets', 'POST')).toHaveLength(1);
     expect(pageText(container)).toMatch(/Step 3: Secret Generation/);

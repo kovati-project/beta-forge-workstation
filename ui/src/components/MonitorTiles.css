@@ -26,20 +26,20 @@
 .mt-tile-warn { border-left-color: var(--amber); }
 
 .mt-tile-title {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
 
 .mt-big {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   color: var(--text);
 }
 
 .mt-sub {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
   word-break: break-word;
 }

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
 import { errorDetail } from '../utils/apiErrors';
 import { Btn } from './Btn';
@@ -78,7 +78,7 @@ export function ActiveLoadoutBanner() {
           <div className="loadout-switching-header">
             <span className="loadout-switching-icon">⟳</span>
             <span>
-              {state.switchTarget ? `SWITCHING TO ${state.switchTarget.name}` : 'SWITCHING PROFILE'}
+              {state.switchTarget ? `SWITCHING TO ${state.switchTarget.name}` : 'SWITCHING LOADOUT'}
             </span>
           </div>
           <div className="loadout-switching-desc">
@@ -110,7 +110,7 @@ export function ActiveLoadoutBanner() {
       <div className="loadout-banner loadout-banner-empty">
         <div className="loadout-banner-content">
           <div className="loadout-empty-text">
-            No active profile — select a loadout to begin
+            No active loadout — select one to begin
           </div>
           {lastError}
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
@@ -147,7 +147,7 @@ export function ActiveLoadoutBanner() {
 
         <div className="loadout-banner-buttons">
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
-            Switch Profile →
+            Switch Loadout →
           </Btn>
           <Btn variant="red" onClick={handleStopAll} disabled={stopping}>
             {stopping ? 'Stopping…' : 'Stop All'}

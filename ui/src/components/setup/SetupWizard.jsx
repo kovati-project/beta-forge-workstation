@@ -17,7 +17,7 @@ import './SetupWizard.css';
 
 const STEPS = [
   { name: 'Hardware', component: Step1Hardware },
-  { name: 'Profile', component: Step2Profile },
+  { name: 'Loadout', component: Step2Profile },
   { name: 'Secrets', component: Step3Secrets },
   { name: 'Network', component: Step4Network },
   { name: 'Provision', component: Step5Provision },

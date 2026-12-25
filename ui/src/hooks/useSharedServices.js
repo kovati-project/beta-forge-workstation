@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 
 // The service list as the app's /api/services poll last saw it, for a panel
 // that shows the status of some services (Expose). Reading it from the app
