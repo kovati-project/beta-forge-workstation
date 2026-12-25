@@ -25,7 +25,8 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
-from .envfile import compose_environment, read_env, restore, set_env_values
+from .envfile import (compose_environment, multiline_values, read_env, restore,
+                      set_env_values)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -105,25 +106,76 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
 # be read in the UI: every log line with command output goes through here.
 LOG_CHARS = 4000
 
-_SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|KEY|SALT|WEBHOOK_URL")
+_SECRET_WORDS = "PASSWORD|PASSWD|SECRET|TOKEN|KEY|SALT|WEBHOOK_URL"
+_SECRET_NAME = re.compile(_SECRET_WORDS)
 _NOT_SECRET_NAME = re.compile(r"(_FILE|_TOKENS)$")        # a path, a token count
-_ASSIGNMENT = re.compile(r"((?:PASSWORD|PASSWD|SECRET|TOKEN|KEY|SALT)[A-Z0-9_]*=)[^\s\"',}]+")
-_URL_PASSWORD = re.compile(r"(\w+://[^\s/:@\"']*:)[^\s/@\"']+@")
+_NOT_A_SECRET = {"true", "false", "none", "null"}         # blanking them hides the error
+
+# This runs on the event loop over whole command outputs, so every pattern must
+# be linear in the text (#454): a name is only tried where it starts, not again
+# from each of its letters, and a URL only at its `://`.
+_NAME = (r"(?<![\w-])"
+         r"(?![\w-]*?[_-](?:FILE|TOKENS)(?![\w-]))"       # as _NOT_SECRET_NAME
+         # an env variable has the word anywhere; else it ends the name (apiKey)
+         rf"(?:(?-i:(?=[A-Z0-9_-]*?(?:{_SECRET_WORDS}))[A-Z0-9_-]+)|[\w-]*(?:{_SECRET_WORDS}))"
+         r"(?![\w-])")
+# NAME=value, and NAME: "value" (YAML, JSON)
+_NAMED_VALUE = re.compile(
+    rf"""(?P<head>{_NAME}(?:=|["']?[ \t]*:[ \t]*(?=["'])))"""
+    r"""(?P<value>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|["']?[^\s"',}]+)""", re.IGNORECASE)
+# NAME: value without quotes, only where that is the whole line (an echoed YAML
+# line). In a sentence, what follows the colon is the error message:
+# `...environment.POSTGRES_PASSWORD: required variable ... is missing`.
+_YAML_VALUE = re.compile(
+    rf"""^(?P<head>[ \t]*(?:-[ \t]+)?["']?{_NAME}["']?[ \t]*:[ \t]+)"""
+    r"""(?P<value>[^\s"']\S*)(?=[ \t\r]*$)""", re.IGNORECASE | re.MULTILINE)
+_URL = re.compile(r"""://[^\s"']*""")
+_PORT = re.compile(r"\d{1,5}(?=[/?#,;)\]]|$)")
 
 
 def _secret_values() -> List[str]:
     """The secret-named values of docker/.env and of this process, which may
-    still hold one the file no longer has."""
+    still hold one the file no longer has. A value over several lines is also
+    returned line by line: output quotes one line of it."""
     try:
-        in_file = read_env(ENV_FILE)
+        in_file = list(read_env(ENV_FILE).items()) + multiline_values(ENV_FILE)
     except (OSError, UnicodeError):
-        in_file = {}
-    return [value for source in (in_file, os.environ) for key, value in source.items()
-            if len(value) >= 4 and _SECRET_NAME.search(key) and not _NOT_SECRET_NAME.search(key)]
+        in_file = []
+    values = []
+    for key, value in in_file + list(os.environ.items()):
+        if (len(value) >= 4 and value.lower() not in _NOT_A_SECRET
+                and _SECRET_NAME.search(key) and not _NOT_SECRET_NAME.search(key)):
+            values.append(value)
+            if "\n" in value:
+                values.extend(line.strip() for line in value.splitlines())
+    return values
+
+
+def _blank_value(m: re.Match) -> str:
+    """The match with its value blanked, inside the quotes if it has them."""
+    value = m["value"]
+    quote = value[0] if value[0] in "\"'" else ""
+    end = quote if len(value) > 1 and value.endswith(quote) else ""
+    if len(value) == len(quote) + len(end):
+        return m.group()                                  # `""`: nothing to hide
+    return f"{m['head']}{quote}***{end}"
+
+
+def _blank_url_passwords(m: re.Match) -> str:
+    """`://user:password@` blanked, up to the LAST `@`: a password that was not
+    percent-encoded may hold `/` or `@`. `://host:8080/...@...` is a port."""
+    parts = m.group().split("://")
+    for i in range(1, len(parts)):
+        user, colon, rest = parts[i].partition(":")
+        at = rest.rfind("@")
+        if colon and at > 0 and not any(c in user for c in "/@[?#") and not _PORT.match(rest):
+            parts[i] = f"{user}:***{rest[at:]}"
+    return "://".join(parts)
 
 
 def redact(text: str) -> str:
-    """``text`` with secret values, `NAME_PASSWORD=...` and URL passwords blanked."""
+    """``text`` with secret values, `password=...` / `NAME_PASSWORD: ...` and URL
+    passwords blanked."""
     forms, fragments = set(), set()
     for v in _secret_values():
         # as it is, as compose writes it back (`$$`, quoted, URL-encoded), and
@@ -137,8 +189,8 @@ def redact(text: str) -> str:
         # an unquoted `$` in a value: compose takes what follows for a variable
         names = "|".join(map(re.escape, sorted(fragments, key=len, reverse=True)))
         text = re.sub(rf'(The \\?")(?:{names})(\\?" variable)', r"\1***\2", text)
-    text = _URL_PASSWORD.sub(r"\1***@", text)
-    return _ASSIGNMENT.sub(r"\1***", text)
+    text = _URL.sub(_blank_url_passwords, text)
+    return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
 
 
 def log_tail(output: Optional[str]) -> str:
