@@ -30,6 +30,20 @@
 # Usage: source "$REPO_ROOT/scripts/lib/env-file.sh"
 #        value=$(env_file_value "$REPO_ROOT/docker/.env" KEY)
 
+# REPO_ROOT, WORKSTATION_HOST and OLDPWD are exported by these scripts (or their `cd`)
+# too: _env_lookup counts one only if the caller passed it in. The first script of a run
+# that sources this file notes which those are, so source it before exporting one of
+# them or changing directory; the scripts it runs inherit the note. An empty
+# WORKSTATION_HOST is not noted: workstation-host.sh replaces it. An interactive shell does not export the note.
+if [[ -z "${_ENV_CALLER_HAS+x}" ]]; then
+    _ENV_CALLER_HAS=" "
+    for _env_name in REPO_ROOT WORKSTATION_HOST OLDPWD; do
+        [[ -z "$(printenv "$_env_name")" ]] || _ENV_CALLER_HAS+="$_env_name "
+    done
+    unset _env_name
+    [[ $- == *i* ]] || export _ENV_CALLER_HAS
+fi
+
 # env_file_key_pattern KEY: extended regex for the start of a line that assigns KEY,
 # up to and including the `=`. For the code that rewrites or removes such lines; with
 # env_file_sed_skip in front, sed finds the same ones the reader does. KEY is a plain
@@ -191,12 +205,17 @@ _env_expand() {
 
 # _env_lookup NAME: prints what `$NAME` stands for at this point of the env file; fails if
 # it is not set. The environment wins, set and empty too; else an earlier line of the file.
-# The environment is what the caller of the script passed on: not the names bash sets
-# itself, nor the two these scripts export (WORKSTATION_HOST also as a fallback that is in
-# no file). A compose started another way (loadout-manager) does not have them.
+# A compose started another way than by these scripts (by hand, loadout-manager) does not
+# have what only they set, so these do not count: SHLVL and `_`, which bash sets itself,
+# and REPO_ROOT, WORKSTATION_HOST (also as a fallback that is in no file) and OLDPWD when
+# the caller did not pass them in (_ENV_CALLER_HAS). PWD counts, although bash sets it
+# too: compose fills in its working directory when it has none, so no compose reads it
+# as empty.
 _env_lookup() {
     case "$1" in
-        SHLVL|_|OLDPWD|REPO_ROOT|WORKSTATION_HOST) ;;
+        SHLVL|_) ;;
+        REPO_ROOT|WORKSTATION_HOST|OLDPWD)
+            [[ "$_ENV_CALLER_HAS" != *" $1 "* ]] || { printenv "$1" && return 0; } ;;
         *) printenv "$1" && return 0 ;;
     esac
     [[ -n "${_env_seen[$1]+x}" ]] || return 1

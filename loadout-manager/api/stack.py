@@ -271,8 +271,8 @@ async def _apply_service(name: str, compose_file: str,
     """Recreate one service if its image changed (only if it is running, and only
     once the databases and Redis it depends on allow it: db_gate.held_back, which
     gives ``report`` its progress lines while it waits), then its LOCKSTEP
-    companions the same way, unless it failed. All of them are claimed together first: if
-    another action is running on any, none is applied, so they are not split
+    companions the same way, unless it failed. All of them are claimed together first:
+    if another action is running on any, none is applied, so they are not split
     across two images. The claims are held from the "is it running" check to the
     end, so a stop cannot slip in and be undone by `up`. ``changing`` is set just
     before the first `up`; from then on this must not be cancelled.
