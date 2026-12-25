@@ -35,6 +35,13 @@
   background: var(--border);
 }
 
+/* rendered values: PlatformSetupSection's .completed used to apply here (#354) */
+.wizard-progress-step.completed {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--green);
+}
+
 .wizard-progress-step.completed:not(:last-child)::after {
   background: var(--cyan);
 }
@@ -47,7 +54,7 @@
   align-items: center;
   justify-content: center;
   font-weight: bold;
-  font-size: 1rem;
+  font-size: var(--fs-xl);
   background: var(--surface2);
   border: 2px solid var(--border);
   color: var(--text2);
@@ -67,7 +74,7 @@
 }
 
 .step-label {
-  font-size: 0.8rem;
+  font-size: var(--fs-md);
   color: var(--text2);
   text-align: center;
   white-space: nowrap;

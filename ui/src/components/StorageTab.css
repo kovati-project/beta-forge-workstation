@@ -15,7 +15,7 @@
   align-items: center;
   gap: 8px;
   margin: 0;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text3);
@@ -23,20 +23,20 @@
 }
 
 /* ── Type badges ── */
-.type-badge {
+:where(.storage-tab) .type-badge {
   display: inline-block;
   padding: 1px 6px;
   border-radius: 3px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   font-weight: 700;
   letter-spacing: 0.4px;
   text-transform: uppercase;
 }
 
-.type-badge--minio    { background: rgba(245,158,11,0.15); color: var(--amber); border: 1px solid rgba(245,158,11,0.3); }
-.type-badge--qdrant   { background: rgba(139,92,246,0.15); color: #a78bfa;      border: 1px solid rgba(139,92,246,0.3); }
-.type-badge--postgres { background: rgba(0,255,255,0.10);  color: var(--cyan);  border: 1px solid rgba(0,255,255,0.2); }
-.type-badge--filesystem { background: rgba(255,255,255,0.05); color: var(--text2); border: 1px solid var(--border); }
+:where(.storage-tab) .type-badge--minio    { background: var(--amber-dim); color: var(--amber); border: 1px solid var(--amber-a30); }
+:where(.storage-tab) .type-badge--qdrant   { background: var(--purple-dim); color: var(--purple); border: 1px solid var(--purple-a30); }
+:where(.storage-tab) .type-badge--postgres { background: var(--cyan-a10);  color: var(--cyan);  border: 1px solid var(--cyan-a20); }
+:where(.storage-tab) .type-badge--filesystem { background: var(--white-a04); color: var(--text2); border: 1px solid var(--border); }
 
 /* ── Partition cards ── */
 .partitions-list {
@@ -64,20 +64,20 @@
 }
 
 .partition-card__device {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 700;
   color: var(--text);
   font-family: monospace;
 }
 
 .partition-card__mount {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--cyan);
   font-family: monospace;
 }
 
 .partition-card__fs {
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   text-transform: uppercase;
 }
@@ -90,7 +90,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
   text-align: right;
   min-width: 110px;
@@ -98,7 +98,7 @@
 
 .stat-label {
   color: var(--text3);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   margin-right: 4px;
 }
 
@@ -106,7 +106,7 @@
 .collection-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -125,7 +125,7 @@
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.3px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .collection-row {
@@ -145,7 +145,7 @@
 }
 
 .collection-row:hover {
-  background: rgba(0, 255, 255, 0.04);
+  background: var(--cyan-a04);
   border-left-color: var(--cyan);
 }
 
@@ -157,7 +157,7 @@
   width: 20px;
   text-align: right;
   color: var(--text3);
-  font-size: 12px;
+  font-size: var(--fs-md);
 }
 
 .row-open {
@@ -179,7 +179,7 @@
 }
 
 .collection-empty {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   padding: 10px 12px;
   background: var(--surface2);
@@ -202,12 +202,14 @@
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .backup-row .label {
   color: var(--text3);
   font-weight: 600;
+  text-transform: uppercase; /* these two came from NetworkSection's .label (#354) */
+  letter-spacing: 0.2px;
   min-width: 100px;
 }
 
@@ -226,7 +228,7 @@
 .backups-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -245,7 +247,7 @@
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.3px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .backups-table td {
@@ -264,13 +266,7 @@
   padding: 12px;
 }
 
-.success { color: var(--green); }
-.failed  { color: var(--red); }
+:where(.storage-tab) .success { color: var(--green); }
+:where(.storage-tab) .failed  { color: var(--red); }
 .skipped { color: var(--amber); }
 
-.loading {
-  text-align: center;
-  color: var(--text3);
-  padding: 24px;
-  font-size: 10px;
-}

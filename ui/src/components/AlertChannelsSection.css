@@ -2,7 +2,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
 }
 
@@ -65,7 +65,7 @@
 }
 
 .alert-channel-last {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   word-break: break-word;
 }
 

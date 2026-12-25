@@ -12,7 +12,7 @@
 }
 
 .rh-toolbar-label {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.3px;
@@ -31,7 +31,7 @@
   border-right: 1px solid var(--border);
   color: var(--text3);
   padding: 4px 10px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-family: inherit;
   cursor: pointer;
 }
@@ -56,7 +56,7 @@
 }
 
 .rh-group-heading {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.3px;
@@ -71,7 +71,7 @@
 .rh-loading {
   padding: 24px 8px;
   text-align: center;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
 }
 

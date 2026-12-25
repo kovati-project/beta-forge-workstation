@@ -5,7 +5,7 @@
 }
 
 .mode-header {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   color: var(--text);
   text-align: center;
@@ -46,23 +46,23 @@
 
 .mode-card:active {
   border-color: var(--accent);
-  background-color: rgba(255, 179, 71, 0.04);
+  background-color: var(--amber-a04);
 }
 
 .mode-icon {
-  font-size: 32px;
+  font-size: var(--fs-5xl);
   color: var(--text2);
   line-height: 1;
 }
 
 .mode-title {
-  font-size: 13px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   color: var(--text);
 }
 
 .mode-subtitle {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
   line-height: 1.4;
 }

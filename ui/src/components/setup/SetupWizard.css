@@ -23,13 +23,13 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 2.5rem;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 2px 8px var(--black-a20);
 }
 
 .setup-step h2 {
   margin: 0 0 1.5rem 0;
   color: var(--cyan);
-  font-size: 1.5rem;
+  font-size: var(--fs-3xl);
 }
 
 .step-description {
@@ -55,7 +55,7 @@
   border: 1px solid var(--border);
   cursor: pointer;
   transition: all 0.2s;
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
 .btn-primary {
@@ -65,7 +65,7 @@
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: rgba(0, 217, 255, 0.8);
+  background: var(--cyan-a80);
   transform: translateY(-1px);
 }
 
@@ -87,13 +87,13 @@
 
 .btn-small {
   padding: 0.4rem 0.8rem;
-  font-size: 0.8rem;
+  font-size: var(--fs-md);
   background: var(--surface2);
 }
 
 .btn-large {
   padding: 0.8rem 1.6rem;
-  font-size: 1rem;
+  font-size: var(--fs-xl);
 }
 
 /* Form Elements */
@@ -102,20 +102,20 @@
   margin: 2rem 0;
 }
 
-.form-group {
+:where(.setup-wizard-container) .form-group {
   margin-bottom: 1.5rem;
 }
 
-.form-group label,
-.form-group .form-group-label {
+:where(.setup-wizard-container) .form-group label,
+:where(.setup-wizard-container) .form-group .form-group-label {
   display: block;
   margin-bottom: 0.5rem;
   color: var(--text);
   font-weight: 500;
 }
 
-.form-group input[type="text"],
-.form-group input[type="number"] {
+:where(.setup-wizard-container) .form-group input[type="text"],
+:where(.setup-wizard-container) .form-group input[type="number"] {
   width: 100%;
   padding: 0.6rem;
   background: var(--surface2);
@@ -123,11 +123,11 @@
   border-radius: 4px;
   color: var(--text);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
-.form-group input[type="text"]:focus,
-.form-group input[type="number"]:focus {
+:where(.setup-wizard-container) .form-group input[type="text"]:focus,
+:where(.setup-wizard-container) .form-group input[type="number"]:focus {
   outline: none;
   border-color: var(--cyan);
 }
@@ -165,7 +165,7 @@
   align-items: center;
   padding: 0.75rem 1rem;
   border-bottom: 1px solid var(--border);
-  font-size: 0.85rem;
+  font-size: var(--fs-lg);
   font-family: 'JetBrains Mono', monospace;
 }
 
@@ -206,33 +206,33 @@
   margin: 2rem 0;
 }
 
-.config-item {
+:where(.setup-wizard-container) .config-item {
   margin-bottom: 1.5rem;
 }
 
-.config-item:last-child {
+:where(.setup-wizard-container) .config-item:last-child {
   margin-bottom: 0;
 }
 
-.config-item h4 {
+:where(.setup-wizard-container) .config-item h4 {
   margin: 0 0 0.5rem 0;
   color: var(--cyan);
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
-.config-item code {
+:where(.setup-wizard-container) .config-item code {
   display: block;
   background: var(--surface3);
   padding: 0.75rem;
   border-radius: 4px;
   margin-bottom: 0.5rem;
   word-break: break-all;
-  font-size: 0.85rem;
+  font-size: var(--fs-lg);
 }
 
 /* Progress Bar */
 
-.progress-bar {
+:where(.setup-wizard-container) .progress-bar {
   width: 100%;
   height: 24px;
   background: var(--surface2);
@@ -243,19 +243,19 @@
   position: relative;
 }
 
-.progress-fill {
+:where(.setup-wizard-container) .progress-fill {
   height: 100%;
   background: linear-gradient(90deg, var(--cyan), var(--cyan));
   transition: width 0.3s;
 }
 
-.progress-text {
+:where(.setup-wizard-container) .progress-text {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
   color: var(--text);
-  font-size: 0.8rem;
+  font-size: var(--fs-md);
   font-weight: bold;
   z-index: 10;
 }
@@ -270,17 +270,17 @@
   max-height: 250px;
   overflow-y: auto;
   margin: 1.5rem 0;
-  font-size: 0.85rem;
+  font-size: var(--fs-lg);
   font-family: 'JetBrains Mono', monospace;
 }
 
-.log-line {
+:where(.setup-wizard-container) .log-line {
   color: var(--text2);
   margin-bottom: 0.3rem;
   line-height: 1.5;
 }
 
-.log-line:first-child {
+:where(.setup-wizard-container) .log-line:first-child {
   color: var(--text);
 }
 
@@ -292,7 +292,7 @@
   border-radius: 4px;
   padding: 1rem;
   margin: 1.5rem 0;
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
 .check-item {
@@ -347,7 +347,11 @@
   margin: 2rem 0;
 }
 
-.profile-card {
+:where(.setup-wizard-container) .profile-card {
+  /* layout is what rendered: ProfileCard's .profile-card used to apply here (#354) */
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   background: var(--surface2);
   border: 2px solid var(--border);
   border-radius: 6px;
@@ -357,14 +361,14 @@
   position: relative;
 }
 
-.profile-card:hover {
+:where(.setup-wizard-container) .profile-card:hover {
   border-color: var(--cyan);
   transform: translateY(-2px);
 }
 
-.profile-card.selected {
+:where(.setup-wizard-container) .profile-card.selected {
   border-color: var(--cyan);
-  background: rgba(0, 217, 255, 0.05);
+  background: var(--cyan-a04);
 }
 
 .profile-card.recommended {
@@ -372,14 +376,14 @@
 }
 
 /* The radio carries the choice and the keyboard focus; the card shows it. */
-.profile-card input[type="radio"] {
+:where(.setup-wizard-container) .profile-card input[type="radio"] {
   position: absolute;
   opacity: 0;
   width: 1px;
   height: 1px;
 }
 
-.profile-card:has(input:focus-visible) {
+:where(.setup-wizard-container) .profile-card:has(input:focus-visible) {
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
 }
@@ -388,16 +392,16 @@
   margin-top: 1rem;
 }
 
-.profile-card h3 {
+:where(.setup-wizard-container) .profile-card h3 {
   margin: 0 0 0.5rem 0;
   color: var(--cyan);
-  font-size: 1rem;
+  font-size: var(--fs-xl);
 }
 
-.profile-card p {
+:where(.setup-wizard-container) .profile-card p {
   margin: 0;
   color: var(--text2);
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
   line-height: 1.4;
 }
 
@@ -409,7 +413,7 @@
   color: var(--bg);
   padding: 0.3rem 0.6rem;
   border-radius: 3px;
-  font-size: 0.75rem;
+  font-size: var(--fs-md);
   font-weight: bold;
 }
 
@@ -422,14 +426,14 @@
 .completion-banner {
   margin: -2.5rem -2.5rem 2rem -2.5rem;
   padding: 2rem;
-  background: linear-gradient(135deg, rgba(0, 217, 255, 0.1), rgba(0, 217, 255, 0.05));
+  background: linear-gradient(135deg, var(--cyan-a10), var(--cyan-a04));
   border-bottom: 2px solid var(--cyan);
 }
 
 .completion-banner h1 {
   margin: 0;
   color: var(--cyan);
-  font-size: 2rem;
+  font-size: var(--fs-5xl);
 }
 
 .handoff-content {
@@ -456,7 +460,7 @@
 
 .handoff-section .detail {
   color: var(--text2);
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
 .service-links {
@@ -474,20 +478,20 @@
   color: var(--cyan);
   text-decoration: none;
   transition: all 0.2s;
-  font-size: 0.95rem;
+  font-size: var(--fs-xl);
 }
 
 .service-links a:hover {
   border-color: var(--cyan);
-  background: rgba(0, 217, 255, 0.05);
+  background: var(--cyan-a04);
 }
 
 /* A step's request failed: the server's message, above the action buttons. */
 .step-error {
-  background: rgba(255, 107, 107, 0.1);
-  border: 1px solid #ff6b6b;
+  background: var(--red-a10);
+  border: 1px solid var(--red);
   border-radius: 6px;
-  color: #ff6b6b;
+  color: var(--red);
   padding: 0.75rem 1rem;
   margin: 1rem 0;
   word-break: break-word;

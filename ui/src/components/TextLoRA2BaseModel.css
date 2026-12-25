@@ -5,7 +5,7 @@
 }
 
 .model-header {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text);
@@ -22,7 +22,7 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 10px 12px;
-  font-size: 11px;
+  font-size: var(--fs-base);
   color: var(--text);
   font-family: var(--mono);
   cursor: pointer;
@@ -54,27 +54,35 @@
   gap: 8px;
 }
 
-.info-row {
+:where(.text-lora-base-model) .info-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
-.info-row.available {
+:where(.text-lora-base-model) .info-row.available {
   color: var(--green);
 }
 
-.info-row.unavailable {
+:where(.text-lora-base-model) .info-row.unavailable {
   color: var(--red);
+  /* the box came from the Unavailable component's
+     .unavailable rule, which used to match this state class too (#354) */
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--amber-dim);
+  border: 1px solid var(--amber);
+  border-radius: 6px;
 }
 
-.info-label {
+:where(.text-lora-base-model) .info-label {
   color: var(--text3);
   font-weight: 600;
 }
 
-.info-value {
+:where(.text-lora-base-model) .info-value {
   color: inherit;
 }
 
@@ -84,14 +92,14 @@
 }
 
 .info-hint {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   border-top: 1px solid var(--border);
   padding-top: 8px;
   margin-top: 4px;
 }
 
-.button-row {
+:where(.text-lora-base-model) .button-row {
   display: flex;
   justify-content: space-between;
   gap: 8px;

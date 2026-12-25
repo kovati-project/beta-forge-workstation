@@ -17,13 +17,13 @@
 }
 
 .training-title {
-  font-size: 12px;
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text);
 }
 
 .training-epoch {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
   font-family: var(--mono);
 }
@@ -41,7 +41,7 @@
 }
 
 .progress-label {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text3);
@@ -53,8 +53,8 @@
   min-width: 0;
 }
 
-.progress-text {
-  font-size: 9px;
+:where(.live-training-view) .progress-text {
+  font-size: var(--fs-xs);
   color: var(--text3);
   font-family: var(--mono);
   min-width: 60px;
@@ -68,7 +68,7 @@
 }
 
 .section-title {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text3);
@@ -87,8 +87,8 @@
   gap: 8px;
 }
 
-.gpu-label {
-  font-size: 9px;
+:where(.live-training-view) .gpu-label {
+  font-size: var(--fs-xs);
   color: var(--text3);
   min-width: 35px;
 }
@@ -99,7 +99,7 @@
 }
 
 .gpu-value {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
   font-family: var(--mono);
   min-width: 65px;
@@ -117,7 +117,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .metric-label {
@@ -138,7 +138,7 @@
 }
 
 .logs-header {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text3);
@@ -146,33 +146,33 @@
 }
 
 .live-training-logs {
-  background-color: #070b1c;
+  background-color: var(--bg-deep);
   border: 1px solid var(--border);
   border-radius: 4px;
   padding: 8px;
   max-height: 200px;
   overflow-y: auto;
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   line-height: 1.4;
 }
 
-.log-line {
+:where(.live-training-view) .log-line {
   color: var(--text2);
   margin: 1px 0;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.log-line:contains("[INFO]") {
+:where(.live-training-view) .log-line:contains("[INFO]") {
   color: var(--cyan);
 }
 
-.log-line:contains("[WARN]") {
+:where(.live-training-view) .log-line:contains("[WARN]") {
   color: var(--amber);
 }
 
-.log-line:contains("[ERROR]") {
+:where(.live-training-view) .log-line:contains("[ERROR]") {
   color: var(--red);
 }
 
@@ -184,11 +184,11 @@
 }
 
 .export-error {
-  background-color: rgba(248, 113, 113, 0.1);
+  background-color: var(--red-a10);
   border: 1px solid var(--red);
   border-radius: 4px;
   padding: 8px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--red);
   text-align: center;
 }
@@ -197,7 +197,7 @@
 
 @media (max-width: 1280px) {
   .metrics-row {
-    font-size: 8px;
+    font-size: var(--fs-2xs);
     gap: 8px;
   }
 

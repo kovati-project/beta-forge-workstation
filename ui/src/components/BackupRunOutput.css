@@ -14,33 +14,33 @@
   border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--text2);
-  font-size: 9px;
+  font-size: var(--fs-xs);
   white-space: pre-wrap;
 }
 
 .backup-run-details summary {
   cursor: pointer;
   color: var(--text3);
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .backup-run .notice-banner {
   padding: 8px;
-  background: rgba(0, 217, 120, 0.1);
-  border: 1px solid var(--green, #00d978);
+  background: var(--green-a10);
+  border: 1px solid var(--green);
   border-radius: 4px;
-  color: var(--green, #00d978);
-  font-size: 0.9rem;
+  color: var(--green);
+  font-size: var(--fs-lg);
 }
 
 .backup-run .notice-banner.warn {
-  background: rgba(255, 179, 71, 0.1);
+  background: var(--amber-a10);
   border-color: var(--amber);
   color: var(--amber);
 }
 
 .backup-run .notice-banner.fail {
-  background: rgba(255, 100, 100, 0.1);
+  background: var(--red-a10);
   border-color: var(--red);
   color: var(--red);
 }
