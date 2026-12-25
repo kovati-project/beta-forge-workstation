@@ -3,7 +3,8 @@
 // (.help-step-title) is a block; jsdom does no layout, so check the markup and
 // the display Help.css gives it.
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -29,27 +30,34 @@ describe('help step titles', () => {
   });
 });
 
+// Relative to this file, not the working directory: `vitest --root ui` runs
+// from the repository root.
+const helpCss = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/pages/Help.css');
+
 // The test config drops imported CSS (css: false), so read the file and let
 // jsdom apply it.
 describe('help step CSS', () => {
   it('displays the title as a block and any other <strong> inline', () => {
     const style = document.createElement('style');
-    style.textContent = readFileSync(resolve(process.cwd(), 'src/pages/Help.css'), 'utf8');
+    style.textContent = readFileSync(helpCss, 'utf8');
     document.head.append(style);
-    const { container } = render(
-      <ol className="help-steps">
-        <li className="help-step">
-          <div className="help-step-body">
-            <strong className="help-step-title">Title</strong>
-            Click <strong>Stop</strong>.
-          </div>
-        </li>
-      </ol>,
-    );
-    const [title, inline] = container.querySelectorAll('strong');
-    expect(getComputedStyle(title).display).toBe('block');
-    // jsdom leaves an inline element's display empty when no rule sets it.
-    expect(['', 'inline']).toContain(getComputedStyle(inline).display);
-    style.remove();
+    try {
+      const { container } = render(
+        <ol className="help-steps">
+          <li className="help-step">
+            <div className="help-step-body">
+              <strong className="help-step-title">Title</strong>
+              Click <strong>Stop</strong>.
+            </div>
+          </li>
+        </ol>,
+      );
+      const [title, inline] = container.querySelectorAll('strong');
+      expect(getComputedStyle(title).display).toBe('block');
+      // jsdom leaves an inline element's display empty when no rule sets it.
+      expect(['', 'inline']).toContain(getComputedStyle(inline).display);
+    } finally {
+      style.remove();
+    }
   });
 });
