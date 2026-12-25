@@ -39,7 +39,7 @@ Store credential templates here. n8n UI at https://ai.local/n8n/ to add credenti
    - Host: dify-db
    - Port: 5432
    - User: dify
-   - Password: difypassword
+   - Password: DIFY_DB_PASSWORD from docker/.env
    - Database: dify
 EOF
 
