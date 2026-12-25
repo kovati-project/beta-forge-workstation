@@ -83,6 +83,11 @@ table=(
     'an unquoted second value takes the rest of the line|A="1" B=2 C="x\nKEY=abc\n|abc'
     'an unterminated quote hides nothing|A="x\nKEY=abc\n|abc'
     'a commented quote opens nothing|# A="x\nKEY=abc\n# "\n|abc'
+    'inside the block of a non-ASCII name|\xc3\xa9="\nKEY=in\n"\n|'
+    'inside the block of a name with a tab or other whitespace in it|A\tB="\nKEY=in\n"\nA\vB="\nKEY=in\n"\nA\fB="\nKEY=in\n"\n|'
+    'inside the block of an exported such name|export\t\xc3\xa9\tB="\nKEY=in\n"\n|'
+    'inside a block that opens after a non-breaking space|A=\xc2\xa0"\nKEY=in\n"\nB=\xc2\x85"\nKEY=in\n"\n|'
+    'after the block of a non-ASCII name|\xc3\xa9="\nKEY=in\n"\nKEY=out\n|out'
 )
 for row in "${table[@]}"; do
     name=${row%%|*}; rest=${row#*|}; content=${rest%|*}; want=${rest##*|}
@@ -90,6 +95,31 @@ for row in "${table[@]}"; do
     printf "$content" > "$TMP/env"
     is "$name" "$want" "$(env_file_value "$TMP/env" KEY)"
 done
+printf 'KEY=abc\x1c\n' > "$TMP/env"
+is "a trailing control character is kept" $'abc\x1c' "$(env_file_value "$TMP/env" KEY)"
+# whitespace compose skips that [[:space:]] does not have (NEL, NBSP, U+2003, U+3000)
+nbsp=$'\xc2\xa0' nel=$'\xc2\x85' em=$'\xe2\x80\x83' wide=$'\xe3\x80\x80'
+for line in "KEY$nbsp=v" "${nbsp}KEY=v" "KEY$nel=v" "$nel${em}export ${nbsp}KEY=$nbsp'v'" \
+            "$wide KEY = v$em$wide" "KEY=${nbsp}v$nbsp # c"; do
+    printf '%s\n' "$line" > "$TMP/env"
+    is "unicode space: $(printf %q "$line")" "v" "$(env_file_value "$TMP/env" KEY)"
+    is "...and for env_file_compose" "1:v" \
+        "$(env_file_compose "$TMP/env" KEY && echo "$ENV_FILE_LINE:$ENV_FILE_VALUE")"
+    is "...and it is a KEY= line that can be edited" "0:" \
+        "$(env_file_can_edit "$TMP/env" KEY; echo "$?:$ENV_FILE_UNREAD")"
+done
+printf 'KEY=%sv\n' "$em" > "$TMP/env"
+is "a U+2003 after = is part of the value, as in compose" "${em}v" "$(env_file_value "$TMP/env" KEY)"
+printf '\xc3\xa0=1\nKEY\xc3\xa0=no\nKEY=v\xc3\xa0\n' > "$TMP/env"
+is "a letter ending in the byte of a NBSP is no space" $'v\xc3\xa0' "$(env_file_value "$TMP/env" KEY)"
+is "...in a name neither" $'\xc3\xa0 KEY\xc3\xa0 KEY' "$(env_file_names "$TMP/env" | tr '\n' ' ' | sed 's/ $//')"
+run=""
+for _ in {1..40}; do run+=" $nbsp$wide$nel"; done   # longer than the window the trim looks at
+printf 'KEY=v%s\n' "$run" > "$TMP/env"
+is "a long run of mixed whitespace at the end is trimmed" "v" "$(env_file_value "$TMP/env" KEY)"
+printf 'KEY=a%20000s\n' "" > "$TMP/env"
+is "20000 spaces at the end are trimmed in under 5 s" "a" \
+    "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \
@@ -475,6 +505,9 @@ is "inside another value: not set"  "1 []"  "$(compose_line 'A="\nKEY=a\n"\n')"
 is "part of an unquoted value"      "1 []"  "$(compose_line 'A=x KEY=a\n')"
 is "unclosed quote: compose fails"  "1 []"  "$(compose_line 'KEY=a\nA="x\n')"
 is "missing key"                    "1 []"  "$(compose_line 'A=a\n')"
+is "after a non-ASCII name"         "0 [2]" "$(compose_line 'A=x\n\xc3\xa9=\x27\x27KEY=b\n')"
+is "after a name with a tab in it"  "0 [1]" "$(compose_line 'A\tB=\x27\x27KEY=b\n')"
+is "inside a non-ASCII name's value" "1 []" "$(compose_line '\xc3\xa9="\nKEY=b"\n')"
 printf 'A="x" KEY="a b" # c\n' > "$TMP/env"
 env_file_compose "$TMP/env" KEY
 is "the value is parsed like the reader's" "a b" "$ENV_FILE_VALUE"
@@ -971,6 +1004,88 @@ printf 'A=1\nN8N_ENCRYPTION_KEY=fake-key\n' > "$E"; cp "$E" "$TMP/before"
 rc=0; PATH="$TMP/badmktemp:$PATH" retire > "$TMP/out" || rc=$?
 is "n8n key, mktemp fails: status 2, file unchanged, said so" "2 yes 1 0" \
     "$rc $(unchanged) $(grep -c 'N8N_ENCRYPTION_KEY was not removed' "$TMP/out") $(grep -c fake "$TMP/out")"
+
+# Several copies: on a host where a write already failed before the check existed, later
+# runs added to the cut file, so only the oldest copy is complete. No copy is offered.
+echo "several unfinished writes"
+good=$E.bak-write-zzz111   # not first by name: the order is by time
+bad=$E.bak-write-aaa222
+two_copies() {
+    rm -f "$E".bak-*
+    # shellcheck disable=SC2059
+    printf "$complete" > "$good"; chmod 600 "$good"; touch -d '2 hours ago' "$good"
+    printf '%s' "${dbpw:0:9}JUPYTER_TOKEN=fake-new" > "$bad"; chmod 600 "$bad"; touch -d '1 hour ago' "$bad"
+    head -c 9 "$good" > "$E"
+    cp "$E" "$TMP/before"
+}
+size_of() { wc -c < "$1"; }
+listed()  { grep -E "^      $E\.bak-write-" "$TMP/out" | sed "s#^ *$E\.bak-write-##; s#  .*##" | tr '\n' ' '; }
+two_copies
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "two copies: rc=1, nothing written, both kept" "1 yes 2" "$rc $(unchanged) $(leftovers)"
+is "...both are listed, oldest first" "zzz111 aaa222 " "$(listed)"
+is "...with size and time" "1 1" \
+    "$(grep -Ec "^      $good  $(size_of "$good") bytes, written [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}\$" "$TMP/out") $(grep -Ec "^      $bad  $(size_of "$bad") bytes, written " "$TMP/out")"
+is "...no command restores or removes a given copy" "0" "$(grep -Ec '(cat|cp|rm|mv) +[^ ]*\.bak-write-(zzz111|aaa222)' "$TMP/out")"
+is "...says how to choose" "1 1" "$(grep -c 'usually the oldest' "$TMP/out") $(grep -Fxc '      chosen=<one of the paths above>' "$TMP/out")"
+is "...no value is printed" "0" "$(grep -c -e fake -e '[0-9a-f]\{32\}' "$TMP/out")"
+pick=$(grep -E '^      test -s "\$chosen" ' "$TMP/out")
+( unset chosen; eval "$pick" ) 2>/dev/null
+is "...the command does nothing before a copy is chosen" "yes 2" "$(unchanged) $(leftovers)"
+( chosen=$good; eval "$pick" )
+is "...with the chosen copy it restores it" "yes" "$(cmp -s "$E.bak-kept-zzz111" "$E" && echo yes)"
+is "...and renames every copy, none deleted" "0 2" \
+    "$(compgen -G "$E.bak-write-*" | wc -l) $(compgen -G "$E.bak-kept-*" | wc -l)"
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "...and the next run goes on" "0 1" "$rc $(grep -c '^JUPYTER_TOKEN=' "$E")"
+
+# restored by hand while the other copy is still there: that one must not be offered next
+two_copies; cp "$good" "$E"; cp "$E" "$TMP/before"
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "one of two copies restored: still refused, both kept" "1 yes 2" "$rc $(unchanged) $(leftovers)"
+is "...the matching one is marked" "1 0" \
+    "$(grep -c "^      $good .*<- same content as $E now\$" "$TMP/out") $(grep -c "^      $bad .*same content" "$TMP/out")"
+is "...no command writes the other over docker/.env" "0" "$(grep -Ec 'cat [^ ]*aaa222' "$TMP/out")"
+
+# the file is gone: the command must not create it readable by others
+two_copies; rm -f "$E"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
+( umask 022; chosen=$good; eval "$(grep -E '^      \(umask 077; test -s ' "$TMP/out")" )
+is "no docker/.env, two copies: restored mode 600" "1 600 0" \
+    "$rc $(stat -c %a "$E" 2>/dev/null) $(compgen -G "$E.bak-write-*" | wc -l)"
+rm -f "$E".bak-* "$E"
+
+# one copy, and docker/.env is not what a failed write leaves of it
+printf 'A=fake-a\nB=fake-b\n' > "$E.bak-write-abc123"; printf 'A=fake-a\nC=fake-c\n' > "$E"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
+is "one copy, docker/.env changed since: caution" "1 1" "$rc $(grep -c 'CAUTION: .* is not the start of that copy' "$TMP/out")"
+for cut in 'A=fake' ''; do
+    printf '%s' "$cut" > "$E"
+    bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1
+    is "one copy, docker/.env only cut short ($(wc -c < "$E") bytes): no caution" "0" "$(grep -c CAUTION "$TMP/out")"
+done
+
+# the read-only predicate changes nothing
+printf 'A=fake-a\n' > "$E"; cp "$E" "$E.bak-write-abc123"
+printf 'x' > "$E.bak-new-old111"; touch -d '1 hour ago' "$E.bak-new-old111"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_pending "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
+is "env_file_pending: an equal copy is not pending, nothing removed, silent" "1 2 0" "$rc $(leftovers) $(size_of "$TMP/out")"
+
+# a killed run leaves temporary files with secrets; no run can restore from them
+rm -f "$E".bak-*
+printf 'A=fake-a\n' > "$E"
+for f in new-old111 n8n-old222; do printf 'S=fake\n' > "$E.bak-$f"; touch -d '1 hour ago' "$E.bak-$f"; done
+printf 'S=fake\n' > "$E.bak-new-live33"        # another run may be writing it
+printf 'S=fake\n' > "$E.bak-20200101-000000"; touch -d '1 year ago' "$E.bak-20200101-000000"
+left() { (cd "$R/docker" && compgen -G '.env.bak-*' | sort | tr '\n' ' '); }
+init --ensure-jupyter-token > "$TMP/out" 2>&1
+is "stale temporary files are removed by the next write; a fresh one and backups stay" \
+    ".env.bak-20200101-000000 .env.bak-new-live33 " "$(left)"
+printf 'S=fake\n' > "$E.bak-new-old111"; touch -d '1 hour ago' "$E.bak-new-old111"
+bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E"
+is "...and by env_file_complete, which the scripts that start stacks call" \
+    ".env.bak-20200101-000000 .env.bak-new-live33 " "$(left)"
+rm -f "$E".bak-*
 
 echo "env_file_names"
 printf '\xEF\xBB\xBFA="1" B=2\nC: "x\nIN=no\n" D=fake E=no\n# F=no\n export G=\nH=x I=no\n' > "$TMP/env"

@@ -423,9 +423,9 @@ async def _provision(job: Job) -> None:
         job.add(f"Pulling {cf}...")
         cmd = secrets_api._compose(cf) + ["--profile", "*", "pull", "--ignore-buildable"]
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await secrets_api.start_process(
                 *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                env=secrets_api.compose_env(), start_new_session=True)
+                env=secrets_api.compose_env())
             tail = ""
 
             async def drain():

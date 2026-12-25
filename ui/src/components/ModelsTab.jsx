@@ -13,6 +13,7 @@ import { withService } from '../utils/serviceActions';
 import { usePoll } from '../hooks/usePoll';
 import { apiError, asSentence, busyText } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './ModelsTab.css';
 
 const SLOT_LABELS = {
@@ -259,8 +260,14 @@ function VllmModelsSection({ refreshKey, dl }) {
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
+  const failed = useDeliveredFailure(); // the list, read again after an action
+  const { deliver, forget } = failed;
+  const alerted = useRef(null);                                  // the reason the last alert gave
+
   // A promise chain, so the effect below sets no state synchronously (#288).
-  const loadVllm = useCallback(() => getVllmLocalModels().then((data) => {
+  // `asked`: the user's action reads it again, so a failure is an alert.
+  const loadVllm = useCallback((asked) => getVllmLocalModels().then((data) => {
+    forget();
     setVllmError(null);
     setVllmData(data);
     // initialise load-target dropdowns to first slot
@@ -274,7 +281,13 @@ function VllmModelsSection({ refreshKey, dl }) {
   }, (e) => {
     // Keep what was last shown (if anything); say the refresh failed.
     setVllmError(e.message);
-  }), []);
+    if (asked) {
+      alerted.current = e.message;
+      deliver('vllm');
+    } else if (e.message !== alerted.current) {
+      forget(); // not the user's action: a new reason goes in the status region
+    }
+  }), [deliver, forget]);
 
   useEffect(() => { loadVllm(); }, [loadVllm, refreshKey]);
 
@@ -295,7 +308,7 @@ function VllmModelsSection({ refreshKey, dl }) {
     setLoadError(null);
     try {
       await activateVllmModel(slot, modelName);
-      await loadVllm();
+      await loadVllm(true);
     } catch (e) {
       setLoadError(`${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`);
     } finally {
@@ -366,7 +379,7 @@ function VllmModelsSection({ refreshKey, dl }) {
     } catch (e) {
       setDeleteError(`${d.name}: ${e.message}`);
     }
-    await loadVllm();
+    await loadVllm(true);
   });
 
   // The download in progress has its own progress box, not a row here.
@@ -380,11 +393,19 @@ function VllmModelsSection({ refreshKey, dl }) {
     }
   };
 
+  const listNotice = vllmError && (
+    <Unavailable key={failed.key('vllm')} role={failed.role('vllm')} what="vLLM models" reason={vllmError} />
+  );
+  // Above a list already shown it is news: in the status region, or an alert of
+  // its own after an action. Instead of the list it is the content.
+  const inRegion = vllmData && !failed.role('vllm');
+
   return (
     <div className="vllm-section">
       <div className="vllm-section-header">vLLM Models</div>
 
-      {vllmError && <Unavailable what="vLLM models" reason={vllmError} />}
+      <LiveStatus>{inRegion && listNotice}</LiveStatus>
+      {!inRegion && listNotice}
       {!vllmData ? (!vllmError && <div className="loading">Loading models…</div>) : (
       <>
       {/* Active Slots */}

@@ -6,6 +6,7 @@ import {
   BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
 } from '../utils/logTail';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LogViewerSection.css';
 
 const DEFAULT_SERVICE = 'axolotl';
@@ -63,6 +64,10 @@ export function LogViewerSection() {
   const [status, setStatus] = useState('connecting');
   const [downloading, setDownloading] = useState(() => new Set()); // services being saved
   const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
+
+  const failed = useDeliveredFailure(); // the logs of a service picked here
+  const { deliver } = failed;
+  const picked = useRef(false); // a service was chosen: a failed load is news
 
   const { services } = useSharedServices(); // the app's /api/services poll
   const serviceOptions = logServiceOptions(services, serviceName);
@@ -128,6 +133,7 @@ export function LogViewerSection() {
       setLogLines(appendLines([], shown, MAX_LINES));
       setLoadError(data.error || null);
       setLoading(false);
+      if (data.error && picked.current) deliver(serviceName);
       if (data.error) return; // nothing to follow
       connect();
     };
@@ -138,7 +144,7 @@ export function LogViewerSection() {
       if (timer) clearTimeout(timer);
       if (source) source.close();
     };
-  }, [serviceName]);
+  }, [serviceName, deliver]);
 
   useEffect(() => {
     if (autoScroll && logContainerRef.current) {
@@ -153,6 +159,11 @@ export function LogViewerSection() {
   // A failure that was on screen is not shown again after switching back.
   const selectService = (name) => {
     clearDownloadError(serviceName);
+    // The last service's failure must not show under this name.
+    setLoadError(null);
+    setLoading(true);
+    failed.forget();
+    picked.current = true;
     setServiceName(name);
   };
 
@@ -244,7 +255,7 @@ export function LogViewerSection() {
       {loading ? (
         <div className="log-content loading">Loading logs...</div>
       ) : loadError ? (
-        <Unavailable what={`${serviceName} logs`} reason={loadError} />
+        <Unavailable role={failed.role(serviceName)} what={`${serviceName} logs`} reason={loadError} />
       ) : (
         <div
           ref={logContainerRef}

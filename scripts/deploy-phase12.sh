@@ -20,6 +20,9 @@ cd "$REPO_ROOT"
 echo "=== Phase 12: Voice I/O ==="
 echo ""
 
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+
 # Verify Phase 03 (vLLM) and Phase 05 (Open WebUI) for context
 echo "Checking dependencies..."
 

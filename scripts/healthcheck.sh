@@ -246,6 +246,19 @@ check_deploy_stamp() {
     fi
 }
 
+# A write of docker/.env that did not finish: the scripts that start stacks refuse, which
+# is why services can be down (after a reboot, say). Read-only, a warning: nothing is
+# removed or restored here.
+ENV_WRITE_PENDING=0
+check_env_write() {
+    env_file_pending "$REPO_DIR/docker/.env" || return 0
+    ENV_WRITE_PENDING=1
+    echo -e "${BLUE}Configuration:${NC}"
+    echo -e "  ${YELLOW}⚠${NC} $(env_file_pending_note "$REPO_DIR/docker/.env")"
+    WARNINGS=$(( WARNINGS + 1 ))
+    echo ""
+}
+
 echo -e "${BLUE}=== AI Workstation Health Check ===${NC}"
 echo -e "Time: $(date)"
 echo ""
@@ -254,6 +267,7 @@ echo ""
 # Warnings only: a stale or unstamped deployment does not fail the health check.
 check_deploy_stamp
 echo ""
+check_env_write
 
 # 1. Docker and basic infrastructure
 echo -e "${BLUE}Infrastructure:${NC}"
@@ -525,6 +539,10 @@ fi
 
 if [ $WARNINGS -gt 0 ]; then
     echo -e "  ${YELLOW}⚠ $WARNINGS warning(s)${NC}"
+fi
+# repeated here: `systemctl status` shows only the end of the timer's output
+if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
+    echo -e "  ${YELLOW}⚠${NC} A write of docker/.env did not finish: stacks are not started (see Configuration above)"
 fi
 
 echo ""

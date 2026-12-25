@@ -14,6 +14,7 @@ import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
 import { LiveStatus } from './LiveStatus';
 import './OperationsPanel.css';
@@ -40,6 +41,8 @@ export function OperationsPanel() {
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  // A section that a Refresh, a run or a selection replaced with "Unavailable".
+  const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
   const announce = useLiveRegionReady(!loading);
 
@@ -47,6 +50,16 @@ export function OperationsPanel() {
   // service that is no longer the one selected (#287).
   const mounted = useRef(true);
   const logServiceRef = useRef(logService);
+  // Log requests are numbered: an older answer never replaces a newer one. Only
+  // the newest pick, or Refresh clicked on the Logs tab, may raise the logs alert.
+  const logRequested = useRef(0);
+  const logShown = useRef(0);
+  const logAlerter = useRef(0);
+  const takeLogAnswer = useCallback((request, service) => {
+    if (logServiceRef.current !== service || request < logShown.current) return false;
+    logShown.current = request;
+    return true;
+  }, []);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -54,8 +67,10 @@ export function OperationsPanel() {
 
   // Load (or reload, with the Refresh button) every section. Each section loads
   // on its own: one endpoint failing leaves the others showing.
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (alertsLogs = false) => {
     const service = logServiceRef.current;
+    const request = ++logRequested.current;
+    if (alertsLogs) logAlerter.current = request;
     const [he, sv, di, rb, lg] = await Promise.all([
       settle(operationsAPI.getHealth()),
       settle(operationsAPI.getServices()),
@@ -73,12 +88,13 @@ export function OperationsPanel() {
     setDiagnosticsReason(di.reason ?? null);
     setRunbook(rb.value?.runbook || []);
     setRunbookReason(rb.reason ?? null);
-    if (logServiceRef.current === service) {
+    if (takeLogAnswer(request, service)) {
       setLogs(lg.value?.logs || []);
       setLogsReason(reasonOf(lg));
     }
     setLoading(false);
-  }, []);
+    return request;
+  }, [takeLogAnswer]);
 
   useEffect(() => {
     loadAll();
@@ -87,7 +103,11 @@ export function OperationsPanel() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await loadAll();
+      const request = await loadAll(tab === 'logs');
+      // Another service picked meanwhile: the reason shown is not this Refresh's,
+      // and that pick delivers its own.
+      const overtaken = tab === 'logs' && logAlerter.current !== request;
+      if (mounted.current && !overtaken) failed.deliver(tab);
     } finally {
       if (mounted.current) setRefreshing(false);
     }
@@ -101,6 +121,7 @@ export function OperationsPanel() {
     if (!mounted.current) return;
     setDiagnostics(di.value ?? null);
     setDiagnosticsReason(di.reason ?? null);
+    failed.deliver('diagnostics');
     setActionInProgress(null);
   };
 
@@ -165,6 +186,7 @@ export function OperationsPanel() {
       if (!mounted.current) return;
       setServices(serviceData.services || []);
       setServicesReason(serviceData.available === false ? serviceData.reason : null);
+      if (serviceData.available === false) failed.deliver('services');
     } catch {
       // keep the list we have
     }
@@ -186,23 +208,26 @@ export function OperationsPanel() {
   const handleLogService = async (service) => {
     setLogService(service);
     logServiceRef.current = service;
-    try {
-      const data = await operationsAPI.getLogs(service);
-      // A slower answer for a service picked earlier must not replace this one.
-      if (!mounted.current || logServiceRef.current !== service) return;
-      setLogs(data.logs || []);
-      setLogsReason(data.available === false ? data.reason : null);
-    } catch (err) {
-      if (!mounted.current || logServiceRef.current !== service) return;
-      setLogs([]);
-      setLogsReason(err.message);
+    // The reason still shown is the last service's: not an alert under this name.
+    failed.forget();
+    const request = ++logRequested.current;
+    logAlerter.current = request;
+    const answer = await settle(operationsAPI.getLogs(service));
+    // A slower answer for a service picked earlier must not replace this one.
+    if (!mounted.current || logServiceRef.current !== service) return;
+    if (takeLogAnswer(request, service)) {
+      setLogs(answer.value?.logs || []);
+      setLogsReason(reasonOf(answer));
     }
+    // Also when a Refresh from another tab has answered already: it alerts no
+    // logs. One clicked on the Logs tab while this was pending delivers instead.
+    if (logAlerter.current === request) failed.deliver('logs');
   };
 
   const renderHealth = () => (
     <div className="ops-section">
       <h2>System Health</h2>
-      {healthReason && <Unavailable what="system health" reason={healthReason} />}
+      {healthReason && <Unavailable key={failed.key('health')} role={failed.role('health')} what="system health" reason={healthReason} />}
       
       {health && (
         <div className="health-grid">
@@ -264,7 +289,7 @@ export function OperationsPanel() {
       <h2>Services Status</h2>
 
       {servicesReason ? (
-        <Unavailable what="service status" reason={servicesReason} />
+        <Unavailable key={failed.key('services')} role={failed.role('services')} what="service status" reason={servicesReason} />
       ) : (
         <div className="services-grid">
           {services.map((svc) => {
@@ -299,7 +324,7 @@ export function OperationsPanel() {
   const renderDiagnostics = () => (
     <div className="ops-section">
       <h2>System Diagnostics</h2>
-      {diagnosticsReason && <Unavailable what="diagnostics" reason={diagnosticsReason} />}
+      {diagnosticsReason && <Unavailable key={failed.key('diagnostics')} role={failed.role('diagnostics')} what="diagnostics" reason={diagnosticsReason} />}
       
       {diagnostics && (
         <>
@@ -328,7 +353,7 @@ export function OperationsPanel() {
   const renderRunbook = () => (
     <div className="ops-section">
       <h2>Operations Runbook</h2>
-      {runbookReason && <Unavailable what="runbook" reason={runbookReason} />}
+      {runbookReason && <Unavailable key={failed.key('runbook')} role={failed.role('runbook')} what="runbook" reason={runbookReason} />}
       
       <div className="runbook-sections">
         {runbook.map((section, idx) => (
@@ -415,7 +440,7 @@ export function OperationsPanel() {
       </label>
 
       {logsReason ? (
-        <Unavailable what={`logs of ${logService}`} reason={logsReason} />
+        <Unavailable key={failed.key('logs')} role={failed.role('logs')} what={`logs of ${logService}`} reason={logsReason} />
       ) : logs.length === 0 ? (
         <p className="empty">{logService} has written no log lines.</p>
       ) : (

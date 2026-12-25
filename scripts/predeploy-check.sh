@@ -20,8 +20,12 @@
 # the env file (#475): STALE means the role does not accept it (init.sql only runs
 # on an empty volume), and a recreated consumer would fail to connect.
 #
-# Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH
-# and no role a service logs in with is STALE, 1 otherwise, 2 on usage errors.
+# It reports an unfinished write of the env file (FILE.bak-write-*): the deploy
+# scripts start nothing until that is resolved.
+#
+# Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH,
+# no role a service logs in with is STALE and no write is unfinished, 1 otherwise,
+# 2 on usage errors.
 #
 # Usage: bash scripts/predeploy-check.sh [--env-file FILE] [--all]
 #   --env-file  env file for interpolation (default docker/.env; must be
@@ -39,10 +43,20 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --env-file) ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,29p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,33p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"
+
+bad=0
+# First, so it is said even when the file is gone or no longer renders (read-only).
+if env_file_pending "$ENV_FILE"; then
+    printf 'UNFINISHED WRITE: %s\n\n' "$(env_file_pending_note "$ENV_FILE")"
+    bad=1
+fi
 
 if [[ ! -r "$ENV_FILE" ]]; then
     echo "cannot read env file $ENV_FILE (run as its owner, or pass --env-file)" >&2
@@ -72,7 +86,6 @@ for f in "$COMPOSE_DIR"/compose.*.yml; do
     done <<<"$services"
 done
 
-bad=0
 printf '%-12s %-22s %-16s %s\n' STATUS CONTAINER PROJECT NOTE
 fmt='{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.config-hash"}}|{{.State}}'
 while IFS='|' read -r name project service wd hash cstate; do
@@ -108,15 +121,13 @@ echo
 echo "Keys in docker/.env.example missing from $(basename "$ENV_FILE") (names only):"
 # A key counts as present in every line form the reader takes (lib/env-file.sh:
 # `export KEY=`, indented, `KEY =`, after a BOM; not inside a quoted value over several
-# lines; group 2 of the pattern is its name), and in the forms only compose takes: a
+# lines; group 4 of the pattern is its name), and in the forms only compose takes: a
 # second assignment on a line and `KEY: value` (env_file_names).
 # LC_ALL=C: comm must see the order sort wrote, whatever the host locale is.
-# shellcheck source=lib/env-file.sh
-source "$REPO_ROOT/scripts/lib/env-file.sh"
 assigns="$(env_file_key_pattern '([A-Z][A-Z0-9_]*)')"
 missing="$(LC_ALL=C comm -23 \
     <(grep -oE '^#? ?[A-Z][A-Z0-9_]*=' "$COMPOSE_DIR/.env.example" | tr -d '# =' | LC_ALL=C sort -u) \
-    <({ LC_ALL=C sed -nE "$(env_file_sed_skip "$ENV_FILE")s/$assigns.*/\2/p" "$ENV_FILE"
+    <({ LC_ALL=C sed -nE "$(env_file_sed_skip "$ENV_FILE")s/$assigns.*/\4/p" "$ENV_FILE"
         env_file_names "$ENV_FILE"; } | LC_ALL=C sort -u))"
 if [[ -n "$missing" ]]; then
     sed 's/^/  /' <<<"$missing"

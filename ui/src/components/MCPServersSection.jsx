@@ -3,7 +3,6 @@ import { testMCP, toggleMCPService } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
-import { LiveStatus } from './LiveStatus';
 import { RefreshButton } from './RefreshButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useSharedServices } from '../hooks/useSharedServices';
@@ -169,9 +168,9 @@ export function MCPServersSection() {
         <span>MCP spec 2025-03 · streamable_http</span>
         <RefreshButton onClick={refresh} refreshing={refreshing} what="MCP server status" />
       </div>
-      <LiveStatus>
-        {staleReason && <Unavailable what="MCP server status" reason={staleReason} />}
-      </LiveStatus>
+      {/* Not a status region: on Expose the endpoints panel above announces the
+          same /api/services failure. */}
+      {staleReason && <Unavailable what="MCP server status" reason={staleReason} />}
 
       {loading ? (
         <div className="loading">Loading MCP servers...</div>
