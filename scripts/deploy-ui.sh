@@ -75,6 +75,9 @@ if $BUILD_UI; then
 fi
 
 if $BUILD_DOCKER; then
+  # The container is not (re)created from a docker/.env that a failed write may have
+  # cut short (env_file_complete: lib/env-file.sh, sourced by workstation-host.sh).
+  env_file_complete "$REPO_ROOT/docker/.env" || exit 1
   command -v docker >/dev/null 2>&1 || fail "docker not found"
   docker compose version >/dev/null 2>&1 || fail "docker compose v2 not found"
   [[ -f "$COMPOSE_FILE" ]] || fail "Compose file not found: $COMPOSE_FILE"

@@ -18,6 +18,9 @@ REMBG_TIMEOUT="${PHASE04_REMBG_TIMEOUT:-180}"
 echo "=== Phase 04: Image Inference Deploy ==="
 echo ""
 
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+
 # ── Verify compose file exists ────────────────────────────────────────────────
 if [[ ! -f "$REPO_ROOT/docker/compose.studio.yml" ]]; then
     echo "ERROR: Expected compose file at $REPO_ROOT/docker/compose.studio.yml"

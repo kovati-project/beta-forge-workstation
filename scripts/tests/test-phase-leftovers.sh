@@ -804,6 +804,21 @@ for script in deploy-phase09.sh deploy-phase10.sh deploy-all.sh; do
     check "$script: says how to restore"               says 'docker/.env && rm '
     check "$script: applies nothing"                   log_lacks 'compose .* up '
 done
+
+# the phases deploy-all runs, when run on their own. The model and the directories
+# they look for are there, so a phase that goes on downloads and creates nothing.
+for p in 03 04 06 12 13; do
+    sed "s#/data/#$WORK/data/#g" "$ROOT/scripts/deploy-phase$p.sh" > "$REPO/scripts/deploy-phase$p.sh"
+done
+cp "$ROOT/scripts/deploy-ui.sh" "$REPO/scripts/"
+mkdir -p "$WORK"/data/models/{vllm/qwen3.8-27b-fp8,hf-cache,comfyui/checkpoints} "$WORK/data/outputs/comfyui"
+: > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
+for n in 03 04 06 11 12 13; do
+    db "deploy-phase$n.sh"
+    check "phase$n on its own, unfinished write: fails"    rc_is 1
+    check "phase$n: says how to restore"                   says 'docker/.env && rm '
+    check "phase$n: starts, removes and applies nothing"   log_lacks '^(docker|sudo) '
+done
 rm -f "$REPO/docker/.env.bak-write-abc123"
 
 # ── phase 09 when init.sql cannot be rendered ────────────────────────────────

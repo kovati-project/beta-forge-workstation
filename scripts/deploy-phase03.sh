@@ -9,9 +9,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"      # env_file_complete
 
 echo "=== Phase 03: Text Inference Deploy ==="
 echo ""
+
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # ── Verify compose file exists ────────────────────────────────────────────────
 if [[ ! -f "$REPO_ROOT/docker/compose.inference.yml" ]]; then
