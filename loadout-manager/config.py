@@ -472,6 +472,8 @@ OPTIONAL_SECRETS = frozenset({
     "MCP_FILESYSTEM_TOKEN", "MCP_BROWSER_TOKEN", "MCP_CODE_EXEC_TOKEN", "MCP_FETCH_TOKEN",
     # Unset, Dify's first-admin setup is only behind Authentik, as before #329.
     "DIFY_INIT_PASSWORD",
+    # Only the optional Unsloth container uses these (profile "training", #137).
+    "UNSLOTH_STUDIO_PASSWORD", "UNSLOTH_JUPYTER_PASSWORD",
 })
 
 # Secrets that must be non-empty in docker/.env before a service can start.
