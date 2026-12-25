@@ -56,11 +56,25 @@ for what the API does.
 recreates a database container, so its definition now differs and Update stack and
 `update.sh` report "Manual update needed" until you do. The new password works already
 (Postgres ignores `POSTGRES_PASSWORD` on an existing data volume). Back up first
-(`bash scripts/backup.sh volumes`), then run, for the ones that apply:
+(`sudo bash scripts/backup.sh volumes`; stop if it fails), then run **only** the block
+for each password that changed. A recreate restarts that database, and on a host
+without Dify or Authentik their command would create the container.
+
+`POSTGRES_ADMIN_PASSWORD`:
 
 ```bash
 docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres
+```
+
+`DIFY_DB_PASSWORD`:
+
+```bash
 docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db
+```
+
+`AUTHENTIK_PG_PASSWORD`:
+
+```bash
 docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres
 ```
 
@@ -75,15 +89,15 @@ ticket, a commit message, a chat, or a shell command line that ends up in histor
 | --- | --- | --- | --- |
 | `langfuse` | `LANGFUSE_DB_PASSWORD` | `langfuse` container, via `DATABASE_URL` in `docker/compose.storage.yml` | yes, recreate `langfuse` |
 | `n8n` | `N8N_DB_PASSWORD` | nobody today (n8n runs on SQLite, `DB_TYPE=sqlite` in `docker/compose.agentic.yml`) | no |
-| `dify` | `DIFY_DB_PASSWORD` | no service uses the *shared* `dify` role today; but the same value is the superuser password of the separate `dify-db` container that `dify-api` really connects to | yes, recreate `dify-api` |
+| `dify` | `DIFY_DB_PASSWORD` | no service uses the *shared* `dify` role today; but the same value is the superuser password of the separate `dify-db` container that Dify really connects to | yes, recreate `dify-api`, `dify-worker`, `dify-beat` and `dify-plugin-daemon` |
 
 Notes:
 
-- Rotate all three, including the two that nothing consumes. Port 5432 is published by
-  `docker/compose.storage.yml`, so an unused role with a leaked password is still a
-  login on a reachable database.
-- `dify-db` (`postgres:15-alpine`, volume `dify-db-data`, `docker/compose.agentic.yml`)
-  is a **different** Postgres instance from `postgres`. `init-secrets.sh` set
+- Rotate all three, including the two that nothing consumes. `postgres` is published on
+  `127.0.0.1:5432` and reachable from every container on `ai-workstation`, so an unused
+  role with a leaked password is still a login on a reachable database.
+- `dify-db` (`postgres:15.20-alpine`, volume `dify-db-data`, `docker/compose.agentic.yml`)
+  is a **different** Postgres instance from `postgres`. Compose sets
   `POSTGRES_PASSWORD=${DIFY_DB_PASSWORD}` there, so it very likely holds the exposed
   value too. It needs its own `ALTER USER` (step 5).
 - Out of scope here but related: `POSTGRES_ADMIN_PASSWORD` (the `admin` superuser) was
@@ -112,7 +126,7 @@ it must be re-rendered after rotation (step 6) or a future rebuild will resurrec
 old passwords.
 
 Related Docker behaviour that bites during rotation: `docker compose restart <svc>`
-does **not** re-read `docker/.env`. Use `docker compose up -d --force-recreate <svc>`
+does **not** re-read `docker/.env`. Use `docker compose up -d --no-deps --force-recreate <svc>`
 so the container gets the new environment.
 
 ## 3. Prepare
@@ -124,24 +138,29 @@ network `ai-workstation`.
 
    ```bash
    umask 077
-   cp docker/.env "docker/.env.bak.$(date +%Y%m%d%H%M%S)"
-   docker exec postgres pg_dumpall -U admin > "/data/backups/postgres-pre-rotate-$(date +%Y%m%d%H%M%S).sql"
+   BK=/data/backups/pre-rotate-$(date +%Y%m%d-%H%M%S)
+   sudo install -d -m 700 -o "$USER" -g "$(id -gn)" "$BK" &&
+     cp docker/.env "$BK/docker.env" &&
+     docker exec postgres pg_dumpall -U admin > "$BK/postgres.sql" &&
+     test -s "$BK/postgres.sql" &&
+     ls -l "$BK" && echo "backup complete: $BK" || echo "BACKUP FAILED, stop here"
    ```
 
-   The backup files contain secrets (the `.env`) or role hashes and all data (the
-   dump). Keep them mode 600 and off any synced path. `docker/.env` is excluded from
-   rsync; `*.bak.*` copies next to it are not guaranteed to be, so move them out of
-   the repo checkout once the rotation is verified.
+   Write down the directory it prints: steps 9 and 10 use it as `BK`. It holds
+   secrets (the `.env`) and role hashes and all data (the dump). Keep it off any
+   synced path. (`sudo` is there because `/data/backups` can belong to root.)
 
 2. Generate three new passwords. They end up in a SQL string literal and in a
    `postgresql://` URL, so keep to `[A-Za-z0-9._~-]` and at least 16 characters
    (`scripts/init-secrets.sh` enforces this when rendering). Hex is simplest:
 
    ```bash
-   openssl rand -hex 16     # run three times: <NEW_LANGFUSE_DB_PASSWORD>, <NEW_N8N_DB_PASSWORD>, <NEW_DIFY_DB_PASSWORD>
+   openssl rand -hex 16     # run three times, one for each role
    ```
 
-   Do not reuse any value from `docker/.env.bak.*`, git history, or this document.
+   They are `<NEW_LANGFUSE_DB_PASSWORD>`, `<NEW_N8N_DB_PASSWORD>` and
+   `<NEW_DIFY_DB_PASSWORD>` below. Do not reuse any value from the old `docker/.env`,
+   git history, or this document.
 
 ## 4. Change the roles in the shared `postgres`
 
@@ -166,8 +185,10 @@ docker exec -it postgres psql -U admin -d postgres
 \q
 ```
 
-Scripted alternative (same effect; the statements are visible to anyone who can read
-your history or the process list, so only use it from a shell with history disabled):
+Scripted alternative (same effect, but the passwords are in clear text: only use it
+from a shell with history disabled. A statement that fails is written to the server
+log, password included). Replace every `<...>` first, psql accepts a placeholder as a
+password:
 
 ```sql
 ALTER USER langfuse WITH PASSWORD '<NEW_LANGFUSE_DB_PASSWORD>';
@@ -181,8 +202,11 @@ does not expand anything).
 
 ## 5. Change the role in `dify-db` (the instance Dify really uses)
 
-Skip only if you have confirmed `dify-db` does not hold the exposed value. Using the
-`dify` superuser of that instance:
+Skip only if you have confirmed `dify-db` does not hold the exposed value, or Dify was
+never deployed (`docker volume ls --filter name=dify-db-data` lists nothing). If the
+volume is there but the container is not running, it still holds the old password:
+start it first (`docker compose --env-file docker/.env -f docker/compose.agentic.yml
+up -d --no-deps --no-recreate dify-db`). Using the `dify` superuser of that instance:
 
 ```bash
 docker exec -it dify-db psql -U dify -d dify
@@ -209,6 +233,14 @@ DIFY_DB_PASSWORD=<NEW_DIFY_DB_PASSWORD>
 
 `N8N_DB_PASSWORD` may not exist yet in an older `docker/.env`; add the line.
 
+Edit the file in place. loadout-manager mounts that one file, and `sed -i` and many
+editors replace it with a new one, which leaves the container on the old content. If
+that may have happened, recreate it:
+
+```bash
+docker compose -f docker/compose.loadout.yml up -d --no-build --force-recreate loadout-manager
+```
+
 Re-render the (gitignored) init script from the tracked template so a future fresh
 volume is created with the new values. `--force` is required because the existing
 file holds the old passwords:
@@ -224,21 +256,30 @@ Mode note: the file is rendered mode 600. The postgres image reads it as its own
 in-container user, which cannot open a 600 file owned by the host user, so on a
 **fresh** volume `scripts/deploy-phase09.sh` opens it to 644 just for the first
 initialisation and then restores 600. If you ever rebuild the volume by another route
-(plain `docker compose up`), run `chmod 644 configs/postgres/init.sql` first or you
-will see `Permission denied` in `docker logs postgres` and the roles will not be
-created. On the existing volume this does not matter, because init scripts are not
-read again.
+(plain `docker compose up`), run `chmod 644 configs/postgres/init.sql` first (and
+`chmod 600` once the roles exist) or you will see `Permission denied` in
+`docker logs postgres` and the roles will not be created. On the existing volume this
+does not matter, because init scripts are not read again.
 
 ## 7. Restart the consumers (recreate, not restart)
 
-```bash
-# Langfuse picks up DATABASE_URL with the new password
-docker compose -f docker/compose.storage.yml up -d --force-recreate langfuse
+Run only what this host runs: `up -d` also starts a service that is stopped or was
+never created. Langfuse (stopped in step 4) picks up `DATABASE_URL` with the new
+password:
 
-# Dify API picks up DB_PASSWORD; dify-db may also be recreated because its env
-# changed, which is harmless (the data volume and the role password persist)
-docker compose -f docker/compose.agentic.yml up -d --force-recreate dify-api
+```bash
+docker compose -f docker/compose.storage.yml up -d --no-deps --force-recreate langfuse
 ```
+
+The Dify services pick up `DB_PASSWORD` (leave out any that is stopped on purpose):
+
+```bash
+docker compose -f docker/compose.agentic.yml up -d --no-deps --force-recreate dify-api dify-worker dify-beat dify-plugin-daemon
+```
+
+`--no-deps` leaves `dify-db` as it is. Its definition has changed too, so see
+"Afterwards, recreate the database" at the top (the data volume and the role password
+persist).
 
 Order: roles are already changed (steps 4 and 5) before any container is recreated, so
 there is no window where a service starts with a password the database rejects.
@@ -250,23 +291,43 @@ there is no window where a service starts with a password the database rejects.
    the container, so that succeeds with any password and proves nothing. Connect from
    a separate container over the network, which hits the password-checked rule:
 
+   Type the password to test (run this line on its own):
+
    ```bash
-   read -rsp 'password to test: ' PGPASSWORD; export PGPASSWORD; echo
-   docker run --rm --network ai-workstation -e PGPASSWORD postgres:16-alpine \
+   printf 'password to test: '; IFS= read -rs PGPASSWORD; export PGPASSWORD; echo
+   ```
+
+   ```bash
+   docker run --rm --network ai-workstation -e PGPASSWORD postgres:16.16-alpine \
      psql -h postgres -U langfuse -d langfuse -c 'select 1'
-   unset PGPASSWORD
    ```
 
    Expected: the **old** value fails with `password authentication failed for user
-   "langfuse"`; the **new** value returns one row. Repeat for `n8n` (database `n8n`) and
-   `dify` (database `dify`). For the Dify instance used by the API, use host `dify-db`.
+   "langfuse"`; the **new** value returns one row. Any other error proves nothing.
+   Repeat for `n8n` (database `n8n`) and `dify` (database `dify`). `dify-db`, the
+   instance Dify uses, is not on `ai-workstation`; test it on its own network:
+
+   ```bash
+   NET=$(docker inspect dify-db --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}')
+   docker run --rm --network "${NET:?dify-db network not found}" -e PGPASSWORD postgres:16.16-alpine \
+     psql -h dify-db -U dify -d dify -c 'select 1'
+   ```
+
+   When done:
+
+   ```bash
+   unset PGPASSWORD
+   ```
 
 2. **Services are healthy on the new credentials.**
 
    ```bash
    curl -sf "http://localhost:3002/api/public/health?failIfDatabaseUnavailable=true" && echo langfuse ok
-   docker logs --since 10m langfuse 2>&1 | grep -iE 'password|auth(entication)? failed' || echo "no auth errors"
-   docker logs --since 10m dify-api 2>&1 | grep -iE 'password|auth(entication)? failed' || echo "no auth errors"
+   for c in langfuse dify-api dify-worker dify-beat dify-plugin-daemon; do
+     echo "== $c"
+     logs=$(docker logs --since 10m "$c" 2>&1) || { echo "cannot read logs: $logs"; continue; }
+     printf '%s\n' "$logs" | grep -iE 'password|auth(entication)? failed' || echo "no auth errors"
+   done
    ```
 
    If Langfuse is published on a different port on your host (see the validation notes
@@ -289,14 +350,21 @@ If Langfuse or Dify will not start after step 7:
 2. The quickest consistent state is to set the role back to what `docker/.env` says:
    `\password langfuse` (and likewise for the others) using the value now in
    `docker/.env`, then recreate the service.
-3. If `docker/.env` itself is wrong, restore from the `docker/.env.bak.*` taken in
-   step 3 and repeat from step 4. The old values are compromised, so this is a
-   stop-gap, not a resting state.
+3. If `docker/.env` itself is wrong, restore the copy taken in step 3 and repeat from
+   step 4. The old values are compromised, so this is a stop-gap, not a resting state.
+   In a new shell, set `BK` to the step 3 directory first. `cp` keeps the same file
+   (loadout-manager mounts it); the wrong version is kept next to the backup, and
+   anything else changed in `docker/.env` since step 3 goes back too.
+
+   ```bash
+   cp docker/.env "${BK:?set BK to the step 3 directory}/docker.env.wrong" &&
+     cp "$BK/docker.env" docker/.env
+   ```
 
 ## 10. Afterwards
 
-- Delete the `docker/.env.bak.*` copies and the pre-rotation dump once verified, or
-  move them to your normal encrypted backup location.
+- Delete the step 3 directory (old `.env` and pre-rotation dump) once verified, or
+  move it to your normal encrypted backup location.
 - The old values remain in git history of the public repository and in any clone or
   fork made before the history was cleaned. Rotation on the host is what neutralises
   them; assume they are known to third parties.
@@ -309,7 +377,8 @@ failed for user "langfuse"` because the Postgres role and `LANGFUSE_DB_PASSWORD`
 `docker/.env` disagree. Steps 3 to 8 above (rotate, which sets role and `.env` together,
 then recreate `langfuse`) are the fix for the mismatch; #75 steps 3 to 5 are the same
 thing from the UI. If you only need the roles to match `docker/.env` again (no new
-passwords), run `bash scripts/init-secrets.sh --sync-db-role-passwords` instead: see
+passwords), run `bash scripts/init-secrets.sh --sync-db-role-passwords` instead, then
+recreate `langfuse` with the command it prints: see
 [the troubleshooting guide](../troubleshooting-runbook.md) (Langfuse P1000).
 Once Langfuse is healthy, give loadout-manager API keys:
 
@@ -325,9 +394,12 @@ Once Langfuse is healthy, give loadout-manager API keys:
 4. Put both in `docker/.env` as `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (see
    `docker/.env.example`). Never paste them into a ticket or chat.
 5. No restart is needed: loadout-manager re-reads `docker/.env` on every
-   `/api/traces` request, so keys saved here or on the Settings page apply at once.
-   (Recreate it only if you want the keys in its start-up environment too.)
-6. Verify: `curl -s localhost:8800/api/traces | head -c 300`. Expect `"available": true`.
-   `"available": false` carries a `reason`: keys not set, keys rejected (401), or
-   Langfuse unreachable at `http://langfuse:3000` (container down, or not on the
-   `ai-workstation` network). The UI's LLM Traces panel shows the same reason.
+   `/api/traces` request, so keys saved in place or on the Settings page apply at once.
+   (Recreate it if your editor replaced the file, see section 6, or if you want the keys in
+   its start-up environment too.)
+6. Verify: `curl -s localhost:8800/api/traces | head -c 300` (with
+   `LOADOUT_REQUIRE_AUTH=true` add `-H "Authorization: Bearer nk_..."`). Expect
+   `"available":true`. A failure is a 503 whose `detail.message` says why: keys not set,
+   keys rejected (401), or Langfuse unreachable at `http://langfuse:3000` (container
+   down, or not on the `ai-workstation` network). The UI's LLM Traces panel shows the
+   same reason.

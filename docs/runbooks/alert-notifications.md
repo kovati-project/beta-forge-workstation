@@ -39,8 +39,8 @@ it under `/data/loadout-manager/alertmanager/`
 ([configs/alertmanager/README.md](../../configs/alertmanager/README.md)).
 
 Sending runs in the background and cannot fail the Alertmanager webhook call. A
-failed delivery is retried up to 3 times for transient errors (5xx, 429,
-connection problems) and not at all for permanent ones (401, 403, 404,
+delivery is tried up to 3 times in all for transient errors (5xx, 408, 429,
+connection problems) and only once for permanent ones (401, 403, 404,
 rejected SMTP login). The final failure is logged as an `alert_notify` event in
 the Monitor page activity feed, and shown by `GET /api/alerts/channels`.
 Secrets, URLs and server messages are never logged or returned: only the
@@ -49,8 +49,8 @@ exception class and the HTTP/SMTP status code.
 What is sent: warning and critical alerts (`ALERT_NOTIFY_MIN_SEVERITY`, default
 `warning`; `info` such as GPUPressure stays in-app) and resolved notifications
 (`ALERT_NOTIFY_RESOLVED`, default `true`). Repeats follow the route settings in
-`alertmanager.yml` (`repeat_interval` 1 h critical GPU, 2 h other critical, 4 h
-default).
+`alertmanager.yml` (`repeat_interval` 1 h critical GPU, 2 h other critical, 30 min
+other training alerts, 4 h default).
 
 ## Configure
 
@@ -128,27 +128,35 @@ ALERT_SMTP_PORT=587                  # default 587 (starttls) or 465 (ssl)
 ALERT_SMTP_SECURITY=starttls         # starttls (default) | ssl | none
 ALERT_SMTP_USER=alerts@example.org
 ALERT_SMTP_PASSWORD=...              # or ALERT_SMTP_PASSWORD_FILE
-ALERT_EMAIL_FROM=alerts@example.org  # default: the SMTP user
+ALERT_EMAIL_FROM=alerts@example.org  # default: the SMTP user if it is an address
 ```
 
 `ALERT_EMAIL_TO` and `ALERT_SMTP_HOST` must both be set. User and password go
 together. Login is refused with `ALERT_SMTP_SECURITY=none`; use starttls or ssl.
+Without `ALERT_EMAIL_FROM` and with no `@` in the user name, the sender is
+`alerts@<container host name>`, which many mail servers reject.
 One mail is sent per notification, with the alert names in the subject.
 
 ### API (pull)
 
 `GET /api/alerts` returns the currently firing alerts, asked of Alertmanager
-(active, not silenced, not inhibited), falling back to the last alerts the webhook
-recorded if Alertmanager is unreachable. It is protected like the other
-sensitive reads when `LOADOUT_REQUIRE_AUTH=true`:
+(active, not silenced, not inhibited), falling back to the alerts the webhook last
+recorded as firing (marked `"source": "history"`) if Alertmanager is unreachable.
+It is protected like the other sensitive reads when `LOADOUT_REQUIRE_AUTH=true`:
 
 ```bash
 curl -s -H "Authorization: Bearer nk_..." http://<host>:8800/api/alerts
 ```
 
-`GET /api/alerts/history` is the 7-day record. Create keys in Settings (API keys)
-or `POST /api/keys/generate`. The Alertmanager webhook itself stays open because
-Alertmanager cannot present a key.
+`GET /api/alerts/history` is the 7-day record. Create keys on the Expose page
+(API Keys) or with `POST /api/keys/generate?name=<name>`; a `read-only` key is
+enough for the reads here. The Alertmanager webhook takes no API key, because
+Alertmanager cannot present one. It has its own secret,
+`ALERTMANAGER_WEBHOOK_TOKEN`, and rejects posts without it; only while that is
+unset is it open. `scripts/init-secrets.sh` generates it; on an older host add it
+with `bash scripts/init-secrets.sh --ensure-webhook-token` and recreate Alertmanager
+at once (`docker compose -f docker/compose.monitoring.yml up -d alertmanager`), as
+its posts are rejected until then.
 
 ## Check it works
 
@@ -163,8 +171,9 @@ curl -s -X POST -H "Authorization: Bearer nk_..." http://<host>:8800/api/alerts/
 ```
 
 The test ignores the severity filter. It returns 409 when nothing is configured.
-Without enforcement (the default) omit the header. To exercise the whole chain
-from Prometheus's side, fire a test alert and wait for `group_wait` (30 s):
+Without enforcement (the default) omit the header; with it, the test needs an
+`admin` key. To exercise the chain from Alertmanager onwards (Prometheus is not
+involved), add a test alert and wait for `group_wait` (30 s):
 
 ```bash
 docker exec alertmanager amtool alert add TestExternal severity=warning component=test \
@@ -173,7 +182,8 @@ docker exec alertmanager amtool alert add TestExternal severity=warning componen
 
 ## Disable
 
-Empty the variables (or delete the lines) and recreate loadout-manager.
+Empty the variables, the `_FILE` ones included (or delete the lines), and
+recreate loadout-manager.
 `GET /api/alerts/channels` then reports both channels as disabled.
 
 ## Notes and limits
