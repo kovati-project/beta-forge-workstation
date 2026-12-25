@@ -85,12 +85,15 @@ container_running() {
 # Optional service: skipped only when its container is not running. If the
 # container IS running, an unhealthy answer is a failure. (The old pattern
 # "if curl -sf URL; then check" reported a running-but-broken service as
-# "not running", so it could never fail.)
+# "not running", so it could never fail.) One the host opted out of
+# (DISABLED_SERVICES) and that is not running says "disabled" instead.
 check_optional() {
     local name=$1 container=$2
     shift 2
     if container_running "$container"; then
         check_service "$name" "$@"
+    elif service_disabled "$container"; then
+        echo -e "  ${YELLOW}◇${NC} $name (disabled)"
     else
         echo -e "  ${YELLOW}◇${NC} $name (not running)"
     fi

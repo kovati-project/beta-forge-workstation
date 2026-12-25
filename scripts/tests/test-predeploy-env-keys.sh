@@ -120,6 +120,33 @@ rm "$TMP/repo/docker/.env"
 run
 check "no env file, only the copy: reported, exit 2" '[ "$rc" = 2 ] && grep -q "^UNFINISHED WRITE: " <<<"$out"'
 rm "$TMP/repo/docker/.env.bak-write-abc123"
+
+# A container of a service the host opted out of (DISABLED_SERVICES, #24) is not
+# RECREATE: the deploy scripts neither start nor recreate it.
+cp "$TMP/bin/docker" "$TMP/docker.keep"
+cat > "$TMP/bin/docker" <<STUB
+#!/bin/sh
+case "\$*" in
+  *"config --services"*) case "\$*" in *compose.training.yml*) echo label-studio ;; esac ;;
+  *"config --format json"*) case "\$*" in *compose.training.yml*) echo '{"name":"ai-training"}' ;; *) echo '{}' ;; esac ;;
+  *"config --hash"*) echo "label-studio new-hash" ;;
+  "ps -a --format"*) echo "label-studio|ai-training|label-studio|$TMP/repo/docker|old-hash|exited" ;;
+esac
+exit 0
+STUB
+ls_run() { out="$(env -u LC_ALL -u DISABLED_SERVICES PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/predeploy-check.sh" "$@" 2>&1)"; rc=$?; }
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+ls_run
+check "label-studio enabled, config changed: RECREATE" 'grep -qE "^RECREATE +label-studio " <<<"$out"'
+printf 'DISABLED_SERVICES=openhands, label-studio  # not on this host\n' >> "$TMP/repo/docker/.env"
+ls_run
+check "label-studio disabled: exit 0"            '[ "$rc" = 0 ]'
+check "label-studio disabled: listed as disabled" 'grep -qE "^disabled +label-studio +ai-training +\(exited\) in DISABLED_SERVICES" <<<"$out"'
+check "label-studio disabled: not RECREATE"      '! grep -qE "^RECREATE +label-studio " <<<"$out"'
+ls_run --env-file "$TMP/repo/docker/.env.example"
+check "--env-file without the line: RECREATE"   'grep -qE "^RECREATE +label-studio " <<<"$out"'
+mv "$TMP/docker.keep" "$TMP/bin/docker"
+
 out="$(PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
 check "--help: the whole header" 'grep -q "also list unchanged containers" <<<"$out" && ! grep -q "set -euo" <<<"$out"'
 

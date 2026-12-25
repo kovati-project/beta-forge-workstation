@@ -90,6 +90,14 @@ export const SERVICE_URLS = {
   'authentik': 'https://auth.ai.local/',              // login served over TLS (docs/runbooks/authentik-https.md)
 };
 
+// Opted out on this host (DISABLED_SERVICES in docker/.env: GET /api/services sets
+// disabled_reason) and not running: off on purpose, not down. The Dashboard, the top
+// bar and the Tools page show it as opted out, never as an error (#24: Label Studio).
+// One that still runs is shown as it is, so that it can be stopped.
+export function isOptedOut(service) {
+  return Boolean(service?.disabled_reason) && service.status !== 'running';
+}
+
 export function getServiceUrl(serviceName) {
   const baseUrl = SERVICE_URLS[serviceName];
   if (!baseUrl) return null;

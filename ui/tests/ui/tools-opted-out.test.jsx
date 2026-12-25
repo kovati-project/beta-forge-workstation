@@ -73,4 +73,57 @@ describe('Opted-out services', () => {
     expect(button('mcp-browser').disabled).toBe(false);   // running: stop it
     expect(button('mcp-filesystem').disabled).toBe(false);
   });
+
+  // #24: Label Studio is off on the host. Off on purpose is not down: gray and
+  // "opted out" on the Dashboard, not an error in the top bar, no dead Open button.
+  describe('Label Studio opted out (#24)', () => {
+    const LS = 'label-studio is listed in DISABLED_SERVICES in docker/.env, so this host does not start it';
+    const services = (status) => ({
+      'label-studio': { ...row(status, LS), port: 8081 }, searxng: row('running'),
+    });
+    const tile = (container, name) => [...container.querySelectorAll('.service-tile')]
+      .find((t) => t.querySelector('.service-tile-name').textContent === name);
+
+    it.each(['stopped', 'error'])('is an opted-out tile on the Dashboard when %s', async (status) => {
+      const { container } = await open('/dashboard', services(status));
+      const t = tile(container, 'label-studio');
+      expect(t.getAttribute('aria-label')).toBe('label-studio: opted out. Show in Tools');
+      expect(t.querySelector('.service-tile-detail').textContent).toBe('opted out');
+      expect(t.querySelector('.dot-status').className).toContain('dot-gray');
+      expect(t.title).toBe(LS);
+    });
+
+    it('is shown as it is on the Dashboard while it still runs', async () => {
+      const { container } = await open('/dashboard', services('running'));
+      const t = tile(container, 'label-studio');
+      expect(t.getAttribute('aria-label')).toBe('label-studio: running. Show in Tools');
+      expect(t.querySelector('.service-tile-detail')).toBeNull();
+    });
+
+    it('is not counted as an error in the top bar', async () => {
+      const { container } = await open('/dashboard', services('error'));
+      const tags = container.querySelector('.topbar-right').textContent;
+      expect(tags).not.toMatch(/error/);
+      expect(tags).toMatch(/1 idle/);
+    });
+
+    it('a service that is not opted out and in error still is', async () => {
+      const { container } = await open('/dashboard', { 'label-studio': row('error'), searxng: row('running') });
+      expect(container.querySelector('.topbar-right').textContent).toMatch(/1 error/);
+    });
+
+    it('has a gray status and no Open button on the Tools page', async () => {
+      const { container } = await open('/tools', services('error'));
+      const c = card(container, 'label-studio');
+      expect(c.textContent).toMatch(/OPTED OUT/);
+      expect(c.querySelector('.dot-status').className).toContain('dot-gray');
+      expect([...c.querySelectorAll('button')].some((b) => /Open/.test(b.textContent))).toBe(false);
+      expect(toggle(container, 'label-studio').disabled).toBe(true);
+    });
+
+    it('keeps its Open button while it runs', async () => {
+      const { container } = await open('/tools', services('running'));
+      expect([...card(container, 'label-studio').querySelectorAll('button')].some((b) => /Open/.test(b.textContent))).toBe(true);
+    });
+  });
 });

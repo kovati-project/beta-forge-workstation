@@ -8,7 +8,7 @@ import { Toggle } from './Toggle';
 import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
+import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { appendLines, createReplayFilter } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
@@ -227,7 +227,7 @@ function ServiceCardInner({
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
   // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
-  const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  const startRefused = isOptedOut(service);
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
   const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
   const managedId = isManaged ? `svc-${serviceName}-managed` : undefined;
@@ -275,7 +275,7 @@ function ServiceCardInner({
       ref={cardRef}
     >
       <div className="service-card-row">
-        <DotStatus status={service.status} />
+        <DotStatus status={startRefused ? 'gray' : service.status} />
 
         <span className="service-name">{serviceName}</span>
 
@@ -293,17 +293,19 @@ function ServiceCardInner({
           </div>
         )}
 
-        <Tag variant={statusColor(service.status)}>
+        {/* Off on purpose, not down (the OPTED OUT badge says why): gray, whatever the container's state. */}
+        <Tag variant={startRefused ? 'gray' : statusColor(service.status)}>
           {statusLabel(service.status)}
         </Tag>
 
-        {statusDetail(service) && (
+        {!startRefused && statusDetail(service) && (
           <span className="service-status-detail" title={statusDetail(service)}>
             {statusDetail(service)}
           </span>
         )}
 
-        {getServiceUrl(serviceName) && (
+        {/* Nothing serves an opted-out app: its Caddy route answers 502 after the login. */}
+        {getServiceUrl(serviceName) && !startRefused && (
           <Btn variant="gray" size="sm" onClick={handleOpen}>
             Open ↗
           </Btn>
