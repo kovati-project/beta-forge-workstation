@@ -40,7 +40,7 @@ export function HelpOperations() {
             <li>Docker daemon: it answers</li>
             <li>Storage capacity: the data disk is less than 90% full</li>
           </ul>
-          <p>Each line says what was measured, or why it failed. For the services, databases, network and backups, run <span className="help-code">bash scripts/healthcheck.sh</span> on the host.</p>
+          <p>Each line says what was measured, or why it failed. For the services, databases and backups, run <span className="help-code">bash scripts/healthcheck.sh</span> on the host.</p>
         </div>
       </Panel>
 
