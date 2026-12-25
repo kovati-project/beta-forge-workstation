@@ -13,11 +13,16 @@ export const SERVICE_GROUPS = [
   },
   {
     name: 'Agentic & Workflow',
-    services: ['n8n', 'dify', 'openhands', 'mcp-filesystem', 'mcp-browser', 'mcp-code-exec', 'mcp-fetch'],
+    services: ['n8n', 'openhands', 'mcp-filesystem', 'mcp-browser', 'mcp-code-exec', 'mcp-fetch'],
+  },
+  {
+    // One card per container, so that each one's log can be read. They are log-only.
+    name: 'Dify',
+    services: ['dify-web', 'dify-api', 'dify-worker', 'dify-beat', 'dify-plugin-daemon', 'dify-sandbox', 'dify-ssrf-proxy', 'dify-db', 'dify-redis'],
   },
   {
     name: 'Voice I/O',
-    services: ['whisper-stt', 'piper-tts'],
+    services: ['whisper-stt', 'piper-tts', 'piper-openai'],
   },
   {
     name: 'Chat UI',
@@ -29,11 +34,11 @@ export const SERVICE_GROUPS = [
   },
   {
     name: 'Observability',
-    services: ['prometheus', 'grafana', 'dcgm-exporter', 'node-exporter', 'cadvisor'],
+    services: ['prometheus', 'grafana', 'alertmanager', 'dcgm-exporter', 'node-exporter', 'cadvisor'],
   },
   {
     name: 'Auth & Security',
-    services: ['authentik'],
+    services: ['authentik', 'authentik-worker', 'authentik-postgres'],
   },
 ];
 
@@ -74,7 +79,7 @@ export const SERVICE_URLS = {
   'label-studio': 'https://ai.local/label-studio/',   // HOST has a prefix; the direct port's pages link to it
   'jupyterlab': 'https://ai.local/jupyter/',          // base_url=/jupyter (direct: :8888/jupyter/)
   'n8n': 'https://ai.local/n8n/',                     // N8N_PATH=/n8n/ (direct: :5678)
-  'dify': 'https://dify.ai.local/',                   // cannot run under a prefix; own Caddy host
+  'dify-web': 'https://dify.ai.local/',               // cannot run under a prefix; own Caddy host
   'openhands': 'https://openhands.ai.local/',         // cannot run under a prefix; own Caddy host
   'open-webui': 'https://webui.ai.local/',            // cannot run under a prefix; own Caddy host
   'minio': 'https://ai.local/minio/',                 // the console; :9000 is the S3 API and Caddy does not proxy it
@@ -92,7 +97,8 @@ export function getServiceUrl(serviceName) {
 }
 
 // Services the UI never offers a start/stop toggle for: the platform the rest
-// depends on. Names are the backend's service keys (loadout-manager/config.py
+// depends on. (A service the backend refuses to start or stop says so itself with
+// log_only_reason in GET /api/services; it needs no entry here.) Names are the backend's service keys (loadout-manager/config.py
 // SERVICE_MAP); tests/test_ui_service_names.py checks they all exist there.
 // Stopping authentik (or its postgres/redis, or caddy) locks the user out of
 // every app behind Authentik, including the page that would start it again.

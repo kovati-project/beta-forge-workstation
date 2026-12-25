@@ -148,12 +148,51 @@ const SERVICE_ROWS = {
   prometheus: ['running', 9091, 'prom/prometheus:v3.15.0', 86400, 'compose.monitoring.yml', []],
   grafana: ['running', 3001, 'grafana/grafana:11.5.2', 86400, 'compose.monitoring.yml', []],
   authentik: ['running', 9100, 'ghcr.io/goauthentik/server:2025.10.1', 86400, 'compose.auth.yml', []],
+  'authentik-worker': ['running', null, 'ghcr.io/goauthentik/server:2025.10.1', 86400, 'compose.auth.yml', []],
+  'authentik-postgres': ['running', null, 'postgres:15.20-alpine', 86400, 'compose.auth.yml', []],
+  'dify-web': ['running', 3010, 'langgenius/dify-web:1.20.0', 86400, 'compose.agentic.yml', []],
+  'dify-api': ['running', 5001, 'langgenius/dify-api:1.20.0', 86400, 'compose.agentic.yml', []],
+  'dify-worker': ['running', null, 'langgenius/dify-api:1.20.0', 86400, 'compose.agentic.yml', []],
+  'dify-beat': ['running', null, 'langgenius/dify-api:1.20.0', 86400, 'compose.agentic.yml', []],
+  'dify-plugin-daemon': ['running', null, 'langgenius/dify-plugin-daemon:0.6.15-local', 86400, 'compose.agentic.yml', []],
+  'dify-sandbox': ['running', null, 'langgenius/dify-sandbox:0.2.15', 86400, 'compose.agentic.yml', []],
+  'dify-ssrf-proxy': ['running', null, 'ubuntu/squid:7.2-26.04', 86400, 'compose.agentic.yml', []],
+  'dify-db': ['running', null, 'postgres:15.20-alpine', 86400, 'compose.agentic.yml', []],
+  'dify-redis': ['running', null, 'redis:7.4.12-alpine', 86400, 'compose.agentic.yml', []],
+  openhands: ['running', 3003, 'ghcr.io/all-hands-ai/openhands:0.59', 86400, 'compose.codegen.yml', []],
+  'label-studio': ['running', 8081, 'heartexlabs/label-studio:1.23.2', 86400, 'compose.training.yml', []],
+  jupyterlab: ['stopped', 8888, 'quay.io/jupyter/pytorch-notebook:cuda12-pytorch-2.4.0', 0, 'compose.training.yml', ['0']],
+  unsloth: ['stopped', 8501, null, 0, 'compose.training.yml', ['0', '3']],
+  searxng: ['running', 8080, 'searxng/searxng:2026.11.28', 86400, 'compose.webui.yml', []],
+  'piper-openai': ['running', 5000, 'python:3.12.16-slim', 3600, 'compose.voice.yml', []],
+  alertmanager: ['running', 9093, 'prom/alertmanager:v0.35.1', 86400, 'compose.monitoring.yml', []],
+  'dcgm-exporter': ['running', 9400, 'nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6', 86400, 'compose.monitoring.yml', []],
+  'node-exporter': ['running', null, 'prom/node-exporter:v1.13.1', 86400, 'compose.monitoring.yml', []],
+  cadvisor: ['running', 8989, 'gcr.io/cadvisor/cadvisor:v0.55.1', 86400, 'compose.monitoring.yml', []],
+  'loadout-manager': ['running', 8800, 'loadout-manager:latest', 86400, 'compose.loadout.yml', []],
+};
+
+// config.LOG_ONLY_SERVICES: status and logs, no start/stop (log_only_reason).
+const DIFY = 'one container of Dify; starting or stopping it alone leaves Dify half up';
+const MONITORING = 'monitoring and alerting depend on it';
+const SIGN_IN = 'part of the sign-in every app is behind';
+const LOG_ONLY = {
+  'dify-web': DIFY, 'dify-api': DIFY, 'dify-worker': DIFY, 'dify-beat': DIFY,
+  'dify-plugin-daemon': DIFY, 'dify-sandbox': DIFY, 'dify-ssrf-proxy': DIFY,
+  'dify-db': DIFY, 'dify-redis': DIFY,
+  alertmanager: MONITORING, 'dcgm-exporter': MONITORING, 'node-exporter': MONITORING, cadvisor: MONITORING,
+  'authentik-worker': SIGN_IN, 'authentik-postgres': SIGN_IN,
+  'loadout-manager': 'it is the Loadout Manager, which serves this page',
 };
 
 export function services() {
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
-    { status: st, status_detail: null, port, image, uptime_seconds: up, compose_file: file, gpus },
+    {
+      status: st, status_detail: null, port, image, uptime_seconds: up, compose_file: file, gpus,
+      log_only_reason: LOG_ONLY[name] ?? null,
+      disabled_reason: null,
+    },
   ]));
 }
 

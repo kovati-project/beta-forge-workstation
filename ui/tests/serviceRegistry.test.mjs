@@ -19,7 +19,7 @@ const CADDY = {
   'minio-console': 'https://ai.local/minio/',
   'label-studio': 'https://ai.local/label-studio/',
   'open-webui': 'https://webui.ai.local/',
-  'dify': 'https://dify.ai.local/',
+  'dify-web': 'https://dify.ai.local/',
   'openhands': 'https://openhands.ai.local/',
   'langfuse': 'https://langfuse.ai.local/',
   'authentik': 'https://auth.ai.local/',
@@ -44,7 +44,7 @@ test('no app served by Caddy keeps a {host}:port link', () => {
 test('Caddy URLs do not depend on the page host', () => {
   globalThis.window = { location: { hostname: '192.168.1.102' } };
   try {
-    assert.equal(getServiceUrl('dify'), 'https://dify.ai.local/');
+    assert.equal(getServiceUrl('dify-web'), 'https://dify.ai.local/');
     assert.equal(getServiceUrl('n8n'), 'https://ai.local/n8n/');
     // services Caddy does not serve still use the host the dashboard was opened on
     assert.equal(getServiceUrl('axolotl'), 'http://192.168.1.102:6006');
