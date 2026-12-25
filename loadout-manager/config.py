@@ -402,7 +402,7 @@ REQUIRED_HOST_DIRS = {
 # port (not the host-published port). Each can be overridden with an
 # environment variable of the same name.
 PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://prometheus:9090")
-LANGFUSE_URL = os.getenv("LANGFUSE_URL", "http://langfuse:3000")
+LANGFUSE_URL = os.getenv("LOADOUT_LANGFUSE_URL", "http://langfuse:3000")
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "minio:9000")   # host:port, no scheme
 QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333")
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
