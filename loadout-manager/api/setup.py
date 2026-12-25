@@ -19,7 +19,7 @@ try:
     from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
     from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
-from .envfile import read_env, set_env_values
+from .envfile import EnvFileError, read_env, set_env_values
 from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
@@ -229,6 +229,9 @@ async def generate_secrets() -> Dict:
             "kept": [k for k in GENERATED_SECRETS if k not in new],
             "file": str(ENV_FILE),
         }
+    except EnvFileError as e:              # names keys and lines only, never a value
+        logger.error("Secret generation refused: %s", e)
+        raise HTTPException(status_code=409, detail=str(e))
     except OSError as e:
         logger.exception("Secret generation failed")
         raise HTTPException(status_code=500, detail="Secret generation failed; see the loadout-manager log")
@@ -375,6 +378,9 @@ async def setup_network(request: Request) -> Dict:
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         set_env_values(ENV_FILE, updates)
+    except EnvFileError as e:              # names keys and lines only, never a value
+        logger.error("Network setup refused: %s", e)
+        raise HTTPException(status_code=409, detail=str(e))
     except OSError as e:
         logger.exception("Network setup failed")
         raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")

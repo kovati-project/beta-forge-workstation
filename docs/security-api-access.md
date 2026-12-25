@@ -524,17 +524,22 @@ are masked:
   `secrets` lists of `http_headers`, reads `••••••`;
 * a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
   userinfo, a path, a query or a fragment keeps only scheme, host and port:
-  `https://ntfy.sh/••••••`, `http://proxy.example:3128/••••••`;
+  `https://ntfy.sh/••••••`, `http://proxy.example:3128/••••••`. Where a
+  password cannot be told from the rest of the URL (an unencoded `/`, `?` or
+  `#`, or an `@` further on), no host is named: `https://***/••••••`;
 * `*_file` keys (paths Alertmanager reads) are not masked, and the `global`
   section is never returned.
 
 On PATCH a masked value is replaced by the stored one only when its entry can
 be matched for certain: receivers by name; inside a receiver, an unchanged list
 (same length, every entry equal once masked) by position, otherwise each entry
-by being the only stored entry that looks the same once masked. A masked value
-that cannot be matched (an entry was removed, inserted, reordered or edited so
-that it no longer matches, or nothing is stored there) is a 422 that names the
-field; send the real value for it. A secret is never moved to another entry.
+by being the only stored entry that looks the same once masked. Where different
+stored values are shown alike (two URLs on one host), an entry gets its own back
+only if it, and every stored entry that looks like it, is sent as `GET` gave it,
+in its place. A masked value that cannot be matched (an entry was edited, or
+entries that are shown alike were removed, inserted or reordered, or nothing is
+stored there) is a 422 that names the field and writes nothing; send the real
+value for it.
 
 Validation errors (422) list `{loc, msg, type}` only: the submitted value
 (pydantic's `input`) and `ctx` are dropped, so a password sent in a malformed

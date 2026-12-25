@@ -6,17 +6,25 @@ alerts dropped for an unusable webhook URL.
 All secrets here are made up.
 """
 
+import errno
 import logging
+import random
+import socket
+import ssl
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
+import yaml
 
 from test_alert_notify import notify  # noqa: F401
+from test_api_shapes_289 import am  # noqa: F401
 from test_assistant_url_credentials import KEY, _form, _models, _serve, _store_keyed
 
 # api modules are imported inside the tests: conftest must set up their paths and
 # stubs first.
-INVALID_URL = "The saved URL is not valid. Re-enter it."
+INVALID_URL = ("The saved URL is not valid. Re-enter it without a user name or password, "
+               "and write any '@' in its path as %40.")
 
 
 def _url_mask():
@@ -51,6 +59,14 @@ MALFORMED = [
     (f"http://u:{HEAD}@vllm/v1?pw={HEAD}@{TAIL}", "http://***@***"),
     (f"http://vllm:8000/v1?password={HEAD}@{TAIL}", "http://***@***"),
     (f"u:{HEAD}@h/{TAIL}", "***@h/" + TAIL),
+    # the user name looks like a host, and "name:1234" like host:port
+    (f"http://john.doe:1234/{HEAD}?x@vllm.lan:8000/v1", "http://***@***"),
+    (f"http://john.doe:12/{HEAD}#x@10.0.0.5:8000/v1", "http://***@***"),
+    (f"http://john.doe:12?{HEAD}@vllm/v1", "http://***@***"),
+    (f"http://john.doe:1234/{HEAD}@vllm/v1", "http://***@vllm/v1"),
+    (f"http://john.doe:1234/{HEAD}@vllm", "http://***@vllm"),
+    (f"http://john.doe/x:{TAIL}@vllm/v1", "http://***@vllm/v1"),
+    (f"http://u:aa@{HEAD}/{TAIL}@vllm/v1", "http://***@vllm/v1"),
 ]
 # Saved URLs no request can be made to.
 UNREQUESTABLE = [
@@ -60,6 +76,10 @@ UNREQUESTABLE = [
     f"http://u:{HEAD}[{TAIL}@h/v1",
     f"http://u:{HEAD}＠{TAIL}@h/v1",
     f"u:{HEAD}@h/{TAIL}",
+    f"http://john.doe:1234/{HEAD}?x@vllm.lan:8000/v1",
+    f"http://john.doe:12/{HEAD}#x@10.0.0.5:8000/v1",
+    f"http://john.doe:1234/{HEAD}@vllm/v1",
+    f"http://u:aa@{HEAD}/{TAIL}@vllm/v1",
 ]
 
 
@@ -80,18 +100,25 @@ def test_no_character_of_the_password_is_shown(url, shown):
     "http://[fd00::5]:8000/v1/a@b",
     "http://localhost:8000/@scope/x",
     "http://10.0.0.5:8000/v1",
+    "http://api.example.com:8443/v1",
+    "http://api.example.com:8443/models/claude@20240229",     # digits are no host name
+    "http://gw.example.com/a/x@latest",                        # no ":", so no password
 ])
 def test_an_at_sign_in_a_path_is_not_userinfo(url):
     assert _url_mask().userinfo_of(url) is None and _url_mask().mask_url(url) == url
+    assert _url_mask().requestable(url)
 
 
 @pytest.mark.parametrize("url,shown", [
     ("http://10.0.0.5:8000/v1?to=a@example.com&k=FAKE", "http://10.0.0.5:8000/v1?***"),
     ("http://10.0.0.5:8000/v1#a@example.com", "http://10.0.0.5:8000/v1#***"),
     ("http://10.0.0.5:8000/v1?#", "http://10.0.0.5:8000/v1?#"),
+    ("https://ntfy.sh/topic?email=me@example.com", "https://ntfy.sh/topic?***"),
+    ("https://hooks.example.org/x?at=12:00&to=a@example.com", "https://hooks.example.org/x?***"),
 ])
 def test_an_at_sign_in_a_query_is_blanked_with_it(url, shown):
     assert _url_mask().mask_url(url) == shown
+    assert _url_mask().requestable(url)
 
 
 @pytest.mark.parametrize("url,shown", MALFORMED)
@@ -133,6 +160,10 @@ def test_an_edited_mask_of_a_malformed_url_is_refused(lm, sent):
     f"http://10.0.0.5:{HEAD}/v1",
     f"http://u:{HEAD}[{TAIL}@h/v1",
     f"http://u:{HEAD}＠{TAIL}@h/v1",
+    f"http://john.doe:1234/{HEAD}?x@vllm.lan:8000/v1",
+    f"http://john.doe:12/{HEAD}#x@10.0.0.5:8000/v1",
+    f"http://john.doe:1234/{HEAD}@vllm/v1",
+    f"http://u:aa@{HEAD}/{TAIL}@vllm/v1",
 ])
 def test_a_new_url_of_this_shape_is_refused_without_being_repeated(lm, provider, url):
     for r in (lm.client.put("/api/assistant/config", json=_form(provider, url)),
@@ -176,19 +207,21 @@ def test_chat_with_an_unusable_saved_url_says_so(lm, monkeypatch, caplog, model,
 
 def test_a_mask_that_does_not_parse_is_still_a_clean_error(lm, monkeypatch):
     _store_keyed(lm, "anthropic", f"http://u:12/{TAIL}@[zz/v1")
-    _serve(monkeypatch, _unreachable)
+    seen = _serve(monkeypatch, _unreachable)
     r = lm.client.post("/api/assistant/test")
-    assert r.status_code == 200 and "the model server unreachable" in r.json()["error"], r.text
+    assert r.status_code == 200 and r.json()["error"] == INVALID_URL, r.text
+    assert not seen
     _no_secret(r.text)
 
 
-# These parse, with the user name as the host: the request goes there.
+# These parse, with the user name or a piece of the password as the host.
 PARSEABLE = [
-    (f"http://u:12/{TAIL}@h/v1", "u"),
-    (f"http://u:12#{TAIL}@h/v1", "u"),
-    (f"http://u:12?{TAIL}@h/v1", "u"),
-    (f"http://{HEAD}/{TAIL}@h/v1", HEAD),
-    (f"http://{HEAD}#{TAIL}@h/v1", HEAD),
+    f"http://u:12/{TAIL}@h/v1",
+    f"http://u:12#{TAIL}@h/v1",
+    f"http://u:12?{TAIL}@h/v1",
+    f"http://{HEAD}/{TAIL}@h/v1",
+    f"http://{HEAD}#{TAIL}@h/v1",
+    f"http://u:aa@{HEAD}/{TAIL}@h/v1",
 ]
 
 
@@ -196,29 +229,19 @@ def _unreachable(request):
     raise httpx.ConnectError(f"cannot connect for {request.url}", request=request)
 
 
-@pytest.mark.parametrize("handler", [
-    _unreachable,
-    lambda request: httpx.Response(404, text=f"no route {request.url.raw_path.decode()}"),
-    _models,
-], ids=["unreachable", "echoing 404", "ok"])
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
-@pytest.mark.parametrize("url,host", PARSEABLE)
-def test_a_misread_url_that_parses_is_not_shown_in_errors_or_the_log(
-        lm, monkeypatch, caplog, handler, provider, url, host):
+@pytest.mark.parametrize("url", PARSEABLE)
+def test_nothing_is_sent_to_a_misread_url_that_parses(lm, monkeypatch, caplog, provider, url):
     _store_keyed(lm, provider, url)
-    _serve(monkeypatch, handler)
-    with caplog.at_level(logging.INFO, logger="httpx"):
+    seen = _serve(monkeypatch, _models)
+    with caplog.at_level(logging.DEBUG):
         r = lm.client.post("/api/assistant/test")
         chat = lm.client.post("/api/assistant/chat",
                               json={"messages": [{"role": "user", "content": "hi"}]})
         config = lm.client.get("/api/assistant/config")
-    assert r.status_code == config.status_code == 200 and chat.status_code in (200, 502)
-    lines = [x.getMessage() for x in caplog.records
-             if x.name == "httpx" and "testserver" not in x.getMessage()]
-    for text in (r.text, chat.text, config.text, "\n".join(lines)):
-        _no_secret(text)
-    if host == "u":
-        assert "://u:12" not in r.text + chat.text + "".join(lines)
+    assert r.json()["error"] == INVALID_URL and chat.status_code == 502, r.text
+    assert config.status_code == 200 and not seen
+    _no_secret(r.text + chat.text + config.text + caplog.text)
 
 
 @pytest.mark.parametrize("url", UNREQUESTABLE)
@@ -234,6 +257,130 @@ def test_lower_case_percent_encoding_of_a_secret_is_scrubbed(sent):
     cfg = {"api_key": "FAKE/KEY?value"}
     text = _providers().scrub("echo FAKE%2fKEY%3fvalue and FAKE%2FKEY%3Fvalue", cfg)
     assert text == "echo *** and ***"
+
+
+@pytest.mark.parametrize("url", [
+    f"http://admin:aa@{HEAD}/{TAIL}@vllm/v1",
+    f"http://john.doe:1234/{HEAD}@vllm/v1",
+])
+def test_no_name_lookup_or_request_for_a_piece_of_the_password(lm, monkeypatch, url):
+    """check_target resolves the host, and its refusal names it."""
+    _store_keyed(lm, "openai", url)
+    looked_up = []
+    monkeypatch.setattr(lm.main.assistant_api, "_resolve",
+                        lambda host, port: looked_up.append(host) or ["169.254.169.254"])
+    seen = _serve(monkeypatch, _models)
+    shown = _url_mask().mask_url(url)
+    saved = lm.client.put("/api/assistant/config", json=_form("openai", shown))
+    tested = lm.client.post("/api/assistant/test", json=_form("openai", shown))
+    assert saved.status_code == 200 and tested.json()["error"] == INVALID_URL, tested.text
+    assert not looked_up and not seen
+    _no_secret(saved.text + tested.text)
+
+
+# ── Alertmanager receivers ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("url,shown", [
+    (f"https://u:{HEAD}/{TAIL}@h/x", "https://***/••••••"),
+    (f"https://u:{HEAD}?{TAIL}@h/x", "https://***/••••••"),
+    (f"https://u:{HEAD}#{TAIL}@h/x", "https://***/••••••"),
+    (f"https://u:{HEAD}[{TAIL}@h/x", "••••••"),
+    (f"http://john.doe:1234/{HEAD}@vllm", "http://***/••••••"),
+    (f"https://u:{HEAD}@h/x", "https://h/••••••"),
+    (f"u:{HEAD}@h", "••••••"),
+    (f"{HEAD}:pa/{TAIL}@h", "••••••"),                 # no "//": that is no scheme
+    # a token of the path or query behind an "@" is not a host
+    (f"http://gotify/u@{TAIL}/x", "http://***/••••••"),
+    (f"https://hooks.example.com:8443/services/a@{TAIL}", "https://***/••••••"),
+    (f"https://u:p@ntfy.example.com/a@{TAIL}", "https://***/••••••"),
+    (f"https://acme.webhook.office.com:443/webhookb2/aaaa@{TAIL}/IncomingWebhook/c",
+     "https://***/••••••"),
+    ("http://n8n:5678/webhook/x?to=ops@corp.com", "http://***/••••••"),
+    (f"http://10.0.0.5:8000/proxy/a@{TAIL}", "http://10.0.0.5:8000/••••••"),
+    (f"https://hooks.example.org/x?to=a@{TAIL}.example", "https://hooks.example.org/••••••"),
+])
+def test_an_alert_receiver_url_shows_nothing_of_the_password(url, shown):
+    from api import operations
+    assert operations._mask_url(url) == shown
+    assert operations._mask_url(shown) == shown
+
+
+def test_a_masked_receiver_url_with_a_misread_password_round_trips(am):
+    url = f"https://u:{HEAD}/{TAIL}@h.example.org/x"
+    stored = yaml.safe_load(am.path.read_text())
+    stored["receivers"].append({"name": "odd", "webhook_configs": [{"url": url}]})
+    am.path.write_text(yaml.safe_dump(stored, sort_keys=False))
+    got = am.client.get("/api/operations/alert-routing")
+    _no_secret(got.text)
+    r = am.client.patch("/api/operations/alert-routing", json={"receivers": got.json()["receivers"]})
+    assert r.status_code == 200, r.text
+    assert yaml.safe_load(am.path.read_text())["receivers"] == stored["receivers"]
+
+
+def test_receivers_that_look_alike_once_masked_keep_their_own_urls(am):
+    """Misread URLs all show as scheme://***: receivers are told apart by name,
+    entries of one receiver by position while the list is unchanged."""
+    one, two, three = (f"http://gotify/u@{HEAD}{n}/x" for n in "123")
+    stored = yaml.safe_load(am.path.read_text())
+    stored["receivers"] += [{"name": "odd", "webhook_configs": [{"url": one}, {"url": two}]},
+                            {"name": "odder", "webhook_configs": [{"url": three}]}]
+    am.path.write_text(yaml.safe_dump(stored, sort_keys=False))
+    got = am.client.get("/api/operations/alert-routing")
+    _no_secret(got.text)
+    body = got.json()["receivers"]
+    r = am.client.patch("/api/operations/alert-routing", json={"receivers": body[::-1]})
+    assert r.status_code == 200, r.text
+    saved = yaml.safe_load(am.path.read_text())["receivers"]
+    assert saved == stored["receivers"][::-1]
+    # one of two look-alikes removed: which is left cannot be told, so refused
+    odd = next(x for x in body if x["name"] == "odd")
+    del odd["webhook_configs"][0]
+    r = am.client.patch("/api/operations/alert-routing", json={"receivers": body})
+    assert r.status_code == 422, r.text
+    assert yaml.safe_load(am.path.read_text())["receivers"] == saved
+    _no_secret(r.text)
+
+
+# ── Generated URL shapes ─────────────────────────────────────────────────────
+
+MARK = "Zq7FAKE"
+
+
+def _generated(count):
+    """(URL whose password holds MARK, the host it is meant for). Left out: a
+    user name that is an IP address or localhost, which reads as the server, and
+    "user://..." without a scheme, where the user name is the scheme."""
+    rng = random.Random(518)
+    users = ["admin", "u", "john.doe", "john.doe@corp.example", "tok.en", "us%40er", "a.b.c"]
+    starts = ["", "aa", "12", "1234", "8000", "65536", "[::1]", "%2F", "x.y"]
+    between = ["/", "?", "#", "@", ":", "", "%", "\\", "[", "]", "=", "&", "//"]
+    hosts = ["vllm", "vllm:8000", "10.0.0.5", "10.0.0.5:8000", "api.example.com",
+             "localhost", "[::1]:8000", "ollama", "host.docker.internal:11434"]
+    paths = ["", "/", "/v1", "/v1?k=1", "/a@b/v1", "/a@b.example/v1", "#f"]
+    for _ in range(count):
+        password = rng.choice(starts)
+        for _ in range(rng.randint(1, 3)):
+            password += rng.choice(between) + MARK + rng.choice(starts)
+        password += rng.choice(["", "", *between])
+        host, scheme = rng.choice(hosts), rng.choice(["http://", "https://", "//", ""])
+        if not scheme and password.startswith("//"):
+            continue
+        yield scheme + rng.choice(users) + ":" + password + "@" + host + rng.choice(paths), host
+
+
+def test_the_password_of_a_generated_url_is_never_shown_or_sent_to():
+    from api import operations
+    leaks = []
+    for url, host in _generated(20000):
+        shown = _url_mask().mask_url(url)
+        receiver = operations._mask_url(url)
+        if MARK.lower() in (shown + receiver).lower():
+            leaks.append((url, shown, receiver))
+        elif _url_mask().requestable(url):
+            meant = urlsplit("//" + host).hostname
+            if not (httpx.URL(url).host == urlsplit(url).hostname == meant):
+                leaks.append((url, "requestable", httpx.URL(url).host))
+    assert not leaks, (len(leaks), leaks[:10])
 
 
 # ── Model downloads ──────────────────────────────────────────────────────────
@@ -332,12 +479,97 @@ def test_a_webhook_url_file_that_is_not_text_does_not_stop_the_other_channel(
     assert "not readable" in r.json()["channels"]["webhook"]["error"]
 
 
-@pytest.mark.parametrize("url", [f"https://{HEAD}/{TAIL}@hooks.example.org/x",
-                                 f"https://u:12#{TAIL}@hooks.example.org/x"])
-def test_a_misread_webhook_url_is_not_named(notify, monkeypatch, caplog, url):
+@pytest.mark.parametrize("url", [
+    f"https://{HEAD}/{TAIL}@hooks.example.org/x",
+    f"https://u:12#{TAIL}@hooks.example.org/x",
+    f"https://u:aa@{HEAD}/{TAIL}@hooks.example.org/x",
+])
+def test_nothing_is_sent_to_a_misread_webhook_url(notify, monkeypatch, caplog, url):
     monkeypatch.setenv("ALERT_WEBHOOK_URL", url)
+    monkeypatch.setenv("ALERT_WEBHOOK_BEARER_TOKEN", "FAKEBEARER")
     with caplog.at_level(logging.INFO):
         r = notify.client.post("/api/alerts/channels/test")
         state = notify.client.get("/api/alerts/channels")
-    assert state.json()["channels"]["webhook"]["host"] == "***"
+    error = state.json()["channels"]["webhook"]["error"]
+    assert "not a valid URL" in error and "%40" in error
+    assert not notify.net.requests
     _no_secret(r.text + state.text + caplog.text)
+
+
+def _generated_after_at(count):
+    """URLs with MARK in the path, query or fragment behind an "@", and in no
+    part of the authority."""
+    rng = random.Random(523)
+    users = ["", "u@", "u:p@", "john.doe@", "a%40b:p%2Fw@"]
+    hosts = ["gotify", "n8n:5678", "10.0.0.5", "10.0.0.5:8000", "api.example.com",
+             "hooks.example.com:8443", "localhost", "[::1]:8000"]
+    before = ["/u", "/a", "/services/a", "/webhookb2/aaaa", "/x?to=a", "/x?k=1&b=", "/x#a",
+              "?to=a", "#", "/@bot:example.org/a", "/p:1/q", "/"]
+    after = ["", "/x", "/IncomingWebhook/c", ".example", ":1", "?q=1", "#f", "@b", "-bbbb"]
+    for _ in range(count):
+        tail = "".join(rng.choice(before) + "@" + rng.choice(["", "tenant-"]) + MARK
+                       + rng.choice(after) for _ in range(rng.randint(1, 2)))
+        yield rng.choice(["http://", "https://"]) + rng.choice(users) + rng.choice(hosts) + tail
+
+
+def test_a_token_behind_an_at_sign_is_never_shown_for_a_host():
+    """An alert receiver shows no path, query or fragment."""
+    from api import operations
+    leaks = []
+    for url in _generated_after_at(10000):
+        shown = operations._mask_url(url)
+        if MARK.lower() in shown.lower() or operations._mask_url(shown) != shown:
+            leaks.append((url, shown))
+    assert not leaks, (len(leaks), leaks[:10])
+
+
+@pytest.mark.parametrize("cause,named", [
+    (ConnectionRefusedError(errno.ECONNREFUSED, CDN), "ConnectionRefusedError ECONNREFUSED"),
+    (OSError(errno.ENETUNREACH, CDN), "OSError ENETUNREACH"),
+    (socket.gaierror(socket.EAI_NONAME, CDN), "name resolution failed"),
+    (ssl.SSLCertVerificationError(1, CDN), "certificate verify failed"),
+    (ssl.SSLError(1, CDN), "TLS error"),
+    (TimeoutError(CDN), "TimeoutError"),
+    (ValueError(CDN), None),
+])
+def test_a_network_error_names_its_cause_without_the_url(tmp_path, caplog, cause, named):
+    def fails(request):
+        try:
+            raise cause
+        except Exception as under:
+            raise httpx.ConnectError(f"cannot connect to {request.url}", request=request) from under
+
+    with caplog.at_level(logging.INFO):
+        try:
+            _download(tmp_path, fails)
+        except Exception as e:
+            logging.getLogger("api.models").exception("Download failed")
+            shown = _hf().describe_error(e)
+        else:
+            pytest.fail("the download did not fail")
+    inside = f"ConnectError: {named}" if named else "ConnectError"
+    assert shown == f"Network error talking to Hugging Face ({inside})"
+    assert shown in caplog.text and SIGNATURE not in caplog.text + shown
+
+
+def test_a_certificate_failure_says_which_check_failed():
+    under = ssl.SSLCertVerificationError(1, f"Hostname mismatch for {SIGNATURE}")
+    under.verify_code = 62
+    e = httpx.ConnectError(CDN)
+    e.__cause__ = under
+    assert _hf().describe_error(e).endswith("(ConnectError: certificate verify failed, code 62)")
+
+
+@pytest.mark.parametrize("cause,named", [
+    (ConnectionRefusedError(errno.ECONNREFUSED, "refused"), "ConnectionRefusedError ECONNREFUSED"),
+    (socket.gaierror(socket.EAI_NONAME, "unknown"), "name resolution failed"),
+])
+def test_the_cause_is_found_under_what_httpx_really_raises(monkeypatch, cause, named):
+    def refuse(*a, **k):
+        raise cause
+
+    monkeypatch.setattr(socket, "create_connection", refuse)        # nothing is sent
+    with httpx.Client(transport=httpx.HTTPTransport()) as http:
+        with pytest.raises(httpx.ConnectError) as raised:
+            http.get("http://cdn.example/x")
+    assert _hf().describe_error(raised.value).endswith(f"(ConnectError: {named})")
