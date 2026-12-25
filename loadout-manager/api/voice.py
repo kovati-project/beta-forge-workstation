@@ -334,6 +334,14 @@ def clear_faults() -> None:
     set_fault("memory", None)
 
 
+def model_fault() -> bool:
+    """True while something says the model is broken: a failed load or
+    transcription, or leaked memory. An unanswered /api/ps says no such thing."""
+    failed = (_fresh(_transcription, _transcription["ttl"], _now())
+              and _transcription["result"][0] is False)
+    return failed or any(_fault.values())
+
+
 async def load_probe(timeout: float) -> Optional[bool]:
     """Transcribe silence, which makes whisper load its model, and record the
     outcome. None when undecided (the load did not finish within `timeout`)."""
