@@ -991,8 +991,8 @@ async def stop_all_services() -> List[str]:
             failures.append(f"{cf}: {_error_kind(e)}")
             continue
         if result.returncode != 0:
-            err = (result.stderr or "").strip()[:200]
-            logger.error(f"Stopping {cf} failed (exit {result.returncode}): {err}")
+            logger.error(f"Stopping {cf} failed (exit {result.returncode}): "
+                         f"{secrets_api.log_tail(result.stderr)}")
             failures.append(f"{cf}: exit {result.returncode}")
         else:
             logger.info(f"Stopped {cf}")
@@ -1056,7 +1056,7 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
             if result.returncode != 0:
                 exited = f"exit {result.returncode}"
                 raise RuntimeError(f"Docker compose failed for {cf}: "
-                                   f"{(result.stderr or '').strip()[:500]}")
+                                   f"{secrets_api.log_tail(result.stderr)}")
     except Exception as e:
         # `up` may have started some containers before failing (or the CLI was
         # killed mid-start). Take them down again.
@@ -1161,7 +1161,7 @@ async def do_switch(profile_name: str):
                     env=compose_env)
                 if pulled.returncode != 0:
                     logger.warning(f"Pre-pull for {cf} failed (exit {pulled.returncode}): "
-                                   f"{(pulled.stderr or '').strip()[:200]}")
+                                   f"{secrets_api.log_tail(pulled.stderr)}")
             except Exception as e:
                 logger.warning(f"Pre-pull for {cf} failed: {e}")
 
