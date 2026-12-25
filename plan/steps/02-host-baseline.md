@@ -43,23 +43,16 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 ## Step 2 — NVIDIA Driver Installation
 
 ```bash
-# Blacklist nouveau first
-cat <<EOF | sudo tee /etc/modprobe.d/blacklist-nouveau.conf
-blacklist nouveau
-options nouveau modeset=0
-EOF
-sudo update-initramfs -u
-
-# Add NVIDIA package repository
-wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
-sudo dpkg -i cuda-keyring_1.1-1_all.deb
-sudo apt update
-
-# Install driver (560 is current production for A5500)
-sudo apt install -y nvidia-driver-560 nvidia-utils-560
-
-sudo reboot
+# From a checkout of the repository. Blacklists nouveau, adds the NVIDIA package
+# repository, installs the driver (595; DRIVER_VERSION=<n> overrides, 580
+# minimum) and offers to reboot.
+bash configs/drivers/install-nvidia.sh
 ```
+
+Do not `apt install nvidia-driver-<n>` by hand: that package has the proprietary
+kernel modules, replaces an installed `-open` driver, and does not work with
+Blackwell and newer GPUs. The script keeps the installed flavour and picks open
+where the GPUs need it (`DRIVER_FLAVOUR=open|proprietary` overrides).
 
 After reboot:
 
@@ -68,7 +61,7 @@ After reboot:
 nvidia-smi
 
 # Expected output includes:
-# Driver Version: 560.x.x
+# Driver Version: 595.x.x
 # CUDA Version: 12.x
 # 4x NVIDIA RTX A5500 listed
 

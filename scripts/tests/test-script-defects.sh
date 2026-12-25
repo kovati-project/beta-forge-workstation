@@ -18,6 +18,8 @@
 #   update-system.sh      driver: keeps the open / proprietary kernel module
 #                         flavour, --open / --proprietary / --dry-run, refuses
 #                         proprietary on a Blackwell GPU
+#   deploy-phase02.sh,    the same flavour rules (scripts/lib/nvidia-driver.sh),
+#   install-nvidia.sh     under set -e; a refusal changes nothing
 #   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
 #
@@ -884,6 +886,113 @@ check "latest --open, branch unknown: asks for a version"    err_has 'give it: d
 check "latest --open, branch unknown: touches nothing"       refused
 run_in "$REPO" 'yes\n' update-system.sh driver latest "$BLACKWELL" "$HAS_CLOSED"
 check "latest, nothing newer, closed on Blackwell: says so"  out_has 'run driver latest --open'
+
+# ══ deploy-phase02.sh / install-nvidia.sh: module flavour ═════════════════════
+echo "deploy-phase02.sh / install-nvidia.sh: module flavour"
+mkdir -p "$REPO/configs/drivers" "$WORK/lonely/configs/drivers" "$WORK/tmp"
+# Copies: no root check (CI may differ), and a nouveau blacklist that already
+# exists, so nothing depends on the host's /etc.
+# shellcheck disable=SC2016  # the pattern is the script's literal text
+sed 's#\[\[ \$EUID -ne 0 \]\]#true#' "$REAL_ROOT/scripts/deploy-phase02.sh" > "$REPO/scripts/deploy-phase02.sh"
+: > "$WORK/blacklist-nouveau.conf"
+sed "s#/etc/modprobe.d/blacklist-nouveau.conf#$WORK/blacklist-nouveau.conf#" \
+    "$REAL_ROOT/configs/drivers/install-nvidia.sh" > "$REPO/configs/drivers/install-nvidia.sh"
+cp "$REPO/configs/drivers/install-nvidia.sh" "$WORK/lonely/configs/drivers/"
+
+DSTUB="$WORK/drv-bin"
+mkdir -p "$DSTUB"
+# Unlike the one above, exits 1 when a pattern matches nothing, as the real
+# dpkg-query does: a `set -e` caller must survive that. Prints the name only when
+# the format asks for it.
+cat > "$DSTUB/dpkg-query" <<'DPKGEOF'
+#!/usr/bin/env bash
+pats=() names=0 rc=0
+for a in "$@"; do
+    case "$a" in *'{Package}'*) names=1 ;; esac
+    case "$a" in -*) ;; *) pats+=("$a") ;; esac
+done
+list=$(printf '%s\n' "${STUB_DPKG:-}" | tr ';' '\n')
+for p in "${pats[@]}"; do
+    found=0
+    while read -r st name; do
+        # shellcheck disable=SC2053  # $p is a glob, as for dpkg-query
+        [[ -n "$name" && "$name" == $p ]] || continue
+        found=1
+        if [ "$names" = 1 ]; then printf '%s  %s\n' "$st" "$name"; else printf '%s ' "$st"; fi
+    done <<< "$list"
+    [ "$found" = 1 ] || rc=1
+done
+exit $rc
+DPKGEOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$DSTUB/dpkg"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$DSTUB/wget"
+printf '#!/usr/bin/env bash\necho v22.0.0\n' > "$DSTUB/node"
+printf '#!/usr/bin/env bash\necho 10.0.0\n' > "$DSTUB/npm"
+printf '#!/usr/bin/env bash\necho adapress\n' > "$DSTUB/hostname"
+chmod +x "$DSTUB"/*
+DPATH="PATH=$DSTUB:$STUB:$PATH"
+
+phase02() { run_in "$REPO" '' deploy-phase02.sh "$DPATH" "$@"; }
+nvinstall() { run_in "$REPO" 'n\n' ../configs/drivers/install-nvidia.sh "$DPATH" TMPDIR="$WORK/tmp" "$@"; }
+p2_installs() { grep -Eq "^sudo apt-get install -y -q $1 $2\$" "$STUB_DOCKER_LOG"; }
+nv_installs() { grep -Eq "^sudo apt-get install -y $1 $2\$" "$STUB_DOCKER_LOG"; }
+no_driver_install() { ! grep -Eq '^sudo apt(-get)? install .*nvidia' "$STUB_DOCKER_LOG"; }
+# refused: non-zero, and no sudo call beyond the access probe
+host_unchanged() { [ "$RC" != 0 ] && ! grep -qv '^sudo -n true$' < <(grep '^sudo' "$STUB_DOCKER_LOG"); }
+
+for script in phase02 nvinstall; do
+    if [ "$script" = phase02 ]; then installs_pkg=p2_installs; else installs_pkg=nv_installs; fi
+
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-580-open"
+    check "$script: an open driver stays open"                 "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    check "$script: ...and says what is installed"             out_has 'Installed driver flavour: open \(installed: nvidia-driver-580-open\)'
+    check "$script: exits 0"                                   rc_is 0
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-580"
+    check "$script: a proprietary driver stays proprietary"    "$installs_pkg" nvidia-driver-595 nvidia-utils-595
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-headless-no-dkms-580-server-open"
+    check "$script: -server-open keeps both (utils: -server)"  "$installs_pkg" nvidia-driver-595-server-open nvidia-utils-595-server
+    "$script" "$OLDER" "STUB_DPKG=ii  linux-modules-nvidia-580-open-generic"
+    check "$script: only open linux-modules: stays open"       "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    "$script" "$OLDER" "$PROC_OPEN"
+    check "$script: no packages: the loaded open module counts" "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    "$script" "$OLDER"
+    check "$script: fresh host: proprietary"                   "$installs_pkg" nvidia-driver-595 nvidia-utils-595
+    check "$script: fresh host: exits 0 (nothing matches dpkg-query)" rc_is 0
+    "$script" "$BLACKWELL"
+    check "$script: fresh Blackwell host: open"                "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    "$script" "$BLACKWELL" "STUB_DPKG=ii  nvidia-driver-580-open" DRIVER_VERSION=610
+    check "$script: DRIVER_VERSION keeps the flavour"          "$installs_pkg" nvidia-driver-610-open nvidia-utils-610
+
+    "$script" "$BLACKWELL" "STUB_DPKG=ii  nvidia-driver-580"
+    check "$script: proprietary on Blackwell is refused, host unchanged" host_unchanged
+    check "$script: ...says how to get the open driver"        err_has 'Re-run with DRIVER_FLAVOUR=open'
+    "$script" "$BLACKWELL" DRIVER_FLAVOUR=proprietary
+    check "$script: asking for proprietary on Blackwell is refused too" host_unchanged
+    "$script" "$BLACKWELL" "STUB_DPKG=ii  nvidia-driver-580" DRIVER_FLAVOUR=open
+    check "$script: DRIVER_FLAVOUR=open switches"              "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    check "$script: ...with a warning"                         out_has 'SWITCHING kernel modules from proprietary to open'
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-580;ii  nvidia-driver-590-open"
+    check "$script: both flavours installed: refused, host unchanged" host_unchanged
+    check "$script: ...asks for DRIVER_FLAVOUR"                err_has 'pass DRIVER_FLAVOUR=open or DRIVER_FLAVOUR=proprietary'
+    "$script" "$OLDER" DRIVER_FLAVOUR=Open
+    check "$script: a bad DRIVER_FLAVOUR is refused"           host_unchanged
+    check "$script: ...and named"                              err_has "DRIVER_FLAVOUR must be open or proprietary \(got 'Open'\)"
+    "$script" "$OLDER" DRIVER_VERSION=595-open
+    check "$script: a suffixed DRIVER_VERSION is still refused" host_unchanged
+done
+
+nvinstall "$OLDER" "STUB_DPKG=ii  nvidia-driver-595-open"
+check "nvinstall: the open driver already there: nothing installed" bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo apt(-get)? install" "$STUB_DOCKER_LOG"'
+check "nvinstall: ...and says so"                             out_has 'nvidia-driver-595-open already installed'
+nvinstall "$OLDER" "STUB_DPKG=hi  nvidia-driver-595"
+check "nvinstall: a held, installed driver is skipped"        no_driver_install
+nvinstall "$OLDER" "STUB_DPKG=rc  nvidia-driver-595;ii  nvidia-driver-595-open" DRIVER_FLAVOUR=proprietary
+check "nvinstall: a removed (rc) package is not 'installed'"  nv_installs nvidia-driver-595 nvidia-utils-595
+nvinstall "$OLDER" "STUB_DPKG=iF  nvidia-driver-595-open"
+check "nvinstall: a half-configured driver is installed again" nv_installs nvidia-driver-595-open nvidia-utils-595
+run_in "$REPO" 'n\n' ../../lonely/configs/drivers/install-nvidia.sh "$DPATH" "$OLDER"
+check "nvinstall: without scripts/lib: stops, host unchanged" host_unchanged
+check "nvinstall: ...and says why"                            err_has 'run this script from a checkout'
 
 # ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
 echo "setup-minio-buckets.sh / sync-checkpoints.sh"

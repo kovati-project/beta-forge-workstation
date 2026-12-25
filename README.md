@@ -197,6 +197,8 @@ The installed kernel module flavour (open or proprietary) is kept; `--open` or `
 
 This stops GPU services, upgrades the driver, and reboots. It aborts before installing anything if the GPU services cannot be confirmed stopped (a refused or failed `/stop`, a failed `compose down`, or a process still on a GPU); add `--force` to install anyway. If the loadout manager enforces auth, set `LOADOUT_API_KEY` (environment or `docker/.env`). After reboot: `bash scripts/start-all.sh`.
 
+The install scripts, `scripts/deploy-phase02.sh` and `configs/drivers/install-nvidia.sh`, follow the same flavour rules when they are run again on a host that has a driver; `DRIVER_FLAVOUR=open` or `proprietary` takes the place of the options. They do not keep the installed branch: they install `DRIVER_VERSION` (default 595), so set it on a host with a newer driver. `install-nvidia.sh` has to be run from a checkout of the repository, because it uses `scripts/lib/nvidia-driver.sh`.
+
 ### Check for available updates
 
 ```bash
