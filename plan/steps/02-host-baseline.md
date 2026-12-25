@@ -206,7 +206,7 @@ Leave Docker's data root at its default. `deploy-phase02.sh` does not move it, a
 ## Validation Checklist
 
 - [ ] `nvidia-smi` shows all 4x RTX A5500, driver 580+
-- [ ] `nvidia-smi nvlink --status -i [0-3]` shows 4 active links per GPU
+- [ ] `nvidia-smi nvlink --status -i [0-3]` shows 4 active links per GPU (`bash scripts/check-nvlink.sh` checks all four and exits 0)
 - [ ] `nvidia-smi topo -m` shows NV4 on GPU0↔GPU3 and GPU1↔GPU2
 - [ ] `validate-nvlink.py` passes — all NVLink pairs >35 GB/s
 - [ ] `docker run --gpus all nvidia/cuda:... nvidia-smi` works

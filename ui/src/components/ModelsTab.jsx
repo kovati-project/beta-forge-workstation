@@ -114,11 +114,11 @@ function useVllmDownload(onDone) {
 
   // Asks until the first answer (a download may have been started before this
   // page was opened), then only while one is active.
-  usePoll(async ({ active }) => {
+  usePoll(async ({ active, signal }) => {
     const before = statusRef.current;
     if (before && !ACTIVE_DL.has(before.status)) return;
     const writes = writesRef.current;
-    const s = await getVllmDownloadStatus();
+    const s = await getVllmDownloadStatus({ signal });
     if (!active() || writes !== writesRef.current) return;
     // A failed poll (null) keeps the last status and says it is old: the next one tries again.
     if (!s) {

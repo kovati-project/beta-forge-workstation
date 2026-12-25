@@ -376,7 +376,8 @@ Neither is probed during a loadout switch, a secret rotation or other maintenanc
 
 **Diagnosis:**
 ```bash
-# Check NVLink status
+# Check NVLink status: active links on every GPU (exit 0 when all 4 of each are up)
+bash scripts/check-nvlink.sh
 nvidia-smi nvlink --status -i 0
 
 # Check for link errors

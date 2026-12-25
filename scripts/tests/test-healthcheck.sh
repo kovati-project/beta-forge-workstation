@@ -382,6 +382,10 @@ for a in n8n "Open WebUI" Dify; do check "unexpected answer: $a is unknown, not 
 check "unexpected answer: the API is unknown, not fine" said "API: cannot tell whether it needs a key (HTTP 500"
 check "unexpected answer: not reported as open" bash -c '! grep -q "Open to anyone" "$0"' "$WORK/out"
 
+# the schedule file cannot be read: the route answers, so no key was asked for
+hc_apps STUB_SCHEDULE_CODE=503
+check "open API with an unreadable schedule: still named as open" said "API: answers without a key"
+
 hc_apps STUB_DOWN_PORTS="5678 3000 5001 8800"
 for a in n8n "Open WebUI" Dify "Loadout Manager API"; do
     check "unreachable: $a is unknown, not fine" said "$a: cannot tell .*HTTP 000"

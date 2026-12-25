@@ -1,4 +1,5 @@
 import { useApp } from '../context/useApp';
+import { Unavailable } from './Unavailable';
 import { switchPhaseText } from '../utils/switchPhase';
 import './SwitchingBanner.css';
 
@@ -20,6 +21,10 @@ export function SwitchingBanner() {
             {state.switchTarget ? `SWITCHING TO ${state.switchTarget.name}` : 'SWITCHING LOADOUT'}
           </span>
         </div>
+
+        {state.statusError && (
+          <Unavailable what="switch progress" reason={`${state.statusError}. This is the last status received.`} />
+        )}
 
         <div className="switching-progress">
           <div className="switching-progress-bar">

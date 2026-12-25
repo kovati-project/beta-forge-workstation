@@ -56,6 +56,11 @@ export function OperationsPanel() {
   const logRequested = useRef(0);
   const logShown = useRef(0);
   const logAlerter = useRef(0);
+  const logPicked = useRef(0);
+  // What a pick said while a Refresh was still running: {refresh, reason}.
+  const logSaid = useRef(null);
+  const tabRef = useRef(tab);
+  useEffect(() => { tabRef.current = tab; }, [tab]);
   const takeLogAnswer = useCallback((request, service) => {
     if (logServiceRef.current !== service || request < logShown.current) return false;
     logShown.current = request;
@@ -94,7 +99,7 @@ export function OperationsPanel() {
       setLogsReason(reasonOf(lg));
     }
     setLoading(false);
-    return request;
+    return { request, logsReason: reasonOf(lg) };
   }, [takeLogAnswer]);
 
   useEffect(() => {
@@ -104,11 +109,15 @@ export function OperationsPanel() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      const request = await loadAll(tab === 'logs');
+      const loaded = await loadAll(tab === 'logs');
+      if (!mounted.current) return;
       // Another service picked meanwhile: the reason shown is not this Refresh's,
       // and that pick delivers its own.
-      const overtaken = tab === 'logs' && logAlerter.current !== request;
-      if (mounted.current && !overtaken) failed.deliver(tab);
+      const overtaken = tab === 'logs' && logAlerter.current !== loaded.request;
+      // A pick pending at the click has already said this: not twice.
+      const said = logSaid.current?.refresh === loaded.request
+        && logSaid.current.reason === loaded.logsReason;
+      if (!overtaken && !said) failed.deliver(tab);
     } finally {
       if (mounted.current) setRefreshing(false);
     }
@@ -213,16 +222,25 @@ export function OperationsPanel() {
     failed.forget();
     const request = ++logRequested.current;
     logAlerter.current = request;
+    logPicked.current = request;
     const answer = await settle(operationsAPI.getLogs(service));
     // A slower answer for a service picked earlier must not replace this one.
     if (!mounted.current || logServiceRef.current !== service) return;
-    if (takeLogAnswer(request, service)) {
+    const taken = takeLogAnswer(request, service);
+    if (taken) {
       setLogs(answer.value?.logs || []);
       setLogsReason(reasonOf(answer));
     }
     // Also when a Refresh from another tab has answered already: it alerts no
-    // logs. One clicked on the Logs tab while this was pending delivers instead.
-    if (logAlerter.current === request) failed.deliver('logs');
+    // logs.
+    if (logAlerter.current === request) {
+      failed.deliver('logs');
+    } else if (taken && logPicked.current === request && tabRef.current === 'logs') {
+      // A Refresh clicked on the Logs tab is still running. Say it now: by the
+      // time that one answers the user may have left, and would never be told.
+      logSaid.current = { refresh: logAlerter.current, reason: reasonOf(answer) };
+      failed.deliver('logs');
+    }
   };
 
   const renderHealth = () => (
