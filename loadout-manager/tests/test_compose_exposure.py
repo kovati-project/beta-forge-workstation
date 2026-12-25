@@ -115,6 +115,9 @@ ALL_INTERFACES = {
        for n, ports in _published("compose.inference.yml").items() if ports},
     # protects itself (SELF_PROTECTED above)
     ("compose.loadout.yml", "loadout-manager"): {"8800"},
+    # protects itself: every route but /health needs OVERSEER_API_TOKEN, and it refuses
+    # to start without one; clients on the LAN use it (scripts/overseer.py, setup-ufw.sh)
+    ("compose.codegen.yml", "openhands-overseer"): {"3004"},
     # still on all interfaces, not yet moved behind Caddy (#213, #68); bind them to
     # loopback and take them out of this list when they are
     ("compose.agentic.yml", "n8n"): {"5678"},

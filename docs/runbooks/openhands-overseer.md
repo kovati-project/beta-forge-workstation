@@ -49,14 +49,27 @@ stops it.
 
 ## Setup
 
-1. **`docker/.env` on the host:**
+1. **Token in `docker/.env` on the host:**
    ```bash
-   OVERSEER_API_TOKEN=<output of: openssl rand -hex 32>
-   OVERSEER_SUPERVISOR=external
+   bash scripts/init-secrets.sh --ensure-overseer-token
    ```
-2. **Start it:** `bash scripts/deploy-phase11.sh`. It builds the image, starts
-   the container and runs the doctor (`python -m overseer doctor`), which
-   checks that OpenHands is reachable.
+   It adds `OVERSEER_API_TOKEN` (64 hex characters) if it is missing or empty,
+   leaves an existing one alone and never prints it. The overseer is opt-in: a
+   full `init-secrets.sh` run does not create the token, and keeps one you
+   already have. `OVERSEER_SUPERVISOR` defaults to `external`. To read the
+   token for a client: `grep '^OVERSEER_API_TOKEN=' docker/.env | cut -d= -f2-`.
+2. **Start it:** `bash scripts/deploy-phase11.sh` (from any directory). It
+   builds the image, starts the container, waits for its Docker healthcheck,
+   checks `http://localhost:3004/health` and runs the doctor
+   (`python -m overseer doctor`), which checks that OpenHands is reachable. If
+   any of those fails, the phase fails. Without a token it skips the overseer
+   and says so, as it does for `OVERSEER_SUPERVISOR=bedrock` without
+   `BEDROCK_AWS_*`.
+3. **Check it:** `bash scripts/healthcheck.sh` and
+   `bash scripts/validate-phase11.sh` include the overseer when the token is
+   set: a stopped or unhealthy overseer is a failure, and an overseer that
+   cannot reach OpenHands is a warning. Without a token it is reported as not
+   running (opt-in), not as a failure.
 
 ## Using it
 
