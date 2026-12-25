@@ -28,6 +28,7 @@ BASE="$(dirname "$SCRIPT_DIR")/docker"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 export REPO_ROOT
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/env-file.sh"           # env_file_value: docker/.env values
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
@@ -102,9 +103,9 @@ n8n_retire_env_key "$REPO_ROOT/docker/.env"
 # ── Pre-flight: ghcr.io login for auth-gated images (e.g. kohya-ss) ─────────
 # Only the optional kohya image needs it. A failed login (expired PAT, ghcr down,
 # DNS not up yet at boot) is a warning, never a reason to start nothing (#405).
-if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
-    GHCR_TOKEN=$(grep "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" | cut -d= -f2-)
-    GHCR_USER=$(grep "^GHCR_USER=" "$REPO_ROOT/docker/.env" | cut -d= -f2-)
+if [[ -n "$(env_file_value "$REPO_ROOT/docker/.env" GHCR_TOKEN)" ]]; then
+    GHCR_TOKEN=$(env_file_value "$REPO_ROOT/docker/.env" GHCR_TOKEN)
+    GHCR_USER=$(env_file_value "$REPO_ROOT/docker/.env" GHCR_USER)
     if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USER" ]]; then
         log_step "Logging into ghcr.io as $GHCR_USER..."
         if ! echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin; then
@@ -256,7 +257,7 @@ fi
 loadout_load_api_key
 # how long to wait for a resumed loadout's switch (below): environment, else docker/.env
 # The whole value is taken (quotes and a trailing comment aside): "2m" is not 2.
-LOADOUT_SWITCH_WAIT="${LOADOUT_SWITCH_WAIT:-$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?LOADOUT_SWITCH_WAIT[[:space:]]*=//p' "$BASE/.env" 2>/dev/null | tail -n 1 | tr -d '\r"'"'" | sed 's/[[:space:]]#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//')}"
+LOADOUT_SWITCH_WAIT="${LOADOUT_SWITCH_WAIT:-$(env_file_value "$BASE/.env" LOADOUT_SWITCH_WAIT)}"
 GPU_NOTE=""
 STATE_READ=1
 loadout_read_state || STATE_READ=0

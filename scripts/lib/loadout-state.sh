@@ -24,6 +24,9 @@
 # The JSON is parsed with sed on purpose: no jq or python3 dependency. Both
 # /status (FastAPI) and state.json (json.dump) are flat enough for it.
 
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"   # env_file_value
+
 LOADOUT_API="${LOADOUT_API:-http://localhost:8800}"
 LOADOUT_STATE_FILE="${LOADOUT_STATE_FILE:-/data/loadout-manager/state.json}"
 
@@ -177,14 +180,8 @@ loadout_start_service() {
 # update.sh, update-system.sh (#394).
 loadout_load_api_key() {
     [[ -n "${LOADOUT_API_KEY:-}" ]] && return 0
-    local env_file="${REPO_ROOT:-.}/docker/.env" v
-    [[ -r "$env_file" ]] || return 0
-    v=$(grep -E '^LOADOUT_API_KEY=' "$env_file" | tail -n1 | cut -d= -f2-) || v=""
-    v="${v%$'\r'}"
-    case "$v" in
-        \"*\") v="${v#\"}"; v="${v%\"}" ;;
-        \'*\') v="${v#\'}"; v="${v%\'}" ;;
-    esac
+    local v
+    v=$(env_file_value "${REPO_ROOT:-.}/docker/.env" LOADOUT_API_KEY)
     [[ -n "$v" ]] && LOADOUT_API_KEY="$v"
     return 0
 }

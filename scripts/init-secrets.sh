@@ -95,6 +95,8 @@ ENV_FILE="docker/.env"
 # WORKSTATION_HOST: exported env, else docker/.env, else 10.10.10.2 (#51)
 # shellcheck source=lib/workstation-host.sh
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"   # env_file_value
 
 # ── Arguments ─────────────────────────────────────────────────────────────────
 FORCE=0
@@ -147,14 +149,7 @@ pg_init_unrendered() {
 }
 
 # Print the value of KEY from a dotenv-style file without executing it.
-read_env_value() {
-    local file="$1" key="$2" line
-    line=$(grep -E "^${key}=" "$file" | tail -n1) || true
-    line="${line#*=}"
-    line="${line%$'\r'}"
-    line="${line#\"}"; line="${line%\"}"
-    printf '%s' "$line"
-}
+read_env_value() { env_file_value "$@"; }
 
 render_postgres_init() {
     local mode="${INIT_SQL_MODE:-600}"
@@ -306,12 +301,14 @@ ensure_webhook_token() {
     fi
     local token
     token=$(openssl rand -hex 16)
-    if grep -qE "^${key}=" "$ENV_FILE"; then
+    local assigns
+    assigns=$(env_file_key_pattern "$key")
+    if grep -qE "$assigns" "$ENV_FILE"; then
         # Present but empty: fill it in. Write through the same inode (cat >), not
         # mv/sed -i: loadout-manager bind-mounts this single file.
         local tmp
         tmp=$(umask 077; mktemp)
-        sed -E "s|^${key}=.*\$|${key}=${token}|" "$ENV_FILE" > "$tmp"
+        sed -E "s|(${assigns}).*\$|\1${token}|" "$ENV_FILE" > "$tmp"
         cat "$tmp" > "$ENV_FILE"
         rm -f "$tmp"
     else
@@ -340,13 +337,14 @@ ensure_langfuse_salt() {
         log "LANGFUSE_SALT already set in $ENV_FILE"
         return 0
     fi
-    local salt content
+    local salt content assigns
     salt=$(openssl rand -hex 32) || return 1
     [[ -n "$salt" ]] || return 1
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
-    if grep -qE '^LANGFUSE_SALT=' "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|^LANGFUSE_SALT=.*\$|LANGFUSE_SALT=${salt}|"; printf x)"
+    assigns=$(env_file_key_pattern LANGFUSE_SALT)
+    if grep -qE "$assigns" "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${salt}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -369,15 +367,16 @@ ensure_mcp_token() {
         log "MCP_AUTH_TOKEN already set in $ENV_FILE"
         return 0
     fi
-    local token content
+    local token content assigns
     # `|| return 1`: callers run this under `||`, where set -e does not apply, and a
     # failed openssl must never write an empty token (or touch docker/.env at all).
     token=$(openssl rand -hex 32) || return 1
     [[ -n "$token" ]] || return 1
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
-    if grep -qE '^MCP_AUTH_TOKEN=' "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|^MCP_AUTH_TOKEN=.*\$|MCP_AUTH_TOKEN=${token}|"; printf x)"
+    assigns=$(env_file_key_pattern MCP_AUTH_TOKEN)
+    if grep -qE "$assigns" "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${token}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -398,15 +397,16 @@ ensure_hex_keys() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    local name value content
+    local name value content assigns
     for name in "$@"; do
         [[ -z "$(read_env_value "$ENV_FILE" "$name")" ]] || continue
         value=$(openssl rand -hex "${HEX_KEY_BYTES:-32}") || return 1
         [[ -n "$value" ]] || return 1
         content="$(cat "$ENV_FILE"; printf x)"
         content="${content%x}"
-        if grep -qE "^${name}=" "$ENV_FILE"; then
-            content="$(printf '%s' "$content" | sed -E "s|^${name}=.*\$|${name}=${value}|"; printf x)"
+        assigns=$(env_file_key_pattern "$name")
+        if grep -qE "$assigns" "$ENV_FILE"; then
+            content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${value}|"; printf x)"
             content="${content%x}"
         else
             [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -473,13 +473,14 @@ ensure_jupyter_token() {
         [[ "$current" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
         return 0
     fi
-    local token content
+    local token content assigns
     token=$(openssl rand -hex 16) || return 1
     [[ -n "$token" ]] || return 1
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
-    if grep -qE '^JUPYTER_TOKEN=' "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|^JUPYTER_TOKEN=.*\$|JUPYTER_TOKEN=${token}|"; printf x)"
+    assigns=$(env_file_key_pattern JUPYTER_TOKEN)
+    if grep -qE "$assigns" "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${token}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
@@ -506,13 +507,14 @@ ensure_webui_admin() {
         log "WEBUI_ADMIN_PASSWORD already set in $ENV_FILE"
         return 0
     fi
-    local pw content email
+    local pw content email assigns
     pw=$(openssl rand -hex 16) || return 1
     [[ -n "$pw" ]] || return 1
     content="$(cat "$ENV_FILE"; printf x)"
     content="${content%x}"
-    if grep -qE '^WEBUI_ADMIN_PASSWORD=' "$ENV_FILE"; then
-        content="$(printf '%s' "$content" | sed -E "s|^WEBUI_ADMIN_PASSWORD=.*\$|WEBUI_ADMIN_PASSWORD=${pw}|"; printf x)"
+    assigns=$(env_file_key_pattern WEBUI_ADMIN_PASSWORD)
+    if grep -qE "$assigns" "$ENV_FILE"; then
+        content="$(printf '%s' "$content" | sed -E "s|(${assigns}).*\$|\1${pw}|"; printf x)"
         content="${content%x}"
     else
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
