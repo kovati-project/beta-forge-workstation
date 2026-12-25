@@ -141,6 +141,7 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/operations/restart-service  force-recreates a service, i.e. stop + start (#216)
 #   /api/training/start|stop|export          GPU work (#302)
 #   /api/models/vllm/activate|download       repoint a vLLM slot, pull large models (#302)
+#   /api/models/vllm/incomplete              delete a partial download (#398)
 #   /schedule                add or delete a scheduled loadout switch (#302)
 #   /api/operations/alert-routing  rewrites Alertmanager's routing and reloads it (#328)
 #   /api/alerts/channels/test      sends a notification through every channel (#328)
@@ -159,7 +160,7 @@ ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback"
                         "/api/operations/alert-routing", "/api/alerts/channels/test",
                         "/api/backup/config", "/api/network", "/api/models/load-lora",
                         "/api/operations/system-update", "/api/models/local/register",
-                        "/api/mcp")
+                        "/api/mcp", "/api/models/vllm/incomplete")
 _SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.

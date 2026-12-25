@@ -195,7 +195,10 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
     # Activity feed: state changes only, not Alertmanager's periodic repeats.
     if rec["status"] != previous:
         if rec["status"] == "firing":
-            log_event("alert", f"{name} firing ({rec['severity']}): {rec['description']}")
+            # Name and severity only: /api/activity needs no credentials (the
+            # dashboard polls it) and alert text can name hosts and addresses.
+            # The text is in /api/alerts/history (#409).
+            log_event("alert", f"{name} firing ({rec['severity']})")
         else:
             log_event("alert", f"{name} resolved after {rec['duration']}s")
 

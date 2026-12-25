@@ -200,7 +200,7 @@ def _profile_compose_env(profile_name: str, profile: Dict) -> Optional[Dict[str,
     if not overrides:
         return None
     logger.info(f"Profile '{profile_name}' compose environment: {overrides}")
-    return {**os.environ, **overrides}
+    return {**(secrets_api.compose_env() or os.environ), **overrides}
 
 
 def active_profile_compose_env() -> Optional[Dict[str, str]]:
@@ -919,7 +919,9 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
 
 async def _run_blocking(*args, **kwargs):
     """subprocess.run in a worker thread. docker compose calls take up to
-    minutes; on the event loop they would stall /status, /health and /ws."""
+    minutes; on the event loop they would stall /status, /health and /ws.
+    Only for `docker compose`: its env= is filled in by secrets_api.compose_env."""
+    kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
     return await asyncio.to_thread(subprocess.run, *args, **kwargs)
 
 
@@ -1581,8 +1583,8 @@ def get_assistant_config():
 def put_assistant_config(body: Dict):
     """Edit the active config. Plain defs: the URL target check resolves names."""
     cfg = _config_errors(lambda: assistant_api.save_config(body, sorted(_loadout_catalog())))
-    log_event("loadout", f"assistant config '{cfg['name']}' set to "
-                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    # no backend URL here or below: /api/activity needs no credentials (#409)
+    log_event("loadout", f"assistant config '{cfg['name']}' set to {cfg['provider']}")
     return _assistant_state(cfg)
 
 
@@ -1608,8 +1610,7 @@ def create_assistant_config(body: Dict):
 def update_assistant_config(name: str, body: Dict):
     cfg = _config_errors(lambda: assistant_api.save_config(
         body, sorted(_loadout_catalog()), name=name))
-    log_event("loadout", f"assistant config '{name}' set to "
-                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    log_event("loadout", f"assistant config '{name}' set to {cfg['provider']}")
     return _assistant_state(assistant_api.load_config())
 
 
@@ -1625,8 +1626,7 @@ def activate_assistant_config(name: str):
     """Make a saved config the one the assistant uses. Any pending proposal is
     kept: confirming re-checks self-protection against the config active then."""
     cfg = _config_errors(lambda: assistant_api.activate_config(name))
-    log_event("loadout", f"assistant config '{name}' activated "
-                         f"({cfg['provider']} {assistant_api.describe_endpoint(cfg)})")
+    log_event("loadout", f"assistant config '{name}' activated ({cfg['provider']})")
     return _assistant_state(cfg)
 
 
@@ -2008,6 +2008,9 @@ async def add_schedule(entry: Dict):
                 isinstance(d, bool) or not isinstance(d, int) or d < 0 or d > 6
                 for d in days):
             raise HTTPException(400, "days must be a list of ints 0-6 (Mon=0)")
+        # The scheduler reads an empty list as "no restriction": it fired daily.
+        if not days:
+            raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
 
     new = {

@@ -107,11 +107,13 @@ services:
       - AUTHENTIK_ADMIN_GROUP=${AUTHENTIK_ADMIN_GROUP:-authentik Admins}
       # api/traces.py. In-network address (container name, internal port), NOT
       # ${LANGFUSE_URL}: in docker/.env that is the browser-facing URL (NEXTAUTH_URL).
+      # Not named LANGFUSE_URL either: every `docker compose` the manager runs
+      # inherits this environment, and it would outrank docker/.env for Langfuse (#408).
       # Keys: Langfuse UI -> project settings -> API keys (see docker/.env.example).
       # The API re-reads the keys from docker/.env on each request, so saving them
       # on the Settings page needs no recreate. Unset keys make GET /api/traces
       # answer {"available": false, "reason": ...}.
-      - LANGFUSE_URL=http://langfuse:3000
+      - LOADOUT_LANGFUSE_URL=http://langfuse:3000
       - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
       - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000

@@ -37,7 +37,7 @@ describe('Step 3: secrets', () => {
     atStep(2, { profile: 'dual-stack' });
     const { container } = await renderPage('/setup', { overrides: incomplete });
     expect(pageText(container)).toMatch(/Next: Network/);
-    expect(sessionStorage.getItem('setup_data')).not.toMatch(/secrets/);
+    expect(sessionStorage.getItem('setup_data')).not.toMatch(/"secrets"|mock-generated-secret/);
   });
 
   it('a tab that stored them before is cleaned on load', async () => {
@@ -138,6 +138,7 @@ describe('Step 7: Complete', () => {
     expect(container.querySelector('a[href*="localhost"]')).toBeNull();
     // the chosen profile can be started from here
     await click(api, within(container).getByRole('button', { name: 'Start dual-stack' }));
+    await confirmIfAsked(api);   // another loadout is active (#399)
     expect(api.callsTo('/activate/dual-stack', 'POST')).toHaveLength(1);
   });
 

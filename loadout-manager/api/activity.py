@@ -25,6 +25,7 @@ and recording activity must never fail the action being recorded.
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -103,6 +104,23 @@ def _append(path: Path, event: Dict) -> None:
             os.close(fd)
 
 
+# Events recorded before #409 carry alert text or a backend URL, which the open
+# feed must not repeat; the file outlives the upgrade. (type, pattern, kept)
+_BEFORE_409 = (
+    ("alert", re.compile(r"(.+? firing \([^()]*\)): .*", re.S), r"\1"),
+    ("loadout", re.compile(r"(assistant config '.*' set to [^ ]+) .*", re.S), r"\1"),
+    ("loadout", re.compile(r"(assistant config '.*' activated \([^ )]+) .*\)", re.S), r"\1)"),
+)
+
+
+def _trimmed(event_type: str, detail: str) -> str:
+    for kind, pattern, kept in _BEFORE_409:
+        match = pattern.fullmatch(detail) if kind == event_type else None
+        if match:
+            return match.expand(kept)
+    return detail
+
+
 def _read_events(path: Path) -> List[Dict]:
     """Events in ``path``, oldest first; unreadable lines are skipped."""
     try:
@@ -117,7 +135,8 @@ def _read_events(path: Path) -> List[Dict]:
             continue
         if (isinstance(event, dict) and isinstance(event.get("ts"), (int, float))
                 and isinstance(event.get("type"), str) and isinstance(event.get("detail"), str)):
-            events.append({"ts": event["ts"], "type": event["type"], "detail": event["detail"]})
+            events.append({"ts": event["ts"], "type": event["type"],
+                           "detail": _trimmed(event["type"], event["detail"])})
     return events
 
 

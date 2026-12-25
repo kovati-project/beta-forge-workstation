@@ -398,6 +398,8 @@ export const vllmLocal = () => ({
     { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: '/data/checkpoints/huihui' },
   ],
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
+  incomplete: [],
+  incomplete_downloads: [],
 });
 
 export const localModels = () => ({

@@ -272,6 +272,7 @@ webui.ai.local {
 # /e/, /triggers and /mcp (plugin endpoints, webhook triggers, Dify's MCP server) are called
 # by external systems with neither a session nor a Bearer key; they skip forward auth on the
 # same plain-path condition and the secret in their URL is checked by Dify (see the block).
+# So do /files URLs that Dify signed (`sign=` in the query; Dify checks the signature).
 #
 # forward_auth is inside each handle, not above them: a site-level one runs before any
 # handle (directive order) and would gate the exempt route too.
@@ -317,6 +318,20 @@ dify.ai.local {
 
 	@dify_hooks expression `{http.request.orig_uri}.matches(r"^/(triggers|mcp)(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)*/?([?].*)?$")`
 	handle @dify_hooks {
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy dify-api:5001
+	}
+
+	# Dify's signed file URLs (#404): image and file previews, tool files and plugin
+	# uploads that dify-api hands out with timestamp, nonce and `sign=` in the query and
+	# checks itself (HMAC with SECRET_KEY, expiring). Service-API clients fetch them with
+	# no session, so they skip forward auth when the query carries a non-empty sign
+	# parameter, on the same plain-path check. A /files request without one (a browser
+	# navigating there, a guessed path) stays behind forward auth.
+	@dify_files expression `{http.request.orig_uri}.matches(r"^/files(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)+/?[?](.*&)?sign=[^&]+(&.*)?$")`
+	handle @dify_files {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email

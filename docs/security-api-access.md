@@ -41,6 +41,10 @@ Everything is protected except:
 * `POST /api/keys/bootstrap` (guards itself, see below)
 * `OPTIONS` (CORS preflight)
 
+`/api/activity` is open because the dashboard polls it without credentials, so
+its events carry no alert text (name and severity only; the rest is in
+`/api/alerts/history`) and no assistant backend URL (#409).
+
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
 (the Prometheus-backed Monitor graphs), `/schedule`, `/docs`,
@@ -94,6 +98,7 @@ These need the admin role on top of authentication: `/api/admin/*`,
   `POST /api/operations/restart-service` (force-recreates a service),
 * (#302) `POST /api/training/start|stop|export`,
   `POST /api/models/vllm/activate|download` (and `.../download/cancel`, #361),
+  `DELETE /api/models/vllm/incomplete/{name}` (deletes a partial download, #398),
   `POST /schedule` and
   `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
   large models and changing scheduled loadout switches,
