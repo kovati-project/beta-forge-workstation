@@ -101,7 +101,7 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
 
       <div className="step-actions">
         <button className="btn-primary" onClick={() => onComplete()}>
-          Next: Profile →
+          Next: Loadout →
         </button>
       </div>
     </div>

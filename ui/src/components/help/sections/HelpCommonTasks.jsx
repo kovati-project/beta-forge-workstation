@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from '../../../utils/productName';
 export function HelpCommonTasks({ onNavigate }) {
   const tasks = [
     {
@@ -19,13 +20,13 @@ export function HelpCommonTasks({ onNavigate }) {
       tags: [{ label: '/#/training', color: 'purple' }],
     },
     {
-      title: 'Connect an AI client to Kovati',
+      title: `Connect an AI client to ${PRODUCT_NAME}`,
       desc: 'Copy the OpenAI-compatible endpoint URL and paste it into your client (e.g. Claude, Cursor, Open WebUI).',
       section: 'expose',
       tags: [{ label: '/#/expose', color: 'green' }],
     },
     {
-      title: 'Use Kovati as an MCP server',
+      title: `Use ${PRODUCT_NAME} as an MCP server`,
       desc: 'Start an MCP server and export its config to claude_desktop_config.json.',
       section: 'expose',
       tags: [{ label: '/#/expose', color: 'green' }],
@@ -93,7 +94,7 @@ export function HelpCommonTasks({ onNavigate }) {
       <div className="help-section-header">
         <h2 className="help-section-title">Common Tasks</h2>
         <p className="help-section-subtitle">
-          Quick links to the most common workflows on Kovati OS. Click a card to jump to the relevant documentation section.
+          Quick links to the most common workflows on {PRODUCT_NAME}. Click a card to jump to the relevant documentation section.
         </p>
       </div>
 
