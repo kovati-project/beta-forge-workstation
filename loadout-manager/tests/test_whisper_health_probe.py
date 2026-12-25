@@ -1,17 +1,18 @@
 """#246: whisper-stt must report degraded when transcription fails, not just
 container state, without loading a model or blocking the services list.
-httpx is swapped for a MockTransport; no network, no Docker."""
+httpx is swapped for a MockTransport in front of FakeWhisper, which behaves like
+the server's model manager; no network, no Docker. `routes` overrides it for a
+request that goes wrong on the way."""
 
 import asyncio
 
 import httpx
 import pytest
 
+from tests.fake_whisper import FakeWhisper
 from tests.test_service_gates_and_storage_delete import FakeContainer, svc  # noqa: F401
 
-LOADED = httpx.Response(200, json={"models": ["Systran/faster-whisper-large-v3"]})
-IDLE = httpx.Response(200, json={"models": []})
-OK = httpx.Response(200, json={"text": ""})
+CUDA = httpx.Response(500, text="CUDA error")
 
 
 @pytest.fixture
@@ -19,11 +20,18 @@ def probe(main_module, monkeypatch):
     from api import voice
     calls = []
     # path -> Response | Exception | callable(request) -> Response
-    routes = {"/api/ps": LOADED, "/v1/audio/transcriptions": OK}
+    routes = {}
+    clock = {"t": 1000.0}
+    server = FakeWhisper(clock)
+    # as a client left it: a loaded model, kept in use (no idle unload)
+    server.listed = server.loaded = True
+    server.ttl = float("inf")
     real = httpx.AsyncClient
 
     async def handler(request):
         calls.append(request)
+        if request.url.path not in routes:
+            return await server.answer(request)
         r = routes[request.url.path]
         if callable(r):
             r = r(request)
@@ -42,17 +50,25 @@ def probe(main_module, monkeypatch):
     monkeypatch.setitem(voice._probe_cache, "result", None)
     monkeypatch.setitem(voice._transcription, "result", None)
     monkeypatch.setitem(voice._inflight, "task", None)
+    for key in ("load", "memory"):
+        monkeypatch.setitem(voice._fault, key, None)
+    for key, value in (("task", None), ("checked", False), ("worked_at", None), ("dropped", False)):
+        monkeypatch.setitem(voice._probe, key, value)
     # whisper is only probed while the active loadout includes it (#250)
     monkeypatch.setitem(main_module.state, "active_profile", "inference-4gpu")
     monkeypatch.setitem(main_module.state, "switching", False)
-    clock = {"t": 1000.0}
     monkeypatch.setattr(voice, "_now", lambda: clock["t"])
 
     def posts():
         return [c for c in calls if c.method == "POST"]
 
-    return type("P", (), {"calls": calls, "routes": routes, "clock": clock,
-                          "voice": voice, "posts": staticmethod(posts)})
+    def idle():
+        """The idle unload: nothing listed."""
+        server.ttl = 300
+        server.unload()
+
+    return type("P", (), {"calls": calls, "routes": routes, "clock": clock, "server": server,
+                          "voice": voice, "posts": staticmethod(posts), "idle": staticmethod(idle)})
 
 
 def _whisper(svc, status="running"):
@@ -74,7 +90,7 @@ def test_loaded_model_that_transcribes_is_running(lm, svc, probe):
 
 
 def test_failing_transcription_is_degraded(lm, svc, probe):
-    probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="CUDA failed with error out of memory")
+    probe.server.infer = httpx.Response(500, text="CUDA failed with error out of memory")
     body = _whisper(svc)
     assert body["status"] == "degraded"
     assert "HTTP 500" in body["status_detail"] and "out of memory" not in body["status_detail"]
@@ -124,7 +140,7 @@ def test_young_container_is_not_degraded_while_it_loads(lm, svc, probe):
 
 
 def test_single_service_endpoint_reports_degraded_too(lm, svc, probe):
-    probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="boom")
+    probe.server.infer = httpx.Response(500, text="boom")
     svc.install(FakeContainer("whisper", "running"))
     body = svc.api.client.get("/api/services/whisper-stt").json()
     assert body["status"] == "degraded"
@@ -139,7 +155,7 @@ def test_other_services_are_never_probed(lm, svc, probe):
 # -- no model load -----------------------------------------------------------
 
 def test_probe_never_transcribes_when_no_model_is_loaded(lm, svc, probe):
-    probe.routes["/api/ps"] = IDLE
+    probe.idle()
     body = _whisper(svc)
     assert body["status"] == "running"
     assert probe.posts() == []          # a transcription would load the model
@@ -155,7 +171,7 @@ def test_probe_cannot_keep_the_model_resident(lm, svc, probe):
         _advance(probe, probe.voice.CHECK_TTL_SECONDS + 1)
         _whisper(svc)
     assert len(probe.posts()) == 1
-    probe.routes["/api/ps"] = IDLE       # model unloaded by faster-whisper-server
+    probe.idle()                         # model unloaded by faster-whisper-server
     _advance(probe, probe.voice.PROBE_TTL_SECONDS + 1)
     _whisper(svc)
     assert len(probe.posts()) == 1
@@ -164,13 +180,13 @@ def test_probe_cannot_keep_the_model_resident(lm, svc, probe):
 def test_loaded_model_is_reprobed_after_the_long_ttl(lm, svc, probe):
     _whisper(svc)
     _advance(probe, probe.voice.PROBE_TTL_SECONDS + 1)
-    probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="CUDA error")
+    probe.server.infer = CUDA
     assert _whisper(svc)["status"] == "degraded"
     assert len(probe.posts()) == 2
 
 
 def test_real_cuda_failure_marks_degraded_without_loading(lm, svc, probe):
-    probe.routes["/api/ps"] = IDLE
+    probe.idle()
     probe.voice.record_transcription(False, "RuntimeError: CUDA failed with error out of memory")
     body = _whisper(svc)
     assert body["status"] == "degraded" and "GPU or model fault" in body["status_detail"]
@@ -180,7 +196,7 @@ def test_real_cuda_failure_marks_degraded_without_loading(lm, svc, probe):
 def test_fault_verdict_expires_quickly_after_a_restart_fixes_it(lm, svc, probe):
     """Clients that bypass /voice/transcribe never clear a recorded fault, so it
     must age out on its own well before the 10 min success TTL."""
-    probe.routes["/api/ps"] = IDLE
+    probe.idle()
     probe.voice.record_transcription(False, "CUDA failed with error out of memory")
     assert _whisper(svc)["status"] == "degraded"
     assert probe.voice.PROBE_RETRY_SECONDS < probe.voice.PROBE_TTL_SECONDS
@@ -189,9 +205,9 @@ def test_fault_verdict_expires_quickly_after_a_restart_fixes_it(lm, svc, probe):
 
 
 def test_failed_probe_is_retried_after_the_short_ttl(lm, svc, probe):
-    probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="CUDA error")
+    probe.server.infer = CUDA
     assert _whisper(svc)["status"] == "degraded"
-    probe.routes["/v1/audio/transcriptions"] = OK            # restart fixed it
+    probe.server.infer = None                                # restart fixed it
     _advance(probe, probe.voice.PROBE_RETRY_SECONDS + 1)
     assert _whisper(svc)["status"] == "running"
     assert len(probe.posts()) == 2
@@ -205,7 +221,7 @@ def test_success_verdict_keeps_the_long_ttl(lm, svc, probe):
 
 
 def test_bad_audio_failure_does_not_mark_degraded(lm, svc, probe):
-    probe.routes["/api/ps"] = IDLE
+    probe.idle()
     probe.voice.record_transcription(False, "Invalid data found when processing input")
     assert _whisper(svc)["status"] == "running"
 
@@ -222,7 +238,7 @@ def test_transcribe_endpoint_feeds_the_probe(lm, svc, probe, monkeypatch):
     probe.routes["/v1/audio/transcriptions"] = httpx.Response(500, text="CUDA failed")
     r = svc.api.client.post("/api/voice/transcribe", files={"file": ("a.wav", b"RIFF", "audio/wav")})
     assert r.status_code == 502
-    probe.routes["/api/ps"] = IDLE
+    probe.idle()
     assert _whisper(svc)["status"] == "degraded"
 
 
@@ -237,9 +253,13 @@ def test_result_is_cached_then_rechecked(lm, svc, probe):
     assert len(probe.calls) == 3         # ps again, transcription still cached
 
 
-@pytest.mark.parametrize("path", ["/api/ps", "/v1/audio/transcriptions"])
-def test_timeouts_are_cached_too(lm, svc, probe, path):
-    probe.routes[path] = httpx.ReadTimeout("slow")
+@pytest.mark.parametrize("slow", ["/api/ps", "a load"])
+def test_timeouts_are_cached_too(lm, svc, probe, monkeypatch, slow):
+    if slow == "/api/ps":
+        probe.routes[slow] = httpx.ReadTimeout("slow")
+    else:   # a client's model still loading: the transcription waits behind it
+        probe.server.loaded, probe.server.load = False, "hang"
+        monkeypatch.setattr(probe.voice, "PROBE_TIMEOUT_SECONDS", 0.05)
     assert _whisper(svc)["status"] == "running"
     n = len(probe.calls)
     for _ in range(3):
@@ -275,7 +295,7 @@ def test_concurrent_polls_share_one_check(probe):
 
     async def ps(request):
         await gate.setdefault("e", asyncio.Event()).wait()
-        return IDLE
+        return httpx.Response(200, json={"models": []})
 
     probe.routes["/api/ps"] = ps
 
@@ -312,3 +332,55 @@ def test_whisper_outside_the_active_loadout_is_never_probed_or_degraded(lm, svc,
     body = _whisper(svc)
     assert body["status"] != "degraded" and body["status_detail"] is None
     assert probe.calls == []
+
+
+# -- listed is not loaded (#463) ---------------------------------------------
+
+def test_a_failed_load_stays_listed_and_reads_as_failed(lm, svc, probe):
+    probe.server.loaded, probe.server.load = False, "fail"
+    body = _whisper(svc)
+    assert probe.server.models() and body["status"] == "degraded"
+    assert "failed to load" in body["status_detail"]
+
+
+def test_polls_never_queue_a_second_transcription(lm, probe, monkeypatch):
+    """Every request waits behind the load and keeps a server thread, also after
+    the caller gave up: 40 of them and /api/ps stops answering."""
+    voice, server = probe.voice, probe.server
+    server.loaded, server.load = False, "hang"
+    monkeypatch.setattr(voice, "PROBE_TIMEOUT_SECONDS", 0.01)
+
+    async def go():
+        for _ in range(60):
+            _advance(probe, voice.PROBE_RETRY_SECONDS + 1)
+            assert (await voice.probe_whisper())[0] is None
+        sent = len(probe.posts())
+        server.finish_load()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        _advance(probe, voice.CHECK_TTL_SECONDS + 1)
+        return sent, await voice.probe_whisper()
+
+    sent, later = asyncio.run(go())
+    assert sent == 1 and server.peak == 1 and server.attempts == 1 and later[0] is True
+
+
+def test_giving_up_a_probe_does_not_break_who_waits_for_it(probe):
+    """new_server() cancels it; the services list may be waiting right then."""
+    voice = probe.voice
+    probe.server.loaded, probe.server.load = False, "hang"
+
+    async def go():
+        waiter = asyncio.create_task(voice.transcription_probe(5))
+        await asyncio.sleep(0.01)
+        voice.new_server(float("inf"))
+        first = await waiter
+        cancelled = asyncio.create_task(voice.transcription_probe(5))
+        await asyncio.sleep(0.01)
+        cancelled.cancel()      # the caller goes away, the request does not
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        return first, voice.probe_age()
+
+    first, age = asyncio.run(go())
+    assert first is None and age is not None
