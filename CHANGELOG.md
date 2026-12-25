@@ -16,6 +16,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Added
 
 - When each platform secret was last rotated (#580): Settings > Secrets shows the time, and `GET /api/secrets` returns it as `last_rotated`, with `rotation_record` (`"recorded"` or `"not_recorded"`) and `all_services_recreated`. Only a rotation through the UI or API that changed the value is recorded; a failed or rolled back one leaves the earlier time. Times only, never a value or a hash, in `/data/loadout-manager/secret_rotations.json`. "Not recorded" is not "never rotated": changes made by hand, by `scripts/init-secrets.sh` or by restoring `docker/.env`, and rotations made before this, are not tracked (`docs/runbooks/rotate-postgres-passwords.md`).
+- CI runs hadolint (v2.17.0) on every Dockerfile and actionlint (v1.7.12, with the pinned shellcheck) on the workflows; both are release binaries pinned by sha256. Exclusions and their reasons are in `.hadolint.yaml`, `.github/actionlint.yaml` and above single Dockerfile instructions. The images are unchanged.
 
 ### Fixed
 
