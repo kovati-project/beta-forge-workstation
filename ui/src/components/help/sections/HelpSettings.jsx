@@ -62,16 +62,16 @@ export function HelpSettings() {
 
       <Panel title="Backups">
         <div className="help-body">
-          <p>Backup and restore configuration:</p>
+          <p>Backups of volumes, service data, databases and configs. Model weights are not included.</p>
           <ul>
-            <li><strong>Manual backup</strong> — trigger an immediate backup of all configs, model metadata, and data. Choose between full backup or config-only.</li>
-            <li><strong>Backup history</strong> — list of completed backups with dates and sizes</li>
-            <li><strong>Restore from backup</strong> — select a backup and restore. Data is validated before the restore is applied.</li>
-            <li><strong>Retention policy</strong> — set how many days backups are kept before automatic deletion</li>
-            <li><strong>Auto-backup schedule</strong> — configure a daily/weekly automatic backup time</li>
+            <li><strong>Run Backup Now</strong> — starts a full backup and shows its output. There is one kind of backup.</li>
+            <li><strong>History</strong> — the last 10 runs with date, size and result. A run can be deleted here.</li>
+            <li><strong>Restore</strong> — by hand on the host, not from this page. Each run has a <span className="help-code">MANIFEST.txt</span> with the commands.</li>
+            <li><strong>Retention</strong> — runs older than 30 days are deleted after a backup. This cannot be changed here.</li>
+            <li><strong>Schedule</strong> — shown here, set on the host with <span className="help-code">scripts/install-backup-timer.sh</span></li>
           </ul>
           <div className="help-tip">
-            <strong>Best practice:</strong> Take a manual backup before any major change (loadout switch, system update, new user setup). Set the retention policy to at least 7 days so you have a week of daily backups available.
+            <strong>Best practice:</strong> Take a manual backup before any major change (loadout switch, system update, new user setup).
           </div>
         </div>
       </Panel>

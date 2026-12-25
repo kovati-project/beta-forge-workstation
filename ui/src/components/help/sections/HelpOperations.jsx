@@ -1,5 +1,4 @@
 import { Panel } from '../../Panel';
-import { PRODUCT_NAME } from '../../../utils/productName';
 
 export function HelpOperations() {
   const diagnosticChecks = [
@@ -85,13 +84,13 @@ export function HelpOperations() {
         <div className="help-body">
           <p>Action cards for administrative operations:</p>
           <ul>
-            <li><strong>System Backup</strong> — triggers an immediate full backup (configs, model metadata, datasets). Monitor progress in the Logs tab.</li>
-            <li><strong>System Update</strong> — checks for and applies OS package updates, Docker updates, and {PRODUCT_NAME} component updates.</li>
+            <li><strong>System Backup</strong> — starts a full backup (volumes, service data, databases and configs, not model weights) and shows its output on the card.</li>
+            <li><strong>Image Update</strong> — pulls the container images and recreates the running services that changed. OS packages and driver updates run on the host.</li>
             <li><strong>Run Diagnostics</strong> — shortcut to the Diagnostics tab.</li>
             <li><strong>Documentation</strong> — shortcut to the Runbook tab.</li>
           </ul>
           <div className="help-warn">
-            <strong>Warning:</strong> System Update may restart services. Schedule it during low-activity periods. A backup is automatically taken before updates are applied.
+            <strong>Warning:</strong> Image Update may restart services. Schedule it during low-activity periods. It takes no backup first: run System Backup before you update.
           </div>
         </div>
       </Panel>

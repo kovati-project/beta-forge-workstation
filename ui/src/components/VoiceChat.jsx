@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { voiceAPI } from '../utils/voiceAPI';
-import { sttState } from '../utils/voiceStatus';
+import { sttState, voiceProblems } from '../utils/voiceStatus';
 import './VoiceChat.css';
 
 export function VoiceChat() {
@@ -43,6 +43,9 @@ export function VoiceChat() {
         const voiceStatus = await voiceAPI.getStatus();
         if (!mountedRef.current) return;
         setStatus(voiceStatus);
+        const problems = voiceProblems(voiceStatus);
+        if (problems) setError(problems);
+        if (voiceStatus.piper !== 'ready') return; // it lists the voices
 
         const availableVoices = await voiceAPI.getVoices();
         if (!mountedRef.current) return;
