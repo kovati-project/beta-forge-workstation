@@ -1,6 +1,8 @@
 # Phase 04 — Image Inference Stack
 [← Text Inference](03-inference-text.md) | [Next: Open WebUI →](05-open-webui.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. The compose file below no longer matches the repository (there is no Real-ESRGAN service, and ports are loopback only). Use [`docker/compose.studio.yml`](../../docker/compose.studio.yml), [`scripts/deploy-phase04.sh`](../../scripts/deploy-phase04.sh) and [plan/deployment/phase04-image-inference.md](../deployment/phase04-image-inference.md).
+
 ---
 
 ## Objective

@@ -1,6 +1,8 @@
 # Phase 07 — Training & Fine-Tuning Pipeline
 [← Loadout Manager](06-loadout-manager.md) | [Next: Agentic Workflows →](08-agentic-mcp.md)
 
+> Checked 2026-12-25 against `main` at `79c861c`. [`docker/compose.training.yml`](../../docker/compose.training.yml) is authoritative for images, ports, mounts and passwords; deploy with [`scripts/deploy-phase07.sh`](../../scripts/deploy-phase07.sh). See also [plan/deployment/phase07-training-pipeline.md](../deployment/phase07-training-pipeline.md).
+
 ---
 
 ## Objective
@@ -20,144 +22,25 @@ Deploy the full LoRA and fine-tuning stack: Kohya_ss for image LoRA training, Ax
 
 ## Step 1 — Docker Compose: Training Stack
 
-```bash
-cat <<'EOF' > ~/ai-workstation/docker/compose.training.yml
-version: '3.8'
+The stack is [`docker/compose.training.yml`](../../docker/compose.training.yml). Every service is behind a compose profile except `label-studio`.
 
-services:
-
-  # ── Kohya_ss: image LoRA and Dreambooth ───────────────────────────────────
-  kohya:
-    image: ghcr.io/bmaltais/kohya-ss:latest
-    container_name: kohya
-    restart: unless-stopped
-    ports:
-      - "7860:7860"
-    volumes:
-      - /data/datasets/images:/dataset
-      - /data/models/comfyui/loras:/output/loras
-      - /data/checkpoints/kohya:/output/checkpoints
-      - /data/models/comfyui/checkpoints:/models/checkpoints
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=1,2
-      - KOHYA_LOG_LEVEL=INFO
-    command: >
-      --listen 0.0.0.0
-      --server_port 7860
-      --headless
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ['1', '2']
-              capabilities: [gpu]
-
-  # ── Axolotl: text model fine-tuning ───────────────────────────────────────
-  axolotl:
-    image: winglian/axolotl:main-latest
-    container_name: axolotl
-    restart: no            # training jobs are one-shot
-    volumes:
-      - /data/datasets/text:/workspace/datasets
-      - /data/checkpoints/axolotl:/workspace/outputs
-      - /data/models/vllm:/workspace/models
-      - ./configs/axolotl:/workspace/configs
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=0,1,2,3
-      - NCCL_P2P_LEVEL=NVL
-      - NCCL_SHM_DISABLE=0
-      - WANDB_DISABLED=true    # use Langfuse instead
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ['0', '1', '2', '3']
-              capabilities: [gpu]
-    profiles:
-      - training     # started manually per run
-
-  # ── Unsloth: fast LoRA (1-2 GPU) ─────────────────────────────────────────
-  unsloth:
-    image: unslothai/unsloth:latest
-    container_name: unsloth
-    restart: no
-    ports:
-      - "8501:8501"    # Streamlit UI if available
-    volumes:
-      - /data/datasets/text:/workspace/datasets
-      - /data/checkpoints/unsloth:/workspace/outputs
-      - /data/models/vllm:/workspace/models
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=0,3
-      - NCCL_P2P_LEVEL=NVL
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ['0', '3']
-              capabilities: [gpu]
-    profiles:
-      - training
-
-  # ── Label Studio: training data annotation ────────────────────────────────
-  label-studio:
-    image: heartexlabs/label-studio:latest
-    container_name: label-studio
-    restart: unless-stopped
-    ports:
-      - "8081:8080"
-    volumes:
-      - label-studio-data:/label-studio/data
-      - /data/datasets:/label-studio/files
-    environment:
-      - LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED=true
-      - LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT=/label-studio/files
-      - LABEL_STUDIO_USERNAME=admin@local.dev
-      - LABEL_STUDIO_PASSWORD=changeme
-
-  # ── JupyterLab: experimentation ───────────────────────────────────────────
-  jupyterlab:
-    image: quay.io/jupyter/pytorch-notebook:cuda12-pytorch-2.4.0
-    container_name: jupyterlab
-    restart: unless-stopped
-    ports:
-      - "8888:8888"
-    volumes:
-      - /data/notebooks:/home/jovyan/work
-      - /data/models:/home/jovyan/models
-      - /data/datasets:/home/jovyan/datasets
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=0
-      - JUPYTER_ENABLE_LAB=yes
-      - JUPYTER_TOKEN=changeme
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ['0']
-              capabilities: [gpu]
-
-volumes:
-  label-studio-data:
-
-EOF
-```
+| Service | Host access | Host directory -> path in the container |
+|---------|-------------|------------------------------------------|
+| `kohya` (GPU 1, 2) | `https://kohya.ai.local`; `127.0.0.1:7860` | `/data/datasets/images` -> `/dataset`, `/data/models/comfyui/loras` -> `/output/loras`, `/data/checkpoints/kohya` -> `/output/checkpoints`, `/data/models/comfyui/checkpoints` -> `/models/checkpoints` |
+| `axolotl` (all 4) | none (batch job) | `/data/datasets/text` -> `/workspace/datasets`, `/data/checkpoints/axolotl` -> `/workspace/outputs`, `/data/models/vllm` -> `/workspace/models`, `configs/axolotl` -> `/workspace/configs` |
+| `unsloth` (GPU 0, 3) | Studio `127.0.0.1:8501`, Jupyter `127.0.0.1:8889` | `/data/datasets/text` -> `/workspace/host/datasets` |
+| `label-studio` | `https://ai.local/label-studio/` | `/data/datasets` -> `/label-studio/files` |
+| `jupyterlab` (GPU 0) | `https://ai.local/jupyter/`; `:8888/jupyter/` | `/data/datasets` -> `/home/jovyan/datasets` |
 
 ---
 
 ## Step 2 — Dataset Directory Structure
 
 ```bash
-sudo mkdir -p /data/datasets/{images,text,audio}
-sudo mkdir -p /data/datasets/images/{raw,tagged,rejected}
-sudo mkdir -p /data/datasets/text/{raw,formatted,validation}
-sudo mkdir -p /data/checkpoints/{kohya,axolotl,unsloth}
-sudo chown -R $USER:$USER /data/datasets /data/checkpoints
+bash scripts/setup-storage-phase07.sh   # deploy-phase07.sh runs it too
 ```
+
+It creates `/data/datasets/images/{raw,tagged,rejected}`, `/data/datasets/text/{raw,formatted,validation}` and `/data/checkpoints/{kohya,axolotl,unsloth}`.
 
 ---
 
@@ -168,28 +51,36 @@ sudo chown -R $USER:$USER /data/datasets /data/checkpoints
 # Recommended: 15-30 images per concept for Dreambooth LoRA
 # Crop to 1024×1024 for SDXL
 
+# Put the originals in /data/datasets/images/raw/ (the Kohya container sees /dataset/raw)
+
 # Tag images using WD14 tagger via Kohya UI:
-# 1. Open Kohya at http://10.10.10.2:7860
-# 2. Tools → WD14 Captioning
-# 3. Point at /dataset/images/raw/
-# 4. Run auto-tagging (BLIP2 + WD14)
-# 5. Review and edit tags in Label Studio
+# 1. Activate the loadout: curl -X POST http://localhost:8800/activate/training-lora-image
+# 2. Open https://kohya.ai.local (or http://localhost:7860 on the workstation)
+# 3. Tools → WD14 Captioning
+# 4. Point at /dataset/raw
+# 5. Run auto-tagging, then review and edit the captions
+
+# Move images and their caption files into a <repeats>_<name> subfolder of tagged/:
+mkdir -p /data/datasets/images/tagged/10_mystyle
+mv /data/datasets/images/raw/* /data/datasets/images/tagged/10_mystyle/
 
 # Or use Label Studio for manual annotation:
-# http://10.10.10.2:8081
+# https://ai.local/label-studio/
 # Create project → Image Captioning template
 # Import images from /data/datasets/images/raw/
 ```
 
+Kohya's folder mode trains from `<repeats>_<name>` subfolders of the training directory (`10_mystyle` uses each image 10 times per epoch); point it at the parent, `/dataset/tagged`, not at the subfolder.
+
 ### Kohya Training Config (SDXL LoRA)
 ```toml
-# /data/configs/kohya/sdxl_lora.toml
+# configs/kohya/sdxl_lora.toml
 [model_arguments]
 pretrained_model_name_or_path = "/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors"
 v_parameterization = false
 
 [dataset_arguments]
-train_data_dir = "/dataset/images/tagged"
+train_data_dir = "/dataset/tagged"
 resolution = "1024,1024"
 batch_size = 2
 enable_bucket = true
@@ -212,75 +103,22 @@ log_with = "tensorboard"
 logging_dir = "/output/checkpoints/logs"
 ```
 
+The `kohya` container does not mount `/data/configs` or the repository. To load a TOML in its UI, copy it under a mounted directory, for example `/data/datasets/images/` (seen as `/dataset/`).
+
 ---
 
 ## Step 4 — Text LoRA Training (Axolotl)
 
 ### Config Template
-```yaml
-# ~/ai-workstation/configs/axolotl/qlora_4gpu.yml
-base_model: /workspace/models/qwen2.5-32b
-model_type: AutoModelForCausalLM
-tokenizer_type: AutoTokenizer
 
-load_in_4bit: false
-bf16: true
-tf32: true
-
-fsdp:
-  - full_shard
-  - auto_wrap
-fsdp_config:
-  fsdp_offload_params: false
-  fsdp_state_dict_type: FULL_STATE_DICT
-  fsdp_transformer_layer_cls_to_wrap: Qwen2DecoderLayer
-
-datasets:
-  - path: /workspace/datasets/text/formatted
-    type: alpaca
-    data_files:
-      - train.jsonl
-
-dataset_prepared_path: /workspace/datasets/.cache
-val_set_size: 0.02
-
-output_dir: /workspace/outputs/qlora-run-001
-sequence_len: 8192
-sample_packing: true
-
-micro_batch_size: 2
-gradient_accumulation_steps: 4
-num_epochs: 3
-learning_rate: 2e-5
-lr_scheduler: cosine
-warmup_ratio: 0.05
-optimizer: adamw_torch_fused
-
-lora_r: 64
-lora_alpha: 128
-lora_dropout: 0.05
-lora_target_modules:
-  - q_proj
-  - v_proj
-  - k_proj
-  - o_proj
-  - gate_proj
-  - up_proj
-  - down_proj
-
-saves_per_epoch: 2
-logging_steps: 10
-```
+The config is [`configs/axolotl/qlora_4gpu.yml`](../../configs/axolotl/qlora_4gpu.yml) (QLoRA, FSDP). It reads `/workspace/datasets/formatted/train.jsonl`, which is `/data/datasets/text/formatted/train.jsonl` on the host, and its `base_model` is `/workspace/models/qwen2.5-14b`.
 
 ### Run Training
-```bash
-# Activate training loadout first
-curl -X POST http://localhost:8800/activate/training-lora-text
 
-# Start training
-docker compose -f ~/ai-workstation/docker/compose.training.yml \
-  --profile training run axolotl \
-  accelerate launch -m axolotl.cli.train /workspace/configs/qlora_4gpu.yml
+Activating the loadout starts the `axolotl` service, and the service starts training at once (`torchrun ... /workspace/configs/${AXOLOTL_CONFIG:-qlora_4gpu.yml}`). Prepare the dataset and config first; set `AXOLOTL_CONFIG` in `docker/.env` to use another file from `configs/axolotl/`.
+
+```bash
+curl -X POST http://localhost:8800/activate/training-lora-text
 
 # Monitor
 docker logs -f axolotl
@@ -292,10 +130,10 @@ nvidia-smi dmon -s u -d 2
 ## Step 5 — Label Studio for Dataset Management
 
 ```bash
-docker compose -f ~/ai-workstation/docker/compose.training.yml up -d label-studio
+docker compose -f docker/compose.training.yml up -d label-studio
 
-# Access at http://10.10.10.2:8081
-# Default login: admin@local.dev / changeme
+# Access at https://ai.local/label-studio/ (links on the direct port :8081 point there)
+# Login: admin@local.dev, password LABEL_STUDIO_PASSWORD in docker/.env
 ```
 
 **Recommended Label Studio project templates:**
@@ -363,13 +201,13 @@ if __name__ == "__main__":
 
 ## Validation Checklist
 
-- [ ] Kohya_ss web UI accessible at `:7860`
-- [ ] Label Studio accessible at `:8081`, login works
-- [ ] JupyterLab accessible at `:8888`
+- [ ] Kohya_ss web UI accessible at `https://kohya.ai.local`
+- [ ] Label Studio accessible at `https://ai.local/label-studio/`, login works
+- [ ] JupyterLab accessible at `:8888/jupyter/`
 - [ ] Sample image LoRA training run completes (even 5 steps to verify setup)
 - [ ] Output LoRA file appears in `/data/models/comfyui/loras/`
 - [ ] LoRA loads in ComfyUI without errors
-- [ ] Axolotl config parses without error: `docker compose run axolotl python -c "import axolotl"`
+- [ ] Axolotl config parses without error: `docker compose -f docker/compose.training.yml --profile training run --rm axolotl python -c "import axolotl"`
 - [ ] NCCL initializes across all 4 GPUs in training container
 
 ---

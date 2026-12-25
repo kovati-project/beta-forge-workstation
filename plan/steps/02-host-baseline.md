@@ -1,6 +1,8 @@
 # Phase 02 — Host OS & Driver Baseline
 [← Jumpbox & Networking](01-jumpbox-networking.md) | [Next: Text Inference →](03-inference-text.md)
 
+> Checked 2026-12-25 against `main` at `79c861c`. [`scripts/deploy-phase02.sh`](../../scripts/deploy-phase02.sh) runs these steps (once before the reboot, then with `--post-reboot`); [plan/deployment/phase02-host-baseline.md](../deployment/phase02-host-baseline.md) records the deployed values.
+
 ---
 
 ## Objective
@@ -63,7 +65,7 @@ nvidia-smi
 
 # Expected output includes:
 # Driver Version: 595.x.x
-# CUDA Version: 12.x
+# CUDA Version: 13.x
 # 4x NVIDIA RTX A5500 listed
 
 # Verify NVLink
@@ -127,7 +129,7 @@ sudo nvidia-ctk runtime configure --runtime=docker
 sudo systemctl restart docker
 
 # Verify GPU access in Docker
-docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu26.04 nvidia-smi
+docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi
 ```
 
 ---
@@ -176,64 +178,9 @@ sudo systemctl restart docker
 
 ## Step 7 — NVLink Validation Script
 
-Save this as `/opt/scripts/validate-nvlink.py` for ongoing use:
-
-```python
-#!/usr/bin/env python3
-"""
-NVLink bandwidth validation for 4x RTX A5500
-Expected NVLink pairs: GPU0<->GPU3, GPU1<->GPU2
-"""
-import torch
-import time
-import sys
-
-def measure_bw(a, b, gb=4):
-    n = int(gb * 1024**3 / 4)
-    src = torch.zeros(n, dtype=torch.float32, device=f'cuda:{a}')
-    dst = torch.zeros_like(src, device=f'cuda:{b}')
-    # Warmup
-    for _ in range(3):
-        dst.copy_(src)
-    torch.cuda.synchronize()
-    t = time.perf_counter()
-    for _ in range(10):
-        dst.copy_(src)
-    torch.cuda.synchronize()
-    elapsed = (time.perf_counter() - t) / 10
-    return gb / elapsed
-
-NVLINK_PAIRS = [(0, 3), (3, 0), (1, 2), (2, 1)]
-PCIE_PAIRS   = [(0, 1), (1, 0), (2, 3), (3, 2)]
-NVLINK_THRESHOLD_GBS = 100.0  # below this = PCIe, not NVLink
-
-print(f"GPU count: {torch.cuda.device_count()}")
-print()
-
-all_pass = True
-for a, b in NVLINK_PAIRS:
-    bw = measure_bw(a, b)
-    status = "✓ NVLINK" if bw > NVLINK_THRESHOLD_GBS else "✗ PCIe (check bridge!)"
-    print(f"GPU{a}→GPU{b}: {bw:6.1f} GB/s  {status}")
-    if bw <= NVLINK_THRESHOLD_GBS:
-        all_pass = False
-
-print()
-for a, b in PCIE_PAIRS:
-    bw = measure_bw(a, b)
-    print(f"GPU{a}→GPU{b}: {bw:6.1f} GB/s  (PCIe expected)")
-
-print()
-print("Result:", "ALL NVLINK PAIRS HEALTHY" if all_pass else "WARNING: CHECK NVLINK BRIDGES")
-sys.exit(0 if all_pass else 1)
-```
+`bash scripts/deploy-phase02.sh --post-reboot` installs `/opt/scripts/validate-nvlink.py` (its step 7 carries the script). It copies between each NVLink pair in one direction and passes a pair above 35 GB/s (`NVLINK_MIN_GBPS` overrides): one A5500 bridge gives 56.25 GB/s per direction, PCIe 4.0 x16 peer copies about 25-31 GB/s. It needs PyTorch and all four GPUs free.
 
 ```bash
-sudo mkdir -p /opt/scripts
-sudo cp validate-nvlink.py /opt/scripts/
-sudo chmod +x /opt/scripts/validate-nvlink.py
-
-# Run validation
 python3 /opt/scripts/validate-nvlink.py
 ```
 
@@ -247,27 +194,21 @@ python3 /opt/scripts/validate-nvlink.py
 
 # Fast NVMe for active models and Docker
 sudo mkdir -p /data/models      # active model weights
-sudo mkdir -p /data/docker      # Docker volumes (configure in daemon.json)
+sudo mkdir -p /data/docker      # Docker volumes, if you move the data root there
 sudo mkdir -p /data/checkpoints # training checkpoints
 sudo mkdir -p /data/datasets    # training datasets
-
-# Configure Docker data root to NVMe
-sudo tee -a /etc/docker/daemon.json <<EOF
-{
-  "data-root": "/data/docker"
-}
-EOF
-sudo systemctl restart docker
 ```
+
+To move Docker's data root, add `"data-root": "/data/docker"` as a key inside the existing object in `/etc/docker/daemon.json` (Step 6), then restart Docker. Do not append a second `{...}` block: the file would no longer be valid JSON and Docker would not start. `deploy-phase02.sh` does not set a data root.
 
 ---
 
 ## Validation Checklist
 
-- [ ] `nvidia-smi` shows all 4x RTX A5500, driver 560+
+- [ ] `nvidia-smi` shows all 4x RTX A5500, driver 580+
 - [ ] `nvidia-smi nvlink --status -i [0-3]` shows 4 active links per GPU
 - [ ] `nvidia-smi topo -m` shows NV4 on GPU0↔GPU3 and GPU1↔GPU2
-- [ ] `validate-nvlink.py` passes — all NVLink pairs >100 GB/s
+- [ ] `validate-nvlink.py` passes — all NVLink pairs >35 GB/s
 - [ ] `docker run --gpus all nvidia/cuda:... nvidia-smi` works
 - [ ] Persistence mode enabled and survives reboot
 - [ ] NCCL config in place
@@ -278,5 +219,5 @@ sudo systemctl restart docker
 ## Notes
 - Do not install a desktop environment — it wastes VRAM (the display server allocates from GPU0 by default)
 - If a display is needed for local access, use `nvidia-smi` to verify no FB memory is consumed by Xorg
-- Driver version 560 is the minimum for full A5500 NVLink support under CUDA 12.4
+- Driver 580 is the minimum (`configs/drivers/install-nvidia.sh`): the pinned vLLM image is built on CUDA 13.0
 - Keep `/data/models` on NVMe — model load time from spinning disk is painful at 70B+ parameter sizes
