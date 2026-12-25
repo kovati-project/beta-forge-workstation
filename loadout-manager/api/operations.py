@@ -631,7 +631,9 @@ def _match_list(new: list, old: Any, kind: Optional[str]) -> List[Any]:
         masked = [(p, k, v) for p, k, v in _receiver_values(n, kind) if RECEIVER_SECRET_MASK[0] in v]
         same = [] if _typed_misread(n, kind) else [j for j, s in enumerate(shown) if s == dump(look(n))]
         # The different real values that n's masked ones are shown for.
-        sources = {dump([_at(o, p) for p, _, _ in masked]) for o in old
+        # (numbers as written: the secrets 007 and 7 are two)
+        written = lambda x: getattr(x, "written", x)    # noqa: E731
+        sources = {dump([written(_at(o, p)) for p, _, _ in masked]) for o in old
                    if all(_mask_value(k, _at(o, p)) == _mask_value(k, v) for p, k, v in masked)}
         match = None
         if len(sources) <= 1:

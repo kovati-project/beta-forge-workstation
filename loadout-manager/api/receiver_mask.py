@@ -9,7 +9,7 @@ docker/.env that secrets.redact knows.
 
 import logging
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 import yaml
@@ -161,7 +161,10 @@ def receiver_values(node: Any, kind: Optional[str] = None, path: tuple = ()):
 _ERROR_CHARS = 300          # of Alertmanager's text, in the loadout-manager log
 _SCAN_CHARS = 100_000       # of it, searched
 _URL_IN_TEXT = re.compile(r"""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>`\\]+""")
-_YAML_QUOTED = re.compile(r"(!!\w+ )`[^`]*`")       # Go: the start of the value
+_URL_END = re.compile(r"""[\s"'<>`\\]""")     # what ends one
+# Go: the start of the value. Found from every "!!", also inside another's
+# quotes: which backticks pair up depends on what the line holds before them.
+_YAML_QUOTED = re.compile(r"(?=(!!\w+ )(`[^`]*`))")
 _TOKEN_CHARS = 16           # a word this long may be a token
 # Alertmanager's integration keys: long machine-made text, or a placeholder
 _KEY_FIELDS = frozenset({"routing_key", "service_key", "api_key", "user_key"})
@@ -183,10 +186,11 @@ def _is_integration_key(path: tuple) -> bool:
 
 
 def _plain_words(url: str) -> set:
-    """The user name, query values and fragment of ``url`` that do not look
-    secret, and so are not searched for on their own: blanking "high", "true" or
-    "alert" everywhere would make the log unreadable. A password, and the value
-    of a parameter named like a secret, are searched for all the same."""
+    """The user name, query values and fragment of ``url`` that are short words
+    of letters only, and so are not searched for on their own: blanking "high",
+    "true" or "alert" everywhere would make the log unreadable. A password, the
+    value of a parameter named like a secret and a bare "?value" (which may be a
+    token) are searched for all the same."""
     if misread_userinfo(url):       # what looks like a query is part of a password
         return set()
     try:
@@ -198,15 +202,27 @@ def _plain_words(url: str) -> set:
     for item in parts.query.split("&"):
         name, equals, value = item.partition("=")
         if not equals:
-            plain.add(item)
+            secret.add(item)
         else:
             (secret if _SECRET_PARAM.search(unquote(name)) else plain).add(value)
-    return {w for w in plain - secret if not _looks_secret(w)}
+    return {w for w in plain - secret if w.isalpha() and len(w) < _TOKEN_CHARS}
 
 
-def _secrets_in(config: Any):
-    """What to take out of text about ``config``: every form of each secret and
-    URL in it, with what stands for it, and the forms of the parts of its URLs.
+def _fragment_secrets(url: str) -> list:
+    """The values of parameters named like a secret in the fragment of ``url``
+    ("#token=..."); url_secrets gives the fragment whole."""
+    try:
+        fragment = urlsplit(url).fragment
+    except ValueError:
+        return []
+    items = (item.partition("=") for item in fragment.split("&"))
+    return [value for name, _, value in items if _SECRET_PARAM.search(unquote(name))]
+
+
+def _secrets_in(config: Any) -> Tuple[set, set, set]:
+    """What to take out of text about ``config``: every form of each secret,
+    every form of each URL that alert routing would mask, and the forms of the
+    parts of its URLs.
 
     The parts are searched for on their own, as words: userinfo, query,
     fragment, the whole path, and of its segments only those that look like a
@@ -217,14 +233,15 @@ def _secrets_in(config: Any):
     one segment is the whole path, so it is searched for whatever it looks like
     (an ntfy topic).
 
-    The same test, a digit or 16 characters, applies to a user name, a query
-    value and a fragment (_plain_words) and to the integration keys of
-    _KEY_FIELDS ("routing_key: critical" is not blanked). Every other secret
-    field is blanked whatever it looks like.
+    A user name, a query value or a fragment is left only if it is a short word
+    of letters (_plain_words). An integration key of _KEY_FIELDS is left if it
+    has no digit and is shorter than 16 ("routing_key: critical"). Every other
+    secret field is blanked whatever it looks like.
 
     Under a map of _SECRET_MAP_KEYS neither exception holds: each value is
     blanked, and so is everything in one that is a URL."""
-    whole: Dict[str, str] = {}
+    secrets: set = set()
+    urls: set = set()
     parts: set = set()
     for path, kind, value in receiver_values(config):
         if RECEIVER_SECRET_MASK[0] in value:
@@ -239,16 +256,15 @@ def _secrets_in(config: Any):
             if credential:
                 texts.append(credential[1])
             for text in texts:
-                whole.update((form, "***") for form in echo_forms(text.strip()))
+                secrets |= echo_forms(text.strip())
             # a URL in a map (redirect_url) may be quoted in part
             if not (mapped and ("://" in value or secret_kind(keys[-1]) == "url")):
                 continue
-        else:
-            shown = mask_url(value)
-            if shown != value:
-                whole.update((form, shown) for form in echo_forms(value))
+        elif mask_url(value) != value:
+            urls |= echo_forms(value)
         plain = set() if mapped else _plain_words(value)
         found = [s for s in url_secrets(value) if s not in plain]
+        found += _fragment_secrets(value)
         try:
             path = urlsplit(value).path
         except ValueError:
@@ -263,38 +279,157 @@ def _secrets_in(config: Any):
         for part in found:
             if part:
                 parts.update(echo_forms(part))
-    return whole, parts
+    return secrets, urls, parts
 
 
-def scrubber(*configs: Any) -> Callable[[str], str]:
+# Everything is looked for in the text as it came, and the union is blanked:
+# what one match finds cannot be lost because another rewrote the text first.
+# A span is (start, end, stand-in, kept): ``kept`` is where the host is that the
+# stand-in of a URL names again, else None.
+Span = Tuple[int, int, str, Optional[Tuple[int, int]]]
+
+
+def _hides(span: Span) -> tuple:
+    start, end, _, kept = span
+    return ((start, kept[0]), (kept[1], end)) if kept else ((start, end),)
+
+
+def _occurrences(text: str, form: str):
+    """Where ``form`` starts in ``text``, overlapping ones included."""
+    at = text.find(form)
+    while at >= 0:
+        yield at
+        at = text.find(form, at + 1)
+
+
+def _url_span(url: str, at: int) -> Optional[Span]:
+    """The span that shows the ``url`` found at ``at`` as alert routing would."""
+    shown = mask_url(url)
+    if shown == url:
+        return None
+    if "://" not in shown:                      # nothing of it is shown
+        return at, at + len(url), shown, None
+    start = url.find("://") + 3                 # the scheme stays as written
+    netloc = "" if misread_userinfo(url) else urlsplit(url).netloc
+    host = netloc.rpartition("@")[2]
+    kept = None
+    if host:
+        if not url.startswith(netloc, start):
+            return at + start, at + len(url), "***", None
+        end = at + start + len(netloc)
+        kept = (end - len(host), end)
+    return at + start, at + len(url), shown.split("://", 1)[1], kept
+
+
+def _pieces(text: str, spans, offset: int = 0) -> list:
+    """``text`` as it is shown with ``spans`` blanked: stand-ins, and the
+    (start, end) of what is copied from it. Spans that overlap or touch are one."""
+    spans = sorted(spans, key=lambda s: s[:2])
+    out: list = []
+    done = i = 0
+    while i < len(spans):
+        start, end = spans[i][:2]
+        j = i + 1
+        while j < len(spans) and spans[j][0] <= end:
+            end = max(end, spans[j][1])
+            j += 1
+        out.append((offset + done, offset + start))
+        out += _stand_in(text, spans[i:j], start, end, offset)
+        done, i = end, j
+    out.append((offset + done, offset + len(text)))
+    return out
+
+
+def _stand_in(text: str, cluster: list, start: int, end: int, offset: int) -> list:
+    for s, e, shown, kept in cluster:
+        if (s, e) != (start, end) or shown == "***":
+            continue
+        if not kept:
+            return [shown]
+        a, b = kept     # the host it names, less what other spans hide of it
+        hits = [(max(x, a) - a, min(y, b) - a, "***", None)
+                for other in cluster for x, y in _hides(other) if x < b and y > a]
+        return [*_pieces(text[a:b], hits, offset + a), shown[b - a:]]
+    return ["***"]
+
+
+def _join(text: str, pieces: list) -> str:
+    return "".join(p if isinstance(p, str) else text[p[0]:p[1]] for p in pieces)
+
+
+def _is_word(char: str) -> bool:
+    return char.isalnum() or char in "_-"
+
+
+def _neutral(text: str, hidden: set) -> str:
+    """``text`` without what would end a URL inside what is hidden anyway, so
+    that a URL holding a secret with a space or a quote is still read to its end."""
+    ends = {m.start() for m in _URL_END.finditer(text)} & hidden
+    if not ends:
+        return text
+    return "".join("x" if i in ends else c for i, c in enumerate(text))
+
+
+def scrubber(*configs: Any) -> Callable[..., str]:
     """A function that takes the secrets of ``configs`` out of a text and masks
     every URL in it as GET shows a receiver's. The secrets are collected once,
-    for many lines in a row."""
-    whole: Dict[str, str] = {}
+    for many lines in a row. ``also(text)`` gives (start, end) of more to blank,
+    looked for in the same text."""
+    secrets: set = set()
+    urls: set = set()
     parts: set = set()
     for config in configs:
-        found_whole, found_parts = _secrets_in(config)
-        whole.update(found_whole)
-        parts |= found_parts
-    wholes = [(f, whole[f]) for f in sorted(whole, key=len, reverse=True) if len(f) >= 4]
-    patterns = []
-    for form in sorted(parts, key=len, reverse=True):
-        if len(form) >= 4:
-            # not inside a longer word: the path ".../webhook" is not the
-            # field "webhook_configs"
-            left = r"(?<![\w-])" if re.match(r"\w", form) else ""
-            patterns.append((form, re.compile(left + re.escape(form) + r"(?![\w-])")))
+        found = _secrets_in(config)
+        secrets |= found[0]
+        urls |= found[1]
+        parts |= found[2]
+    secrets = [f for f in secrets if len(f) >= 4]
+    urls = [(f, bool(_URL_IN_TEXT.fullmatch(f))) for f in urls if len(f) >= 4]
+    # not inside a longer word: the path ".../webhook" is not the field
+    # "webhook_configs". On the left, only where the part starts with a word.
+    parts = [(f, bool(re.match(r"\w", f))) for f in sorted(parts) if len(f) >= 4]
 
-    def apply(text: str) -> str:
-        for form, shown in wholes:              # a whole before its parts
-            text = text.replace(form, shown)
-        if "://" in text:
-            text = _URL_IN_TEXT.sub(lambda m: mask_url(m.group()), text)
-        for form, pattern in patterns:
-            if form in text:
-                text = pattern.sub("***", text)
-        return _YAML_QUOTED.sub(r"\1`***`", text) if "!!" in text else text
+    def find(text: str, also: Optional[Callable] = None) -> List[Span]:
+        spans = {(s, e, "***", None) for s, e in also(text)} if also else set()
+        for form in secrets:
+            spans.update((at, at + len(form), "***", None) for at in _occurrences(text, form))
+        for form, literal in urls:
+            for at in _occurrences(text, form):
+                if literal:
+                    spans.add(_url_span(form, at))
+                else:       # escaped, or cut by a quote or space: to where a URL ends
+                    end = _URL_END.search(text, at + len(form))
+                    spans.add((at, end.start() if end else len(text), "***", None))
+        if "!!" in text:
+            spans.update((m.end(1), m.end(2), "`***`", None) for m in _YAML_QUOTED.finditer(text))
+        spans.discard(None)
+        count = -1
+        while count != len(spans):      # one match can give another its word boundary
+            count = len(spans)
+            hidden = {i for span in spans for a, b in _hides(span) for i in range(a, b)}
+            for seen in {text, _neutral(text, hidden)}:
+                if "://" in seen:
+                    spans.update(_url_span(m.group(), m.start())
+                                 for m in _URL_IN_TEXT.finditer(seen))
+            spans.discard(None)
+            for form, bounded_left in parts:
+                for at in _occurrences(text, form):
+                    end = at + len(form)
+                    if ((not bounded_left or at == 0 or at - 1 in hidden or not _is_word(text[at - 1]))
+                            and (end == len(text) or end in hidden or not _is_word(text[end]))):
+                        spans.add((at, end, "***", None))
+                        hidden.update(range(at, end))
+        return list(spans)
 
+    def apply(text: str, also: Optional[Callable] = None) -> str:
+        return _join(text, _pieces(text, find(text, also)))
+
+    def visible(text: str, also: Optional[Callable] = None) -> set:
+        """The positions of ``text`` that apply() copies (for the tests)."""
+        return {i for p in _pieces(text, find(text, also)) if not isinstance(p, str)
+                for i in range(*p)}
+
+    apply.visible = visible
     return apply
 
 
@@ -303,7 +438,8 @@ def scrub_error(text: str, *configs: Any) -> str:
     ``configs``, with every URL masked, and without what secrets.redact knows.
     Cut last, so no secret is left in half."""
     try:
-        return secrets_api.redact(scrubber(*configs)(text[:_SCAN_CHARS]))[:_ERROR_CHARS]
+        known = secrets_api.redactor()
+        return known(scrubber(*configs)(text[:_SCAN_CHARS], known.spans))[:_ERROR_CHARS]
     except Exception as e:              # show nothing rather than unscrubbed text
         return f"(not shown: scrubbing it failed with {type(e).__name__})"
 
@@ -341,13 +477,16 @@ def log_redactor(container: Optional[str], config_path: str) -> Callable[[str], 
         return secrets_api.redact_log
 
     def apply(text: str) -> str:
+        # redact_log runs on the result and goes by names ("password=..."), which
+        # the scrub may blank: what it finds in the line as it was is blanked too
+        known = secrets_api.cached_redactor().spans
         lines = []
         for line in text.splitlines(keepends=True):
             stamp = secrets_api.LOG_STAMP.match(line)
             head = stamp.end() if stamp else 0
             body = line[head:].rstrip("\r\n")
             try:
-                clean = scrub(body)
+                clean = scrub(body, known)
             except Exception as e:      # show nothing rather than unscrubbed text
                 clean = f"(not shown: scrubbing it failed with {type(e).__name__})"
             lines.append(line[:head] + clean + line[head + len(body):])

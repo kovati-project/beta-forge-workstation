@@ -4,6 +4,7 @@ be read, and the live log stream. All values here are fake; the secrets carry
 "9f3a" or are the digit runs 7351 / 8642."""
 
 import logging
+import random
 
 import pytest
 import yaml
@@ -160,7 +161,7 @@ PLAIN = {"receivers": [{
     "pagerduty_configs": [{"routing_key": "critical"}],
     "opsgenie_configs": [{"api_key": "changeme"}],
     "webhook_configs": [
-        {"url": "https://alert@gw.example.com/api/v1/notify?priority=high&send=true&title#warning"}],
+        {"url": "https://alert@gw.example.com/api/v1/notify?priority=high&send=true#warning"}],
 }]}
 
 
@@ -168,7 +169,7 @@ def test_ordinary_words_are_not_blanked(api):
     from api import receiver_mask
     scrub = receiver_mask.scrubber(PLAIN)
     line = ("severity=critical priority high: connection refused true alert; "
-            "changeme title warning")
+            "changeme warning")
     assert scrub(line) == line
     url = PLAIN["receivers"][0]["webhook_configs"][0]["url"]        # the URL still goes
     assert scrub(f"Post {url}: 404") == "Post https://gw.example.com/•••••• 404"
@@ -385,3 +386,163 @@ def test_a_stream_that_fails_sends_the_held_line_first(stream):
     assert stream(chunks) == [
         "one", "cut off at /***",
         "Error: could not read the logs of alertmanager; see the loadout-manager log"]
+
+
+# ── Short words of letters are the only ones left in a URL ───────────────────
+PUNCTUATED = ["sk-abcd-efgh", "my-pass-word!", "p@ssword", "abc_def.ghi", "correct+horse",
+              "a=bcdefgh", "tok%20en"]
+PLACES = ["https://{}@h.example/x", "https://h.example/a#{}", "https://h.example/a?x={}",
+          "https://h.example/a?{}"]
+
+
+@pytest.mark.parametrize("value", PUNCTUATED)
+@pytest.mark.parametrize("place", PLACES)
+def test_anything_but_a_short_word_is_blanked(api, place, value):
+    from api import receiver_mask
+    scrub = receiver_mask.scrubber({"receivers": [{"webhook_configs": [{"url": place.format(value)}]}]})
+    assert scrub(f"refused {value} REASON") == "refused *** REASON"
+
+
+@pytest.mark.parametrize("url,value", [
+    ("https://h.example/a?sesame", "sesame"),                 # a bare ?value may be a token
+    ("https://h.example/a?b=1&sesame", "sesame"),
+    ("https://h.example/a#token=sesame", "sesame"),
+    ("https://h.example/a#x=1&api_key=sesame", "sesame"),
+    ("https://h.example/a#token=p@ssword", "p@ssword"),
+])
+def test_bare_queries_and_named_fragment_values_are_blanked(api, url, value):
+    from api import receiver_mask
+    scrub = receiver_mask.scrubber({"receivers": [{"webhook_configs": [{"url": url}]}]})
+    assert scrub(f"refused {value} REASON") == "refused *** REASON"
+
+
+def test_stored_numbers_written_differently_are_not_one(am):
+    am.path.write_text("route: {receiver: r}\nreceivers:\n- name: r\n  pagerduty_configs:\n"
+                       "  - {routing_key: 007, send_resolved: true}\n"
+                       "  - {routing_key: 7, send_resolved: false}\n")
+    body = am.client.get(URL).json()
+    entries = body["receivers"][0]["pagerduty_configs"]
+    assert am.client.patch(URL, json=body).status_code == 200       # unchanged: by place
+    saved = am.path.read_text()
+    assert "routing_key: 007\n" in saved and "routing_key: 7\n" in saved
+    # moved, and looking like the first: it may mean either number
+    body["receivers"][0]["pagerduty_configs"] = [{"routing_key": "new-9f3a"}, entries[0]]
+    r = am.client.patch(URL, json=body)
+    assert r.status_code == 422, r.text
+    assert am.path.read_text() == saved
+
+
+# ── One value inside another ─────────────────────────────────────────────────
+# Everything is looked for in the text as it came, so that blanking a short value
+# cannot leave the rest of what holds it.
+SLACK_PATH = "https://hooks.example/services/T0AB12/B0CD34/Xy1234ZzQqRrSsTt"
+GONE = "old url https://hooks.example/services/removed/SECRETpath99 failed"
+
+
+def _one(url=SLACK_PATH, **http):
+    return {"receivers": [{"name": "a", "webhook_configs": [{"url": url, "http_config": http}]}]}
+
+
+@pytest.mark.parametrize("config,text,shown", [
+    (_one(proxy_connect_header={"X-Forwarded-Proto": ["https"]}), GONE,
+     "old url ***://hooks.example/•••••• failed"),
+    (_one(oauth2={"endpoint_params": {"resource": "https"}}), GONE,
+     "old url ***://hooks.example/•••••• failed"),
+    (_one(basic_auth={"password": 1234}), "unknown token Xy1234ZzQqRrSsTt", "unknown token ***"),
+    (_one(proxy_connect_header={"X-A": ["1234"]}), "unknown token Xy1234ZzQqRrSsTt",
+     "unknown token ***"),
+    (_one("https://ntfy.sh/acme-prod-alerts-9", proxy_connect_header={"X-Env": ["prod"]}),
+     "topic acme-prod-alerts-9 denied", "topic *** denied"),
+    (_one(proxy_connect_header={"P": ["Token Xy1234Zz"]}), "unknown Xy1234ZzQqRrSsTt",
+     "unknown ***"),
+    (_one(basic_auth={"password": 8080}), "dial https://u:p@h:8080/secretpath",
+     "dial https://h:***/••••••"),
+    (_one(proxy_connect_header={"X-Env": ["example"]}), GONE,
+     "old url https://hooks.***/•••••• failed"),
+    (_one(basic_auth={"password": "ab cd"}), "get https://h.example/a?p=ab cd&q=rest-9f3a x",
+     "get https://h.example/•••••• x"),
+])
+def test_a_value_inside_another_leaves_nothing_of_it(api, config, text, shown):
+    from api import receiver_mask
+    assert receiver_mask.scrubber(config)(text) == shown
+
+
+def test_quoted_values_are_blanked_however_the_backticks_pair(api):
+    from api import receiver_mask
+    scrub = receiver_mask.scrubber()
+    assert "9f3a" not in scrub("!!str `x !!str ` y-9f3a !!str `")
+
+
+def _view(api, tmp_path, config, line):
+    from api import receiver_mask
+    path = tmp_path / "am.yml"
+    path.write_text(yaml.safe_dump(config))
+    return receiver_mask.log_redactor("alertmanager", str(path))(line)
+
+
+@pytest.mark.parametrize("word", ["password", "token", "PASSWORD"])
+def test_a_value_that_names_a_secret_does_not_unhide_it(api, tmp_path, word):
+    config = _one(oauth2={"endpoint_params": {"grant_type": word}})
+    for text in (f"login failed {word}=stale-9f3a", f'bad {word}: "stale-9f3a"',
+                 f"get /x?sig=stale-9f3a {word}"):
+        assert "9f3a" not in _view(api, tmp_path, config, text), text
+
+
+def test_a_value_inside_a_secret_of_docker_env_leaves_nothing_of_it(api, tmp_path):
+    from api import secrets
+    secrets.ENV_FILE.write_text("POSTGRES_PASSWORD=abc1234def\n")
+    config = _one(basic_auth={"password": 1234})
+    assert _view(api, tmp_path, config, "auth abc1234def REASON") == "auth *** REASON"
+
+
+# Pieces that overlap one another and what the rules go by
+ATOMS = ["https", "http", "prod", "1234", "8080", "Xy1234Zz", "Xy1234ZzQqRrSsTt", "password",
+         "token", "example", "hooks", "removed", "ab cd", 'qu"ote', "acme-prod-9", "SECRETpath99",
+         "://", "@", "****", "sig"]
+GLUE = ["", " ", "/", ":", "-", "=", '"', ".", "?", "&", "#"]
+
+
+def _text(rng, pieces=8):
+    out = []
+    for _ in range(rng.randint(1, pieces)):
+        out.append(rng.choice(ATOMS + ["https://", "password=", "?sig=", "!!str `"]))
+        out.append(rng.choice(GLUE))
+    return "".join(out)
+
+
+def _random_config(rng):
+    pick = lambda: rng.choice(ATOMS) + rng.choice(["", rng.choice(ATOMS)])    # noqa: E731
+    url = rng.choice(["https://{0}.example/{1}/{2}?q={3}#{4}", "https://u:{0}@{1}.example/{2}",
+                      "http://{0}@h.example:8080/{1}", "https://h.example/{0}?{1}"])
+    url = url.format(*(pick() for _ in range(5)))
+    http = rng.choice([{"basic_auth": {"password": pick()}},
+                       {"proxy_connect_header": {"H": [pick()]}},
+                       {"oauth2": {"endpoint_params": {"p": rng.choice([pick(), url])}}}])
+    return _one(url, **http)
+
+
+def test_one_more_value_never_shows_more(api):
+    """The log with a value more in the config shows nothing that the log
+    without it hid; and no configured secret is left showing."""
+    from api import receiver_mask, secrets
+    known = secrets.redactor().spans
+    rng = random.Random(540)
+    for _ in range(1500):
+        base, extra = _random_config(rng), _random_config(rng)
+        text = _text(rng) + _random_config(rng)["receivers"][0]["webhook_configs"][0]["url"]
+        text = rng.choice([text, text + rng.choice(GLUE) + _text(rng)])
+        for config in (base, extra):
+            url = config["receivers"][0]["webhook_configs"][0]["url"]
+            text = rng.choice([text, f"{text} {url}"])
+        before = receiver_mask.scrubber(base).visible(text, known)
+        after = receiver_mask.scrubber(base, extra).visible(text, known)
+        assert after <= before, (base, extra, text)
+        for config in (base, extra):
+            http = config["receivers"][0]["webhook_configs"][0]["http_config"]
+            secret = (http.get("basic_auth", {}).get("password")
+                      or http.get("proxy_connect_header", {}).get("H", [None])[0])
+            if secret and len(secret) >= 4:
+                at = text.find(secret)
+                while at >= 0:
+                    assert after.isdisjoint(range(at, at + len(secret))), (secret, text)
+                    at = text.find(secret, at + 1)

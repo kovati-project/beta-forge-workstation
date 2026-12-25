@@ -251,6 +251,36 @@ def redactor() -> Callable[[str], str]:
         text = _SIGNATURE_PARAM.sub(r"\1***", text)
         return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
 
+    def spans(text: str) -> List[Tuple[int, int]]:
+        """(start, end) of what apply() blanks, each rule reading ``text`` as it
+        is: for a caller that blanks more, and may so remove the names and
+        punctuation these rules go by (receiver_mask)."""
+        found = []
+        for form in ordered:
+            at = text.find(form)
+            while at >= 0:
+                found.append((at, at + len(form)))
+                at = text.find(form, at + 1)
+        if unset:
+            found += [(m.end(1), m.start(2)) for m in unset.finditer(text)]
+        for m in _URL.finditer(text):
+            was, now = m.group(), _blank_url_credentials(m)
+            if now != was:
+                head = len(os.path.commonprefix([was, now]))
+                tail = len(os.path.commonprefix([was[head:][::-1], now[head:][::-1]]))
+                found.append((m.start() + head, m.end() - tail))
+        found += [(m.end(1), m.end()) for m in _SIGNATURE_PARAM.finditer(text)]
+        for pattern in (_NAMED_VALUE, _YAML_VALUE):
+            for m in pattern.finditer(text):
+                if _blank_value(m) != m.group():
+                    value, (start, end) = m["value"], m.span("value")
+                    if value[0] in "\"'":          # the quotes stay
+                        start += 1
+                        end -= len(value) > 1 and value.endswith(value[0])
+                    found.append((start, end))
+        return [(start, end) for start, end in found if start < end]
+
+    apply.spans = spans
     return apply
 
 
@@ -269,9 +299,14 @@ _redactor_cache = FileCache()       # a log stream asks once per line
 LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d) ")
 
 
+def cached_redactor() -> Callable[[str], str]:
+    """redactor(), kept while docker/.env is unchanged."""
+    return _redactor_cache.get([ENV_FILE], redactor)
+
+
 def redact_log(text: str) -> str:
     """redact() line by line, keeping line endings and docker timestamps."""
-    apply = _redactor_cache.get([ENV_FILE], redactor)
+    apply = cached_redactor()
     lines = []
     for line in text.splitlines(keepends=True):
         stamp = LOG_STAMP.match(line)
