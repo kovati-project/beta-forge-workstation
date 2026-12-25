@@ -1,0 +1,3 @@
+# caddy.yml's route tests (loadout-manager/tests/test_caddy_*.py, --noconftest).
+# Edit this file, never caddy.txt, then run .github/requirements/lock.sh (#376).
+pytest

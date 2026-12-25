@@ -1,0 +1,6 @@
+# The test client of .github/workflows/mcp-code-exec.yml (unit tests and the
+# tests against the built images). Same mcp and mcp-proxy releases as the images.
+# Edit this file, never requirements-ci.txt, then run docker/mcp/lock.sh (#376).
+mcp==1.30.0
+mcp-proxy==0.14.0
+pytest
