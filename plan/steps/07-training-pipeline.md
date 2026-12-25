@@ -28,9 +28,11 @@ The stack is [`docker/compose.training.yml`](../../docker/compose.training.yml).
 |---------|-------------|------------------------------------------|
 | `kohya` (GPU 1, 2) | `https://kohya.ai.local`; `127.0.0.1:7860` | `/data/datasets/images` -> `/dataset`, `/data/models/comfyui/loras` -> `/output/loras`, `/data/checkpoints/kohya` -> `/output/checkpoints`, `/data/models/comfyui/checkpoints` -> `/models/checkpoints` |
 | `axolotl` (all 4) | none (batch job) | `/data/datasets/text` -> `/workspace/datasets`, `/data/checkpoints/axolotl` -> `/workspace/outputs`, `/data/models/vllm` -> `/workspace/models`, `configs/axolotl` -> `/workspace/configs` |
-| `unsloth` (GPU 0, 3) | Studio `127.0.0.1:8501`, Jupyter `127.0.0.1:8889` | `/data/datasets/text` -> `/workspace/host/datasets` |
+| `unsloth` (GPU 0, 3) | Studio `127.0.0.1:8501`, Jupyter `127.0.0.1:8889` | `/data/datasets/text` -> `/workspace/host/datasets`, `/data/checkpoints/unsloth` -> `/workspace/host/outputs`, `/data/models/vllm` -> `/workspace/host/models`; its own state: `/data/unsloth/workspace` -> `/workspace`, `/data/unsloth/studio` -> `/opt/unsloth-studio` |
 | `label-studio` | `https://ai.local/label-studio/` | `/data/datasets` -> `/label-studio/files` |
 | `jupyterlab` (GPU 0) | `https://ai.local/jupyter/`; `:8888/jupyter/` | `/data/datasets` -> `/home/jovyan/datasets` |
+
+In Unsloth, save LoRA output under `/workspace/host/outputs` (`/data/checkpoints/unsloth` on the host).
 
 ---
 
@@ -60,14 +62,14 @@ It creates `/data/datasets/images/{raw,tagged,rejected}`, `/data/datasets/text/{
 # 4. Point at /dataset/raw
 # 5. Run auto-tagging, then review and edit the captions
 
-# Move images and their caption files into a <repeats>_<name> subfolder of tagged/:
-mkdir -p /data/datasets/images/tagged/10_mystyle
-mv /data/datasets/images/raw/* /data/datasets/images/tagged/10_mystyle/
-
 # Or use Label Studio for manual annotation:
 # https://ai.local/label-studio/
 # Create project → Image Captioning template
 # Import images from /data/datasets/images/raw/
+
+# Move images and their caption files into a <repeats>_<name> subfolder of tagged/:
+mkdir -p /data/datasets/images/tagged/10_mystyle
+mv /data/datasets/images/raw/* /data/datasets/images/tagged/10_mystyle/
 ```
 
 Kohya's folder mode trains from `<repeats>_<name>` subfolders of the training directory (`10_mystyle` uses each image 10 times per epoch); point it at the parent, `/dataset/tagged`, not at the subfolder.
