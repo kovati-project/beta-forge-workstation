@@ -495,7 +495,7 @@ def test_training_status_does_not_claim_idle(dk):
 def test_training_status_survives_docker_being_down(dk):
     dk.host.error = dk.host.DockerException("no socket")
     body = dk.client.get("/api/training/status").json()
-    assert body["status"] == "unknown" and "no socket" in body["reason"]
+    assert body["status"] == "unknown" and "Docker cannot be queried" in body["reason"]
 
 
 # ── fake Authentik ───────────────────────────────────────────────────────────

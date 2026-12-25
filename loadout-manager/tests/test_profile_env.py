@@ -209,7 +209,7 @@ def test_load_profiles_accepts_the_shipped_file(lm):
     assert lm.main.load_profiles()[LARGE]["environment"] == LARGE_ENV
 
 
-def test_switch_rechecks_env_before_calling_compose(lm, monkeypatch):
+def test_switch_rechecks_env_before_calling_compose(lm, monkeypatch, caplog):
     """A profile dict that bypassed the gate and load_profiles() must not reach compose."""
     profiles = lm.main.load_profiles()
     profiles[LARGE]["environment"] = {"VLLM_TAG": "evil", **LARGE_ENV}
@@ -219,10 +219,11 @@ def test_switch_rechecks_env_before_calling_compose(lm, monkeypatch):
     asyncio.run(lm.main.do_switch(LARGE))
     assert lm.docker.calls == [], "nothing may be stopped or started"
     assert lm.state["active_profile"] == "idle" and lm.state["switching"] is False
-    assert "VLLM_TAG" in lm.state["last_error"]
+    assert "(environment: ValueError)" in lm.state["last_error"]
+    assert "VLLM_TAG" in caplog.text     # not in last_error, which is open (#434)
 
 
-def test_switch_rechecks_bad_value_before_calling_compose(lm, monkeypatch):
+def test_switch_rechecks_bad_value_before_calling_compose(lm, monkeypatch, caplog):
     profiles = lm.main.load_profiles()
     profiles[LARGE]["environment"] = {"VLLM_PIPELINE_PARALLEL_SIZE": "2 --trust-remote-code"}
     monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
@@ -231,7 +232,8 @@ def test_switch_rechecks_bad_value_before_calling_compose(lm, monkeypatch):
     asyncio.run(lm.main.do_switch(LARGE))
     assert lm.docker.calls == []
     assert lm.state["active_profile"] == "idle"
-    assert re.search(r"VLLM_PIPELINE_PARALLEL_SIZE", lm.state["last_error"])
+    assert "(environment: ValueError)" in lm.state["last_error"]
+    assert re.search(r"VLLM_PIPELINE_PARALLEL_SIZE", caplog.text)
 
 
 # ── the active profile's env reaches every other compose call ──────────────

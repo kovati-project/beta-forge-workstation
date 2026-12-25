@@ -17,7 +17,8 @@ export function usePoll(tick, intervalMs) {
   });
 
   useEffect(() => {
-    const poller = startPoll((ctx) => tickRef.current(ctx), () => intervalRef.current);
+    const wait = () => (typeof intervalRef.current === 'function' ? intervalRef.current() : intervalRef.current);
+    const poller = startPoll((ctx) => tickRef.current(ctx), wait);
     pollerRef.current = poller;
     return () => {
       poller.stop();

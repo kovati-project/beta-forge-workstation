@@ -9,8 +9,11 @@ job, and a client that disconnects stops only its own stream.
 """
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional, Set
+
+logger = logging.getLogger(__name__)
 
 _tasks: Set["asyncio.Task"] = set()   # strong references: the loop keeps only weak ones
 
@@ -89,7 +92,9 @@ def launch(job: Job, work: Callable[[Job], Awaitable[None]],
             job.finish("fail", "✗ Interrupted: the API stopped while it ran")
             raise
         except Exception as e:
-            job.finish("fail", f"✗ Error: {e}")
+            # The text can name paths (#364): log it, keep it out of the stream.
+            logger.exception("Run failed")
+            job.finish("fail", f"✗ Error: {type(e).__name__}; see the loadout-manager log")
         finally:
             job.finish("fail", "✗ The run ended without a result")   # no-op if it finished
             if on_exit is not None:

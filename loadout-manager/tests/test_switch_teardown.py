@@ -389,7 +389,7 @@ def test_stop_releases_the_switch_slot_even_if_stopping_fails(lm, monkeypatch):
     lm.client.post("/stop")
     assert lm.state["switching"] is False
     assert lm.state["phase"] is None
-    assert "docker socket gone" in lm.state["last_error"]
+    assert "Stop failed: RuntimeError" in lm.state["last_error"]
 
 
 # ── Edge cases ───────────────────────────────────────────────────────────────
