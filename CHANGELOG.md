@@ -33,6 +33,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - `scripts/healthcheck.sh` never warned about GPU ECC errors: it searched for a text `nvidia-smi` does not print. It now reads each card's count of uncorrected errors since the driver loaded, and names the cards that have any.
 - Follow-up to #559: `scripts/lib/env-file.sh` took seconds to read a very long value from `docker/.env` (2.4 s for 100 KB, now 0.1 s; a long run of wide spaces at the end 8 times faster). A vertical tab directly after `export` is read as part of the name, as compose does, also by loadout-manager. No realistic file is affected.
 - Two alert texts showed odd numbers: free VRAM as "1kMiB" and rejected scrapes as "120m per second". The Prometheus rule tests now also check each limit from both sides, the waiting time before an alert fires, and the label filters (33 small changes to the rules went unnoticed before).
+- A compose file that loadout-manager could not read or parse dropped its services without a word: restarting one, or asking for its logs, answered 404 "not a service in the compose files". The log now names the file, the error and the line, once per change of the file. Restart and logs answer 500 "Could not read the compose files" for a name that could be in such a file, `GET /api/operations/services` lists the file in `unreadable_compose_files`, and the runbook says which file is missing. A file that is not UTF-8 or has the wrong shape no longer fails the whole list, and an unreadable `profiles.yaml` is logged too.
 
 ### Security
 

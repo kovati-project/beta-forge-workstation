@@ -126,8 +126,11 @@ async def service_status():
     restarting, ...) or ``not_deployed`` when it was never created on this host.
     When Docker cannot be queried nothing is guessed: 503
     ``{"detail": {"message": ...}}`` (until #289, 200 ``{"available": false}``).
+
+    ``unreadable_compose_files`` names the compose files that could not be read
+    (the log says why). Their services are missing from the list and the counts.
     """
-    catalog = runtime.compose_catalog()
+    catalog, unreadable = runtime.catalog_state()
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
@@ -151,6 +154,7 @@ async def service_status():
         "services": services,
         "total": len(services),
         "running": len([s for s in services if s["status"] == "running"]),
+        "unreadable_compose_files": unreadable,
         "timestamp": datetime.utcnow().isoformat(),
     }
 
@@ -204,8 +208,9 @@ async def restart_service(
       restarting: restarting one in place is allowed, starting one is not.
     * a service another action is running on (api/service_locks.py).
 
-    404 for a name that is not in the compose files, 502 when compose fails or
-    the container is not running afterwards.
+    404 for a name that is not in the compose files, 500 when a compose file that
+    could hold it cannot be read, 502 when compose fails or the container is not
+    running afterwards.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py).
@@ -409,7 +414,7 @@ def build_runbook() -> List[Dict]:
     """The runbook for this host, generated from profiles.yaml and the compose
     files, so loadout names, services and ports cannot drift from what is deployed."""
     host = _workstation_host() or "<WORKSTATION_HOST>"
-    catalog = runtime.compose_catalog()
+    catalog, unreadable = runtime.catalog_state()
     by_name = {s["name"]: s for s in catalog}
     lm_port = (by_name.get("loadout-manager") or {}).get("port")
     api = f"http://localhost:{lm_port}" if lm_port else "http://localhost:<loadout-manager port>"
@@ -429,6 +434,8 @@ def build_runbook() -> List[Dict]:
         gate = f" [profile {','.join(s['profiles'])}]" if s["profiles"] else ""
         by_file.setdefault(s["compose_file"], []).append(f"{s['name']} {_fmt_ports(s)}{gate}")
     service_lines = [f"{f}: {'; '.join(items)}" for f, items in by_file.items()]
+    service_lines += [f"{f}: could not be read, so its services are not listed "
+                      f"(see the loadout-manager log)" for f in unreadable]
 
     first = next(iter(profiles), None)
     startup = [
@@ -530,6 +537,7 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
 
     503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
     container does not exist (until #289, 200 ``{"available": false}``).
+    500 when a compose file that could hold the service cannot be read.
     """
     service = (service or DEFAULT_LOG_SERVICE).strip()
     entry = runtime.find_service(service)
