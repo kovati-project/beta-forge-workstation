@@ -100,15 +100,15 @@ edge    9080   tcp  mgmt  Authentik HTTP
 edge    9443   tcp  mgmt  Authentik HTTPS
 
 # --- model / media APIs ------------------------------------------------------
-api     8000   tcp  mgmt  vLLM pair A
-api     8001   tcp  mgmt  vLLM pair B
-api     8002   tcp  mgmt  vLLM 4-GPU (Qwen3.8-27B: Copilot, Continue)
-api     8003   tcp  mgmt  vLLM embeddings
-api     8004   tcp  mgmt  vLLM Huihui FP8 (Continue, Copilot)
-api     8005   tcp  mgmt  vLLM Huihui Coder FP8 (Continue, Copilot)
-api     8014   tcp  mgmt  vLLM Huihui bf16 (inference-huihui-4gpu)
-api     8015   tcp  mgmt  vLLM Huihui Coder bf16 (inference-huihui-coder-4gpu)
-api     9099   tcp  mgmt  Whisper STT
+# api     8000   tcp  mgmt  vLLM pair A
+# api     8001   tcp  mgmt  vLLM pair B
+# api     8002   tcp  mgmt  vLLM 4-GPU (Qwen3.8-27B: Copilot, Continue)
+# api     8003   tcp  mgmt  vLLM embeddings
+# api     8004   tcp  mgmt  vLLM Huihui FP8 (Continue, Copilot)
+# api     8005   tcp  mgmt  vLLM Huihui Coder FP8 (Continue, Copilot)
+# api     8014   tcp  mgmt  vLLM Huihui bf16 (inference-huihui-4gpu)
+# api     8015   tcp  mgmt  vLLM Huihui Coder bf16 (inference-huihui-coder-4gpu)
+# api     9099   tcp  mgmt  Whisper STT
 # api     5000   tcp  mgmt  Piper TTS
 # api     8190   tcp  mgmt  Rembg
 
@@ -126,6 +126,8 @@ data    9000   tcp  mgmt  MinIO S3 API
 # The "# ui/api/data/mon" lines above with those names are kept only as a record.
 # Dify API (5001) too since #329, and Dify Web (3010) since #369: reached through
 # Caddy at https://dify.ai.local.
+# vLLM (8000-8005, 8014, 8015) and Whisper (9099) too since #213: LAN clients use
+# https://ai.local/v1 (Caddy -> loadout-manager's LLM endpoint, an API key or Authentik).
 # agent   5001   tcp  mgmt  Dify API
 
 # --- OFF by default: internal plumbing, no reason to expose to the LAN --------

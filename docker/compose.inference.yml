@@ -18,6 +18,12 @@ services:
   # them in a planned window and re-run the coding-agent smoke test after.
   # (The healthcheck added in #290 also changes their config: the next `up` of a
   # running vLLM service, e.g. a loadout switch, recreates it.)
+  #
+  # Host ports are bound to 127.0.0.1 (#213): vLLM runs without --api-key, so the
+  # LAN must not reach it directly. Containers use the container name (vllm-4gpu:8000
+  # and so on) or the stable address http://loadout-manager:8801/v1; host scripts use
+  # localhost:<port>; LAN clients (Continue, Copilot) use https://ai.local/v1 through
+  # Caddy (configs/caddy/Caddyfile.security, docs/runbooks/stable-llm-endpoint.md).
 
   # Default stack (`docker compose up -d` with no profile): vllm-4gpu serving
   # Qwen3.8-27B on all four GPUs, plus vllm-embed. Every LLM client points at
@@ -41,7 +47,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -99,7 +105,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -191,7 +197,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8002:8000"
+      - "127.0.0.1:8002:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -243,7 +249,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8003:8000"
+      - "127.0.0.1:8003:8000"
     volumes:
       - /data/models/hf-cache:/root/.cache/huggingface
     environment:
@@ -290,7 +296,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8014:8000"
+      - "127.0.0.1:8014:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -347,7 +353,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8015:8000"
+      - "127.0.0.1:8015:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -401,7 +407,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8005:8000"
+      - "127.0.0.1:8005:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -451,7 +457,7 @@ services:
     ipc: host
     healthcheck: *vllm-healthcheck
     ports:
-      - "8004:8000"
+      - "127.0.0.1:8004:8000"
     volumes:
       - /data/models/vllm:/models
       - /data/models/hf-cache:/root/.cache/huggingface
@@ -498,12 +504,12 @@ services:
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
-    # Deliberately on all interfaces (like the vLLM ports): scripts/whisper-realtime.py
-    # streams to it from a client machine and Caddy has no route for it (forward auth
-    # would block a script). Open item of #213: needs an owner decision (route + token,
-    # or loopback).
+    # Loopback only (#213, like the vLLM ports above): it has no login of its own.
+    # Open WebUI and loadout-manager reach it as whisper:8000 on the Docker network;
+    # scripts/whisper-realtime.py on a client machine goes through an SSH tunnel
+    # (see the script).
     ports:
-      - "9099:8000"
+      - "127.0.0.1:9099:8000"
     volumes:
       - /data/models/whisper:/root/.cache/huggingface
       - /data/audio:/audio:ro

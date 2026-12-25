@@ -88,3 +88,10 @@
   color: var(--cyan);
 }
 
+
+.lan-endpoint {
+  margin: 0 0 12px;
+  color: var(--text2);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}

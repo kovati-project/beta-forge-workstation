@@ -3,7 +3,8 @@ Voice API — Whisper STT & Piper TTS integration
 Endpoints for speech-to-text and text-to-speech
 
 Backends:
-  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (host port 9099).
+  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (compose sets
+               http://whisper:8000; host port 9099 is loopback only, #213).
                It uses GPU memory, so it is part of the loadouts (docker/
                compose.inference.yml, profiles.yaml) and only runs while the
                active loadout includes it (#250).

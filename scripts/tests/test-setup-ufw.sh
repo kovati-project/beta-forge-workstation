@@ -96,10 +96,10 @@ services:
     image: x
     ports:
       - "3000:8080"
-  vllm-huihui:
+  loadout-manager:
     image: x
     ports:
-      - "8004:8000"   # trailing comment
+      - "8800:8800"   # trailing comment
   postgres:
     image: x
     ports:
@@ -167,10 +167,10 @@ check "dry run exits 0" test $? -eq 0
 check "dry run prints DRY RUN banner" has "$WORK/dry.out" "DRY RUN"
 check "dry run never calls state-changing ufw" hasnt "$STUB_UFW_LOG" "allow from"
 check "dry run never enables ufw" hasnt "$STUB_UFW_LOG" "enable"
-check "dry run would allow 8004 (Huihui)" has "$WORK/dry.out" "port 8004 proto tcp"
-check "dry run would allow 8005 (Huihui Coder)" has "$WORK/dry.out" "port 8005 proto tcp"
-check "dry run would allow 8014 (Huihui bf16)" has "$WORK/dry.out" "port 8014 proto tcp"
-check "dry run would allow 8015 (Huihui Coder bf16)" has "$WORK/dry.out" "port 8015 proto tcp"
+check "dry run does not allow loopback-only 8004 (Huihui, #213)" hasnt "$WORK/dry.out" "port 8004 proto tcp"
+check "dry run does not allow loopback-only 8005 (Huihui Coder, #213)" hasnt "$WORK/dry.out" "port 8005 proto tcp"
+check "dry run does not allow loopback-only 8014 (Huihui bf16, #213)" hasnt "$WORK/dry.out" "port 8014 proto tcp"
+check "dry run does not allow loopback-only 8015 (Huihui Coder bf16, #213)" hasnt "$WORK/dry.out" "port 8015 proto tcp"
 
 # -- 2. CIDR is mandatory for dry-run/apply ------------------------------------------
 echo "cidr handling"
@@ -185,16 +185,13 @@ STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/apply.out" --allow-from
 check "apply exits 0" test $? -eq 0
 check "apply allows ssh from the CIDR" has "$STUB_UFW_LOG" "allow from 192.168.1.0/24 to any port 22 proto tcp comment beta-ws: ssh (management)"
 check "apply allows Loadout Manager 8800 from the CIDR only" has "$STUB_UFW_LOG" "allow from 192.168.1.0/24 to any port 8800 proto tcp"
-check "apply allows 8004 from the CIDR" has "$STUB_UFW_LOG" "allow from 192.168.1.0/24 to any port 8004 proto tcp"
-check "apply allows 8014 from the CIDR" has "$STUB_UFW_LOG" "allow from 192.168.1.0/24 to any port 8014 proto tcp"
-check "apply allows 8015 from the CIDR" has "$STUB_UFW_LOG" "allow from 192.168.1.0/24 to any port 8015 proto tcp"
 check "apply sets default deny incoming" has "$STUB_UFW_LOG" "default deny incoming"
 check "apply sets default allow outgoing" has "$STUB_UFW_LOG" "default allow outgoing"
 check "apply enables ufw" has "$STUB_UFW_LOG" "--force enable"
 check "apply never opens a rule to anywhere" hasnt "$STUB_UFW_LOG" "allow from any"
 check "apply does not open the internal-only Postgres port" hasnt "$STUB_UFW_LOG" "port 5432"
-for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091 5001 3010; do
-  check "apply does not open loopback-only port $p (#257, #304, #329, #369)" hasnt "$STUB_UFW_LOG" "port $p proto"
+for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091 5001 3010 8000 8001 8002 8003 8004 8005 8014 8015 9099; do
+  check "apply does not open loopback-only port $p (#257, #304, #329, #369, #213)" hasnt "$STUB_UFW_LOG" "port $p proto"
 done
 # lockout protection: SSH allow is issued before default policy and enable
 ssh_line=$(grep -n "port 22 proto tcp" "$STUB_UFW_LOG" | head -1 | cut -d: -f1)
@@ -236,8 +233,8 @@ check "check reads ufw via sudo -n when not root" has "$STUB_SUDO_LOG" "-n ufw s
 check "check flags a published port missing from PORT_TABLE" has "$WORK/check-inactive.out" "FINDING  7777/tcp"
 check "check flags internal-only Postgres published on 0.0.0.0" has "$WORK/check-inactive.out" "EXPOSED  5432/tcp"
 check "check flags a port that Caddy also fronts" has "$WORK/check-inactive.out" "EXPOSED  3000/tcp"
-check "check does not call 8004 'ok' when ufw is inactive (rule missing)" hasnt "$WORK/check-inactive.out" "ok       8004/tcp"
-check "check says the live rule for 8004 is missing" has "$WORK/check-inactive.out" "note     8004/tcp"
+check "check does not call 8800 'ok' when ufw is inactive (rule missing)" hasnt "$WORK/check-inactive.out" "ok       8800/tcp"
+check "check says the live rule for 8800 is missing" has "$WORK/check-inactive.out" "note     8800/tcp"
 check "check skips loopback binds" has "$WORK/check-inactive.out" "6000/tcp"
 check "check skips loopback binds as ok" has "$WORK/check-inactive.out" "loopback only"
 check "check skips bridge-IP binds as ok" has "$WORK/check-inactive.out" "bound to 172.17.0.1 only"
@@ -259,10 +256,10 @@ echo "check (verification)"
 CLEAN="$WORK/docker-clean"; mkdir -p "$CLEAN"
 cat > "$CLEAN/compose.clean.yml" <<'EOF'
 services:
-  vllm-huihui-fp8:
+  loadout-manager:
     image: x
     ports:
-      - "8004:8000"
+      - "8800:8800"
   local-only:
     image: x
     ports:
@@ -286,7 +283,7 @@ IPT_EMPTY="$WORK/ipt-empty.txt"; printf '%s\n' "-N DOCKER-USER" "-A DOCKER-USER 
 T_COMPOSE="$CLEAN" T_ETC="$BLOCK_ETC" STUB_UID=0 STUB_UFW_STATUS="$FULL" STUB_IPT_OUT="$IPT_OK" \
     run_script "$WORK/check-clean.out" --check --allow-from "$CIDR"; rc=$?
 check "fully verified clean host exits 0" test $rc -eq 0
-check "clean host: 8004 is 'ok' with the live rule verified" has "$WORK/check-clean.out" "ok       8004/tcp"
+check "clean host: 8800 is 'ok' with the live rule verified" has "$WORK/check-clean.out" "ok       8800/tcp"
 check "clean host: live DOCKER-USER chain verified" has "$WORK/check-clean.out" "live DOCKER-USER chain jumps to ufw-mgmt-docker"
 check "clean host: no unverified checks" has "$WORK/check-clean.out" "0 unverified check(s)"
 
@@ -297,8 +294,8 @@ check "unreadable ufw/iptables state exits 3, not 0" test $rc -eq 3
 check "unreadable state is reported as UNKNOWN" has "$WORK/check-unpriv.out" "UNKNOWN: cannot read 'ufw status'"
 check "unreadable live chain is reported as UNKNOWN" has "$WORK/check-unpriv.out" "live DOCKER-USER chain not readable"
 check "result line says unverified is not a pass" has "$WORK/check-unpriv.out" "this is not a pass"
-check "unverified: 8004 is not called ok" hasnt "$WORK/check-unpriv.out" "ok       8004/tcp"
-check "unverified: 8004 is tagged unverified" has "$WORK/check-unpriv.out" "unverified 8004/tcp"
+check "unverified: 8800 is not called ok" hasnt "$WORK/check-unpriv.out" "ok       8800/tcp"
+check "unverified: 8800 is tagged unverified" has "$WORK/check-unpriv.out" "unverified 8800/tcp"
 
 # a real finding wins over unverified
 T_COMPOSE="$FX" STUB_UID=1000 STUB_SUDO_FAIL=1 run_script "$WORK/check-unpriv2.out" --check --allow-from "$CIDR"; rc=$?
@@ -340,7 +337,7 @@ services:
   fine:
     image: x
     ports:
-      - "8004:8000"
+      - "8800:8800"
 EOF
 T_COMPOSE="$UNP" T_ETC="$BLOCK_ETC" STUB_UID=0 STUB_UFW_STATUS="$FULL" STUB_IPT_OUT="$IPT_OK" \
     run_script "$WORK/check-unparsed.out" --check --allow-from "$CIDR"; rc=$?
@@ -349,7 +346,7 @@ check "unparseable entries are reported as UNPARSED" has "$WORK/check-unparsed.o
 check "IPv6 bind entry is named" has "$WORK/check-unparsed.out" '[::1]:8080:80'
 check "range entry is named" has "$WORK/check-unparsed.out" '8000-8010:8000-8010'
 check "long-form entry is reported" has "$WORK/check-unparsed.out" 'target: 80'
-check "parseable entries are still classified" has "$WORK/check-unparsed.out" "ok       8004/tcp"
+check "parseable entries are still classified" has "$WORK/check-unparsed.out" "ok       8800/tcp"
 
 # -- 7. real compose files are all classified (drift guard) -----------------------------
 echo "repo compose drift"
@@ -359,7 +356,9 @@ env -u SSH_CONNECTION PATH="$STUB:$PATH" STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_
     STUB_UID=0 STUB_UFW_STATUS="$GOOD" UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" \
     UFW_COMPOSE_DIR="$REAL_DOCKER" bash "$SCRIPT" --check > "$WORK/real.out" 2>&1
 check "every port published in docker/compose.*.yml is in PORT_TABLE or internal-only" hasnt "$WORK/real.out" "NOT in PORT_TABLE"
-check "real compose: vLLM Huihui 8004/8005 (FP8) and 8014/8015 (bf16) are covered" bash -c "grep -q ' 8004/tcp' '$WORK/real.out' && grep -q ' 8005/tcp' '$WORK/real.out' && grep -q ' 8014/tcp' '$WORK/real.out' && grep -q ' 8015/tcp' '$WORK/real.out'"
+for p in 8000 8001 8002 8003 8004 8005 8014 8015 9099; do
+  check "real compose: vLLM/whisper $p is loopback only (#213)" grep -Eq "ok +$p/tcp +[a-z0-9-]+ .*loopback only" "$WORK/real.out"
+done
 check "real compose: every published port parses (no UNPARSED)" hasnt "$WORK/real.out" "UNPARSED"
 check "real compose: dify-api 5001 is loopback only (#329)" grep -Eq "ok +5001/tcp +dify-api .*loopback only" "$WORK/real.out"
 check "real compose: dify-web 3010 is loopback only (#369)" grep -Eq "ok +3010/tcp +dify-web .*loopback only" "$WORK/real.out"

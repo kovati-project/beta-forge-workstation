@@ -438,7 +438,7 @@ SITE_ADDRESSES = set(re.findall(r"^([a-z0-9.]+\.local)(?:, [a-z.]+)? \{", CADDYF
 
 
 def test_registry_was_parsed():
-    assert REGISTRY_URLS["whisper-stt"] == "http://{host}:9099"
+    assert REGISTRY_URLS["axolotl"] == "http://{host}:6006"
     assert {"grafana", "n8n", "dify", "open-webui", "authentik"} <= set(REGISTRY_URLS)
     assert {"ai.local", "webui.ai.local", "dify.ai.local", "auth.ai.local"} <= SITE_ADDRESSES
 

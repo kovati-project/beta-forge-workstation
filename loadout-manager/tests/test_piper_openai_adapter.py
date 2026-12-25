@@ -257,7 +257,7 @@ def test_open_webui_audio_points_at_voice_services():
     assert webui["AUDIO_STT_MODEL"] == "whisper-1"
     # whisper is a loadout member (#250): it lives in compose.inference.yml
     assert "whisper" not in voice
-    assert "9099:8000" in _compose("compose.inference.yml")["services"]["whisper"]["ports"]
+    assert _compose("compose.inference.yml")["services"]["whisper"]["ports"] == ["127.0.0.1:9099:8000"]   # #213
 
 
 def test_whisper_model_has_one_source_of_truth():

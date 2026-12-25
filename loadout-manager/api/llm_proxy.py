@@ -11,14 +11,20 @@ Listener. A second uvicorn server inside the loadout-manager process (main.py,
 _start_llm_proxy), on LLM_PROXY_PORT (8801). That port is NOT published in
 compose.loadout.yml, so it is reachable only on the Docker networks loadout-manager
 is on (ai-workstation, where n8n, Dify's plugin daemon and OpenHands are, and
-ai-loadout), never from the LAN. The main API on 8800 has no /v1 route: it is
-published on all interfaces, and its auth is opt-in.
+ai-loadout), and from the LAN only through Caddy (https://ai.local/v1, see Auth).
+The main API on 8800 has no /v1 route: it is published on all interfaces, and its
+auth is opt-in.
 
-Auth. Not needed by default: only containers on those networks can reach the
-listener, and they can already reach every vLLM container directly (which has no
+Auth. Not needed by default on the Docker networks: only containers there can reach
+the listener directly, and they can already reach every vLLM container (which has no
 key either). LLM_PROXY_API_KEY, when set, makes the proxy require
-`Authorization: Bearer <key>`. The client's Authorization header is never sent on
-to vLLM.
+`Authorization: Bearer <key>` (or X-API-Key). The client's Authorization header is
+never sent on to vLLM.
+LAN clients come through Caddy (https://ai.local/v1, #213; the vLLM host ports are
+loopback only). A request from Caddy's address (access.trusted_proxies()) is let in
+with an Authentik identity (forward auth, a browser) or with LLM_PROXY_LAN_API_KEY (or
+LLM_PROXY_API_KEY); without either it is refused, and so is every keyed request while
+neither key is set, because Caddy lets Bearer requests skip forward auth.
 
 Routing, per request, from the loadout manager's own state (never from Docker):
   * `model` = MODEL_ALIAS ("kovati-chat") goes to the loadout's primary chat
@@ -63,6 +69,8 @@ try:
     from config import VLLM_URLS
 except ImportError:
     from ..config import VLLM_URLS
+
+from . import access
 
 logger = logging.getLogger(__name__)
 
@@ -282,13 +290,39 @@ async def resolve(model: Optional[str]) -> Tuple[str, str, Optional[str]]:
 app = FastAPI(title="Kovati LLM endpoint", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def _via_caddy(request: Request) -> bool:
+    """The request came through Caddy (https://ai.local/v1, #213): the socket peer is
+    a trusted proxy address (LOADOUT_TRUSTED_PROXIES, by default exactly Caddy's fixed
+    ai-loadout IP, which Caddy uses because it dials the loadout-manager-caddy alias)."""
+    return access._from_trusted_proxy(request)
+
+
+def _keys(request: Request) -> List[str]:
+    """The keys this request may present. From the LAN (through Caddy) that is
+    LLM_PROXY_LAN_API_KEY, the key for desktop clients, or LLM_PROXY_API_KEY; on the
+    Docker networks LLM_PROXY_API_KEY only, so the LAN key can be set or rotated
+    without touching n8n, Dify and OpenHands."""
+    names = ("LLM_PROXY_LAN_API_KEY", "LLM_PROXY_API_KEY") if _via_caddy(request) else ("LLM_PROXY_API_KEY",)
+    return [k for k in (os.environ.get(n, "").strip() for n in names) if k]
+
+
 def _authorized(request: Request) -> bool:
-    key = os.environ.get("LLM_PROXY_API_KEY", "")
-    if not key:
+    keys = _keys(request)
+    if _via_caddy(request):
+        # From the LAN. Authentik forward auth vouched for the user (a browser session);
+        # Caddy strips this header on its key route, so only forward auth can set it.
+        if request.headers.get(access.IDENTITY_HEADER, "").strip():
+            return True
+        # Otherwise a key is the only way in, and without one configured nothing is
+        # (fail closed: Caddy lets any Bearer request skip forward auth).
+        if not keys:
+            return False
+    elif not keys:
         return True
     auth = request.headers.get("authorization", "")
     given = auth[7:].strip() if auth[:7].lower() == "bearer " else request.headers.get("x-api-key", "")
-    return hmac.compare_digest(given.encode(), key.encode())
+    # compare against every key, no early exit
+    return sum(hmac.compare_digest(given.encode(), k.encode()) for k in keys) > 0
 
 
 async def _read_body(request: Request) -> bytes:
@@ -309,7 +343,7 @@ async def _read_body(request: Request) -> bytes:
 @app.get("/v1/models")
 async def list_models(request: Request):
     if not _authorized(request):
-        return _bad_key()
+        return _bad_key(request)
     try:
         _, servers = active_servers()
         _, _, real, entry = await _primary_model(servers)
@@ -329,7 +363,7 @@ async def list_models(request: Request):
 @app.get("/v1/models/{model_id:path}")
 async def get_model(model_id: str, request: Request):
     if not _authorized(request):
-        return _bad_key()
+        return _bad_key(request)
     response = await list_models(request)
     if not isinstance(response, dict):
         return response
@@ -340,7 +374,11 @@ async def get_model(model_id: str, request: Request):
                         "model_not_found")
 
 
-def _bad_key() -> JSONResponse:
+def _bad_key(request: Request) -> JSONResponse:
+    if _via_caddy(request) and not _keys(request):
+        return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
+                                 "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
+                                 "docker/.env and recreate loadout-manager.", "invalid_api_key")
     return openai_error(401, "Incorrect API key for the Kovati LLM endpoint (LLM_PROXY_API_KEY).",
                         "invalid_api_key")
 
@@ -348,7 +386,7 @@ def _bad_key() -> JSONResponse:
 @app.api_route("/v1/{path:path}", methods=["GET", "POST"])
 async def forward(path: str, request: Request):
     if not _authorized(request):
-        return _bad_key()
+        return _bad_key(request)
     try:
         body = await _read_body(request) if request.method == "POST" else b""
         model = None

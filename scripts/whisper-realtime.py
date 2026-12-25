@@ -2,6 +2,13 @@
 """
 Real-time speech-to-text transcription via faster-whisper WebSocket API.
 Streams audio input from microphone and displays live transcription.
+
+Whisper's port 9099 is bound to the workstation's loopback (#213), so from a client
+machine open an SSH tunnel first and the default URL below goes through it:
+
+    ssh -N -L 9099:127.0.0.1:9099 <user>@<workstation>
+
+WHISPER_WS overrides the URL (e.g. when running on the workstation itself).
 """
 import asyncio
 import websockets
@@ -10,9 +17,7 @@ import os
 import sys
 import pyaudio
 
-# WORKSTATION_HOST: IP or hostname of the workstation (same variable as docker/.env, #51)
-WORKSTATION_HOST = os.environ.get("WORKSTATION_HOST", "10.10.10.2")
-WHISPER_WS = f"ws://{WORKSTATION_HOST}:9099/v1/audio/transcriptions/realtime"
+WHISPER_WS = os.environ.get("WHISPER_WS", "ws://127.0.0.1:9099/v1/audio/transcriptions/realtime")
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1024
 AUDIO_FORMAT = pyaudio.paInt16
@@ -126,7 +131,8 @@ async def transcribe_realtime():
     
     except ConnectionRefusedError:
         print(f"ERROR: Could not connect to Whisper WebSocket at {WHISPER_WS}")
-        print("Make sure Whisper is running: it only runs in loadouts that include it "
+        print("Make sure the SSH tunnel to the workstation is open (see the top of this script) "
+              "and Whisper is running: it only runs in loadouts that include it "
               "(docker ps --filter name=whisper; switch loadout in the Loadout Manager)")
     except Exception as e:
         print(f"ERROR: {e}")

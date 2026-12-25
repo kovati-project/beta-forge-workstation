@@ -41,7 +41,8 @@ LAN client -> workstation:<published port> -> service     (no gate)
   `https://openhands.ai.local`), and since #213 ComfyUI `:8188`, InvokeAI `:9090`, rembg
   `:8190`, Kohya `:7860`, Unsloth `:8501` / `:8889`, Qdrant `:6333/6334`, Postgres `:5432`,
   Prometheus `:9091`, Alertmanager `:9093`, cAdvisor `:8989`, dcgm-exporter `:9400`,
-  Piper `:5000` and SearXNG `:8080`, since #329 dify-api `:5001` and since #369 dify-web
+  Piper `:5000` and SearXNG `:8080`, since #213 (owner decision 2026-12-25) also vLLM
+  `:8000-8005`, `:8014-8015` and Whisper `:9099`, since #329 dify-api `:5001` and since #369 dify-web
   `:3010` (Dify is reached at `https://dify.ai.local`; Caddy calls dify-web and dify-api,
   and dify-web the API, by container name).
   node-exporter `:9100` runs in the host network namespace since #290 (accurate host
@@ -53,18 +54,20 @@ LAN client -> workstation:<published port> -> service     (no gate)
   containers (container name, unaffected) or by host scripts on `localhost`. Unsloth's
   JupyterLab `:8889` has no Caddy route: reach it with an SSH tunnel. The MCP servers are
   not published at all (#163, #173), nor is loadout-manager's stable LLM address `:8801`
-  (#290, `expose:` only; n8n, Dify and OpenHands reach it by container name). A loopback or single-address bind shows up as `ok` in
+  (#290, `expose:` only; n8n, Dify and OpenHands reach it by container name).
+  LAN clients of the models (Continue, Copilot, the qwen MCP bridge) use it through
+  Caddy at `https://ai.local/v1` (#213): a request with `Authorization: Bearer <key>`
+  skips forward auth and the proxy checks the key (`LLM_PROXY_LAN_API_KEY`); from Caddy
+  it refuses every request while no key is set, unless Authentik forward auth vouched for a
+  browser user. Any model the active loadout serves can be named, embeddings included
+  ([../runbooks/stable-llm-endpoint.md](../runbooks/stable-llm-endpoint.md)). Whisper has
+  no LAN route: `scripts/whisper-realtime.py` uses an SSH tunnel to `127.0.0.1:9099`. A loopback or single-address bind shows up as `ok` in
   `--check`. A `0.0.0.0` port is reachable from anything that can route to the host,
   unless a firewall rule stops it. With UFW off, nothing does.
-  Still on `0.0.0.0` on purpose, because LAN clients use them directly: vLLM
-  `:8000-8005`, `:8014-8015` (Continue / Copilot; no `--api-key`, owner decision open) and
-  Whisper `:9099` (`scripts/whisper-realtime.py` streams to it from a client machine; Caddy
-  forward auth would block a script). #213 stays open for those.
 - Some services still reachable on the LAN have no authentication of their own:
   loadout-manager `:8800` (holds the Docker socket; API enforcement exists but
-  is off until `LOADOUT_REQUIRE_AUTH=true`), vLLM `:8000-8005` and `:8014-8015`
-  (no `--api-key`) and Whisper `:9099`. (Qdrant, Prometheus, Alertmanager and the
-  exporters were such services until #213 bound them to loopback.)
+  is off until `LOADOUT_REQUIRE_AUTH=true`). (Qdrant, Prometheus, Alertmanager, the
+  exporters, vLLM and Whisper were such services until #213 bound them to loopback.)
 - The four MCP servers do have their own check: a bearer token each
   (`MCP_<SERVER>_TOKEN`, 401 without it), and they are reachable only over the
   `ai-workstation` Docker network by container name
@@ -83,7 +86,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
 | Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329, dify-web in #369) | #68, FR-08, #213, #329, #369 | closed in the repo |
 | Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
-| vLLM backends have no `--api-key` | FR-08 | open |
+| vLLM backends have no `--api-key` | FR-08, #213 | mitigated in the repo: host ports on loopback, the LAN goes through `https://ai.local/v1` with `LLM_PROXY_LAN_API_KEY` (#213); containers on the Docker networks still reach vLLM without a key |
 | Caddy/Authentik forward-auth incomplete | #50 | open |
 | SSH password authentication still enabled | TASK-071 | open |
 
@@ -197,10 +200,9 @@ every `ports:` entry from `docker/compose.*.yml` and reports each as:
   `Caddyfile.security` reverse-proxies (`reverse_proxy <service>:<container
   port>`) and that is also open directly. Does not change the exit code.
 
-The vLLM Huihui backends are in the table because Continue and Copilot talk
-to them directly and Caddy does not proxy them: `:8004`/`:8005` (FP8 loadout)
-and `:8014`/`:8015` (bf16 loadouts). If a Caddy site
-is ever added for them, `--check` will start flagging the direct ports.
+The vLLM and Whisper ports are not in the table since #213: they are bound to
+`127.0.0.1`, and LAN clients reach the models through Caddy (`https://ai.local/v1`,
+port 443).
 
 Tests: `bash scripts/tests/test-setup-ufw.sh` (stubs `ufw`, `sudo`, `id`, `ss`).
 The tests never touch a real firewall.
