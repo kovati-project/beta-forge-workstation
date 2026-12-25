@@ -26,7 +26,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text);
   cursor: pointer;
@@ -34,10 +34,10 @@
 }
 
 .group-header:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
-.group-name {
+:where(.checkpoints-tab) .group-name {
   flex: 1;
   text-align: left;
   color: var(--cyan);
@@ -46,14 +46,14 @@
 .group-type {
   color: var(--text3);
   font-weight: 400;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   text-transform: capitalize;
 }
 
 .group-date {
   color: var(--text3);
   font-weight: 400;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .group-files {
@@ -72,7 +72,7 @@
   border: 1px solid var(--border);
   border-radius: 3px;
   margin-bottom: 4px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .checkpoint-file:last-child {
@@ -93,7 +93,7 @@
 
 .file-size {
   color: var(--text3);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .file-actions {
@@ -108,7 +108,7 @@
   border-radius: 2px;
   padding: 4px 8px;
   color: var(--text3);
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -118,10 +118,3 @@
   border-color: var(--cyan);
 }
 
-.loading,
-.empty {
-  text-align: center;
-  color: var(--text3);
-  padding: 20px;
-  font-size: 10px;
-}

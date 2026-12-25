@@ -11,6 +11,7 @@ import { Unavailable } from './Unavailable';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
+import { PageHeader } from './PageHeader';
 import './AdminPanel.css';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
@@ -585,6 +586,7 @@ export function AdminPanel() {
   if (loading) {
     return (
       <div className="admin-container">
+        <PageHeader title="Admin & Security" hidden />
         <div className="loading">
           <div className="spinner"></div>
           <p>Loading admin data...</p>
@@ -595,11 +597,10 @@ export function AdminPanel() {
 
   return (
     <div className="admin-container">
-      <div className="admin-header">
-        <h1>Admin & Security</h1>
+      <PageHeader title="Admin & Security" className="admin-header">
         <RefreshButton onClick={reload} refreshing={refreshing} what="admin data" />
         {error && <div role="alert" className="error-banner">{error}</div>}
-      </div>
+      </PageHeader>
 
       <div className="admin-tabs">
         <button className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>

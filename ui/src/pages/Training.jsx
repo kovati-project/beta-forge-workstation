@@ -3,6 +3,7 @@ import { TrainingModeSelector } from '../components/TrainingModeSelector';
 import { TextLoRAWorkflow } from '../components/TextLoRAWorkflow';
 import { ImageLoRAWorkflow } from '../components/ImageLoRAWorkflow';
 import { LiveTrainingView } from '../components/LiveTrainingView';
+import { PageHeader } from '../components/PageHeader';
 import './Training.css';
 
 export function Training() {
@@ -32,6 +33,7 @@ export function Training() {
 
   return (
     <div className="training-page">
+      <PageHeader title="Training" hidden />
       {isLive && currentConfig ? (
         <LiveTrainingView
           mode={mode}

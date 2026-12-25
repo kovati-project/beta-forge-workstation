@@ -161,12 +161,6 @@ export function appReducer(state, action) {
         systemMode: action.payload,
       };
     }
-    case 'SET_LAST_SWITCHED': {
-      return {
-        ...state,
-        lastSwitched: action.payload,
-      };
-    }
     default:
       return state;
   }
@@ -202,10 +196,6 @@ export function AppProvider({ children }) {
 
   const setSystemMode = useCallback((mode) => {
     dispatch({ type: 'SET_SYSTEM_MODE', payload: mode });
-  }, []);
-
-  const setLastSwitched = useCallback((timestamp) => {
-    dispatch({ type: 'SET_LAST_SWITCHED', payload: timestamp });
   }, []);
 
   const startSwitch = useCallback((profileName) => {
@@ -248,7 +238,6 @@ export function AppProvider({ children }) {
     setAlertCount,
     setAlerts,
     setSystemMode,
-    setLastSwitched,
     startSwitch,
     serviceActionStarted,
     serviceActionEnded,
@@ -256,7 +245,7 @@ export function AppProvider({ children }) {
     refreshServices,
   }), [
     state, setGpuStatus, setServices, setServicesError, setStatusError, setAlertCount,
-    setAlerts, setSystemMode, setLastSwitched, startSwitch, serviceActionStarted, serviceActionEnded,
+    setAlerts, setSystemMode, startSwitch, serviceActionStarted, serviceActionEnded,
     registerServicesRefresh, refreshServices,
   ]);
 

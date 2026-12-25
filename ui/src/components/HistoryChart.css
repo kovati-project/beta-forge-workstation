@@ -12,7 +12,7 @@
 }
 
 .hc-title {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text);
   text-transform: uppercase;
@@ -20,7 +20,7 @@
 }
 
 .hc-unit {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
 }
 
@@ -28,7 +28,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
 }
 
@@ -76,7 +76,7 @@
 
 .hc-axis {
   fill: var(--text3);
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-family: var(--mono);
 }
 
@@ -103,7 +103,7 @@ line.hc-threshold-critical { stroke: var(--red); }
 line.hc-threshold-info { stroke: var(--text3); }
 
 .hc-threshold-label {
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   font-family: var(--mono);
   stroke: none;
 }
@@ -132,7 +132,7 @@ text.hc-threshold-info { fill: var(--text3); }
   background-color: var(--surface);
   border: 1px solid var(--border2);
   border-radius: 4px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
   pointer-events: none;
   white-space: nowrap;
@@ -149,7 +149,7 @@ text.hc-threshold-info { fill: var(--text3); }
 .hc-empty {
   padding: 36px 8px;
   text-align: center;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
   background-color: var(--surface2);
   border: 1px dashed var(--border);

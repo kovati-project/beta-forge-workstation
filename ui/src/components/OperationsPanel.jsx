@@ -10,6 +10,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
+import { PageHeader } from './PageHeader';
 import './OperationsPanel.css';
 
 const LOG_ROWS = 50; // log lines the Logs tab asks for and lists (operationsAPI.getLogs limit)
@@ -409,6 +410,7 @@ export function OperationsPanel() {
   if (loading) {
     return (
       <div className="ops-container">
+        <PageHeader title="Operations & Maintenance" hidden />
         <div className="loading">
           <div className="spinner"></div>
           <p>Loading operations data...</p>
@@ -419,8 +421,7 @@ export function OperationsPanel() {
 
   return (
     <div className="ops-container">
-      <div className="ops-header">
-        <h1>Operations & Maintenance</h1>
+      <PageHeader title="Operations & Maintenance" className="ops-header">
         <button className="btn-action btn-refresh" onClick={handleRefresh} disabled={refreshing}>
           {refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
@@ -435,7 +436,7 @@ export function OperationsPanel() {
             )}
           </div>
         )}
-      </div>
+      </PageHeader>
 
       <div className="ops-tabs">
         <button className={`tab ${tab === 'health' ? 'active' : ''}`} onClick={() => setTab('health')}>

@@ -4,6 +4,7 @@
   display: inline-flex;
   align-items: center;
   cursor: pointer;
+  color: var(--text3); /* rendered value: LLMTracesSection's .toggle used to apply to every toggle (#354) */
 }
 
 .toggle input {
@@ -37,7 +38,7 @@
 
 .toggle-checked .toggle-thumb {
   left: 16px;
-  background-color: white;
+  background-color: var(--white);
 }
 
 .toggle-disabled {

@@ -5,7 +5,7 @@
 }
 
 .config-header {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text);
@@ -29,7 +29,7 @@
 }
 
 .field-label {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text2);
   text-transform: uppercase;
@@ -44,7 +44,7 @@
 
 .slider-min,
 .slider-max {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
   min-width: 24px;
 }
@@ -83,7 +83,7 @@
 }
 
 .field-value {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--cyan);
   font-family: var(--mono);
@@ -95,7 +95,7 @@
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 8px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text);
   font-family: var(--mono);
 }
@@ -115,7 +115,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
 .batch-label {
@@ -129,7 +129,7 @@
   font-weight: 500;
 }
 
-.button-row {
+:where(.text-lora-config) .button-row {
   display: flex;
   justify-content: space-between;
   gap: 8px;

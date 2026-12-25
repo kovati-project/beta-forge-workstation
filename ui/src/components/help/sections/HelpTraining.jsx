@@ -79,7 +79,7 @@ export function HelpTraining() {
             <span className="help-step-number">4</span>
             <div className="help-step-body">
               <strong>GPU Assignment</strong>
-              Select the GPU profile to use. Use <span className="help-code">training-lora-text</span> (all 4 GPUs) for maximum throughput. Ensure this loadout is active before launching.
+              Select the loadout to use. Use <span className="help-code">training-lora-text</span> (all 4 GPUs) for maximum throughput. Ensure this loadout is active before launching.
             </div>
           </li>
           <li className="help-step">
