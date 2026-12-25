@@ -26,6 +26,11 @@ logger = logging.getLogger(__name__)
 # The defaults of databases.sh; compose.loadout.yml repeats them.
 DEFAULT_WAIT_TIMEOUT = 180
 DEFAULT_STABLE_INTERVAL = 5
+# The largest values taken; databases.sh has the same. The wait holds the stack
+# lock, so it must end: an hour covers a long crash recovery, and an interval is one
+# pause between two looks, for which 5 minutes is already far more than needed.
+MAX_WAIT_TIMEOUT = 3600
+MAX_STABLE_INTERVAL = 300
 # seconds of waiting between two "still waiting" progress lines
 PROGRESS_INTERVAL = 15
 
@@ -78,7 +83,7 @@ def dependencies(compose_dir: Path, compose_file: str, service: str) -> List[str
     return sorted(found)
 
 
-def _seconds(name: str, default: int, minimum: int) -> int:
+def _seconds(name: str, default: int, minimum: int, maximum: int) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
@@ -86,23 +91,27 @@ def _seconds(name: str, default: int, minimum: int) -> int:
         value = int(raw)
     except ValueError:
         value = None
-    if value is None or value < minimum:
+    if value is None or not minimum <= value <= maximum:
         # the name only: the value may be anything, a mispasted secret included
-        logger.warning("%s is not a whole number of at least %d; using %d", name, minimum, default)
+        logger.warning("%s is not a whole number from %d to %d; using %d",
+                       name, minimum, maximum, default)
         return default
     return value
 
 
 async def wait_healthy(container: str, report: Optional[Callable[[str], None]] = None) -> bool:
     """wait_db_healthy of databases.sh. A container without a healthcheck has to be
-    running, not restarting and have the same start time at two checks
-    DB_STABLE_INTERVAL seconds apart. Gives up after DB_WAIT_TIMEOUT seconds; at
-    once for one that is absent, unreadable or not running. ``report`` gets a
-    progress line before the first pause and then every PROGRESS_INTERVAL seconds
-    of waiting; nothing when no pause is needed."""
-    limit = _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0)
-    gap = _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL, 1)
-    waited, seen, next_line = 0, None, 0
+    running, not restarting and have kept one start time for DB_STABLE_INTERVAL
+    seconds (for DB_WAIT_TIMEOUT when that is shorter). Gives up after
+    DB_WAIT_TIMEOUT seconds of pauses, none of which passes that deadline; at once
+    for one that is absent, unreadable or not running. ``report`` gets a progress
+    line before the first pause and then every PROGRESS_INTERVAL seconds or so;
+    nothing when no pause is needed, so a healthy healthcheck is silent, while a
+    container without one gets the first line, as it takes two looks."""
+    limit = _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT)
+    gap = _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL, 1, MAX_STABLE_INTERVAL)
+    # since: when the start time ``seen`` was first looked at
+    waited, seen, since, next_line = 0, None, 0, 0
     while True:
         rc, out = await secrets_api._run(["docker", "inspect", "--format", _STATE_FORMAT, container])
         fields = out.split()
@@ -117,18 +126,22 @@ async def wait_healthy(container: str, report: Optional[Callable[[str], None]] =
         pause = 2
         if health == "none":
             pause = gap
-            if restarting == "false":
-                if started == seen:
-                    return True
-                seen = started
-            else:
+            if restarting != "false":
                 seen = None
+            elif started != seen:
+                seen, since = started, waited
+            elif waited - since >= min(gap, limit):
+                return True
+            else:
+                pause = since + gap - waited
         if waited >= limit:
             return False
         if report is not None and waited >= next_line:
             report(f"Still waiting for {container} to be healthy ({waited} s of up to {limit} s)…"
                    if waited else f"Waiting for {container} to be healthy (up to {limit} s)…")
             next_line = waited + PROGRESS_INTERVAL
+        # never past the deadline, and short enough for the next progress line
+        pause = min(pause, PROGRESS_INTERVAL, limit - waited)
         await _sleep(pause)
         waited += pause
 

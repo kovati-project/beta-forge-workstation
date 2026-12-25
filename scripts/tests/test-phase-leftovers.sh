@@ -608,6 +608,31 @@ check "no healthcheck, stopped: fails"                      rc_is 1
 waits 20 '' 'none true true t1' "$UP"
 check "no healthcheck, steady after a restart: passes"      rc_is 0
 check "...on two looks at the same start"                   looks 3
+total_slept() { [[ $(($(tr ' ' '+' <<< "${SLEPT:-0}"))) -eq "$1" ]]; }
+ignored() { says "$1 is not a whole number from" && ! says "$2"; }
+waits 10 100000 "$UP"
+check "an interval over 300 is not taken"                   slept 5
+check "...and the warning names only the variable"          ignored DB_STABLE_INTERVAL 100000
+LONG=$(printf '9%.0s' {1..400})
+waits 10 "$LONG" "$UP"
+check "nor one of 400 digits"                               slept 5
+waits 3601 '' 'unhealthy true false t1'
+check "a limit over 3600 is the default"                    total_slept 180
+check "...with a warning"                                   ignored DB_WAIT_TIMEOUT 3601
+waits "$LONG" '' 'unhealthy true false t1'
+check "...also one of 400 digits"                           total_slept 180
+waits hunter2 '' 'unhealthy true false t1'
+check "a limit that is no number is the default"            total_slept 180
+check "...and is not printed"                               ignored DB_WAIT_TIMEOUT hunter2
+waits 010 08 "$UP"
+check "leading zeros are decimal"                           slept 8
+waits 10 300 "$UP"
+check "no pause goes past the limit"                        slept 10
+check "...and the second look is at the limit"              rc_is 0
+waits 5 '' 'starting true false t1'
+check "...nor an odd limit with 2 second pauses"            slept '2 2 1'
+waits 12 '' 'none true false t1' 'none true false t2' 'none true false t3' 'none true false t3'
+check "the short last pause does not pass a new start"      rc_is 1
 
 # several are waited for together: one timeout for the group, not one each
 mkdir -p "$WORK/groupbin"

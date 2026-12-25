@@ -255,13 +255,18 @@ def test_the_waiting_line_is_sent_before_the_wait_is_over(stack, monkeypatch, le
     ("DB_WAIT_TIMEOUT", 180, "-7"),
     ("DB_STABLE_INTERVAL", 5, "2.5"),
     ("DB_STABLE_INTERVAL", 5, "0"),
+    ("DB_WAIT_TIMEOUT", 180, "3601"),
+    ("DB_STABLE_INTERVAL", 5, "100000"),
+    pytest.param("DB_WAIT_TIMEOUT", 180, "9" * 400, id="timeout-400-digits"),
+    pytest.param("DB_STABLE_INTERVAL", 5, "9" * 5000, id="interval-5000-digits"),
 ])
 def test_a_bad_setting_is_the_default_with_a_warning_that_omits_the_value(
         api, monkeypatch, caplog, name, default, value):
     from api import db_gate
     monkeypatch.setenv(name, value)
     with caplog.at_level(logging.WARNING, logger=db_gate.logger.name):
-        assert db_gate._seconds(name, default, 0 if name == "DB_WAIT_TIMEOUT" else 1) == default
+        low, high = (0, 3600) if name == "DB_WAIT_TIMEOUT" else (1, 300)
+        assert db_gate._seconds(name, default, low, high) == default
     assert name in caplog.text
     assert "hunter2" not in caplog.text and "-7" not in caplog.text and "2.5" not in caplog.text
 
@@ -270,8 +275,77 @@ def test_a_bad_setting_is_the_default_with_a_warning_that_omits_the_value(
 def test_a_usable_or_empty_setting_is_not_warned_about(api, monkeypatch, caplog, value, expected):
     from api import db_gate
     monkeypatch.setenv("DB_WAIT_TIMEOUT", value)
-    assert db_gate._seconds("DB_WAIT_TIMEOUT", 180, 0) == expected
+    assert db_gate._seconds("DB_WAIT_TIMEOUT", 180, 0, 3600) == expected
     assert "DB_WAIT_TIMEOUT" not in caplog.text
+
+
+# ── bounds and the deadline ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("value", ["301", "100000", "9" * 400],
+                         ids=["301", "100000", "400 digits"])
+def test_an_interval_out_of_range_is_the_default(stack, monkeypatch, value):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "180")
+    monkeypatch.setenv("DB_STABLE_INTERVAL", value)
+    slept = _fake_sleep(monkeypatch)
+    _running(stack, "langfuse")
+    _says(stack.exec, "postgres", NO_HEALTHCHECK)
+    assert _update(stack)[-1] == "Update complete" and slept == [5]
+
+
+@pytest.mark.parametrize("value", ["3601", "9" * 400], ids=["3601", "400 digits"])
+def test_a_timeout_out_of_range_is_the_default(stack, monkeypatch, value):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", value)
+    slept = _fake_sleep(monkeypatch)
+    _running(stack, "langfuse")
+    _says(stack.exec, "postgres", STARTING)
+    assert "langfuse: held back" in _update(stack)[-1] and sum(slept) == 180
+
+
+@pytest.mark.parametrize("limit,interval,answer,total", [
+    ("10", "300", NO_HEALTHCHECK, 10),   # passes, on a second look at the deadline
+    ("5", "2", STARTING, 5),             # an odd limit with 2 s pauses
+])
+def test_no_pause_goes_past_the_deadline(stack, monkeypatch, limit, interval, answer, total):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", limit)
+    monkeypatch.setenv("DB_STABLE_INTERVAL", interval)
+    slept = _fake_sleep(monkeypatch)
+    _running(stack, "langfuse")
+    _says(stack.exec, "postgres", answer)
+    _update(stack)
+    assert sum(slept) == total
+
+
+def test_the_short_last_pause_does_not_pass_a_database_that_just_restarted(stack, monkeypatch):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "12")
+    slept = _fake_sleep(monkeypatch)
+    _running(stack, "langfuse")
+    # the looks are at 0, 5, 10 and 12 s; only the last two see the same start
+    _says(stack.exec, "postgres", *[f"none true false t{i}" for i in (0, 1, 2, 2)])
+    assert "langfuse: held back" in _update(stack)[-1] and slept == [5, 5, 2]
+
+
+def test_a_long_interval_still_says_it_is_waiting(stack, monkeypatch):
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "180")
+    monkeypatch.setenv("DB_STABLE_INTERVAL", "40")
+    slept = _fake_sleep(monkeypatch)
+    _running(stack, "langfuse")
+    _says(stack.exec, "postgres", NO_HEALTHCHECK)
+    lines = _update(stack)
+    assert lines[-1] == "Update complete" and slept == [15, 15, 10]
+    assert [l for l in lines if "aiting for" in l] == [
+        "Waiting for postgres to be healthy (up to 180 s)…",
+        "Still waiting for postgres to be healthy (15 s of up to 180 s)…",
+        "Still waiting for postgres to be healthy (30 s of up to 180 s)…",
+    ]
+
+
+def test_the_scripts_take_the_same_range_of_wait_settings():
+    from api import db_gate
+    text = (DOCKER.parent / "scripts" / "lib" / "databases.sh").read_text()
+    assert (f"db_wait_seconds DB_WAIT_TIMEOUT {db_gate.DEFAULT_WAIT_TIMEOUT} 0 "
+            f"{db_gate.MAX_WAIT_TIMEOUT})") in text
+    assert (f"db_wait_seconds DB_STABLE_INTERVAL {db_gate.DEFAULT_STABLE_INTERVAL} 1 "
+            f"{db_gate.MAX_STABLE_INTERVAL})") in text
 
 
 def _fake_sleep(monkeypatch):
@@ -280,6 +354,8 @@ def _fake_sleep(monkeypatch):
 
     async def sleep(seconds):
         slept.append(seconds)
+        # a wait that does not end would otherwise hang the test run
+        assert len(slept) <= 2000, "still waiting after 2000 pauses"
     monkeypatch.setattr(db_gate, "_sleep", sleep)
     return slept
 
