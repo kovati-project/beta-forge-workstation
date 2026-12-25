@@ -194,8 +194,9 @@ case "$*" in *driver_version*) echo 590.00; exit 0 ;; esac
 exit 0
 SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
-# `update-system.sh check` also asks apt: keep it off the host's.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
+# `update-system.sh check` / `driver latest` ask apt: keep it off the host's.
+# STUB_APT_LIST = what `apt list --upgradable` prints (default nothing).
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/apt"
 # systemctl: a no-op that records its arguments in $WORK/systemctl.log.
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
@@ -690,6 +691,97 @@ run_in "$REPO" 'yes\n' update-system.sh driver 590 --bogus
 check "driver: unknown option is rejected before anything runs" bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
 run_in "$REPO" 'yes\n' update-system.sh driver 570
 check "driver: versions below 580 are still refused"         bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
+
+# ══ update-system.sh driver latest (#407) ═════════════════════════════════════
+echo "update-system.sh driver latest"
+apt_line() { echo "$1/noble-updates $2.95.05-0ubuntu1 amd64 [upgradable from: $2.82.07-0ubuntu1]"; }
+latest_run() { run_in "$REPO" 'yes\n' update-system.sh driver latest "STUB_APT_LIST=$1"; }
+latest_run "Listing...
+$(apt_line libnvidia-compute-590 590)
+$(apt_line nvidia-driver-580-open 580)
+$(apt_line nvidia-driver-590-open 590)"
+check "latest: an upgrade is found and installed"            log_has '^sudo apt install -y nvidia-driver-590-open$'
+check "latest: exits 0"                                      rc_is 0
+check "latest: says which package before asking"             out_has 'will install nvidia-driver-590-open'
+latest_run "$(apt_line nvidia-driver-580-server 580)"
+check "latest: a -server driver stays a -server driver"      log_has '^sudo apt install -y nvidia-driver-580-server$'
+latest_run "$(apt_line nvidia-driver-580 580)"
+check "latest: the plain driver"                             log_has '^sudo apt install -y nvidia-driver-580$'
+latest_run "$(apt_line libnvidia-compute-590 590)"
+check "latest: no driver package listed: says so"            out_has 'Already on latest driver'
+check "latest: ...and touches nothing"                       bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
+latest_run "$(apt_line nvidia-driver-570 570)"
+check "latest: a branch below 580 is still refused"          bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
+
+# ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
+echo "setup-minio-buckets.sh / sync-checkpoints.sh"
+# A docker that runs the in-container script for real, and an mc that records its
+# arguments and, for `alias set`, what it got on stdin.
+MSTUB="$WORK/minio-bin"
+mkdir -p "$MSTUB"
+cat > "$MSTUB/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_DOCKER_LOG"
+case "$1" in
+  inspect) echo true ;;
+  exec)
+    while [ "$1" != sh ]; do shift; done
+    exec "$@" ;;
+esac
+EOF
+cat > "$MSTUB/mc" <<'EOF'
+#!/usr/bin/env bash
+echo "mc $*" >> "$STUB_DOCKER_LOG"
+case "$1 $2" in
+  "alias set") cat > "$WORK/mc.stdin" ;;
+  "alias ls") exit 1 ;;
+  "ilm rule") echo '{"Expiration":{"Days":90}}' ;;
+esac
+exit 0
+EOF
+chmod +x "$MSTUB"/*
+cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts/"
+PW='p@ss:w0rd/ "q" $x `y` \n %20'
+for s in setup-minio-buckets.sh sync-checkpoints.sh; do
+    : > "$WORK/mc.stdin"
+    # sync-checkpoints.sh sources docker/.env, so the value is quoted there
+    if [ "$s" = sync-checkpoints.sh ]; then
+        printf "MINIO_ROOT_PASSWORD='%s'\n" "$PW" > "$REPO/docker/.env"
+    else
+        printf 'MINIO_ROOT_PASSWORD=%s\n' "$PW" > "$REPO/docker/.env"
+    fi
+    run_in "$REPO" '' "$s" "PATH=$MSTUB:$PATH"
+    check "$s: exits 0"                                      rc_is 0
+    check "$s: saves the alias backup.sh uses"               log_has '^mc alias set local http://localhost:9000$'
+    check "$s: the password is on no command line"           bash -c '! grep -qF -- "$1" "$STUB_DOCKER_LOG"' _ "$PW"
+    check "$s: mc gets user and password on stdin, as is"    bash -c '[ "$(cat "$WORK/mc.stdin")" = "admin"$'\''\n'\''"$1" ]' _ "$PW"
+done
+: > "$REPO/docker/.env"
+
+# ══ storage setup: owner and modes (#407) ═════════════════════════════════════
+echo "setup-storage*.sh"
+# `id` is stubbed so the result does not depend on who runs the tests.
+ISTUB="$WORK/id-bin"
+mkdir -p "$ISTUB" "$WORK/data/models" "$WORK/data/outputs"
+printf '#!/usr/bin/env bash\ncase "$1" in -u) echo "${STUB_UID:-4242}" ;; -g) echo "${STUB_GID:-4343}" ;; esac\n' > "$ISTUB/id"
+chmod +x "$ISTUB/id"
+for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
+    sed "s#/data\([/ \"']\|\$\)#$WORK/data\1#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
+done
+for s in setup-storage.sh setup-storage-phase04.sh; do
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
+    check "$s: exits 0"                                      rc_is 0
+    check "$s: chowns to the invoking user"                  log_has '^sudo chown -R 4242:4343 '
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID=1234 SUDO_GID=1235
+    check "$s: under sudo, chowns to the user behind it, not root" log_has '^sudo chown -R 1234:1235 '
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
+    check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep -q "chown" "$STUB_DOCKER_LOG"'
+done
+run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH"
+check "phase07 storage: exits 0"                             rc_is 0
+check "phase07 storage: no recursive chmod"                  bash -c '! grep -q "^sudo chmod -R" "$STUB_DOCKER_LOG"'
+check "phase07 storage: the top directories are still 755"   log_has "^sudo chmod 755 .*$WORK/data/models( |\$)"
+check "deploy-phase09: no recursive chmod of documents"      bash -c '! grep -q "chmod -R" "$1"' _ "$REAL_ROOT/scripts/deploy-phase09.sh"
 
 # ══ update-system.sh images (#169) ════════════════════════════════════════════
 echo "update-system.sh images"

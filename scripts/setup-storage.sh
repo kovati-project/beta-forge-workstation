@@ -12,10 +12,13 @@ sudo mkdir -p /data/docker
 sudo mkdir -p /data/checkpoints
 sudo mkdir -p /data/datasets
 
-# Set ownership so kasemo can write without sudo
-sudo chown -R kasemo:kasemo /data/models
-sudo chown -R kasemo:kasemo /data/checkpoints
-sudo chown -R kasemo:kasemo /data/datasets
+# The invoking user owns the model and data trees, also under `sudo bash ...`. As plain root
+# there is no such user: ownership is left as it is.
+OWNER_UID="${SUDO_UID:-$(id -u)}"
+OWNER_GID="${SUDO_GID:-$(id -g)}"
+if [ "$OWNER_UID" != 0 ]; then
+    sudo chown -R "$OWNER_UID:$OWNER_GID" /data/models /data/checkpoints /data/datasets
+fi
 
 echo "Storage layout created:"
 df -h /data 2>/dev/null || df -h /

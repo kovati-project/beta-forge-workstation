@@ -171,8 +171,9 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             env=secrets_api.compose_env())
     except OSError as e:
+        logger.error("cannot run %s: %s", " ".join(argv), e)
         result["rc"] = 127
-        yield str(e)
+        yield "Could not run docker compose; see the loadout-manager log"
         return
     try:
         async for line in proc.stdout:
@@ -209,7 +210,10 @@ async def _remember_previous(key: str, name: str, before: Optional[Tuple[str, st
     try:
         _record_previous(key, image_id, image_ref)
     except (OSError, ValueError) as e:
-        return f"Note: {name}: could not record its previous image ({e}); it cannot be rolled back"
+        # the text names the record file (#409): log it
+        logger.error("could not record the previous image of %s: %s", name, e)
+        return (f"Note: {name}: could not record its previous image, so it cannot be rolled "
+                f"back; see the loadout-manager log")
     return None
 
 
@@ -386,8 +390,10 @@ async def update_all_services():
         try:
             for compose_file in sorted(set(COMPOSE_FILES.values())):
                 if not (secrets_api.COMPOSE_DIR / compose_file).exists():
-                    errors.append(f"{compose_file}: not found in {secrets_api.COMPOSE_DIR}")
-                    yield _sse(f"ERROR: {compose_file} not found in {secrets_api.COMPOSE_DIR}")
+                    logger.error("stack update: %s not found in %s",
+                                 compose_file, secrets_api.COMPOSE_DIR)
+                    errors.append(f"{compose_file}: not found")
+                    yield _sse(f"ERROR: {compose_file} not found; see the loadout-manager log")
                     continue
                 yield _sse(f"Pulling images from {compose_file}...")
                 result: Dict = {}
@@ -452,10 +458,10 @@ async def update_all_services():
                     note = await _report_only_note(container, compose_file, svc)
                     if note:
                         yield _sse(note)
-        except Exception as e:
+        except Exception:
             logger.exception("stack update failed")
-            errors.append(str(e))
-            yield _sse(f"ERROR: {e}")
+            errors.append("the update stopped unexpectedly")
+            yield _sse("ERROR: the update stopped unexpectedly; see the loadout-manager log")
 
         if errors:
             yield _sse(f"Update finished with {len(errors)} error(s): " + "; ".join(errors))
