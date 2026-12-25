@@ -400,6 +400,79 @@ hint=$(sed -n 's/^ *Show one: *//p' "$WORK/out")
 shown=$(cd "$REPO" && eval "$hint")
 check "carry-over: the printed hint shows the new password"  bash -c '[[ "$0" =~ ^[0-9a-f]{32}$ ]]' "$shown"
 
+# regenerate over a docker/.env holding <printf format>; [VAR=value...] for the script
+regen() {
+    fresh_init_repo
+    # shellcheck disable=SC2059  # the argument is a printf format (\n, \xc3)
+    printf "$1" > "$REPO/docker/.env"
+    shift
+    cp "$REPO/docker/.env" "$WORK/old.env"
+    run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh "$@"
+}
+has_line() { LC_ALL=C grep -Fxq -- "$1" "$REPO/docker/.env"; }
+has_text() { LC_ALL=C grep -Fq -- "$1" "$REPO/docker/.env"; }
+lacks_text() { ! has_text "$1"; }
+unprinted() { ! LC_ALL=C grep -Eq -- "$1" "$WORK/out" "$WORK/err"; }
+
+# Under a UTF-8 locale (LANG only, as on the host) a stray multibyte lead byte at the
+# end of a line must not join it with the next one: `read` swallows the newline.
+utf8=(LANG=C.UTF-8 LC_ALL= LC_CTYPE=)
+check "utf8: the locale is there (else these cases prove nothing)" \
+    env "${utf8[@]}" bash -c 'x=$(printf "\303\251"); [ "${#x}" = 1 ]'
+regen '# cl\xe9\nHUGGINGFACE_TOKEN=fake-hf\nAFTER=1\n' "${utf8[@]}"
+check "utf8: a comment ending in a lead byte: exits 0"       rc_is 0
+check "utf8: ...the key after it is kept"                    has_line 'HUGGINGFACE_TOKEN=fake-hf'
+check "utf8: ...and the one after that"                      has_line 'AFTER=1'
+regen 'NOTE=fake\xc3\nGF_ADMIN_PASSWORD=fake-old\n' "${utf8[@]}"
+check "utf8: a carried line ending in a lead byte is kept"   has_line $'NOTE=fake\xc3'
+check "utf8: ...and does not drag the old password along"    lacks_text 'fake-old'
+regen 'WEBUI_SECRET_KEY=fake-old\xc3\nVLLM_TAG=v1\n' "${utf8[@]}"
+check "utf8: a generated line does not swallow the next key" has_line 'VLLM_TAG=v1'
+check "utf8: ...and its old value is gone"                   lacks_text 'fake-old'
+
+# A quoted value over several lines is one entry: carried whole (or dropped whole, for a
+# generated key and for the forms not carried), and nothing inside it is taken for a key.
+fresh_init_repo
+cert=$'export CERT="-----BEGIN fake\n  ZmFrZWJhc2U2NA=\n-----END fake-----" # pinned'
+bundle=$'BUNDLE=\'first\nFAKE_INNER=not-a-key\nlast\n\''
+escaped=$'  ESCAPED = "a\\"\nINNER_ESC=x\nb\\\\"'
+crlf=$'CRLF_BLOCK="a\r\nb"\r'
+printf '%s\n' "$cert" "$bundle" "$escaped" "$crlf" \
+    $'GF_ADMIN_PASSWORD="fake-old\nINNER_GEN=fake-inner\nfake-old-end"' \
+    $'YAML_KEY: "one\nINNER_YAML=two\nthree"' \
+    $'dotted.key="one\nINNER_DOT=two\nthree"' \
+    'export ONE_LINE="q \"x\" y"' \
+    'AFTER=1' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh "${utf8[@]}"
+has_block() { [[ "$(cat "$REPO/docker/.env")"$'\n' == *$'\n'"$1"$'\n'* ]]; }
+check "multi-line: exits 0"                                  rc_is 0
+check "multi-line: an export block is carried verbatim"      has_block "$cert"
+check "multi-line: an unprefixed block is carried verbatim"  has_block "$bundle"
+check "multi-line: escaped quotes do not close a block"      has_block "$escaped"
+check "multi-line: a CRLF block is carried verbatim"         has_block "$crlf"
+check "multi-line: escaped quotes on one line"               has_line 'export ONE_LINE="q \"x\" y"'
+check "multi-line: the key after the blocks is kept"         has_line 'AFTER=1'
+check "multi-line: a generated key's block is dropped whole" bash -c '! grep -Eq "INNER_GEN|fake-old" "$0"' "$REPO/docker/.env"
+check "multi-line: nothing inside a KEY: or a.b block is carried" bash -c '! grep -Eq "INNER_YAML|INNER_DOT" "$0"' "$REPO/docker/.env"
+check "multi-line: a line inside a block is there once"      bash -c '[ "$(grep -c FAKE_INNER "$0")" = 1 ]' "$REPO/docker/.env"
+check "multi-line: only key names are logged"                out_has 'does not generate: CERT BUNDLE ESCAPED CRLF_BLOCK ONE_LINE AFTER$'
+check "multi-line: nothing from inside a value is printed"   unprinted 'ZmFrZWJhc2U2NA|INNER|BEGIN fake|not-a-key|fake-old|fake-inner'
+
+regen 'export LAST="a\n\nb"' "${utf8[@]}"
+check "multi-line: a block closed on a last line without newline" has_block $'export LAST="a\n\nb"'
+
+# A quote that is never closed: stop before writing anything, naming only the key.
+for case in 'BROKEN|A=1\nexport BROKEN="fake-open\nHUGGINGFACE_TOKEN=fake-hf\n' \
+            'GF_ADMIN_PASSWORD|GF_ADMIN_PASSWORD=\047fake-open\\\047\nHUGGINGFACE_TOKEN=fake-hf\n'; do
+    key=${case%%|*}
+    regen "${case#*|}"
+    check "unterminated $key: fails"                         rc_nonzero
+    check "unterminated $key: says which key"                err_has "value of $key has no closing quote"
+    check "unterminated $key: docker/.env is unchanged"      cmp -s "$WORK/old.env" "$REPO/docker/.env"
+    check "unterminated $key: no backup, no init.sql"        bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && [ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
+    check "unterminated $key: no value is printed"           unprinted 'fake-open|fake-hf'
+done
+
 # The real file (not the /dev/tty-less copy) must run quietly when there is no
 # controlling terminal (before, every keystroke read printed a /dev/tty error). setsid drops it; without setsid the check is skipped.
 if command -v setsid >/dev/null 2>&1; then

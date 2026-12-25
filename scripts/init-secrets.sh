@@ -64,6 +64,8 @@
 #     gitignored); it is the only record of the old generated secrets
 #   - keys this script does not generate (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN,
 #     VLLM_TAG, LOADOUT_API_KEY, anything you added) are carried over unchanged
+#     (a quoted value over several lines too; with a quote that is never closed,
+#     nothing is written)
 #   - a blank GitHub username/PAT keeps the old GHCR_USER / GHCR_TOKEN
 #
 # configs/postgres/init.sql is NEVER committed. The tracked source of truth is
@@ -755,6 +757,52 @@ if [[ -f "$ENV_FILE" ]]; then
     [[ "${CONFIRM,,}" != "y" ]] && { echo "Aborted."; exit 0; }
 fi
 
+# ── The lines of docker/.env to carry over ────────────────────────────────────
+# Sets PRESERVED_LINES to the lines of FILE whose key is not in GENERATED_KEYS, as
+# written, and kept_keys to their names; the last definition of a key wins. Found with
+# the reader's pattern (lib/env-file.sh), so `export KEY=`, indented and `KEY =` lines
+# count too. A quoted value that does not close on its line goes on, as compose reads
+# it, up to the closing quote: the block is one entry, and nothing inside it is taken
+# for a key. Returns 1 if a quote is never closed, naming the key only.
+collect_carried_lines() {
+    # Bytes, not characters: under a UTF-8 locale `read` lets a stray lead byte at the
+    # end of a line swallow the newline, which joins that line with the next one.
+    local LC_ALL=C
+    local assigns opens closes line entry key name quote
+    assigns=$(env_file_key_pattern '([A-Za-z_][A-Za-z0-9_]*)')
+    # A value that opens with a quote. Wider than $assigns (`KEY: value`, a dot or dash
+    # in the name): those are not carried over, but their inner lines must be skipped too.
+    opens='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*[=:][[:space:]]*(["'\''])'
+    local -A kept_line=()
+    kept_keys=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        entry=$line
+        if [[ "$line" =~ $opens ]]; then
+            name=${BASH_REMATCH[2]} quote=${BASH_REMATCH[3]}
+            line=${line:${#BASH_REMATCH[0]}}
+            # the closing quote: one not after an odd number of backslashes
+            closes='(^|[^\\])(\\\\)*'$quote
+            until [[ "$line" =~ $closes ]]; do
+                if ! IFS= read -r line && [[ -z "$line" ]]; then
+                    err "$1: the quoted value of $name has no closing quote - nothing changed."
+                    err "  Compose cannot read such a file either: fix that line and run this again."
+                    return 1
+                fi
+                entry+=$'\n'$line
+            done
+        fi
+        [[ "$entry" =~ $assigns ]] || continue
+        key=${BASH_REMATCH[2]}
+        [[ "$GENERATED_KEYS" != *" $key "* ]] || continue
+        [[ -n "${kept_line[$key]+x}" ]] || kept_keys+=("$key")
+        kept_line[$key]=$entry
+    done < "$1" || return 1
+    for key in ${kept_keys[@]+"${kept_keys[@]}"}; do
+        PRESERVED_LINES+="${kept_line[$key]}"$'\n'
+    done
+    PRESERVED_LINES=${PRESERVED_LINES%$'\n'}
+}
+
 # ── Back up the existing docker/.env and note the keys to carry over (#134) ───
 # Everything below overwrites docker/.env. Keys this script does not generate
 # (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN, VLLM_TAG, ...) would be lost with it.
@@ -772,6 +820,7 @@ OLD_GHCR_TOKEN=""
 MCP_FRESH_LINE="MCP_ACCEPT_LEGACY_TOKEN=0"
 if [[ -f "$ENV_FILE" ]]; then
     MCP_FRESH_LINE=""
+    collect_carried_lines "$ENV_FILE" || exit 1
     ENV_BACKUP="$ENV_FILE.bak-$(date +%Y%m%d-%H%M%S)"
     if ! ( umask 077; cp -p "$ENV_FILE" "$ENV_BACKUP" ); then
         err "could not back up $ENV_FILE to $ENV_BACKUP - not overwriting it"
@@ -779,23 +828,6 @@ if [[ -f "$ENV_FILE" ]]; then
     fi
     chmod 600 "$ENV_BACKUP"
     log "previous $ENV_FILE saved to $ENV_BACKUP"
-    # The lines of keys not in GENERATED_KEYS, as written; the last definition wins.
-    # Found with the reader's pattern (lib/env-file.sh), so `export KEY=`, indented
-    # and `KEY =` lines are kept too. BASH_REMATCH[2] is the key.
-    assigns=$(env_file_key_pattern '([A-Za-z_][A-Za-z0-9_]*)')
-    declare -A kept_line=()
-    kept_keys=()
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ "$line" =~ $assigns ]] || continue
-        key=${BASH_REMATCH[2]}
-        [[ "$GENERATED_KEYS" != *" $key "* ]] || continue
-        [[ -n "${kept_line[$key]+x}" ]] || kept_keys+=("$key")
-        kept_line[$key]=$line
-    done < "$ENV_FILE"
-    for key in ${kept_keys[@]+"${kept_keys[@]}"}; do
-        PRESERVED_LINES+="${kept_line[$key]}"$'\n'
-    done
-    PRESERVED_LINES=${PRESERVED_LINES%$'\n'}
     OLD_GHCR_USER=$(read_env_value "$ENV_FILE" GHCR_USER)
     OLD_GHCR_TOKEN=$(read_env_value "$ENV_FILE" GHCR_TOKEN)
     if [[ -n "$PRESERVED_LINES" ]]; then
