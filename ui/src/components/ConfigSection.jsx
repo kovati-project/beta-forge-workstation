@@ -4,6 +4,7 @@ import { RefreshButton } from './RefreshButton';
 import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
 import { busyText } from '../utils/apiErrors';
 import './ConfigSection.css';
@@ -35,8 +36,13 @@ export function ConfigSection({ isAppliance }) {
     setLoadError(data.error || null);
     setLoading(false);
   });
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('config');
+  };
   const refresh = (
-    <RefreshButton row onClick={reload} refreshing={refreshing} disabled={saving !== null} what="configuration" />
+    <RefreshButton row onClick={reloadAndTell} refreshing={refreshing} disabled={saving !== null} what="configuration" />
   );
 
   function startEdit(entry) {
@@ -81,7 +87,7 @@ export function ConfigSection({ isAppliance }) {
       setEditing(null);
       setDraft('');
       // Refresh to update value_set indicator
-      await reload();
+      await reloadAndTell();
     } catch (err) {
       const refused = busyText(err);
       if (refused) setBusy(refused);
@@ -107,7 +113,7 @@ export function ConfigSection({ isAppliance }) {
     return (
       <div className="config-section">
         {refresh}
-        <Unavailable what="configuration" reason={loadError} />
+        <Unavailable key={failed.key('config')} role={failed.role('config')} what="configuration" reason={loadError} />
       </div>
     );
   }

@@ -47,7 +47,7 @@ export default function Step4Network({ onComplete, onData }) {
               {copied === 'ok' ? 'Copied' : 'Copy'}
             </button>
             {copied === 'failed' && (
-              <p className="detail" role="status">Could not copy here; select the key and copy it by hand.</p>
+              <p className="detail" role="alert">Could not copy here; select the key and copy it by hand.</p>
             )}
           </div>
 

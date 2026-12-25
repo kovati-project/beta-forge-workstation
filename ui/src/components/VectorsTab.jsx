@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getVectorCollections, deleteVectorCollection, reEmbedCollection } from '../utils/resourcesAPI';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
 import './VectorsTab.css';
@@ -35,11 +36,14 @@ export function VectorsTab() {
     loadCollections();
   }, [loadCollections]);
 
+  const failed = useDeliveredFailure(); // the list, read again after an action
+
   const handleReEmbed = async (name) => {
     setReEmbedding(name);
     try {
       await reEmbedCollection(name);
       await loadCollections();
+      failed.deliver('list');
     } catch (error) {
       notify(`Re-embed of ${name} failed: ${error.message}`, { kind: 'error' });
     } finally {
@@ -62,6 +66,7 @@ export function VectorsTab() {
       await deleteVectorCollection(deleteConfirm);
       setDeleteConfirm(null);
       await loadCollections();
+      failed.deliver('list');
     } catch (error) {
       notify(`Delete of ${deleteConfirm} failed: ${error.message}`, { kind: 'error' });
     } finally {
@@ -79,7 +84,7 @@ export function VectorsTab() {
       {loading ? (
         <div className="loading">Loading collections...</div>
       ) : loadError ? (
-        <Unavailable what="vector collections" reason={loadError} />
+        <Unavailable key={failed.key('list')} role={failed.role('list')} what="vector collections" reason={loadError} />
       ) : collections.length === 0 ? (
         <div className="empty">No vector collections</div>
       ) : (
