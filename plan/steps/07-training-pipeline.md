@@ -28,9 +28,9 @@ The stack is [`docker/compose.training.yml`](../../docker/compose.training.yml).
 |---------|-------------|------------------------------------------|
 | `kohya` (GPU 1, 2) | `https://kohya.ai.local`; `127.0.0.1:7860` | `/data/datasets/images` -> `/dataset`, `/data/models/comfyui/loras` -> `/output/loras`, `/data/checkpoints/kohya` -> `/output/checkpoints`, `/data/models/comfyui/checkpoints` -> `/models/checkpoints` |
 | `axolotl` (all 4) | none (batch job) | `/data/datasets/text` -> `/workspace/datasets`, `/data/checkpoints/axolotl` -> `/workspace/outputs`, `/data/models/vllm` -> `/workspace/models`, `configs/axolotl` -> `/workspace/configs` |
-| `unsloth` (GPU 0, 3) | Studio `127.0.0.1:8501`, Jupyter `127.0.0.1:8889` | `/data/datasets/text` -> `/workspace/host/datasets`, `/data/checkpoints/unsloth` -> `/workspace/host/outputs`, `/data/models/vllm` -> `/workspace/host/models`; its own state: `/data/unsloth/workspace` -> `/workspace`, `/data/unsloth/studio` -> `/opt/unsloth-studio` |
+| `unsloth` (GPU 0, 3) | `https://unsloth.ai.local`; Studio `127.0.0.1:8501`, Jupyter `127.0.0.1:8889` | `/data/datasets/text` -> `/workspace/host/datasets`, `/data/checkpoints/unsloth` -> `/workspace/host/outputs`, `/data/models/vllm` -> `/workspace/host/models`; its own state: `/data/unsloth/workspace` -> `/workspace`, `/data/unsloth/studio` -> `/opt/unsloth-studio` |
 | `label-studio` | `https://ai.local/label-studio/` | `/data/datasets` -> `/label-studio/files` |
-| `jupyterlab` (GPU 0) | `https://ai.local/jupyter/`; `:8888/jupyter/` | `/data/datasets` -> `/home/jovyan/datasets` |
+| `jupyterlab` (GPU 0) | `https://ai.local/jupyter/`; `:8888/jupyter/` | `/data/datasets` -> `/home/jovyan/datasets`, `/data/notebooks` -> `/home/jovyan/work`, `/data/models` -> `/home/jovyan/models` |
 
 In Unsloth, save LoRA output under `/workspace/host/outputs` (`/data/checkpoints/unsloth` on the host).
 
@@ -118,7 +118,7 @@ The config is [`configs/axolotl/qlora_4gpu.yml`](../../configs/axolotl/qlora_4gp
 
 ### Run Training
 
-Activating the loadout starts the `axolotl` service, and the service starts training at once (`torchrun ... /workspace/configs/${AXOLOTL_CONFIG:-qlora_4gpu.yml}`). Prepare the dataset and config first; set `AXOLOTL_CONFIG` in `docker/.env` to use another file from `configs/axolotl/`.
+Activating the loadout starts the `axolotl` service, and the service starts training at once (`torchrun ... /workspace/configs/${AXOLOTL_CONFIG:-qlora_4gpu.yml}`). Prepare the dataset and config first; set `AXOLOTL_CONFIG` in `docker/.env` to use another file from `configs/axolotl/`. No script downloads the base model (`qwen2.5-14b` under `/data/models/vllm`): get it first ([deployment guide](../deployment/phase07-training-pipeline.md#download-the-base-model)).
 
 The manager refuses (409) a loadout that is incompatible with the active one, so stop that first and wait for the stop to finish ([deployment guide](../deployment/phase07-training-pipeline.md#activate-the-loadout-starts-training)).
 
@@ -212,7 +212,7 @@ if __name__ == "__main__":
 - [ ] Sample image LoRA training run completes (even 5 steps to verify setup)
 - [ ] Output LoRA file appears in `/data/models/comfyui/loras/`
 - [ ] LoRA loads in ComfyUI without errors
-- [ ] Axolotl config parses without error: `docker compose -f docker/compose.training.yml --profile training run --rm axolotl python -c "import axolotl"`
+- [ ] Axolotl imports in the training image (this does not check the config; config errors show in `docker logs axolotl`): `docker compose -f docker/compose.training.yml --profile training run --rm axolotl python -c "import axolotl"`
 - [ ] NCCL initializes across all 4 GPUs in training container
 
 ---

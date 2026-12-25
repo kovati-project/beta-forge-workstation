@@ -13,7 +13,7 @@ Establish a clean, reproducible Ubuntu host with verified NVIDIA drivers, CUDA t
 ## Prerequisites
 - Ubuntu 26.04 LTS Server (minimal install recommended — no desktop)
 - Physical or BMC console access during driver install
-- 10GbE networking from Phase 01 complete
+- The workstation reachable over its 10GbE interface (`10.10.10.2`); no jumpbox is needed
 
 ---
 
@@ -152,7 +152,8 @@ NCCL_MIN_NCHANNELS=4
 # NCCL_TOPO_DUMP_FILE=/tmp/nccl_topo.xml
 EOF
 
-# Add to Docker daemon environment
+# Docker daemon settings. This writes the whole file: if daemon.json already exists,
+# merge these keys into it instead (deploy-phase02.sh writes it only when it has no default-runtime)
 sudo mkdir -p /etc/docker
 cat <<EOF | sudo tee /etc/docker/daemon.json
 {
@@ -178,7 +179,7 @@ sudo systemctl restart docker
 
 ## Step 7 — NVLink Validation Script
 
-`bash scripts/deploy-phase02.sh --post-reboot` installs `/opt/scripts/validate-nvlink.py` (its step 7 carries the script). It copies between each NVLink pair in one direction and passes a pair above 35 GB/s (`NVLINK_MIN_GBPS` overrides): one A5500 bridge gives 56.25 GB/s per direction, PCIe 4.0 x16 peer copies about 25-31 GB/s. It needs PyTorch and all four GPUs free.
+`bash scripts/deploy-phase02.sh --post-reboot` installs `/opt/scripts/validate-nvlink.py` (its step 7 carries the script). It measures both directions of each NVLink pair, one at a time, and passes one above 35 GB/s (`NVLINK_MIN_GBPS` overrides): one A5500 bridge gives 56.25 GB/s per direction, PCIe 4.0 x16 peer copies about 25-31 GB/s. It needs PyTorch and all four GPUs free.
 
 ```bash
 python3 /opt/scripts/validate-nvlink.py
@@ -192,14 +193,13 @@ python3 /opt/scripts/validate-nvlink.py
 # Recommended mount structure for AI workloads
 # Adjust to your actual drive layout
 
-# Fast NVMe for active models and Docker
+# Fast NVMe for active models
 sudo mkdir -p /data/models      # active model weights
-sudo mkdir -p /data/docker      # Docker volumes, if you move the data root there
 sudo mkdir -p /data/checkpoints # training checkpoints
 sudo mkdir -p /data/datasets    # training datasets
 ```
 
-To move Docker's data root, add `"data-root": "/data/docker"` as a key inside the existing object in `/etc/docker/daemon.json` (Step 6), then restart Docker. Do not append a second `{...}` block: the file would no longer be valid JSON and Docker would not start. `deploy-phase02.sh` does not set a data root.
+Leave Docker's data root at its default. `deploy-phase02.sh` does not move it, and its step 8 runs `chown -R` over all of `/data`, so a data root under `/data` would have its ownership rewritten.
 
 ---
 
