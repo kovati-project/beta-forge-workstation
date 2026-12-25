@@ -488,23 +488,34 @@ check "block: exits 0"                                       rc_is 0
 check "block: GHCR_TOKEN inside a value is not taken"        has_line 'GHCR_TOKEN=fake-real'
 check "block: nor is GHCR_USER"                              has_line 'GHCR_USER=octo'
 
-# Compose reads on after a closing quote, so a second value on the line may go on to the
-# next one. Carried by its first key only, it lost its end: stop before writing.
-for case in 'TWO|A=1\nONE="x" TWO="fake-start\nfake-end"\n' \
-            'TWO|ONE="fake-start\nfake-end" TWO="x\ny"\n' \
-            'TWO|GF_ADMIN_PASSWORD="x" TWO=\047fake-start\nfake-end\047\n'; do
-    key=${case%%|*}
+# Compose reads on after a closing quote, so one line can hold two assignments. Carried by
+# its first key, the line lost the second (first key generated) or brought the second's old
+# value back (second key generated): stop before writing, naming the keys only.
+for case in 'GF_ADMIN_PASSWORD, VLLM_TAG|A=1\nGF_ADMIN_PASSWORD="fake-old" VLLM_TAG=fake-tag\n' \
+            'VLLM_TAG, GF_ADMIN_PASSWORD|VLLM_TAG="fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
+            'GF_ADMIN_PASSWORD, VLLM_TAG|GF_ADMIN_PASSWORD="fake-old" export VLLM_TAG="fake-tag"\n' \
+            'VLLM_TAG, GF_ADMIN_PASSWORD|VLLM_TAG=\047fake-tag\047GF_ADMIN_PASSWORD="fake-old"\n' \
+            'NOTE, GF_ADMIN_PASSWORD|NOTE="fake-tag\nmore" GF_ADMIN_PASSWORD=fake-old\n' \
+            'YAML, GF_ADMIN_PASSWORD|YAML: "fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
+            'ONE, TWO|ONE="fake-tag" TWO="fake-start\nfake-end"\n' \
+            'ONE, TWO|ONE="fake-start\nfake-end" TWO="x\ny"\n'; do
+    keys=${case%%|*}
     regen "${case#*|}"
-    check "two on a line: fails"                             rc_nonzero
-    check "two on a line: names the key"                     err_has "value of $key opens after another value"
-    check "two on a line: docker/.env is unchanged"          cmp -s "$WORK/old.env" "$REPO/docker/.env"
-    check "two on a line: no backup, no init.sql"            bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && [ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
-    check "two on a line: no value is printed"               unprinted 'fake-start|fake-end'
+    check "two on a line ($keys): fails"                     rc_nonzero
+    check "two on a line ($keys): names the keys"            err_has "one line assigns more than one key \($keys\)"
+    check "two on a line ($keys): docker/.env is unchanged"  cmp -s "$WORK/old.env" "$REPO/docker/.env"
+    check "two on a line ($keys): no backup, no init.sql"    bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && [ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
+    check "two on a line ($keys): no value is printed"       unprinted 'fake-old|fake-tag|fake-start|fake-end'
 done
-regen 'ONE="x" TWO="y" # THREE="z\nFOUR="a" FIVE=b SIX="c\nAFTER=1\n'
-check "two on a line, all closed: exits 0"                   rc_is 0
-check "two on a line, all closed: kept as written"           has_line 'ONE="x" TWO="y" # THREE="z'
-check "...a quote in an unquoted second value opens nothing" has_line 'AFTER=1'
+# an unescaped quote inside a secret makes its tail look like a key: it is not echoed
+regen 'HUGGINGFACE_TOKEN="fake"frag=ment"\n'
+check "stray quote in a secret: fails"                       rc_nonzero
+check "stray quote in a secret: names the line's key"        err_has 'more than one key \(HUGGINGFACE_TOKEN,'
+check "stray quote in a secret: its tail is not printed"     unprinted 'frag|ment'
+regen 'ONE="x" # TWO="z\nFOUR=a FIVE="b\nSIX="c=d E=f"\nAFTER=1\n'
+check "one assignment per line: exits 0"                     rc_is 0
+check "...a comment after a quoted value is kept"            has_line 'ONE="x" # TWO="z'
+check "...so are = in a quoted or unquoted value"            bash -c 'grep -qxF "FOUR=a FIVE=\"b" "$0" && grep -qxF "SIX=\"c=d E=f\"" "$0" && grep -qx AFTER=1 "$0"' "$REPO/docker/.env"
 
 # .gitignore: an entry is not glued onto a last line that has no newline
 fresh_init_repo

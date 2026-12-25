@@ -88,6 +88,25 @@ is "utf8: a lead byte at a line end does not hide a block" "real" \
     "$(LC_ALL=C.UTF-8 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
 is "the caller's locale is left alone" "1" \
     "$(LC_ALL=C.UTF-8 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY >/dev/null; x=$(printf "\303\251"); echo "${#x}"' _ "$LIB" "$TMP/env")"
+# A second assignment on a line (after a quoted value; compose reads it) is not read. When
+# it is the one compose would take for KEY, say so on stderr, naming the key only.
+second() { # <file content, printf format>: what KEY reads as, and the warnings
+    # shellcheck disable=SC2059
+    printf "$1" > "$TMP/env"
+    local v
+    v=$(env_file_value "$TMP/env" KEY 2>"$TMP/err")
+    echo "rc=$? [$v] warned=$(grep -c 'KEY is assigned after another value' "$TMP/err") leaked=$(grep -c fake "$TMP/err")"
+}
+is "only a second assignment: warns"  "rc=0 [] warned=1 leaked=0"           "$(second 'A="x" KEY="fake-2"\n')"
+is "a later second one: warns"        "rc=0 [fake-1] warned=1 leaked=0"     "$(second 'KEY=fake-1\nA="x" KEY=fake-2\n')"
+is "twice on one line: warns"         "rc=0 [fake-1] warned=1 leaked=0"     "$(second 'KEY="fake-1" KEY="fake-2"\n')"
+is "after the end of a block: warns"  "rc=0 [] warned=1 leaked=0"           "$(second 'A="x\ny" export KEY=fake-2\n')"
+is "third on a line, KEY: form"       "rc=0 [] warned=1 leaked=0"           "$(second 'A="x" B="y"KEY: fake-2\n')"
+is "a later line of its own wins"     "rc=0 [fake-3] warned=0 leaked=0"     "$(second 'A="x" KEY=fake-2\nKEY=fake-3\n')"
+is "a comment after a quote"          "rc=0 [] warned=0 leaked=0"           "$(second 'A="x" # KEY=fake\n')"
+is "part of an unquoted value"        "rc=0 [] warned=0 leaked=0"           "$(second 'A=x KEY=fake\n')"
+is "part of an unquoted second value" "rc=0 [] warned=0 leaked=0"           "$(second 'A="x" B=y KEY=fake\n')"
+is "inside a quoted value"            "rc=0 [] warned=0 leaked=0"           "$(second 'A="x" B="y\nC=\"z\" KEY=fake\n"\n')"
 is "missing file" "rc=0 []" "$(set -e; v=$(env_file_value "$TMP/nope" KEY); echo "rc=$? [$v]")"
 mkdir "$TMP/dir"
 is "a directory: nothing, no error, set -e goes on" "rc=0" \

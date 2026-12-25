@@ -64,10 +64,10 @@
 #     gitignored); it is the only record of the old generated secrets
 #   - keys this script does not generate (AUTHENTIK_TOKEN, HUGGINGFACE_TOKEN,
 #     VLLM_TAG, LOADOUT_API_KEY, anything you added) are carried over unchanged
-#     (a quoted value over several lines too; with a quote that is never closed, or
-#     such a value after another one on the same line, nothing is written). Not
-#     carried: `KEY: value` lines and names with a dot or dash, which compose reads;
-#     they stay in the backup. A line with two assignments goes by its first key
+#     (a quoted value over several lines too). With a quote that is never closed, or
+#     a line holding two assignments (`A="x" B=y`), nothing is written. Not carried:
+#     `KEY: value` lines and names with a dot or dash, which compose reads; they stay
+#     in the backup
 #   - a blank GitHub username/PAT keeps the old GHCR_USER / GHCR_TOKEN
 #
 # configs/postgres/init.sql is NEVER committed. The tracked source of truth is
@@ -766,14 +766,14 @@ fi
 # count too. A quoted value that does not close on its line goes on, as compose reads
 # it, up to the closing quote (_env_file_line, the reader's rule): the block is one
 # entry, and nothing inside it is taken for a key. A BOM is not carried. Returns 1,
-# naming the key only, if a quote is never closed, or if such a value starts after
-# another one on its line: the entry would be kept or dropped by the first key alone.
+# naming keys only, if a quote is never closed, or if a line assigns more than one key:
+# the entry would be kept or dropped by the first one alone.
 collect_carried_lines() {
     # Bytes, not characters: under a UTF-8 locale `read` lets a stray lead byte at the
     # end of a line swallow the newline, which joins that line with the next one.
     local LC_ALL=C
-    local assigns line entry key bom=$'\xEF\xBB\xBF'
-    local _env_quote="" _env_key="" _env_chained=0
+    local assigns line entry key name shown bom=$'\xEF\xBB\xBF'
+    local _env_quote="" _env_key="" _env_names=""
     assigns=$(env_file_key_pattern '([A-Za-z_][A-Za-z0-9_]*)')
     local -A kept_line=()
     kept_keys=()
@@ -781,12 +781,7 @@ collect_carried_lines() {
         line=${line#"$bom"} bom=""   # the first line only
         entry=$line
         _env_file_line "$line"
-        while [[ -n "$_env_quote" ]]; do
-            if (( _env_chained )); then
-                err "$1: the quoted value of $_env_key opens after another value on its line and goes on to the next - nothing changed."
-                err "  Put each KEY=value on its own line and run this again."
-                return 1
-            fi
+        while [[ -n "$_env_quote" && "$_env_names" != *" "* ]]; do
             if ! IFS= read -r line && [[ -z "$line" ]]; then
                 err "$1: the quoted value of $_env_key has no closing quote - nothing changed."
                 err "  Compose cannot read such a file either: fix that line and run this again."
@@ -795,6 +790,18 @@ collect_carried_lines() {
             entry+=$'\n'$line
             _env_file_line "$line"
         done
+        if [[ "$_env_names" == *" "* ]]; then
+            # After an unescaped quote inside a secret, its tail looks like a key: of
+            # the later names, only ones spelt like a variable are printed.
+            shown=${_env_names%% *}
+            for name in ${_env_names#* }; do
+                [[ "$name" =~ ^[A-Z][A-Z0-9_]*$ ]] || name="(name not shown)"
+                shown+=", $name"
+            done
+            err "$1: one line assigns more than one key ($shown) - nothing changed."
+            err "  Put each KEY=value on its own line and run this again."
+            return 1
+        fi
         [[ "$entry" =~ $assigns ]] || continue
         key=${BASH_REMATCH[2]}
         [[ "$GENERATED_KEYS" != *" $key "* ]] || continue
