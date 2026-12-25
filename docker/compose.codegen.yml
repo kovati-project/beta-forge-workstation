@@ -3,8 +3,10 @@ name: ai-codegen
 services:
 
   # ── OpenHands: Autonomous coding agent ────────────────────────────────────
-  # Uses vllm-4gpu (compose.inference.yml) over the shared ai-workstation network,
-  # so no host IP is hardcoded. Each conversation runs in a separate sandbox
+  # Reaches the LLM through loadout-manager's stable address (#290,
+  # http://loadout-manager:8801/v1, model kovati-chat) over the shared ai-workstation
+  # network: always the active loadout's chat model, so no host IP or vLLM container
+  # is hardcoded. Each conversation runs in a separate sandbox
   # container (openhands-runtime-*) started through the Docker socket. Sandboxes
   # publish host ports (command server, VS Code, two app ports) and the server
   # reaches them via host.docker.internal. Those ports must not be on the LAN
@@ -39,15 +41,18 @@ services:
       # Host address the sandbox ports are published on (OpenHands 0.59 default:
       # 0.0.0.0). Applies to new sandboxes only; re-check on an OpenHands upgrade.
       - SANDBOX_RUNTIME_BINDING_ADDRESS=${OPENHANDS_SANDBOX_BIND_IP:-172.17.0.1}
-      # vllm-4gpu (compose.inference.yml) serves Qwen3.8-27B with a 262,144-
-      # token window; input + output must fit in it, and thinking tokens count
-      # as output. These env values seed OpenHands' saved settings only on
-      # first start; deploy-phase11.sh syncs model and base URL afterwards.
-      - LLM_MODEL=openai/qwen3.8-27b
-      - LLM_BASE_URL=http://vllm-4gpu:8000/v1
+      # kovati-chat is the active loadout's chat model (loadout-manager forwards it,
+      # api/llm_proxy.py). The token limits fit the default loadout's Qwen3.8-27B
+      # (262,144-token window; input + output must fit, thinking counts as
+      # output); a loadout with a smaller window rejects prompts above it. These env
+      # values seed OpenHands' saved settings only on first start;
+      # deploy-phase11.sh syncs model and base URL afterwards.
+      - LLM_MODEL=openai/kovati-chat
+      - LLM_BASE_URL=http://loadout-manager:8801/v1
       - LLM_MAX_INPUT_TOKENS=229376
       - LLM_MAX_OUTPUT_TOKENS=32768
-      - LLM_API_KEY=local-llm
+      # LLM_PROXY_API_KEY when the endpoint requires one; otherwise any value.
+      - LLM_API_KEY=${LLM_PROXY_API_KEY:-local-llm}
       - LLM_TIMEOUT=600
       - LOG_ALL_EVENTS=true
     healthcheck:

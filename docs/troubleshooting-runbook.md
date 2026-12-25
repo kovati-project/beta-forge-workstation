@@ -511,18 +511,22 @@ docker exec n8n npm run start
 ### n8n LLM nodes can't reach vLLM
 
 n8n reads no environment variable for an LLM endpoint (the old `N8N_AI_OPENAI_*` lines in
-`compose.agentic.yml` were never read and were removed in #271). Workflows reach vLLM through a
-credential:
+`compose.agentic.yml` were never read and were removed in #271). Workflows reach the LLM through a
+credential pointing at loadout-manager's stable address (#290,
+[runbooks/stable-llm-endpoint.md](runbooks/stable-llm-endpoint.md)):
 
-1. In n8n, **Credentials → New → OpenAI**: API key any non-empty string (vLLM does not check it
-   unless started with `--api-key`), **Base URL** `http://vllm-4gpu:8000/v1`.
-2. Use it in an **OpenAI Chat Model** node (or the OpenAI node), model name as served by vLLM
-   (`curl -s http://localhost:8000/v1/models`).
-3. A loadout with `vllm-4gpu` must be active; with another loadout the name does not resolve.
+1. In n8n, **Credentials → New → OpenAI**: API key `LLM_PROXY_API_KEY` from `docker/.env`, or any
+   non-empty string while that is unset, **Base URL** `http://loadout-manager:8801/v1`.
+2. Use it in an **OpenAI Chat Model** node (or the OpenAI node) with model `kovati-chat`, which is
+   always the active loadout's chat model.
+3. A loadout with a vLLM chat server must be active. The error says which case applies:
+   `loadout_switching`, `no_active_model` or `model_not_ready` (503; vLLM is still loading
+   after a switch). A credential still on `http://vllm-4gpu:8000/v1` works only while an
+   `inference-4gpu` loadout is active: re-point it.
 
 ```bash
 # From inside the n8n container
-docker exec n8n wget -qO- http://vllm-4gpu:8000/v1/models
+docker exec n8n wget -qO- http://loadout-manager:8801/v1/models
 ```
 
 ### n8n after an upgrade

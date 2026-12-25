@@ -312,7 +312,9 @@ manager, and the URLs the deploy/validate scripts print) comes from one value,
 `WORKSTATION_HOST` in `docker/.env`. It can be an IP or a hostname such as
 `kovati.lan`; when unset it falls back to `10.10.10.2`. Service-to-service
 traffic (Open WebUI, Caddy, Prometheus, n8n/Dify to vLLM) uses container names
-on the Docker networks and does not depend on it.
+on the Docker networks and does not depend on it. n8n, Dify and OpenHands reach the
+active loadout's model at `http://loadout-manager:8801/v1`, model `kovati-chat`, which
+follows a loadout switch ([docs/runbooks/stable-llm-endpoint.md](docs/runbooks/stable-llm-endpoint.md)).
 
 To move the workstation to a new address:
 
