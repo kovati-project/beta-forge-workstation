@@ -22,6 +22,20 @@ yourself afterwards. It does **not** take the backups in step 3 or re-render `in
 (step 6); do both yourself. The steps below remain the manual path and the reference
 for what the API does.
 
+**Afterwards, recreate the database whose superuser password changed.**
+`POSTGRES_ADMIN_PASSWORD`, `DIFY_DB_PASSWORD` and `AUTHENTIK_PG_PASSWORD` are also the
+`POSTGRES_PASSWORD` of `postgres`, `dify-db` and `authentik-postgres`. Rotation never
+recreates a database container, so its definition now differs and Update stack and
+`update.sh` report "Manual update needed" until you do. The new password works already
+(Postgres ignores `POSTGRES_PASSWORD` on an existing data volume). Back up first
+(`bash scripts/backup.sh volumes`), then run, for the ones that apply:
+
+```bash
+docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres
+docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db
+docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres
+```
+
 All values in this document are placeholders. Never paste a real password into a
 ticket, a commit message, a chat, or a shell command line that ends up in history.
 

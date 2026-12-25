@@ -321,13 +321,50 @@ async def _definition_changed(container: str, compose_file: str, svc: str) -> Op
     return have != want
 
 
+def recreate_command(compose_file: str, svc: str) -> str:
+    """What the operator runs on the host, in the repository directory, to recreate
+    a database. Without --no-deps for one that waits for an init container (qdrant, #68)."""
+    up_args = " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc])
+    return f"docker compose --env-file docker/.env -f docker/{compose_file} {up_args}"
+
+
+async def _container_absent(container: str) -> bool:
+    """True only when docker lists its containers and this one is not among them."""
+    rc, out = await secrets_api._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    return rc == 0 and container not in out.split()
+
+
+async def _compose_version_note(container: str) -> str:
+    """A sentence for a "definition changed" line when the container was created by
+    another Compose version than the one hashing the definition here, else "".
+    The image installs its own compose plugin, and two versions can hash the same
+    file differently (#379)."""
+    rc, made = await secrets_api._run(
+        ["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.version"}}',
+         container])
+    rc_here, here = await secrets_api._run(["docker", "compose", "version", "--short"])
+    made, here = made.strip().lstrip("v"), here.strip().lstrip("v")
+    if rc != 0 or rc_here != 0 or not all(v[:1].isdigit() and " " not in v for v in (made, here)):
+        return ""
+    if made == here:
+        return ""
+    return (f" It was created by Docker Compose {made} and is checked here with {here}; if the "
+            f"notice stays after a recreate, the version difference is the cause.")
+
+
 async def _report_only_note(container: str, compose_file: str, svc: str) -> Optional[str]:
     """A line for the stream when a report-only container is behind: it does not run
-    the image the compose file resolves to now, or its definition changed. None when
-    it is current or not present."""
+    the image the compose file resolves to now, or its definition changed, or docker
+    cannot tell. None when it is current or not present."""
+    command = recreate_command(compose_file, svc)
     running = await _running_image(container)
     if running is None:
-        return None
+        if await _container_absent(container):
+            return None
+        logger.warning("could not inspect the database container %s", container)
+        return (f"Note: {container} holds a database, so it was not recreated, and docker could not "
+                f"inspect it, so whether it is current is unknown. If it needs applying, after a "
+                f"backup (bash scripts/backup.sh volumes): {command}")
     image_id, running_ref = running
     image_ref = await _configured_image(compose_file, svc) or running_ref
     rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
@@ -335,9 +372,6 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     image_known = rc == 0 and latest.startswith("sha256:")
     image_changed = image_known and latest != image_id
     definition_changed = await _definition_changed(container, compose_file, svc)
-    # Without --no-deps for a database that waits for an init container (qdrant, #68)
-    up_args = " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc])
-    command = f"docker compose --env-file docker/.env -f docker/{compose_file} {up_args}"
     reasons = []
     if definition_changed:
         reasons.append("its definition changed (ports, environment, volumes or other settings)")
@@ -353,6 +387,8 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     if image_ref != running_ref:
         changed = (f" The image reference changed from {running_ref}; read its upgrade notes first, "
                    f"a new major version can need more than a recreate.")
+    if definition_changed:
+        changed += await _compose_version_note(container)
     return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated: "
             f"{' and '.join(reasons)}.{changed} On the host, in the repository directory, back up "
             f"first: bash scripts/backup.sh volumes ; then recreate it (its clients lose the "

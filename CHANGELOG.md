@@ -119,6 +119,13 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
   upgrade notes and `docs/security-api-access.md` printed nothing unless authentication was
   enforced; it now asks loadout-manager for the setting.
 - A loadout switch that fails after the running loadout was torn down no longer leaves nothing running (#275). When the new loadout is refused by the VRAM check after teardown (memory held by something unmanaged) or its `up` fails, the loadout-manager starts the previous loadout again; `last_error` says what failed and whether the rollback worked. No rollback is attempted on top of a failed cleanup (some of the new loadout may still be up; it stays recorded as active, as before).
+- Database definition-change check of Update stack (#379). loadout-manager takes the host path of `docker/` from the
+  source of its own `/compose` mount, so a plain `docker compose -f docker/compose.loadout.yml up -d` from a checkout
+  outside the fallback path no longer reports `postgres` as changed on every run (nor resolves relative bind mounts
+  to the wrong host directory). A "definition changed" line says when the container was created by another Compose
+  version than the one checking it. Rotating `POSTGRES_ADMIN_PASSWORD`, `DIFY_DB_PASSWORD` or
+  `AUTHENTIK_PG_PASSWORD` now says which database to recreate (`recreate_by_hand` in the response, shown on the
+  Secrets page). A database that docker cannot inspect is reported instead of being skipped silently.
 - Script nits from the 2026-12 audit (#407). `update-system.sh driver latest` never found an
   upgrade; it now does, and installs the package apt lists, so an `-open` or `-server` driver keeps
   its flavour. `setup-minio-buckets.sh` and `sync-checkpoints.sh` give `mc` the MinIO password on

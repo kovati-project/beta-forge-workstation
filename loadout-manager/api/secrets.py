@@ -248,6 +248,19 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     return skipped
 
 
+def _recreate_by_hand(keys: List[str], not_deployed: List[str]) -> List[Dict]:
+    """Database containers whose superuser password is one of `keys`: compose hands
+    it to them as POSTGRES_PASSWORD, so their definition changed with it. Rotation
+    never recreates a database (#233), so "Update stack" reports them until the
+    operator does (#379)."""
+    from . import stack  # stack imports this module
+
+    superusers = {container for k in keys
+                  for container, admin, _db, role in MANAGED_SECRETS[k]["db_roles"] if admin == role}
+    return [{"container": c, "command": stack.recreate_command(f, s)}
+            for c, (f, s) in stack.REPORT_ONLY.items() if c in superusers and c not in not_deployed]
+
+
 def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
     seen = []
     for k in keys:
@@ -374,6 +387,7 @@ async def rotate_secret(key: str) -> Dict:
         "affects": [s["service"] for s in services],
         "services": services,
         "not_deployed": not_deployed,
+        "recreate_by_hand": _recreate_by_hand([key], not_deployed),
     }
 
 
@@ -413,4 +427,5 @@ async def rotate_all_secrets() -> Dict:
         "affects": [s["service"] for s in services],
         "services": services,
         "not_deployed": not_deployed,
+        "recreate_by_hand": _recreate_by_hand(rotated, not_deployed),
     }

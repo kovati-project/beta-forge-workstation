@@ -39,6 +39,7 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import hostpath
 from api import llm_proxy
 from api.activity import log_event
 
@@ -2035,6 +2036,12 @@ async def delete_schedule(entry_id: str):
     _last_fired.pop(entry_id, None)
     save_schedule()
     return {"message": f"Deleted {entry_id}"}
+
+
+@app.on_event("startup")
+async def _resolve_host_compose_dir():
+    """Before anything runs compose: take HOST_COMPOSE_DIR from the /compose mount (#379)."""
+    await asyncio.to_thread(hostpath.apply)
 
 
 @app.on_event("startup")
