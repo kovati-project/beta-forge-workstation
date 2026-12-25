@@ -330,3 +330,119 @@ def test_setup_reports_a_refusal(api, monkeypatch, url):
     assert r.status_code == 409 and "A is never closed" in r.json()["detail"]["message"]
     assert "fake-pw" not in r.text
     assert api.env_file.read_text() == 'A="fake-pw\n'
+
+
+# ── lines compose cannot read (#521 review) ─────────────────────────────────
+# What compose rejects and accepts here was checked with
+# `docker compose config` (v5.8.1).
+
+@pytest.mark.parametrize("line", [
+    b"foo bar=fake-pw", b"foo fake-pw", b'fake-pw"', b"fake-pw!", b"FOO # fake-pw", b"=fake-pw",
+    b": fake-pw", b"- N=fake-pw", b'"N"=fake-pw', b"a/b=fake-pw", b"export export N=fake-pw",
+    b"export ", b"export\r"])
+@pytest.mark.parametrize("ending", [b"\n", b""], ids=["newline", "end of file"])
+def test_refuses_a_line_compose_cannot_read(tmp_path, line, ending):
+    from api import envfile
+    before = b"K=old\n" + line + ending
+    path = _file(tmp_path, before)
+    with pytest.raises(envfile.EnvFileError) as e:
+        envfile.set_env_values(path, {"K": "new"})
+    assert "line 2: compose cannot read" in str(e.value) and "fake-pw" not in str(e.value)
+    assert path.read_bytes() == before
+    with pytest.raises(envfile.EnvFileError):
+        envfile.check_env_values(path, ["K"])
+
+
+@pytest.mark.parametrize("line", [
+    b"N=${", b"N=${}", b"N=${B", b'N="${B"', b"N=${B C}", b"N=${1}", b"N=${B.C}", b"N=${B:x}",
+    b"N=${B:-x", b"N= # ${", b'N="x" M=${', b"N: ${", b'N="x\n${\n"'])
+def test_refuses_a_value_with_a_reference_compose_cannot_read(tmp_path, line):
+    from api import envfile
+    before = b"K=old\n" + line + b"\n"
+    path = _file(tmp_path, before)
+    with pytest.raises(envfile.EnvFileError) as e:
+        envfile.set_env_values(path, {"K": "new"})
+    assert "line 2: the value of " in str(e.value) and path.read_bytes() == before
+
+
+@pytest.mark.parametrize("line", [
+    b"", b"  \t", b"\xc2\xa0", b"# foo bar", b"  # ${", b"N", b"N  ", b"export N", b"export=1",
+    b"export", b"[section]", b"a.b-c[0]=2", b"1N=2", b"N\tM=1", b"N =1", b"N: 1", b"\xc3\xa9=1",
+    b"N=a b c!", b"N=$", b"N=a$", b"N=$}", b"N=${B}", b"N=${B:-}", b"N=${B:-${C}}", b"N=${B?}",
+    b"N=${B:+x y}", b"N=x # ${", b'N="x" # ${', b"N='${'", b'N="\\${"', b"N=$${", b'N="$${"',
+    b'1N="x\ny z!"', b'a[0]="x\ny z!"'])
+def test_what_compose_reads_is_not_refused(tmp_path, line):
+    before = b"K=old\n" + line
+    after = _set(tmp_path, before, {"K": "new"})
+    assert after == b"K=new\n" + line
+
+
+@pytest.mark.parametrize("value", ["fake-pw${", "${fake.pw}"])
+def test_refuses_a_new_value_compose_cannot_read(tmp_path, value):
+    from api import envfile
+    path = _file(tmp_path, b"K=old\n")
+    with pytest.raises(envfile.EnvValueError) as e:
+        envfile.set_env_values(path, {"K": value})
+    assert "fake-pw" not in str(e.value) and path.read_bytes() == b"K=old\n"
+
+
+@pytest.mark.parametrize("line", [b"foo bar=fake-pw\n", b'fake-pw"\n', b"A=${\n"])
+def test_rotation_and_config_refuse_a_file_with_such_a_line(api, line):
+    content = b"LANGFUSE_DB_PASSWORD=live\nWANDB_API_KEY=a\n" + line
+    r = _rotate(api, content)
+    assert r.status_code == 409
+    assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_UNSAFE
+    assert api.exec.procs == []
+    r = api.client.patch("/api/config/WANDB_API_KEY", json={"value": "c"})
+    assert r.status_code == 409 and "line 3" in r.json()["detail"]["message"]
+    assert "fake-pw" not in r.text and api.env_file.read_bytes() == content
+
+
+# ── a current value that refers to a variable (#521 review) ─────────────────
+
+@pytest.mark.parametrize("value", [
+    b"${OTHER}", b"$OTHER", b'"a${OTHER}"', b"fake$pw", b"${OTHER:-fake-pw}", b"a\\$OTHER",
+    b'"\\\\$OTHER"', b"${OTHER} # c", b"$$$OTHER"])
+def test_rotation_refuses_a_database_password_it_could_not_put_back(api, value):
+    content = b"OTHER=fake-pw\nLANGFUSE_DB_PASSWORD=" + value + b"\n"
+    r = _rotate(api, content)
+    assert r.status_code == 409
+    assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_REFERENCE
+    assert "fake" not in r.text
+    assert api.env_file.read_bytes() == content
+    assert api.exec.procs == []            # no psql, no compose
+
+
+@pytest.mark.parametrize("value, password", [
+    (b"'a$OTHER'", "a$OTHER"), (b"pa$$word", "pa$word"), (b'"a\\$OTHER"', "a$OTHER"),
+    (b"end$", "end$"), (b"a$1", "a$1"), (b"live # $OTHER", "live")])
+def test_a_literal_dollar_is_rotated_and_rolled_back_as_compose_reads_it(
+        api, monkeypatch, value, password):
+    def boom(path, values):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(api.secrets, "set_env_values", boom)
+    r = _rotate(api, b"LANGFUSE_DB_PASSWORD=" + value + b"\n")
+    assert r.json()["detail"]["message"] == api.secrets.ROTATION_ROLLED_BACK
+    assert f"PASSWORD '{password}';" in [p.input for a, p in api.exec.procs if "psql" in a][-1]
+
+
+def test_the_assignment_compose_takes_is_the_one_checked(api):
+    content = b"LANGFUSE_DB_PASSWORD=$OLD\nLANGFUSE_DB_PASSWORD=live\n"
+    assert _rotate(api, content).status_code == 200
+
+
+def test_a_reference_in_a_value_no_role_holds_is_rotated(api):
+    api.env_file.write_text("A=x\nMINIO_ROOT_PASSWORD=${A}\n")
+    r = api.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
+    assert r.status_code == 200 and r.json()["status"] == "rotated"
+
+
+def test_rotate_all_reports_the_reference_and_rotates_the_rest(api):
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    api.env_file.write_text("LANGFUSE_DB_PASSWORD=${A}\nMINIO_ROOT_PASSWORD=minio-old\n")
+    body = api.client.post("/api/secrets/rotate-all").json()
+    assert body["rotated"] == ["MINIO_ROOT_PASSWORD"] and body["status"] == "partial"
+    assert body["failed"] == [{"key": "LANGFUSE_DB_PASSWORD",
+                               "detail": api.secrets.ROTATION_ENV_REFERENCE}]
+    assert "LANGFUSE_DB_PASSWORD=${A}\n" in api.env_file.read_text()

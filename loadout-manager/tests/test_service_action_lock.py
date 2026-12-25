@@ -277,6 +277,30 @@ async def test_first_start_by_compose_holds_the_service(svc, api, async_client, 
         assert (await one).status_code == 200
 
 
+async def test_start_holds_the_service_while_it_waits_for_the_database(
+        svc, async_client, monkeypatch):
+    """#531: a stopped container waits for its database before `docker start`."""
+    from api import db_gate, service_locks
+    c = FakeContainer("n8n", "exited")
+    svc.install(c)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def unhealthy(*a, **k):
+        waiting.set()
+        await release.wait()
+        return ["postgres"]
+    monkeypatch.setattr(db_gate, "unhealthy_dependencies", unhealthy)
+    async with async_client as client:
+        one = asyncio.ensure_future(post(client, "n8n", "start"))
+        await asyncio.wait_for(waiting.wait(), 5)
+        two = await post(client, "n8n", "stop")
+        assert two.status_code == 409 and "a start is in progress" in message(two)
+        release.set()
+        first = await one
+    assert first.status_code == 409 and "depends on postgres" in message(first)
+    assert c.started == 0 and service_locks.current("n8n") is None
+
+
 # ── Operations > Restart against the Tools page ──────────────────────────────
 
 def restart(client, service):
@@ -405,44 +429,76 @@ async def test_recreate_after_a_change_waits_for_the_service(api, monkeypatch, c
                                                              service, container):
     from api import service_locks
     release = service_locks.claim("a stop", container)
-    slept = []
+    slept, held = [], []
 
     async def sleep(seconds):
         slept.append(seconds)
         if len(slept) == 3:
             release()
     monkeypatch.setattr(service_locks, "_sleep", sleep)
-    api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
-    result = await api.secrets._recreate_if_running(compose_file, service)
-    assert result == {"service": service, "status": "recreated"}
+    api.exec.on(lambda a: "ps" in a or "up" in a, lines=["c0ffee"],
+                effect=lambda argv: held.append(service_locks.current(container)))
+    result = await api.secrets.recreate_consumers([(compose_file, service, None)])
+    assert result == [{"service": service, "status": "recreated"}]
     assert len(slept) == 3
+    # claimed for the "is it running" check and the `up`
+    assert held == ["a recreate after a settings change"] * 2
 
 
-async def test_recreate_after_a_change_gives_up_on_a_service_that_stays_busy(api, monkeypatch):
+async def test_recreate_holds_the_service_while_it_waits_for_the_database(api, monkeypatch):
+    from api import db_gate, service_locks
+    waiting, release = asyncio.Event(), asyncio.Event()
+    held = []
+
+    async def slow(container, report=None):
+        held.append(service_locks.current("langfuse"))
+        waiting.set()
+        await release.wait()
+        return True
+    monkeypatch.setattr(db_gate, "wait_healthy", slow)
+    api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
+    task = asyncio.ensure_future(
+        api.secrets.recreate_consumers([("compose.storage.yml", "langfuse", None)]))
+    await asyncio.wait_for(waiting.wait(), 5)
+    with pytest.raises(Exception) as refused:
+        service_locks.claim("a stop", "langfuse")
+    assert refused.value.status_code == 409
+    release.set()
+    assert (await asyncio.wait_for(task, 5))[0]["status"] == "recreated"
+    assert held == ["a recreate after a settings change"]
+
+
+async def test_recreate_after_a_change_holds_back_a_service_that_stays_busy(api, monkeypatch):
+    """And what reads its password from a Redis that was not recreated."""
     from api import service_locks
-    release = service_locks.claim("a start", "minio")
+    release = service_locks.claim("a start", "authentik-redis")
 
     async def sleep(seconds):
         pass
     monkeypatch.setattr(service_locks, "_sleep", sleep)
-    result = await api.secrets._recreate_if_running("compose.storage.yml", "minio")
-    assert result["status"] == "error"
-    assert result["detail"].startswith("not recreated, a start was still in progress")
-    assert api.exec.calls == []
-    assert service_locks.current("minio") == "a start"
+    api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
+    results = await api.secrets.recreate_consumers([
+        ("compose.auth.yml", "authentik", None), ("compose.auth.yml", "redis", None)])
+    by = {r["service"]: r for r in results}
+    assert by["redis"]["status"] == by["authentik"]["status"] == api.secrets.HELD_BACK
+    assert by["redis"]["detail"].startswith("not recreated, a start was still in progress on it")
+    assert "authentik-redis, which it depends on, was not recreated" in by["authentik"]["detail"]
+    assert not [c for c in api.exec.calls if "up" in c]
+    assert service_locks.current("authentik-redis") == "a start"
     release()
 
 
-def test_every_recreate_consumer_maps_to_its_container(lm):
-    import yaml
-    from api import service_locks
-    from config import MANAGED_SECRETS
+def test_every_recreate_consumer_is_claimed_under_its_container(lm):
+    """The name recreate_consumers claims is the one start, stop and restart claim."""
+    from api import db_gate
+    from config import COMPOSE_FILES, COMPOSE_SERVICE_NAME, MANAGED_SECRETS, SERVICE_MAP
     docker = LM_DIR.parent / "docker"
+    by_compose = {(COMPOSE_FILES[n], COMPOSE_SERVICE_NAME.get(n, c)): c
+                  for n, c in SERVICE_MAP.items()}
     for spec in MANAGED_SECRETS.values():
         for compose_file, service in spec["recreate"]:
-            doc = yaml.safe_load((docker / compose_file).read_text())
-            assert service_locks.container_of(compose_file, service) == \
-                doc["services"][service]["container_name"], (compose_file, service)
+            assert db_gate.container_of(docker, compose_file, service) == \
+                by_compose[(compose_file, service)], (compose_file, service)
 
 
 def test_one_server_process():

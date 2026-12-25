@@ -458,8 +458,9 @@ async def start_service(name: str) -> Dict:
     Falls back to docker compose only when the container doesn't exist yet.
     GPU services are refused unless they belong to the active profile;
     log-only services (config.LOG_ONLY_SERVICES) and those the host opted out
-    of (DISABLED_SERVICES) always. 409 too while another action on the service
-    runs (api/service_locks.py)."""
+    of (DISABLED_SERVICES) always. One that is not running is also refused (409)
+    while a database or Redis it depends on is not running and healthy, and any
+    start while another action on the service runs (api/service_locks.py)."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
@@ -496,6 +497,19 @@ async def _start(name: str) -> Dict:
 
     docker_name = SERVICE_MAP[name]
     container = await asyncio.to_thread(_sdk_find, docker_name)
+    compose_file = COMPOSE_FILES.get(name)
+    svc = _compose_service(name)
+
+    # A stopped container as much as a missing one: without its database it only
+    # crash-loops. Neither `docker start` nor `up --no-deps` looks. A running one
+    # is not changed by a start, so it is not waited for.
+    if compose_file and (container is None or container.status != "running"):
+        blocked = await db_gate.unhealthy_dependencies(_COMPOSE_DIR, compose_file, svc)
+        if blocked:
+            raise HTTPException(status_code=409,
+                                detail=f"Cannot start {name}, {db_gate.why_held(blocked)}. "
+                                       f"Start that first; bash scripts/start-all.sh starts "
+                                       f"the databases before their clients.")
 
     if container:
         try:
@@ -521,18 +535,9 @@ async def _start(name: str) -> Dict:
             raise HTTPException(status_code=500, detail=f"Could not start {name}; see the loadout-manager log")
 
     # Container has never been created — fall back to compose to create + start it.
-    compose_file = COMPOSE_FILES.get(name)
     if not compose_file:
         raise HTTPException(status_code=400, detail=f"No compose file for {name}")
-    svc = _compose_service(name)
     profile = SERVICE_PROFILES.get(name)
-    # nor does compose look at the database with --no-deps
-    blocked = await db_gate.unhealthy_dependencies(_COMPOSE_DIR, compose_file, svc)
-    if blocked:
-        raise HTTPException(status_code=409,
-                            detail=f"Cannot start {name}, {db_gate.why_held(blocked)}. "
-                                   f"Start that first; bash scripts/start-all.sh starts "
-                                   f"the databases before their clients.")
     # --no-deps, except for a service that waits for a one-shot init container (#68)
     deps = deps_flag(_COMPOSE_DIR, compose_file, svc)
     rc, output = await _compose(compose_file, "up", "-d", *deps, svc, profile=profile)

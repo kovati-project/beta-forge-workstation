@@ -9,7 +9,7 @@ which waits instead:
     api/operations.py     POST /api/operations/restart-service      refuses
     api/stack.py          rollback (with its lock-step companions)  refuses
     api/stack.py          stack update, one service at a time       skips it
-    api/secrets.py        recreate after a rotation/config change   waits
+    api/secrets.py        recreate_consumers (rotation, config)     waits
     api/whisper_watch.py  automatic restart                         holds back
 
 Not covered: loadout switches and POST /stop, which act on whole stacks (GPU
@@ -27,9 +27,15 @@ Lock order, outermost first:
     2. the switch/rotation slot, or a maintenance claim   (main._claim_*)
     3. the claims here
 
-No holder of a claim here goes on to wait for 1 or 2. Only the recreate after a
-rotation or config change waits for a claim: it holds 2 but no other claim while
-it does, and whoever it waits for already has all it needs. So no cycle.
+No holder of a claim here goes on to wait for 1 or 2. Only
+secrets.recreate_consumers waits for a claim: it holds 2 (the rotation slot or
+its maintenance claim) but no other claim while it does, since it takes its
+consumers one at a time. So no cycle.
+
+Some holders wait for a database or Redis to get healthy (db_gate: a start, the
+stack update, rollback, restart, recreate_consumers). That is not a lock, and
+nothing needed to make one healthy is held by them: starting or restarting a
+database claims only its own container, which is never the one waiting.
 """
 
 import asyncio
@@ -39,11 +45,6 @@ from typing import Awaitable, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException
 
-try:
-    from config import SERVICE_MAP, COMPOSE_FILES, COMPOSE_SERVICE_NAME
-except ImportError:
-    from ..config import SERVICE_MAP, COMPOSE_FILES, COMPOSE_SERVICE_NAME
-
 logger = logging.getLogger(__name__)
 
 # container name -> (the claim's token, the action that holds it)
@@ -52,14 +53,6 @@ _DETACHED: set = set()   # strong refs so detached actions are not garbage colle
 
 POLL_SECONDS = 0.5
 _sleep = asyncio.sleep
-
-
-def container_of(compose_file: str, service: str) -> str:
-    """The container of a compose service (``redis`` of compose.auth.yml is
-    ``authentik-redis``); the service name for one SERVICE_MAP does not list."""
-    return next((c for n, c in SERVICE_MAP.items()
-                 if COMPOSE_FILES.get(n) == compose_file
-                 and COMPOSE_SERVICE_NAME.get(n, c) == service), service)
 
 
 def current(container: str) -> Optional[str]:
