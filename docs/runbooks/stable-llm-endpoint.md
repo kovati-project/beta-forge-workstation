@@ -64,12 +64,29 @@ the client's `Authorization` header on to vLLM.
 
 ## Configure the tools
 
-**OpenHands.** `docker/compose.codegen.yml` sets `LLM_MODEL=openai/kovati-chat` and
+**OpenHands.** `docker/compose.codegen.yml` defaults to `LLM_MODEL=openai/kovati-chat` and
 `LLM_BASE_URL=http://loadout-manager:8801/v1`. OpenHands keeps its own saved settings
 after the first start; `bash scripts/deploy-phase11.sh` syncs model and base URL into
 them. With a key, set it once in OpenHands' settings (LLM → API key).
-`LLM_MAX_INPUT_TOKENS` (229,376) fits the default loadout's 262,144-token window; a
-loadout with a smaller window rejects longer prompts.
+The default `LLM_MAX_INPUT_TOKENS` (229,376) fits the default loadout's 262,144-token
+window; a loadout with a smaller window rejects longer prompts.
+
+To use something else, set it in `docker/.env` (do not add an override file:
+`update.sh`, `start-all.sh` and the Loadout Manager pass only `compose.codegen.yml`):
+
+| Setting | Default |
+|---|---|
+| `OPENHANDS_LLM_MODEL` | `openai/kovati-chat` |
+| `OPENHANDS_LLM_BASE_URL` | `http://loadout-manager:8801/v1` |
+| `OPENHANDS_LLM_MAX_INPUT_TOKENS` | `229376` |
+| `OPENHANDS_LLM_MAX_OUTPUT_TOKENS` | `32768` |
+| `OPENHANDS_LLM_NATIVE_TOOL_CALLING` | unset (OpenHands decides from the model name) |
+
+For another model of a multi-model loadout, the stable address also takes the served
+name, so `OPENHANDS_LLM_MODEL=openai/<served name>` is enough. After a model or base
+URL change run `bash scripts/deploy-phase11.sh`; for the other three,
+`docker compose -f docker/compose.codegen.yml up -d openhands` is enough, and they
+apply to new conversations.
 
 **n8n.** Credentials → New → **OpenAI**: Base URL `http://loadout-manager:8801/v1`, API
 key `LLM_PROXY_API_KEY` or any non-empty string. In the OpenAI Chat Model node use

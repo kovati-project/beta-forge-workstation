@@ -159,7 +159,7 @@ containers or move the tags they use:
 
 ```bash
 for i in caddy:2.11.9-alpine postgres:16.16-alpine postgres:15.20-alpine redis:7.4.12-alpine \
-  ghcr.io/goauthentik/server:2025.2.4 ghcr.io/open-webui/open-webui:v0.13.5 \
+  beryju/authentik:2025.2.4 ghcr.io/open-webui/open-webui:v0.13.5 \
   searxng/searxng:2026.11.28-d96f0ec9b n8nio/n8n:1.123.112 ghcr.io/all-hands-ai/openhands:0.59 \
   qdrant/qdrant:v1.19.2-unprivileged qdrant/qdrant:v1.20.2-unprivileged \
   grafana/grafana:13.3.2 prom/prometheus:v3.16.0 prom/alertmanager:v0.35.1 \
