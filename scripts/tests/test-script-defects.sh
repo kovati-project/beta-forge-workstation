@@ -491,18 +491,20 @@ check "block: nor is GHCR_USER"                              has_line 'GHCR_USER
 # Compose reads on after a closing quote, so one line can hold two assignments. Carried by
 # its first key, the line lost the second (first key generated) or brought the second's old
 # value back (second key generated): stop before writing, naming the keys only.
-for case in 'GF_ADMIN_PASSWORD, VLLM_TAG|A=1\nGF_ADMIN_PASSWORD="fake-old" VLLM_TAG=fake-tag\n' \
-            'VLLM_TAG, GF_ADMIN_PASSWORD|VLLM_TAG="fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
-            'GF_ADMIN_PASSWORD, VLLM_TAG|GF_ADMIN_PASSWORD="fake-old" export VLLM_TAG="fake-tag"\n' \
-            'VLLM_TAG, GF_ADMIN_PASSWORD|VLLM_TAG=\047fake-tag\047GF_ADMIN_PASSWORD="fake-old"\n' \
-            'NOTE, GF_ADMIN_PASSWORD|NOTE="fake-tag\nmore" GF_ADMIN_PASSWORD=fake-old\n' \
-            'YAML, GF_ADMIN_PASSWORD|YAML: "fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
-            'ONE, TWO|ONE="fake-tag" TWO="fake-start\nfake-end"\n' \
-            'ONE, TWO|ONE="fake-start\nfake-end" TWO="x\ny"\n'; do
-    keys=${case%%|*}
+# Only the key that starts the line is named: a later one may be part of a secret.
+for case in 'GF_ADMIN_PASSWORD|2|A=1\nGF_ADMIN_PASSWORD="fake-old" VLLM_TAG=fake-tag\n' \
+            'VLLM_TAG|1|VLLM_TAG="fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
+            'GF_ADMIN_PASSWORD|1|GF_ADMIN_PASSWORD="fake-old" export VLLM_TAG="fake-tag"\n' \
+            'VLLM_TAG|1|VLLM_TAG=\047fake-tag\047GF_ADMIN_PASSWORD="fake-old"\n' \
+            'NOTE|2|NOTE="fake-tag\nmore" GF_ADMIN_PASSWORD=fake-old\n' \
+            'YAML|1|YAML: "fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
+            'ONE|1|ONE="fake-tag" TWO="fake-start\nfake-end"\n' \
+            'ONE|2|ONE="fake-start\nfake-end" TWO="x\ny"\n'; do
+    IFS='|' read -r keys at _ <<<"$case"
+    case=${case#*|}
     regen "${case#*|}"
     check "two on a line ($keys): fails"                     rc_nonzero
-    check "two on a line ($keys): names the keys"            err_has "one line assigns more than one key \($keys\)"
+    check "two on a line ($keys): names the first key, line" err_has "one line assigns more than one key \($keys, \(name not shown\)\), line $at "
     check "two on a line ($keys): docker/.env is unchanged"  cmp -s "$WORK/old.env" "$REPO/docker/.env"
     check "two on a line ($keys): no backup, no init.sql"    bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && [ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
     check "two on a line ($keys): no value is printed"       unprinted 'fake-old|fake-tag|fake-start|fake-end'
@@ -512,6 +514,9 @@ regen 'HUGGINGFACE_TOKEN="fake"frag=ment"\n'
 check "stray quote in a secret: fails"                       rc_nonzero
 check "stray quote in a secret: names the line's key"        err_has 'more than one key \(HUGGINGFACE_TOKEN,'
 check "stray quote in a secret: its tail is not printed"     unprinted 'frag|ment'
+regen 'PW="ab"SEKRETTAIL=zz\n'
+check "a tail spelt like a key: fails"                       rc_nonzero
+check "a tail spelt like a key: is not printed"              unprinted 'SEKRETTAIL'
 regen 'ONE="x" # TWO="z\nFOUR=a FIVE="b\nSIX="c=d E=f"\nAFTER=1\n'
 check "one assignment per line: exits 0"                     rc_is 0
 check "...a comment after a quoted value is kept"            has_line 'ONE="x" # TWO="z'
@@ -588,6 +593,19 @@ run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
 check "full run: generates LANGFUSE_SALT"                    grep -Eq '^LANGFUSE_SALT=[0-9a-f]{64}$' "$REPO/docker/.env"
 check "full run: LANGFUSE_SALT is written once"              bash -c '[ "$(grep -c "^LANGFUSE_SALT=" "$0")" = 1 ]' "$REPO/docker/.env"
 fresh_init_repo
+
+# --render-postgres-init appends a missing N8N_DB_PASSWORD, but not over one compose reads.
+fresh_init_repo
+printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nA="x" N8N_DB_PASSWORD=fake-second-assignment\n' > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: N8N_DB_PASSWORD as a second assignment: fails"  rc_nonzero
+check "render: ...docker/.env is byte-identical"               cmp -s "$WORK/env.before" "$REPO/docker/.env"
+check "render: ...no init.sql, no value printed"               bash -c '[ ! -e "$0/configs/postgres/init.sql" ] && ! grep -q fake-second "$1/out" "$1/err"' "$REPO" "$WORK"
+printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD="" A=1\n' > "$REPO/docker/.env"
+rm -f "$REPO/configs/postgres/init.sql"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: an empty one on a combined line: appends"       bash -c '[ "$0" = 0 ] && grep -qxF "N8N_DB_PASSWORD=\"\" A=1" "$1" && grep -Eq "^N8N_DB_PASSWORD=[0-9a-f]{32}$" "$1"' "$RC" "$REPO/docker/.env"
 
 # A directory where a rendered file belongs (Docker's bind-mount of a missing file).
 fresh_init_repo

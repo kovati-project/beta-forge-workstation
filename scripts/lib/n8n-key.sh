@@ -18,6 +18,8 @@
 #       the .env backup.
 #   config missing, unreadable or without a key -> line KEPT: the env value
 #       may be the only copy of the key.
+#   the line cannot be removed on its own (env_file_can_edit) -> KEPT, with the
+#       reason: e.g. it assigns a second key too, which would go with it.
 # Whenever the line is removed, docker/.env is first copied to
 # docker/.env.bak-<timestamp> (mode 600).
 #
@@ -46,6 +48,11 @@ n8n_retire_env_key() {
     if [[ -z "$cfg_key" ]]; then
         echo "[!] N8N_ENCRYPTION_KEY is in $env_file but $cfg is missing, unreadable or has no key." >&2
         echo "    Keeping the .env line (it may be the only copy of the key) and NOT touching $cfg." >&2
+        return 0
+    fi
+
+    if ! env_file_can_edit "$env_file" N8N_ENCRYPTION_KEY; then
+        echo "[!] Leaving N8N_ENCRYPTION_KEY in $env_file (n8n keeps using the key in $cfg)." >&2
         return 0
     fi
 

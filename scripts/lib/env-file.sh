@@ -99,6 +99,76 @@ env_file_sed_skip() {
     (( ! hidden )) || printf '[!] %s: %s is assigned after another value on the same line, which is not read - put each KEY=value on its own line\n' "$1" "$2" >&2
 }
 
+# env_file_names FILE: prints, one per line, every name compose takes an assignment of, the
+# ones the reader does not read too (a second one on a line, `KEY: value`); a name can come
+# more than once. For telling which keys are there. Do not print the list: after an
+# unescaped quote in a secret, a piece of it looks like a name.
+env_file_names() {
+    local LC_ALL=C
+    local _env_quote="" _env_key="" _env_names=""
+    local line bom=$'\xEF\xBB\xBF'
+    [[ -f "$1" && -r "$1" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line=${line#"$bom"} bom=""   # the first line only
+        _env_file_line "$line"
+        # names hold no glob characters: splitting them is safe
+        [[ -z "$_env_names" ]] || printf '%s\n' $_env_names
+    done < "$1"
+}
+
+# env_file_can_edit FILE KEY [append]: may the value of KEY be written to FILE? For the
+# code that edits docker/.env, which rewrites, removes or appends whole lines. Returns 1,
+# with the reason on stderr (KEY and line numbers only), when
+#   - a quote is never closed: compose cannot read the file
+#   - the last assignment of KEY is one the reader does not take (a second one on a line,
+#     or `KEY: value`): compose reads it, so a new line would replace that value
+#   - a `KEY=` line also assigns something else, or starts a value over several lines:
+#     rewriting or removing it would lose or cut off the rest
+# With `append` the caller only adds a line, so the last one does not apply.
+env_file_can_edit() {
+    local LC_ALL=C
+    local _env_quote="" _env_key="" _env_names=""
+    local file=$1 key=$2 mode=${3:-} line started later own bom=$'\xEF\xBB\xBF'
+    local n=0 opened=0 unread=0 shared=0 block=0
+    [[ -f "$file" && -r "$file" ]] || return 0
+    own=$(env_file_key_pattern "$key")
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n + 1))
+        (( n > 1 )) || line=${line#"$bom"}
+        started=$_env_quote
+        _env_file_line "$line"
+        later=""   # the names after the first one, or after the value the line goes on with
+        [[ "$_env_names" != *" "* ]] || later=" ${_env_names#* } "
+        [[ -z "$_env_quote" || ( -n "$started" && -z "$later" ) ]] || opened=$n
+        if [[ -z "$started" && "$line" =~ $own ]]; then
+            unread=0
+            [[ -z "$later" ]] || shared=$n
+            [[ -z "$_env_quote" || -n "$later" ]] || block=$n
+        elif [[ -z "$started" && "${_env_names%% *}" == "$key" ]]; then
+            unread=$n
+        fi
+        [[ "$later" != *" $key "* ]] || unread=$n
+    done < "$file"
+    [[ "$mode" != append ]] || shared=0 block=0
+
+    if [[ -n "$_env_quote" ]]; then
+        printf '[!] %s: the quoted value opened on line %s has no closing quote - %s not changed. Compose cannot read such a file either: fix that line and run this again.\n' \
+            "$file" "$opened" "$key" >&2
+    elif (( unread )); then
+        printf '[!] %s: compose reads %s from line %s, where it is not on a KEY=value line of its own - %s not changed. Put it on its own line and run this again.\n' \
+            "$file" "$key" "$unread" "$key" >&2
+    elif (( shared )); then
+        printf '[!] %s: line %s assigns %s and another key, which an edit would lose - %s not changed. Put each KEY=value on its own line and run this again.\n' \
+            "$file" "$shared" "$key" "$key" >&2
+    elif (( block )); then
+        printf '[!] %s: the value of %s from line %s runs over several lines - %s not changed. Put it on one line and run this again.\n' \
+            "$file" "$key" "$block" "$key" >&2
+    else
+        return 0
+    fi
+    return 1
+}
+
 # env_file_assigns FILE KEY: true if a line the reader looks at assigns KEY, empty or not.
 env_file_assigns() {
     [[ -f "$1" && -r "$1" ]] || return 1

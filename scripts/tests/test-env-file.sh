@@ -230,6 +230,85 @@ printf '%s\n' "$n8n_block" > "$E"
 is "only inside a block: nothing to retire" "" "$(retire)"
 is "only inside a block: the file is unchanged" "$n8n_block" "$(cat "$E")"
 
+# The writers edit whole lines. A line that also holds something else is not edited:
+# the run fails, names the key and the line only, and the file is byte-identical.
+echo "edits that would touch more than the key"
+refuses() { # <description> <KEY> <file content, printf format> <command...>
+    local what=$1 key=$2 rc=0
+    # shellcheck disable=SC2059
+    printf "$3" > "$E"; shift 3
+    cp "$E" "$TMP/before"
+    rm -f "$E".bak-*
+    "$@" > "$TMP/out" 2>&1 || rc=$?
+    is "$what: the file is byte-identical" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes || cat "$E")"
+    is "$what: says which key is not changed" "yes" "$(grep -Eq "$key (is )?not changed|Leaving $key" "$TMP/out" && echo yes || cat "$TMP/out")"
+    is "$what: no value is printed" "0" "$(grep -c fake "$TMP/out")"
+    REFUSED_RC=$rc
+}
+init() { bash "$R/scripts/init-secrets.sh" "$1"; }
+for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-salt:LANGFUSE_SALT \
+                webui-admin:WEBUI_ADMIN_PASSWORD webhook-token:ALERTMANAGER_WEBHOOK_TOKEN; do
+    flag=${flag_key%:*}; k=${flag_key#*:}
+    for form in \
+        "a second key on its line|$k=\"\" OTHER=\"fake-v\"\n" \
+        "a block opens on its line|$k=\"\" X=\"fake-multi\nfake-more\"\n" \
+        "only a second assignment|A=\"x\" $k=fake-old\n" \
+        "only on the closing line of a block|A=\"fake\nfake\" $k=fake-old\n" \
+        "only a KEY: line|$k: fake-old\n" \
+        "a later second assignment wins|$k=\nA=\"x\" $k=fake-old\n" \
+        "its own earlier value spans lines|$k=\"fake-multi\nfake-more\"\n$k=\n" \
+        "an unclosed quote, key missing|A=\"fake-multi\n" \
+        "an unclosed quote, key empty|$k=\nA=\"fake-multi\n"; do
+        refuses "ensure-$flag, ${form%%|*}" "$k" "${form#*|}" init "--ensure-$flag"
+        is "ensure-$flag, ${form%%|*}: fails" "1" "$REFUSED_RC"
+    done
+    # other keys' lines of those forms are not in the way, nor is a form compose reads over
+    keep=$'A="x" B=y\nC="multi\nline" D="z"\nE: f'
+    printf '%s\n' "$keep" > "$E"
+    ensure "--ensure-$flag"
+    is "ensure-$flag: added beside other keys' combined lines" "$keep" "$(head -n 4 "$E")"
+    is "ensure-$flag: ...after them" "1" "$(tail -n +5 "$E" | grep -Ec "^$k=[0-9a-f]{32,}\$")"
+    printf '%s\nA="x" %s=old\n%s="" # c\n' "$keep" "$k" "$k" > "$E"
+    ensure "--ensure-$flag"
+    is "ensure-$flag: its own later line wins and is filled" "1" "$(sed -n 6p "$E" | grep -Ec "^$k=[0-9a-f]{32,}\$")"
+    is "ensure-$flag: ...the earlier combined line is kept" "$keep"$'\n'"A=\"x\" $k=old" "$(head -n 5 "$E")"
+done
+
+# A group of keys is refused before the first of them is written.
+refuses "ensure-dify-keys, the last key" DIFY_INIT_PASSWORD 'A=1\nB="x" DIFY_INIT_PASSWORD=fake-old\n' init --ensure-dify-keys
+is "ensure-dify-keys: fails" "1" "$REFUSED_RC"
+refuses "ensure-dify-keys, the second key" DIFY_PLUGIN_DAEMON_KEY 'DIFY_PLUGIN_DAEMON_KEY="" B=fake-v\n' init --ensure-dify-keys
+# --ensure-mcp-token: its status is the shared token's; the optional groups warn and are
+# left out whole, and the line in the way stays as it was.
+printf 'MCP_BROWSER_TOKEN="" B="fake-v"\n' > "$E"
+rc=0; init --ensure-mcp-token > "$TMP/out" 2>&1 || rc=$?
+is "ensure-mcp-token, a server token in the way: exits 0" "0" "$rc"
+is "...the line is as it was" 'MCP_BROWSER_TOKEN="" B="fake-v"' "$(head -n 1 "$E")"
+is "...the shared token is added" "1" "$(grep -c '^MCP_AUTH_TOKEN=' "$E")"
+is "...no other server token is" "0" "$(grep -Ec '^MCP_(FILESYSTEM|CODE_EXEC|FETCH)_TOKEN=' "$E")"
+is "...the Dify keys still are" "1" "$(grep -c '^DIFY_INNER_API_KEY=' "$E")"
+is "...no value is printed" "0" "$(grep -c fake "$TMP/out")"
+
+n8n_refuses() { # <description> <content>
+    refuses "n8n, $1" N8N_ENCRYPTION_KEY "$2" retire
+    is "n8n, $1: the caller goes on" "0" "$REFUSED_RC"
+    is "n8n, $1: no backup is made" "" "$(find "$R/docker" -name '.env.bak-*')"
+}
+printf '{"encryptionKey": "fake-n8n"}\n' > "$TMP/n8n-config"
+n8n_refuses "a second key on its line"    'N8N_ENCRYPTION_KEY="fake-n8n" OTHER="fake-v"\n'
+n8n_refuses "a block opens on its line"   'N8N_ENCRYPTION_KEY="fake-n8n" X="fake-multi\nfake-more"\n'
+n8n_refuses "its value spans lines"       'A=1\nN8N_ENCRYPTION_KEY="fake-n8n\nfake-more"\n'
+n8n_refuses "an unclosed quote"           'N8N_ENCRYPTION_KEY=fake-n8n\nA="fake-multi\n'
+n8n_refuses "also a second assignment"    'N8N_ENCRYPTION_KEY=fake-n8n\nA="x" N8N_ENCRYPTION_KEY=fake-b\n'
+# shellcheck disable=SC2016
+printf 'A="x" B=y\nN8N_ENCRYPTION_KEY="fake-n8n" # c\nC="multi\nline"\n' > "$E"
+retire >/dev/null
+is "n8n: other keys' combined lines are not in the way" $'A="x" B=y\nC="multi\nline"' "$(cat "$E")"
+
+echo "env_file_names"
+printf '\xEF\xBB\xBFA="1" B=2\nC: "x\nIN=no\n" D=fake E=no\n# F=no\n export G=\nH=x I=no\n' > "$TMP/env"
+is "every name compose assigns, none from inside a value" "A B C D G H" "$(env_file_names "$TMP/env" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
+
 echo
 echo "passed $PASS, failed $FAIL"
 (( FAIL == 0 ))

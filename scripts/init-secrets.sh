@@ -51,6 +51,12 @@
 #                                                      Changes running databases; docker/.env and
 #                                                      containers are left alone
 #
+# The --ensure-* modes and --render-postgres-init edit whole lines of docker/.env. They
+# refuse, leaving the key unwritten, when that would lose or change something else: its line
+# assigns a second key or starts a value over several lines, compose reads it from a place
+# the scripts do not (a second assignment on a line, `KEY: value`), or a quote is never
+# closed (env_file_can_edit, lib/env-file.sh).
+#
 # Writes:  docker/.env          (loaded automatically by all compose files; mode 600
 #                                  from the start: it is created with umask 077)
 #          configs/postgres/init.sql  (rendered from init.sql.template; gitignored,
@@ -198,6 +204,7 @@ render_postgres_init() {
             # docker/.env generated before N8N_DB_PASSWORD existed. n8n runs on
             # SQLite so nothing consumes this role password; persist a fresh one
             # so it is at least recoverable.
+            env_file_can_edit "$ENV_FILE" N8N_DB_PASSWORD append || return 1
             N8N_DB_PASSWORD=$(openssl rand -hex 16)
             [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE"
             printf 'N8N_DB_PASSWORD=%s\n' "$N8N_DB_PASSWORD" >> "$ENV_FILE"
@@ -304,6 +311,7 @@ ensure_webhook_token() {
         log "$key already set in $ENV_FILE - leaving it"
         return 0
     fi
+    env_file_can_edit "$ENV_FILE" "$key" || return 1
     local token
     token=$(openssl rand -hex 16)
     local assigns
@@ -342,6 +350,7 @@ ensure_langfuse_salt() {
         log "LANGFUSE_SALT already set in $ENV_FILE"
         return 0
     fi
+    env_file_can_edit "$ENV_FILE" LANGFUSE_SALT || return 1
     local salt content assigns
     salt=$(openssl rand -hex 32) || return 1
     [[ -n "$salt" ]] || return 1
@@ -372,6 +381,7 @@ ensure_mcp_token() {
         log "MCP_AUTH_TOKEN already set in $ENV_FILE"
         return 0
     fi
+    env_file_can_edit "$ENV_FILE" MCP_AUTH_TOKEN || return 1
     local token content assigns
     # `|| return 1`: callers run this under `||`, where set -e does not apply, and a
     # failed openssl must never write an empty token (or touch docker/.env at all).
@@ -392,6 +402,17 @@ ensure_mcp_token() {
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
 
+# Returns 1 if one of the NAMEs that needs a value cannot be written (env_file_can_edit),
+# so that a group of keys is refused before the first one is written.
+keys_can_be_added() {
+    local name rc=0
+    for name in "$@"; do
+        [[ -z "$(read_env_value "$ENV_FILE" "$name" 2>/dev/null)" ]] || continue
+        env_file_can_edit "$ENV_FILE" "$name" || rc=1
+    done
+    return "$rc"
+}
+
 # Add each NAME that is missing or empty as a new 64-hex value (HEX_KEY_BYTES=n for
 # 2n hex characters instead). Same rules as
 # ensure_mcp_token: rewritten in place, an existing value is NEVER replaced, values
@@ -403,6 +424,7 @@ ensure_hex_keys() {
         return 1
     fi
     local name value content assigns
+    keys_can_be_added "$@" || return 1
     for name in "$@"; do
         [[ -z "$(read_env_value "$ENV_FILE" "$name")" ]] || continue
         value=$(openssl rand -hex "${HEX_KEY_BYTES:-32}") || return 1
@@ -453,6 +475,7 @@ ensure_mcp_server_tokens() {
 # so it is 15 bytes (30 hex). Harmless on an install that already has an admin.
 ensure_dify_keys() {
     local added
+    keys_can_be_added DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_INIT_PASSWORD || return 1
     ensure_hex_keys DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD || return 1
     added=$ADDED_KEYS
     HEX_KEY_BYTES=15 ensure_hex_keys DIFY_INIT_PASSWORD || return 1
@@ -478,6 +501,7 @@ ensure_jupyter_token() {
         [[ "$current" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
         return 0
     fi
+    env_file_can_edit "$ENV_FILE" JUPYTER_TOKEN || return 1
     local token content assigns
     token=$(openssl rand -hex 16) || return 1
     [[ -n "$token" ]] || return 1
@@ -512,6 +536,7 @@ ensure_webui_admin() {
         log "WEBUI_ADMIN_PASSWORD already set in $ENV_FILE"
         return 0
     fi
+    env_file_can_edit "$ENV_FILE" WEBUI_ADMIN_PASSWORD || return 1
     local pw content email assigns
     pw=$(openssl rand -hex 16) || return 1
     [[ -n "$pw" ]] || return 1
@@ -766,19 +791,20 @@ fi
 # count too. A quoted value that does not close on its line goes on, as compose reads
 # it, up to the closing quote (_env_file_line, the reader's rule): the block is one
 # entry, and nothing inside it is taken for a key. A BOM is not carried. Returns 1,
-# naming keys only, if a quote is never closed, or if a line assigns more than one key:
-# the entry would be kept or dropped by the first one alone.
+# naming at most the key that starts the line, if a quote is never closed, or if a line
+# assigns more than one key: the entry would be kept or dropped by the first one alone.
 collect_carried_lines() {
     # Bytes, not characters: under a UTF-8 locale `read` lets a stray lead byte at the
     # end of a line swallow the newline, which joins that line with the next one.
     local LC_ALL=C
-    local assigns line entry key name shown bom=$'\xEF\xBB\xBF'
+    local assigns line entry key name shown bom=$'\xEF\xBB\xBF' n=0
     local _env_quote="" _env_key="" _env_names=""
     assigns=$(env_file_key_pattern '([A-Za-z_][A-Za-z0-9_]*)')
     local -A kept_line=()
     kept_keys=()
     while IFS= read -r line || [[ -n "$line" ]]; do
         line=${line#"$bom"} bom=""   # the first line only
+        n=$((n + 1))
         entry=$line
         _env_file_line "$line"
         while [[ -n "$_env_quote" && "$_env_names" != *" "* ]]; do
@@ -787,18 +813,18 @@ collect_carried_lines() {
                 err "  Compose cannot read such a file either: fix that line and run this again."
                 return 1
             fi
+            n=$((n + 1))
             entry+=$'\n'$line
             _env_file_line "$line"
         done
         if [[ "$_env_names" == *" "* ]]; then
-            # After an unescaped quote inside a secret, its tail looks like a key: of
-            # the later names, only ones spelt like a variable are printed.
+            # After an unescaped quote inside a secret, its tail looks like a key, and
+            # can be spelt like any: only the name that starts the line is printed.
             shown=${_env_names%% *}
             for name in ${_env_names#* }; do
-                [[ "$name" =~ ^[A-Z][A-Z0-9_]*$ ]] || name="(name not shown)"
-                shown+=", $name"
+                shown+=", (name not shown)"
             done
-            err "$1: one line assigns more than one key ($shown) - nothing changed."
+            err "$1: one line assigns more than one key ($shown), line $n - nothing changed."
             err "  Put each KEY=value on its own line and run this again."
             return 1
         fi
