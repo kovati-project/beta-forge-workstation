@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from test_mutating_endpoints import am, FakeAlertmanager, GOOD_ROUTE  # noqa: F401  (fixture)
 from test_api_access import access, enforce  # noqa: F401  (fixtures)
+from test_alert_notify import notify, anyio_backend  # noqa: F401  (fixtures)
 
 
 @pytest.fixture
@@ -507,3 +508,12 @@ def test_a_malformed_url_is_422_not_500(am_two):
 def test_a_malformed_stored_url_is_masked_whole(am):
     from api import operations
     assert operations._mask_url("http://[x") == "••••••"
+
+
+def test_channel_test_without_a_channel_is_a_409_with_the_shape(notify):
+    """POST /api/alerts/channels/test raises a plain-string 409 when nothing is
+    configured; the global handler gives it the {detail: {message}} shape."""
+    r = notify.client.post("/api/alerts/channels/test")
+    assert r.status_code == 409
+    assert _is_error_shape(r.json())
+    assert "channel" in r.json()["detail"]["message"].lower()
