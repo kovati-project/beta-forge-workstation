@@ -51,6 +51,9 @@ cp "$REAL_ROOT"/loadout-manager/profiles.yaml "$REPO/loadout-manager/"
 cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"
 # deploy-phase03 writes under /data; point the copy at the temp dir.
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase03.sh" > "$REPO/scripts/deploy-phase03.sh"
+# deploy-phase04 too (#406).
+sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
+mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
 echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
 mkdir -p "$WORK/data/models/hf-cache"
 ln -s qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
@@ -89,6 +92,7 @@ mkdir -p "$STUB"
 #   STUB_QDRANT_REF=ref     image reference the qdrant container was created with
 #                           (default: the one `config --images` answers)
 #   STUB_START_FAIL=name    `docker start name` exits 1
+#   STUB_UNHEALTHY="a b"    containers whose healthcheck reports unhealthy
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
 #   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
@@ -119,7 +123,7 @@ case "$1" in
     [ -n "${STUB_NO_LABEL:-}" ] && [[ "$allargs" == *config-hash* ]] && exit 0
     case "$allargs" in
       *'{{.Image}}'*) echo sha256:old ;;
-      *State.Health*) echo healthy ;;
+      *State.Health*) if [[ " ${STUB_UNHEALTHY:-} " == *" $name "* ]]; then echo unhealthy; else echo healthy; fi ;;
       *config-hash*) echo "${STUB_RUNNING_HASH:-h1}" ;;
       *Labels*) echo ai-inference ;;
       *Config.Image*)
@@ -275,6 +279,10 @@ export N8N_CONFIG_FILE="$WORK/n8n-config"
 # update.sh's record of the last applied commit (#188); run() clears it unless
 # KEEP_STATE is set, so a test starts from "never ran" by default.
 export UPDATE_STATE_FILE="$WORK/last-applied-commit"
+# only what a test puts in the temp docker/.env (#385)
+unset DISABLED_SERVICES
+# never the host's installed unit (update.sh warns about an old one, #406)
+export SYSTEMD_UNIT_FILE="$WORK/no-such-unit.service"
 KEEP_STATE=
 RC=0
 # run <script> [VAR=value ...]: run the copied script with a clean log set.
@@ -396,6 +404,15 @@ run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTI
 check "db: a changed image reference is warned about"     out_has 'qdrant: its definition changed and it does not run the pulled image img-qdrant. The image reference changed from qdrant/qdrant:v1.0.0 to img-qdrant; read its upgrade notes first'
 check "db: the warning is in the final summary too"       bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "changed from qdrant/qdrant:v1.0.0"' "$WORK/out"
 check "db: only the changed one carries the warning"      bash -c '! grep "image reference changed" "$0" | grep -qv qdrant' "$WORK/out"
+
+# #406: a unit installed before this removes the database containers at shutdown.
+printf "ExecStop=-docker compose -f /x/docker/compose.storage.yml --profile '*' down\n" > "$WORK/old.service"
+run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE" SYSTEMD_UNIT_FILE="$WORK/old.service"
+check "db: an old installed unit is warned about"          out_has 'still removes the database containers'
+check "db: ...with the command"                            out_has 'sudo bash scripts/setup-systemd-service.sh'
+run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE" \
+    SYSTEMD_UNIT_FILE="$REAL_ROOT/configs/systemd/ai-workstation.service.in"
+check "db: the current unit is not warned about"           bash -c '! grep -q "removes the database containers" "$0"' "$WORK/out"
 
 # #379: when a side of the comparison is missing, say so; never report it as current.
 for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
@@ -736,12 +753,96 @@ check "storage: a missing directory does not stop the start" bash -c '[ "$RC" = 
 check "storage: a missing directory is not created at start" bash -c '[ ! -d "$0/models/whisper" ] && ! [ -s "$STUB_STORAGE_SETUP_LOG" ]' "$WORK/data"
 mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
 
-# #279: no per-start --force-recreate; a plain `up -d` recreates only what changed.
+# #279: no per-start --force-recreate; `up -d` recreates only what changed.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "recreate: no --force-recreate on any up"            bash -c '! grep -q -- "--force-recreate" "$STUB_COMPOSE_LOG"'
-check "recreate: storage is one plain up -d (langfuse not named alone)" bash -c '[ "$(grep -c "^compose|compose.storage.yml|up|" "$STUB_COMPOSE_LOG")" = 1 ] && grep -qx "compose|compose.storage.yml|up|-d" "$STUB_COMPOSE_LOG"'
 check "recreate: n8n and the MCP servers: plain up -d"     grep -qx 'compose|compose.agentic.yml|up|-d n8n mcp-filesystem mcp-fetch mcp-browser' "$STUB_COMPOSE_LOG"
-check "recreate: no --no-deps on start-all's ups (#68: caddy/minio/qdrant inits run)" bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -q -- "--no-deps"'
+
+# #233/#406: a database container is created when missing and started when stopped,
+# never recreated, at a restart or a boot either.
+ups_of() { grep "^compose|compose.$1.yml|up|" "$STUB_COMPOSE_LOG" | cut -d'|' -f4; }
+export -f ups_of
+has_up() { grep -qxF -- "$2" < <(ups_of "$1"); }
+# every up that names a database service carries --no-recreate
+dbs_never_recreated() {
+    local db_ups
+    db_ups=$(grep '|up|' "$STUB_COMPOSE_LOG" | grep -E ' (postgres|qdrant|dify-db)( |$)') || return 0
+    ! grep -qv -- '--no-recreate' <<< "$db_ups"
+}
+no_bare_db_up() { ! grep -Eq '^compose\|compose\.(storage|auth)\.yml\|up\|-d( --[a-z-]+)*$' "$STUB_COMPOSE_LOG"; }
+export -f dbs_never_recreated no_bare_db_up
+# first install: nothing exists yet
+check "db first install: postgres and qdrant are created (their init runs)" has_up storage '-d --no-recreate qdrant postgres'
+check "db first install: authentik's postgres is created"  has_up auth '-d --no-recreate postgres'
+check "db first install: minio runs after its init"        has_up storage '-d minio'
+check "db first install: langfuse is started"              has_up storage '-d --no-deps langfuse'
+check "db first install: authentik, worker and redis are started" has_up auth '-d --no-deps redis authentik authentik-worker'
+check "db first install: no database is recreated"         dbs_never_recreated
+check "db first install: no up without a service list"     no_bare_db_up
+check "db first install: no init container is named on an up" bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -q init-permissions'
+check "db first install: exits 0"                          rc_is 0
+# restart / reboot: the containers are there (stopped)
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="postgres qdrant minio langfuse authentik authentik-postgres authentik-redis" STUB_RUNNING=""
+check "db restart: existing databases are started with --no-recreate --no-deps" has_up storage '-d --no-recreate --no-deps qdrant postgres'
+check "db restart: authentik's postgres too"               has_up auth '-d --no-recreate --no-deps postgres'
+check "db restart: no database is recreated"               dbs_never_recreated
+check "db restart: qdrant's init is not run under the existing container" bash -c '! ups_of storage | grep -q -- "-d --no-recreate qdrant"'
+check "db restart: the other services are still applied"   has_up storage '-d --no-deps langfuse'
+check "db restart: exits 0"                                rc_is 0
+# one database missing, the other present
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="postgres" STUB_RUNNING=""
+check "db mixed: the existing one is kept"                 has_up storage '-d --no-recreate --no-deps postgres'
+check "db mixed: the missing one is created with its init" has_up storage '-d --no-recreate qdrant'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="postgres qdrant" STUB_RUNNING="" STUB_UNHEALTHY="postgres" DB_WAIT_TIMEOUT=4
+check "db unhealthy: reported, exit non-zero"              bash -c '[ "$RC" != 0 ] && grep -q "postgres is not healthy yet" "$WORK/err"'
+check "db unhealthy: the other stacks are still started"   up_names '^compose.webui.yml\|'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.storage.yml"
+check "storage up fails: exits non-zero at once"           bash -c '[ "$RC" != 0 ] && ! positional up | grep -q "compose.monitoring.yml"'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.auth.yml"
+check "auth up fails: exits non-zero"                      rc_nonzero
+
+# ── #406: a loadout stopped for a driver update is restored once ─────────────
+echo "start-all.sh resume marker (#406)"
+RESUME="$REPO/scripts/.resume-loadout"
+STOPPED='{"active_profile":null,"switching":false,"running_services":[],"last_switched":1700000000.25,"gpus":[]}'
+marker() { printf '%s\n%s\n' "$1" "$2" > "$RESUME"; }
+rm -f "$RESUME"
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: the recorded loadout is activated"          posted inference-huihui-4gpu
+check "resume: says so"                                    out_has "Resuming 'inference-huihui-4gpu'"
+check "resume: the marker is consumed"                     test ! -e "$RESUME"
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: the next start activates nothing"           no_post
+# the state file (manager's state.json) gives the same answer as /status
+marker inference-4gpu 1700000000.25
+echo '{"active_profile": null, "last_switched": 1700000000.25, "running_services": []}' > "$WORK/state.json"
+run start-all.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_STATE_FILE="$WORK/state.json"
+check "resume: works from state.json too"                  posted inference-4gpu
+# never activated through the manager (no last_switched)
+marker inference-4gpu ""
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: with no last_switched at all"               posted inference-4gpu
+# the operator chose something afterwards
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: another active loadout wins"                bash -c 'grep -q "/activate/inference-4gpu$" "$STUB_CURL_LOG" && ! grep -q huihui "$STUB_CURL_LOG"'
+check "resume: ...and the marker is dropped"               test ! -e "$RESUME"
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="${STOPPED/1700000000.25/1700009999.5}" STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: activated and stopped since: nothing is activated" no_post
+check "resume: ...and the marker is dropped"               test ! -e "$RESUME"
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON='{"active_profile":"idle","switching":false,"running_services":[],"last_switched":1700000000.25,"gpus":[]}' STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: 'idle' chosen since: nothing is activated"  no_post
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" STUB_ACTIVATE_CODE=409
+check "resume refused: exits non-zero"                     rc_nonzero
+check "resume refused: the marker is kept for the next start" test -e "$RESUME"
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="" STUB_RUNNING=""
+check "resume: state unreadable: nothing activated, marker kept" bash -c '! [ -s "$STUB_CURL_LOG" ] && [ -e "$0" ]' "$RESUME"
+rm -f "$RESUME"
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
     STUB_RUNNING="vllm-huihui vllm-huihui-coder vllm-embed"
@@ -818,6 +919,36 @@ run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "n8n: no key file: start-all.sh keeps the .env line" bash -c 'grep -q "^N8N_ENCRYPTION_KEY=abc123" "$0"/docker/.env' "$REPO"
 check "n8n: no key file: start-all.sh still exits 0"       rc_is 0
 n8n_clean
+
+# ── DISABLED_SERVICES (#385): opted-out optional services are not started ────
+echo "start-all.sh DISABLED_SERVICES"
+named_up() { grep -Eq "^compose\|compose\.$1\.yml\|up\|.* $2( |$)" "$STUB_COMPOSE_LOG"; }
+export -f named_up
+ALL_OPTIONAL="langfuse label-studio mcp-filesystem mcp-fetch mcp-browser openhands"
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE"
+check "no setting: langfuse, label-studio, MCP and OpenHands start" \
+    bash -c 'named_up storage langfuse && named_up training label-studio && named_up agentic mcp-browser && grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG"'
+for how in env dotenv; do
+    seed_env
+    if [ "$how" = env ]; then
+        run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="$ALL_OPTIONAL"
+    else
+        printf 'DISABLED_SERVICES="%s"  # not on this host\n' "${ALL_OPTIONAL// /, }" >> "$REPO/docker/.env"
+        run start-all.sh STUB_STATUS_JSON="$NONE"
+    fi
+    check "disabled ($how): none of them is named on an up" \
+        bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -Eq " (langfuse|label-studio|mcp-filesystem|mcp-fetch|mcp-browser|openhands)( |$)"'
+    check "disabled ($how): the codegen stack is not brought up" bash -c '! grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG"'
+    check "disabled ($how): n8n, storage and the web UI still start" \
+        bash -c 'named_up agentic n8n && named_up storage minio && grep -q "^compose|compose.webui.yml|up|" "$STUB_COMPOSE_LOG"'
+    check "disabled ($how): nothing is stopped or removed" bash -c '! grep -Eq "^docker (rm|stop|kill)|compose.* (down|stop|rm)( |$)" "$STUB_DOCKER_LOG"'
+    check "disabled ($how): exits 0"                       rc_is 0
+done
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="langfuze n8n openhands"
+check "unknown names are reported"                         err_has 'names no optional service: langfuze n8n'
+check "unknown names: the rest of the list still applies"  bash -c '! grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG" && named_up storage langfuse && named_up agentic n8n'
 
 # MCP_AUTH_TOKEN (#174): a docker/.env that predates it must not send the MCP
 # servers into a restart loop; if it cannot be fixed, nothing is started.
@@ -940,6 +1071,18 @@ run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="
 check "both never load: exits non-zero and names both"     bash -c '[ "$RC" != 0 ] && grep -q "vllm-4gpu is not serving" "$WORK/err" && grep -q "vllm-embed is not serving" "$WORK/err"'
 run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" $P3A $P3B
 check "both serve: exits 0 and prints Deploy complete"     bash -c '[ "$RC" = 0 ] && grep -q "Deploy complete" "$WORK/out"'
+
+# ── deploy-phase04.sh (#406): ComfyUI takes GPU0, so only a loadout starts it ──
+echo "deploy-phase04.sh"
+run deploy-phase04.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "phase04: exits 0"                                   rc_is 0
+check "phase04: rembg is started"                          bash -c 'positional up | grep -Fxq "compose.studio.yml| rembg"'
+check "phase04: comfyui is not started"                    bash -c '! gpu_up_issued'
+check "phase04: says how to get ComfyUI"                   out_has 'image-studio'
+check "phase04: nothing is run inside comfyui"             bash -c '! grep -Eq "^docker (exec|restart) comfyui" "$STUB_DOCKER_LOG"'
+run deploy-phase04.sh STUB_CONTAINERS="comfyui rembg" STUB_RUNNING="comfyui rembg"
+check "phase04: ComfyUI running (image-studio): the Manager step runs" grep -q '^docker exec comfyui' "$STUB_DOCKER_LOG"
+check "phase04: ...and comfyui is still not named on up"   bash -c '! gpu_up_issued'
 
 # ── deploy-phase07.sh ─────────────────────────────────────────────────────────
 echo "deploy-phase07.sh"

@@ -98,7 +98,8 @@ HUIHUI_JSON='{"active_profile":"inference-huihui-fp8-dual","switching":false,"ru
 # run_hc VAR=val...: run the real script in a clean env; output in $WORK/out, URLs in $WORK/curl.log
 run_hc() {
     : > "$WORK/curl.log"
-    env PATH="$STUB:$PATH" STUB_CURL_LOG="$WORK/curl.log" WORKSTATION_HOST=test.invalid \
+    # DISABLED_SERVICES= : never the repo's own docker/.env
+    env PATH="$STUB:$PATH" STUB_CURL_LOG="$WORK/curl.log" WORKSTATION_HOST=test.invalid DISABLED_SERVICES= \
         "$@" bash "$SCRIPT" > "$WORK/out" 2>&1
     return $?
 }
@@ -241,6 +242,22 @@ run_hc STUB_RUNNING="$HUIHUI_RUN caddy" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOW
 rc=$?
 check "caddy running but /.health fails: exit non-zero" test "$rc" -ne 0
 check "caddy failure is named" said "Caddy (https://localhost/.health)"
+
+# 13. Opted-out optional services (#385) are not required
+NO_MCP="authentik-postgres authentik-redis dcgm-exporter vllm-huihui-fp8 vllm-huihui-coder-fp8 vllm-embed"
+run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "no setting, MCP not running: exit non-zero (as before)" test "$rc" -ne 0
+run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem,mcp-fetch"
+rc=$?
+check "MCP disabled and not running: exit 0" test "$rc" -eq 0
+check "MCP disabled: says so" said "MCP Filesystem Server (disabled)"
+run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-fetch"
+rc=$?
+check "only mcp-fetch disabled: mcp-filesystem is still required" test "$rc" -ne 0
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem mcp-fetch"
+rc=$?
+check "disabled but running: still shown as checked" bash -c '[ "$1" -eq 0 ] && ! grep -q "(disabled)" "$2"' _ "$rc" "$WORK/out"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

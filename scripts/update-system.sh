@@ -206,6 +206,26 @@ cmd_driver() {
     local not_stopped=() rc stack
     log_step "Stopping GPU workloads..."
     loadout_load_api_key
+    # /stop clears the active loadout: record it first, so start-all.sh can
+    # activate it again after the reboot (#406).
+    local resume="" resume_saved=1
+    if loadout_read_state; then
+        loadout_resume_save || resume_saved=0
+        resume="$LOADOUT_ACTIVE_PROFILE"
+        [ -n "$resume" ] || resume=$(loadout_resume_profile)
+        [ "$resume" != idle ] || resume=""
+    else
+        log_warn "Cannot read the active loadout (manager down, no state file): note it yourself"
+    fi
+    if [ -n "$resume" ]; then
+        log_step "Active loadout: $resume"
+        if [ "$resume_saved" = 1 ]; then
+            log_step "start-all.sh activates it again (after the reboot, or if this update aborts)."
+        else
+            log_warn "Could not record it in $(loadout_resume_file). Re-activate it yourself:"
+            log_warn "  curl -X POST $LOADOUT_API/activate/$resume"
+        fi
+    fi
     rc=0
     loadout_stop || rc=$?
     case "$rc" in
@@ -256,6 +276,7 @@ cmd_driver() {
     
     log_step "Driver updated. System will reboot in 30 seconds (Ctrl-C to cancel)..."
     log_step "After reboot, run: bash scripts/start-all.sh"
+    [ -z "$resume" ] || log_step "Loadout to be restored: $resume"
     sleep 30
     
     sudo reboot
