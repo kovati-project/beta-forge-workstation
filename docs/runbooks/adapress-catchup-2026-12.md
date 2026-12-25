@@ -51,8 +51,9 @@ settings from `OPENHANDS_LLM_*` in `docker/.env` (#383); step 13 covers both.
   `LLM_*` values, step 13 applies them from the main checkout.
 - **Drop it**: skip step 13's `.env` keys or override file.
 
-The overseer checkout's extra code (the `openhands-overseer` service) is not on
-`main`. If you use it, this upgrade does not carry it over.
+The `openhands-overseer` service is in this repo since #276. It stays off without
+`OVERSEER_API_TOKEN` in `docker/.env`; `scripts/deploy-phase11.sh` starts it
+([openhands-overseer.md](openhands-overseer.md)).
 
 **D3. Optional services.** Choose which should run. This runbook removes the old
 containers in step 5 and creates only the ones you choose in step 14.
@@ -508,10 +509,10 @@ Expect:
   recorded directory no longer exists). Nothing restarts them until step 16;
 - `RECREATE` on most other containers;
 - **no** `MISMATCH` line;
-- `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one;
+- **no** `NOT-IN-REPO` line;
 - missing keys only for optional settings.
 
-**Stop** on any `MISMATCH`, or an unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
+**Stop** on any `MISMATCH`, or a `NOT-IN-REPO`. A `MISMATCH` is fixed
 by `docker rm -f <container>` if you know what it is; then run the check again.
 Otherwise [abort](#if-you-stop-between-steps-3-and-9).
 

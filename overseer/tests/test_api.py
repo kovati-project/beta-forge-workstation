@@ -145,3 +145,10 @@ def test_an_openhands_error_is_a_502(client):
     client.ov.message = fail
     r = client.post("/tasks/x/message", json={"text": "hi"}, headers=AUTH)
     assert r.status_code == 502 and "OpenHands" in r.json()["detail"]
+
+
+def test_the_api_schema_is_not_served():
+    """Caddy lets any Bearer value through; only the token may reveal more than /health."""
+    with TestClient(create_app(lambda: (FakeOverseer(), TOKEN))) as c:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert c.get(path, headers={"Authorization": "Bearer x"}).status_code == 404, path

@@ -67,7 +67,9 @@ async def test_escalation_swaps_settings_only_while_the_new_conversation_starts(
     # c2 was created while the escalation model and the minted token were in place...
     assert oh.created[1]["settings"]["llm_model"] == "bedrock/anthropic.claude-opus-5-5"
     assert oh.settings_log[0] == {"llm_model": "bedrock/anthropic.claude-opus-5-5",
-                                  "llm_base_url": None, "llm_api_key": "bedrock-token"}
+                                  "llm_base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+                                  "llm_api_key": "bedrock-token"}
+    assert oh.created[1]["settings"]["llm_base_url"] == "https://bedrock-runtime.us-east-1.amazonaws.com"
     # ...and the local model and key came back right after.
     assert oh.settings_log[1] == {"llm_model": "openai/qwen3.8-27b",
                                   "llm_base_url": "http://vllm-4gpu:8000/v1", "llm_api_key": "local-llm"}

@@ -176,13 +176,13 @@ in_running_services() {
 #                   cannot reach OpenHands, so no task can start)
 #   not running  -> a failure when the token is set, otherwise skipped; also
 #                   skipped when OpenHands, which it needs, is in DISABLED_SERVICES
-# The token itself is only tested for presence, never read into a variable.
+# The token itself is only tested for presence, never printed.
 check_overseer() {
     local name="OpenHands overseer (:3004)" body health
     if ! container_running openhands-overseer; then
         if service_disabled openhands; then   # deploy-phase11.sh does not start it then
             echo -e "  ${YELLOW}◇${NC} $name (needs openhands, which is disabled)"
-        elif grep -qsE '^OVERSEER_API_TOKEN="?[^"[:space:]]' "$REPO_DIR/docker/.env"; then
+        elif [ -n "$(env_file_value "$REPO_DIR/docker/.env" OVERSEER_API_TOKEN 2>/dev/null)" ]; then
             echo -e "  ${RED}✗${NC} $name (not running, but OVERSEER_API_TOKEN is set in docker/.env; start it: bash scripts/deploy-phase11.sh)"
             UNHEALTHY=$(( UNHEALTHY + 1 ))
         else

@@ -413,7 +413,18 @@ if service_disabled openhands; then
     log_step "OpenHands is in DISABLED_SERVICES; not starting it."
 else
     log_step "Starting code generation services (OpenHands)..."
-    $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
+    $COMPOSE -f "$BASE/compose.codegen.yml" up -d openhands || echo "Code generation services failed (optional)"
+    # The overseer is behind a compose profile, and a stop of the systemd unit removes
+    # its container, so it is named here. deploy-phase11.sh creates its data directory.
+    if overseer_configured; then
+        if [ -d "${OVERSEER_DATA_DIR:-/data/openhands/overseer}" ]; then
+            log_step "Starting the OpenHands overseer (it waits for OpenHands to be healthy)..."
+            $COMPOSE -f "$BASE/compose.codegen.yml" up -d openhands-overseer \
+                || log_error "OpenHands overseer failed to start (optional); see: docker logs openhands-overseer"
+        else
+            log_error "OVERSEER_API_TOKEN is set, but the overseer is not set up; run: bash scripts/deploy-phase11.sh"
+        fi
+    fi
     sleep 3
 fi
 

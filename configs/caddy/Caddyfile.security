@@ -436,12 +436,12 @@ openhands.ai.local {
 #
 # The overseer checks `Authorization: Bearer <OVERSEER_API_TOKEN>` itself on every route
 # but /health (overseer/overseer/api.py). Its callers are programs with no Authentik
-# session, so forward auth on everything would lock them out; a request that carries a
+# session, so forward auth on everything would lock them out; a /tasks request that carries a
 # Bearer header skips it, as Dify's /v1 does, and the overseer then checks the token.
 # Everything else goes through forward auth: a request with no Bearer header, which
-# includes /health, /docs and /openapi.json from the LAN, and any path that is not plain.
+# includes /health from the LAN, any other path, and any path that is not plain.
 #
-# The exemption needs the request as sent (orig_uri) to be a plain path: no dot segments,
+# The exemption needs the request as sent (orig_uri) to be a plain /tasks path: no dot segments,
 # %-escapes, backslashes, `;` or `//`. The overseer's routes (/tasks, /tasks/<hex id>/...)
 # are all plain. loadout-manager/tests/test_caddy_overseer_routes.py runs this block.
 # `next` long-polls GET /tasks/<id>/digest?wait=300; reverse_proxy sets no response
@@ -451,7 +451,7 @@ overseer.ai.local {
 
 	@overseer_api {
 		header_regexp Authorization (?i)^Bearer\s+\S
-		expression `{http.request.orig_uri}.matches(r"^(/[A-Za-z0-9_-]+)+/?([?].*)?$")`
+		expression `{http.request.orig_uri}.matches(r"^/tasks(/[A-Za-z0-9_-]+)*/?([?].*)?$")`
 	}
 	handle @overseer_api {
 		# not from Authentik on this route: nothing downstream may take a client's word for it

@@ -23,6 +23,7 @@ const SERVICE_CATEGORIES = {
   'label-studio': 'training',
   'jupyterlab': 'training',
   'openhands': 'agentic',
+  'openhands-overseer': 'agentic',
   'dify-web': 'agentic',
   'dify-api': 'agentic',
   'dify-worker': 'agentic',

@@ -39,7 +39,6 @@ def _send(site, path, headers=None, method="GET"):
     ("GET", "/tasks"), ("GET", "/tasks?limit=20"), ("POST", "/tasks"), ("GET", "/tasks/0a1b2c3d4e5f"),
     ("GET", "/tasks/0a1b2c3d4e5f/digest?wait=300"), ("POST", "/tasks/0a1b2c3d4e5f/decision"),
     ("POST", "/tasks/0a1b2c3d4e5f/message"), ("POST", "/tasks/0a1b2c3d4e5f/stop"), ("GET", "/tasks/"),
-    ("GET", "/health"),
 ])
 def test_bearer_requests_reach_the_overseer_without_a_session(site, method, path):
     status, body, _ = _send(site, path, BEARER, method)
@@ -62,6 +61,7 @@ def test_without_a_bearer_credential_a_session_is_needed(site, path, headers):
     "/tasks/../docs", "/tasks/..", "/tasks/./x", "/tasks//x", "//tasks", "/tasks/%2e%2e/docs",
     "/tasks/%2E%2E", "/tasks/..%2fdocs", "/tasks%2f..%2fdocs", "/tasks/a\\..\\docs", "/tasks/%5c..",
     "/tasks/a;/../docs", "/tasks/x%00", "/tasks/%252e%252e", "/",
+    "/health", "/docs", "/openapi.json", "/tasksx",   # plain, but not the task API
 ])
 def test_paths_that_are_not_plain_do_not_get_the_bypass(site, path):
     status, body, _ = _send(site, path, BEARER)

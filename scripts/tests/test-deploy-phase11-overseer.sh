@@ -131,6 +131,12 @@ run deploy-phase11.sh
 check "bedrock without the secret key: skipped, exit 0"       bash -c '[ "$1" -eq 0 ] && grep -q "OVERSEER_SUPERVISOR=bedrock needs" <<<"$2"' _ "$RC" "$OUT"
 check "bedrock without credentials: not started"              not_called "up .*openhands-overseer"
 
+set_env "OVERSEER_API_TOKEN=''\n"
+run deploy-phase11.sh
+check "token '': skipped like a missing one"                  said "no OVERSEER_API_TOKEN"
+run validate-phase11.sh
+check "token '': validate does not count it as configured"    said "Overseer not configured"
+
 set_env "OVERSEER_API_TOKEN=$TOKEN\nDISABLED_SERVICES=openhands\n"
 run deploy-phase11.sh
 check "openhands disabled: skipped with the reason, exit 0"   bash -c '[ "$1" -eq 0 ] && grep -q "Overseer skipped: openhands is in DISABLED_SERVICES" <<<"$2"' _ "$RC" "$OUT"

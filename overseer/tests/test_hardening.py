@@ -440,3 +440,74 @@ async def test_a_conversation_created_before_a_transient_error_is_stopped_then_r
     _, t = await run_task(ov)
     assert t["status"] == "done" and t["conversations"] == ["c2"]
     assert oh.stopped[0] == "c1"  # the half-started one did not leak
+
+
+async def test_settings_without_a_base_url_do_not_keep_the_bedrock_one(harness):
+    ov, oh, _, _ = harness([decision("escalate", "Fix it."), decision("done")],
+                           scripts=[[WORK, ASK], [[state(1, "running")], FINISH]])
+    oh.current_settings["llm_base_url"] = None
+    await run_task(ov)
+    assert not oh.current_settings["llm_base_url"]
+
+
+# ── a decision that could not be carried out ────────────────────────────────
+
+async def test_a_steer_that_was_not_delivered_is_reviewed_again(harness):
+    ov, oh, sup, _ = harness([decision("steer", "Add a test."), decision("steer", "Add a test."), decision("done")],
+                             scripts=[[WORK, ASK, [], [state(6, "running")], [state(7, "awaiting_user_input")]]])
+    oh.message_errors = 1
+    _, t = await run_task(ov)
+    assert t["status"] == "done"
+    assert [m for _, m in oh.messages] == ["Add a test."]
+    assert sup.reviews[1].log == sup.reviews[0].log != "(no new activity)"
+    assert "apply_failed" in [d["action"] for d in ov.store.decisions(t["id"])]
+    assert t["reviews"] == 3
+
+
+async def test_an_external_decision_that_failed_can_be_repeated(harness):
+    ov, oh, _, _ = harness(None, scripts=[[WORK, ASK]])
+    tid = ov.submit("Build the project and fix warnings.")
+    await asyncio.wait_for(ov.runs[tid].due_event.wait(), timeout=5)
+    before = await ov.digest(tid)
+    oh.message_errors = 1
+    with pytest.raises(httpx.ConnectError):
+        await ov.decide(tid, "steer", "not tested", "Add a test.")
+    after = await ov.digest(tid)
+    assert after["review_due"] and after["log"] == before["log"]
+    assert await ov.decide(tid, "steer", "not tested", "Add a test.") is False
+    assert [m for _, m in oh.messages] == ["Add a test."]
+    await ov.stop_task(tid)
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+
+
+# ── the overseer stops while a conversation is starting ─────────────────────
+
+async def test_shutdown_stops_a_conversation_that_is_starting(harness):
+    ov, oh, _, _ = harness([])
+    oh.status["c1"] = "STARTING"
+    tid = ov.submit("Build the project and fix warnings.")
+    await spin(5)
+    await ov.shutdown()
+    assert oh.stopped == ["c1"]  # before the caller closes the HTTP client
+    t = ov.store.task(tid)
+    assert t["status"] == "queued" and t["conversation"] is None  # starts afresh after the restart
+
+
+async def test_a_conversation_left_starting_by_a_crash_is_stopped_first(harness):
+    ov, oh, _, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
+    tid = ov.store.create_task("Was starting when the overseer died.", None, None)
+    ov.store.update(tid, conversation="c-left")
+    stop, calls = oh.stop, []
+
+    async def flaky_stop(cid):
+        calls.append((cid, len(oh.created)))
+        if len(calls) == 1:
+            raise httpx.ConnectError("OpenHands is restarting")
+        await stop(cid)
+
+    oh.stop = flaky_stop
+    await ov.resume()
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    t = ov.store.task(tid)
+    assert t["status"] == "done" and t["conversations"] == ["c1"]
+    assert calls[:2] == [("c-left", 0), ("c-left", 0)]  # nothing new before it was stopped

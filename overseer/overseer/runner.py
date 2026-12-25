@@ -43,6 +43,7 @@ CREATE_ATTEMPTS = 6
 CREATE_BACKOFF = 10       # seconds before the 2nd attempt; doubles each time
 CREATE_BACKOFF_MAX = 300
 CREATE_DEADLINE = 1200    # seconds from the first attempt
+SHUTDOWN_SECONDS = 8      # for that cleanup; Docker kills the container after 10
 STOP_CHECK_SECONDS = 3    # a stop takes effect within this long during a backoff
 # A settings swap for escalation in progress: recorded before OpenHands' saved
 # settings change, so a crash in the middle is undone on the next start.
@@ -129,7 +130,8 @@ class Overseer:
         """Put the local model and key back. Never raises; False if it failed."""
         try:
             await self.oh.save_settings({"llm_model": swap.get("llm_model"),
-                                         "llm_base_url": swap.get("llm_base_url"),
+                                         # null would keep Bedrock's URL
+                                         "llm_base_url": swap.get("llm_base_url") or "",
                                          "llm_api_key": self.cfg.local_llm_api_key})
             return True
         except Exception:  # noqa: BLE001
@@ -192,11 +194,14 @@ class Overseer:
         return await run.digest()
 
     async def shutdown(self) -> None:
-        if self._recovery and not self._recovery.done():
-            self._recovery.cancel()
-        for run in self.runs.values():
-            if run.handle and not run.handle.done():
-                run.handle.cancel()
+        """Cancel the runners and wait for them: one that is starting a conversation
+        still has to stop it, which needs the HTTP client the caller closes next."""
+        tasks = [run.handle for run in self.runs.values() if run.handle]
+        tasks = [t for t in (*tasks, self._recovery) if t and not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=SHUTDOWN_SECONDS)
 
 
 class TaskRun:
@@ -236,9 +241,12 @@ class TaskRun:
             async with self.ov.slot:  # wait for our turn (FIFO)
                 self.phase = "starting"
                 t = self.store.task(self.tid)
-                if not t["started"] and not t["conversation"]:  # queue time doesn't count against limits
+                # A queued task can already have a conversation: one the overseer was
+                # still starting when it died. _create_once stops it.
+                queued = t["status"] == "queued"
+                if not t["started"] and queued:  # queue time doesn't count against limits
                     self.store.update(self.tid, started=self.ov.clock())
-                if not t["conversation"]:
+                if queued:
                     cid = await self._create(t["task"], t["repository"], t["branch"])
                     self.store.update(self.tid, status="running", conversation=cid, conversations=[cid])
                 else:  # resumed after a restart
@@ -261,11 +269,13 @@ class TaskRun:
     def grace_seconds(self) -> float:
         return max(2 * self.cfg.poll_seconds, 30)
 
-    async def _stop_quietly(self, cid: str) -> None:
+    async def _stop_quietly(self, cid: str) -> bool:
         try:
             await self.oh.stop(cid)
+            return True
         except Exception:  # noqa: BLE001
             log.warning("could not stop conversation %s", cid)
+            return False
 
     async def _create(self, message: str, repository=None, branch=None) -> str:
         """Start the task's conversation, retrying while OpenHands is unavailable.
@@ -297,11 +307,22 @@ class TaskRun:
 
     async def _create_once(self, message: str, repository=None, branch=None) -> str:
         async with self.ov.lock:
+            leftover = self.store.task(self.tid)["conversation"]
+            if leftover:  # two agents must not work in the same /workspace
+                try:
+                    await self.oh.stop(leftover)
+                except httpx.HTTPError as e:
+                    if is_transient(e):
+                        raise  # _create tries again
+                self.store.update(self.tid, conversation=None)
             cid = await self.oh.create_conversation(message, AGENT_INSTRUCTIONS, repository, branch)
+            # Recorded before it runs, so a crash from here on does not leak it.
+            self.store.update(self.tid, conversation=cid)
             try:
                 await self._wait_running(cid)
             except BaseException:  # failed, timed out, stopped or cancelled: don't leak it
-                await self._stop_quietly(cid)
+                if await self._stop_quietly(cid):
+                    self.store.update(self.tid, conversation=None)
                 raise
         return cid
 
@@ -480,20 +501,30 @@ class TaskRun:
         return reasons
 
     async def _take(self, d: Decision, usage: dict | None, source: str, now: float, idle: bool) -> bool:
-        """Record a decision and carry it out. Returns True when the run has ended."""
+        """Record a decision and carry it out. Returns True when the run has ended.
+
+        If OpenHands fails meanwhile, what was to be reviewed stays unreviewed: the
+        run is reviewed again (or the caller, who gets the error, decides again)."""
         t = self.store.task(self.tid)
         self.store.add_decision(self.tid, t["conversation"], source, d.action, d.reason,
                                 d.message_to_agent, d.progress_summary, d.risk_flags, usage)
+        try:
+            ended = await self._apply(d, idle, source)
+        except httpx.HTTPError as e:
+            self.store.add_decision(self.tid, t["conversation"], "error", "apply_failed",
+                                    reason=f"{d.action}: {e!r}"[:500])
+            self.store.update(self.tid, reviews=t["reviews"] + 1)  # it still cost a review
+            raise
         # Everything fetched so far has now been reviewed; a restart resumes after it.
         self.store.update(self.tid, reviews=t["reviews"] + 1, notes=d.progress_summary,
                           last_event_id=self.seen_id)
+        if ended:
+            return True
         self.pending, self.sig.risky = [], []
         self.last_review, self.reviewed_state = now, self.sig.agent_state
         self.due_reasons = []
         self.due_event.clear()
 
-        if await self._apply(d, idle, source):
-            return True
         if d.action == "escalate":  # a new conversation: start its signals afresh
             self.sig, self.reviewed_state = Signals(), None
         if d.action in ("steer", "escalate") or (d.action == "continue" and idle):
@@ -593,8 +624,13 @@ class TaskRun:
             self.store.set_meta(SWAP_KEY, swap)
             new, started = None, False
             try:
-                await self.oh.save_settings({"llm_model": self.cfg.escalation_llm_model,
-                                             "llm_base_url": None, "llm_api_key": token})
+                # The URL has to be explicit: OpenHands 0.59 reads null as "keep the saved
+                # one", which would send the prompt and this token to the local LLM. It also
+                # names the region the token was minted for.
+                await self.oh.save_settings({
+                    "llm_model": self.cfg.escalation_llm_model,
+                    "llm_base_url": f"https://bedrock-runtime.{self.cfg.aws_region}.amazonaws.com",
+                    "llm_api_key": token})
                 new = await self.oh.create_conversation(handoff, AGENT_INSTRUCTIONS)
                 self.store.set_meta(SWAP_KEY, {**swap, "conversation": new})
                 await self._wait_running(new)

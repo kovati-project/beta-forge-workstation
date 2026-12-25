@@ -516,9 +516,9 @@ seed_env
 # The list update.sh goes by is what start-all.sh really starts in the stacks
 # where it names services; every one-shot is recognised by its name.
 boot_parity() {
-    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" OVERSEER_DATA_DIR="$WORK"
     local file svc named listed
-    for file in agentic training voice studio; do
+    for file in agentic training voice studio codegen; do
         named=$(positional up | awk -F'|' -v f="compose.$file.yml" '$1==f{print $2}' | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
         listed=$(for svc in $(awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{gsub(/[: ]/,"");print}' "$REPO/docker/compose.$file.yml"); do
             ( source "$REPO/scripts/lib/boot-services.sh"; boot_starts "compose.$file.yml" "$svc" ) && echo "$svc"
@@ -537,6 +537,34 @@ check "disabled and stopped: the rest is still applied"    up_names '^compose.ag
 run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
     STUB_STATUS_JSON="$NONE"
 check "disabled but running: still updated"                up_names '^compose.codegen.yml\|.*openhands'
+# The OpenHands overseer (#276): opt-in, behind a compose profile, built locally.
+echo "OVERSEER_API_TOKEN=fake-token" >> "$REPO/docker/.env"
+check "overseer with openhands disabled: boot_starts still matches" boot_parity
+check "overseer with openhands disabled: not started"      bash -c '! positional up | grep -q openhands'
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands openhands-overseer" STUB_RUNNING="" \
+    STUB_STATUS_JSON="$NONE"
+check "overseer stopped, openhands disabled: left stopped" bash -c '! positional up | grep -q openhands'
+seed_env
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands openhands-overseer" STUB_RUNNING="openhands" \
+    STUB_STATUS_JSON="$NONE"
+check "overseer stopped, no token: left stopped"           bash -c '! positional up | grep -q overseer'
+check "overseer stopped, no token: not built"              bash -c '! positional build | grep -q overseer'
+echo "OVERSEER_API_TOKEN=fake-token" >> "$REPO/docker/.env"
+check "overseer configured: boot_starts matches start-all.sh" boot_parity
+check "overseer configured: a start brings it up"          up_names '^compose.codegen.yml\|.*openhands-overseer'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" OVERSEER_DATA_DIR="$WORK/none"
+check "overseer never set up: not started"                 bash -c '! positional up | grep -q overseer'
+check "overseer never set up: says what to run"            out_has 'the overseer is not set up; run: bash scripts/deploy-phase11.sh'
+run update.sh STUB_CHANGED="overseer/overseer/runner.py" STUB_CONTAINERS="openhands openhands-overseer" \
+    STUB_RUNNING="openhands openhands-overseer" STUB_STATUS_JSON="$NONE"
+check "overseer code changed: its image is built"          bash -c 'positional build | grep -q openhands-overseer'
+check "overseer code changed: it is applied"               up_names '^compose.codegen.yml\|.*openhands-overseer'
+run update.sh STUB_CHANGED="overseer/tests/test_api.py" STUB_CONTAINERS="openhands openhands-overseer" \
+    STUB_RUNNING="openhands openhands-overseer" STUB_STATUS_JSON="$NONE"
+check "only overseer tests changed: nothing is applied"    bash -c '! positional up | grep -q overseer'
+echo "OVERSEER_SUPERVISOR=bedrock" >> "$REPO/docker/.env"
+check "overseer in bedrock mode without keys: boot_starts matches" boot_parity
+check "overseer in bedrock mode without keys: not started" bash -c '! positional up | grep -q overseer'
 seed_env
 one_shots_named() {
     local svc

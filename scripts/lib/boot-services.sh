@@ -25,6 +25,18 @@ opted_out() {
     [[ "$1" == compose.caddy.yml ]] && caddy_disabled
 }
 
+# overseer_configured: should the OpenHands overseer run on this host? It is opt-in:
+# it needs its token in docker/.env, OpenHands, and in Bedrock mode the AWS keys.
+# deploy-phase11.sh, which sets it up, has the same conditions and says which failed.
+overseer_configured() {
+    local env="${REPO_ROOT:-.}/docker/.env"
+    [[ -n "$(env_file_value "$env" OVERSEER_API_TOKEN)" ]] || return 1
+    if service_disabled openhands; then return 1; fi
+    [[ "$(env_file_value "$env" OVERSEER_SUPERVISOR)" != bedrock ]] && return 0
+    [[ -n "$(env_file_value "$env" BEDROCK_AWS_ACCESS_KEY_ID)" \
+        && -n "$(env_file_value "$env" BEDROCK_AWS_SECRET_ACCESS_KEY)" ]]
+}
+
 # boot_starts <compose file> <service>. Keep in step with the `up` calls in
 # start-all.sh (scripts/tests/test-gpu-safe-start.sh compares the two).
 boot_starts() {
@@ -33,6 +45,7 @@ boot_starts() {
         compose.agentic.yml)  [[ " n8n mcp-filesystem mcp-fetch mcp-browser " == *" $2 "* ]] ;;
         compose.training.yml) [[ "$2" == label-studio ]] ;;
         compose.voice.yml)    [[ "$2" == piper || "$2" == piper-openai ]] ;;
+        compose.codegen.yml)  [[ "$2" == openhands ]] || { [[ "$2" == openhands-overseer ]] && overseer_configured; } ;;
         compose.studio.yml)   return 1 ;;
         *)                    return 0 ;;
     esac

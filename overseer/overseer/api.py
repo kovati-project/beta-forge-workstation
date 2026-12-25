@@ -53,7 +53,9 @@ def create_app(build_overseer) -> FastAPI:
         await ov.shutdown()
         await ov.oh.aclose()
 
-    app = FastAPI(title="OpenHands overseer", lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: they would answer without the token.
+    app = FastAPI(title="OpenHands overseer", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.exception_handler(httpx.HTTPError)
     async def openhands_error(request: Request, exc: httpx.HTTPError):

@@ -3,7 +3,7 @@
 The overseer (`overseer/`, container `openhands-overseer`) runs OpenHands tasks
 under supervision. Its API is published on `127.0.0.1:3004` only; other machines
 reach it through Caddy at `https://overseer.ai.local` (see [Access](#access)). You submit a task; it starts an OpenHands
-conversation on the local Qwen3.8-27B, reads the agent's events as they happen,
+conversation on the model OpenHands is configured with, reads the agent's events as they happen,
 enforces hard limits, and decides when a run needs a review. Each review ends
 in one decision:
 
@@ -34,8 +34,12 @@ in one decision:
 | `REVIEW_SECONDS` | 180 | A review is due this often while the agent is working |
 | `IDLE_REVIEW_SECONDS` | 600 | A review is due after this long with no agent activity |
 | `POLL_SECONDS` | 15 | How often events are fetched |
-| `MAX_REVIEWS` | 40 | Bedrock calls per task (Bedrock mode only) |
+| `MAX_REVIEWS` | 40 | Reviews per task, in either mode |
 | `MAX_ESCALATIONS` | 1 | Cloud restarts per task (Bedrock mode only) |
+
+These are the overseer's own environment variables. `docker/.env` does not set
+them: to change one, add it to the `openhands-overseer` service's `environment:`
+in `docker/compose.codegen.yml` and recreate the container.
 
 A review is also due immediately when the agent stops, finishes, errors or
 asks a question, after three failed commands or edits in a row, or when a
@@ -72,6 +76,10 @@ stops it.
    cannot reach OpenHands is a warning. Without a token it is reported as not
    running (opt-in), not as a failure.
 
+4. **Restarts.** Once step 2 has run, `start-all.sh` (and so a reboot) starts the
+   overseer again under the same conditions as step 2, and `update.sh` rebuilds
+   its image when `overseer/` changes. Tasks that were under way are resumed.
+
 ## Access
 
 Port 3004 is bound to loopback on the workstation (#291, owner decision
@@ -87,8 +95,8 @@ From another machine, use Caddy's `https://overseer.ai.local`:
   `OVERSEER_CA_FILE` to its path. `scripts/overseer.py` always verifies the
   certificate; there is no switch to turn that off.
 - **Bearer token, no Authentik login.** The overseer's callers are scripts, so a
-  request that carries `Authorization: Bearer ...` on a plain path skips Authentik's
-  forward auth and the overseer checks the token, as before. A request without one
+  request that carries `Authorization: Bearer ...` on a plain `/tasks` path skips
+  Authentik's forward auth and the overseer checks the token, as before. A request without one
   (a browser, or `/health` from the LAN) goes through Authentik like every other
   `*.ai.local` app. So the token is still the overseer's only credential for
   scripts; Caddy adds TLS and keeps unauthenticated traffic away from it.

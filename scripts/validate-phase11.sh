@@ -113,7 +113,7 @@ OVERSEER_ENV="$(dirname "${BASH_SOURCE[0]}")/../docker/.env"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"
 if service_disabled openhands; then
     check_warn "Overseer not checked: openhands is in DISABLED_SERVICES"
-elif grep -qE '^OVERSEER_API_TOKEN="?[^"[:space:]]' "$OVERSEER_ENV" 2>/dev/null; then
+elif [ -n "$(env_file_value "$OVERSEER_ENV" OVERSEER_API_TOKEN 2>/dev/null)" ]; then
     if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' openhands-overseer 2>/dev/null)" = healthy ]; then
         check_pass "openhands-overseer container healthy"
     else

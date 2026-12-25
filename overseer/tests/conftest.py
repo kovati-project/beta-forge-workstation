@@ -66,6 +66,7 @@ class FakeOpenHands:
         self.create_attempts = 0
         self.status: dict[str, str] = {}  # conversation status override (default RUNNING)
         self.event_errors = 0  # the next N events_since calls raise an httpx error
+        self.message_errors = 0  # the next N send_message calls raise
         self.fail_settings = 0  # the next N save_settings calls raise
         self.changes = [{"status": "A", "path": "hello.py"}]
         self._ids = itertools.count(1)
@@ -95,6 +96,9 @@ class FakeOpenHands:
         return [e for e in self.served[cid] if e["id"] > after_id]
 
     async def send_message(self, cid, text):
+        if self.message_errors:
+            self.message_errors -= 1
+            raise httpx.ConnectError("OpenHands is restarting")
         self.messages.append((cid, text))
 
     async def stop(self, cid):
@@ -114,7 +118,8 @@ class FakeOpenHands:
             self.fail_settings -= 1
             raise httpx.ConnectError("OpenHands is restarting")
         self.settings_log.append(dict(changes))
-        self.current_settings.update({k: v for k, v in changes.items() if k != "llm_api_key"})
+        # like OpenHands 0.59's store_llm_settings: null keeps the saved value
+        self.current_settings.update({k: v for k, v in changes.items() if k != "llm_api_key" and v is not None})
 
     async def health(self):
         return True
