@@ -480,3 +480,30 @@ def test_validation_error_does_not_echo_the_submitted_value(lm):
     assert secret not in r.text
     for e in r.json()["detail"]["errors"]:
         assert set(e) <= {"loc", "msg", "type"}
+
+
+def test_a_real_value_among_look_alikes_is_not_matched_by_position(am_two):
+    # Stored [A, B] on one host. Sending [masked, new real URL on that host]
+    # looks unchanged once masked, but the mask could be A's or B's: refused.
+    body, two = _two(am_two)
+    two["webhook_configs"][1]["url"] = "https://ntfy.sh/new-topic"
+    r = am_two.client.patch("/api/operations/alert-routing", json={"receivers": body["receivers"]})
+    assert r.status_code == 422, r.text
+    assert [e.split(" ")[0] for e in r.json()["detail"]["errors"]] == ["receivers[4].webhook_configs[0].url"]
+    assert _saved_two(am_two)["webhook_configs"] == am_two.stored["receivers"][-1]["webhook_configs"]
+    assert am_two.fake.calls == []
+
+
+def test_a_malformed_url_is_422_not_500(am_two):
+    body, two = _two(am_two)
+    two["webhook_configs"][0]["url"] = "http://[x"
+    r = am_two.client.patch("/api/operations/alert-routing", json={"receivers": body["receivers"]})
+    assert r.status_code == 422, r.text
+    assert any(e.startswith("receivers[4].webhook_configs[0].url is not a valid URL")
+               for e in r.json()["detail"]["errors"])
+    assert am_two.fake.calls == []
+
+
+def test_a_malformed_stored_url_is_masked_whole(am):
+    from api import operations
+    assert operations._mask_url("http://[x") == "••••••"

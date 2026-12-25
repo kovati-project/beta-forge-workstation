@@ -14,6 +14,7 @@ import re
 import shutil
 import os
 import tempfile
+import json
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -538,7 +539,10 @@ def _mask_url(value: str) -> str:
     or a fragment; unchanged otherwise. A masked URL masks to itself."""
     if not value:
         return value
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:          # malformed ("http://[x"): show nothing of it
+        return RECEIVER_SECRET_MASK
     if not parts.netloc:
         return RECEIVER_SECRET_MASK
     hostport = parts.netloc.rsplit("@", 1)[-1]
@@ -573,7 +577,14 @@ def _match_list(new: list, old: Any, kind: Optional[str]) -> List[Any]:
     if not isinstance(old, list):
         return [None] * len(new)
     look = lambda x: _mask_value(kind, x)   # noqa: E731
-    if len(old) == len(new) and all(look(n) == look(o) for n, o in zip(new, old)):
+    looks_old = [json.dumps(look(o), sort_keys=True, default=str) for o in old]
+    look_alikes = len(set(looks_old)) < len(looks_old)
+    # A real (unmasked) value among look-alike entries means the list changed in
+    # a way the masked view cannot show (one entry replaced by a new value on
+    # the same host, say): position then proves nothing.
+    has_real = any(n != look(n) for n in new)
+    if (len(old) == len(new) and all(look(n) == look(o) for n, o in zip(new, old))
+            and not (look_alikes and has_real)):
         return list(old)
     matches = []
     for n in new:
@@ -586,6 +597,12 @@ def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problem
     """``new`` with each masked value replaced by the stored one in ``old``; a
     masked value that cannot be matched for certain is reported in ``problems``."""
     if isinstance(new, str):
+        if kind == "url":
+            try:
+                urlsplit(new)
+            except ValueError:
+                problems.append(f"{path} is not a valid URL")
+                return new
         if kind is None or RECEIVER_SECRET_MASK[0] not in new:
             return new
         if isinstance(old, str) and old and (_is_mask(new) or _mask_url(old) == new):
