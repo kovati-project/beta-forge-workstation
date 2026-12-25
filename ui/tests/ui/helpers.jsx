@@ -4,6 +4,7 @@ import { act, render } from '@testing-library/react';
 import { vi } from 'vitest';
 import { AppProvider } from '../../src/context/AppContext';
 import { App } from '../../src/App';
+import { LIVE_REGION_DELAY_MS } from '../../src/hooks/useLiveRegionReady';
 import { createMockApi } from '../../tools/mock-api/index.js';
 
 // What the app writes to console.error when a request of its own fails
@@ -28,15 +29,23 @@ export function captureConsole() {
   };
 }
 
+// Quiet ticks that outlast a live region's delay (hooks/useLiveRegionReady.js).
+// Such a region gets its text that long after it is put on the page, which with
+// no request to show for it can be in the first quiet tick; so one tick for that
+// and one to spare. Each tick's timer is set after the region's, so it cannot
+// overtake it however busy the machine is.
+const TICK_MS = 25;
+const QUIET_TICKS = Math.ceil(LIVE_REGION_DELAY_MS / TICK_MS) + 2;
+
 // Wait until no request is in flight and no new one has been made for a few
 // ticks, and no page is still loading its code (App.jsx loads pages lazily).
-export async function settle(api, { ticks = 4, limitMs = 5000 } = {}) {
+export async function settle(api, { ticks = QUIET_TICKS, limitMs = 5000 } = {}) {
   const deadline = Date.now() + limitMs;
   let last = -1;
   let stable = 0;
   const pageLoading = () => document.querySelector('.page-loading') !== null;
   while (Date.now() < deadline) {
-    await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
+    await act(async () => { await new Promise((r) => setTimeout(r, TICK_MS)); });
     if (api.inflight === 0 && api.calls.length === last && !pageLoading()) {
       stable += 1;
       if (stable >= ticks) return;

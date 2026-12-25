@@ -117,12 +117,11 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         cmd += ["--profile", profile]
     cmd += ["-f", str(_COMPOSE_DIR / compose_file), subcommand, *args]
     logger.info("compose cmd: %s", " ".join(cmd))
-    proc = await asyncio.create_subprocess_exec(
+    proc = await secrets_api.start_process(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env=secrets_api.compose_env(_active_profile_env() if subcommand == "up" else None),
-        start_new_session=True,
     )
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)
