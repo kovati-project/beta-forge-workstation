@@ -768,7 +768,7 @@ tests:
               service: whisper
             exp_annotations:
               summary: "whisper is up but not working"
-              description: "whisper has been degraded for 5 minutes (failed model load, GPU memory held with no model, or no answer). See its status on the Dashboard and docker logs whisper."
+              description: "whisper has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs whisper."
 
   - name: loadout_service_degraded_quiet_when_healthy
     interval: 1m
@@ -779,3 +779,39 @@ tests:
       - eval_time: 15m
         alertname: LoadoutServiceDegraded
         exp_alerts: []
+
+  # vLLM and piper (#467): same rule, one alert per degraded service.
+  - name: loadout_service_degraded_vllm_and_piper
+    interval: 1m
+    input_series:
+      - series: 'loadout_service_degraded{instance="loadout-manager:8800", job="loadout-manager", service="vllm-4gpu"}'
+        values: '1+0x10'
+      - series: 'loadout_service_degraded{instance="loadout-manager:8800", job="loadout-manager", service="vllm-embed"}'
+        values: '0+0x10'
+      - series: 'loadout_service_degraded{instance="loadout-manager:8800", job="loadout-manager", service="piper"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoadoutServiceDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LoadoutServiceDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: inference
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+              service: vllm-4gpu
+            exp_annotations:
+              summary: "vllm-4gpu is up but not working"
+              description: "vllm-4gpu has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs vllm-4gpu."
+          - exp_labels:
+              severity: warning
+              component: inference
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+              service: piper
+            exp_annotations:
+              summary: "piper is up but not working"
+              description: "piper has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs piper."
