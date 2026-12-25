@@ -42,6 +42,7 @@ from api import version as version_api
 from api import errors as api_errors
 from api import hostpath
 from api import whisper_watch
+from api import service_probe
 from api import llm_proxy
 from api.activity import log_event
 
@@ -1776,7 +1777,8 @@ def health():
 # Scraped by configs/prometheus/prometheus.yml (job loadout-manager). Hand-written
 # text exposition format 0.0.4; prometheus_client is not a dependency.
 #
-# loadout_service_degraded (LoadoutServiceDegraded) is api/whisper_watch.py's verdict.
+# loadout_service_degraded (LoadoutServiceDegraded) is api/whisper_watch.py's verdict
+# for whisper and api/service_probe.py's for the vLLM services and piper (#467).
 # loadout_service_expected is what the ProfileServiceDown alert joins against:
 # one series per service (= container name) the active profile runs, so a
 # profile-gated scrape target alerts only while its profile is active. It is
@@ -1831,8 +1833,11 @@ def render_metrics() -> str:
            [({"profile": active, "service": svc}, 1) for svc in expected_services()])
     metric("loadout_service_degraded",
            "1 while a service of the active profile is up but cannot do its job "
-           "(whisper: model load failed, or GPU memory held with no model), 0 while it can.",
-           [({"service": svc}, value) for svc, value in whisper_watch.degraded().items()])
+           "(whisper: model load failed, or GPU memory held with no model; vLLM: "
+           "/v1/models fails or lacks the expected model; piper: no valid speech), "
+           "0 while it can.",
+           [({"service": svc}, value)
+            for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
 
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]
@@ -2119,6 +2124,17 @@ async def _start_whisper_watch():
 @app.on_event("shutdown")
 async def _stop_whisper_watch():
     await whisper_watch.stop()
+
+
+@app.on_event("startup")
+async def _start_service_probe():
+    """Functional probes of vLLM and Piper; detection only (#467)."""
+    service_probe.start()
+
+
+@app.on_event("shutdown")
+async def _stop_service_probe():
+    await service_probe.stop()
 
 
 _llm_proxy_server = None
