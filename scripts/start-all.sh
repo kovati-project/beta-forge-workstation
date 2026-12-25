@@ -94,12 +94,16 @@ fi
 n8n_retire_env_key "$REPO_ROOT/docker/.env"
 
 # ── Pre-flight: ghcr.io login for auth-gated images (e.g. kohya-ss) ─────────
+# Only the optional kohya image needs it. A failed login (expired PAT, ghcr down,
+# DNS not up yet at boot) is a warning, never a reason to start nothing (#405).
 if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
     GHCR_TOKEN=$(grep "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" | cut -d= -f2-)
     GHCR_USER=$(grep "^GHCR_USER=" "$REPO_ROOT/docker/.env" | cut -d= -f2-)
     if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USER" ]]; then
         log_step "Logging into ghcr.io as $GHCR_USER..."
-        echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+        if ! echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin; then
+            log_error "ghcr.io login failed (continuing): pulling the kohya image may fail until GHCR_TOKEN in docker/.env is renewed"
+        fi
     fi
 fi
 
