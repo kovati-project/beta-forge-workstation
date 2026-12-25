@@ -33,7 +33,7 @@ from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
-from .url_mask import mask_url
+from .url_mask import misread_userinfo
 
 router = APIRouter(tags=["operations"])
 
@@ -562,17 +562,19 @@ def _is_mask(value: Any) -> bool:
 
 def _mask_url(value: str) -> str:
     """scheme://host[:port]/•••••• when the URL carries userinfo, a path, a query
-    or a fragment; unchanged otherwise. A masked URL masks to itself."""
+    or a fragment; unchanged otherwise. A masked URL masks to itself. Where the
+    userinfo is misread, no host is named: what stands for it may be a piece of
+    a password, and what follows the last "@" a token of the path."""
     if not value:
         return value
     try:
-        # url_mask first: urlsplit reads a password with an unencoded "/", "?"
-        # or "#" as host and path.
-        parts = urlsplit(mask_url(value))
+        parts = urlsplit(value)
     except ValueError:          # malformed ("http://[x"): show nothing of it
         return RECEIVER_SECRET_MASK
     if not parts.netloc:
         return RECEIVER_SECRET_MASK
+    if misread_userinfo(value):
+        return f"{parts.scheme}://***/{RECEIVER_SECRET_MASK}"
     hostport = parts.netloc.rsplit("@", 1)[-1]
     if "@" in parts.netloc or parts.path not in ("", "/") or parts.query or parts.fragment:
         return f"{parts.scheme}://{hostport}/{RECEIVER_SECRET_MASK}"

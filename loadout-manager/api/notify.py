@@ -155,8 +155,9 @@ def webhook_config() -> Optional[Dict[str, Any]]:
     if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
         raise ConfigError("ALERT_WEBHOOK_URL is not an http(s):// URL")
     if not requestable(url):
-        raise ConfigError("ALERT_WEBHOOK_URL is not a valid URL (check the host and port, "
-                          "and write an '@' after the host as %40)")
+        raise ConfigError("ALERT_WEBHOOK_URL is not a valid URL (check the host and port; "
+                          "percent-encode '@', '/', '?' and '#' in a user name or password "
+                          "as %40, %2F, %3F and %23, and an '@' in the path or query as %40)")
     token = _secret("ALERT_WEBHOOK_BEARER_TOKEN")
     user = _env("ALERT_WEBHOOK_BASIC_USER")
     password = _secret("ALERT_WEBHOOK_BASIC_PASSWORD")

@@ -59,7 +59,10 @@ class AssistantUnavailable(RuntimeError):
 
 ERROR_CHARS = 300           # of an upstream's text, shown in an error
 _SCAN_CHARS = 100_000       # of it, searched by the slower patterns
-INVALID_URL = "The saved URL is not valid. Re-enter it."
+# A saved URL can be refused for an "@" in its path, or for an unencoded "/", "?"
+# or "#" in a password; a new one holds no user name or password at all.
+INVALID_URL = ("The saved URL is not valid. Re-enter it without a user name or password, "
+               "and write any '@' in its path as %40.")
 _ESCAPE = re.compile(r"%[0-9A-Fa-f]{2}")
 _CREDENTIAL_HEADERS = ("authorization", "x-api-key", "x-amz-security-token")
 

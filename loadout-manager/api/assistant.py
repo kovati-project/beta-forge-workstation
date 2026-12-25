@@ -184,7 +184,7 @@ def _hostname(url: str) -> str:
 def _refuse_secrets(url: str, has_query_or_fragment: bool) -> None:
     """Refuse a new URL that holds, or may hold, a secret, and a mask of one."""
     if userinfo_of(url) is not None or has_query_or_fragment:
-        hint = " (write an '@' after the host as %40)" if misread_userinfo(url) else ""
+        hint = " (remove any user name and password; write an '@' in the path as %40)" if misread_userinfo(url) else ""
         raise ValueError(NO_SECRETS_IN_URL + hint)
     if "***" in url:
         raise ValueError("base_url holds a masked value ('***'); enter the whole URL")

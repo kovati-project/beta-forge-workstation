@@ -23,7 +23,8 @@ from test_assistant_url_credentials import KEY, _form, _models, _serve, _store_k
 
 # api modules are imported inside the tests: conftest must set up their paths and
 # stubs first.
-INVALID_URL = "The saved URL is not valid. Re-enter it."
+INVALID_URL = ("The saved URL is not valid. Re-enter it without a user name or password, "
+               "and write any '@' in its path as %40.")
 
 
 def _url_mask():
@@ -280,13 +281,23 @@ def test_no_name_lookup_or_request_for_a_piece_of_the_password(lm, monkeypatch, 
 # ── Alertmanager receivers ───────────────────────────────────────────────────
 
 @pytest.mark.parametrize("url,shown", [
-    (f"https://u:{HEAD}/{TAIL}@h/x", "https://h/••••••"),
+    (f"https://u:{HEAD}/{TAIL}@h/x", "https://***/••••••"),
     (f"https://u:{HEAD}?{TAIL}@h/x", "https://***/••••••"),
     (f"https://u:{HEAD}#{TAIL}@h/x", "https://***/••••••"),
-    (f"https://u:{HEAD}[{TAIL}@h/x", "https://h/••••••"),
-    (f"http://john.doe:1234/{HEAD}@vllm", "http://vllm/••••••"),
+    (f"https://u:{HEAD}[{TAIL}@h/x", "••••••"),
+    (f"http://john.doe:1234/{HEAD}@vllm", "http://***/••••••"),
     (f"https://u:{HEAD}@h/x", "https://h/••••••"),
     (f"u:{HEAD}@h", "••••••"),
+    (f"{HEAD}:pa/{TAIL}@h", "••••••"),                 # no "//": that is no scheme
+    # a token of the path or query behind an "@" is not a host
+    (f"http://gotify/u@{TAIL}/x", "http://***/••••••"),
+    (f"https://hooks.example.com:8443/services/a@{TAIL}", "https://***/••••••"),
+    (f"https://u:p@ntfy.example.com/a@{TAIL}", "https://***/••••••"),
+    (f"https://acme.webhook.office.com:443/webhookb2/aaaa@{TAIL}/IncomingWebhook/c",
+     "https://***/••••••"),
+    ("http://n8n:5678/webhook/x?to=ops@corp.com", "http://***/••••••"),
+    (f"http://10.0.0.5:8000/proxy/a@{TAIL}", "http://10.0.0.5:8000/••••••"),
+    (f"https://hooks.example.org/x?to=a@{TAIL}.example", "https://hooks.example.org/••••••"),
 ])
 def test_an_alert_receiver_url_shows_nothing_of_the_password(url, shown):
     from api import operations
@@ -304,6 +315,30 @@ def test_a_masked_receiver_url_with_a_misread_password_round_trips(am):
     r = am.client.patch("/api/operations/alert-routing", json={"receivers": got.json()["receivers"]})
     assert r.status_code == 200, r.text
     assert yaml.safe_load(am.path.read_text())["receivers"] == stored["receivers"]
+
+
+def test_receivers_that_look_alike_once_masked_keep_their_own_urls(am):
+    """Misread URLs all show as scheme://***: receivers are told apart by name,
+    entries of one receiver by position while the list is unchanged."""
+    one, two, three = (f"http://gotify/u@{HEAD}{n}/x" for n in "123")
+    stored = yaml.safe_load(am.path.read_text())
+    stored["receivers"] += [{"name": "odd", "webhook_configs": [{"url": one}, {"url": two}]},
+                            {"name": "odder", "webhook_configs": [{"url": three}]}]
+    am.path.write_text(yaml.safe_dump(stored, sort_keys=False))
+    got = am.client.get("/api/operations/alert-routing")
+    _no_secret(got.text)
+    body = got.json()["receivers"]
+    r = am.client.patch("/api/operations/alert-routing", json={"receivers": body[::-1]})
+    assert r.status_code == 200, r.text
+    saved = yaml.safe_load(am.path.read_text())["receivers"]
+    assert saved == stored["receivers"][::-1]
+    # one of two look-alikes removed: which is left cannot be told, so refused
+    odd = next(x for x in body if x["name"] == "odd")
+    del odd["webhook_configs"][0]
+    r = am.client.patch("/api/operations/alert-routing", json={"receivers": body})
+    assert r.status_code == 422, r.text
+    assert yaml.safe_load(am.path.read_text())["receivers"] == saved
+    _no_secret(r.text)
 
 
 # ── Generated URL shapes ─────────────────────────────────────────────────────
@@ -459,6 +494,33 @@ def test_nothing_is_sent_to_a_misread_webhook_url(notify, monkeypatch, caplog, u
     assert "not a valid URL" in error and "%40" in error
     assert not notify.net.requests
     _no_secret(r.text + state.text + caplog.text)
+
+
+def _generated_after_at(count):
+    """URLs with MARK in the path, query or fragment behind an "@", and in no
+    part of the authority."""
+    rng = random.Random(523)
+    users = ["", "u@", "u:p@", "john.doe@", "a%40b:p%2Fw@"]
+    hosts = ["gotify", "n8n:5678", "10.0.0.5", "10.0.0.5:8000", "api.example.com",
+             "hooks.example.com:8443", "localhost", "[::1]:8000"]
+    before = ["/u", "/a", "/services/a", "/webhookb2/aaaa", "/x?to=a", "/x?k=1&b=", "/x#a",
+              "?to=a", "#", "/@bot:example.org/a", "/p:1/q", "/"]
+    after = ["", "/x", "/IncomingWebhook/c", ".example", ":1", "?q=1", "#f", "@b", "-bbbb"]
+    for _ in range(count):
+        tail = "".join(rng.choice(before) + "@" + rng.choice(["", "tenant-"]) + MARK
+                       + rng.choice(after) for _ in range(rng.randint(1, 2)))
+        yield rng.choice(["http://", "https://"]) + rng.choice(users) + rng.choice(hosts) + tail
+
+
+def test_a_token_behind_an_at_sign_is_never_shown_for_a_host():
+    """An alert receiver shows no path, query or fragment."""
+    from api import operations
+    leaks = []
+    for url in _generated_after_at(10000):
+        shown = operations._mask_url(url)
+        if MARK.lower() in shown.lower() or operations._mask_url(shown) != shown:
+            leaks.append((url, shown))
+    assert not leaks, (len(leaks), leaks[:10])
 
 
 @pytest.mark.parametrize("cause,named", [
