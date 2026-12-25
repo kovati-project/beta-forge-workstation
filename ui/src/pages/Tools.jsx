@@ -56,9 +56,12 @@ export function Tools() {
       <PageHeader title="Tools" hidden />
       <div className="tools-header">
         <span className="tools-title">Service Catalog</span>
-        <span className="tools-subtitle">
-          {groups.length} groups · {totalServices} services
-        </span>
+        {/* No count of a list that has not been read. */}
+        {state.servicesLoaded && (
+          <span className="tools-subtitle">
+            {groups.length} groups · {totalServices} services
+          </span>
+        )}
       </div>
 
       <ServicesNotice className="tools-notice" />
