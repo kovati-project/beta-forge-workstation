@@ -9,6 +9,7 @@ export const initialState = {
   phase: null,               // string | null — /status phase: step of the switch/stop in progress
   lastSwitched: null,        // epoch float
   runningServices: [],       // string[]
+  skippedServices: [],       // [{service, reason}] the active loadout was started without
   lastError: null,           // string | null — /status last_error (failed switch/stop)
   gpus: [],                  // GPU status array from /status
   gpuTelemetry: null,        // { available, error } from /status; null until first poll
@@ -54,6 +55,7 @@ export function appReducer(state, action) {
       const activeProfile = pick('active_profile', 'activeProfile');
       const lastSwitched = pick('last_switched', 'lastSwitched');
       const runningServices = pick('running_services', 'runningServices');
+      const skippedServices = pick('skipped_services', 'skippedServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
       const lastError = pick('last_error', 'lastError');
       const phase = p.phase;
@@ -84,6 +86,7 @@ export function appReducer(state, action) {
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,
+        skippedServices: Array.isArray(skippedServices) ? skippedServices : state.skippedServices,
       });
     }
     case 'SWITCH_STARTED': {

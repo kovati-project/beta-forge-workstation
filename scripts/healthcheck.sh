@@ -332,6 +332,17 @@ if status_json=$(printf '%s\n' "$auth_cfg" | curl -sf --max-time 10 -K - http://
     echo "$status_json" | grep -Eq '"switching": ?true' && LOADOUT_SWITCHING=1
     RUNNING_SERVICES=$(echo "$status_json" | grep -o '"running_services":\[[^]]*\]' \
         | sed 's/^[^[]*\[//; s/\]$//' | tr -d '"' | tr ',' ' ')
+    # A listed service the host opted out of since (DISABLED_SERVICES) is only
+    # required while it runs, as check_wanted has it.
+    wanted_services=""
+    for svc in $RUNNING_SERVICES; do
+        if service_disabled "$svc" && ! container_running "$svc"; then
+            echo -e "  ${YELLOW}◇${NC} $svc (disabled)"
+        else
+            wanted_services="$wanted_services $svc"
+        fi
+    done
+    RUNNING_SERVICES="${wanted_services# }"
     echo -e "  ${GREEN}✓${NC} Loadout status (/status)"
     HEALTHY=$(( HEALTHY + 1 ))
     if [ -n "$LOADOUT_LAST_ERROR" ]; then

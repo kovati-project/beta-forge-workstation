@@ -66,6 +66,9 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
       const response = await fetch(`/activate/${encodeURIComponent(profileName)}`, { method: 'POST' });
       if (response.ok) {
         startSwitch(profileName);
+        // Services the host opted out of (DISABLED_SERVICES): say what is left out.
+        const body = await response.json().catch(() => null);
+        if (body?.skipped_services?.length) notify(body.message);
       } else {
         // 409s carry the reason (switch in progress, not enough VRAM, telemetry down).
         const detail = await errorDetail(response, `HTTP ${response.status}`);

@@ -1,0 +1,40 @@
+// A loadout is started without what the host opted out of (DISABLED_SERVICES):
+// POST /activate and GET /status name the services left out, and the UI says so.
+import { fireEvent, waitFor } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { loadouts, status } from '../../tools/mock-api/data.js';
+import { pageText, renderPage } from './helpers.jsx';
+
+const REASON = 'label-studio is listed in DISABLED_SERVICES in docker/.env, so this host does not start it';
+const SKIPPED = [{ service: 'label-studio', reason: REASON }];
+const MESSAGE = "Switching to 'training-lora-image'; not starting label-studio (DISABLED_SERVICES)";
+
+describe('Loadout with opted-out services', () => {
+  it('names them on the Dashboard banner of the active loadout', async () => {
+    const { container } = await renderPage('/dashboard', {
+      overrides: { 'GET /status': () => ({ ...status(), skipped_services: SKIPPED }) },
+    });
+    expect(container.querySelector('.loadout-skipped').textContent).toBe(`Not started: ${REASON}`);
+  });
+
+  it('shows no note when nothing was left out', async () => {
+    const { container } = await renderPage('/dashboard');
+    expect(container.querySelector('.loadout-skipped')).toBeNull();
+  });
+
+  it('says what will not be started when a loadout is activated', async () => {
+    const { container } = await renderPage('/loadout', {
+      overrides: {
+        'GET /status': () => ({ ...status(), active_profile: null, running_services: [] }),
+        'GET /loadouts': () => ({
+          'training-lora-image': { ...loadouts()['image-studio'], services: ['kohya', 'label-studio'], vram_required_gb: 4 },
+        }),
+        'POST /activate/training-lora-image': () => ({ message: MESSAGE, status: 'switching', skipped_services: SKIPPED }),
+      },
+    });
+    const activate = [...container.querySelectorAll('.profile-card button')]
+      .find((b) => b.textContent === 'Activate');
+    fireEvent.click(activate);
+    await waitFor(() => expect(pageText(document.body)).toContain(MESSAGE));
+  });
+});
