@@ -15,6 +15,7 @@ check() { if eval "$2"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL
 
 mkdir -p "$TMP/repo/scripts" "$TMP/repo/docker" "$TMP/bin"
 cp "$REPO/scripts/predeploy-check.sh" "$TMP/repo/scripts/"
+cp -r "$REPO/scripts/lib" "$TMP/repo/scripts/"
 cp "$REPO"/docker/compose.*.yml "$TMP/repo/docker/"
 printf 'MCP_A=\nMCPB=\n# OPTIONAL_KEY=x\nZED=\n' > "$TMP/repo/docker/.env.example"
 printf '#!/bin/sh\n[ "$1" = compose ] && echo "{}"\nexit 0\n' > "$TMP/bin/docker"

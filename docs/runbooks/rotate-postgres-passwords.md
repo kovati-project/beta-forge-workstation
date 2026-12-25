@@ -280,7 +280,10 @@ Use this when `langfuse` is not running, e.g. it exited with `password authentic
 failed for user "langfuse"` because the Postgres role and `LANGFUSE_DB_PASSWORD` in
 `docker/.env` disagree. Steps 3 to 8 above (rotate, which sets role and `.env` together,
 then recreate `langfuse`) are the fix for the mismatch; #75 steps 3 to 5 are the same
-thing from the UI. Once Langfuse is healthy, give loadout-manager API keys:
+thing from the UI. If you only need the roles to match `docker/.env` again (no new
+passwords), run `bash scripts/init-secrets.sh --sync-db-role-passwords` instead: see
+[the troubleshooting guide](../troubleshooting-runbook.md) (Langfuse P1000).
+Once Langfuse is healthy, give loadout-manager API keys:
 
 1. Check Langfuse is up: `docker logs langfuse --tail 20` shows no
    `password authentication failed`, and `curl -s localhost:3002/api/health` answers

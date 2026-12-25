@@ -64,7 +64,7 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | ------ | ------- | ------- |
 | `../sync-and-deploy.ps1` | dev machine (Windows) | `git pull` the host checkout (or copy with `-Method Archive`/`Rsync`), optionally run `deploy-all.sh`; see [Deployment model](#deployment-model) |
 | `host-consolidate-checkouts.sh` | workstation (as kasemo) | report stale repo copies; `--apply` archives and removes them, `--switch-main` also puts the checkout on `main` |
-| `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...) |
+| `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...). `--sync-db-role-passwords` sets Postgres app roles that reject their `docker/.env` password back to it, saving the old hashes first |
 | `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
@@ -117,14 +117,14 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | ------ | ------- |
 | `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded |
 | `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
-| `healthcheck.sh` | Check ~30 service endpoints; print GPU status and active loadout profile |
+| `healthcheck.sh` | Check ~30 service endpoints and the Postgres app role passwords; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
 | `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` to MinIO |
-| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch |
+| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
 | `release.sh` | Release helper: `check`, `bump X.Y.Z`, `notes`, `tag`; local only, see `docs/releasing.md` |

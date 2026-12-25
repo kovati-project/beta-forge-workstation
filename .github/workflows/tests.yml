@@ -117,6 +117,8 @@ jobs:
       - run: bash scripts/tests/test-setup-ufw.sh
       # predeploy-check.sh lists missing .env keys whatever order the host locale sorts in.
       - run: bash scripts/tests/test-predeploy-env-keys.sh
+      # #475: stale Postgres role passwords are reported, and synced only on request.
+      - run: bash scripts/tests/test-db-role-passwords.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)
