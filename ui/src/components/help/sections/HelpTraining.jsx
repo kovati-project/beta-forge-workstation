@@ -12,33 +12,35 @@ export function HelpTraining() {
 
       <Panel title="Choosing a Training Mode">
         <div className="help-body">
-          <table className="help-table">
-            <thead>
-              <tr>
-                <th>Mode</th>
-                <th>Engine</th>
-                <th>Input</th>
-                <th>Output</th>
-                <th>Required Loadout</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Text LoRA</strong></td>
-                <td>Axolotl (FSDP)</td>
-                <td>JSONL instruction dataset</td>
-                <td>LoRA adapter weights</td>
-                <td><span className="help-code">training-lora-text</span></td>
-              </tr>
-              <tr>
-                <td><strong>Image LoRA</strong></td>
-                <td>Kohya SS</td>
-                <td>Image folder + captions</td>
-                <td>LoRA adapter weights</td>
-                <td><span className="help-code">training-lora-image</span></td>
-              </tr>
-            </tbody>
-          </table>
+          <div className="help-table-scroll">
+            <table className="help-table">
+              <thead>
+                <tr>
+                  <th>Mode</th>
+                  <th>Engine</th>
+                  <th>Input</th>
+                  <th>Output</th>
+                  <th>Required Loadout</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Text LoRA</strong></td>
+                  <td>Axolotl (FSDP)</td>
+                  <td>JSONL instruction dataset</td>
+                  <td>LoRA adapter weights</td>
+                  <td><span className="help-code">training-lora-text</span></td>
+                </tr>
+                <tr>
+                  <td><strong>Image LoRA</strong></td>
+                  <td>Kohya SS</td>
+                  <td>Image folder + captions</td>
+                  <td>LoRA adapter weights</td>
+                  <td><span className="help-code">training-lora-image</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <div className="help-warn" style={{marginTop: 10}}>
             <strong>Prerequisite:</strong> Switch to the required loadout before launching a training job. Training uses all GPUs in the loadout — inference and image generation will not be available during training.
           </div>
