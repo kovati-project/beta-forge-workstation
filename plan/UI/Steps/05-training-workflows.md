@@ -94,7 +94,7 @@ Step state is local to the component (`useState`). Validation must pass before a
 │  Available: 96 GB via training-lora-text profile ✓       │
 │                                                          │
 │  ⓘ Default: Qwen2.5-32B — pre-configured in             │
-│     axolotl/config.yml                                  │
+│     the Axolotl config                                  │
 └──────────────────────────────────────────────────────────┘
 ```
 

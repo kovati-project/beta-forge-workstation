@@ -47,10 +47,10 @@ Split `main.py` into a package:
 loadout-manager/
 ├── main.py              # App factory, mount routers, serve static
 ├── config.py            # Environment, paths, service catalog, port map
-├── profiles.py          # Existing profile logic (unchanged)
-├── gpu.py               # Existing pynvml wrapper (unchanged)
+├── profiles.yaml        # GPU profile definitions
 ├── api/
 │   ├── __init__.py
+│   ├── gpu.py           # pynvml wrapper
 │   ├── services.py      # Docker container management
 │   ├── metrics.py       # Prometheus + system stats
 │   ├── traces.py        # Langfuse integration
@@ -260,7 +260,7 @@ async def start_training(cfg: TrainingConfig, background_tasks: BackgroundTasks)
 For Axolotl, generate `axolotl-config.yml` from Jinja2 template:
 
 ```yaml
-# templates/axolotl-config.yml.j2
+# Jinja2 template (planned; not a file in the repo)
 base_model: {{ model }}
 model_type: AutoModelForCausalLM
 tokenizer_type: AutoTokenizer
@@ -515,7 +515,7 @@ Docker-related errors (container not found, daemon unreachable) are caught and r
 ## 16. Dependencies
 
 ```toml
-# pyproject.toml additions to existing Loadout Manager deps
+# Additions to the Loadout Manager deps (now in loadout-manager/requirements.in)
 [tool.poetry.dependencies]
 fastapi = ">=0.111"
 uvicorn = {extras = ["standard"]}

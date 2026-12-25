@@ -1,6 +1,6 @@
 # Phase 14 — Operations Runbook: Troubleshooting Guide
 
-[← Security Hardening](../steps/13-security-hardening.md) | [↑ Project Plan](../PROJECT_PLAN.md)
+[← Security Hardening](../plan/steps/13-security-hardening.md) | [↑ Project Plan](../plan/PROJECT_PLAN.md)
 
 ---
 
@@ -169,6 +169,21 @@ GRANT CREATE ON DATABASE langfuse TO langfuse;
 
 To replace the passwords themselves (not just re-align them), use
 [rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
+
+### An App Has No Owner, or the API Needs No Key
+
+`healthcheck.sh` and `predeploy-check.sh` warn about this. The first person to open such an app
+becomes its owner, so do these at once:
+
+| Reported | Fix |
+|---|---|
+| n8n | Open `https://ai.local/n8n/` and create the owner account |
+| Open WebUI | Open `https://webui.ai.local` and create the admin account, or run `bash scripts/init-secrets.sh --ensure-webui-admin` and recreate `open-webui` |
+| Dify | Open `https://dify.ai.local/install` and create the admin account |
+| Loadout Manager API | [Create the first key](security-api-access.md#first-key-and-lockout-safety), store it, then set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. No restart is needed |
+
+**"cannot tell":** the app answered with something else, for example while it starts. Run the check
+again after a minute. If it stays, open the app and look: an update may have changed its answer.
 
 ---
 
