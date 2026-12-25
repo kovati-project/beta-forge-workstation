@@ -584,7 +584,7 @@ if command -v nvidia-smi &>/dev/null; then
         --format=csv,noheader 2>/dev/null | \
         awk -F', *' '$2 ~ /^[0-9]+$/ && $2 > 0 { printf "%sGPU%s: %s", sep, $1, $2; sep = ", " }' || true)
     if [ -n "$ecc_gpus" ]; then
-        echo -e "  ${RED}⚠${NC} Uncorrected ECC errors (${ecc_gpus}): probably failing GPU memory. Stop its workloads; details: nvidia-smi -q -d ECC"
+        echo -e "  ${RED}⚠${NC} Uncorrected ECC errors (${ecc_gpus}): stop the workloads and reboot. If they come back, suspect the card; details: nvidia-smi -q -d ECC,ROW_REMAPPER"
         WARNINGS=$(( WARNINGS + 1 ))
     fi
 else
