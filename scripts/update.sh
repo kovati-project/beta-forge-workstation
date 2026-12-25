@@ -45,6 +45,10 @@
 # fetched, so a run that failed (or a manual `git pull` after it) is retried by
 # the next run instead of reporting "Already up to date".
 #
+# Next to it, <state file>.running lists what was running in each stack before
+# the stack was touched. It is dropped when the stack applies; a retry of a failed
+# or cut-short run starts those services again, also the ones a boot does not.
+#
 # Usage: bash scripts/update.sh [--to <tag|commit>]
 
 set -euo pipefail
@@ -260,6 +264,7 @@ if [[ -n "$TARGET_REF" ]]; then
 fi
 
 STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
+RUN_FILE="$STATE_FILE.running"   # "<compose file> <service>" lines
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
 # short after the pull (power loss, Ctrl-C, set -e) then still leaves the
@@ -290,6 +295,7 @@ fi
 if [[ "$BEFORE" == "$AFTER" && ( -z "$APPLIED" || "$APPLIED" == "$AFTER" ) ]]; then
     log "Already up to date ($(git rev-parse --short HEAD))"
     echo "$AFTER" > "$STATE_FILE" 2>/dev/null || true
+    rm -f "$RUN_FILE"   # nothing left to retry
     echo ""
     # the run that brought #406 was the old script: this is where a rerun sees it
     warn_stale_unit
@@ -336,6 +342,12 @@ while IFS= read -r f; do
         configs/grafana/*)      GRAFANA_CONFIG_CHANGED=true; add_compose compose.monitoring.yml ;;
     esac
 done <<< "$CHANGED"
+
+# A stack the last run did not finish is visited again, even when its file is not
+# in this diff (e.g. the change was reverted meanwhile).
+if [[ -r "$RUN_FILE" ]]; then
+    while read -r f _; do [[ -z "$f" ]] || add_compose "$f"; done < "$RUN_FILE"
+fi
 
 # ── 3. Pre-flight: ghcr.io login ─────────────────────────────────────────────
 if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
@@ -444,6 +456,25 @@ in_use() {
     return 1
 }
 
+# The services of <compose file> in $RUN_FILE.
+recorded() {
+    [[ -r "$RUN_FILE" ]] || return 0
+    awk -v f="$1" '$1 == f { print $2 }' "$RUN_FILE"
+}
+# remember <compose file> <service>
+remember() {
+    grep -qx -- "$1 $2" "$RUN_FILE" 2>/dev/null && return 0
+    echo "$1 $2" >> "$RUN_FILE" 2>/dev/null \
+        || warn "could not write $RUN_FILE; if this run fails, the retry may leave $2 stopped"
+}
+# forget <compose file>: the stack applied, nothing of it is left to restore.
+forget() {
+    [[ -f "$RUN_FILE" ]] || return 0
+    grep -v "^$1 " "$RUN_FILE" > "$RUN_FILE.tmp" || true
+    mv "$RUN_FILE.tmp" "$RUN_FILE"
+    [[ -s "$RUN_FILE" ]] || rm -f "$RUN_FILE"
+}
+
 if [[ -n "$COMPOSE_CHANGED" ]]; then
     log "Compose files changed:$COMPOSE_CHANGED"
     for c in prometheus alertmanager dcgm-exporter grafana; do ID_BEFORE[$c]=$(container_id "$c"); done
@@ -472,6 +503,25 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             fail "$compose_file: could not list running containers (docker ps failed)"
             continue
         fi
+        failures_before=${#FAILURES[@]}
+        # Only for the notice below and the retry: a failure here must not abort
+        # the run (set -e) before the failure summary prints.
+        all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ') || all_defined=""
+        # A retry: what was running before the failed or cut-short run counts as
+        # running, also when that run left it stopped or without a container.
+        for svc in $(recorded "$compose_file"); do
+            [[ " $all_defined " == *" $svc "* ]] || continue
+            running+=$'\n'"$(container_of "$compose_file" "$svc")"
+            # never create a database container here (#233)
+            grep -qx -- "$svc" <<< "$existing" || is_db_service "$compose_file" "$svc" \
+                || existing+=$'\n'"$svc"
+        done
+        # Written before anything is touched.
+        for svc in $existing; do
+            if ! is_gpu_service "$svc" && grep -qx -- "$(container_of "$compose_file" "$svc")" <<< "$running"; then
+                remember "$compose_file" "$svc"
+            fi
+        done
         for svc in $existing; do
             if is_gpu_service "$svc"; then skipped_gpu+=("$svc")
             elif ! boot_starts "$compose_file" "$svc" && ! in_use "$compose_file" "$svc"; then stopped+=("$svc")
@@ -479,9 +529,6 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             else targets+=("$svc"); fi
         done
         # Services in the file that were never created, for the notice below.
-        # Only for the notice: a failure here must not abort the run (set -e)
-        # before the failure summary prints.
-        all_defined=$(docker compose -f "$full" --profile '*' config --services | tr '\n' ' ') || all_defined=""
         new_services=()
         for svc in $all_defined; do
             # an init one-shot runs with its service (#68), it is not a service to start
@@ -570,6 +617,7 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         for svc in "${databases[@]}" "${stopped[@]}"; do
             ! is_db_service "$compose_file" "$svc" || report_database "$full" "$svc"
         done
+        [[ ${#FAILURES[@]} -ne $failures_before ]] || forget "$compose_file"
     done
 
     reload_monitoring
@@ -622,10 +670,12 @@ if [[ ${#FAILURES[@]} -gt 0 ]]; then
     pin=""
     [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
     log "Not recorded as applied: run scripts/update.sh$pin again after fixing the above; it retries these changes."
+    [[ ! -s "$RUN_FILE" ]] || log "The retry also starts what was running before this run (listed in $RUN_FILE; delete a line to leave that service stopped)."
     exit 1
 fi
 # Everything up to AFTER is applied: the next run starts from here.
 echo "$AFTER" > "$STATE_FILE" || warn "could not write $STATE_FILE; the next run will not know this one succeeded"
+rm -f "$RUN_FILE"
 echo -e "${GREEN}╔══════════════════════════════════════╗${NC}"
 echo -e "${GREEN}║           Update complete            ║${NC}"
 echo -e "${GREEN}╚══════════════════════════════════════╝${NC}"

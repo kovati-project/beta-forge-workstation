@@ -95,6 +95,7 @@ mkdir -p "$STUB"
 #   STUB_UNHEALTHY="a b"    containers whose healthcheck reports unhealthy
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
+#   STUB_KILL="verb:file"   the same call kills the script that made it (SIGKILL)
 #   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
 #   STUB_LOGIN_KILL=1       `docker login` kills the script that ran it (SIGKILL:
 #                           a run cut short, as by a power loss or Ctrl-C; #405)
@@ -156,6 +157,7 @@ case "$1" in
       if grep -Eq '^MCP_AUTH_TOKEN=.+' "$STUB_ENV_FILE" 2>/dev/null; then t=1; else t=0; fi
       echo "token:$t|$base|$verb" >> "$STUB_TOKEN_LOG"
     fi
+    [ "${STUB_KILL:-}" = "$verb:$base" ] && { kill -9 "$PPID"; exit 1; }
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
@@ -226,6 +228,9 @@ case "$url" in
     # STUB_AFTER_ACTIVATE_JSON says otherwise
     activated=$(sed -n 's#.*/activate/##p' "$STUB_CURL_LOG" | tail -n1)
     if [ -n "$activated" ] && [ "${STUB_ACTIVATE_CODE:-200}" = 200 ]; then
+      echo "status-poll|" >> "$STUB_COMPOSE_LOG"
+      # a slow manager: `command -p` is the real sleep, not the stub
+      [ -z "${STUB_STATUS_DELAY:-}" ] || command -p sleep "$STUB_STATUS_DELAY"
       if [ -n "${STUB_AFTER_ACTIVATE_JSON:-}" ]; then echo "$STUB_AFTER_ACTIVATE_JSON"
       else echo "{\"active_profile\":\"$activated\",\"switching\":false,\"last_error\":null}"; fi
       exit 0
@@ -301,7 +306,7 @@ run() {
     local script=$1
     shift
     : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; : > "$STUB_AUTH_LOG"; rm -f "$STUB_GIT_N" "$STUB_STORAGE_SETUP_LOG"
-    [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE"
+    [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE" "$UPDATE_STATE_FILE.running"
     RC=0
     env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/$script" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
 }
@@ -491,6 +496,77 @@ one_shots_named() {
     done
 }
 check "every restart:\"no\" service is recognised as a one-shot" one_shots_named
+
+# A retry of a failed or cut-short update restores what was running before it:
+# the failed `up` leaves services stopped, which must not pass as "left stopped".
+RECORD="$UPDATE_STATE_FILE.running"
+upped() { grep -Eq "^compose\.$1\.yml\|.*(^| )$2( |\$)" < <(positional up | sed 's/|/| /'); }
+export -f upped
+ALL_AGENTIC="n8n mcp-fetch mcp-code-exec $DIFY dify-web dify-beat"
+UP_BEFORE="n8n mcp-fetch mcp-code-exec dify-db dify-redis dify-api dify-worker dify-web"
+printf 'DISABLED_SERVICES=mcp-fetch\n' >> "$REPO/docker/.env"
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$ALL_AGENTIC" STUB_RUNNING="$UP_BEFORE" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.agentic.yml"
+check "retry: the first run fails"                         rc_nonzero
+check "retry: it says the retry starts what was running"   out_has 'retry also starts what was running'
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$ALL_AGENTIC" STUB_RUNNING="dify-db dify-redis n8n" \
+    STUB_STATUS_JSON="$NONE"
+KEEP_STATE=
+for svc in dify-api dify-worker dify-web mcp-code-exec mcp-fetch dify-init-permissions; do
+    check "retry: $svc, down since the failed run, is started" upped agentic "$svc"
+done
+check "retry: a service stopped before that run stays stopped" bash -c '! upped agentic dify-beat'
+check "retry: succeeds and drops the record"               bash -c '[ "$RC" = 0 ] && [ ! -e "$0" ]' "$RECORD"
+
+# killed mid-recreate: compose has removed (renamed) containers, nothing was reported
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$ALL_AGENTIC" STUB_RUNNING="$UP_BEFORE" \
+    STUB_STATUS_JSON="$NONE" STUB_KILL="up:compose.agentic.yml"
+check "killed run: was killed"                             rc_is 137
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n mcp-fetch dify-db dify-redis dify-beat" \
+    STUB_RUNNING="dify-db dify-redis" STUB_STATUS_JSON="$NONE"
+KEEP_STATE=
+for svc in dify-api dify-worker dify-web mcp-code-exec; do
+    check "killed run: $svc, without a container, is created again" upped agentic "$svc"
+done
+check "killed run: dify-beat stays stopped, the record is dropped" bash -c '! upped agentic dify-beat && [ ! -e "$0" ]' "$RECORD"
+seed_env
+
+# the compose change is gone from the diff of the retry: the stack is still restored
+run update.sh STUB_CHANGED="docker/compose.studio.yml" STUB_CONTAINERS="rembg" STUB_RUNNING="rembg" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.studio.yml"
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="rembg piper" STUB_RUNNING="piper" \
+    STUB_STATUS_JSON="$NONE"
+KEEP_STATE=
+check "retry: rembg is started, its file no longer in the diff" upped studio rembg
+
+# a stack that applied is not restored by a later retry: rembg is stopped on purpose
+run update.sh STUB_CHANGED="docker/compose.studio.yml docker/compose.agentic.yml" STUB_CONTAINERS="rembg $ALL_AGENTIC" \
+    STUB_RUNNING="rembg $UP_BEFORE" STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.agentic.yml"
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.studio.yml docker/compose.agentic.yml" STUB_CONTAINERS="rembg $ALL_AGENTIC" \
+    STUB_RUNNING="n8n" STUB_STATUS_JSON="$NONE"
+KEEP_STATE=
+check "retry: a stack that had applied is not restored"    bash -c '! upped studio rembg && upped agentic dify-api'
+
+# a second failure keeps the list; databases are never created from it
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$ALL_AGENTIC" STUB_RUNNING="$UP_BEFORE" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.agentic.yml"
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n" STUB_RUNNING="" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.agentic.yml"
+check "retry: a second failure keeps the record"           grep -qx 'compose.agentic.yml dify-api' "$RECORD"
+check "retry: a database without a container is not created" bash -c '! upped agentic dify-db'
+KEEP_STATE=
+# nothing left to apply: a leftover record goes
+rm -f "$UPDATE_STATE_FILE"
+printf 'compose.agentic.yml dify-api\n' > "$RECORD"
+KEEP_STATE=1
+run update.sh STUB_NO_PULL=1 STUB_CONTAINERS="piper"
+KEEP_STATE=
+check "nothing to do: the record is removed"               bash -c 'grep -q "Nothing to do" "$0" && [ ! -e "$1" ]' "$WORK/out" "$RECORD"
 
 # #379: when a side of the comparison is missing, say so; never report it as current.
 for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
@@ -938,9 +1014,24 @@ check "resume failed switch: says why and how to retry"    bash -c 'grep -q "stu
 check "resume failed switch: the record is kept"           test -e "$RESUME"
 check "resume failed switch: one attempt in this start"    bash -c '[ "$(grep -c /activate/ "$STUB_CURL_LOG")" = 1 ]'
 marker inference-huihui-4gpu 1700000000.25
-run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_SWITCH_WAIT=4 \
-    STUB_AFTER_ACTIVATE_JSON='{"active_profile":null,"switching":true,"last_error":null}'
+SWITCHING='{"active_profile":null,"switching":true,"last_error":null}'
+polls_at_most() { local n; n=$(grep -c '^status-poll' "$STUB_COMPOSE_LOG"); [ "$n" -ge 1 ] && [ "$n" -le "$1" ]; }
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_SWITCH_WAIT=1 \
+    STUB_AFTER_ACTIVATE_JSON="$SWITCHING"
 check "resume still switching: exits 0, record kept"       bash -c '[ "$RC" = 0 ] && [ -e "$0" ] && grep -q "has not finished" "$WORK/out"' "$RESUME"
+check "resume: the other stacks start before the wait"     bash -c 'v=$(grep -n "compose.voice.yml|up" "$0" | head -n1 | cut -d: -f1); p=$(grep -n "^status-poll" "$0" | head -n1 | cut -d: -f1); [ -n "$v" ] && [ -n "$p" ] && [ "$v" -lt "$p" ]' "$STUB_COMPOSE_LOG"
+# the wait is elapsed time, not a count of the 2 s sleeps: a slow /status must
+# not stretch it (the unit's TimeoutStartSec)
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_SWITCH_WAIT=4 \
+    STUB_STATUS_DELAY=3 STUB_AFTER_ACTIVATE_JSON="$SWITCHING"
+check "resume: a slow /status does not stretch the wait"   polls_at_most 2
+marker inference-huihui-4gpu 1700000000.25
+echo "LOADOUT_SWITCH_WAIT=1" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" \
+    STUB_STATUS_DELAY=1 STUB_AFTER_ACTIVATE_JSON="$SWITCHING"
+check "resume: LOADOUT_SWITCH_WAIT is read from docker/.env" polls_at_most 2
+seed_env
 rm -f "$RESUME"
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \

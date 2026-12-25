@@ -215,12 +215,14 @@ _loadout_wait_stopped() {
 }
 
 # loadout_wait_switched <profile>: after POST /activate was accepted, wait (up to
-# LOADOUT_SWITCH_WAIT seconds, default 120) for the background switch. Returns
+# LOADOUT_SWITCH_WAIT seconds of elapsed time, default 120) for the background
+# switch. Returns
 #   0  <profile> is active
 #   1  the switch ended without it (last_error on stderr)
 #   2  not known: still switching, or /status did not answer
 loadout_wait_switched() {
-    local profile="$1" wait="${LOADOUT_SWITCH_WAIT:-120}" waited=0 body err
+    local profile="$1" deadline body err
+    deadline=$((SECONDS + ${LOADOUT_SWITCH_WAIT:-120}))
     while :; do
         body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
         if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
@@ -229,9 +231,8 @@ loadout_wait_switched() {
             echo "  The switch to '$profile' did not succeed: ${err:-it is not the active loadout}" >&2
             return 1
         fi
-        (( waited < wait )) || return 2
+        (( SECONDS < deadline )) || return 2
         sleep 2
-        waited=$((waited + 2))
     done
 }
 

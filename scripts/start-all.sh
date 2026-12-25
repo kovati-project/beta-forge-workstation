@@ -314,6 +314,8 @@ fi
 # The POSTs below (/activate, /api/services/whisper-stt/start) need the API key
 # when LOADOUT_REQUIRE_AUTH is on: take it from docker/.env unless exported (#394).
 loadout_load_api_key
+# how long to wait for a resumed loadout's switch (below): environment, else docker/.env
+LOADOUT_SWITCH_WAIT="${LOADOUT_SWITCH_WAIT:-$(sed -n 's/^LOADOUT_SWITCH_WAIT=["'"'"']*\([0-9]*\).*/\1/p' "$BASE/.env" 2>/dev/null | tail -n 1)}"
 GPU_NOTE=""
 STATE_READ=1
 loadout_read_state || STATE_READ=0
@@ -361,19 +363,9 @@ else
             if [ -z "$RESUME_PROFILE" ]; then
                 sleep 8  # vLLM keeps loading in the background; clients retry until it is up
             else
-                # /activate only accepts the switch: wait for its outcome before
-                # the record is dropped.
-                switch_rc=0
-                loadout_wait_switched "$RESUME_PROFILE" || switch_rc=$?
-                case "$switch_rc" in
-                    0) rm -f "$(loadout_resume_file)" ;;
-                    1) log_error "Resuming '$RESUME_PROFILE' FAILED; GPUs not restored. The next start tries once more unless you activate or stop a loadout first."
-                       log_error "  Retry now: curl -X POST $LOADOUT_API/activate/$RESUME_PROFILE"
-                       GPU_NOTE="activating '$RESUME_PROFILE' FAILED"
-                       START_FAILED=1 ;;
-                    *) log_step "The switch to '$RESUME_PROFILE' has not finished; check $LOADOUT_API/status. The record is kept."
-                       GPU_NOTE="loadout '$RESUME_PROFILE' still switching" ;;
-                esac
+                # /activate only accepts the switch. Its outcome is waited for
+                # after the other stacks are up, before the record is dropped.
+                RESUME_ACCEPTED="$RESUME_PROFILE"
             fi
         else
             log_error "Failed to activate '$LOADOUT_ACTIVE_PROFILE'; GPUs left idle"
@@ -483,6 +475,22 @@ if [ -f "$BASE/compose.voice.yml" ]; then
     log_step "Starting voice services ($voice_services)..."
     $COMPOSE -f "$BASE/compose.voice.yml" up -d $voice_services || log_error "Voice services failed to start"
     sleep 2
+fi
+
+# The resumed loadout's switch (#406): the record is dropped only once it succeeded.
+if [ -n "${RESUME_ACCEPTED:-}" ]; then
+    log_step "Waiting for the switch to '$RESUME_ACCEPTED'..."
+    switch_rc=0
+    loadout_wait_switched "$RESUME_ACCEPTED" || switch_rc=$?
+    case "$switch_rc" in
+        0) rm -f "$(loadout_resume_file)" ;;
+        1) log_error "Resuming '$RESUME_ACCEPTED' FAILED; GPUs not restored. The next start tries once more unless you activate or stop a loadout first."
+           log_error "  Retry now: curl -X POST $LOADOUT_API/activate/$RESUME_ACCEPTED"
+           GPU_NOTE="activating '$RESUME_ACCEPTED' FAILED"
+           START_FAILED=1 ;;
+        *) log_step "The switch to '$RESUME_ACCEPTED' has not finished; check $LOADOUT_API/status. The record is kept."
+           GPU_NOTE="loadout '$RESUME_ACCEPTED' still switching" ;;
+    esac
 fi
 
 echo ""
