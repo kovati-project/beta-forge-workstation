@@ -66,6 +66,7 @@ echo "Starting monitoring stack..."
 for _c in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do
     remove_orphan "$_c" ai-monitoring
 done
+ensure_workstation_network
 docker compose -f docker/compose.monitoring.yml up -d prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor
 echo "✓ Containers started"
 echo ""
@@ -158,7 +159,7 @@ echo "   - ID 893:   Docker Container Stats"
 echo ""
 echo "3. Verify metrics collection:"
 echo "   Prometheus → Status → Targets"
-echo "   All targets should show 'UP'"
+echo "   Targets should show 'UP'; vllm-* jobs are DOWN unless the active loadout runs them"
 echo ""
 echo "4. View metrics queries:"
 echo "   Prometheus → Graph or Alerts"

@@ -524,9 +524,9 @@ export const backupConfigNoTimer = () => ({
 
 export const secrets = () => ({
   secrets: [
-    { key: 'POSTGRES_PASSWORD', last_rotated: null, affects: ['postgres', 'langfuse'], rotatable: true, note: null },
-    { key: 'MCP_AUTH_TOKEN', last_rotated: null, affects: ['mcp-filesystem', 'mcp-fetch'], rotatable: true, note: null },
-    { key: 'MINIO_ROOT_PASSWORD', last_rotated: null, affects: ['minio'], rotatable: false, note: 'rotate it in the MinIO console first' },
+    { key: 'POSTGRES_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['postgres', 'langfuse'], rotatable: true, note: null },
+    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-filesystem', 'mcp-fetch'], rotatable: true, note: null },
+    { key: 'MINIO_ROOT_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: ['minio'], rotatable: false, note: 'rotate it in the MinIO console first' },
   ],
 });
 

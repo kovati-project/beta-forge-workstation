@@ -230,6 +230,7 @@ export function AdminPanel() {
       confirmLabel: 'Delete', danger: true,
     }))) return;
     await deleting.run(`user:${userId}`, async () => {
+      setError(null);
       try {
         await adminAPI.deleteUser(userId);
         setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
@@ -290,6 +291,7 @@ export function AdminPanel() {
       confirmLabel: 'Revoke', danger: true,
     }))) return;
     await deleting.run(`key:${name}`, async () => {
+      setError(null);
       try {
         await adminAPI.deleteKey(name);
         setApiKeys(prev => prev.filter(k => k.name !== name));

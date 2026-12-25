@@ -59,6 +59,7 @@ fi
 for _c in "${SERVICES[@]}"; do
     remove_orphan "$_c" ai-agentic
 done
+ensure_workstation_network
 # --build: the MCP images are built locally from docker/mcp/* (pinned versions)
 docker compose -f "$REPO_ROOT/docker/compose.agentic.yml" "${PROFILE_ARGS[@]}" up -d --build \
   "${SERVICES[@]}"

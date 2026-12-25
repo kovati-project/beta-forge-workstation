@@ -787,3 +787,31 @@ def test_create_request_timeout_says_the_user_may_exist(ak, caplog):
     assert "authentik.test" not in r.text and "read timed out" in caplog.text
     assert [u["username"] for u in ak.fake.users.values()] == ["ghost"]
     assert not [c for c in ak.fake.calls if "set_password" in c[1]]
+
+
+def test_create_says_the_user_stays_when_the_cleanup_cannot_reach_authentik(ak, caplog):
+    def wrapper(request, handler):
+        if request.method == "DELETE":
+            raise httpx.ConnectError(f"refused at http://{SECRET}")
+        if request.url.path.endswith("/set_password/"):
+            return httpx.Response(500)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.post("/api/admin/users", json={
+            "username": "half", "email": "half@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502, r.text
+    assert "could not be removed; delete it in Authentik" in r.json()["detail"]["message"]
+    assert SECRET not in r.text and SECRET in caplog.text
+
+
+@pytest.mark.parametrize("answer, status, needle", [
+    (500, 502, "updating the user"),
+    (404, 404, "not found"),
+])
+def test_update_reports_what_authentik_answered(ak, answer, status, needle):
+    pk = ak.fake.add_user("u")
+    ak.fake.fail[("PATCH", r"/api/v3/core/users/\d+/")] = answer
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "n"})
+    assert r.status_code == status, r.text
+    assert needle in r.json()["detail"]["message"]
