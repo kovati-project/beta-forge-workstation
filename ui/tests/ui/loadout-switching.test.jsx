@@ -5,6 +5,7 @@ import { act, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, renderPage, settle } from './helpers.jsx';
 import * as d from '../../tools/mock-api/data.js';
+import { appReducer, initialState } from '../../src/context/appReducer';
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -54,6 +55,56 @@ describe('switching banner text per phase', () => {
     dash.unmount();
     const page = await renderPage('/loadout', { overrides });
     expect(text(page.container.querySelector('.switching-phase'))).toBe(FALLBACK);
+  });
+
+  it('while pulling with no loadout running, neither page says a loadout keeps serving', async () => {
+    // First start, or a switch after a stop: /status active_profile is null.
+    const overrides = { 'GET /status': (req) => ({ ...switchingStatus('pulling')(req), active_profile: null, running_services: [] }) };
+    const dash = await renderPage('/dashboard', { overrides });
+    expect(text(dash.container.querySelector('.loadout-switching-desc'))).toBe('downloading images');
+    dash.unmount();
+    const page = await renderPage('/loadout', { overrides });
+    expect(text(page.container.querySelector('.switching-phase'))).toBe('downloading images');
+  });
+
+  it('the Loadout page hides the "VRAM draining" note while images download, and shows it once services stop', async () => {
+    const pulling = await renderPage('/loadout', { overrides: { 'GET /status': switchingStatus('pulling') } });
+    expect(pulling.container.querySelector('.switching-banner')).not.toBeNull();
+    expect(pulling.container.querySelector('.switching-note')).toBeNull();
+    pulling.unmount();
+    const stopping = await renderPage('/loadout', { overrides: { 'GET /status': switchingStatus('stopping') } });
+    expect(text(stopping.container.querySelector('.switching-note'))).toBe('GPU VRAM draining — do not power off');
+  });
+
+  it('a phase cleared to null does not linger into the next switch', async () => {
+    fakePollTimers();
+    let current = { switching: true, phase: 'rolling_back' };
+    const { container, api } = await renderPage('/loadout', {
+      overrides: { 'GET /status': (req) => ({ ...d.status({ now: req.now }), ...current }) },
+    });
+    const phaseText = () => text(container.querySelector('.switching-phase'));
+    expect(phaseText()).toBe('start failed: restarting the previous loadout');
+
+    // The switch ends: /status sends phase: null.
+    current = { switching: false, phase: null };
+    await advance(1000);
+    await settle(api);
+    expect(container.querySelector('.switching-banner')).toBeNull();
+
+    // A second switch, before the backend has set its first phase.
+    current = { switching: true, phase: null };
+    await advance(3000);
+    await settle(api);
+    expect(phaseText()).toBe(FALLBACK);
+  });
+
+  it('the reducer takes an explicit null phase, and keeps the phase when the field is absent', () => {
+    const s1 = appReducer(initialState, { type: 'SET_GPU_STATUS', payload: { switching: true, phase: 'starting' }, now: 1 });
+    expect(s1.phase).toBe('starting');
+    const s2 = appReducer(s1, { type: 'SET_GPU_STATUS', payload: { switching: false, phase: null }, now: 2 });
+    expect(s2.phase).toBeNull();
+    const s3 = appReducer(s1, { type: 'SET_GPU_STATUS', payload: { switching: true }, now: 3 });
+    expect(s3.phase).toBe('starting');
   });
 
   it('the Loadout page shows no switching banner when nothing is switching', async () => {

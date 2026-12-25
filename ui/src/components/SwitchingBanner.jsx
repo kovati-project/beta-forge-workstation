@@ -25,12 +25,15 @@ export function SwitchingBanner() {
           <div className="switching-progress-bar">
             <div className="switching-progress-fill"></div>
           </div>
-          <div className="switching-phase">{switchPhaseText(state.phase)}</div>
+          <div className="switching-phase">{switchPhaseText(state.phase, { loadoutRunning: Boolean(state.activeProfile) })}</div>
         </div>
 
-        <div className="switching-note">
-          GPU VRAM draining — do not power off
-        </div>
+        {/* Nothing is stopped while images download, so no VRAM is draining yet. */}
+        {state.phase !== 'pulling' && (
+          <div className="switching-note">
+            GPU VRAM draining — do not power off
+          </div>
+        )}
       </div>
     </div>
   );

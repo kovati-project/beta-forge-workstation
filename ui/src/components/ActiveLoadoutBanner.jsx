@@ -75,7 +75,7 @@ export function ActiveLoadoutBanner() {
             </span>
           </div>
           <div className="loadout-switching-desc">
-            {switchPhaseText(state.phase)}
+            {switchPhaseText(state.phase, { loadoutRunning: Boolean(state.activeProfile) })}
           </div>
           <div className="loadout-progress-bar">
             <div className="loadout-progress-fill"></div>
