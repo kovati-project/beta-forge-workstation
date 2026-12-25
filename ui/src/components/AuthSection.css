@@ -51,188 +51,23 @@
   color: var(--text);
 }
 
-.forward-auth {
+/* The users themselves are on Admin > Users (#288); this row links there. */
+.auth-users-link {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: var(--fs-xs);
-}
-
-.forward-auth .label {
-  font-weight: 600;
-  color: var(--text3);
-  text-transform: uppercase;
-  letter-spacing: 0.2px;
-}
-
-.forward-auth .services {
-  color: var(--text2);
-  font-family: 'JetBrains Mono', monospace;
-  font-size: var(--fs-2xs);
-}
-
-.users-section {
-  display: flex;
-  flex-direction: column;
   gap: 8px;
-}
-
-.users-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.users-header .header-label {
+  padding: 8px 0;
   font-size: var(--fs-xs);
+}
+
+.auth-users-link .label {
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.2px;
 }
 
-.add-user-btn {
-  background-color: var(--green-a10);
-  border: 1px solid var(--green);
-  border-radius: 2px;
-  padding: 4px 8px;
-  font-size: var(--fs-2xs);
-  color: var(--green);
-  text-decoration: none;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.add-user-btn:hover {
-  background-color: var(--green-a20);
-}
-
-:where(.auth-section) .users-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-xs);
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px; /* rendered value: AdminPanel's .users-table used to apply here (#354) */
-  overflow: hidden;
-}
-
-:where(.auth-section) .users-table thead {
-  background-color: var(--surface3);
-  border-bottom: 1px solid var(--border);
-}
-
-:where(.auth-section) .users-table th {
-  padding: 8px;
-  text-align: left;
-  font-weight: 600;
-  color: var(--text3);
-  text-transform: uppercase;
-  letter-spacing: 0.2px;
-  font-size: var(--fs-2xs);
-}
-
-:where(.auth-section) .users-table td {
-  padding: 8px;
-  border-bottom: 1px solid var(--border);
+.users-link-text {
   color: var(--text2);
-  font-size: var(--fs-xs);
 }
-
-:where(.auth-section) .users-table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-:where(.auth-section) .users-table tbody tr:hover {
-  background-color: var(--cyan-a04);
-}
-
-.username {
-  color: var(--cyan);
-  font-weight: 500;
-}
-
-.email {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: var(--fs-2xs);
-  color: var(--text3);
-}
-
-.last-login {
-  font-size: var(--fs-2xs);
-  color: var(--text3);
-}
-
-.role-badge {
-  display: inline-block;
-  padding: 2px 6px;
-  border-radius: 2px;
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.2px;
-  background-color: var(--cyan-a10);
-  color: var(--cyan);
-}
-
-.role-badge.admin {
-  background-color: var(--amber-a10);
-  color: var(--amber);
-}
-
-:where(.auth-section) .actions {
-  text-align: center; /* rendered value: StackManagementSection's .actions used to override it (#354) */
-}
-
-.action-menu {
-  display: flex;
-  gap: 4px;
-  justify-content: flex-end;
-}
-
-.action-item {
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: 2px;
-  padding: 2px 6px;
-  font-size: var(--fs-2xs);
-  color: var(--text3);
-  cursor: pointer;
-  transition: all 0.15s ease;
-  white-space: nowrap;
-}
-
-.action-item:hover {
-  border-color: var(--text2);
-  color: var(--text);
-}
-
-.action-item.promote {
-  border-color: var(--green);
-  color: var(--green);
-}
-
-.action-item.promote:hover {
-  background-color: var(--green-a10);
-}
-
-.action-item.demote {
-  border-color: var(--amber);
-  color: var(--amber);
-}
-
-.action-item.demote:hover {
-  background-color: var(--amber-a10);
-}
-
-.action-item.delete {
-  border-color: var(--red);
-  color: var(--red);
-}
-
-.action-item.delete:hover {
-  background-color: var(--red-a10);
-}
-

@@ -131,8 +131,6 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/stack/update        pulls every image in the stack
 #   /api/stack/rollback/*    swaps a service's image
 #   /api/backup/restore/*    restores a backup
-#   /api/auth/users/*       promote, demote, delete a user (placeholders today; gated
-#                            before they are wired to Authentik, #161)
 #   /loadouts                create, edit, delete custom loadouts (what the GPU stack runs)
 #   /api/assistant           backend URL and key (PUT config), probing arbitrary URLs
 #                            (test), and chat, whose tools edit loadouts without a
@@ -154,7 +152,7 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/mcp                 POST /api/mcp/test and /api/mcp/{name}/test open an MCP
 #                            session on each probed server; every MCP read is a GET (#353)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
-                        "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
+                        "/api/backup/restore", "/loadouts", "/api/assistant",
                         "/activate", "/stop", "/api/backup/run",
                         "/api/training/start", "/api/training/stop", "/api/training/export",
                         "/api/models/vllm/activate", "/api/models/vllm/download", "/schedule",

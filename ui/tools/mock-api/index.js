@@ -157,12 +157,14 @@ const ROUTES = [
     'Update complete',
   ])],
   ['GET', '/api/auth/status', () => d.authStatus(), () => ({ running: false, port: 9100 })],
-  ['GET', '/api/auth/users', () => d.authUsers(), () => d.authUsersNoToken()],
 
   // admin
   ['GET', '/api/admin/status', () => d.adminStatus(),
     () => error(503, 'AUTHENTIK_TOKEN is not set', { authentik: 'token_not_configured', url: 'https://auth.ai.local' })],
   ['GET', '/api/admin/users', () => d.adminUsers(), () => error(503, d.NO_TOKEN)],
+  ['DELETE', '/api/admin/users/:id', (r) => ({ status: 'deleted', user_id: Number(r.params.id) })],
+  ['POST', '/api/admin/users/:id/promote', (r) => ({ status: 'promoted', user_id: Number(r.params.id), role: 'admin', group: 'authentik Admins' })],
+  ['POST', '/api/admin/users/:id/demote', (r) => ({ status: 'demoted', user_id: Number(r.params.id), role: 'user' })],
   ['GET', '/api/admin/groups', () => d.adminGroups(), () => error(503, d.NO_TOKEN)],
   ['GET', '/api/admin/oauth2-apps', () => d.adminApps(), () => error(503, d.NO_TOKEN)],
   ['GET', '/api/admin/security-policies', () => d.adminPolicies()],

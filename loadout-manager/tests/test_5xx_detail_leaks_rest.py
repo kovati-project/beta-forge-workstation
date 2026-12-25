@@ -86,29 +86,28 @@ def test_admin_health_unreachable_message_is_fixed(ak_admin, monkeypatch, caplog
     assert SECRET in caplog.text
 
 
-# ── auth.py: Authentik ───────────────────────────────────────────────────────
+# ── admin.py: promote / demote (moved from auth.py, #288) ────────────────────
 
 @pytest.mark.parametrize("method, path", [
-    ("post", "/api/auth/users/5/promote"),
-    ("post", "/api/auth/users/5/demote"),
-    ("delete", "/api/auth/users/5"),
+    ("post", "/api/admin/users/5/promote"),
+    ("post", "/api/admin/users/5/demote"),
 ])
-def test_auth_unreachable_502_is_fixed_and_logged(ak_auth, monkeypatch, caplog, method, path):
+def test_role_change_unreachable_502_is_fixed_and_logged(ak_auth, monkeypatch, caplog, method, path):
     monkeypatch.setattr(ak_auth.admin, "_get_user", _aconnect_error)
-    monkeypatch.setattr(ak_auth.admin, "_fetch_paged", _aconnect_error)
-    monkeypatch.setattr(httpx, "AsyncClient", _connect_error)
-    with caplog.at_level(logging.ERROR, logger="api.auth"):
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
         r = getattr(ak_auth.client, method)(path)
     _check(r, 502, "Authentik is unreachable", caplog)
 
 
-def test_auth_users_unavailable_reason_is_fixed(ak_auth, monkeypatch, caplog):
-    monkeypatch.setattr(ak_auth.admin, "_fetch_paged", _aconnect_error)
-    with caplog.at_level(logging.ERROR, logger="api.auth"):
-        r = ak_auth.client.get("/api/auth/users")
-    body = r.json()
-    assert body["available"] is False and body["reason"] == "Authentik is unreachable"
-    assert SECRET not in r.text and SECRET in caplog.text
+@pytest.mark.parametrize("method, path, detail", [
+    ("post", "/api/admin/users/5/promote", "Could not promote the user"),
+    ("post", "/api/admin/users/5/demote", "Could not demote the user"),
+])
+def test_role_change_500s_are_fixed_and_logged(ak_auth, monkeypatch, caplog, method, path, detail):
+    monkeypatch.setattr(ak_auth.admin, "_get_user", _aboom)
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = getattr(ak_auth.client, method)(path)
+    _check(r, 500, detail, caplog)
 
 
 # ── config.py ────────────────────────────────────────────────────────────────

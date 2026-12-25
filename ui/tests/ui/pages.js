@@ -108,9 +108,9 @@ export const PAGES = [
   },
   {
     id: 'Settings', route: '/settings', title: 'Settings',
-    normal: [/Secrets/, /POSTGRES_PASSWORD/, /Network/, /Stack Management/, /Backups/, /Platform Setup/, /Completed/, /HF_TOKEN/],
-    unavailable: [/Unavailable: users/, /No secrets found/, /No images/, /Last backup:Never/, /Pending|Completed/],
-    failed: [/Unavailable: network configuration/, /Unavailable: users/, /Unavailable: backup config/,
+    normal: [/Secrets/, /POSTGRES_PASSWORD/, /Network/, /Stack Management/, /Backups/, /Platform Setup/, /Completed/, /HF_TOKEN/, /managed in Admin › Users/],
+    unavailable: [/No secrets found/, /No images/, /Last backup:Never/, /Pending|Completed/],
+    failed: [/Unavailable: network configuration/, /Unavailable: backup config/,
       /Unavailable: platform setup/, /Unavailable: Authentik status/, /Unavailable: configuration/, /Unavailable: image list/],
   },
   {
