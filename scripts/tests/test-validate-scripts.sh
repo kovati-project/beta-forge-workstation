@@ -81,7 +81,8 @@ for s in validate-phase13.sh security-hardening-audit.sh; do
     check "$s: Authentik setup is not sent to MinIO"    never_says ':9000/if/'
     check "$s: no /webui forward-auth test"             never_says 'ai\.local/webui'
     check "$s: names the groups the blueprint creates"  never_says 'readonly'
-    check "$s: only reads the firewall"                 bash -c '! grep -Ev "^sudo ufw (status|show added)( |$)" "$0"' "$SUDO_LOG"
+    # `ss -Hltnp` and `sshd -T` are how validate-phase13 finds sshd's port (#455)
+    check "$s: only reads the firewall"                 bash -c '! grep -Ev "^sudo (ufw (status|show added)|-n ss -Hltnp|-n sshd -T)( |$)" "$0"' "$SUDO_LOG"
 done
 run security-hardening-audit.sh
 check "security-hardening-audit.sh: Authentik setup on :9080" says ':9080/if/flow/initial-setup/'
@@ -91,7 +92,7 @@ echo "validate-phase13.sh secrets checks (#291)"
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/elsewhere"
 cp "$ROOT/scripts/validate-phase13.sh" "$REPO/scripts/"
-cp "$ROOT/scripts/lib/workstation-host.sh" "$REPO/scripts/lib/"
+cp "$ROOT/scripts/lib/workstation-host.sh" "$ROOT/scripts/lib/ssh-access.sh" "$REPO/scripts/lib/"
 cp "$ROOT/.gitignore" "$REPO/"
 run_repo() { # OUT of the copy, run from another directory
     OUT=$(cd "$WORK/elsewhere" && PATH="$WORK/bin:$PATH" timeout 60 bash "$REPO/scripts/validate-phase13.sh" 2>&1 </dev/null)

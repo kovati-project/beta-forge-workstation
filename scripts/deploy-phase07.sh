@@ -11,6 +11,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 # shellcheck source=lib/jupyter-token.sh
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"
+# shellcheck source=lib/jupyter-gpu.sh
+source "$REPO_ROOT/scripts/lib/jupyter-gpu.sh"         # jupyter_gpu0_free
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # shellcheck source=lib/wait-helpers.sh
@@ -64,19 +66,9 @@ if container_running jupyterlab; then
     JUPYTER_NOTE="already running; left as is"
 elif [[ "${PHASE07_FORCE_JUPYTERLAB:-}" == "1" ]]; then
     echo "  PHASE07_FORCE_JUPYTERLAB=1: starting jupyterlab without checking GPU0"
-elif ! loadout_read_state; then
+elif ! jupyter_gpu0_free; then
     START_JUPYTER=0
-    JUPYTER_NOTE="not started: cannot tell which loadout holds GPU0 (no /status, no state file)"
-elif [[ "$LOADOUT_SWITCHING" == "true" ]]; then
-    START_JUPYTER=0
-    JUPYTER_NOTE="not started: a loadout switch is in progress"
-elif [[ -n "$LOADOUT_ACTIVE_PROFILE" && "$LOADOUT_ACTIVE_PROFILE" != "idle" ]]; then
-    rc=0
-    loadout_profile_uses_gpu "$LOADOUT_ACTIVE_PROFILE" 0 || rc=$?
-    if [[ $rc -ne 1 ]]; then   # 0 = holds GPU0, 2 = unknown profile: both refuse
-        START_JUPYTER=0
-        JUPYTER_NOTE="not started: loadout '$LOADOUT_ACTIVE_PROFILE' holds GPU0"
-    fi
+    JUPYTER_NOTE="not started: $JUPYTER_GPU0_REASON"
 fi
 
 if (( START_JUPYTER && ! JUPYTER_TOKEN_OK )); then
@@ -128,7 +120,24 @@ if (( START_JUPYTER )) || [[ "$JUPYTER_NOTE" == already* ]]; then
     # Without a usable token it may be restarting by design: ask once, do not wait.
     jupyter_limit=$TRAINING_TIMEOUT
     (( JUPYTER_TOKEN_OK )) || jupyter_limit=0
-    if wait_for_url http://localhost:8888/jupyter/login "$jupyter_limit" 3; then
+    # A running container from before the /jupyter base URL answers 404 there for
+    # good: say so instead of waiting out the timeout (#455). Not recreated here,
+    # that would end its running kernels.
+    jupyter_code=""
+    if [[ "$JUPYTER_NOTE" == already* ]]; then
+        jupyter_code=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8888/jupyter/login 2>/dev/null) || true
+    fi
+    if [[ "$jupyter_code" == 404 ]]; then
+        echo "  ✗ JupyterLab answers 404 at /jupyter/login: its container was created before the"
+        echo "     /jupyter base URL. Recreate it (ends running notebook kernels; files in"
+        echo "     /data/notebooks are kept):"
+        echo "       docker compose -f docker/compose.training.yml up -d --force-recreate jupyterlab"
+        if (( JUPYTER_TOKEN_OK )); then
+            DOWN+=(jupyterlab)
+        else
+            echo "     Set a real JUPYTER_TOKEN in docker/.env first: it is empty or 'changeme'."
+        fi
+    elif wait_for_url http://localhost:8888/jupyter/login "$jupyter_limit" 3; then
         echo "  ✓ JupyterLab running at http://${WORKSTATION_HOST}:8888/jupyter/"
     elif (( ! JUPYTER_TOKEN_OK )); then
         echo "  ⚠  JupyterLab refuses to start: JUPYTER_TOKEN in docker/.env is empty or 'changeme'."
