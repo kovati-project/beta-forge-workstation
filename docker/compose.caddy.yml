@@ -35,9 +35,12 @@ services:
     # affects this container. (Docker 20.10+ already defaults it to 0; this pins it.)
     sysctls:
       - net.ipv4.ip_unprivileged_port_start=0
-    # Read-only root (#68): Caddy writes only to /data, /config and its log
-    # directory, all mounted below.
+    # Read-only root (#68): Caddy's state goes to /data, /config and its log
+    # directory, all mounted below. /tmp takes the copy of its local root CA that
+    # it writes when it tries (as non-root, in vain) to add it to the trust store.
     read_only: true
+    tmpfs:
+      - /tmp:size=1m
     depends_on:
       caddy-init-permissions:
         condition: service_completed_successfully

@@ -37,7 +37,6 @@ LONG_RUNNING=(
     "storage postgres postgres"
     "storage qdrant qdrant"
     "monitoring prometheus prometheus"
-    "monitoring grafana grafana"
     "monitoring alertmanager alertmanager"
     "monitoring node-exporter node-exporter"
     "webui searxng searxng"
@@ -60,7 +59,6 @@ export DIFY_DB_PASSWORD=ci-only-dify-db
 export DIFY_REDIS_PASSWORD=ci-only-dify-redis
 export POSTGRES_ADMIN_PASSWORD=ci-only-postgres-admin
 export MINIO_ROOT_PASSWORD=ci-only-minio-root
-export GF_ADMIN_PASSWORD=ci-only-grafana-admin
 export ALERTMANAGER_WEBHOOK_TOKEN=ci-only-webhook-token
 
 PASS=0
@@ -153,7 +151,8 @@ root_write_fails() {   # <container>
 no_read_only_errors() {   # <container>
     local log
     log=$(docker logs "$1" 2>&1) || return 1
-    if grep -iE 'read-only file ?system|EROFS' <<< "$log"; then return 1; fi
+    # case-sensitive EROFS: node-exporter lists "erofs" among filesystem types
+    if grep -E '[Rr]ead-only [Ff]ile ?[Ss]ystem|EROFS' <<< "$log"; then return 1; fi
 }
 
 # ── setup: what a host has before its first `up` ─────────────────────────────
@@ -182,7 +181,7 @@ start() {   # <compose file> <args...>
 start auth up -d postgres redis
 start agentic up -d dify-db dify-redis dify-init-permissions dify-plugin-db-init
 start storage up -d postgres qdrant minio-init-permissions
-start monitoring up -d prometheus grafana alertmanager node-exporter
+start monitoring up -d prometheus alertmanager node-exporter
 start webui up -d searxng
 # Piper itself downloads a voice on its first start; the adapter's /health only
 # needs the Wyoming port to accept a connection, so a listener stands in.
@@ -347,26 +346,6 @@ am_reload() {
 check "alertmanager: takes an alert" am_alert
 check "alertmanager: webhook token written, config reloads" am_reload
 
-GF=http://127.0.0.1:3001/grafana
-gf() { curl -sf --max-time 30 -u "admin:$GF_ADMIN_PASSWORD" "$@"; }
-gf_write() {
-    gf -X POST "$GF/api/folders" -H 'Content-Type: application/json' \
-        -d '{"uid":"ro-proof","title":"ro-proof"}'
-}
-gf_read() { gf "$GF/api/folders/ro-proof" | jq -e '.title == "ro-proof"'; }
-gf_provisioned() {
-    gf "$GF/api/datasources" | jq -e 'any(.[]; .type == "prometheus")' || return 1
-    gf "$GF/api/search?type=dash-db" | jq -e 'length > 0'
-}
-# the recovery command the compose entrypoint points at
-gf_reset_password() {
-    docker exec grafana grafana cli admin reset-admin-password "$GF_ADMIN_PASSWORD"
-}
-check "grafana: provisioned datasource and dashboards" gf_provisioned
-check "grafana: write" gf_write
-check "grafana: read back" gf_read
-check "grafana: cli reset-admin-password" gf_reset_password
-
 node_metrics() {
     local metrics
     metrics=$(curl -sf http://127.0.0.1:9100/metrics) || return 1
@@ -406,6 +385,8 @@ caddy_reload() {
 }
 check "caddy: TLS, redirect, certificates and access log" caddy_serves
 check "caddy: reload" caddy_reload
+# for the CI log: the trust store step Caddy cannot complete as non-root
+docker logs caddy 2>&1 | grep 'install root certificate' | tail -1 | sed 's/^/      /'
 
 # ── restart: the tmpfs mounts start empty again ──────────────────────────────
 
@@ -426,7 +407,6 @@ for container in authentik-redis dify-redis; do
     check "$container: data still there" redis_read "$container"
 done
 check "qdrant: data still there" qdrant_count ro
-check "grafana: data still there" gf_read
 check "alertmanager: webhook token written again, config reloads" am_reload
 
 echo "--- logs"

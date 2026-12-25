@@ -60,11 +60,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # Read-only root (#68): database and plugins are in the volume; /tmp takes
-    # plugin downloads.
-    read_only: true
-    tmpfs:
-      - /tmp:size=256m
+    # Not read-only (#68): at start Grafana replaces its bundled plugins (the
+    # Prometheus data source among them) with newer releases, and on a read-only
+    # root it cannot remove the old copies under /usr/share/grafana.
     ports:
       - "3001:3000"
     volumes:
