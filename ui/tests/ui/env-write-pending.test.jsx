@@ -38,7 +38,8 @@ describe('the unfinished docker/.env write banner', () => {
       expect(text).toContain('docker/.env.bak-write-abc123 (812 bytes, written 2026-12-25 10:00:00)');
       expect(banner().querySelector('.env-write-command').textContent).toBe(COMMAND);
       expect(text).toContain('You can still stop services on the Tools page.');
-      expect(text).toContain('Stop All and switching to idle usually work too, but can fail');
+      expect(text).toContain('Stop All and switching to idle usually work too, but can fail if the file was cut off.');
+      expect(text).not.toContain('quoted value');
       expect(text).not.toContain('Stopping still works');
       expect(text).not.toContain('comparing');
     });
