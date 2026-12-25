@@ -13,13 +13,21 @@
 #      tenant schemas (2026.11);
 #   3. dumps the Authentik database (pg_dump -Fc) to BACKUP_ROOT, and stops if
 #      that fails or the dump is empty;
-#   4. for each family after the current one: sets AUTHENTIK_TAG in docker/.env,
-#      recreates authentik and authentik-worker (same tag, --no-deps), and waits
-#      until the database records that version and the server is healthy, then
-#      goes on to the next. On a failure it stops and prints the restore steps.
+#   4. for each family after the current one: recreates authentik and
+#      authentik-worker on that tag (--no-deps), waits until the database records
+#      that version and the server is healthy, and only then writes
+#      AUTHENTIK_TAG=<that version> to docker/.env. On a failure it stops, leaves
+#      docker/.env on the last release that came up, and prints the restore steps.
+#
+# This script is the only thing that changes AUTHENTIK_TAG. update.sh, start-all.sh
+# and Update stack use whatever docker/.env says, and docker/compose.auth.yml
+# defaults to 2025.2.4 (the version deployed before this script existed) when the
+# line is missing, so none of them can move Authentik across a release family.
+# A rerun starts from the version the database records, which is the persisted
+# tag unless a step finished after a timeout (then that tag is persisted first).
 #
 # There is no downgrade. Rolling back means restoring the dump from step 3 and
-# setting AUTHENTIK_TAG back (printed at the start and on any failure).
+# setting AUTHENTIK_TAG back (printed on any failure).
 #
 # Usage: bash scripts/upgrade-authentik.sh [--dry-run] [--to VERSION]
 #   --dry-run      print the current version, the checks and the steps; change nothing
@@ -39,8 +47,8 @@ HOP_TIMEOUT="${HOP_TIMEOUT:-1800}"
 PG_CONTAINER=authentik-postgres
 
 # The latest patch of every release family from the one the host ran (2025.2)
-# to the target. The last entry is the default AUTHENTIK_TAG in
-# docker/compose.auth.yml and docker/.env.example (a test checks that).
+# to the target. The first entry is docker/compose.auth.yml's default for a
+# docker/.env without AUTHENTIK_TAG (tests check both ends).
 CHAIN=(2025.2.4 2025.4.4 2025.6.4 2025.8.6 2025.10.4 2025.12.6 2026.2.7 2026.5.10 2026.8.7 2026.11.1)
 
 log()  { echo "[upgrade-authentik] $*"; }
@@ -53,7 +61,7 @@ while [ $# -gt 0 ]; do
         --dry-run) DRY_RUN=1 ;;
         --to)      [ $# -ge 2 ] || { echo "usage: bash $0 [--dry-run] [--to VERSION]" >&2; exit 2; }
                    TARGET=$2; shift ;;
-        -h|--help) sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '3,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)         echo "usage: bash $0 [--dry-run] [--to VERSION]" >&2; exit 2 ;;
     esac
     shift
@@ -68,7 +76,8 @@ family() { local IFS=.; set -- $1; echo "$1.$2"; }   # 2025.12.6 -> 2025.12
 version_lt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
 
 # set_tag <version>: AUTHENTIK_TAG in docker/.env, rewritten through the same inode
-# (loadout-manager bind-mounts this one file); every other line is kept as is.
+# like init-secrets.sh does (loadout-manager bind-mounts this one file; the
+# file's mode is kept too); every other line is kept as is.
 set_tag() {
     local content
     content="$(cat "$ENV_FILE"; printf x)"; content="${content%x}"
@@ -114,6 +123,14 @@ if [ "${RUNNING_IMAGE##*:}" != "$CURRENT" ] || [ "$RUNNING_HEALTH" != "healthy" 
     err "the authentik container is not up and healthy on $CURRENT (image: ${RUNNING_IMAGE:-none}, health: ${RUNNING_HEALTH:-none})."
     err "If a step is still migrating, wait until it is healthy and run this again. If a step failed, restore the backup taken before it (see CHANGELOG) instead."
     exit 1
+fi
+
+# The server is healthy on CURRENT, so CURRENT is a finished step: make docker/.env
+# say so (a missing line, or a step that finished after this script timed out).
+ENV_TAG=$(grep -E '^AUTHENTIK_TAG=' "$ENV_FILE" | tail -n1 | cut -d= -f2-)
+if [ "$ENV_TAG" != "$CURRENT" ] && (( ! DRY_RUN )); then
+    set_tag "$CURRENT"
+    log "docker/.env had AUTHENTIK_TAG=${ENV_TAG:-<unset>}; set to $CURRENT, the version that is running"
 fi
 
 if version_lt "$(family "$CURRENT").0" "$(family "${CHAIN[0]}").0"; then
@@ -177,12 +194,14 @@ if ! (umask 077; docker exec "$PG_CONTAINER" pg_dump -U authentik -Fc authentik 
 fi
 log "backup written ($(wc -c < "$DUMP") bytes). Keep it until the upgraded Authentik has been checked."
 OLD_TAG=$CURRENT
+OLD_STEP=$CURRENT
 
 # ── one family at a time ─────────────────────────────────────────────────────
 for v in "${HOPS[@]}"; do
-    log "── $v: setting AUTHENTIK_TAG and recreating authentik + authentik-worker"
-    set_tag "$v"
-    if ! docker compose -f "$AUTH_COMPOSE" up -d --no-deps authentik authentik-worker; then
+    log "── $v: recreating authentik + authentik-worker"
+    # The shell variable wins over docker/.env for this one command; docker/.env
+    # keeps the last release that came up until this one has.
+    if ! AUTHENTIK_TAG="$v" docker compose -f "$AUTH_COMPOSE" up -d --no-deps authentik authentik-worker; then
         err "docker compose up failed for $v"
         restore_help "$DUMP" "$OLD_TAG"
         exit 1
@@ -193,14 +212,16 @@ for v in "${HOPS[@]}"; do
         if (( waited >= HOP_TIMEOUT )); then
             err "$v did not finish migrating and turn healthy within ${HOP_TIMEOUT}s. Last server log lines:"
             docker logs --tail 40 authentik >&2 2>&1 || true
-            err "docker/.env now has AUTHENTIK_TAG=$v. If the logs show a migration still running, wait until authentik is healthy, then run this script again to continue. If $v failed, restore the backup:"
+            err "docker/.env still has AUTHENTIK_TAG=$OLD_STEP (the last release that came up). If the logs show $v still migrating, wait until authentik is healthy, then run this script again to continue. If $v failed, restore the backup:"
             restore_help "$DUMP" "$OLD_TAG"
             exit 1
         fi
         sleep 10
         waited=$(( waited + 10 ))
     done
-    log "$v is migrated and healthy"
+    set_tag "$v"
+    OLD_STEP=$v
+    log "$v is migrated and healthy; docker/.env now has AUTHENTIK_TAG=$v"
 done
 
 log "done: Authentik $TARGET. Next (see CHANGELOG, upgrade notes):"

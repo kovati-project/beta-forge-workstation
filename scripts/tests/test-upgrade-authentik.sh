@@ -44,7 +44,10 @@ case "$1" in
             *pg_namespace*) cat "$STUB_STATE/tenants" 2>/dev/null ;;
         esac ;;
     compose)
-        tag=$(grep -E '^AUTHENTIK_TAG=' "$STUB_ENV" | tail -n1 | cut -d= -f2-)
+        # like compose: the shell variable, else docker/.env, else the file's default
+        envtag=$(grep -E '^AUTHENTIK_TAG=' "$STUB_ENV" | tail -n1 | cut -d= -f2-)
+        echo "${envtag:-<unset>}" >> "$STUB_STATE/envtags"
+        tag=${AUTHENTIK_TAG:-${envtag:-2025.2.4}}
         echo "$tag" >> "$STUB_STATE/ups"
         [ "$tag" = "${STUB_STUCK_AT:-}" ] || echo "$tag" > "$STUB_STATE/version" ;;
     logs) echo "stub log line" ;;
@@ -60,13 +63,22 @@ cp "$REAL_ROOT/scripts/upgrade-authentik.sh" "$REPO/scripts/"
 cp "$REAL_ROOT/docker/compose.auth.yml" "$REPO/docker/"
 
 RC=0; OUT=""
-# run <db version> [args...]: fresh state and docker/.env, then the script
+# run <db version> [args...]: fresh state and docker/.env (AUTHENTIK_TAG = the db
+# version, or no line when ENV_TAG=none), then the script. KEEP_ENV=1 reuses the
+# previous docker/.env (a rerun).
 run() {
     local version=$1; shift
     STATE="$WORK/state$((++N))"
     mkdir -p "$STATE"
     echo "$version" > "$STATE/version"
-    printf 'AUTHENTIK_SECRET_KEY=x\nAUTHENTIK_TAG=%s\nOTHER=keep me\n' "$version" > "$REPO/docker/.env"
+    if [ -z "${KEEP_ENV:-}" ]; then
+        if [ "${ENV_TAG:-}" = none ]; then
+            printf 'AUTHENTIK_SECRET_KEY=x\nOTHER=keep me\n' > "$REPO/docker/.env"
+        else
+            printf 'AUTHENTIK_SECRET_KEY=x\nAUTHENTIK_TAG=%s\nOTHER=keep me\n' "${ENV_TAG:-$version}" > "$REPO/docker/.env"
+        fi
+        chmod 600 "$REPO/docker/.env"
+    fi
     for f in "${SETUP[@]}"; do eval "$f"; done
     RC=0
     OUT=$(PATH="$WORK/bin:$PATH" STUB_STATE="$STATE" STUB_ENV="$REPO/docker/.env" BACKUP_ROOT="$WORK/backups$N" \
@@ -77,11 +89,22 @@ N=0
 SETUP=()
 ALL="2025.4.4 2025.6.4 2025.8.6 2025.10.4 2025.12.6 2026.2.7 2026.5.10 2026.8.7 2026.11.1"
 
-echo "the chain ends at the compose default"
-last=$(sed -nE 's/^CHAIN=\((.*)\)$/\1/p' "$REAL_ROOT/scripts/upgrade-authentik.sh" | awk '{print $NF}')
-check "compose.auth.yml defaults both services to $last" \
-    bash -c '[ "$(grep -c "ghcr.io/goauthentik/server:\${AUTHENTIK_TAG:-$1}" "$2")" = 2 ]' _ "$last" "$REAL_ROOT/docker/compose.auth.yml"
-check ".env.example has AUTHENTIK_TAG=$last" grep -qx "AUTHENTIK_TAG=$last" "$REAL_ROOT/docker/.env.example"
+echo "a docker/.env without AUTHENTIK_TAG stays on the deployed version, not the target"
+first=$(sed -nE 's/^CHAIN=\((.*)\)$/\1/p' "$REAL_ROOT/scripts/upgrade-authentik.sh" | awk '{print $1}')
+check "the chain starts at 2025.2.4 (the deployed version)" [ "$first" = 2025.2.4 ]
+check "compose.auth.yml defaults both services to $first" \
+    bash -c '[ "$(grep -c "ghcr.io/goauthentik/server:\${AUTHENTIK_TAG:-$1}" "$2")" = 2 ]' _ "$first" "$REAL_ROOT/docker/compose.auth.yml"
+check "no other Authentik tag in compose.auth.yml" \
+    bash -c '[ "$(grep -c "goauthentik/server:" "$1")" = 2 ]' _ "$REAL_ROOT/docker/compose.auth.yml"
+check ".env.example does not set AUTHENTIK_TAG (the script manages it)" \
+    bash -c '! grep -qE "^AUTHENTIK_TAG=" "$1" && grep -q "Managed by scripts/upgrade-authentik.sh" "$1"' _ "$REAL_ROOT/docker/.env.example"
+if docker compose version >/dev/null 2>&1; then
+    : > "$WORK/no-tag.env"
+    imgs=$(env -u AUTHENTIK_TAG docker compose --env-file "$WORK/no-tag.env" -f "$REAL_ROOT/docker/compose.auth.yml" config --images 2>/dev/null | grep goauthentik | sort -u)
+    check "docker compose renders 2025.2.4 for both without the line" [ "$imgs" = "ghcr.io/goauthentik/server:2025.2.4" ]
+else
+    echo "  skip docker compose not available (rendering checked by grep above)"
+fi
 
 echo "dry run from 2025.2.4"
 run 2025.2.4 --dry-run
@@ -91,15 +114,43 @@ check "changes nothing" bash -c '[ ! -f "$1/ups" ] && grep -qx "AUTHENTIK_TAG=20
 check "says where the dump would go" grep -q "would dump the database to .*authentik-2025.2.4.dump" <<<"$OUT"
 
 echo "full run from 2025.2.4"
+SETUP=('INODE_MODE=$(stat -c "%i %a" "$REPO/docker/.env")')
 run 2025.2.4
 check "exit 0" [ "$RC" -eq 0 ]
 check "recreates once per family, in order" bash -c '[ "$(tr "\n" " " < "$1/ups")" = "$2 " ]' _ "$STATE" "$ALL"
 check "server and worker together, --no-deps" \
     bash -c '[ "$(grep -c "^docker compose " "$1/calls")" = "$(grep -c -- " up -d --no-deps authentik authentik-worker$" "$1/calls")" ]' _ "$STATE"
+check "docker/.env is written only after each release came up" \
+    bash -c '[ "$(tr "\n" " " < "$1/envtags")" = "2025.2.4 $2 " ]' _ "$STATE" "$(sed 's/ 2026.11.1$//' <<<"$ALL")"
+check "docker/.env keeps its inode and mode" \
+    bash -c '[ "$(stat -c "%i %a" "$1")" = "$2" ]' _ "$REPO/docker/.env" "$INODE_MODE"
 check "docker/.env ends at 2026.11.1, other lines kept" \
     bash -c 'grep -qx "AUTHENTIK_TAG=2026.11.1" "$1" && grep -qx "OTHER=keep me" "$1" && [ "$(grep -c AUTHENTIK_TAG= "$1")" = 1 ]' _ "$REPO/docker/.env"
 dump=$(find "$WORK/backups$N" -name 'authentik-2025.2.4.dump' 2>/dev/null | head -n1)
 check "dumped the database before the first recreate" bash -c '[ -s "$1" ] && [ "$(grep -n pg_dump "$2/calls" | cut -d: -f1)" -lt "$(grep -n compose "$2/calls" | head -n1 | cut -d: -f1)" ]' _ "$dump" "$STATE"
+
+echo "no AUTHENTIK_TAG line: the running version is written first, then each step"
+ENV_TAG=none run 2025.2.4 --to 2025.6.4
+check "exit 0" [ "$RC" -eq 0 ]
+check "the first recreate already sees AUTHENTIK_TAG=2025.2.4 in docker/.env" \
+    bash -c '[ "$(head -n1 "$1/envtags")" = 2025.2.4 ] && [ "$(tr "\n" " " < "$1/ups")" = "2025.4.4 2025.6.4 " ]' _ "$STATE"
+check "docker/.env ends at 2025.6.4" grep -qx "AUTHENTIK_TAG=2025.6.4" "$REPO/docker/.env"
+ENV_TAG=none run 2025.2.4 --dry-run
+check "dry run leaves the missing line missing" bash -c '! grep -q AUTHENTIK_TAG= "$1"' _ "$REPO/docker/.env"
+
+echo "a rerun resumes from the persisted tag"
+run 2025.2.4 --to 2025.8.6
+KEEP_ENV=1 run 2025.8.6
+check "the second run starts after 2025.8.6" \
+    bash -c '[ "$1" -eq 0 ] && [ "$(head -n1 "$2/envtags")" = 2025.8.6 ] && [ "$(head -n1 "$2/ups")" = 2025.10.4 ]' _ "$RC" "$STATE"
+check "and ends at the target" grep -qx "AUTHENTIK_TAG=2026.11.1" "$REPO/docker/.env"
+
+echo "a step that finished after the script timed out is persisted on the rerun"
+ENV_TAG=2025.6.4 run 2025.8.6 --dry-run
+check "dry run reports it but writes nothing" grep -qx "AUTHENTIK_TAG=2025.6.4" "$REPO/docker/.env"
+ENV_TAG=2025.6.4 run 2025.8.6
+check "docker/.env catches up to the running 2025.8.6 before the next step" \
+    bash -c '[ "$(head -n1 "$1/envtags")" = 2025.8.6 ] && [ "$(head -n1 "$1/ups")" = 2025.10.4 ]' _ "$STATE"
 
 echo "partway: database already at 2026.2.7"
 run 2026.2.7
@@ -151,6 +202,8 @@ run 2025.2.4
 unset STUB_STUCK_AT
 check "exit 1" [ "$RC" -eq 1 ]
 check "stops at that release" bash -c '[ "$(tail -n1 "$1/ups")" = 2025.8.6 ] && [ "$(wc -l < "$1/ups")" -eq 3 ]' _ "$STATE"
+check "docker/.env stays on the last release that came up" grep -qx "AUTHENTIK_TAG=2025.6.4" "$REPO/docker/.env"
+check "the message says so" grep -q "still has AUTHENTIK_TAG=2025.6.4" <<<"$OUT"
 check "prints the restore steps with the old tag and the dump" \
     bash -c 'grep -q "pg_restore -U authentik -d authentik --no-owner < .*authentik-2025.2.4.dump" <<<"$1" && grep -q "set AUTHENTIK_TAG=2025.2.4" <<<"$1"' _ "$OUT"
 

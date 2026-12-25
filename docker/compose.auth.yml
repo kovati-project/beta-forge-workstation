@@ -76,10 +76,12 @@ services:
 
   # ── Authentik: Identity Provider with OAuth2/OIDC/LDAP ─────────────────
   authentik:
-    # Server and worker always run the same tag. Upgrade an existing install with
-    # scripts/upgrade-authentik.sh, one release family at a time; migrations are
-    # one-way (#290).
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.11.1}
+    # Server and worker always run the same tag. AUTHENTIK_TAG in docker/.env is
+    # written only by scripts/upgrade-authentik.sh, which steps through every
+    # release family (migrations are one-way, #290). Without the line this stays
+    # on 2025.2.4, the version deployed before the script, so update.sh and
+    # start-all.sh never move Authentik to another release family.
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2025.2.4}
     container_name: authentik
     restart: unless-stopped
     security_opt:
@@ -133,7 +135,7 @@ services:
 
   # ── Authentik worker (background tasks) ────────────────────────────────
   authentik-worker:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2026.11.1}
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2025.2.4}
     container_name: authentik-worker
     restart: unless-stopped
     security_opt:
