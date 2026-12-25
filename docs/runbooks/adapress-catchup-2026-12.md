@@ -983,7 +983,10 @@ for p in 8003 8004 8005 9099; do echo "$p $(curl -s -o /dev/null -w '%{http_code
 nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv
 ```
 
-Expect: the same profile, `last_error` null or absent, `200` on 8003 to 8005 and on
+The models load for minutes after `switching` turns false: repeat the `for` line until it
+settles, `000` just means not ready yet.
+
+Expect: the same profile, `last_error` null or absent, and in the end `200` on 8003 to 8005 and on
 9099 (whisper, which shares GPU 2; if only it fails, the models still serve).
 
 ## 17. Turn on API authentication `[SECRETS]`
@@ -1037,7 +1040,8 @@ sudo ufw status verbose
 ```
 
 Check from **another machine**: a new SSH session opens, `https://ai.local/` loads.
-Check on the host that Prometheus targets are up (`http://localhost:9091/targets`).
+Check on the host that `http://localhost:9091/targets` is unchanged: vLLM services that are
+not in the active loadout are always down there.
 
 Rollback: `sudo ufw disable`, then `sudo iptables -F DOCKER-USER`.
 

@@ -70,6 +70,8 @@ df -h / /data
 for k in GF_ADMIN_PASSWORD LOADOUT_API_KEY; do
   grep -q "^$k=." docker/.env && echo "ok $k" || echo "STOP: $k is empty or missing"
 done
+docker compose -f docker/compose.inference.yml --profile '*' config --images | sort -u |
+  while read -r i; do docker image inspect "$i" >/dev/null 2>&1 || echo "not here: $i"; done
 grep -nE '^LANGFUSE_URL=' docker/.env                            # expect nothing
 grep -E '^LOADOUT_.*( #|["'\''])' docker/.env | cut -d= -f1      # expect nothing
 grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect nothing
@@ -80,6 +82,7 @@ grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect no
 - modified tracked files, another commit, or a loadout switch in progress;
 - a `STOP:` line. Set `GF_ADMIN_PASSWORD` by hand; never re-run `init-secrets.sh` in full,
   it replaces every secret;
+- `not here: <image>` for vLLM or whisper: `docker pull` it now, or step 8 fails;
 - a `LANGFUSE_URL=http://<host>:3002` line: remove it;
 - a `LOADOUT_*` name: its quotes or trailing comment were read as part of the value and
   now are not, so check that the value is what you want;
@@ -91,7 +94,8 @@ grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect no
 ```bash
 git fetch origin
 git log --oneline -5 origin/main
-git diff 595652e origin/main -- CHANGELOG.md docker configs scripts/update.sh
+git diff 595652e origin/main -- CHANGELOG.md docker configs scripts \
+  loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml
 ```
 
 Take a commit whose CI is green. The diff shows what was merged after this page was
@@ -122,11 +126,12 @@ sudo cp /data/caddy/Caddyfile "$NBK/Caddyfile.live"
 install -m 600 docker/.env "$NBK/docker.env"
 cp docker/openhands.local-override.yml "$NBK/"
 docker tag loadout-manager:latest loadout-manager:pre-deploy
-ls -l "$NBK"
+ls -l "$NBK"; echo "$NBK"
 ```
 
-**Do not prune images** until you are sure you will not roll back. The old Authentik image
-cannot be pulled again for this machine.
+Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
+
+**Do not prune images** until you are sure you will not roll back.
 
 ### 2. Move the code
 
@@ -192,11 +197,13 @@ bash scripts/update.sh --to "$TARGET" 2>&1 | tee "$NBK/update.log"; echo "exit=$
 cat scripts/.last-applied-commit
 ```
 
-Expect `exit=0`, `Update complete`, and `$TARGET` recorded. The warning that GPU services
-were not restarted is expected.
+Expect `exit=0`, `Update complete`, and `$TARGET` recorded. Two warnings are
+expected: that GPU services were not restarted, and near the start `The last run did not
+finish cleanly; retrying everything since 5ab203c`. The second shows that the whole range is
+being applied.
 
 - **It finished with errors:** fix what it names and run the same command again. It
-  retries only what is needed.
+  repeats the whole range: the Loadout Manager, n8n and Langfuse restart each time.
 - **It lists a database under "Manual update needed":** no database definition changes in
   this range. "Does not run the pulled image" only means a newer build of the same tag was
   pulled; that can wait for another day. "Its definition changed" is unexpected: find out
@@ -271,16 +278,29 @@ api -X POST http://localhost:8800/activate/inference-huihui-fp8-dual; echo
 sleep 30
 until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 15; done
 curl -s http://localhost:8800/status | grep -oE '"(active_profile|last_error)":(null|"[^"]*")'
-for p in 8003 8004 8005 9099; do echo "$p $(curl -s -o /dev/null -w '%{http_code}' localhost:$p/health)"; done
+# "switching":false only means the containers were started; now wait for the models (30 min at most)
+for p in 8003 8004 8005 9099; do
+  timeout 1800 bash -c "until curl -sf -o /dev/null localhost:$p/health; do sleep 15; done" \
+    && echo "ok $p" || echo "NOT READY: $p"
+done
 docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'
 nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv
 ```
 
-Expect the same profile, `last_error` null, `200` four times, and only `127.0.0.1:` ports.
-If only whisper fails, the models still serve: go on, and note it on
-[#445](https://github.com/kovati-project/beta-forge-workstation/issues/445).
+Expect the same profile, `last_error` null, four `ok` lines and only `127.0.0.1:` ports.
+Loading takes minutes: do not activate again while it runs. The window ends when the models
+answer.
 
-The window ends here.
+- **`NOT READY`:** read `docker ps -a` and `docker logs <container>`. If it is only whisper
+  (9099), the models still serve: go on, and note it on
+  [#445](https://github.com/kovati-project/beta-forge-workstation/issues/445).
+- **`last_error` is set and nothing runs:** a container that could not start (whisper
+  included) stops the whole loadout. To get the models back without whisper:
+
+  ```bash
+  docker compose -f docker/compose.inference.yml up -d --no-deps \
+    vllm-huihui-coder-fp8 vllm-huihui-fp8 vllm-embed
+  ```
 
 ## D. After the window
 
@@ -303,7 +323,12 @@ lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect 
   reset command in note #404.
 - Langfuse: list the accounts ([command](caddy-subpaths.md#langfuse-accounts)) and remove
   any you do not know.
-- OpenHands: run one small task.
+- OpenHands: run one small task. Then check for containers from before the sandbox fix
+  (#217): `docker ps -a --format '{{.Names}} {{.Ports}}' | grep openhands-` shows no
+  `0.0.0.0` or `[::]`. Remove an old `openhands-invariant-server`, and old sandboxes you no
+  longer need.
+- Settings > assistant: press Test, if you use a saved provider URL (note "Saved URLs with
+  an `@`").
 - `http://localhost:9091/rules` on the host lists `GPURowRemapFailure`; the Monitor page
   shows the alert receivers you expect (note #401).
 - Whisper memory: note #403, only if whisper runs.
@@ -324,7 +349,9 @@ sudo ufw status verbose
 ```
 
 Check from another machine that a **new** SSH session opens and `https://ai.local/` loads,
-and on the host that all targets are up at `http://localhost:9091/targets`.
+and on the host that `http://localhost:9091/targets` shows the same as before this step.
+`vllm-pair-a`, `vllm-pair-b`, `vllm-4gpu`, `vllm-huihui` and `vllm-huihui-coder` are always
+down with this loadout; that is not the firewall.
 
 ### 12. Optional: GPU persistence, InvokeAI
 
@@ -354,11 +381,11 @@ Expect no failures, no `RECREATE` line, and `exit=0` twice. Then:
 |---|---|---|
 | Step 4 | `loadout-manager` | UI and API away briefly; models keep serving |
 | Step 4 | `n8n`, `langfuse` | short outage; ports become loopback |
-| Step 4 | the Dify services | short outage, up to 5 minutes until healthy |
+| Step 4 | Dify (at least the web, sandbox and plugin containers) | short outage, up to 5 minutes until healthy |
 | Step 4 | the MCP servers | clients reconnect |
 | Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
 | Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts |
-| Steps 4 and 7 | `openhands` | settings and history are kept |
+| Step 4 | `openhands` | settings and history are kept |
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
 | Not touched | the databases, `qdrant`, `minio`, Open WebUI | their definitions do not change in this range |
@@ -369,32 +396,55 @@ No database version changes in this range, so going back needs no data restore. 
 fixing the one broken service; `docker logs <name>` usually says why. **Leave `docker/.env`
 as it is**: the old files ignore the new lines, and the old copy may lack your API key.
 
-Full return to `5ab203c`, in the shell from part C:
+Full return to `5ab203c`. Set `NBK` to the path from step 1 first. The block stops before
+changing anything if that path is wrong or git refuses, and names each service that fails:
 
 ```bash
-# alert receivers live in /data now; the old files read them from the checkout
-git reset --keep "$(cat "$NBK/git-head")"
-sudo cp /data/loadout-manager/alertmanager/alertmanager.yml configs/prometheus/alertmanager.yml
-sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile
-docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
-bash scripts/deploy-ui.sh
+(
+  set -euo pipefail
+  : "${NBK:?set it to the path from step 1}"
+  old=$(cat "$NBK/git-head"); test -s "$NBK/containers.txt"; test -s "$NBK/Caddyfile.live"
+  git reset --keep "$old"
+  test "$(git rev-parse HEAD)" = "$old"
 
-# back <compose file> <service>...: only services that existed before, from local images
-back() { local f=$1 s; shift; for s in "$@"; do
-  grep -q "^$s " "$NBK/containers.txt" || continue
-  docker compose --env-file docker/.env -f "docker/$f" up -d --no-deps --no-build --pull never "$s"
-done; }
-back compose.auth.yml authentik authentik-worker
-back compose.storage.yml langfuse
-back compose.monitoring.yml prometheus alertmanager grafana
-back compose.agentic.yml n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec \
-  $(docker compose -f docker/compose.agentic.yml --profile '*' config --services | grep '^dify-' | grep -vE '^dify-db$|init')
-docker compose -f docker/compose.codegen.yml -f docker/openhands.local-override.yml up -d openhands
+  # alert receivers changed since the first run live in /data; the old files read the checkout
+  live=/data/loadout-manager/alertmanager
+  sudo cmp -s "$live/alertmanager.yml" "$live/.default.yml" ||
+    sudo cp "$live/alertmanager.yml" configs/prometheus/alertmanager.yml
 
-git rev-parse HEAD > scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running
+  failed=0
+  sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile
+  docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile || failed=1
+  bash scripts/deploy-ui.sh || failed=1
+
+  # back <compose file> <service>...: only services that existed before, from local images
+  back() { local f=$1 s; shift; for s in "$@"; do
+    grep -q "^$s " "$NBK/containers.txt" || continue
+    docker compose --env-file docker/.env -f "docker/$f" up -d --no-deps --no-build --pull never "$s" ||
+      { echo "FAILED: $s"; failed=1; }
+  done; }
+  back compose.storage.yml langfuse
+  back compose.monitoring.yml prometheus alertmanager grafana
+  back compose.agentic.yml n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec \
+    dify-plugin-daemon dify-sandbox dify-api dify-worker dify-beat dify-web
+  docker compose -f docker/compose.codegen.yml -f docker/openhands.local-override.yml up -d openhands || failed=1
+
+  [ "$failed" = 0 ] || { echo "Fix what failed above, then run this block again"; exit 1; }
+  echo "$old" > scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running
+  echo "back on $old"
+)
 bash scripts/predeploy-check.sh
 ```
 
+Expect `back on 5ab203c...`. The check then still shows `RECREATE` for `authentik` and
+`authentik-worker` (next point), `openhands` (override file) and, if step 8 ran, the vLLM
+containers, which makes it exit 1; and `alertmanager-init-permissions` as `NOT-IN-REPO`.
+
+- **Authentik stays on the new container on purpose.** It is the same build under another
+  image name. The old name now holds an image for another processor type, so going back could
+  end all sign-ins.
+- `configs/prometheus/alertmanager.yml` shows as modified if you had edited the alert
+  receivers. That is expected; keep it until the next attempt has carried it over.
 - If step 7 ran, OpenHands' saved settings still name the new address: set the model and
   base URL from the override file under Settings > LLM.
 - If `deploy-ui.sh` cannot build, use the saved image:
