@@ -44,11 +44,12 @@ With the IP form, the Loadout Manager answers `400` to
 
 **D2. OpenHands model override.** OpenHands runs today from a second checkout,
 `/home/claude/overseer-deploy`, with an uncommitted override that points it at the
-coder model. `main` always configures `vllm-4gpu`.
+coder model. `5ab203c` always configures `vllm-4gpu`. Later `main` reads the model
+settings from `OPENHANDS_LLM_*` in `docker/.env` (#383); step 13 covers both.
 
 - **Keep it** (recommended if you use OpenHands): step 2 saves the running
   `LLM_*` values, step 13 applies them from the main checkout.
-- **Drop it**: skip step 13's override file.
+- **Drop it**: skip step 13's `.env` keys or override file.
 
 The overseer checkout's extra code (the `openhands-overseer` service) is not on
 `main`. If you use it, this upgrade does not carry it over.
@@ -739,7 +740,83 @@ docker stop qdrant && restore qdrant \
      docker compose -f docker/compose.storage.yml up -d qdrant
 ```
 
-## 13. OpenHands
+## 13. OpenHands `[SECRETS]` `[DATA]`
+
+How the model is set depends on the checkout. See which you have:
+
+```bash
+grep -q 'OPENHANDS_LLM_MODEL' docker/compose.codegen.yml && echo "use 13a" || echo "use 13b"
+```
+
+`main` since #383 reads it from `docker/.env` (13a). The pinned target `5ab203c` is
+older and ignores those keys, so it still needs an override file (13b). Use 13a also
+after any later update of a host that was set up with 13b.
+
+### 13a. Settings in `docker/.env`
+
+**Compare** the old override with what `docker/.env` already has. `$BK` holds the
+values step 2c read from the running container; a host that ran 13b also has
+`docker/openhands.local-override.yml`:
+
+```bash
+for f in "$BK/openhands.local-override.yml" docker/openhands.local-override.yml; do
+  [ -f "$f" ] && { echo "== $f"; grep 'LLM_' "$f" | grep -v 'API_KEY'; }
+done
+grep '^OPENHANDS_' docker/.env
+```
+
+**Move** the values you want to keep into `docker/.env`. Edit the file in place or
+append to it, as in step 4; the last line for a key wins.
+
+| In the override | Key in `docker/.env` | If unset |
+|---|---|---|
+| `LLM_MODEL` | `OPENHANDS_LLM_MODEL` (keep the `openai/` prefix) | `openai/kovati-chat` |
+| `LLM_BASE_URL` | `OPENHANDS_LLM_BASE_URL` | `http://loadout-manager:8801/v1` |
+| `LLM_MAX_INPUT_TOKENS` | `OPENHANDS_LLM_MAX_INPUT_TOKENS` | `229376` |
+| `LLM_MAX_OUTPUT_TOKENS` | `OPENHANDS_LLM_MAX_OUTPUT_TOKENS` | `32768` |
+| `LLM_NATIVE_TOOL_CALLING` | `OPENHANDS_LLM_NATIVE_TOOL_CALLING` | OpenHands decides from the model name |
+
+- The stable address (`loadout-manager:8801`, see
+  [stable-llm-endpoint.md](stable-llm-endpoint.md)) also takes a served model name, so
+  for a model of the active loadout `OPENHANDS_LLM_MODEL=openai/<served name>` is
+  enough. Leave the base URL unset then. With D2 drop, set neither.
+- Input plus output tokens must fit the model's window.
+- For the coder model, set `OPENHANDS_LLM_NATIVE_TOOL_CALLING=true`.
+- `LLM_TIMEOUT` and `LLM_API_KEY` have no `OPENHANDS_*` key. The compose file sets the
+  timeout, and takes the API key from `LLM_PROXY_API_KEY` when the endpoint requires
+  one.
+
+**Stop using the override:** pass only `compose.codegen.yml` from now on. Keep the
+file as a backup. `$BK` is deleted in the end, so keep a copy in the checkout,
+outside git:
+
+```bash
+[ ! -f "$BK/openhands.local-override.yml" ] \
+  || cp -n "$BK/openhands.local-override.yml" docker/openhands.local-override.yml
+grep -qx 'docker/openhands.local-override.yml' .git/info/exclude \
+  || echo 'docker/openhands.local-override.yml' >> .git/info/exclude
+
+docker compose -f docker/compose.codegen.yml up -d openhands
+bash scripts/deploy-phase11.sh   # writes model and base URL into OpenHands' saved settings
+```
+
+OpenHands' saved settings win over the environment for the model and base URL, and
+`deploy-phase11.sh` overwrites them, including a choice made on its Settings page.
+
+**Verify:**
+
+```bash
+docker exec openhands printenv LLM_BASE_URL LLM_MODEL LLM_NATIVE_TOOL_CALLING
+sudo grep -oE '"llm_(model|base_url)": *"[^"]*"' /data/openhands/state/settings.json
+docker port openhands
+docker exec openhands sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$LLM_API_KEY" \
+  | curl -sS -m 10 -K - "$LLM_BASE_URL/models"'; echo
+```
+
+Expect: your values (or the defaults) in both the container and the saved settings,
+port `127.0.0.1:3003` only, and a model list that includes the name after `openai/`.
+
+### 13b. Override file (checkout without `OPENHANDS_LLM_*`)
 
 With the override (D2 keep). Compose loads no override file when `-f` is given, so
 pass both files. The name must not match `compose.*.yml`.
@@ -762,18 +839,21 @@ sudo grep -oE '"llm_(model|base_url)": *"[^"]*"' /data/openhands/state/settings.
 docker port openhands
 ```
 
-Expect: your coder values, and port `127.0.0.1:3003` only. In the UI
-(`https://openhands.ai.local`), check the model under Settings and run a small task;
-then `docker ps --filter name=openhands-runtime- --format '{{.Ports}}'` shows
-`172.17.0.1` addresses only.
+Expect: your coder values, and port `127.0.0.1:3003` only.
 
 Without the override (D2 drop), run
 `docker compose -f docker/compose.codegen.yml up -d openhands` and set the model in
 the UI. It has no model to talk to unless `vllm-4gpu` is running.
 
-**Re-run the two-file command** after any `update.sh`, `start-all.sh`, service boot
-or OpenHands start from the Loadout UI: each passes only `compose.codegen.yml`. Do
-not run `scripts/deploy-phase11.sh`, which rewrites the saved model settings.
+**With the override, re-run the two-file command** after any `update.sh`,
+`start-all.sh`, service boot or OpenHands start from the Loadout UI: each passes only
+`compose.codegen.yml`. Do not run `scripts/deploy-phase11.sh`, which rewrites the saved model settings.
+
+### After 13a or 13b
+
+In the UI (`https://openhands.ai.local`), check the model under Settings and run a
+small task; then `docker ps --filter name=openhands-runtime- --format '{{.Ports}}'`
+shows `172.17.0.1` addresses only.
 
 ## 14. Optional services (D3) `[DATA]` `[SECRETS]`
 
@@ -957,7 +1037,8 @@ sudo bash /home/kasemo/share/src/beta-workstation/scripts/install-backup-timer.s
 
 **Leave `ai-workstation.service` disabled.** Containers already restart by
 themselves (`restart: unless-stopped`). The unit runs `start-all.sh`, which also
-starts services you may not want and drops the OpenHands override
+starts services you may not want and, on `5ab203c`, drops the OpenHands override
+(13b)
 ([#385](https://github.com/kovati-project/beta-forge-workstation/issues/385),
 [#383](https://github.com/kovati-project/beta-forge-workstation/issues/383)), and
 stopping it takes every stack down.
@@ -1007,7 +1088,7 @@ Expect:
 - health check: no failures other than MCP Filesystem and Fetch if you chose not to
   run MCP ([#385](https://github.com/kovati-project/beta-forge-workstation/issues/385));
 - pre-flight: no vLLM lines once step 16 is done. `openhands` shows `RECREATE` if
-  you use the override;
+  you use the override (13b);
 - backup: `label-studio` still fails until its stale volumes are dealt with (below),
   and nothing else does;
 - `## main...origin/main`, possibly `[behind N]`.
@@ -1184,7 +1265,7 @@ Afterwards start the apps you stopped (`docker start langfuse`, if you run it).
 |-------|-------------|
 | [#381](https://github.com/kovati-project/beta-forge-workstation/issues/381) | `backup.sh` fails on `label-studio` when only stale volumes exist |
 | [#382](https://github.com/kovati-project/beta-forge-workstation/issues/382) | `backup.sh` does not archive `invokeai-db`, `comfyui-custom-nodes` or `alertmanager-data` |
-| [#383](https://github.com/kovati-project/beta-forge-workstation/issues/383) | a local OpenHands model choice is silently reverted; native tool calling is not set |
+| [#383](https://github.com/kovati-project/beta-forge-workstation/issues/383) | on `5ab203c` a local OpenHands model choice is silently reverted and native tool calling is not set; later `main` has `OPENHANDS_LLM_*` (step 13a) |
 | [#384](https://github.com/kovati-project/beta-forge-workstation/issues/384) | `update.sh` cannot be pinned to a commit |
 | [#385](https://github.com/kovati-project/beta-forge-workstation/issues/385) | `start-all.sh` and `healthcheck.sh` assume optional services are wanted |
 | [#386](https://github.com/kovati-project/beta-forge-workstation/issues/386) | docs still name `.102`; a trusted-proxies log check prints nothing with authentication off |

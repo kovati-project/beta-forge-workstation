@@ -228,6 +228,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - `scripts/tests/check-compose-images.sh` (the weekly compose-images check) failed on `ubuntu/squid:7.2-26.04@sha256:ce85…` (#305) after upstream republished that tag. `docker manifest inspect name:tag@digest` fetches by tag and then fails digest verification, although the pinned digest still resolves and is what compose pulls. Digest-pinned images are now looked up as `name@digest`, and the offline test covers a moved tag with a valid digest and a digest the registry does not have (#290).
 - Follow-ups to #408 (#429). `WORKSTATION_HOST` and `LLM_PROXY_API_KEY` are no longer passed into loadout-manager's environment, where they kept the value the container was created with. The Host/Origin checks and the assistant's same-box check read `WORKSTATION_HOST` from docker/.env, so a change on the Settings page applies without recreating loadout-manager (the CORS response headers still need a restart, as before). The `/v1` proxy on 8801 reads `LLM_PROXY_API_KEY` from docker/.env on each request, so it always checks the key compose gives OpenHands; before, changing the key and letting loadout-manager recreate OpenHands gave OpenHands 401 until loadout-manager itself was recreated. The Host/Origin settings, the Langfuse trace keys and the Authentik token no longer strip quotes a second time on top of `read_env`, which ate a quote that is part of the value (`KEY='"admins"'` is `"admins"`, as compose reads it). A new test runs the real `docker compose config` (skipped without the CLI) to show that Langfuse's `NEXTAUTH_URL` comes from docker/.env.
 
+### Docs
+
+- Adapress catch-up runbook, step 13: set OpenHands' model with `OPENHANDS_LLM_*` in `docker/.env` and move the values of a local override there (the file is kept as a backup). The override file remains only for checkouts without those settings, such as the runbook's pinned `5ab203c`.
+
 ### Upgrade notes
 
 - **#213 (vLLM and Whisper on loopback; LAN clients through Caddy)**, in this order:
