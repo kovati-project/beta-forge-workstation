@@ -12,6 +12,7 @@ import { usePoll } from '../../hooks/usePoll';
 import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
+import { busyText } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
 
 // The wizard is outside the Shell, so nothing else polls /status here (#399).
@@ -55,7 +56,7 @@ function LoadoutHandoff({ profile }) {
       }
       await refresh();
     } catch (err) {
-      setStartError(err.message);
+      setStartError({ message: err.message, busy: busyText(err) });
     } finally {
       startingRef.current = false;
       setStarting(false);
@@ -89,7 +90,9 @@ function LoadoutHandoff({ profile }) {
           {starting ? 'Starting…' : `Start ${profile}`}
         </button>
       )}
-      {startError && <div className="step-error" role="alert">Could not start {profile}: {startError}</div>}
+      {startError && (startError.busy
+        ? <div className="step-busy" role="status">{startError.busy}</div>
+        : <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>)}
     </div>
   );
 }

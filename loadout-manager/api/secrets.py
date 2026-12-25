@@ -27,6 +27,7 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
+from . import errors
 from . import service_locks
 from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
                       every_assignment, multiline_values, read_env, read_text, reference_line,
@@ -417,6 +418,7 @@ async def _still_busy(compose_file: str, service: str, running: str,
 
     first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
              if c in not_recreated or await db_gate.has_old_password(c)]
+    first = await db_gate.with_idle(COMPOSE_DIR, compose_file, first)
     logger.warning("%s not recreated, %s still in progress on it", service, running)
     return {"service": service, "status": HELD_BACK,
             "detail": f"not recreated, {running} was still in progress on it after "
@@ -655,11 +657,9 @@ def _claim_rotation():
     """
     m = _main()
     if m.state["switching"]:
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     if not m._claim_rotation():
-        raise HTTPException(status_code=409,
-                            detail="a secret rotation is already in progress; retry when it finishes")
+        raise errors.busy("a secret rotation is already in progress; retry when it finishes")
 
 
 @contextlib.contextmanager
@@ -672,8 +672,7 @@ def outside_switch(label: str):
     await between any check of the state and the `with`."""
     m = _main()
     if not m._claim_maintenance(label):
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     try:
         yield
     finally:

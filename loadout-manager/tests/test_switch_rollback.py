@@ -276,6 +276,7 @@ def test_config_update_is_refused_while_switching(lm, cfg):
     lm.state["switching"] = True
     r = cfg.client.patch("/api/config/HUGGINGFACE_TOKEN", json={"value": "new"})
     assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "busy"
     assert cfg.env_file.read_text() == "HUGGINGFACE_TOKEN=old\n"     # nothing saved
     assert cfg.exec.calls == []
     lm.state["switching"] = False

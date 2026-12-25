@@ -338,7 +338,8 @@ function VllmModelsSection({ refreshKey, dl }) {
         } catch (e) {
           const busy = busyText(e, svc);
           const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
-          const left = stopped ? ` ${svc} was stopped and has not been started again.` : '';
+          // Not "has not been started": whoever holds the service may be starting it.
+          const left = stopped ? ` This restart stopped ${svc} but did not start it.` : '';
           setRestartError({ text: busy ? busy + left : `Restart of ${svc} failed: ${why}`, busy: Boolean(busy) });
         } finally {
           await refreshServices();

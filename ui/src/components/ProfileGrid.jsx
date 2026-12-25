@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
-import { errorDetail } from '../utils/apiErrors';
+import { apiError, busyText } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
@@ -71,8 +71,10 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
         if (body?.skipped_services?.length) notify(body.message);
       } else {
         // 409s carry the reason (switch in progress, not enough VRAM, telemetry down).
-        const detail = await errorDetail(response, `HTTP ${response.status}`);
-        notify(`Failed to activate loadout: ${detail}`, { kind: 'error' });
+        const error = await apiError(response, `HTTP ${response.status}`);
+        const busy = busyText(error);
+        if (busy) notify(busy, { kind: 'warning' });
+        else notify(`Failed to activate loadout: ${error.message}`, { kind: 'error' });
       }
     } catch (e) {
       notify(`Error activating loadout: ${e.message}`, { kind: 'error' });

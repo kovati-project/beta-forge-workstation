@@ -458,9 +458,10 @@ export function OperationsPanel() {
         <button className="btn-action btn-refresh" onClick={handleRefresh} disabled={refreshing}>
           {refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
-        {error && <div className="error-banner">{error}</div>}
+        {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && (
-          <div className={`notice-banner${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`}>
+          <div className={`notice-banner${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`}
+               role={notice.tone === 'fail' ? 'alert' : 'status'}>
             {notice.text}
             {notice.items?.length > 0 && (
               <ul className="notice-list">
@@ -471,7 +472,8 @@ export function OperationsPanel() {
         )}
         {restartResults.map(({ id, tone, text }) => (
           <div key={id} className={tone === 'fail' ? 'error-banner'
-            : `notice-banner${tone === 'ok' ? '' : ` ${tone}`}`}>{text}</div>
+            : `notice-banner${tone === 'ok' ? '' : ` ${tone}`}`}
+               role={tone === 'fail' ? 'alert' : 'status'}>{text}</div>
         ))}
       </PageHeader>
 

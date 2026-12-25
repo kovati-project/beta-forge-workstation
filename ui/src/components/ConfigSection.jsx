@@ -4,6 +4,7 @@ import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
+import { busyText } from '../utils/apiErrors';
 import './ConfigSection.css';
 
 export function ConfigSection({ isAppliance }) {
@@ -16,6 +17,7 @@ export function ConfigSection({ isAppliance }) {
   const [showValue, setShowValue] = useState(false);
   const [saving, setSaving] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
 
   // On mount, on Refresh and after a save; a late or superseded answer is
@@ -63,6 +65,7 @@ export function ConfigSection({ isAppliance }) {
     }
     setSaving(key);
     setError(null);
+    setBusy(null);
     try {
       await updateConfig(key, draft);
       setSaved(key);
@@ -72,7 +75,9 @@ export function ConfigSection({ isAppliance }) {
       // Refresh to update value_set indicator
       await reload();
     } catch (err) {
-      setError(`Failed to save ${key}: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to save ${key}: ${err.message}`);
     } finally {
       setSaving(null);
     }
@@ -110,6 +115,7 @@ export function ConfigSection({ isAppliance }) {
     <div className="config-section">
       {refresh}
       {error && <div role="alert" className="error-banner">{error}</div>}
+      {busy && <div role="status" className="warning-banner">{busy}</div>}
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">

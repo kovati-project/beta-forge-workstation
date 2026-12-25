@@ -9,7 +9,6 @@ docker and docker compose are FakeExec: these prove which commands are built and
 in what order, not that a live docker accepts them. All values are made up.
 """
 
-import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,21 +52,19 @@ def _command(service, compose_file="compose.auth.yml"):
     return f"docker compose --env-file docker/.env -f docker/{compose_file} up -d --no-deps {service}"
 
 
+def _commands(*services, compose_file="compose.auth.yml"):
+    return " && ".join(_command(s, compose_file) for s in services)
+
+
+AUTH_USERS = ("authentik", "authentik-worker")
+DIFY_USERS = ("dify-api", "dify-worker", "dify-beat", "dify-plugin-daemon")
+
+
 def _no_password(api, caplog, *texts):
     """Neither password in an answer, a log line or the argv of a command."""
     argv = " ".join(word for call in api.exec.calls for word in call)
     for text in (*texts, caplog.text, argv):
         assert OLD_PASSWORD not in text and NEW_PASSWORD not in text
-
-
-def _overlapping_waits(monkeypatch):
-    """A fake pause that yields, so that two waits run side by side as they do for
-    real (_fake_sleep runs one to its end before the other starts)."""
-    from api import db_gate
-
-    async def sleep(_seconds):
-        await asyncio.sleep(0)
-    monkeypatch.setattr(db_gate, "_sleep", sleep)
 
 
 def _refused(response):
@@ -90,21 +87,62 @@ def _restart(api, service, headers=None):
                            headers=headers)
 
 
-@pytest.mark.parametrize("service, redis, redis_service, compose_file", [
-    ("authentik", "authentik-redis", "redis", "compose.auth.yml"),
-    ("authentik-worker", "authentik-redis", "redis", "compose.auth.yml"),
-    ("dify-api", "dify-redis", "dify-redis", "compose.agentic.yml"),
+@pytest.mark.parametrize("service, redis, redis_service, compose_file, users", [
+    ("authentik", "authentik-redis", "redis", "compose.auth.yml", AUTH_USERS),
+    ("authentik-worker", "authentik-redis", "redis", "compose.auth.yml", AUTH_USERS),
+    ("dify-api", "dify-redis", "dify-redis", "compose.agentic.yml", DIFY_USERS),
+    ("dify-worker", "dify-redis", "dify-redis", "compose.agentic.yml", DIFY_USERS),
+    # given no password itself: it comes after the ones that are
+    ("dify-web", "dify-redis", "dify-redis", "compose.agentic.yml", (*DIFY_USERS, "dify-web")),
 ])
 def test_restart_of_a_consumer_of_a_stale_redis_is_refused(
-        restarting, caplog, service, redis, redis_service, compose_file):
+        restarting, caplog, service, redis, redis_service, compose_file, users):
+    """The hint names everything that still has the old password, not only the
+    service asked for."""
+    restarting.host.add(service, "running")
     _redis_has(restarting, OLD_PASSWORD, redis)
     message = _refused(_restart(restarting, service))
     assert f"{service} was not recreated, because {redis}, {STALE}" in message
-    assert f"recreate {redis} first and only then {service}" in message
-    assert (f"{_command(redis_service, compose_file)} && "
-            f"{_command(service, compose_file)}") in message
+    named = f"{', '.join(users[:-1])} and {users[-1]}"
+    assert f"recreate {redis} first and only then {named} (" in message
+    order = (redis_service, *users)
+    assert f"in this order: {', '.join(order)}; or on the host: " in message
+    assert f"{_commands(*order, compose_file=compose_file)})" in message
     assert _ups(restarting.exec) == []
     _no_password(restarting, caplog, message)
+
+
+@pytest.mark.parametrize("answer", [STOPPED, None], ids=["stopped", "no container"])
+def test_the_hint_leaves_out_what_is_not_running(restarting, answer):
+    """A command for it would start or create it."""
+    _says(restarting.exec, "dify-beat", answer)
+    _says(restarting.exec, "dify-plugin-daemon", answer)
+    _redis_has(restarting, OLD_PASSWORD, "dify-redis")
+    message = _refused(_restart(restarting, "dify-api"))
+    assert "first and only then dify-api and dify-worker (" in message
+    assert "dify-beat" not in message and "dify-plugin-daemon" not in message
+
+
+def test_the_hint_names_the_service_asked_for_even_when_it_is_stopped(restarting):
+    _says(restarting.exec, "authentik", STOPPED)
+    restarting.host.add("authentik", "exited")
+    _redis_has(restarting, OLD_PASSWORD)
+    message = _refused(_restart(restarting, "authentik"))
+    assert f"{_commands('redis', 'authentik', 'authentik-worker')})" in message
+
+
+@pytest.mark.parametrize("later", [
+    f"DIFY_REDIS_PASSWORD: {NEW_PASSWORD}",
+    f'X="1" DIFY_REDIS_PASSWORD={NEW_PASSWORD}',
+    f'DIFY_REDIS_PASSWORD="{NEW_PASSWORD}\nsecond line"',
+], ids=["colon", "after another assignment", "several lines"])
+def test_a_password_that_cannot_be_read_back_is_not_compared(restarting, later):
+    """compose takes the later line, which read_env() does not: the older value
+    must not report a Redis that has the right one, as no recreate would clear that."""
+    restarting.env_file.write_text(f"DIFY_REDIS_PASSWORD={OLD_PASSWORD}\n{later}\n")
+    _redis_has(restarting, NEW_PASSWORD, "dify-redis")
+    assert _restart(restarting, "dify-api").status_code == 200
+    assert _ups(restarting.exec) == ["dify-api"]
 
 
 def test_following_the_hint_works(restarting):
@@ -145,29 +183,31 @@ def test_a_redis_with_the_password_of_the_env_file_is_restarted(restarting):
 def test_every_progress_line_names_all_current_waits(restarting, monkeypatch, service, expected):
     """The page shows only the latest line, so one line has to name both."""
     monkeypatch.setenv("DB_WAIT_TIMEOUT", "40")
-    _overlapping_waits(monkeypatch)
+    _fake_sleep(monkeypatch)
     for container in expected:
         _says(restarting.exec, container, UNHEALTHY)
     lines, result = _streamed(_restart(restarting, service, STREAM))
     assert result["status"] == 409
-    # all but the first, sent before the second wait had begun, and the last, sent
-    # when the first wait had ended
-    assert len(lines) > 3
-    for line in lines[1:-1]:
-        assert all(f"for {c} to be healthy" in line for c in expected), lines
-    assert sum(f"for {c} to be healthy" in lines[-1] for c in expected) == 1
+    assert lines == [
+        " ".join(f"Waiting for {c} to be healthy (up to 40 s)…" for c in expected),
+        *(" ".join(f"Still waiting for {c} to be healthy ({s} s of up to 40 s)…" for c in expected)
+          for s in (16, 32)),
+    ]
 
 
 def test_the_line_drops_a_wait_that_has_ended(restarting, monkeypatch):
     monkeypatch.setenv("DB_WAIT_TIMEOUT", "40")
-    _overlapping_waits(monkeypatch)
+    _fake_sleep(monkeypatch)
     _says(restarting.exec, "authentik-postgres", STARTING, HEALTHY)
     _says(restarting.exec, "authentik-redis", STARTING, STARTING, HEALTHY)
     lines, result = _streamed(_restart(restarting, "authentik", STREAM))
     assert result["status"] == 200
-    assert "authentik-postgres" in lines[1] and "authentik-redis" in lines[1]
-    assert lines[2] == "Waiting for authentik-redis to be healthy (up to 40 s)…"
-    assert lines[3:] == ["What authentik depends on is healthy; recreating it…"]
+    assert lines == [
+        "Waiting for authentik-postgres to be healthy (up to 40 s)… "
+        "Waiting for authentik-redis to be healthy (up to 40 s)…",
+        "Still waiting for authentik-redis to be healthy (2 s of up to 40 s)…",
+        "What authentik depends on is healthy; recreating it…",
+    ]
 
 
 # ── Update stack ─────────────────────────────────────────────────────────────
@@ -181,7 +221,7 @@ def test_update_holds_back_the_consumers_of_a_redis_it_could_not_recreate(stack,
     assert _ups(stack.exec) == ["redis"]
     error = next(l for l in lines if l.startswith("ERROR: authentik: not applied"))
     assert f"because authentik-redis, {STALE}" in error
-    assert f"{_command('redis')} && {_command('authentik')}" in error
+    assert _commands("redis", *AUTH_USERS) in error
     assert error.endswith("then run the update again.")
     assert any(l.startswith("Skipped authentik-worker") for l in lines), lines
     assert "authentik: held back, authentik-redis not recreated with the password" in lines[-1]
@@ -221,8 +261,10 @@ def test_rollback_with_a_stale_redis_changes_nothing(stack, caplog):
     _redis_has(stack, OLD_PASSWORD)
     message = _refused(stack.client.post("/api/stack/rollback/authentik"))
     assert f"authentik was not rolled back, because authentik-redis, {STALE}" in message
-    assert "recreate authentik-redis first and only then roll back again" in message
-    assert f"in this order: redis; or on the host: {_command('redis')})" in message
+    assert ("recreate authentik-redis first, then authentik-worker, and only then "
+            "roll back again") in message
+    assert (f"in this order: redis, authentik-worker; or on the host: "
+            f"{_commands('redis', 'authentik-worker')})") in message
     assert _ups(stack.exec) == []
     assert not [c for c in stack.exec.calls if c[:2] == ["docker", "tag"]]
     _no_password(stack, caplog, message)
@@ -232,6 +274,7 @@ def test_rollback_with_a_stale_redis_changes_nothing(stack, caplog):
 
 def test_first_start_with_a_stale_redis_is_refused(never_created, caplog):
     never_created.env_file.write_text(ENV)
+    _says(never_created.exec, "authentik-worker", None)     # never created either
     _redis_has(never_created, OLD_PASSWORD)
     message = _refused(never_created.client.post("/api/services/authentik/start"))
     assert f"Cannot start authentik, because authentik-redis, {STALE}" in message
@@ -250,6 +293,6 @@ def test_start_of_an_existing_container_with_a_stale_redis_is_refused(never_crea
     never_created.env_file.write_text(ENV)
     _redis_has(never_created, OLD_PASSWORD)
     message = _refused(never_created.client.post("/api/services/authentik/start"))
-    assert "recreate authentik-redis first and only then authentik" in message
-    assert f"{_command('redis')} && {_command('authentik')}" in message
+    assert "recreate authentik-redis first and only then authentik and authentik-worker" in message
+    assert _commands("redis", *AUTH_USERS) in message
     assert not started
