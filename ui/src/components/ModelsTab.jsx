@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import {
   getVllmLocalModels, activateVllmModel, downloadVllmModel, getVllmDownloadStatus,
-  cancelVllmDownload,
+  cancelVllmDownload, deleteIncompleteDownload,
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
+import { usePoll } from '../hooks/usePoll';
 import { errorDetail } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
 import './ModelsTab.css';
@@ -43,6 +45,11 @@ const FORMAT_LABELS = {
   safetensors: 'safetensors',
 };
 
+// Labels of the slots that point at the model directory `name`.
+const slotsServing = (data, name) => Object.entries(data?.slots || {})
+  .filter(([, model]) => model === name)
+  .map(([slot]) => SLOT_LABELS[slot] || slot);
+
 const deriveLocalName = (repoId) => (repoId.includes('/') ? repoId.split('/').pop() : repoId);
 
 function formatDate(iso) {
@@ -69,48 +76,65 @@ function formatBytes(n) {
 function useVllmDownload(onDone) {
   const [dlStatus, setDlStatus] = useState({});
   const [dlError, setDlError]   = useState(null);
-  const pollRef = useRef(null);
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);  // two clicks in one tick both see the old state
+  const statusRef = useRef(null);     // the last status; null until the backend has answered
+  const writesRef = useRef(0);        // our own changes: an answer asked for before one is stale
   const onDoneRef = useRef(onDone);
   // Updated after render, not during it (#288 lint: react-hooks/refs).
   useEffect(() => { onDoneRef.current = onDone; });
+  const { confirm } = useDialogs();
 
-  useEffect(() => {
-    // Pick up a download started before this page was opened. A failed request
-    // (null) leaves the idle default in place.
-    getVllmDownloadStatus().then(s => s && setDlStatus(s));
-  }, []);
+  const show = (status) => {
+    statusRef.current = status;
+    setDlStatus(status);
+  };
 
-  const active = ACTIVE_DL.has(dlStatus?.status);
-  useEffect(() => {
-    if (active) {
-      pollRef.current = setInterval(async () => {
-        const s = await getVllmDownloadStatus();
-        // A failed poll (null) keeps the last status, so the download stays
-        // active and the effect keeps its interval: the next tick tries again.
-        if (!s) return;
-        setDlStatus(s);
-        if (s.status === 'done') {
-          clearInterval(pollRef.current);
-          onDoneRef.current?.();
-        } else if (!ACTIVE_DL.has(s.status)) {
-          // error or cancelled (a cancel may remove a directory it created)
-          clearInterval(pollRef.current);
-          onDoneRef.current?.();
-        }
-      }, 2000);
-    }
-    return () => clearInterval(pollRef.current);
-  }, [active]);
+  // Asks until the first answer (a download may have been started before this
+  // page was opened), then only while one is active.
+  usePoll(async ({ active }) => {
+    const before = statusRef.current;
+    if (before && !ACTIVE_DL.has(before.status)) return;
+    const writes = writesRef.current;
+    const s = await getVllmDownloadStatus();
+    // A failed poll (null) keeps the last status: the next one tries again.
+    if (!s || !active() || writes !== writesRef.current) return;
+    show(s);
+    // done, error or cancelled: the model lists have changed
+    if (before && !ACTIVE_DL.has(s.status)) onDoneRef.current?.();
+  }, 2000);
 
   const start = async (repoId, localName) => {
+    if (startingRef.current) return false;
+    startingRef.current = true;
+    setStarting(true);
     setDlError(null);
     try {
-      await downloadVllmModel(repoId, localName);
-      setDlStatus({ status: 'running', repo_id: repoId, local_name: localName });
+      // Ask before downloading into a finished model (#398). Without the list,
+      // or for a registered (linked) model, the backend refuses with its reason.
+      const local = await getVllmLocalModels().catch(() => null);
+      const existing = local?.models?.find(m => m.name === localName);
+      const overwrite = Boolean(existing && !existing.registered_from);
+      if (overwrite) {
+        const slots = slotsServing(local, localName);
+        const served = slots.length ? `, and ${slots.join(' and ')} serves it` : '';
+        if (!(await confirm({
+          title: `Replace ${localName}?`,
+          message: `${localName} is already in the vLLM model directory${served}. Downloading ${repoId} into it overwrites files of the same name. Until the download finishes, also after a cancel or failure partway, it cannot be loaded into a slot.`,
+          confirmLabel: 'Replace',
+          danger: true,
+        }))) return false;
+      }
+      await downloadVllmModel(repoId, localName, { overwrite });
+      writesRef.current += 1;
+      show({ status: 'running', repo_id: repoId, local_name: localName });
       return true;
     } catch (e) {
       setDlError(e.message);
       return false;
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
     }
   };
 
@@ -118,13 +142,19 @@ function useVllmDownload(onDone) {
     setDlError(null);
     try {
       await cancelVllmDownload();
-      setDlStatus(prev => ({ ...prev, status: 'cancelling' }));
+      // Not when the poll has already seen the end of it (#398).
+      if (statusRef.current?.status === 'running') {
+        writesRef.current += 1;
+        show({ ...statusRef.current, status: 'cancelling' });
+      }
     } catch (e) {
       setDlError(e.message);
     }
   };
 
-  return { dlStatus, dlError, start, cancel, running: active };
+  const running = ACTIVE_DL.has(dlStatus?.status);
+  // `busy`: no other download can be started.
+  return { dlStatus, dlError, start, cancel, running, starting, busy: running || starting };
 }
 
 function DownloadProgress({ s }) {
@@ -216,6 +246,8 @@ function VllmModelsSection({ refreshKey, dl }) {
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
   const [restartError, setRestartError] = useState(null);
   const restartingRef = useRef(false);  // two clicks in one tick both see the old state
+  const deletion = useInFlight();
+  const [deleteError, setDeleteError] = useState(null);
   const { confirm } = useDialogs();
   const repoId = useId();
   const nameId = useId();
@@ -298,6 +330,26 @@ function VllmModelsSection({ refreshKey, dl }) {
       setRestarting(null);
     }
   };
+
+  const handleDelete = (d) => deletion.run(d.name, async () => {
+    if (!(await confirm({
+      title: `Delete ${d.name}?`,
+      message: `The incomplete download${d.repo_id ? ` of ${d.repo_id}` : ''} (${d.size_gb} GB) is removed from the vLLM model directory. This cannot be undone.`,
+      confirmLabel: 'Delete',
+      danger: true,
+    }))) return;
+    setDeleteError(null);
+    try {
+      await deleteIncompleteDownload(d.name);
+    } catch (e) {
+      setDeleteError(`${d.name}: ${e.message}`);
+    }
+    await loadVllm();
+  });
+
+  // The download in progress has its own progress box, not a row here.
+  const incomplete = (vllmData?.incomplete_downloads || [])
+    .filter(d => !(dl.running && d.name === dl.dlStatus.local_name));
 
   const handleRepoChange = (val) => {
     setDlRepo(val);
@@ -401,6 +453,64 @@ function VllmModelsSection({ refreshKey, dl }) {
           )}
         </tbody>
       </table>
+
+      {deleteError && <div className="error-message" role="alert">Delete failed: {deleteError}</div>}
+      {incomplete.length > 0 && (
+        <>
+          <div className="vllm-subsection-label">Incomplete downloads</div>
+          <table className="models-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Size</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {incomplete.map((d) => {
+                const slots = slotsServing(vllmData, d.name);
+                return (
+                  <tr key={d.name}>
+                    <td className="model-name">
+                      {d.name}
+                      <div className="model-path">
+                        {d.repo_id ? `from ${d.repo_id}` : 'Repo unknown: delete it and download again'}
+                      </div>
+                      {slots.length > 0 && (
+                        <div className="model-path">
+                          {slots.join(' and ')} points at it: load another model there before deleting.
+                        </div>
+                      )}
+                    </td>
+                    <td>{d.size_gb} GB</td>
+                    <td>
+                      <div className="load-row">
+                        <Btn
+                          size="sm"
+                          disabled={!d.repo_id || dl.busy || deletion.isBusy(d.name)}
+                          onClick={() => dl.start(d.repo_id, d.name)}
+                          aria-label={`Resume ${d.name}`}
+                        >
+                          Resume
+                        </Btn>
+                        <Btn
+                          size="sm"
+                          variant="red"
+                          disabled={slots.length > 0 || deletion.isBusy(d.name)}
+                          onClick={() => handleDelete(d)}
+                          aria-label={`Delete ${d.name}`}
+                        >
+                          {deletion.isBusy(d.name) ? 'Deleting…' : 'Delete'}
+                        </Btn>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </>
+      )}
       </>
       )}
 
@@ -415,7 +525,7 @@ function VllmModelsSection({ refreshKey, dl }) {
             placeholder="e.g. Qwen/Qwen2.5-32B-Instruct"
             value={dlRepo}
             onChange={e => handleRepoChange(e.target.value)}
-            disabled={dl.running}
+            disabled={dl.busy}
           />
         </div>
         <div className="dl-field">
@@ -426,15 +536,15 @@ function VllmModelsSection({ refreshKey, dl }) {
             placeholder="e.g. qwen2.5-32b"
             value={dlName}
             onChange={e => setDlName(e.target.value)}
-            disabled={dl.running}
+            disabled={dl.busy}
           />
         </div>
         <Btn
           size="sm"
-          disabled={!dlRepo.trim() || !dlName.trim() || dl.running}
+          disabled={!dlRepo.trim() || !dlName.trim() || dl.busy}
           onClick={() => dl.start(dlRepo.trim(), dlName.trim())}
         >
-          {dl.running ? 'Downloading…' : 'Download'}
+          {dl.running ? 'Downloading…' : dl.starting ? 'Starting…' : 'Download'}
         </Btn>
       </div>
 
@@ -680,7 +790,7 @@ function HfBrowseSection({ dl }) {
                 ) : (
                   <Btn
                     size="sm"
-                    disabled={dl.running}
+                    disabled={dl.busy}
                     onClick={() => handleDownload(r)}
                     title={`Download into /data/models/vllm/${r.suggested_name}`}
                   >

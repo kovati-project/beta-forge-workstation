@@ -58,7 +58,11 @@ services:
       - ../configs/grafana/provisioning:/etc/grafana/provisioning
     environment:
       - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
+      # Grafana ignores an empty GF_* override and falls back to admin/admin on its
+      # LAN port (#404). Not `${VAR:?}` (that breaks `compose config` for the whole
+      # file); the entrypoint below refuses to start without it. init-secrets.sh
+      # generates it. Grafana applies it only when it creates the admin (first start).
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:-}
       # Served behind Caddy at https://ai.local/grafana/ (Caddy does NOT strip the
       # prefix: Grafana serves from the sub path itself). Direct :3001 redirects there.
       # docs/runbooks/caddy-subpaths.md
@@ -68,6 +72,16 @@ services:
       # No GF_INSTALL_PLUGINS (#290): the piechart and worldmap plugins it installed
       # are deprecated Angular plugins that Grafana 12+ no longer loads, and no
       # provisioned dashboard uses them (the built-in pie chart and geomap replace them).
+    # Then the image's own entrypoint (/run.sh; the image has no CMD).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then
+          echo "grafana: GF_ADMIN_PASSWORD is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh)" >&2
+          exit 1
+        fi
+        exec /run.sh
     depends_on:
       prometheus:
         condition: service_healthy
