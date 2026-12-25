@@ -122,15 +122,15 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env=secrets_api.compose_env(_active_profile_env() if subcommand == "up" else None),
+        start_new_session=True,
     )
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)
+    except asyncio.CancelledError:
+        await secrets_api.stop_process(proc)    # before the claim on it is released
+        raise
     except asyncio.TimeoutError:
-        proc.kill()
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except asyncio.TimeoutError:
-            pass
+        await secrets_api.stop_process(proc)
         logger.error("compose %s %s timed out after %ss", subcommand, compose_file, COMPOSE_TIMEOUT_S)
         return 124, f"timed out after {COMPOSE_TIMEOUT_S}s"
     output = stdout.decode(errors="replace") if stdout else ""
