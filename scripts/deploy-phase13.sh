@@ -60,6 +60,8 @@ for _dir in /data/authentik/media /data/authentik/custom-templates; do
     _entry="$(sudo find -H "$_dir" -mindepth 1 -maxdepth 1 -print -quit)"
     if [ -z "$_entry" ]; then
         sudo chown 1000:1000 "$_dir"
+    elif [ "$(sudo stat -L -c %u "$_dir")" != 1000 ]; then
+        warn "$_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
     fi
 done
 echo "✓ Authentik directories created"

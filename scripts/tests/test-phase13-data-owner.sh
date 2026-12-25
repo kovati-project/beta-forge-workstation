@@ -39,12 +39,14 @@ cp "$ROOT/docker/compose.auth.yml" "$REPO/docker/"
 printf 'AUTHENTIK_PG_PASSWORD=a\nAUTHENTIK_REDIS_PASSWORD=b\nAUTHENTIK_SECRET_KEY=c\n' > "$REPO/docker/.env"
 
 printf '#!/usr/bin/env bash\n[[ "$1" == compose ]] && exit 1\nexit 0\n' > "$STUB/docker"
-# sudo: logs everything; runs mkdir, chmod and find (all inside $WORK)
+# sudo: logs everything; runs mkdir, chmod and find (all inside $WORK). `stat`
+# answers STUB_OWNER, so the result does not depend on who runs the test.
 cat > "$STUB/sudo" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "sudo $*" >> "$LOG"
 case "$1" in
     mkdir|chmod|find) exec "$@" ;;
+    stat) echo "${STUB_OWNER:-0}" ;;
 esac
 exit 0
 STUBEOF
@@ -52,13 +54,15 @@ for s in caddy sleep; do printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/$s"; do
 chmod +x "$STUB"/*
 export LOG
 
-run() { # sets OUT
+run() { # run [VAR=value ...]: sets OUT
     : > "$LOG"
-    OUT=$(env PATH="$STUB:$PATH" DB_WAIT_TIMEOUT=1 timeout 60 \
+    OUT=$(env PATH="$STUB:$PATH" DB_WAIT_TIMEOUT=1 "$@" timeout 60 \
           bash "$REPO/scripts/deploy-phase13.sh" 2>&1 </dev/null)
 }
 chowns() { grep '^sudo chown' "$LOG" | sed "s#$DATA#DATA#" | sort | tr '\n' ';'; }
 chowned() { [[ "$(chowns)" == "$1" ]]; }
+warns() { grep -qF "WARNING: $DATA/$1 has files and is not owned by uid 1000" <<<"$OUT"; }
+no_warning() { ! grep -qF 'is not owned by uid 1000' <<<"$OUT"; }
 MEDIA='sudo chown 1000:1000 DATA/media;'
 TEMPLATES='sudo chown 1000:1000 DATA/custom-templates;'
 
@@ -76,9 +80,15 @@ mkdir "$DATA/media/public"
 : > "$DATA/postgres/PG_VERSION"
 run
 check "keeps its owner"                          chowned "$TEMPLATES"
+check "and is warned about, owned by root"       warns media
+check "with the runbook entry named"             grep -qF 'Authentik cannot save uploads or read custom templates' <<<"$OUT"
+check "which the runbook has"                    grep -qF '**Authentik cannot save uploads or read custom templates:**' "$ROOT/docs/troubleshooting-runbook.md"
 : > "$DATA/custom-templates/.hidden"
 run
 check "a hidden file counts"                     chowned ""
+check "custom-templates is warned about too"     warns custom-templates
+run STUB_OWNER=1000
+check "owned by uid 1000: no warning"            no_warning
 
 echo "a symlinked directory"
 rm -rf "${DATA:?}/media"
