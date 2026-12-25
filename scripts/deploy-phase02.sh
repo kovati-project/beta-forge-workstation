@@ -348,24 +348,35 @@ ok "NVLink validation script at /opt/scripts/validate-nvlink.py"
 # ── Step 8: Storage layout ─────────────────────────────────────────────────────
 step "Step 8/8 — Storage layout"
 
+# Never chown -R here: a re-run on a deployed host would take the service data
+# under /data (PostgreSQL, Authentik, MinIO, Qdrant, ...) away from its
+# container user. Only /data itself and the directories this run creates change
+# owner; an existing directory below /data is left as it is.
+sudo mkdir -p /data
+sudo chown "$USER:$USER" /data
+# Parents come before their children, so each new one gets its owner too.
 for dir in \
-\
+  /data/models \
   /data/models/vllm \
+  /data/models/comfyui \
   /data/models/comfyui/checkpoints \
   /data/models/comfyui/loras \
   /data/models/comfyui/vae \
   /data/models/comfyui/upscale_models \
   /data/checkpoints \
   /data/datasets \
+  /data/outputs \
   /data/outputs/comfyui \
   /data/outputs/upscaled \
   /data/backups \
   /data/config \
   /data/n8n-files \
   /data/openhands; do
-  sudo mkdir -p "$dir"
+  if ! sudo test -d "$dir"; then
+    sudo mkdir -p "$dir"
+    sudo chown "$USER:$USER" "$dir"
+  fi
 done
-sudo chown -R "$USER:$USER" /data
 ok "Storage layout created under /data"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
