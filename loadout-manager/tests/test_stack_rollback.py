@@ -686,13 +686,14 @@ def test_a_database_is_never_rolled_back_even_with_an_old_record(stack, containe
 
 
 def test_update_sh_keeps_the_same_database_list(stack):
-    text = (DOCKER.parent / "scripts" / "update.sh").read_text()
+    # update.sh and start-all.sh both take the list from scripts/lib/databases.sh
+    text = (DOCKER.parent / "scripts" / "lib" / "databases.sh").read_text()
     listed = re.search(r'^DB_SERVICES="([^"]*)"', text, re.M).group(1).replace("\\\n", " ").split()
     assert set(listed) == {f"{f}:{s}" for f, s in stack.stack.REPORT_ONLY.values()}
 
 
 def test_update_sh_knows_every_container_name_that_differs_from_its_service(stack):
-    text = (DOCKER.parent / "scripts" / "update.sh").read_text()
+    text = (DOCKER.parent / "scripts" / "lib" / "databases.sh").read_text()
     for path in DOCKER.glob("compose.*.yml"):
         for svc, spec in yaml.safe_load(path.read_text())["services"].items():
             name = spec.get("container_name", svc)
