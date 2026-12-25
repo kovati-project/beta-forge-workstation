@@ -8,6 +8,7 @@ that a live docker does with them what the hint says. All values are made up.
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,16 @@ WHAT = "recreate authentik-redis first and only then authentik and authentik-wor
 HOW = "on the host, in this order (a stopped service stays stopped)"
 
 
+def _start_redis(refused="this is refused again"):
+    return (f"; after that, start authentik-redis: until it runs, its consumers cannot work "
+            f"and {refused}")
+
+
+def _redis_needed(refused="this is refused again"):
+    return (f"; authentik-redis has to be running: while it is stopped, its consumers cannot "
+            f"work and {refused}")
+
+
 @pytest.mark.parametrize("status", ["running", "restarting"])
 def test_what_runs_is_applied_in_one_command_line(restarting, caplog, status):
     _fake_host(restarting, redis=status, authentik=status, authentik_worker=status)
@@ -96,7 +107,7 @@ def test_what_is_stopped_is_not_started(restarting, caplog, status):
     _fake_host(restarting, redis=status, authentik_worker=status)
     assert _hint(_refused(restarting, caplog)) == (
         f"{WHAT} {HOW}: `{_no_start('redis')} && {_up('authentik')} && "
-        f"{_no_start('authentik-worker')}`")
+        f"{_no_start('authentik-worker')}`{_start_redis()}")
 
 
 def test_what_has_no_container_is_not_created(restarting, caplog):
@@ -112,8 +123,17 @@ def test_a_paused_container_is_left_to_the_operator(restarting, caplog):
     _fake_host(restarting, authentik_worker="paused")
     assert _hint(_refused(restarting, caplog)) == (
         f"{WHAT} {HOW}: `{_up('redis')}`, then `{_up('authentik')}`, then (authentik-worker "
-        f"is paused: run `{_up('authentik-worker')}` to have it running again, or "
-        f"`{_no_start('authentik-worker')}` to leave it stopped)")
+        f"is paused: run `{_up('authentik-worker')}` to have it running again, which helps only "
+        f"if compose recreates the container, or `{_no_start('authentik-worker')}` to leave it "
+        f"stopped)")
+
+
+def test_a_paused_redis_is_said_to_be_needed(restarting, caplog):
+    """Leaving it stopped, one of the choices, keeps everything held back."""
+    _fake_host(restarting, redis="paused")
+    hint = _hint(_refused(restarting, caplog))
+    assert "(authentik-redis is paused: run `" in hint
+    assert hint.endswith(f"`{_up('authentik-worker')}`{_redis_needed()}")
 
 
 @pytest.mark.parametrize("answer", [
@@ -127,7 +147,8 @@ def test_what_cannot_be_checked_gets_both_commands(restarting, caplog, answer):
     assert _hint(_refused(restarting, caplog)) == (
         f"{WHAT} {HOW}: (authentik-redis could not be checked: run `{_up('redis')}` for it if "
         f"it is running, `{_no_start('redis')}` if it is stopped, neither if it has no "
-        f"container), then `{_up('authentik')}`, then `{_no_start('authentik-worker')}`")
+        f"container), then `{_up('authentik')}`, then `{_no_start('authentik-worker')}`"
+        f"{_redis_needed()}")
 
 
 def test_nothing_is_named_when_there_is_no_container_at_all(restarting, caplog):
@@ -162,6 +183,41 @@ def test_a_container_being_brought_up_is_to_be_looked_at_first(
     assert f"`{_no_start('authentik-worker')}` if it is stopped" in hint
 
 
+REPLACING = ["a stack update", "a rollback", "a recreate after a settings change"]
+
+
+@pytest.mark.parametrize("action", REPLACING)
+@pytest.mark.parametrize("status", ["exited", "created", None])
+def test_a_container_another_action_is_replacing_is_not_taken_for_stopped(
+        restarting, caplog, monkeypatch, action, status):
+    """Between compose's stop, remove and create it looks stopped or gone:
+    `up --no-start --force-recreate` would stop what that action then brought up,
+    and leaving it out would keep its old password."""
+    _fake_host(restarting, authentik_worker=status)
+    _busy(monkeypatch, action, "authentik-worker")
+    assert _hint(_refused(restarting, caplog)).endswith(
+        f"then (authentik-worker had {action} in progress: run `{_up('authentik-worker')}` for it "
+        f"if it is running, `{_no_start('authentik-worker')}` if it is stopped, neither if it has "
+        f"no container)")
+
+
+@pytest.mark.parametrize("action", REPLACING)
+def test_a_container_that_runs_is_applied_whatever_is_in_progress(
+        restarting, caplog, monkeypatch, action):
+    _fake_host(restarting)
+    _busy(monkeypatch, action, "authentik-worker")
+    assert _hint(_refused(restarting, caplog)).endswith(f"&& {_up('authentik-worker')}`")
+
+
+def test_every_name_a_container_is_claimed_under_is_known(lm):
+    """A new action has to be sorted into what db_gate takes it to do."""
+    from api import db_gate
+    api_dir = Path(db_gate.__file__).parent
+    claim = re.compile(r'(?:service_locks\.(?:claim|claim_when_free|held|run)|_claim)\(\s*"([^"]+)"')
+    names = {n for p in api_dir.glob("*.py") for n in claim.findall(p.read_text(encoding="utf-8"))}
+    assert names == {"a stop", *db_gate._UNSETTLED}
+
+
 def test_the_action_that_is_held_back_does_not_count_as_in_progress(restarting, caplog):
     """The restart holds authentik while the hint is made; it is not going ahead."""
     _fake_host(restarting, authentik="exited")
@@ -171,14 +227,21 @@ def test_the_action_that_is_held_back_does_not_count_as_in_progress(restarting, 
 
 # ── the other paths that give the hint ──────────────────────────────────────
 
-def test_update_stack(stack):
+@pytest.mark.parametrize("worker", [None, "exited"])
+def test_update_stack(stack, worker):
+    """The update holds the worker too, with the claim of the service: that is not
+    another action in progress on it."""
     stack.env_file.write_text(ENV)
     _running(stack, "authentik")
-    _fake_host(stack, redis="exited", authentik_worker=None)
+    _fake_host(stack, redis="exited", authentik_worker=worker)
     error = next(l for l in _update(stack) if l.startswith("ERROR: authentik: not applied"))
+    named = "authentik" if worker is None else "authentik and authentik-worker"
+    commands = f"{_no_start('redis')} && {_up('authentik')}"
+    if worker:
+        commands += f" && {_no_start('authentik-worker')}"
     assert error.endswith(
-        f"Once that is fixed, recreate authentik-redis first and only then authentik {HOW}: "
-        f"`{_no_start('redis')} && {_up('authentik')}`; then run the update again.")
+        f"Once that is fixed, recreate authentik-redis first and only then {named} {HOW}: "
+        f"`{commands}`{_start_redis()}; then run the update again.")
     assert _ups(stack.exec) == []
 
 
@@ -189,8 +252,8 @@ def test_tools_start_without_a_container_says_the_stopped_redis_is_needed(never_
     assert r.status_code == 409, r.text
     assert _hint(r.json()["detail"]["message"]) == (
         "recreate authentik-redis first, then authentik-worker, and only then start authentik; "
-        "on the host, in this order (a stopped service stays stopped; start authentik-redis "
-        f"before you start authentik): `{_no_start('redis')} && {_no_start('authentik-worker')}`")
+        f"{HOW}: `{_no_start('redis')} && {_no_start('authentik-worker')}`"
+        f"{_start_redis('you cannot start authentik')}")
     assert _ups(never_created.exec) == []
 
 
@@ -223,6 +286,19 @@ def test_rotation_hint_without_a_redis_goes_by_the_state(rotating, status, comma
         f"`{command}`")
 
 
+def test_rotation_says_to_start_the_stopped_redis(rotating):
+    rotating.env_file.write_text(ENV)
+    _fake_host(rotating, redis="exited")
+    r = rotating.client.post("/api/secrets/AUTHENTIK_PG_PASSWORD/rotate")
+    assert r.status_code == 200, r.text
+    by = {s["service"]: s for s in r.json()["services"]}
+    for name in ("authentik", "authentik-worker"):
+        assert by[name]["status"] == "held back"
+        assert by[name]["detail"].endswith(
+            f"`{_no_start('redis')} && {_up('authentik')} && {_up('authentik-worker')}`"
+            f"{_start_redis()}")
+
+
 def test_rollback(stack):
     from api import stack as stack_mod
     from test_stack_rollback import OLD, _key, _labels, _record, _runs
@@ -237,6 +313,6 @@ def test_rollback(stack):
     assert r.status_code == 409, r.text
     assert _hint(r.json()["detail"]["message"]) == (
         "recreate authentik-redis first and only then roll back again; on the host (a stopped "
-        "service stays stopped; start authentik-redis before you roll back again): "
-        f"`{_no_start('redis')}`")
+        f"service stays stopped): `{_no_start('redis')}`"
+        f"{_start_redis('you cannot roll back again')}")
     assert _ups(stack.exec) == []
