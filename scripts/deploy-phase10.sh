@@ -58,6 +58,8 @@ echo ""
 # Adds it to docker/.env on a host that predates it; a no-op otherwise.
 bash "$REPO_ROOT/scripts/init-secrets.sh" --ensure-webhook-token \
     || echo "WARNING: ALERTMANAGER_WEBHOOK_TOKEN not set; the alert webhook stays unauthenticated"
+# a write of docker/.env that did not finish: apply nothing from a cut-short file
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Start services
 echo "Starting monitoring stack..."

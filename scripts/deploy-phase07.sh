@@ -41,6 +41,8 @@ echo "[3/4] Verifying docker compose file..."
 # (Label Studio is not affected).
 JUPYTER_TOKEN_OK=1
 ensure_jupyter_token || JUPYTER_TOKEN_OK=0
+# a write of docker/.env that did not finish: apply nothing from a cut-short file
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 jupyter_token_usable || JUPYTER_TOKEN_OK=0
 if [[ ! -f "$REPO_ROOT/docker/compose.training.yml" ]]; then
     echo "  ✗ docker/compose.training.yml not found"

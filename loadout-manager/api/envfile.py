@@ -7,6 +7,7 @@ The values are compose's (read_env), except where the API has to agree with the
 host scripts rather than compose (shell_value).
 """
 
+import glob
 import os
 import re
 from pathlib import Path
@@ -66,6 +67,32 @@ _REFERENCE_QUOTED = re.compile(r"\\.|\$\$|(\$)(?=[A-Za-z_{])", re.S)
 _REFERENCE_PLAIN = re.compile(r"\$\$|(\$)(?=[A-Za-z_{])")
 # a `${` compose can read: a name, then `}` or an operator with a `}` further on
 _BRACED = re.compile(r"\$\{[A-Za-z_]\w*(?:\}|:?[-?+](?=[^\n]*\}))", re.ASCII)
+
+
+def _single_quotable(value: str) -> bool:
+    """Whether ``'value'`` is read as ``value``: no `'` in it, and no odd number of
+    backslashes at its end, which would escape the closing quote."""
+    return "'" not in value and (len(value) - len(value.rstrip("\\"))) % 2 == 0
+
+
+def literal(value: str) -> str:
+    """What to write after ``KEY=`` so that compose takes ``value`` as it is: a
+    ``$`` in it is no variable and `` #`` starts no comment. A value with neither is
+    returned unchanged, and so is one already in single quotes: compose drops
+    quotes and blanks around those, as it always has.
+
+    Single quotes where they can be used, since env-file.sh reads that too. Else
+    double quotes with escapes, which compose and read_env() resolve and the host
+    scripts do not."""
+    if "$" not in value and " #" not in value:
+        return value
+    value = value.strip(" \t")
+    if len(value) > 1 and value[0] == value[-1] == "'" and _single_quotable(value[1:-1]):
+        return value
+    if _single_quotable(value):
+        return f"'{value}'"
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'"{escaped}"'
 
 
 def _key_pattern(key: str) -> "re.Pattern[str]":
@@ -383,6 +410,35 @@ class EnvValueError(EnvFileError):
     """The same, because of the new value rather than the file."""
 
 
+class EnvPendingError(EnvFileError):
+    """The same, because a write by a host script did not finish. The message
+    names files only, so it may go into a response."""
+
+
+def _refuse_pending(path: Path) -> None:
+    """EnvPendingError while a ``path.bak-write-*`` differs from ``path``
+    (env_file_pending in env-file.sh, which keeps such a copy when writing
+    docker/.env failed): the file may be cut short, and what is written now
+    would be lost when the copy is restored. Read-only: in the container the
+    copies are under the read-only /compose mount."""
+    pending = []
+    for copy in sorted(path.parent.glob(glob.escape(path.name) + ".bak-write-*")):
+        if not copy.is_file():
+            continue
+        try:
+            if path.is_file() and copy.read_bytes() == path.read_bytes():
+                continue        # finished: left over, or restored by hand
+        except OSError:
+            if not copy.exists():
+                continue        # the write finished while we looked
+        pending.append(f"docker/{copy.name}")
+    if pending:
+        raise EnvPendingError(
+            f"A write of docker/.env did not finish, so it may be cut short; nothing was "
+            f"written. Resolve it on the host first (bash scripts/healthcheck.sh says how). "
+            f"Copies kept: {', '.join(pending)}")
+
+
 def _updated(content: str, values: Dict[str, str]) -> str:
     """``content`` with ``values`` set, for set_env_values."""
     bom = _BOM if content.startswith(_BOM) else ""
@@ -457,6 +513,7 @@ def check_env_values(path: Path, keys: Iterable[str]) -> None:
     old values back: raise EnvFileError if set_env_values would refuse to set
     ``keys``, or if the file assigns one in a way read_env() does not return
     in full. Writes nothing."""
+    _refuse_pending(path)
     keys = list(keys)
     content = read_text(path) if path.exists() else ""
     _updated(content, {key: "x" for key in keys})
@@ -477,12 +534,14 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
     written on several lines is replaced on each of them: compose takes the last
     one, so changing only the first would change nothing (#408). A value over
     several lines is replaced as a whole. Raises EnvFileError, having written
-    nothing, where rewriting would damage the file or have no effect.
+    nothing, where rewriting would damage the file or have no effect, and while
+    a write by a host script is unfinished (EnvPendingError).
 
     Writes in place rather than via temp-file + rename: in the container
     docker/.env is a single-file bind mount, and a rename would replace the
     inode and detach it from the host file.
     """
+    _refuse_pending(path)
     existed = path.exists()
     original = read_text(path) if existed else ""
     content = _updated(original, values)

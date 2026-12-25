@@ -6,6 +6,8 @@
 # It now waits (DEPLOY_UI_SWITCH_WAIT seconds) for GET /status to stop reporting
 # `switching`, then refuses.
 #
+# It builds and starts nothing while a write of docker/.env is unfinished (#561).
+#
 # Runs a copy of the real deploy-ui.sh (with --docker-only: no npm) in a temp
 # repo against stub `docker`, `curl` and `sleep` on PATH. Nothing touches a
 # Docker daemon or the loadout-manager.
@@ -119,6 +121,15 @@ check "no switch: the manager is restarted"                     restarted
 run STUB_STATUS_FAIL=1
 check "manager unreachable: exits 0"                            rc_is 0
 check "manager unreachable: the manager is restarted"           restarted
+
+echo "an unfinished write of docker/.env (#561)"
+printf 'A=fake' > "$REPO/docker/.env"
+printf 'A=fake-a\nB=fake-b\n' > "$REPO/docker/.env.bak-write-abc123"
+run
+check "unfinished write: exits non-zero"                        rc_nonzero
+check "unfinished write: nothing built, stopped or started"     bash -c '! grep -Eq "^docker (compose|network)" "$STUB_LOG"'
+check "unfinished write: says how to restore"                   out_has 'docker/\.env && rm '
+rm -f "$REPO"/docker/.env*
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

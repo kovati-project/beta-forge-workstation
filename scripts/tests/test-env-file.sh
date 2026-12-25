@@ -620,6 +620,7 @@ cat > "$TMP/badsed/sed" <<'FAKE'
 #!/usr/bin/env bash
 [[ "$SED_BREAKS" != fail ]] || exit 1
 [[ "$SED_BREAKS" != value-fail || "$*" != *'/=/p'* ]] || exit 1
+[[ "$SED_BREAKS" != accept-fail || "$*" != *MCP_ACCEPT_LEGACY_TOKEN* ]] || exit 1
 [[ "$*" == *'s|('* ]] || exec "$REAL_SED" "$@"
 case "$SED_BREAKS" in
     rewrite-fail)    exit 1 ;;
@@ -797,8 +798,12 @@ for row in "${writes[@]}"; do
             "$(stat -c %a "$copy") $(grep -q '^PAD=x' "$copy" && echo yes) $(grep -Ec "^$k=[0-9a-f]+\$" "$copy")"
         is "...its path is printed, no contents" "yes 0" \
             "$(grep -qF "$copy" <<<"$out" && echo yes) $(grep -cF -e "$pad" -e "$(sed -n "s/^$k=\(..*\)/\1/p" "$copy")" <<<"$out")"
-        eval "$(grep -E '^ +cat .* && rm ' <<<"$out")"
+        restore=$(grep -E '^ +test -s .* && rm ' <<<"$out")
+        eval "$restore"
         is "...the printed command restores it" "1 0" "$(grep -Ec "^$k=[0-9a-f]+\$" "$E") $(leftovers)"
+        cp "$E" "$TMP/restored"
+        eval "$restore" 2>/dev/null
+        is "...run a second time it leaves docker/.env alone" "yes" "$(cmp -s "$TMP/restored" "$E" && echo yes)"
         rm -f "$E".bak-*
     done
 done
@@ -839,6 +844,214 @@ rm -f "$E".bak-*
 printf 'A=1\nN8N_ENCRYPTION_KEY=fake-key\n' > "$E"
 retire > /dev/null
 is "n8n key: only the backup is left" "A=1 1" "$(cat "$E") $(leftovers)"
+rm -f "$E".bak-*
+
+# A write that did not finish leaves docker/.env.bak-write-*: until that is resolved nothing
+# is added to docker/.env or applied from it, also by a later process (follow-up to #555).
+echo "an unfinished write"
+rm -f "$E".bak-*
+sed 's#/dev/tty#/nonexistent/tty#g' "$R/scripts/init-secrets.sh" > "$R/scripts/init-secrets-notty.sh"
+full_run() { printf 'y\n\n\n' | WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets-notty.sh"; }
+stale=$E.bak-write-abc123
+complete="${dbpw}MCP_AUTH_TOKEN=fake-mcp\nHUGGINGFACE_TOKEN=fake-hf\nZ=fake-z\n"
+cut_short() { # docker/.env cut inside its second line, the complete content beside it
+    # shellcheck disable=SC2059
+    printf "$complete" > "$stale"; chmod 600 "$stale"
+    head -c 50 "$stale" > "$E"
+    cp "$E" "$TMP/before"; cp "$stale" "$TMP/kept"
+}
+refused() { # <description> <status>: $TMP/out is what the run said
+    is "$1: rc=1, file and copy as they were" "1 yes yes 1" \
+        "$2 $(unchanged) $(cmp -s "$TMP/kept" "$stale" && echo yes) $(leftovers)"
+    is "$1: names the copy, how to restore it and how to drop it" "1 1 1" \
+        "$(grep -c "is kept in $stale " "$TMP/out") $(grep -Fxc "      test -s $stale && cat $stale > $E && rm $stale" "$TMP/out") $(grep -Fxc "      rm $stale" "$TMP/out")"
+    is "$1: prints no value, reports nothing written" "0 0" \
+        "$(grep -c -e fake -e '[0-9a-f]\{32\}' "$TMP/out") $(grep -c 'generated and written' "$TMP/out")"
+}
+for row in "${writes[@]}"; do
+    flag=${row%%:*}
+    cut_short
+    rm -f "$R/configs/postgres/init.sql"
+    rc=0; init "$flag" > "$TMP/out" 2>&1 || rc=$?
+    refused "$flag over a cut-short file" "$rc"
+done
+is "--render-postgres-init: no init.sql from a cut-short file" "no" "$([[ -e "$R/configs/postgres/init.sql" ]] && echo yes || echo no)"
+cut_short
+rc=0; full_run > "$TMP/out" 2>&1 || rc=$?
+refused "full run over a cut-short file" "$rc"
+cut_short
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_write "$2" NEW' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
+refused "env_file_write over a cut-short file" "$rc"
+cut_short
+printf 'N8N_ENCRYPTION_KEY=fake-key\n' >> "$E"; cp "$E" "$TMP/before"
+rc=0; retire > "$TMP/out" || rc=$?
+refused "n8n key over a cut-short file" "$rc"
+cut_short
+rc=0; retire > "$TMP/out" || rc=$?
+refused "n8n key, its line lost with the cut" "$rc"
+
+for row in mcp-token.sh:ensure_mcp_token jupyter-token.sh:ensure_jupyter_token \
+           langfuse-salt.sh:ensure_langfuse_salt webui-admin.sh:ensure_webui_admin; do
+    IFS=: read -r lib fn <<<"$row"
+    cut_short
+    rc=0; env REPO_ROOT="$R" bash -c 'source "$1/$2"; "$3"' _ "$LIB" "$lib" "$fn" > "$TMP/out" 2>&1 || rc=$?
+    refused "$fn" "$rc"
+    is "$fn: gives no other cause or remedy" "0" "$(grep -Ec 'openssl|not writable|--ensure-' "$TMP/out")"
+done
+
+cut_short
+init --ensure-jupyter-token > "$TMP/out" 2>&1
+eval "$(grep -E '^ +test -s .* && rm ' "$TMP/out")"
+is "the printed command completes the write" "yes 0" "$(cmp -s "$TMP/kept" "$E" && echo yes) $(leftovers)"
+ensure --ensure-jupyter-token
+is "...and the next run goes on" "1" "$(grep -Ec '^JUPYTER_TOKEN=[0-9a-f]{32}$' "$E")"
+
+# the file is gone: the printed command must not create it readable by others
+printf 'A=fake-a\n' > "$stale"; rm -f "$E"
+rc=0; full_run > "$TMP/out" 2>&1 || rc=$?
+is "no docker/.env but a copy: the full run refuses" "1 no" "$rc $([[ -e "$E" ]] && echo yes || echo no)"
+( umask 022; eval "$(grep -E '^ +\(umask 077; test -s .* && rm ' "$TMP/out")" )
+is "...its command restores it mode 600" "600 A=fake-a 0" "$(stat -c %a "$E" 2>/dev/null) $(cat "$E" 2>/dev/null) $(leftovers)"
+
+# left by a run stopped after the copy: nothing to restore, so it does not block
+printf 'A=fake-a\n' > "$E"; cp "$E" "$stale"
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "a copy equal to docker/.env: removed, the run goes on" "0 1 0" \
+    "$rc $(grep -c '^JUPYTER_TOKEN=' "$E") $(leftovers)"
+
+# killed while writing the new content (SIGXFSZ, not caught): nothing to restore either
+printf 'PAD=%s\n' "$pad" > "$E"; cp "$E" "$TMP/before"
+# (the braces: bash reports the signal on the stderr of the shell that waits)
+{ ( ulimit -c 0; ulimit -f 1; exec bash "$R/scripts/init-secrets.sh" --ensure-jupyter-token ) > "$TMP/out" 2>&1; } 2>/dev/null
+is "killed mid-write: file unchanged, no partial copy under the restore name" "yes 0" \
+    "$(unchanged) $(compgen -G "$E.bak-write-*" | wc -l)"
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "...and the next run is not blocked" "0 1" "$rc $(grep -c '^JUPYTER_TOKEN=' "$E")"
+rm -f "$E".bak-*
+
+# The full run writes the same checked way
+old='A=fake-a\nHUGGINGFACE_TOKEN=fake-hf\n'
+# shellcheck disable=SC2059
+printf "$old" > "$E"; cp "$E" "$TMP/before"
+rc=0; (trap '' XFSZ; ulimit -f 1; full_run) > "$TMP/out" 2>&1 || rc=$?
+is "full run, full disk: rc=1, file unchanged" "1 yes" "$rc $(unchanged)"
+is "...only the backup beside it" "0 1" "$(compgen -G "$E.bak-write-*" | wc -l) $(leftovers)"
+rm -f "$E".bak-* "$E"
+rc=0; (trap '' XFSZ; ulimit -f 1; full_run) > "$TMP/out" 2>&1 || rc=$?
+is "full run, first install, full disk: rc=1, no docker/.env left" "1 no 0" \
+    "$rc $([[ -e "$E" ]] && echo yes || echo no) $(leftovers)"
+# shellcheck disable=SC2059
+printf "$old" > "$E"
+rc=0; printf 'y\n\n\n' | env PATH="$TMP/badcopy:$PATH" REAL_CAT="$REAL_CAT" WORKSTATION_HOST=fake.lan \
+    bash "$R/scripts/init-secrets-notty.sh" > "$TMP/out" 2>&1 || rc=$?
+copy=$(compgen -G "$E.bak-write-*")
+is "full run, failed copy: rc=1, one complete copy, mode 600" "1 600 1 1" \
+    "$rc $(stat -c %a "$copy") $(grep -c '^HUGGINGFACE_TOKEN=fake-hf$' "$copy") $(grep -c '^WORKSTATION_HOST=fake.lan$' "$copy")"
+is "...no value is printed" "0" "$(grep -c -e fake-hf -e '[0-9a-f]\{32\}' "$TMP/out")"
+eval "$(grep -E '^ +test -s .* && rm ' "$TMP/out")"
+is "...the printed command completes it" "1 0" \
+    "$(grep -Ec '^WEBUI_SECRET_KEY=[0-9a-f]{64}$' "$E") $(compgen -G "$E.bak-write-*" | wc -l)"
+rm -f "$E".bak-* "$E"
+rc=0; full_run > "$TMP/out" 2>&1 || rc=$?
+is "full run, first install: written mode 600, no copy left" "0 600 1 0" \
+    "$rc $(stat -c %a "$E") $(grep -Ec '^WEBUI_SECRET_KEY=[0-9a-f]{64}$' "$E") $(leftovers)"
+rm -f "$E".bak-* "$R/configs/postgres/init.sql"
+
+# MCP_ACCEPT_LEGACY_TOKEN that cannot be read is not the same as unset
+printf 'MCP_AUTH_TOKEN=fake-mcp\nMCP_ACCEPT_LEGACY_TOKEN=0\n' > "$E"
+out=$(badsed accept-fail bash "$R/scripts/init-secrets.sh" --ensure-mcp-token)
+is "unreadable MCP_ACCEPT_LEGACY_TOKEN: said so, not taken for unset" "rc=0 1 0" \
+    "$(tail -n 1 <<<"$out") $(grep -c 'Could not read MCP_ACCEPT_LEGACY_TOKEN' <<<"$out") $(grep -c 'existing clients keep working' <<<"$out")"
+
+# n8n-key.sh: no file can be made next to docker/.env (directory not writable)
+mkdir -p "$TMP/badmktemp"
+printf '#!/bin/sh\necho "mktemp: failed to create file" >&2\nexit 1\n' > "$TMP/badmktemp/mktemp"
+chmod +x "$TMP/badmktemp/mktemp"
+printf 'A=1\nN8N_ENCRYPTION_KEY=fake-key\n' > "$E"; cp "$E" "$TMP/before"
+rc=0; PATH="$TMP/badmktemp:$PATH" retire > "$TMP/out" || rc=$?
+is "n8n key, mktemp fails: status 2, file unchanged, said so" "2 yes 1 0" \
+    "$rc $(unchanged) $(grep -c 'N8N_ENCRYPTION_KEY was not removed' "$TMP/out") $(grep -c fake "$TMP/out")"
+
+# Several copies: on a host where a write already failed before the check existed, later
+# runs added to the cut file, so only the oldest copy is complete. No copy is offered.
+echo "several unfinished writes"
+good=$E.bak-write-zzz111   # not first by name: the order is by time
+bad=$E.bak-write-aaa222
+two_copies() {
+    rm -f "$E".bak-*
+    # shellcheck disable=SC2059
+    printf "$complete" > "$good"; chmod 600 "$good"; touch -d '2 hours ago' "$good"
+    printf '%s' "${dbpw:0:9}JUPYTER_TOKEN=fake-new" > "$bad"; chmod 600 "$bad"; touch -d '1 hour ago' "$bad"
+    head -c 9 "$good" > "$E"
+    cp "$E" "$TMP/before"
+}
+size_of() { wc -c < "$1"; }
+listed()  { grep -E "^      $E\.bak-write-" "$TMP/out" | sed "s#^ *$E\.bak-write-##; s#  .*##" | tr '\n' ' '; }
+two_copies
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "two copies: rc=1, nothing written, both kept" "1 yes 2" "$rc $(unchanged) $(leftovers)"
+is "...both are listed, oldest first" "zzz111 aaa222 " "$(listed)"
+is "...with size and time" "1 1" \
+    "$(grep -Ec "^      $good  $(size_of "$good") bytes, written [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}\$" "$TMP/out") $(grep -Ec "^      $bad  $(size_of "$bad") bytes, written " "$TMP/out")"
+is "...no command restores or removes a given copy" "0" "$(grep -Ec '(cat|cp|rm|mv) +[^ ]*\.bak-write-(zzz111|aaa222)' "$TMP/out")"
+is "...says how to choose" "1 1" "$(grep -c 'usually the oldest' "$TMP/out") $(grep -Fxc '      chosen=<one of the paths above>' "$TMP/out")"
+is "...no value is printed" "0" "$(grep -c -e fake -e '[0-9a-f]\{32\}' "$TMP/out")"
+pick=$(grep -E '^      test -s "\$chosen" ' "$TMP/out")
+( unset chosen; eval "$pick" ) 2>/dev/null
+is "...the command does nothing before a copy is chosen" "yes 2" "$(unchanged) $(leftovers)"
+( chosen=$good; eval "$pick" )
+is "...with the chosen copy it restores it" "yes" "$(cmp -s "$E.bak-kept-zzz111" "$E" && echo yes)"
+is "...and renames every copy, none deleted" "0 2" \
+    "$(compgen -G "$E.bak-write-*" | wc -l) $(compgen -G "$E.bak-kept-*" | wc -l)"
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "...and the next run goes on" "0 1" "$rc $(grep -c '^JUPYTER_TOKEN=' "$E")"
+
+# restored by hand while the other copy is still there: that one must not be offered next
+two_copies; cp "$good" "$E"; cp "$E" "$TMP/before"
+rc=0; init --ensure-jupyter-token > "$TMP/out" 2>&1 || rc=$?
+is "one of two copies restored: still refused, both kept" "1 yes 2" "$rc $(unchanged) $(leftovers)"
+is "...the matching one is marked" "1 0" \
+    "$(grep -c "^      $good .*<- same content as $E now\$" "$TMP/out") $(grep -c "^      $bad .*same content" "$TMP/out")"
+is "...no command writes the other over docker/.env" "0" "$(grep -Ec 'cat [^ ]*aaa222' "$TMP/out")"
+
+# the file is gone: the command must not create it readable by others
+two_copies; rm -f "$E"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
+( umask 022; chosen=$good; eval "$(grep -E '^      \(umask 077; test -s ' "$TMP/out")" )
+is "no docker/.env, two copies: restored mode 600" "1 600 0" \
+    "$rc $(stat -c %a "$E" 2>/dev/null) $(compgen -G "$E.bak-write-*" | wc -l)"
+rm -f "$E".bak-* "$E"
+
+# one copy, and docker/.env is not what a failed write leaves of it
+printf 'A=fake-a\nB=fake-b\n' > "$E.bak-write-abc123"; printf 'A=fake-a\nC=fake-c\n' > "$E"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
+is "one copy, docker/.env changed since: caution" "1 1" "$rc $(grep -c 'CAUTION: .* is not the start of that copy' "$TMP/out")"
+for cut in 'A=fake' ''; do
+    printf '%s' "$cut" > "$E"
+    bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1
+    is "one copy, docker/.env only cut short ($(wc -c < "$E") bytes): no caution" "0" "$(grep -c CAUTION "$TMP/out")"
+done
+
+# the read-only predicate changes nothing
+printf 'A=fake-a\n' > "$E"; cp "$E" "$E.bak-write-abc123"
+printf 'x' > "$E.bak-new-old111"; touch -d '1 hour ago' "$E.bak-new-old111"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_pending "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
+is "env_file_pending: an equal copy is not pending, nothing removed, silent" "1 2 0" "$rc $(leftovers) $(size_of "$TMP/out")"
+
+# a killed run leaves temporary files with secrets; no run can restore from them
+rm -f "$E".bak-*
+printf 'A=fake-a\n' > "$E"
+for f in new-old111 n8n-old222; do printf 'S=fake\n' > "$E.bak-$f"; touch -d '1 hour ago' "$E.bak-$f"; done
+printf 'S=fake\n' > "$E.bak-new-live33"        # another run may be writing it
+printf 'S=fake\n' > "$E.bak-20200101-000000"; touch -d '1 year ago' "$E.bak-20200101-000000"
+left() { (cd "$R/docker" && compgen -G '.env.bak-*' | sort | tr '\n' ' '); }
+init --ensure-jupyter-token > "$TMP/out" 2>&1
+is "stale temporary files are removed by the next write; a fresh one and backups stay" \
+    ".env.bak-20200101-000000 .env.bak-new-live33 " "$(left)"
+printf 'S=fake\n' > "$E.bak-new-old111"; touch -d '1 hour ago' "$E.bak-new-old111"
+bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E"
+is "...and by env_file_complete, which the scripts that start stacks call" \
+    ".env.bak-20200101-000000 .env.bak-new-live33 " "$(left)"
 rm -f "$E".bak-*
 
 echo "env_file_names"

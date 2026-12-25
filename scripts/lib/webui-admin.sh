@@ -25,6 +25,8 @@ ensure_webui_admin() {
         env_file_unclosed_hint "$root/docker/.env" WEBUI_ADMIN_PASSWORD
         return 4
     fi
+    # an unfinished write of docker/.env: init-secrets.sh has said what to do
+    env_file_complete "$root/docker/.env" 2>/dev/null || return 1
     {
         echo "ERROR: WEBUI_ADMIN_PASSWORD is missing from $root/docker/.env and could not be added."
         echo "  Until it is set, the first person to open Open WebUI (:3000) becomes its admin."
