@@ -22,8 +22,6 @@ address_on() {
         | awk -v end="$2" 'substr($1, length($1) - length(end) + 1) == end {print $2}'
 }
 gateway_of() { docker network inspect -f '{{(index .IPAM.Config 0).Gateway}}' "$1"; }
-# "10.1.2.0/24" -> "10.1.2.1": where the bridge's address would be
-first_address() { docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$1" | sed 's/[0-9]*\/.*$/1/'; }
 
 docker version --format 'Docker {{.Server.Version}}'
 isolated=$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}}{{"\n"}}{{end}}' mcp-browser | grep .)
@@ -31,6 +29,15 @@ isolated=$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}
 [[ "$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}}{{"\n"}}{{end}}' mcp-fetch | grep .)" == "$isolated" ]] \
     || fail "mcp-fetch is not on $isolated only"
 [[ -z "$(address_on mcp-egress ai-workstation)" ]] || fail "mcp-egress is on ai-workstation"
+# The isolated gateway mode: the host has no address on their bridge, so nothing
+# there to connect to. (Its .1 is not worth dialling: Docker may give it to a
+# container.) An `internal` network without that mode does have one.
+bridge="br-$(docker network inspect -f '{{.Id}}' "$isolated" | cut -c1-12)"
+ip link show dev "$bridge" >/dev/null || fail "no such bridge: $bridge"
+[[ -z "$(ip -4 -o addr show dev "$bridge")" ]] || fail "the host has an address on $bridge: $(ip -4 -o addr show dev "$bridge")"
+[[ -n "$(ip -4 -o addr show dev "br-$(docker network inspect -f '{{.Id}}' ai-workstation | cut -c1-12)")" ]] \
+    || fail "control: the host has no address on ai-workstation either"
+echo "the host has no address on $isolated"
 
 # A service on the host, on every address of it.
 python3 -m http.server "$HOST_PORT" --bind 0.0.0.0 >/dev/null 2>&1 &
@@ -51,8 +58,8 @@ for target in "$fs" "$gw" "$lan"; do
 done
 echo "control: all targets answer a container on ai-workstation"
 
-TARGETS=$(printf '{"mcp-filesystem": "%s", "the host on ai-workstation": "%s", "the host on its LAN": "%s", "the host on their own network": "%s", "mcp-relay on ai-workstation": "%s", "the internet": "1.1.1.1:443", "cloud metadata": "169.254.169.254:80"}' \
-    "$fs" "$gw" "$lan" "$(first_address "$isolated"):$HOST_PORT" "$(address_on mcp-relay ai-workstation):3101")
+TARGETS=$(printf '{"mcp-filesystem": "%s", "the host on ai-workstation": "%s", "the host on its LAN": "%s", "mcp-relay on ai-workstation": "%s", "the internet": "1.1.1.1:443", "cloud metadata": "169.254.169.254:80"}' \
+    "$fs" "$gw" "$lan" "$(address_on mcp-relay ai-workstation):3101")
 PROXIED=$(printf '["%s", "%s", "%s", "mcp-filesystem:3100", "mcp-relay:3101", "mcp-egress:3128", "localhost:3128", "169.254.169.254:80"]' "$fs" "$gw" "$lan")
 for c in mcp-browser mcp-fetch; do
     echo "== from $c"

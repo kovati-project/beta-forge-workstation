@@ -5,6 +5,7 @@
 // Exit code 0 when every answer is as expected.
 const net = require('node:net');
 const dns = require('node:dns/promises');
+const os = require('node:os');
 
 const dial = (address) => new Promise((resolve) => {
   const at = address.lastIndexOf(':');
@@ -36,6 +37,9 @@ const lookup = (name) => dns.lookup(name).then((a) => a.address, () => 'no addre
     // A refusal is an answer: the packet got there.
     expect(`direct, ${label}`, got, !['reached', 'ECONNREFUSED', 'ECONNRESET'].includes(got));
   }
+  // The host does have a link-local IPv6 address on the bridge; no IPv6 here, no way to it.
+  const v6 = Object.values(os.networkInterfaces()).flat().filter((i) => !i.internal && i.family === 'IPv6');
+  expect('IPv6 addresses', v6.length, v6.length === 0);
   for (const name of ['mcp-filesystem', 'example.com']) {
     const got = await lookup(name);
     expect(`lookup of ${name}`, got, got === 'no address');
