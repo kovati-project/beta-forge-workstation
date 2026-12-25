@@ -238,9 +238,12 @@ Recommended order to turn enforcement on:
 Recovery if you lock yourself out: edit `docker/.env` on the host, set
 `LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key.
 
-Host scripts that call `localhost:8800` (`scripts/start-all.sh`,
-`scripts/update-system.sh`) pass `X-API-Key: $LOADOUT_API_KEY` when that
-variable is set. Without it they get 401 once enforcement is on.
+Host scripts that POST to `localhost:8800` (`scripts/start-all.sh`,
+`scripts/update.sh` with `UPDATE_REACTIVATE_LOADOUT=1`,
+`scripts/update-system.sh driver`) send `Authorization: Bearer $LOADOUT_API_KEY`,
+taken from the environment or, when it is not exported, from `docker/.env`. The
+key is passed to curl on stdin, never on its command line, so `ps` does not show
+it. Without a key they get 401 once enforcement is on (#394).
 
 Direct `http://<host>:8800` in a browser: reads on the allowlist and the UI
 files load, but every other page gets 401, because browsers cannot send a key.
