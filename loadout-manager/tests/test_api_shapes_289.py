@@ -21,9 +21,17 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from api import errors
 from test_mutating_endpoints import am, FakeAlertmanager, GOOD_ROUTE  # noqa: F401  (fixture)
 from test_api_access import access, enforce  # noqa: F401  (fixtures)
+
+
+@pytest.fixture
+def errors(main_module):
+    """api.errors, imported only after conftest has stubbed pynvml/docker and
+    redirected the host paths (a module-level `from api import ...` here would
+    import every router at collection time, before that)."""
+    from api import errors as module
+    return module
 
 
 def _is_error_shape(body, message=None):
@@ -45,7 +53,7 @@ class Item(BaseModel):
 
 
 @pytest.fixture
-def bare():
+def bare(errors):
     app = FastAPI()
     errors.install(app)
 
@@ -134,7 +142,7 @@ def test_unknown_route_and_method(bare):
     assert r.status_code == 405 and _is_error_shape(r.json(), "Method Not Allowed")
 
 
-def test_unhandled_exception_is_a_fixed_500(bare, caplog):
+def test_unhandled_exception_is_a_fixed_500(bare, caplog, errors):
     with caplog.at_level(logging.ERROR, logger="api.errors"):
         r = bare.get("/boom")
     assert r.status_code == 500
@@ -147,7 +155,7 @@ def test_unavailable_helper_is_503(bare):
     assert r.status_code == 503 and r.json() == {"detail": {"message": "Prometheus timed out"}}
 
 
-def test_normalize_detail_forms():
+def test_normalize_detail_forms(errors):
     assert errors.normalize_detail("x", 400) == {"message": "x"}
     assert errors.normalize_detail("", 400) == {"message": "Bad Request"}
     assert errors.normalize_detail(None, 503) == {"message": "Service Unavailable"}
@@ -282,7 +290,7 @@ def test_patch_422_and_404_have_the_shape(am):
 
 # ── 503 instead of 200 {"available": false} ─────────────────────────────────
 
-def test_services_without_a_docker_client_is_503_not_empty(lm, monkeypatch):
+def test_services_without_a_docker_client_is_503_not_empty(lm, monkeypatch, errors):
     from api import services
     monkeypatch.setattr(services, "docker_client", None)
     r = lm.client.get("/api/services")
@@ -290,7 +298,7 @@ def test_services_without_a_docker_client_is_503_not_empty(lm, monkeypatch):
     assert r.json() == {"detail": {"message": errors.DOCKER_UNAVAILABLE}}
 
 
-def test_services_when_docker_stops_answering_is_503(lm, monkeypatch, caplog):
+def test_services_when_docker_stops_answering_is_503(lm, monkeypatch, caplog, errors):
     from api import services
 
     def refuse(**kwargs):   # the docker module api.services imported (a stub in tests)
