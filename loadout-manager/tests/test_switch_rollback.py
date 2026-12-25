@@ -65,7 +65,8 @@ def test_failed_up_rolls_back_to_the_outgoing_profile(lm):
     assert lm.state["running_services"] == ["vllm-pair-b"]
     assert lm.state["last_switched"] == 1000.0          # not a new switch
     err = lm.state["last_error"]
-    assert "Switch to 'training-unsloth' failed" in err and "port already allocated" in err
+    assert "Switch to 'training-unsloth' failed" in err
+    assert "docker compose up for compose.training.yml: exit 1" in err
     assert "Rolled back to 'inference-pair-b'" in err
     assert lm.state["switching"] is False and lm.state["phase"] is None
     assert lm.ws.events[-1]["active_profile"] == "inference-pair-b"

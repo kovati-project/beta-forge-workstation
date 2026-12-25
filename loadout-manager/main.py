@@ -39,6 +39,7 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import hostpath
 from api import whisper_watch
 from api import llm_proxy
 from api.activity import log_event
@@ -262,7 +263,8 @@ state = {
     "last_switched": None,
     "running_services": [],
     # Why the last switch or stop did not complete, or None. Not persisted:
-    # it describes this process's last attempt, not the stack's state.
+    # it describes this process's last attempt, not the stack's state. /status
+    # returns it without credentials, so it holds fixed text only (#434, _SEE_LOG).
     "last_error": None,
     # Step of the switch or stop in progress (SWITCH_PHASES), None when idle.
     # Broadcast on every change so a client can tell a long pull from a hung
@@ -950,7 +952,19 @@ def _remove_legacy_whisper() -> Optional[str]:
         return None
     except Exception as e:
         logger.error(f"Cannot remove the legacy whisper container: {e}")
-        return f"legacy whisper container (ai-voice): {e}"
+        return f"legacy whisper container (ai-voice): {_error_kind(e)}"
+
+
+# last_error goes out on /status, which needs no credentials (#434): it says
+# which step failed and how (_error_kind, an exit code), never an exception's or
+# compose's own text, which can name host paths, containers and commands. That
+# goes to the log, which every last_error points to.
+_SEE_LOG = "see the loadout-manager log"
+
+
+def _error_kind(e: BaseException) -> str:
+    """What last_error may say about an exception."""
+    return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
 
 
 async def stop_all_services() -> List[str]:
@@ -975,12 +989,12 @@ async def stop_all_services() -> List[str]:
             continue
         except Exception as e:
             logger.error(f"Error stopping {cf}: {e}")
-            failures.append(f"{cf}: {e}")
+            failures.append(f"{cf}: {_error_kind(e)}")
             continue
         if result.returncode != 0:
             err = (result.stderr or "").strip()[:200]
             logger.error(f"Stopping {cf} failed (exit {result.returncode}): {err}")
-            failures.append(f"{cf}: exit {result.returncode}: {err}")
+            failures.append(f"{cf}: exit {result.returncode}")
         else:
             logger.info(f"Stopped {cf}")
     legacy = await asyncio.to_thread(_remove_legacy_whisper)
@@ -1031,6 +1045,7 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
         return
     if not rolling_back:
         await _set_phase("starting")
+    exited = None    # "exit N" when compose itself reported the failure
     try:
         for cf, svcs in plan:
             # No --remove-orphans: the profile's other files are separate
@@ -1040,18 +1055,20 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
                 capture_output=True, text=True, timeout=UP_TIMEOUT_S,
                 env=compose_env)
             if result.returncode != 0:
+                exited = f"exit {result.returncode}"
                 raise RuntimeError(f"Docker compose failed for {cf}: "
                                    f"{(result.stderr or '').strip()[:500]}")
     except Exception as e:
         # `up` may have started some containers before failing (or the CLI was
         # killed mid-start). Take them down again.
         logger.error(f"Starting {profile_name} failed, cleaning up: {e}")
+        why = f"docker compose up for {cf}: {exited or _error_kind(e)}"
         await _set_phase("cleaning_up")
         leftover = await stop_all_services()
         if leftover:
-            raise _StartFailed(f"Starting '{profile_name}' failed ({e}) and cleanup also "
+            raise _StartFailed(f"Starting '{profile_name}' failed ({why}) and cleanup also "
                                f"failed: {'; '.join(leftover)}", running=True)
-        raise _StartFailed(f"Starting '{profile_name}' failed: {e}")
+        raise _StartFailed(f"Starting '{profile_name}' failed: {why}")
 
 
 def _record_running(profile_name: str, profile: Dict) -> None:
@@ -1085,7 +1102,7 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict]) 
         return f"Rolling back to '{outgoing}' failed too ({e}); nothing is running now"
     except Exception as e:
         logger.error(f"Rolling back to {outgoing} failed: {e}")
-        return (f"Rolling back to '{outgoing}' failed too ({type(e).__name__}: {e}); "
+        return (f"Rolling back to '{outgoing}' failed too ({_error_kind(e)}); "
                 f"nothing is running now")
     _record_running(outgoing, outgoing_profile)
     logger.info(f"Rolled back to profile: {outgoing}")
@@ -1113,18 +1130,21 @@ async def do_switch(profile_name: str):
             profile = profiles[profile_name]
         except Exception as e:
             # Nothing has been stopped yet, so the state still describes reality.
-            raise _SwitchAborted(f"Cannot load profile '{profile_name}': "
-                                 f"{type(e).__name__}: {e}")
+            logger.exception(f"Cannot load profile '{profile_name}'")
+            raise _SwitchAborted(f"Cannot load profile '{profile_name}' ({_error_kind(e)})")
         outgoing_profile = profiles.get(outgoing) if outgoing else None
         logger.info(f"Switching to profile: {profile_name}")
 
+        step = "compose files"
         try:
             plan = _start_plan(profile_name, profile)
             # Validated again here: this is where the values reach compose,
             # and `profile` need not have come through load_profiles().
+            step = "environment"
             compose_env = _profile_compose_env(profile_name, profile)
         except Exception as e:
-            raise _SwitchAborted(f"Cannot plan '{profile_name}': {type(e).__name__}: {e}")
+            logger.exception(f"Cannot plan '{profile_name}'")
+            raise _SwitchAborted(f"Cannot plan '{profile_name}' ({step}: {_error_kind(e)})")
 
         # Download images while the old profile is still serving, so `up`
         # does not have to fit a multi-GB pull inside its timeout and a failed
@@ -1190,12 +1210,13 @@ async def do_switch(profile_name: str):
 
     except _SwitchAborted as e:
         logger.error(f"Profile switch aborted: {e}")
-        state["last_error"] = str(e)
+        state["last_error"] = f"{e}; {_SEE_LOG}"
     except Exception as e:
-        logger.error(f"Profile switch failed: {e}")
+        logger.exception("Profile switch failed")
         state["active_profile"] = None
         state["running_services"] = []
-        state["last_error"] = f"Switch to '{profile_name}' failed: {e}"
+        state["last_error"] = (f"Switch to '{profile_name}' failed during "
+                               f"{state['phase'] or 'preparation'} ({_error_kind(e)}); {_SEE_LOG}")
         save_state()
     finally:
         state["switching"] = False
@@ -1361,15 +1382,15 @@ async def do_stop() -> None:
         failures = await stop_all_services()
         if failures:
             # Something may still be running: do not claim otherwise.
-            state["last_error"] = f"Stop failed: {'; '.join(failures)}"
+            state["last_error"] = f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}"
         else:
             state["active_profile"] = None
             state["running_services"] = []
             state["last_error"] = None
             save_state()
     except Exception as e:
-        logger.error(f"Stop failed: {e}")
-        state["last_error"] = f"Stop failed: {type(e).__name__}: {e}"
+        logger.exception("Stop failed")
+        state["last_error"] = f"Stop failed: {_error_kind(e)}; {_SEE_LOG}"
     finally:
         state["switching"] = False
         state["phase"] = None
@@ -2041,6 +2062,12 @@ async def delete_schedule(entry_id: str):
     _last_fired.pop(entry_id, None)
     save_schedule()
     return {"message": f"Deleted {entry_id}"}
+
+
+@app.on_event("startup")
+async def _resolve_host_compose_dir():
+    """Before anything runs compose: take HOST_COMPOSE_DIR from the /compose mount (#379)."""
+    await asyncio.to_thread(hostpath.apply)
 
 
 @app.on_event("startup")
