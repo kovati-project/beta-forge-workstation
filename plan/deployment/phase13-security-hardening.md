@@ -1,13 +1,12 @@
 # Phase 13 — Security Hardening
 
-> **Historical - do not follow.** Checked 2026-12-25 against `main`. Secrets are in `docker/.env` (written by `scripts/init-secrets.sh`), not a `.env` in the repository root, and Caddy is deployed by this phase (`scripts/deploy-phase13.sh`), not deferred. Steps 1 to 4 were checked against `scripts/deploy-phase13.sh` and `docker/compose.auth.yml`; the rest may be out of date. **Do not run the UFW commands in Step 9**: they open ports by hand and do not filter Docker-published ports.
+> **Historical - do not follow.** Checked 2026-12-25 against `main`. Secrets are in `docker/.env` (written by `scripts/init-secrets.sh`), not a `.env` in the repository root, and Caddy is deployed by this phase (`scripts/deploy-phase13.sh`), not deferred. Steps 1 to 4 were checked against `scripts/deploy-phase13.sh` and `docker/compose.auth.yml`; the rest may be out of date.
 >
 > Use instead: [`scripts/deploy-phase13.sh`](../../scripts/deploy-phase13.sh), [`docs/runbooks/authentik-https.md`](../../docs/runbooks/authentik-https.md) and [`docs/runbooks/ufw-setup.md`](../../docs/runbooks/ufw-setup.md) (`scripts/setup-ufw.sh`).
 
 **Services:** Authentik IdP (`:9080`), Authentik Worker, authentik-postgres, authentik-redis  
 **Compose file:** `docker/compose.auth.yml`  
 **Scripts:** `deploy-phase13.sh`, `validate-phase13.sh`, `security-hardening-audit.sh`  
-**Config template:** `configs/authentik/.env.example`
 
 ---
 
@@ -15,6 +14,7 @@
 
 - [ ] Phase 09 deployed — Storage stack running (Authentik uses its own Postgres, separate from Phase 09 Postgres)
 - [ ] Phase 05 deployed — Open WebUI running (primary service being protected)
+- [ ] Phase 06 deployed — it creates the `ai-loadout` network, which Caddy joins
 - [ ] Port check: MinIO S3 API is on host port `9000` — Authentik is mapped to `9080:9000` (container internal still `:9000`; host port is `9080`)
 
 **Phase 01 note:** `deploy-phase13.sh` also deploys `configs/caddy/Caddyfile.security` and starts Caddy (forward auth). See [authentik-https.md](../../docs/runbooks/authentik-https.md).
@@ -28,7 +28,7 @@
 Run it on a **fresh install only**. On an installed host it asks `Regenerate all secrets?`, and `y` rotates every secret, the database passwords included.
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/init-secrets.sh"
+ssh -t kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/init-secrets.sh"
 ```
 
 **Back up `docker/.env`.** The Postgres password cannot be changed by editing the file once the Authentik database is initialised.
@@ -134,24 +134,23 @@ After assigning, the next admin login will require TOTP setup. Use any TOTP app 
 
 ## Step 9 — Configure Host Firewall (UFW)
 
+Use `scripts/setup-ufw.sh` ([runbook](../../docs/runbooks/ufw-setup.md)). Do not
+type `ufw default deny incoming` / `ufw enable` by hand: with the wrong source
+network that cuts off SSH, and UFW alone does not filter Docker's published ports.
+The script allows SSH from your management network first and refuses to apply when
+your own SSH client is outside it.
+
+On the workstation:
+
 ```bash
-ssh kasemo@10.10.10.2 "sudo ufw default deny incoming && \
-  sudo ufw default allow outgoing && \
-  sudo ufw allow from 192.168.1.0/24 to any port 22 comment 'SSH management' && \
-  sudo ufw allow 3000/tcp comment 'Open WebUI' && \
-  sudo ufw allow 3001/tcp comment 'Grafana' && \
-  sudo ufw allow 443/tcp comment 'Caddy HTTPS (n8n, port 5678 is loopback only)' && \
-  sudo ufw allow 9080/tcp comment 'Authentik' && \
-  sudo ufw allow 8800/tcp comment 'Loadout Manager' && \
-  echo 'y' | sudo ufw enable"
+# Keep a second SSH session (and console/BMC access) open.
+bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user            # dry run
+sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user --apply
+sudo bash scripts/setup-ufw.sh --check --allow-from <your management CIDR>
 ```
 
-**UFW + Docker note:** Docker bypasses UFW by default via iptables rules. UFW rules above control direct host port access but won't block traffic routed through Docker networks. Full containment requires configuring `/etc/ufw/after.rules` to restrict the Docker bridge. See the Phase 13 brief for the full iptables approach if needed.
-
-Verify:
-```bash
-ssh kasemo@10.10.10.2 "sudo ufw status verbose"
-```
+Default deny also blocks host services the script has no rule for (file sharing:
+SMB, NFS, ...): `ufw allow` those before `--apply`.
 
 ---
 

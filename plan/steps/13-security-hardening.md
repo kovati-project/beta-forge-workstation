@@ -65,32 +65,9 @@ ai.local {
 
 ## Step 2 — Secrets Management
 
-Replace all hardcoded credentials in compose files with Docker secrets or a vault:
+The secrets are in `docker/.env` (mode `600`), which the compose files read. `scripts/init-secrets.sh` writes it on a fresh install; do not run that on an installed host to change one secret. To rotate, use Settings > Secrets in the UI ([rotate-postgres-passwords.md](../../docs/runbooks/rotate-postgres-passwords.md)).
 
-```bash
-# Option A: Docker secrets (simplest)
-echo "changeme-strong-password" | docker secret create minio_password -
-echo "change-this-secret" | docker secret create webui_secret_key -
-echo "change-this-random-key" | docker secret create n8n_encryption_key -
-
-# Reference in compose files:
-# environment:
-#   - MINIO_ROOT_PASSWORD_FILE=/run/secrets/minio_password
-# secrets:
-#   - minio_password
-
-# Option B: HashiCorp Vault (more complex, more powerful)
-docker run -d \
-  --name vault \
-  --cap-add=IPC_LOCK \
-  -p 8200:8200 \
-  -e 'VAULT_DEV_ROOT_TOKEN_ID=root-token' \
-  hashicorp/vault:latest
-
-# Access at http://10.10.10.2:8200
-# Store all service credentials, API keys, and tokens here
-# Applications retrieve secrets at runtime via Vault API
-```
+No Docker secrets or Vault are set up, and nothing reads them.
 
 ---
 
@@ -186,9 +163,7 @@ ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
 #   - Enable only HTTPS for web UI (disable HTTP)
 #   - Restrict IPMI LAN access to management VLAN IP range
 
-# Set BMC to log all authentication events
-ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
-  sel clear    # start fresh
+# Do not clear the event log (`ipmitool ... sel clear`): that erases the audit history.
 ```
 
 **Network isolation for BMC:**
@@ -220,19 +195,9 @@ SMB, NFS, ...): `ufw allow` those before `--apply`.
 
 ## Step 7 — Audit Logging
 
-```bash
-# Enable Docker daemon logging
-sudo tee -a /etc/docker/daemon.json <<EOF
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "100m",
-    "max-file": "5",
-    "labels": "service,version"
-  }
-}
-EOF
+Docker log rotation is set up by phase 02: `scripts/deploy-phase02.sh` writes `/etc/docker/daemon.json` with the `json-file` driver, `max-size` 100m and `max-file` 3 (it leaves a file that already sets `default-runtime` as it is). Do not append to that file by hand: a second JSON object makes it invalid, and Docker then fails on its next restart.
 
+```bash
 # Enable auditd for system-level events
 sudo apt install -y auditd
 sudo auditctl -w /var/run/docker.sock -p rwa -k docker_socket
