@@ -26,6 +26,7 @@ import yaml
 from . import secrets as secrets_api  # _run, ENV_FILE
 from . import service_locks
 from .envfile import compose_value, escape_line, reference_line
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +97,12 @@ def _services(compose_dir: Path, compose_file: str) -> Dict:
     """The services of a compose file; {} for one that cannot be read."""
     try:
         doc = yaml.safe_load((Path(compose_dir) / compose_file).read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, yaml.YAMLError) as e:
+        # The type only: a YAML error quotes the line, which may hold a password.
+        warn_occasionally(logger, "Cannot read %s (%s): what its services depend on is not "
+                          "checked", compose_file, type(e).__name__)
         return {}
     return doc.get("services") or {}
 

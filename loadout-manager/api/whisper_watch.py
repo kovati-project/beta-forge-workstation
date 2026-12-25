@@ -75,6 +75,7 @@ from . import services as services_api
 from . import voice
 from .activity import log_event
 from .envfile import EnvPendingError
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +203,9 @@ async def _models():
 def _leak_threshold() -> float:
     try:
         return float(api_access._setting("LOADOUT_WHISPER_LEAK_GB", str(DEFAULT_LEAK_GB)))
-    except ValueError:
+    except ValueError:      # the name only: the value may be anything
+        warn_occasionally(logger, "LOADOUT_WHISPER_LEAK_GB cannot be read as a number; using %s",
+                          DEFAULT_LEAK_GB)
         return DEFAULT_LEAK_GB
 
 

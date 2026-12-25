@@ -90,7 +90,8 @@ chmod 600 "$REPO/docker/.env"
 
 # docker: STUB_NETS are the networks there are, STUB_INTERNAL the internal ones.
 # `network ls` without --format prints the table, as docker does. The compose
-# network label of <project>_<key> is <key>.
+# labels of <project>_<key> are <project> and <key>. STUB_CUSTOM adds networks named
+# otherwise, as <name>:<key>:<project>; an empty project is no project label.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
@@ -98,7 +99,14 @@ case "$1 ${2:-}" in
         [[ -z "${STUB_LS_FAIL:-}" ]] || exit 1
         if [[ "$*" == *label=com.docker.compose.network=* ]]; then
             key=${4#label=com.docker.compose.network=}
-            for n in $STUB_NETS; do [[ "$n" != *"_$key" ]] || echo "$n"; done
+            fmt=${!#}
+            for n in $STUB_NETS; do
+                [[ "$n" != *"_$key" ]] || if [[ "$fmt" == *compose.project* ]]; then echo "$n ${n%_"$key"}"; else echo "$n"; fi
+            done
+            for c in ${STUB_CUSTOM:-}; do
+                IFS=: read -r n k p <<<"$c"
+                [[ "$k" != "$key" ]] || if [[ "$fmt" == *compose.project* ]]; then echo "$n $p"; else echo "$n"; fi
+            done
         elif [[ "$*" == *--format* ]]; then
             printf '%s\n' $STUB_NETS
         else
@@ -107,7 +115,7 @@ case "$1 ${2:-}" in
         fi ;;
     "network inspect")
         name=${!#}
-        [[ " $STUB_NETS " == *" $name "* ]] || exit 1
+        [[ " $STUB_NETS " == *" $name "* || " ${STUB_CUSTOM:-}" == *" $name:"* ]] || exit 1
         if [[ " $STUB_INTERNAL " == *" $name "* ]]; then echo true; else echo false; fi ;;
     "ps "*) [[ "$*" == *-a* ]] || printf '%s\n' authentik authentik-postgres authentik-redis ;;
 esac
@@ -168,8 +176,20 @@ for present in internal backend; do
     run validate-phase13.sh "$(without "ai-agentic_dify-$absent")"
     check "only dify-$present present: it fails"       rc_is 1
     check "...naming dify-$absent"                     says "✗ Network 'dify-$absent' missing: Dify is partly deployed"
+    check "...and still checks dify-$present"          says "✓ Network 'ai-agentic_dify-$present' is internal"
     check "...not as 'not deployed'"                   lacks 'Dify not deployed'
 done
+
+# Another project's network with the same compose key, under its own name.
+CUSTOM="shared-dify-internal:dify-internal:other x_dify-backend-old:dify-backend:x y_dify-backend:dify-backend:"
+run validate-phase13.sh "$CLEAN" STUB_CUSTOM="$CUSTOM"
+check "unrelated networks are not taken for Dify's" rc_is 0
+for name in shared-dify-internal x_dify-backend-old y_dify-backend; do
+    check "...$name is not checked"                lacks "$name"
+done
+run validate-phase13.sh "$(without ai-agentic_dify-internal ai-agentic_dify-backend)" STUB_CUSTOM="$CUSTOM"
+check "...nor taken as a sign of Dify"             says "Network 'dify-backend' not present (Dify not deployed)"
+check "...so that passes"                          rc_is 0
 
 # ── security-hardening-audit.sh ───────────────────────────────────────────────
 # Its exit status depends on other checks too: only the network lines are read.
@@ -209,6 +229,11 @@ check "the next section's heading is printed" says 'Secrets Management:'
 check "the section ends with a blank line"    blank_line_before 'Secrets Management:'
 # without the heading there is no line before it, which must not read as a blank one
 check "...which needs the heading"            no_blank_line_without_heading
+run security-hardening-audit.sh "$(without ai-agentic_dify-backend)" STUB_INTERNAL="ai-auth-backend"
+check "...and a non-internal one there is fails"   says "✗ Network 'ai-agentic_dify-internal' is not internal"
+run security-hardening-audit.sh "$(without ai-agentic_dify-internal ai-agentic_dify-backend)" STUB_CUSTOM="$CUSTOM"
+check "unrelated networks are no sign of Dify"     says "Network 'dify-backend' not present (Dify not deployed)"
+check "...and are not checked"                     lacks "shared-dify-internal"
 run security-hardening-audit.sh "$CLEAN" STUB_LS_FAIL=1
 check "docker network ls failing is a warning"     says '⊘ Docker networks not checked'
 

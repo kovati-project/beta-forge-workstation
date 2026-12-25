@@ -8,6 +8,7 @@ the host, or that the helper's mounts match the host's paths.
 """
 
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -295,6 +296,23 @@ def test_delete_removes_the_run_via_a_root_helper(api):
 def test_delete_rejects_anything_but_a_run_id(api, bad):
     assert api.client.delete(f"/api/backup/{bad}").status_code in (400, 404, 405)
     assert api.exec.calls == []
+
+
+def test_delete_rejects_a_run_id_with_a_trailing_newline(api):
+    _make_run(api, "20261001-020000")
+    bad = api.client.delete("/api/backup/x")
+    r = api.client.delete("/api/backup/20261001-020000%0A")
+    assert r.status_code == bad.status_code == 400, r.text
+    assert r.json() == bad.json()
+    assert api.exec.calls == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no newlines in Windows file names")
+def test_a_directory_named_with_a_trailing_newline_is_not_a_run(api):
+    from api import backup as backup_mod
+    _make_run(api, "20261001-020000")
+    _make_run(api, "20261002-020000\n")
+    assert [d.name for d in backup_mod._run_dirs()] == ["20261001-020000"]
 
 
 def test_delete_unknown_run_is_404(api):

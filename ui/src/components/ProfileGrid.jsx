@@ -5,6 +5,7 @@ import { apiError, busyText } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
+import { LiveStatus } from './LiveStatus';
 import { deleteLoadout, getCatalog } from '../utils/loadoutAPI';
 import './ProfileGrid.css';
 
@@ -42,10 +43,14 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const handleActivate = async (profileName) => {
     if (activatingRef.current) return;
     // A switch stops the running loadout's services first: say so. With nothing
-    // active there is nothing to lose, so no question.
-    if (state.activeProfile && !(await confirm({
+    // active there is nothing to lose, so no question; that has to be known,
+    // though, and it is not before /status answers or after it fails.
+    const unknown = !state.activeProfile && (!state.gpuTelemetry || Boolean(state.statusError));
+    if ((state.activeProfile || unknown) && !(await confirm({
       title: `Switch to "${profileName}"?`,
-      message: `This stops the services of the active loadout "${state.activeProfile}" first.`,
+      message: unknown
+        ? `${state.statusError ? 'The stack status could not be read.' : 'The stack status has not been read yet.'} A switch stops the services of the active loadout first.`
+        : `This stops the services of the active loadout "${state.activeProfile}" first.`,
       confirmLabel: 'Switch',
     }))) {
       return;
@@ -81,7 +86,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     }
   };
 
-  if (error) {
+  if (error && !profiles) {
     return (
       <div className="profile-grid-error">
         <div className="error-message">⚠ Failed to load loadouts</div>
@@ -102,11 +107,21 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     );
   }
 
+  // A later poll that fails leaves the last list (and an open editor) in place.
+  const stale = (
+    <LiveStatus className="warning-banner">
+      {error && `⚠ Could not refresh the loadouts (${error}). This is the last list received, so recent changes can be missing. Custom loadouts can be edited again once it is refreshed; that is tried every minute.`}
+    </LiveStatus>
+  );
+
   if (profiles.length === 0) {
     return (
+      <>
+      {stale}
       <div className="profile-grid-empty">
         No loadouts found — check profiles.yaml
       </div>
+      </>
     );
   }
 
@@ -114,6 +129,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
 
   return (
     <>
+    {stale}
     <div className="profile-grid-toolbar">
       <Btn variant="gray" size="sm" onClick={() => setEditing({})}>+ New loadout</Btn>
     </div>
@@ -132,7 +148,8 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     )}
     <div className="profile-grid">
       {profiles.map((profile) => {
-        const isActive = profile.active || profile.name === state.activeProfile;
+        // A list that could not be refreshed may still mark the loadout that was active before.
+        const isActive = (!error && profile.active) || profile.name === state.activeProfile;
         const isIncompatible =
           !isActive &&
           state.activeProfile &&
@@ -147,6 +164,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
             isActive={isActive}
             isIncompatible={isIncompatible}
             onActivate={handleActivate}
+            canEdit={!error}
             onEdit={setEditing}
             onDelete={handleDelete}
             switching={state.switching || !!activating}

@@ -79,6 +79,19 @@ docker logs --tail 50 authentik
 docker compose -f docker/compose.auth.yml up -d --no-recreate
 ```
 
+**Authentik cannot save uploads or read custom templates:**
+```bash
+docker exec authentik id -u                 # the uid it runs as: 1000 for the pinned image
+sudo ls -ldn /data/authentik/media /data/authentik/media/public /data/authentik/custom-templates
+
+# deploy-phase13.sh re-owns media and custom-templates only while they are empty. If one
+# has files and another owner, give it to that uid (not /data/authentik itself: the
+# database directories below it belong to other users):
+sudo chown 1000:1000 /data/authentik/media
+sudo test -d /data/authentik/media/public && sudo chown -R 1000:1000 /data/authentik/media/public
+sudo chown 1000:1000 /data/authentik/custom-templates
+```
+
 **Loadout Manager won't start:**
 ```bash
 docker logs --tail 50 loadout-manager
@@ -177,13 +190,13 @@ To replace the passwords themselves (not just re-align them), use
 ### An App Has No Owner, or the API Needs No Key
 
 `healthcheck.sh` and `predeploy-check.sh` warn about this. The first person to open such an app
-becomes its owner, so do these at once:
+can become its owner, so do these at once:
 
 | Reported | Fix |
 |---|---|
 | n8n | Open `https://ai.local/n8n/` and create the owner account |
 | Open WebUI | Open `https://webui.ai.local` and create the admin account, or run `bash scripts/init-secrets.sh --ensure-webui-admin` and recreate `open-webui` |
-| Dify | Open `https://dify.ai.local/install` and create the admin account |
+| Dify | Open `https://dify.ai.local/install` and create the admin account. If `DIFY_INIT_PASSWORD` was set in `docker/.env` when `dify-api` started, the page asks for that password first |
 | Loadout Manager API | [Create the first key](security-api-access.md#first-key-and-lockout-safety), store it, then set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. No restart is needed |
 
 **"cannot tell":** the app answered with something else, for example while it starts. Run the check
@@ -363,7 +376,8 @@ Neither is probed during a loadout switch, a secret rotation or other maintenanc
 
 **Diagnosis:**
 ```bash
-# Check NVLink status
+# Check NVLink status: active links on every GPU (exit 0 when all 4 of each are up)
+bash scripts/check-nvlink.sh
 nvidia-smi nvlink --status -i 0
 
 # Check for link errors

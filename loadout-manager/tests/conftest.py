@@ -25,6 +25,7 @@ real stack. See docs/validation/TASK-025-026-027-loadout-gating.md.
 import asyncio
 import importlib
 import os
+import pickle
 import random
 import shutil
 import subprocess
@@ -37,6 +38,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 import pristine
 
@@ -48,6 +50,27 @@ LM_DIR = Path(__file__).resolve().parents[1]
 os.environ.setdefault("LOADOUT_GPU_TELEMETRY_TTL", "0")
 GIB = 1024 ** 3
 
+
+# ── YAML ─────────────────────────────────────────────────────────────────────
+# The app rightly reads the compose files again after a change, and tests drop its
+# caches all the time, so the suite spent most of its time parsing the same few
+# texts. Remember what a text parses to: same input, same result, and a fresh
+# object each time (unpickled), so one caller's edits never reach another.
+
+_yaml_safe_load = yaml.safe_load
+_yaml_parsed = {}       # text -> its pickled document
+
+
+def _safe_load_once(stream):
+    text = stream.read() if hasattr(stream, "read") else stream
+    if text not in _yaml_parsed:
+        if text is not stream:
+            stream.seek(0)      # parse the file itself: an error names it
+        _yaml_parsed[text] = pickle.dumps(_yaml_safe_load(stream))      # an error is not kept
+    return pickle.loads(_yaml_parsed[text])
+
+
+yaml.safe_load = _safe_load_once
 
 # ── test order ───────────────────────────────────────────────────────────────
 # A test that passes only because of what ran before it is a bug. --order runs

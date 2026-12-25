@@ -231,10 +231,10 @@ steps, roles and CSRF rules.
 | `inference-4gpu` | all | **Default.** Qwen3.8-27B (coding + chat) + embeddings |
 | `inference-pair-a` | GPU 0+3 | 34B–40B vLLM TP=2 (+ embeddings on GPU 1) |
 | `inference-pair-b` | GPU 1+2 | Second parallel model |
-| `image-studio` | GPU 0 | ComfyUI, frees 1/2/3 for LLM |
+| `image-studio` | GPU 0 / 1+2 | ComfyUI on GPU 0, the pair B model on GPU 1+2 |
 | `training-lora-image` | GPU 1+2 | Kohya image LoRA |
 | `training-lora-text` | all | Axolotl FSDP fine-tune |
-| `dual-stack` | 0+3 / 1+2 | Two simultaneous models |
+| `inference-huihui-fp8-dual` | 0+3 / 1+2 | Two models at once, one per NVLink pair (+ embeddings, speech-to-text) |
 
 ---
 

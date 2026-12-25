@@ -330,6 +330,13 @@ def test_download_rejects_bad_repo_ids(downloads, repo_id):
     assert downloads.started == []
 
 
+def test_repo_id_with_a_trailing_newline_is_invalid():
+    # The routes strip() their input first, so this is only visible on the check itself.
+    from api import models as models_mod
+    assert models_mod._valid_repo_id("Qwen/Qwen3-8B")
+    assert not models_mod._valid_repo_id("Qwen/Qwen3-8B\n")
+
+
 @pytest.mark.parametrize("repo_id", ["Qwen/Qwen3-8B", "meta-llama/Llama-3.1-8B",
                                      "org_x/model.v2", "a/b"])
 def test_download_accepts_owner_name_repo_ids(downloads, repo_id):

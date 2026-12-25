@@ -61,7 +61,8 @@ export function ActivityFeed() {
           <div className="activity-error">⚠ API unreachable — retrying…</div>
         )}
         {events.length === 0 ? (
-          !error && <div className="activity-empty">No recent activity</div>
+          // `activity` is null until the first answer: nothing is known yet.
+          !error && <div className="activity-empty">{activity ? 'No recent activity' : 'Loading activity…'}</div>
         ) : (
           events.map((event, idx) => (
             <div key={idx} className="activity-item">

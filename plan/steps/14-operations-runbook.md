@@ -1,6 +1,8 @@
 # Phase 14 — Operations Runbook
 [← Security Hardening](13-security-hardening.md) | [↑ Project Plan](../PROJECT_PLAN.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. The scripts below are first sketches (Ollama, a crontab backup, `~/ai-workstation`). Run the ones in the repository: [`scripts/start-all.sh`](../../scripts/start-all.sh), [`scripts/healthcheck.sh`](../../scripts/healthcheck.sh), [`scripts/backup.sh`](../../scripts/backup.sh), [`scripts/update.sh`](../../scripts/update.sh) and [`scripts/update-system.sh`](../../scripts/update-system.sh); see [plan/deployment/phase14-operations-runbook.md](../deployment/phase14-operations-runbook.md) and [docs/troubleshooting-runbook.md](../../docs/troubleshooting-runbook.md).
+
 ---
 
 ## Objective
@@ -322,7 +324,8 @@ ls -la /data/models/vllm/current
 # Run full validation
 python3 /opt/scripts/validate-nvlink.py
 
-# If a pair fails: check nvlink status
+# If a pair fails: check nvlink status (check-nvlink.sh counts the active links of every GPU)
+bash scripts/check-nvlink.sh
 nvidia-smi nvlink --status -i 0
 nvidia-smi nvlink --status -i 1
 nvidia-smi nvlink --status -i 2

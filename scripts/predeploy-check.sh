@@ -9,12 +9,17 @@
 #   MISMATCH    it belongs to another compose project than the file declares;
 #               `up` would fail on container_name or start a duplicate
 #   NOT-IN-REPO no compose file defines the service any more
+#   disabled    an optional service the host opted out of (DISABLED_SERVICES)
+#               whose container is not in use (not running, restarting or
+#               paused): update.sh leaves it alone, so there is nothing to
+#               compare. One still in use is checked like any other, as
+#               update.sh still updates it (opting out stops nothing)
 #
 # The hash depends on the project directory: the same file run from
 # /home/kasemo/share/... and from /srv/src/... resolves relative bind mounts to
 # different paths and recreates the container. Each container is checked with
 # its own project and working directory (its compose labels), which is also
-# what the deploy must pass (see docs/runbooks/deploy-integration-2026-11.md).
+# what the deploy must pass (checkout paths: scripts/README.md, Deployment model).
 #
 # It also logs in to the running databases as each app role with the password in
 # the env file (#475): STALE means the role does not accept it (init.sql only runs
@@ -46,7 +51,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --env-file) ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,36p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,41p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -68,6 +73,12 @@ fi
 command -v docker >/dev/null || { echo "docker not found" >&2; exit 2; }
 
 dc() { docker compose --env-file "$ENV_FILE" "$@"; }
+
+# DISABLED_SERVICES comes from the same env file, not the checkout's docker/.env.
+# shellcheck disable=SC2034  # read by lib/optional-services.sh
+DISABLED_SERVICES_ENV_FILE="$ENV_FILE"
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, OPTIONAL_SERVICES
 
 # (project, service) -> compose file, service -> compose file (fallback), and
 # compose file -> declared project. Service keys repeat across files (both
@@ -98,6 +109,17 @@ while IFS='|' read -r name project service wd hash cstate; do
         printf '%-12s %-22s %-16s %s\n' NOT-IN-REPO "$name" "$project" "($cstate) no compose file defines '$service'"
         continue
     fi
+    # update.sh skips an opted-out service only when it is not in use: `docker ps`
+    # without -a, which lists running, restarting and paused containers.
+    opted_out=0
+    if [[ " $OPTIONAL_SERVICES " == *" $service "* ]] && service_disabled "$service"; then
+        case "$cstate" in
+            running|restarting|paused) opted_out=1 ;;
+            *)
+                printf '%-12s %-22s %-16s %s\n' disabled "$name" "$project" "($cstate) in DISABLED_SERVICES: update.sh does not start or recreate it while it is not running"
+                continue ;;
+        esac
+    fi
     declared="${PROJECT_OF[$file]:-}"
     if [[ -n "$declared" && "$declared" != "$project" ]]; then
         printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$file declares project '$declared'; remove this container before 'up'"
@@ -116,6 +138,7 @@ while IFS='|' read -r name project service wd hash cstate; do
     else
         note="$file (--project-directory $wd)"
         if [[ "$name" == vllm-* ]]; then note="$note  <-- vLLM would restart"; bad=1; fi
+        (( opted_out )) && note="$note  (in DISABLED_SERVICES but $cstate: update.sh still updates it)"
         printf '%-12s %-22s %-16s %s\n' RECREATE "$name" "$project" "$note"
     fi
 done < <(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)
@@ -139,9 +162,6 @@ else
     echo "  none"
 fi
 
-# DISABLED_SERVICES comes from the same env file, not the checkout's docker/.env.
-# shellcheck disable=SC2034  # read by lib/optional-services.sh
-DISABLED_SERVICES_ENV_FILE="$ENV_FILE"
 # shellcheck source=lib/db-roles.sh
 source "$REPO_ROOT/scripts/lib/db-roles.sh"
 echo

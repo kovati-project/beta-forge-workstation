@@ -57,6 +57,7 @@ from .envfile import read_env
 from .errors import error_response
 from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
+from .log_limit import warn_env_unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +197,8 @@ def _setting(key: str, default: str) -> str:
     if value is None:
         try:
             value = _env_file_values().get(key)
-        except OSError:
+        except OSError as e:
+            warn_env_unreadable(e)
             value = None
     # read_env and compose have already removed the quotes (#408); stripping
     # them again would eat a quote that is part of the value (#429).

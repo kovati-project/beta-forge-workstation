@@ -26,9 +26,9 @@ function LoadoutHandoff({ profile }) {
   const startingRef = useRef(false);   // two clicks in one tick both see old state
   const { confirm } = useDialogs();
 
-  const refresh = usePoll(async ({ active }) => {
+  const refresh = usePoll(async ({ active, signal }) => {
     try {
-      const data = await setupAPI.getLoadoutStatus();
+      const data = await setupAPI.getLoadoutStatus({ signal });
       if (!active()) return;
       setStatus(data);
       setStatusError(null);
