@@ -21,7 +21,7 @@ export function Sidebar({ id, drawerOpen = false, onClose }) {
   };
 
   const { state } = useApp();
-  const { metrics } = useSystemMetrics();
+  const { metrics, error: metricsError } = useSystemMetrics();
   const { version, info } = useVersion();
   // Tooltip: whatever build info the deploy recorded (GET /api/version).
   const buildInfo = [info?.build, info?.commit].filter((v) => v && v !== 'unknown');
@@ -43,7 +43,12 @@ export function Sidebar({ id, drawerOpen = false, onClose }) {
   const gpus = state.gpus || [];
   const gpuCount = gpus.length;
   const totalVram = Math.round(gpus.reduce((sum, g) => sum + (g.vram_total_gb || 0), 0));
-  const gpuSummary = gpuCount > 0 ? `${gpuCount} GPU${gpuCount === 1 ? '' : 's'} · ${totalVram} GB` : 'GPUs unavailable';
+  // gpuTelemetry is null until the first /status answer: nothing is known yet.
+  const waiting = gpuCount === 0 && !state.gpuTelemetry;
+  let gpuSummary = waiting ? 'Checking GPUs…' : 'GPUs unavailable';
+  if (gpuCount > 0) gpuSummary = `${gpuCount} GPU${gpuCount === 1 ? '' : 's'} · ${totalVram} GB`;
+  let footerDot = waiting ? 'gray' : 'green';
+  if (state.statusError) footerDot = 'red';
   const isAppliance = state.systemMode === 'appliance';
   // Announced from outside the drawer: on a narrow screen the closed drawer is
   // visibility:hidden, and a live region in it says nothing.
@@ -125,11 +130,11 @@ export function Sidebar({ id, drawerOpen = false, onClose }) {
             className="sidebar-footer-item"
             title={state.statusError ? `Backend unreachable: ${state.statusError}` : undefined}
           >
-            <DotStatus status={state.statusError ? 'red' : 'green'} />
+            <DotStatus status={footerDot} />
             <span>{state.statusError ? 'Backend unreachable' : gpuSummary}</span>
           </div>
           <div className="sidebar-footer-item">
-            uptime {formatUptime(metrics?.uptime_seconds)}
+            uptime {formatUptime(metricsError ? null : metrics?.uptime_seconds)}
           </div>
         </div>
       </div>

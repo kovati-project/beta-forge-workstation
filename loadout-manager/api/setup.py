@@ -177,7 +177,7 @@ async def recommend_profile(hardware: Dict) -> Dict:
     total_vram = hardware.get("total_vram_gb", 0)
     
     # inference-4gpu is the default stack (Qwen3.8-27B for every LLM client);
-    # dual-stack trades it for two unrelated models. Below two GPUs there is no
+    # inference-huihui-fp8-dual runs two models instead. Below two GPUs there is no
     # LLM profile: every vLLM service needs a GPU pair or all four.
     if n_gpus == 4:
         profile = "inference-4gpu"

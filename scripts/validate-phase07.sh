@@ -95,8 +95,10 @@ warn "JupyterLab has GPU 0 assigned — verify: docker inspect jupyterlab | grep
 
 # Manual checks
 echo ""
-warn "Label Studio login works with admin@local.dev and LABEL_STUDIO_PASSWORD from docker/.env"
-warn "Can access uploaded dataset files from Label Studio UI"
+if (( ! LABEL_STUDIO_SKIP )); then
+    warn "Label Studio login works with admin@local.dev and LABEL_STUDIO_PASSWORD from docker/.env"
+    warn "Can access uploaded dataset files from Label Studio UI"
+fi
 warn "JupyterLab token accessible in docker logs jupyterlab"
 warn "PyTorch and CUDA available in JupyterLab container"
 warn "Kohya and Unsloth images can be pulled (on-demand)"

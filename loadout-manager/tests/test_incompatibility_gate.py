@@ -57,7 +57,7 @@ def test_listing_marks_only_the_active_profile(lm):
     ("training-lora-text", "inference-4gpu"),      # training  -> inference
     ("inference-pair-a", "training-unsloth"),      # shared GPU0/GPU3
     ("training-unsloth", "inference-pair-a"),
-    ("dual-stack", "training-lora-image"),
+    ("inference-huihui-fp8-dual", "training-lora-image"),
     ("training-lora-image", "inference-pair-b"),   # shared GPU1/GPU2
 ])
 def test_incompatible_activation_is_refused_and_starts_nothing(lm, active, target):

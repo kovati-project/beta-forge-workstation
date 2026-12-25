@@ -1,17 +1,21 @@
 import { useApp } from '../context/useApp';
+import { Unavailable } from './Unavailable';
 import './NVLinkTopology.css';
 
 export function NVLinkTopology() {
   const { state } = useApp();
 
   if (!state.gpus || state.gpus.length === 0) {
-    // NVML unreadable: say so rather than show a loading skeleton forever.
-    if (state.gpuTelemetry && state.gpuTelemetry.available === false) {
+    // NVML unreadable, or /status failed before it ever answered: say so rather
+    // than show a loading skeleton forever.
+    const failure = !state.gpuTelemetry && state.statusError;
+    if (failure || state.gpuTelemetry?.available === false) {
       return (
-        <div className="nvlink-topology nvlink-topology-unavailable" role="status">
+        // A failed /status is announced by the sidebar.
+        <div className="nvlink-topology nvlink-topology-unavailable" role={failure ? undefined : 'status'}>
           <div className="nvlink-unavailable-title">GPU telemetry unavailable</div>
           <div className="nvlink-unavailable-error">
-            {state.gpuTelemetry.error || 'NVML could not be read'}
+            {failure ? `GET /status failed: ${state.statusError}` : (state.gpuTelemetry.error || 'NVML could not be read')}
           </div>
         </div>
       );
@@ -138,6 +142,10 @@ export function NVLinkTopology() {
 
   return (
     <div className="nvlink-topology">
+      {/* The sidebar announces a failed /status; this says what the diagram shows. */}
+      {state.statusError && (
+        <Unavailable what="GPU status refresh" reason={`${state.statusError}. The diagram shows the last reading received.`} />
+      )}
       <svg viewBox="0 0 680 160" className="nvlink-svg" role="img" aria-label={summary}>
         {/* Bridge A Row */}
         {renderGpuBox(bridgeA[0], 10, 10)}

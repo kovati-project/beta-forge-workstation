@@ -85,7 +85,8 @@ function containerTile(containers) {
 
 function alertTile(alerts) {
   const link = <Link to={tabPath('alerts')} className="mt-link">View alerts</Link>;
-  if (!alerts || alerts.available === false) {
+  if (!alerts) return <Tile key="alerts" title="Alerts"><div className="mt-sub">Loading...</div></Tile>;
+  if (alerts.available === false) {
     return (
       <Tile key="alerts" title="Alerts" tone="warn">
         <div className="mt-big">unknown</div>

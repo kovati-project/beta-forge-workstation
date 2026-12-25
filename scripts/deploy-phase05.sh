@@ -75,6 +75,7 @@ ensure_webui_admin || echo "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the firs
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
+ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d
 echo "  Waiting for Open WebUI (up to ${WEBUI_TIMEOUT}s)..."
 if wait_for_url http://localhost:3000/ "$WEBUI_TIMEOUT" 3; then
