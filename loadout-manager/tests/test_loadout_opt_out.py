@@ -520,8 +520,42 @@ def test_status_asks_docker_nothing_when_nothing_was_left_out(lm):
 
 # ── wording ──────────────────────────────────────────────────────────────────
 
-# The active loadout's Activate button is disabled: "re-activate" cannot be done.
+# The active loadout's Activate button is disabled: "re-activate" cannot be done,
+# and "activate it again" can only be done after stopping the loadout.
 REACTIVATE = re.compile(r"re-?activat", re.IGNORECASE)
+AGAIN = re.compile(r"\b(?:activat\w*|switch(?:ing)? (?:back )?to|(?:re-?)?select(?:ing)?|apply(?:ing)?)\b"
+                   r"[^.;:!?]{0,60}?\b(?:again|once more|anew|a second time)\b", re.IGNORECASE)
+STOP_FIRST = re.compile(r"\bstop (?:it|the (?:(?:current|active) )?loadout),? (?:and |then )+$",
+                        re.IGNORECASE)
+
+
+def impossible_advice(text):
+    """True if `text` asks for the active loadout to be activated once more
+    without stopping it first."""
+    text = re.sub(r"\s+", " ", text)
+    return bool(REACTIVATE.search(text)) or any(
+        not STOP_FIRST.search(text[:m.start()]) for m in AGAIN.finditer(text))
+
+
+@pytest.mark.parametrize("text", [
+    "re-activate the loadout", "Reactivate it",
+    "activate the loadout again", "Activate the current loadout again to run them",
+    "activate the active loadout\n    again", "then activate it again",
+    "activate that loadout once more", "switch to the loadout again", "select the loadout again",
+    "Stop the container and activate the loadout again",
+    "stop the loadout and activate it again; later, activate it again",
+])
+def test_the_guard_catches_advice_without_the_stop_step(text):
+    assert impossible_advice(text)
+
+
+@pytest.mark.parametrize("text", [
+    "stop the loadout and activate it again", "Stop the current\nloadout and activate it again",
+    "The loadout x is active: stop it and activate it again.",
+    "Activate a loadout that includes it.", "activate another one first",
+])
+def test_the_guard_accepts_advice_that_can_be_followed(text):
+    assert not impossible_advice(text)
 
 
 def test_the_runbook_says_to_stop_the_loadout_before_activating_it_again(lm):
@@ -529,25 +563,36 @@ def test_the_runbook_says_to_stop_the_loadout_before_activating_it_again(lm):
 
     assert r.status_code == 200, r.text
     assert "stop the loadout and activate it again" in r.text
-    assert not REACTIVATE.search(r.text)
+    assert not any(impossible_advice(step) for section in r.json()["runbook"]
+                   for step in section["steps"])
 
 
-def test_no_api_or_ui_string_says_re_activate():
-    """String literals of the API (docstrings are not shown to anyone) and the
-    UI's sources."""
+def test_no_api_or_ui_string_gives_advice_that_cannot_be_followed():
+    """String literals of the API (docstrings are not shown to anyone; an
+    f-string is read whole) and the UI's sources (strings and JSX text wrap
+    over lines, so each file is read whole)."""
     found = []
     lm_dir = REPO / "loadout-manager"
     for path in [lm_dir / "main.py", lm_dir / "config.py", *sorted((lm_dir / "api").rglob("*.py"))]:
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        docstrings = {id(n.value) for n in ast.walk(tree)
-                      if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
-        found += [(path.name, n.value) for n in ast.walk(tree)
-                  if isinstance(n, ast.Constant) and isinstance(n.value, str)
-                  and id(n) not in docstrings and REACTIVATE.search(n.value)]
+        skip = {id(n.value) for n in ast.walk(tree)
+                if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.JoinedStr):
+                skip |= {id(v) for v in n.values}
+                text = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in n.values)
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
+                text = n.value
+            else:
+                continue
+            if impossible_advice(text):          # ast.walk: an f-string before its parts
+                found.append((path.name, text))
     sources = [p for p in (REPO / "ui" / "src").rglob("*") if p.suffix in (".js", ".jsx")]
     assert sources
-    found += [(p.name, line.strip()) for p in sources
-              for line in p.read_text(encoding="utf-8").splitlines() if REACTIVATE.search(line)]
+    for p in sources:
+        text = re.sub(r"""['"`]\s*\+\s*['"`]""", "", p.read_text(encoding="utf-8"))
+        if impossible_advice(text):
+            found.append((p.name, [m.group(0) for m in AGAIN.finditer(re.sub(r"\s+", " ", text))]))
     assert found == []
 
 

@@ -140,6 +140,27 @@ def test_restart_refusal_names_the_loadouts_that_use_the_service(dk):
     assert kohya_loadouts and all(n in detail for n in kohya_loadouts)
 
 
+@pytest.mark.parametrize("active", [None, "inference-4gpu"])
+def test_restart_refusal_says_to_activate_a_loadout_that_is_not_active(dk, lm, active):
+    dk.host.add("kohya", "running")
+    lm.state["active_profile"] = active
+    detail = dk.client.post("/api/operations/restart-service",
+                            json={"service": "kohya"}).json()["detail"]["message"]
+    assert "Activate one of: " in detail and "training-lora-image" in detail
+    assert "stop it" not in detail
+
+
+def test_restart_refusal_says_to_stop_the_active_loadout_first(dk, lm):
+    # its Activate button is disabled, so "Activate one of" naming it cannot be done
+    dk.host.add("kohya", "running")
+    lm.state["active_profile"] = "training-lora-image"
+    r = dk.client.post("/api/operations/restart-service", json={"service": "kohya"})
+    detail = r.json()["detail"]["message"]
+    assert r.status_code == 409 and dk.exec.calls == []
+    assert "The loadout training-lora-image is active: stop it and activate it again." in detail
+    assert "Activate one of" not in detail
+
+
 def test_restart_refuses_whisper_outside_the_active_loadout(dk):
     # whisper uses GPU memory, so it is a loadout member (#250): refused while
     # no loadout (or one without it) is active.

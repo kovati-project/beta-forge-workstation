@@ -233,8 +233,14 @@ async def _restart_request(body: Optional[RestartRequest], service: Optional[str
         names = {entry["name"], entry["container"]}
         loadouts = [n for n, p in runtime.load_profiles().items()
                     if names & set(p.get("gpu_assignment") or {})]
-        hint = (f"Activate one of: {', '.join(loadouts)}." if loadouts
-                else "Activate a loadout that includes it.")
+        active = secrets_api._main().state["active_profile"]
+        if active in loadouts:
+            # the UI's Activate button is disabled for the active loadout
+            hint = f"The loadout {active} is active: stop it and activate it again."
+        elif loadouts:
+            hint = f"Activate one of: {', '.join(loadouts)}."
+        else:
+            hint = "Activate a loadout that includes it."
         raise HTTPException(
             status_code=409,
             detail=f"{label} is a GPU service, owned by the active loadout; restarting it on its own "
