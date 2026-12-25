@@ -3,7 +3,7 @@ Operations API - System maintenance, health checks, and runbook
 Endpoints for diagnostics, backups, service control, and operations
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +32,7 @@ except ImportError:
 
 from . import backup as backup_api
 from . import db_gate
+from . import progress
 from . import optional_services  # DISABLED_SERVICES
 from . import receiver_mask
 from . import runtime
@@ -182,6 +183,7 @@ _LOG_ONLY_CONTAINERS = {SERVICE_MAP[n]: why for n, why in LOG_ONLY_SERVICES.item
 async def restart_service(
     body: Optional[RestartRequest] = None,
     service: Optional[str] = Query(None),
+    request: Request = None,
 ) -> Dict:
     """Recreate one service's container (`up -d --force-recreate --no-deps`).
     A database container (db_gate.REPORT_ONLY) is restarted as it is instead
@@ -203,7 +205,16 @@ async def restart_service(
 
     404 for a name that is not in the compose files, 502 when compose fails or
     the container is not running afterwards.
+
+    With ``Accept: text/event-stream``, a wait for a database is streamed as
+    progress lines, then the outcome (api/progress.py).
     """
+    return await progress.respond(request, lambda report: _restart_request(body, service, report))
+
+
+async def _restart_request(body: Optional[RestartRequest], service: Optional[str],
+                           report: Optional[progress.Report]) -> Dict:
+    """Body of POST /operations/restart-service."""
     name = ((body.service if body and body.service else service) or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="service is required")
@@ -234,10 +245,10 @@ async def restart_service(
     # client goes away mid-request (recreating Caddy drops the very connection the
     # UI uses) the recreate still finishes instead of being cancelled half way.
     return await service_locks.run("a restart", entry["container"],
-                                   lambda: _restart(entry), name=label)
+                                   lambda: _restart(entry, report), name=label)
 
 
-async def _restart(entry: Dict) -> Dict:
+async def _restart(entry: Dict, report: Optional[progress.Report] = None) -> Dict:
     label = entry["name"]
     try:
         before = runtime.service_status(entry, await runtime.container_states())
@@ -253,18 +264,20 @@ async def _restart(entry: Dict) -> Dict:
         raise HTTPException(status_code=409,
                             detail=f"{label} is {before['status']} and is not started from here: "
                                    f"{log_only}.")
-    return await _recreate_and_verify(entry, before["status"])
+    return await _recreate_and_verify(entry, before["status"], report)
 
 
-async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
+async def _recreate_and_verify(entry: Dict, previous_status: str,
+                               report: Optional[progress.Report] = None) -> Dict:
     label = entry["name"]
     profile = entry["profiles"][0] if entry["profiles"] else None
     database = db_gate.is_database(entry["compose_file"], label)
     if database:
         argv = ["docker", "restart", entry["container"]]
     else:
-        blocked = await db_gate.unhealthy_dependencies(
-            secrets_api.COMPOSE_DIR, entry["compose_file"], label)
+        blocked = await progress.wait_for_databases(
+            secrets_api.COMPOSE_DIR, entry["compose_file"], label, report,
+            f"What {label} depends on is healthy; recreating it…")
         if blocked:
             raise HTTPException(status_code=409,
                                 detail=f"{label} was not recreated, {db_gate.why_held(blocked)}")

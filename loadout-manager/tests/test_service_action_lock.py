@@ -334,7 +334,7 @@ async def test_tools_is_409_while_operations_restarts_the_service(
     dk.host.add(service, "running")
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def slow(entry, previous):
+    async def slow(entry, previous, report=None):
         entered.set()
         await release.wait()
         return {"status": "restarted"}
