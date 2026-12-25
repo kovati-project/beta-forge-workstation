@@ -181,7 +181,7 @@ jobs:
       - name: check and unit-test alert rules
         run: |
           docker run --rm --entrypoint sh -v "$PWD/configs/prometheus:/work:ro" \
-            prom/prometheus:v3.15.0 -c \
+            prom/prometheus:v3.16.0 -c \
             'promtool check rules /work/alerts.yml && promtool test rules /work/tests/alerts_test.yml'
       # #401: the shipped Alertmanager default, with the image compose runs.
       - name: check the Alertmanager config
