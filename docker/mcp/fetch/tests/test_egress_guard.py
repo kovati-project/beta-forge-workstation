@@ -220,3 +220,37 @@ def test_the_async_client_is_guarded_too(guard, server):
     with pytest.raises(httpx.ConnectError):
         asyncio.run(_async_get(httpx, f"http://127.0.0.1:{srv.server_address[1]}/ok"))
     assert handler.hits == []
+
+
+# ── the one private address that is allowed: --proxy-url (#68) ─────────────
+
+def _argv(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["/opt/fetch/bin/mcp-server-fetch", *args])
+
+
+@pytest.mark.parametrize("form", [["--proxy-url", "{}"], ["--proxy-url={}"]])
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_the_configured_proxy_is_reached_on_its_port_only(guard, server, monkeypatch, form, host):
+    srv, _ = server
+    port = srv.server_address[1]
+    _argv(monkeypatch, *[a.format(f"http://localhost:{port}") for a in form])
+    socket.create_connection((host, port), timeout=2).close()
+    with socket.socket() as s:
+        assert s.connect_ex(("127.0.0.1", port)) == 0
+    with pytest.raises(PermissionError):                    # same host, another port
+        socket.create_connection((host, port + 1 if port < 65535 else port - 1), timeout=2)
+    with pytest.raises(PermissionError):                    # same port, another host
+        socket.create_connection(("127.0.0.2", port), timeout=2)
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--proxy-url"], ["--proxy-url="], ["--proxy-url", "nonsense"], ["--proxy-url=http://127.0.0.1"],
+    ["--proxy-url=http://127.0.0.1:99999"], ["--proxy-url=http://proxy.invalid:{port}"], ["--user-agent={url}"],
+])
+def test_nothing_private_is_allowed_without_a_usable_proxy(guard, server, monkeypatch, args):
+    srv, handler = server
+    port = srv.server_address[1]
+    _argv(monkeypatch, *[a.format(port=port, url=f"http://127.0.0.1:{port}") for a in args])
+    with pytest.raises(PermissionError):
+        socket.create_connection(("127.0.0.1", port), timeout=2)
+    assert handler.hits == []

@@ -141,7 +141,7 @@ check "deploy: they are not started"                        log_lacks 'compose .
 check "deploy: the others are"                              log_has 'up -d --build n8n mcp-filesystem$'
 check "deploy: the summary leaves them out"                 lacks 'MCP fetch '
 check "deploy: ...and leaves out mcp-code-exec, not started"  lacks 'MCP code-exec'
-run deploy-phase08.sh ENABLE_MCP_CODE_EXEC=1 STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec"
+run deploy-phase08.sh ENABLE_MCP_CODE_EXEC=1 STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay mcp-code-exec"
 check "deploy: ENABLE_MCP_CODE_EXEC=1: exits 0"             rc_is 0
 check "deploy: ...starts mcp-code-exec"                     log_has 'up -d --build .*mcp-code-exec$'
 check "deploy: ...and lists it in the summary"              says 'MCP code-exec    → mcp-code-exec:3102/mcp'

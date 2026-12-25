@@ -608,7 +608,7 @@ def _db_fake(api, latest=NEW, configured=None, want_hash="h1", have_hash="h1"):
 
 # Services that only wait for a one-shot <svc>-init-permissions (#68): `up` runs
 # without --no-deps for them, so compose runs the init first.
-INIT_BACKED = {"caddy", "minio", "qdrant"}
+INIT_BACKED = {"caddy", "minio", "qdrant", "mcp-browser", "mcp-fetch"}   # the last two: their relay and egress proxy
 
 
 def _deps(svc):

@@ -539,6 +539,11 @@ else
 fi
 check_wanted "MCP Filesystem Server" mcp-filesystem
 check_wanted "MCP Fetch Server" mcp-fetch
+# The only way in and out of mcp-fetch and mcp-browser (#68).
+if container_running mcp-fetch || container_running mcp-browser; then
+    check_command "MCP relay (in front of fetch and browser)" "container_running mcp-relay"
+    check_command "MCP egress proxy" "container_running mcp-egress"
+fi
 
 # 9. Voice services
 echo ""

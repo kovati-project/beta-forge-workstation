@@ -23,12 +23,19 @@ carry an IPv4 address (NAT64, 6to4, Teredo; an IPv4-mapped address is judged
 as the IPv4 address it carries). Container names resolve to the Docker
 networks' private addresses, so they are refused too. The same policy as the
 browser's (../browser/egress-proxy.mjs).
-Unix sockets and other families are not affected. Stdlib only.
+Unix sockets and other families are not affected.
+
+One private address is allowed: the proxy the fetch server was started with
+(``--proxy-url``, mcp-egress since #68), on its port only. The container has no
+other way out, so page requests go there, and mcp-egress makes the same check on
+the address it connects to. Stdlib only.
 """
 
 import errno
 import ipaddress
 import socket
+import sys
+from urllib.parse import urlsplit
 
 # ipaddress calls much of the unassigned and deprecated IPv6 space "global" (fec0::1,
 # ::a00:1), so IPv6 is allowed from 2000::/3 only.
@@ -53,6 +60,37 @@ def is_blocked(host: str) -> bool:
     return not ip.is_global or ip.is_multicast or any(ip in net for net in _ALSO_BLOCKED)
 
 
+def _proxy_from_args(argv):
+    """(host, port) of the ``--proxy-url`` in ``argv``, or None."""
+    url = None
+    for i, arg in enumerate(argv):
+        if arg == "--proxy-url" and i + 1 < len(argv):
+            url = argv[i + 1]
+        elif arg.startswith("--proxy-url="):
+            url = arg.split("=", 1)[1]
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        return (parts.hostname, parts.port) if parts.hostname and parts.port else None
+    except ValueError:
+        return None
+
+
+def _is_the_proxy(host, port) -> bool:
+    """Is this the address and port of the configured proxy? Read at connect time: sys.argv is
+    not set yet when the .pth line loads this module."""
+    proxy = _proxy_from_args(getattr(sys, "argv", None) or [])
+    if proxy is None or port != proxy[1]:
+        return False
+    if host == proxy[0]:
+        return True
+    try:
+        return host in {info[4][0] for info in socket.getaddrinfo(proxy[0], proxy[1], type=socket.SOCK_STREAM)}
+    except OSError:
+        return False
+
+
 def _refusal(host) -> PermissionError:
     return PermissionError(
         errno.EACCES,
@@ -66,6 +104,8 @@ def _checked(sock, address):
     if sock.family not in _INET or not isinstance(address, tuple) or not address:
         return address
     host, rest = address[0], address[1:]
+    if rest and _is_the_proxy(str(host), rest[0]):
+        return address
     try:
         ipaddress.ip_address(str(host).split("%", 1)[0])
         literal = True

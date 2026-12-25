@@ -22,7 +22,14 @@
  *
  * WebRTC does not use the HTTP proxy for UDP: egress-browser.json, which
  * auth-proxy.mjs forces on Playwright MCP, turns non-proxied UDP off, so its
- * TCP connections come through here like any other. Stdlib only.
+ * TCP connections come through here like any other.
+ *
+ * Since #68 the browser's container has no route out of its own. With `upstream`
+ * set, allowed requests go on through that proxy (mcp-egress, which runs this
+ * same code without an upstream). What can be judged here still is: an IP address,
+ * and a name that resolves here. A public name does not resolve on an internal
+ * network, so it is passed on as a name, and mcp-egress resolves and checks it.
+ * Stdlib only.
  */
 
 import dns from 'node:dns/promises';
@@ -85,7 +92,7 @@ export async function resolveAllowed(host, isBlocked = isBlockedAddress) {
     try {
       addresses = (await dns.lookup(bare, { all: true, verbatim: true })).map((a) => a.address);
     } catch {
-      throw new Error(`${host} does not resolve`);
+      throw Object.assign(new Error(`${host} does not resolve`), { unresolved: true });
     }
   }
   const blocked = addresses.filter((a) => isBlocked(a));
@@ -95,8 +102,17 @@ export async function resolveAllowed(host, isBlocked = isBlockedAddress) {
   return addresses[0];
 }
 
+/** Refuse `host` when that can be told here; a name that does not resolve is left to the upstream proxy. */
+async function checkBeforeUpstream(host, isBlocked) {
+  try {
+    await resolveAllowed(host, isBlocked);
+  } catch (err) {
+    if (err.unresolved !== true) throw err;
+  }
+}
+
 /** "host:port" or "[v6]:port" from a CONNECT request line. */
-function splitAuthority(authority) {
+export function splitAuthority(authority) {
   const m = /^(\[[^\]]+\]|[^:]+):(\d{1,5})$/.exec(authority ?? '');
   if (!m) return null;
   const port = Number(m[2]);
@@ -106,7 +122,7 @@ function splitAuthority(authority) {
 const HOP_BY_HOP = ['proxy-connection', 'proxy-authorization', 'connection', 'keep-alive', 'te', 'trailer', 'upgrade'];
 
 /** Answer 502 if nothing was sent yet, else cut the connection. */
-function badGateway(res) {
+function badGateway(res, name) {
   if (res.writableEnded) return;              // already answered (a 502 from an earlier event)
   if (res.headersSent || res.destroyed) {
     res.destroy();
@@ -114,7 +130,7 @@ function badGateway(res) {
   }
   try {
     res.writeHead(502, { 'content-type': 'text/plain', connection: 'close' });
-    res.end('mcp-browser egress proxy: upstream unreachable or invalid response\n');
+    res.end(`${name} egress proxy: upstream unreachable or invalid response\n`);
   } catch {
     res.destroy();
   }
@@ -126,11 +142,11 @@ function badGateway(res) {
  * thrown in this callback it would end the whole process, so it is checked and
  * caught here and answered with 502. The upstream reason phrase is not passed on.
  */
-export function relayResponse(up, res, upstream) {
+export function relayResponse(up, res, upstream, name = 'mcp-browser') {
   const status = up.statusCode;
   if (!Number.isInteger(status) || status < 200 || status > 599) {
     up.resume();
-    badGateway(res);
+    badGateway(res, name);
     upstream.destroy();
     return;
   }
@@ -138,7 +154,7 @@ export function relayResponse(up, res, upstream) {
     res.writeHead(status, up.headers);
   } catch {
     up.resume();
-    badGateway(res);
+    badGateway(res, name);
     upstream.destroy();
     return;
   }
@@ -146,13 +162,19 @@ export function relayResponse(up, res, upstream) {
   up.pipe(res);
 }
 
-function message(reason) {
-  return `Blocked by the mcp-browser egress policy (#272): ${reason}. ` +
-         'The browser may only reach public internet addresses.\n';
+function message(name, reason) {
+  return `Blocked by the ${name} egress policy (#272): ${reason}. ` +
+         'Only public internet addresses can be reached.\n';
 }
 
-export function createEgressProxy({ isBlocked = isBlockedAddress, log = console.error } = {}) {
-  const refuse = (what, reason) => log(`mcp-browser egress: refused ${what}: ${reason}`);
+/**
+ * `name` is used in the log and in refusals. `upstream` ({host, port}): send what
+ * is allowed on through that proxy instead of connecting to the site.
+ */
+export function createEgressProxy({
+  isBlocked = isBlockedAddress, log = console.error, name = 'mcp-browser', upstream: next = null,
+} = {}) {
+  const refuse = (what, reason) => log(`${name} egress: refused ${what}: ${reason}`);
 
   // Plain http: an absolute-URI request, forwarded to the checked address.
   async function forward(req, res) {
@@ -167,16 +189,17 @@ export function createEgressProxy({ isBlocked = isBlockedAddress, log = console.
     if (!url || url.protocol !== 'http:') {
       req.resume();
       res.writeHead(400, { 'content-type': 'text/plain', connection: 'close' });
-      res.end('mcp-browser egress proxy: absolute http:// URLs only\n');
+      res.end(`${name} egress proxy: absolute http:// URLs only\n`);
       return;
     }
     let address;
     try {
-      address = await resolveAllowed(url.hostname, isBlocked);
+      if (next) await checkBeforeUpstream(url.hostname, isBlocked);
+      else address = await resolveAllowed(url.hostname, isBlocked);
     } catch (err) {
       refuse(url.host, err.message);
       req.resume();
-      const body = message(err.message);
+      const body = message(name, err.message);
       res.writeHead(403, { 'content-type': 'text/plain', 'content-length': Buffer.byteLength(body), connection: 'close' });
       res.end(body);
       return;
@@ -184,11 +207,13 @@ export function createEgressProxy({ isBlocked = isBlockedAddress, log = console.
     const headers = { ...req.headers };
     for (const h of HOP_BY_HOP) delete headers[h];
     headers.host = url.host;
+    const path = url.pathname + url.search;
     const upstream = http.request({
-      host: address, port: url.port || 80, method: req.method, path: url.pathname + url.search,
-      headers, agent: false, setHost: false,
-    }, (up) => relayResponse(up, res, upstream));
-    upstream.on('error', () => badGateway(res));
+      ...(next ? { host: next.host, port: next.port, path: `http://${url.host}${path}` }
+        : { host: address, port: url.port || 80, path }),
+      method: req.method, headers, agent: false, setHost: false,
+    }, (up) => relayResponse(up, res, upstream, name));
+    upstream.on('error', () => badGateway(res, name));
     req.on('error', () => upstream.destroy());
     res.on('error', () => upstream.destroy());
     res.on('close', () => upstream.destroy());
@@ -205,10 +230,15 @@ export function createEgressProxy({ isBlocked = isBlockedAddress, log = console.
     }
     let address;
     try {
-      address = await resolveAllowed(target.host, isBlocked);
+      if (next) await checkBeforeUpstream(target.host, isBlocked);
+      else address = await resolveAllowed(target.host, isBlocked);
     } catch (err) {
       refuse(req.url, err.message);
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    if (next) {
+      tunnelThrough(req.url, client, head);
       return;
     }
     let connected = false;
@@ -227,6 +257,49 @@ export function createEgressProxy({ isBlocked = isBlockedAddress, log = console.
       }
     });
     client.on('close', () => upstream.destroy());
+  }
+
+  // The same through the upstream proxy: its CONNECT, then the tunnel it opened.
+  function tunnelThrough(authority, client, head) {
+    const request = http.request({
+      host: next.host, port: next.port, method: 'CONNECT', path: authority,
+      headers: { host: authority }, agent: false,
+    });
+    const answer = (status) => client.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    request.on('connect', (up, socket, early) => {
+      socket.on('error', () => client.destroy());
+      if (up.statusCode !== 200) {
+        socket.destroy();
+        if (up.statusCode === 403) {
+          refuse(authority, 'the upstream proxy refused it');
+          answer('403 Forbidden');
+        } else {
+          answer('502 Bad Gateway');
+        }
+        return;
+      }
+      if (client.destroyed) {
+        socket.destroy();
+        return;
+      }
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (early.length) client.write(early);
+      if (head && head.length) socket.write(head);
+      socket.pipe(client);
+      client.pipe(socket);
+      client.on('close', () => socket.destroy());
+    });
+    // A proxy answers CONNECT with a tunnel or a refusal; both arrive as 'connect'.
+    request.on('response', (up) => {
+      up.resume();
+      answer('502 Bad Gateway');
+    });
+    request.on('error', () => {
+      if (client.writable) answer('502 Bad Gateway');
+      else client.destroy();
+    });
+    client.on('close', () => request.destroy());
+    request.end();
   }
 
   const server = http.createServer((req, res) => forward(req, res).catch(() => res.destroy()));

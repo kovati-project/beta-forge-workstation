@@ -50,6 +50,10 @@ for _c in mcp-filesystem mcp-fetch mcp-browser; do
         SERVICES+=("$_c")
     fi
 done
+# The way in and out of those two (#68).
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    SERVICES+=(mcp-egress mcp-relay)
+fi
 if [ "${ENABLE_MCP_CODE_EXEC:-0}" = 1 ]; then
     SERVICES+=(mcp-code-exec)
     PROFILE_ARGS=(--profile code-exec)

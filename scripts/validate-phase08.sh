@@ -83,6 +83,11 @@ check "n8n HTTP responding" "curl -sf http://localhost:5678/"
 opted_out mcp-filesystem || check "MCP filesystem: initialize with the token works, without it 401 (3100, not published)" "mcp_auth_init mcp-filesystem 3100"
 opted_out mcp-fetch || check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
 opted_out mcp-browser || check "MCP browser: initialize with the token works, without it 401 (3101, not published)" "mcp_auth_init mcp-browser 3101 node"
+# Both sit on an internal network (#68): in through mcp-relay, out through mcp-egress.
+if container_running mcp-fetch || container_running mcp-browser; then
+    check "mcp-relay healthy (the way in to MCP fetch and browser)" "output_has '^healthy$' docker inspect -f '{{.State.Health.Status}}' mcp-relay"
+    check "mcp-egress healthy (their way out)" "output_has '^healthy$' docker inspect -f '{{.State.Health.Status}}' mcp-egress"
+fi
 if container_running mcp-code-exec; then
     check "MCP code-exec: initialize with the token works, without it 401 (3102, not published)" "mcp_auth_init mcp-code-exec 3102"
 else

@@ -26,6 +26,7 @@ class FakeMCP:
         self.tokens = dict.fromkeys(AUTH_PORTS, TOKEN)   # port -> the token it accepts
         self.json_response = json_response
         self.down = set(down)
+        self.dropped = set()       # ports whose connection is closed without an answer
         self.calls = []
         self.hosts = {}            # port -> Host name the request was addressed to
         self.authorization = {}    # port -> every Authorization header seen (None if absent)
@@ -34,6 +35,8 @@ class FakeMCP:
         port = request.url.port
         if port in self.down:
             raise httpx.ConnectError("refused", request=request)
+        if port in self.dropped:
+            raise httpx.ReadError("reset", request=request)
         self.hosts[port] = request.url.host
         self.authorization.setdefault(port, []).append(request.headers.get("authorization"))
         if port in AUTH_PORTS and request.headers.get("authorization") != f"Bearer {self.tokens[port]}":
@@ -116,6 +119,15 @@ def test_server_down_is_reported(lm, mcp):
     ce = next(s for s in body["servers"] if s["name"] == "code-exec")
     assert ce["status"] == "down" and "not running" in ce["error"]
     assert body["summary"]["down"] == 1
+
+
+def test_a_stopped_server_behind_the_relay_is_reported_as_down(lm, mcp):
+    # mcp-relay answers for mcp-browser and mcp-fetch and drops the connection (#68)
+    mcp.dropped.add(3103)
+    body = lm.client.get("/api/mcp/servers").json()
+    fetch = next(s for s in body["servers"] if s["name"] == "fetch")
+    assert fetch["status"] == "down" and "not running" in fetch["error"]
+    assert body["summary"] == {"total": 4, "up": 3, "down": 1}
 
 
 @pytest.mark.parametrize("name", ["fetch", "mcp-fetch"])

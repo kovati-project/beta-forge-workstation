@@ -3,9 +3,10 @@ mcp-browser container checks (issue #164). Need the built, running container, so
 they are skipped unless MCP_BROWSER_URL is set (the CI workflow sets it up, see
 .github/workflows/mcp-code-exec.yml; run it locally the same way):
 
-  MCP_BROWSER_URL   http://127.0.0.1:3101/mcp  (a loopback port published for the test)
+  MCP_BROWSER_URL   http://127.0.0.1:3101/mcp  (a loopback port of mcp-relay, published for the test)
   MCP_AUTH_TOKEN    the token the container was started with
   MCP_BROWSER_CONTAINER   container name, default mcp-browser
+  MCP_EGRESS_CONTAINER    container name, default mcp-egress
 
 Covers what the stub-based tests cannot: the real Playwright MCP behind the
 proxy works with the token, and Playwright's own port is not reachable except
@@ -24,6 +25,7 @@ import pytest
 URL = os.environ.get("MCP_BROWSER_URL")
 TOKEN = os.environ.get("MCP_AUTH_TOKEN", "")
 CONTAINER = os.environ.get("MCP_BROWSER_CONTAINER", "mcp-browser")
+EGRESS = os.environ.get("MCP_EGRESS_CONTAINER", "mcp-egress")
 pytestmark = pytest.mark.skipif(not URL, reason="MCP_BROWSER_URL not set (needs the running container)")
 
 INIT = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -115,8 +117,8 @@ def test_playwright_host_check_still_applies_behind_the_proxy():
 
 
 # ── egress (#272): Chromium only reaches public addresses ──────────────────
-# mcp-filesystem is up on the same network in CI; without the filter the
-# browser would get its 401 JSON (and the loopback URLs the proxy's own 401).
+# Addresses, and names the browser's container can look up, are refused by the
+# filter in it; every other name by mcp-egress, its only way out (#68).
 
 def _navigate(url, *, body=False):
     """(tool text, isError); with body=True also the page's innerText (this Playwright MCP
@@ -222,12 +224,13 @@ def test_a_fetch_from_a_data_page_goes_through_the_filter():
         return _text(res)
 
     _session(calls)
-    logs = subprocess.run(["docker", "logs", CONTAINER], capture_output=True, text=True, timeout=30)
+    logs = subprocess.run(["docker", "logs", EGRESS], capture_output=True, text=True, timeout=30)
     assert "egress: refused mcp-filesystem:3199" in logs.stdout + logs.stderr   # a port no other test uses
 
 
 # WebRTC does not use the HTTP proxy for UDP (egress-browser.json turns that
-# off). A UDP listener in mcp-filesystem stands for an internal service.
+# off). The network would stop it as well (#68), so to test the setting itself the
+# UDP listener is in mcp-egress, on the browser's own network.
 _UDP_LISTENER = """
 const s = require('node:dgram').createSocket('udp4');
 s.on('message', (m) => console.log(m.toString('latin1') === 'kovati-control' ? 'control' : 'from-webrtc'));
@@ -256,10 +259,11 @@ _WEBRTC = """async () => {
 
 
 def test_webrtc_sends_nothing_to_internal_addresses():
-    host = subprocess.run(
-        ["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", "mcp-filesystem"],
-        capture_output=True, text=True, timeout=30, check=True).stdout.split()[0]
-    listener = subprocess.Popen(["docker", "exec", "mcp-filesystem", "node", "-e", _UDP_LISTENER],
+    networks = json.loads(subprocess.run(
+        ["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", EGRESS],
+        capture_output=True, text=True, timeout=30, check=True).stdout)
+    host = next(net["IPAddress"] for name, net in networks.items() if name.endswith("mcp-isolated"))
+    listener = subprocess.Popen(["docker", "exec", EGRESS, "node", "-e", _UDP_LISTENER],
                                 stdout=subprocess.PIPE, text=True)
     try:
         assert listener.stdout.readline().strip() == "listening"

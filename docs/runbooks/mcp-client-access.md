@@ -42,6 +42,10 @@ separated once that is switched off. `init-secrets.sh` writes
    done
    ```
 
+   `mcp-browser` and `mcp-fetch` see every client under the address of `mcp-relay`
+   (#68). `docker logs mcp-relay 2>&1 | grep client` lists the real addresses, but
+   not which token they sent: check each of those clients.
+
 3. Set `MCP_ACCEPT_LEGACY_TOKEN=0` in `docker/.env` and recreate the servers. Name
    only the ones this host runs (`up -d` also starts a stopped one):
 
@@ -104,6 +108,16 @@ clients (loadout-manager `/api/mcp/servers`, Open WebUI's MCP pipe,
       ports: ["127.0.0.1:3100:3100"]
   ```
 
+  `mcp-browser` and `mcp-fetch` cannot publish a port, because their network is
+  internal (#68). Publish theirs on `mcp-relay` instead, and name `mcp-relay` in the
+  command below:
+
+  ```yaml
+  services:
+    mcp-relay:
+      ports: ["127.0.0.1:3101:3101", "127.0.0.1:3103:3103"]
+  ```
+
   Compose does not pick this file up by itself; pass both files:
 
   ```bash
@@ -148,7 +162,9 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
   fetch/XHR, redirects, https and WebSockets all go through it. A refused
   `http://` page shows "Blocked by the mcp-browser egress policy (#272)"; a
   refused `https://` page fails with `ERR_TUNNEL_CONNECTION_FAILED`. The
-  container logs each refusal (`mcp-browser egress: refused ...`).
+  container logs each refusal (`mcp-browser egress: refused ...`). A name it cannot
+  look up is judged by `mcp-egress` (below), whose refusals say "mcp-egress" and are
+  in that container's log.
   `browser_run_code_unsafe` is not offered: it runs code in Playwright's own
   Node process, which does not go through the proxy
   (`docker/mcp/browser/disable-tools.cjs` removes it when the image is built).
@@ -162,5 +178,30 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
 
 Consequence: neither server can open pages served on the LAN or by other
 containers (a local wiki, Gitea, Grafana). There is no allow-list; use the
-service's own client for those. These are filters inside the two containers,
-which still sit on `ai-workstation`; network-level isolation is tracked in #68.
+service's own client for those.
+
+### The network behind the filters (#68)
+
+The filters run inside the containers they guard, so they do not hold against code
+that breaks out of Chromium or the fetch server. The network does:
+
+```
+clients --(ai-workstation)--> mcp-relay --(mcp-isolated)--> mcp-browser, mcp-fetch
+                                                                  |
+internet <--(mcp-outbound)-- mcp-egress <--(mcp-isolated)---------+
+```
+
+- `mcp-browser` and `mcp-fetch` are only on `mcp-isolated`, which has no route out:
+  not to other containers, the LAN, the internet or the host itself. Outside names
+  do not resolve there either.
+- `mcp-relay` is on `ai-workstation` under the names `mcp-browser` and `mcp-fetch`,
+  so URLs and tokens stay the same. It copies bytes and holds no token. If one of
+  the servers is not running, it drops that server's connections.
+- `mcp-egress` is the only way out: a proxy that looks up each name itself and
+  connects to public addresses only (the code of the browser's filter). It is not on
+  `ai-workstation`.
+
+Both are started and updated together with the two servers. If they are missing:
+`docker compose -f docker/compose.agentic.yml up -d mcp-browser mcp-fetch`, without
+`--no-deps`. `mcp-isolated` uses Docker's isolated gateway mode, which needs
+**Docker 28 or newer**; on an older one the network cannot be created.

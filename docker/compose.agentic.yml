@@ -637,7 +637,7 @@ services:
   # (configs/open-webui/mcp-pipe.py).
   # For a host-side client, add an override that publishes loopback only, e.g.
   #   ports: ["127.0.0.1:3103:3103"]
-  # never 0.0.0.0, and never a docker0 address (it varies with the daemon's bip).
+  # (for the browser and fetch on mcp-relay, see below), never 0.0.0.0, and never a docker0 address (it varies with the daemon's bip).
   #
   # Each server also checks the HTTP Host header (DNS-rebinding protection)
   # against its container name and port (plus loopback for the browser).
@@ -649,7 +649,16 @@ services:
   # hop included), and mcp-browser's Chromium goes through a filtering proxy
   # in the same container (browser/egress-proxy.mjs). Container names resolve
   # to private addresses, so neither reaches openhands, loadout-manager,
-  # Qdrant, Grafana, n8n or the LAN. Network isolation is #68.
+  # Qdrant, Grafana, n8n or the LAN.
+  #
+  # Those filters run inside the containers they guard, so they do not stop code
+  # that breaks out of Chromium or the fetch server. The network does (#68): both
+  # are only on mcp-isolated, which has no route out, not even to the host.
+  #   in:  mcp-relay, on ai-workstation under the names mcp-browser and mcp-fetch,
+  #        so clients keep their URLs and tokens. It copies bytes.
+  #   out: mcp-egress, a proxy that connects to public addresses only. It is not
+  #        on ai-workstation.
+  # Nothing else may join mcp-isolated, and neither server may join another network.
 
   mcp-filesystem:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
@@ -697,14 +706,23 @@ services:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
     # tag suffix means a host that still has an older image builds the new
     # one on `up` instead of silently running it: -auth for #138, -auth2 for
-    # per-server tokens (#215), -egress/-egress2/-egress3 for the egress guard (#272),
+    # per-server tokens (#215), -egress to -egress4 for the egress guard (#272, #68),
     # -locked for the hash-locked venvs (#376).
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress3-locked
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked
     container_name: mcp-fetch
     restart: unless-stopped
+    depends_on: &mcp-gateway
+      mcp-egress:
+        condition: service_started
+      mcp-relay:
+        condition: service_started
+    # The alias is what mcp-relay dials; clients use mcp-fetch, the relay's name.
+    networks:
+      mcp-isolated:
+        aliases: [mcp-fetch-isolated]
     # Not published (#138): fetch makes requests from inside the Docker
     # network, so anyone who reached it could use it as an SSRF proxy to
     # internal services. Reached by name, with the bearer token. Its own
@@ -723,6 +741,8 @@ services:
       - --allowed-host=mcp-fetch:3103
       - --
       - /opt/fetch/bin/mcp-server-fetch
+      # its only way out; egress_guard.py allows this one private address
+      - --proxy-url=http://mcp-egress:3128
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     mem_limit: 512m
@@ -737,11 +757,16 @@ services:
     # The same entry point runs the egress filter (#272) on 127.0.0.1:3104 and
     # appends --proxy-server/--proxy-bypass/--config after these options, so
     # Chromium only reaches public addresses, WebRTC included (do not add --config
-    # here: it refuses to start); the -egress2 tag makes an older image rebuild.
+    # here: it refuses to start); the -egress3 tag makes an older image rebuild.
     build: ./mcp/browser
-    image: kovati/mcp-browser:v0.0.83-auth2-egress2
+    image: kovati/mcp-browser:v0.0.83-auth2-egress3
     container_name: mcp-browser
     restart: unless-stopped
+    depends_on: *mcp-gateway
+    # The alias is what mcp-relay dials; clients use mcp-browser, the relay's name.
+    networks:
+      mcp-isolated:
+        aliases: [mcp-browser-isolated]
     # Not published (#164): it makes requests from inside the Docker network,
     # so it is an SSRF proxy like mcp-fetch (the egress filter, #272, keeps
     # those requests to public addresses).
@@ -749,6 +774,8 @@ services:
       - MCP_AUTH_TOKEN=${MCP_BROWSER_TOKEN:-${MCP_AUTH_TOKEN}}
       - MCP_LEGACY_TOKEN=${MCP_AUTH_TOKEN}
       - MCP_ACCEPT_LEGACY_TOKEN=${MCP_ACCEPT_LEGACY_TOKEN:-1}
+      # its only way out: the filter on :3104 sends allowed requests on to it
+      - MCP_EGRESS_PROXY=mcp-egress:3128
     # The image entrypoint runs headless Chromium with --no-sandbox (Chromium's
     # own sandbox needs user namespaces, which cap_drop ALL and no-new-privileges
     # rule out; the container is the sandbox instead). The proxy appends
@@ -771,6 +798,62 @@ services:
     cap_drop: [ALL]
     mem_limit: 2g
     pids_limit: 512
+
+  # In front of mcp-browser and mcp-fetch (#68, see "MCP Servers" above): the only
+  # container on both networks. Takes no token; the servers check it as before.
+  # Either server may be missing (DISABLED_SERVICES).
+  mcp-relay:
+    build:
+      context: ./mcp
+      dockerfile: gateway/Dockerfile
+      target: relay
+    image: kovati/mcp-relay:1
+    container_name: mcp-relay
+    restart: unless-stopped
+    command:
+      - 3101=mcp-browser-isolated:3101
+      - 3103=mcp-fetch-isolated:3103
+    networks:
+      default:
+        aliases: [mcp-browser, mcp-fetch]
+      mcp-isolated: {}
+    healthcheck:
+      test: ["CMD", "node", "-e", "for (const p of [3101, 3103]) require('net').connect(p, '127.0.0.1').on('connect', function () { this.destroy() }).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 192m
+    pids_limit: 64
+
+  # The way out of mcp-browser and mcp-fetch (#68): a forward proxy that connects
+  # to public addresses only, with the browser filter's code. Not Squid, as Dify
+  # has: that allows HTTPS on port 443 only. Never add it to ai-workstation.
+  mcp-egress:
+    build:
+      context: ./mcp
+      dockerfile: gateway/Dockerfile
+      target: egress
+    image: kovati/mcp-egress:1
+    container_name: mcp-egress
+    restart: unless-stopped
+    networks:
+      - mcp-isolated
+      - mcp-outbound
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3128, '127.0.0.1').on('connect', function () { this.destroy() }).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 256m
+    pids_limit: 64
 
   mcp-code-exec:
     # Off by default (compose profile "code-exec") until the #99 sandbox
@@ -832,3 +915,13 @@ networks:
   # services that use them. Nothing else on ai-workstation can reach them.
   dify-backend:
     internal: true
+  # mcp-browser and mcp-fetch, with mcp-relay and mcp-egress (#68). `internal` alone
+  # still leaves the host reachable on the bridge's address; the isolated gateway
+  # mode gives the bridge none. Needs Docker 28 or newer.
+  mcp-isolated:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  # The internet side of mcp-egress, which is alone on it.
+  mcp-outbound: {}
