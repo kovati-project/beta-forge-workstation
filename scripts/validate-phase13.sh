@@ -9,6 +9,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
 cd "$REPO_ROOT"
 
@@ -77,17 +79,28 @@ echo ""
 echo "Network Segmentation:"
 echo ""
 
-NETWORKS_OK=0
-for net in ai-inference ai-training ai-storage ai-monitoring ai-agents ai-auth; do
-    if docker network ls | grep -q "$net"; then
-        NETWORKS_OK=$(( NETWORKS_OK + 1 ))
-    fi
-done
-
-if [ "$NETWORKS_OK" -eq 6 ]; then
-    check_pass "All security networks created (6/6)"
+if ! NET_NAMES=$(docker network ls --format '{{.Name}}' 2>/dev/null); then
+    check_fail "Docker networks not checked: cannot query docker"
 else
-    check_fail "Missing networks: $((6 - NETWORKS_OK)) not found"
+    MISSING=()
+    for net in "${PHASE13_NETWORKS[@]}"; do
+        network_listed "$net" "$NET_NAMES" || MISSING+=("$net")
+    done
+    if [ "${#MISSING[@]}" -eq 0 ]; then
+        check_pass "All required networks exist (${#PHASE13_NETWORKS[@]}/${#PHASE13_NETWORKS[@]})"
+    else
+        check_fail "Missing networks: ${MISSING[*]}"
+    fi
+
+    # Isolation: the database networks must have no route outside.
+    for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
+        network_listed "$net" "$NET_NAMES" || continue
+        if [ "$(network_internal "$net")" = "true" ]; then
+            check_pass "Network '$net' is internal"
+        else
+            check_fail "Network '$net' is not confirmed internal (compose defines it with internal: true)"
+        fi
+    done
 fi
 
 echo ""

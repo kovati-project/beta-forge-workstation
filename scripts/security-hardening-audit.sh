@@ -8,6 +8,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value: docker/.env values
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
 cd "$REPO_ROOT"
 
@@ -165,16 +167,34 @@ echo ""
 echo "Network Segmentation:"
 echo ""
 
-# Check if networks exist
-for net in ai-inference ai-training ai-storage ai-monitoring ai-agents ai-auth; do
-    if docker network ls | grep -q "$net"; then
-        check_pass "Network '$net' exists"
-    else
-        check_warn "Network '$net' not found"
-    fi
-done
+if ! NET_NAMES=$(docker network ls --format '{{.Name}}' 2>/dev/null); then
+    check_warn "Docker networks not checked: cannot query docker"
+else
+    for net in "${PHASE13_NETWORKS[@]}"; do
+        if network_listed "$net" "$NET_NAMES"; then
+            check_pass "Network '$net' exists"
+        else
+            check_warn "Network '$net' not found"
+        fi
+    done
 
-echo ""
+    # Isolation: the database networks must have no route outside.
+    for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
+        if ! network_listed "$net" "$NET_NAMES"; then
+            # A missing required network is already reported above.
+            if network_listed "$net" "$(printf '%s\n' "${PHASE13_OPTIONAL_NETWORKS[@]}")"; then
+                echo "Network '$net' not present (Dify not deployed): not checked"
+            fi
+            continue
+        fi
+        case $(network_internal "$net") in
+            true)  check_pass "Network '$net' is internal" ;;
+            false) check_fail "Network '$net' is not internal: its databases have a route outside" ;;
+            *)     check_warn "Network '$net' could not be inspected" ;;
+        esac
+    done
+fi
+check_warn "No per-tier segmentation: the service stacks share ai-workstation (#68)"
 
 # ========== SECRETS MANAGEMENT CHECKS ==========
 echo "Secrets Management:"
@@ -334,7 +354,7 @@ else
     echo ""
     echo "Top priorities:"
     echo "  1. Remove hardcoded secrets, use Docker secrets or .env"
-    echo "  2. Create and enable network segmentation"
+    echo "  2. Recreate any network reported as not internal (stop its stack, docker network rm, up -d)"
     echo "  3. Enable the firewall with scripts/setup-ufw.sh (docs/runbooks/ufw-setup.md)"
     echo "  4. Audit and drop unnecessary Linux capabilities"
 fi

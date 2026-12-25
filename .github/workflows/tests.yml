@@ -128,6 +128,9 @@ jobs:
       - run: bash scripts/tests/test-env-file.sh
       # #24: Label Studio export -> Alpaca JSONL, on fixture exports.
       - run: bash scripts/tests/test-convert-labelstudio.sh
+      # validate-phase13.sh and the security audit check the networks compose
+      # defines, by exact name; docker is a stub. PyYAML reads the compose files.
+      - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)
