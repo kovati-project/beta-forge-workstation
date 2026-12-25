@@ -387,6 +387,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - #429: recreate loadout-manager once (`docker compose --env-file docker/.env -f docker/compose.loadout.yml up -d loadout-manager`; `update.sh` does it) so it drops `WORKSTATION_HOST` and `LLM_PROXY_API_KEY` from its environment. After that, changing either in docker/.env or on the Settings page needs no loadout-manager recreate (CORS headers aside).
 - #132 (alert webhook): to get alerts to a human, set `ALERT_WEBHOOK_URL` in `docker/.env` to an ntfy topic URL (`https://ntfy.sh/<long-random-topic>`, subscribed in the ntfy app) or a Discord webhook URL, run `docker compose -f docker/compose.loadout.yml up -d loadout-manager`, then press **Send test** on the Monitor page (or `POST /api/alerts/channels/test`) and check the message arrives. No Alertmanager change or recreate is needed.
 
+### Documentation
+
+- The loadout gating validation record (`docs/validation/TASK-025-026-027-loadout-gating.md`) says which of its findings are fixed, still open or need a host check, as re-checked from code.
+
 ## [0.3.0] - 2026-12-23
 
 ### Security
