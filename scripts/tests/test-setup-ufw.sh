@@ -72,10 +72,13 @@ cat > "$STUB/id" <<'EOF'
 echo "${STUB_UID:-1000}"
 EOF
 
-# ss stub: no listeners, no established SSH sessions (host-independent).
+# ss stub: no listeners; established SSH sessions are the peer addresses in the
+# file STUB_SS_PEERS, one "address:port" per line (unset: none).
 cat > "$STUB/ss" <<'EOF'
 #!/usr/bin/env bash
-exit 0
+case " $* " in *" established "*) ;; *) exit 0 ;; esac
+[ -f "${STUB_SS_PEERS:-/nonexistent}" ] || exit 0
+while read -r peer; do echo "0 0 192.168.1.104:22 $peer"; done < "$STUB_SS_PEERS"
 EOF
 
 # iptables-restore stub (only reached with --docker-user; not used here).
@@ -130,18 +133,24 @@ touch "$WORK/etc-ufw/after.rules"
 CIDR=192.168.1.0/24
 
 # run_script <outfile> <args...>   (env: STUB_UID, STUB_UFW_STATUS)
+# The script's process tree is read from a fake /proc (T_PROC, see `session`):
+# its parent is pid 9000000+, which only exists when a test describes it.
 run_script() {
     local out=$1
     shift
     : > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
     env -u SSH_CONNECTION -u SSH_CLIENT \
+        ${T_SSH_CONNECTION:+"SSH_CONNECTION=$T_SSH_CONNECTION"} \
+        UFW_PROC_DIR="${T_PROC:-$WORK/proc-none}" STUB_SS_PEERS="${STUB_SS_PEERS:-}" \
         PATH="$STUB:$PATH" \
         STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" \
         STUB_UID="${STUB_UID:-1000}" STUB_UFW_STATUS="${STUB_UFW_STATUS:-}" \
         STUB_SUDO_FAIL="${STUB_SUDO_FAIL:-}" STUB_IPT_OUT="${STUB_IPT_OUT:-}" \
         UFW_ETC_DIR="${T_ETC:-$WORK/etc-ufw}" SSHD_CONFIG="$WORK/no-sshd-config" \
         UFW_COMPOSE_DIR="${T_COMPOSE:-$FX}" UFW_CADDYFILE="$WORK/Caddyfile" \
-        bash "$SCRIPT" "$@" > "$out" 2>&1
+        bash -c 'd=$UFW_PROC_DIR/$$; mkdir -p "$d"; echo bash > "$d/comm"; : > "$d/environ"
+                 printf "Name:\tbash\nPPid:\t9000000\n" > "$d/status"
+                 bash "$0" "$@"; exit $?' "$SCRIPT" "$@" > "$out" 2>&1
 }
 
 STUB_UFW_LOG="$WORK/ufw.log"; STUB_SUDO_LOG="$WORK/sudo.log"
@@ -355,7 +364,7 @@ check "parseable entries are still classified" has "$WORK/check-unparsed.out" "o
 echo "repo compose drift"
 REAL_DOCKER="$(cd "$HERE/../.." && pwd)/docker"
 : > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
-env -u SSH_CONNECTION PATH="$STUB:$PATH" STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" \
+env -u SSH_CONNECTION -u SSH_CLIENT UFW_PROC_DIR="$WORK/proc-none" PATH="$STUB:$PATH" STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" \
     STUB_UID=0 STUB_UFW_STATUS="$GOOD" UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" \
     UFW_COMPOSE_DIR="$REAL_DOCKER" bash "$SCRIPT" --check > "$WORK/real.out" 2>&1
 check "every port published in docker/compose.*.yml is in PORT_TABLE or internal-only" hasnt "$WORK/real.out" "NOT in PORT_TABLE"
@@ -363,6 +372,143 @@ check "real compose: vLLM Huihui 8004/8005 (FP8) and 8014/8015 (bf16) are covere
 check "real compose: every published port parses (no UNPARSED)" hasnt "$WORK/real.out" "UNPARSED"
 check "real compose: dify-api 5001 is loopback only (#329)" grep -Eq "ok +5001/tcp +dify-api .*loopback only" "$WORK/real.out"
 check "real compose: dify-web 3010 is loopback only (#369)" grep -Eq "ok +3010/tcp +dify-web .*loopback only" "$WORK/real.out"
+
+# -- 8. --apply must not lock out the operator's own SSH client (#449) ------------------
+echo "operator lockout guard"
+
+# session <name> <process>... : a fake /proc, nearest ancestor first, ending at
+# pid 1. A process is "comm" or "comm|VAR=value|VAR=value" (its environment).
+# Sets T_PROC.
+session() {
+    local dir="$WORK/proc-$1" pid=9000000 spec ppid i
+    local -a f
+    shift
+    for spec in "$@"; do
+        IFS='|' read -r -a f <<<"$spec"
+        mkdir -p "$dir/$pid"
+        printf '%s\n' "${f[0]}" > "$dir/$pid/comm"
+        ppid=$(( pid + 1 )); [ $# -gt 1 ] || ppid=1
+        printf 'Name:\t%s\nPPid:\t%s\n' "${f[0]}" "$ppid" > "$dir/$pid/status"
+        : > "$dir/$pid/environ"
+        for (( i = 1; i < ${#f[@]}; i++ )); do printf '%s\0' "${f[$i]}" >> "$dir/$pid/environ"; done
+        shift; pid=$(( pid + 1 ))
+    done
+    T_PROC=$dir
+}
+peers() { STUB_SS_PEERS="$WORK/peers.txt"; printf '%s\n' "$@" > "$STUB_SS_PEERS"; }
+nopeers() { STUB_SS_PEERS=""; }
+
+from() { printf 'SSH_CONNECTION=%s 50000 %s %s' "$1" "${2:-192.168.1.104}" "${3:-22}"; }
+VPN=10.8.0.7
+LAN=192.168.1.50
+
+apply() { STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/op.out" --allow-from "$CIDR" --apply "$@"; rc=$?; }
+refused() { # refused <description> <address named in the refusal>
+    check "$1: --apply is refused" test "$rc" -eq 1
+    check "$1: nothing was changed" bash -c '! grep -Eq "allow from|default |enable|reload" "$0"' "$STUB_UFW_LOG"
+    check "$1: the refusal names $2" grep -Fq -- "$2" <(grep '^ERROR: refusing to --apply' "$WORK/op.out")
+}
+applied() {
+    check "$1: --apply goes ahead" test "$rc" -eq 0
+    check "$1: ufw is enabled" has "$STUB_UFW_LOG" "--force enable"
+}
+
+# `sudo bash setup-ufw.sh`: sudo stripped the variable, the login shell has it
+session vpn sudo "bash|$(from $VPN)" sshd-session sshd-session sshd systemd
+peers "$VPN:50000"
+apply; refused "sudo from a VPN" "$VPN"
+STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/op-dry.out" --allow-from "$CIDR"; rc=$?
+check "sudo from a VPN: the dry run says --apply would refuse" has "$WORK/op-dry.out" "--apply would REFUSE"
+apply --allow-client-outside-mgmt; applied "sudo from a VPN with --allow-client-outside-mgmt"
+
+session lan sudo "bash|$(from $LAN)" sshd-session sshd
+peers "$LAN:50000" "203.0.113.9:40000"
+apply; applied "sudo from inside the CIDR, with another peer outside"
+
+session mapped sudo "bash|$(from ::ffff:$LAN)" sshd-session sshd
+apply; applied "IPv4-mapped client inside the CIDR"
+
+session sudo-i bash sudo sudo "bash|$(from $VPN)" sshd-session sshd
+nopeers
+apply; refused "sudo -i (two shells deep)" "$VPN"
+
+session ssh-client sudo "bash|SSH_CLIENT=$VPN 50000 22" sshd
+apply; refused "SSH_CLIENT only" "$VPN"
+
+# the value nearest to sshd is the one sshd set
+session override sudo "bash|$(from $LAN)" "bash|$(from $VPN)" sshd-session sshd
+apply; refused "a later shell carries another SSH_CONNECTION" "$VPN"
+
+# tmux / screen: what the pane inherited can be from an earlier login
+session tmux-in sudo "bash|$(from $LAN)" "tmux: server|$(from $LAN)" systemd
+peers "[::ffff:$VPN]:50000"
+T_SSH_CONNECTION="$LAN 1 192.168.1.104 22" apply; refused "tmux with an old inside address, now on a VPN" "$VPN"
+T_SSH_CONNECTION="" apply --allow-client-outside-mgmt; applied "tmux with --allow-client-outside-mgmt"
+
+session tmux-out sudo "bash|$(from $VPN)" screen systemd
+peers "$LAN:50000" "[::1]:40000"
+apply; applied "screen with an old outside address, now inside the CIDR"
+check "screen: the address set aside as stale is mentioned" has "$WORK/op.out" "ignoring SSH_CONNECTION=$VPN"
+peers "[::ffff:$LAN]:50000" "127.0.0.1:40000"
+apply; applied "screen, IPv4-mapped peer inside the CIDR"
+peers "$LAN:50000" "[2001:db8::5]:40000"
+apply; refused "screen with an IPv6 peer" "2001:db8::5"
+nopeers
+apply; refused "screen, outside address and no established peer" "$VPN"
+peers "127.0.0.1:40000" "[::1]:40000"
+apply; refused "screen, outside address and only loopback peers" "$VPN"
+
+# console: no SSH anywhere
+session console sudo bash login systemd
+nopeers
+apply; applied "console login without SSH peers"
+peers "$LAN:50000"
+apply; applied "console login, someone else connected from inside"
+peers "203.0.113.9:40000"
+apply; refused "operator unknown and a peer outside" "203.0.113.9"
+
+# a connection from this host does not say where the operator is
+session self sudo "bash|$(from 127.0.0.1 127.0.0.1)" sshd-session sshd
+peers "$VPN:50000" "127.0.0.1:40000"
+apply; refused "ssh localhost inside a VPN session" "$VPN"
+session self-lan sudo "bash|$(from 192.168.1.104)" sshd-session sshd
+peers "$VPN:50000" "192.168.1.104:40000"
+apply; refused "ssh to the host's own address" "$VPN"
+peers "127.0.0.1:40000"
+session self sudo "bash|$(from 127.0.0.1 127.0.0.1)" sshd-session sshd
+apply; applied "ssh localhost from the console"
+peers "[fe80::1%eth0]:40000"
+session console sudo bash login systemd
+apply; refused "IPv6 link-local peer with a zone" "fe80::1"
+
+session blind sudo bash sshd-session sshd
+nopeers
+apply; refused "SSH session whose client cannot be read at all" "cannot tell where"
+
+# the session's own port is allowed, and nothing else from an environment is shown
+session port sudo "bash|API_TOKEN=do-not-print|$(from $LAN 192.168.1.104 2222)" sshd-session sshd
+apply; applied "SSH on port 2222"
+check "the port of the operator's session gets an SSH rule" has "$STUB_UFW_LOG" "from 192.168.1.0/24 to any port 2222 proto tcp"
+check "no other environment content is printed" hasnt "$WORK/op.out" "do-not-print"
+session junk sudo "bash|SSH_CONNECTION=not-an-address-secret 1 2 3|NOTE=x
+SSH_CONNECTION=$VPN 1 2 3" sshd-session sshd
+peers "$LAN:50000"
+apply; applied "a garbage SSH_CONNECTION and a look-alike line inside another variable"
+check "a value that is no address is not printed" hasnt "$WORK/op.out" "not-an-address-secret"
+unset T_PROC STUB_SS_PEERS
+
+# the same on the real /proc: a shell with SSH_CONNECTION under a process named
+# sshd-session (a copy of bash), and the script's own environment without it
+cp "$(command -v bash)" "$WORK/sshd-session"
+: > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
+env -u SSH_CONNECTION -u SSH_CLIENT -u UFW_PROC_DIR PATH="$STUB:$PATH" \
+    STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" \
+    UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" UFW_COMPOSE_DIR="$FX" \
+    "$WORK/sshd-session" -c 'SSH_CONNECTION="203.0.113.5 50000 192.168.1.104 2222" bash -c \
+        "env -u SSH_CONNECTION bash \"\$0\" \"\$@\"; exit \$?" "$0" "$@"; exit $?' \
+    "$SCRIPT" --allow-from "$CIDR" --apply > "$WORK/op.out" 2>&1; rc=$?
+refused "real /proc, SSH_CONNECTION only in the parent shell" "203.0.113.5"
+check "real /proc: the parent session's port is detected" grep -Eq "^SSH port\(s\) +:.*2222" "$WORK/op.out"
 
 echo
 echo "passed: $PASSES  failed: $FAILS"

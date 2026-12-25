@@ -29,7 +29,16 @@
   single admin host `192.168.1.50`.
 - If you run over SSH, run from a host **inside** those CIDRs. The script prints
   your client IP and refuses `--apply` if it is outside (override:
-  `--allow-client-outside-mgmt`).
+  `--allow-client-outside-mgmt`). See [the lockout guard](#the-lockout-guard).
+- **Default deny blocks every host service that gets no rule**, not only the ones
+  the script knows: file sharing (SMB, NFS), mDNS, anything you installed on the
+  host yourself. List what listens and add your own `ufw allow` rules **before**
+  `--apply`:
+
+  ```bash
+  sudo ss -ltnup | grep -vE '127\.0\.0\.|docker-proxy'
+  sudo ufw allow from 192.168.1.0/24 to any port 445 proto tcp   # example: SMB
+  ```
 
 ## Procedure
 
@@ -54,6 +63,23 @@ sudo scripts/setup-ufw.sh --status
 ```
 
 Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.168.2.50`.
+
+### The lockout guard
+
+`sudo` removes `SSH_CONNECTION`, so the script also reads it from the shells above
+it (up to the SSH server, through `sudo -i` and `su` too).
+
+- **It finds your session** (the usual `ssh`, then `sudo bash scripts/setup-ufw.sh`):
+  `--apply` is refused when that address is outside every CIDR.
+- **It cannot** (tmux, screen, mosh, `ssh localhost`, a console): a shell there may
+  still carry the address of an earlier login, so it looks at every established SSH
+  connection instead and refuses when **any** of them is outside, naming them. With
+  no SSH connection at all (console/BMC) it goes ahead, unless the shell's own
+  `SSH_CONNECTION` is an outside address.
+
+A refusal changes nothing. Add the network with `--allow-from`, or pass
+`--allow-client-outside-mgmt` if the named address is not yours (or you accept that
+it cannot open new SSH sessions).
 
 ### What `--apply` does, in order
 
@@ -133,7 +159,10 @@ If locked out of SSH: use the console/BMC, then `sudo ufw disable`.
 ## Known limits / not verified
 
 - IPv4 only. Docker does not publish IPv6 by default and the DOCKER-USER block does
-  not touch `ip6tables`.
+  not touch `ip6tables`. An SSH client on IPv6 counts as outside the CIDRs.
+- The lockout guard sees direct SSH connections. A way in that is not one (mosh,
+  a VPN's own SSH server, a tunnel that ends on this host) may go unnoticed; keep
+  the console/BMC at hand.
 - The DOCKER-USER block follows the ufw-docker pattern but was **not exercised
   against a live Docker + UFW stack**. After `ufw reload` the jump into
   `ufw-mgmt-docker` may appear more than once in `DOCKER-USER`; this is harmless.
