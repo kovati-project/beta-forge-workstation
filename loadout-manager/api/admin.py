@@ -336,6 +336,12 @@ async def update_user(user_id: int, payload: UserUpdate):
             # Resolve before writing anything, so an unknown group changes nothing.
             group_pks = await _resolve_groups(client, payload.groups) if payload.groups else []
 
+            # The last-admin guard of demote and delete applies here too (#288):
+            # deactivating the only active admin, or replacing their groups with
+            # a set that has no superuser group, would leave nobody to undo it.
+            if payload.is_active is False or payload.groups is not None:
+                await _guard_patch_keeps_an_admin(client, user_id, payload.is_active, payload.groups, group_pks)
+
             if update_body:
                 resp = await client.patch(
                     f"{AUTHENTIK_URL}/api/v3/core/users/{user_id}/",
@@ -358,6 +364,23 @@ async def update_user(user_id: int, payload: UserUpdate):
     except Exception as e:
         logger.exception("Authentik update user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not update the user; see the loadout-manager log")
+
+
+async def _guard_patch_keeps_an_admin(client: httpx.AsyncClient, user_id: int, is_active: Optional[bool],
+                                      groups: Optional[List[str]], group_pks: List[str]) -> None:
+    """409 if the PATCH would take away the only active admin's admin rights."""
+    user = await _get_user(client, user_id)
+    if not user.get("is_superuser") or not user.get("is_active", True):
+        return
+    if is_active is False:
+        await _guard_last_admin(client, user_id, await _superuser_groups(client), "deactivating them")
+    if groups is not None:
+        su_groups = await _superuser_groups(client)
+        su_pks = {str(g["pk"]) for g in su_groups}
+        had = [g for g in _current_groups(user) if g in su_pks]
+        keeps = [g for g in group_pks if g in su_pks]
+        if had and not keeps:
+            await _guard_last_admin(client, user_id, su_groups, "removing their superuser group")
 
 
 @router.delete("/admin/users/{user_id}")

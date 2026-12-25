@@ -588,6 +588,9 @@ class FakeAuthentik:
             if method == "DELETE":
                 del self.users[user["pk"]]
                 return httpx.Response(204)
+            if method == "PATCH":
+                user.update(body)
+                return httpx.Response(200, json=self._out(user))
         if path == "/api/v3/providers/oauth2/" and method == "GET":
             return self._page(request, self.providers)
         if path == "/api/v3/events/events/" and method == "GET":
@@ -793,6 +796,50 @@ def test_user_actions_without_a_token_are_503_not_success(ak, monkeypatch, metho
     _no_token(ak, monkeypatch)
     r = getattr(ak.client, method)(f"/api/admin/users/10{suffix}")
     assert r.status_code == 503 and ak.fake.calls == []
+
+
+# ── PATCH keeps an admin (#288: the same guard as demote and delete) ─────────
+
+def test_patch_refuses_to_deactivate_the_last_admin(ak):
+    pk = ak.fake.add_user("alice", [ADMINS])
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"is_active": False, "email": "a@x"})
+    assert r.status_code == 409 and "only active admin" in r.json()["detail"]
+    assert ak.fake.users[pk]["is_active"] is True and ak.fake.writes() == []
+
+
+def test_patch_refuses_to_drop_the_last_admins_superuser_group(ak):
+    pk = ak.fake.add_user("alice", [ADMINS, DEVS])
+    for groups in (["Developer"], []):
+        r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": groups})
+        assert r.status_code == 409 and "only active admin" in r.json()["detail"]
+    assert ak.fake.users[pk]["groups"] == [ADMINS, DEVS] and ak.fake.writes() == []
+
+
+def test_patch_may_deactivate_or_drop_an_admin_when_another_admin_remains(ak):
+    ak.fake.add_user("root", [ADMINS])
+    pk = ak.fake.add_user("alice", [ADMINS, DEVS])
+    assert ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["Developer"]}).status_code == 200
+    assert ak.fake.users[pk]["groups"] == [DEVS]
+    other = ak.fake.add_user("carol", [ADMINS])
+    assert ak.client.patch(f"/api/admin/users/{other}", json={"is_active": False}).status_code == 200
+    assert ak.fake.users[other]["is_active"] is False
+
+
+def test_patch_that_leaves_admin_status_alone_still_works_for_the_last_admin(ak):
+    pk = ak.fake.add_user("alice", [ADMINS])
+    r = ak.client.patch(f"/api/admin/users/{pk}",
+                        json={"email": "new@lab.test", "name": "Alice A", "is_active": True,
+                              "groups": ["authentik Admins", "Developer"]})
+    assert r.status_code == 200, r.text
+    u = ak.fake.users[pk]
+    assert u["email"] == "new@lab.test" and u["name"] == "Alice A" and u["is_active"] is True
+    assert sorted(u["groups"]) == sorted([ADMINS, DEVS])
+
+
+def test_patch_of_a_non_admin_is_not_guarded(ak):
+    pk = ak.fake.add_user("bob", [DEVS])
+    assert ak.client.patch(f"/api/admin/users/{pk}", json={"is_active": False, "groups": []}).status_code == 200
+    assert ak.fake.users[pk]["is_active"] is False and ak.fake.users[pk]["groups"] == []
 
 
 # ── #288: Settings > Auth's user API is gone; only /api/auth/status stays ────
