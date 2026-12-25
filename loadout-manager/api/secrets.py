@@ -34,6 +34,7 @@ from .envfile import (EnvFileError, EnvPendingError, check_env_values, compose_e
                       escape_line, every_assignment, multiline_values, read_env, read_text,
                       reference_line, refuse_pending, restore, set_env_values)
 from .filecache import FileCache
+from .traced import Traced
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -366,6 +367,45 @@ def _sub(pattern: "re.Pattern", repl, text):
     return pattern.sub(repl, text) if isinstance(text, str) else text.sub(pattern, repl)
 
 
+def _spans(text: str, forms: List[str]) -> Tuple[List[Tuple[int, int]], List[str]]:
+    """The (start, end) of everything any of ``forms`` covers in ``text``, and the
+    forms to replace one after another: those in it, and those with a `*`, which
+    can also match a "***" put in. Occurrences that overlap are one span; those
+    that only touch stay apart, a "***" each. Linear in the text for each form:
+    of the occurrences that overlap one, only the last is looked at."""
+    found, to_replace = [], []
+    for form in forms:
+        at = text.find(form)
+        if at >= 0 or "*" in form:
+            to_replace.append(form)
+        while at >= 0:
+            start = last = at
+            while last >= 0:
+                end = last + len(form)
+                last = text.rfind(form, last + 1, end + len(form) - 1)
+            found.append((start, end))
+            at = text.find(form, end)
+    spans: List[Tuple[int, int]] = []
+    for start, end in sorted(found):
+        if spans and start < spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+        else:
+            spans.append((start, end))
+    return spans, to_replace
+
+
+def _blank_spans(text, spans: List[Tuple[int, int]]):
+    """``text``, a str or a traced.Traced, with "***" for each of ``spans``."""
+    if not isinstance(text, str):
+        return text.edit((start, end, "***") for start, end in spans)
+    kept, done = [], 0
+    for start, end in spans:
+        kept.append(text[done:start])
+        done = end
+    kept.append(text[done:])
+    return "***".join(kept)
+
+
 def redactor() -> Callable[[str], str]:
     """redact() with the secret values read once, for many lines in a row."""
     forms, fragments = set(), set()
@@ -381,16 +421,46 @@ def redactor() -> Callable[[str], str]:
         names = "|".join(map(re.escape, sorted(fragments, key=len, reverse=True)))
         unset = re.compile(rf'(The \\?")(?:{names})(\\?" variable)')
 
-    def apply(text: str) -> str:
-        # also given a traced.Traced (receiver_mask): change ``text`` only
-        # with replace() and _sub()
-        for form in ordered:
-            text = text.replace(form, "***")
+    # apply() and rules() are also given a traced.Traced (receiver_mask): change
+    # ``text`` only with its replace(), sub() and edit()
+    def rules(text):
         if unset:
             text = _sub(unset, r"\1***\2", text)
         text = _sub(_URL, _blank_url_credentials, text)
         text = _sub(_SIGNATURE_PARAM, r"\1***", text)
         return _sub(_YAML_VALUE, _blank_value, _sub(_NAMED_VALUE, _blank_value, text))
+
+    def in_turn(text, forms):
+        for form in forms:
+            text = text.replace(form, "***")
+        return text
+
+    def apply(text: str) -> str:
+        # Every form is looked for in the text as it came: replaced one after
+        # another, one form breaks the match of another that overlaps it.
+        string = text if isinstance(text, str) else text.text
+        spans, forms = _spans(string, ordered)
+        covered, turns = _blank_spans(text, spans), in_turn(text, forms)
+        if isinstance(text, str):
+            if covered == turns:
+                return rules(covered)
+        elif (covered.text, covered.at) == (turns.text, turns.at):
+            return rules(covered)
+        # Forms overlap. What the rules blank depends on what is blanked before
+        # them, so hide as well what they leave hidden after one form at a time.
+        # That is nothing more where they find nothing then, unless a form with
+        # a `*` took a "***" put in along.
+        read = turns if isinstance(text, str) else turns.text
+        if rules(read) == read and not any("*" in form for form in forms):
+            return rules(covered)
+        probe = Traced.of(string, bytearray(len(string)))
+        out = rules(_blank_spans(probe, spans))
+        shown = set(rules(in_turn(probe, forms)).at)
+        gone = [at >= 0 and at not in shown for at in out.at]
+        result = out if isinstance(text, str) else rules(covered)      # the same text
+        if True in gone:
+            result = result.blank(gone)
+        return result.text if isinstance(text, str) else result
 
     return apply
 
