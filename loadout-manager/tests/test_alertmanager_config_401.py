@@ -7,6 +7,7 @@ on the image's busybox as root, and that the nobody user can read the result, is
 not covered here.
 """
 import hashlib
+import importlib.util
 import os
 import re
 import stat
@@ -123,6 +124,17 @@ def test_the_init_container_runs_before_alertmanager_and_shares_its_directory():
     assert set(init["volumes"]) == {"../configs/alertmanager:/defaults:ro",
                                     "../configs/prometheus:/legacy:ro",
                                     "/data/loadout-manager/alertmanager:/live"}
+
+
+def test_the_manager_recreates_alertmanager_with_its_init():
+    """A secret rotation or stack update runs `up` for alertmanager: with --no-deps the
+    init would be skipped (api/compose_deps.py; loaded from its file, see
+    test_compose_deps_68.py)."""
+    spec = importlib.util.spec_from_file_location(
+        "compose_deps_401", REPO / "loadout-manager" / "api" / "compose_deps.py")
+    deps = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deps)
+    assert deps.deps_flag(REPO / "docker", "compose.monitoring.yml", "alertmanager") == []
 
 
 def test_prometheus_mounts_its_config_directory():
