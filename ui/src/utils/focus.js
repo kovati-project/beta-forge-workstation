@@ -17,10 +17,12 @@ export function trapTab(e, root) {
   const first = items[0];
   const last = items[items.length - 1];
   const active = document.activeElement;
-  if (e.shiftKey && (active === first || !root.contains(active))) {
+  // Focus can be on the container itself (tabIndex -1: a click on blank space).
+  const outside = active === root || !root.contains(active);
+  if (e.shiftKey && (active === first || outside)) {
     e.preventDefault();
     last.focus();
-  } else if (!e.shiftKey && (active === last || !root.contains(active))) {
+  } else if (!e.shiftKey && (active === last || outside)) {
     e.preventDefault();
     first.focus();
   }

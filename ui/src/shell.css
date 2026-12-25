@@ -83,7 +83,8 @@
   align-items: center;
   font-size: var(--fs-base);
   color: var(--text2);
-  transition: all 0.15s ease;
+  /* Not `all`: that includes visibility, and links stayed painted after the drawer closed. */
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
   user-select: none;
 }
 
@@ -262,6 +263,8 @@
     z-index: 901;
     width: min(260px, 80vw);
     visibility: hidden;
+    /* Keeps a focused link clear of the sticky close button. */
+    scroll-padding-top: 52px;
   }
 
   .sidebar.open {
@@ -291,9 +294,15 @@
 
   .sidebar-close {
     display: flex;
-    position: absolute;
+    /* Stays in reach while a short screen scrolls the drawer. The negative margin
+       lets the logo start at the top, beside it. */
+    position: sticky;
     top: 8px;
-    right: 8px;
+    z-index: 1;
+    flex-shrink: 0;
+    align-self: flex-end;
+    margin: 8px 8px -44px 0;
+    background-color: var(--surface);
   }
 
   .sidebar-backdrop {

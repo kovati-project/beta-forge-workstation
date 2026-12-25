@@ -1,12 +1,25 @@
 // The narrow-screen navigation drawer (Shell, Topbar, Sidebar). jsdom applies no
 // CSS, so this covers the behaviour; the layout is in shell.css.
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { Modal } from '../../src/components/Modal';
 import { renderPage, settle } from './helpers.jsx';
 
 const menuButton = () => screen.getByRole('button', { name: /^navigation menu/i });
 const drawer = () => screen.queryByRole('dialog', { name: 'Navigation' });
 const open = () => fireEvent.click(menuButton());
+
+// jsdom has no layout: stand in for the media query and widen on demand.
+function mockWiden() {
+  let onChange;
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    matches: true,
+    media: query,
+    addEventListener: (_, fn) => { onChange = fn; },
+    removeEventListener: vi.fn(),
+  }));
+  return () => act(() => onChange({ matches: false }));
+}
 
 describe('navigation drawer', () => {
   it('starts closed, with the button naming what it controls and the alert count', async () => {
@@ -82,17 +95,75 @@ describe('navigation drawer', () => {
     expect(drawer()).toBeNull();
   });
 
-  it('closes when the window widens past the breakpoint', async () => {
-    let onChange;
-    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
-      matches: true,
-      media: query,
-      addEventListener: (_, fn) => { onChange = fn; },
-      removeEventListener: vi.fn(),
-    }));
+  it('closes on Back between two entries that share location.key "default"', async () => {
+    const { api } = await renderPage('/dashboard');
+    // a typed address: a history entry without router state
+    await act(async () => { window.location.hash = '#/settings'; });
+    await settle(api);
+    open();
+    expect(drawer()).not.toBeNull();
+    act(() => window.history.back());
+    await waitFor(() => expect(window.location.hash).toBe('#/dashboard'));
+    await settle(api);
+    expect(drawer()).toBeNull();
+  });
+
+  it('makes the page and the skip link inert only while open', async () => {
+    await renderPage('/dashboard');
+    const behind = [document.querySelector('.main-column'), document.querySelector('.skip-link')];
+    const inert = () => behind.map((el) => el.hasAttribute('inert'));
+    expect(inert()).toEqual([false, false]);
+    open();
+    expect(inert()).toEqual([true, true]);
+    expect(drawer().closest('[inert]')).toBeNull();
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(inert()).toEqual([false, false]);
+  });
+
+  it('wraps Tab when focus is on the drawer itself', async () => {
     await renderPage('/dashboard');
     open();
-    act(() => onChange({ matches: false }));
+    const box = drawer();
+    box.focus(); // what a click on the logo or blank space does
+    fireEvent.keyDown(box, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(within(box).getByRole('link', { name: 'Help' }));
+    box.focus();
+    fireEvent.keyDown(box, { key: 'Tab' });
+    expect(document.activeElement).toBe(within(box).getByRole('button', { name: 'Close navigation menu' }));
+  });
+
+  it('widening with focus on the close button moves it to the current page link', async () => {
+    const widen = mockWiden();
+    await renderPage('/tools');
+    open();
+    expect(document.activeElement.className).toBe('sidebar-close');
+    widen();
     expect(drawer()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Tools' }));
+    expect(document.querySelector('.main-column').hasAttribute('inert')).toBe(false);
+  });
+
+  it('widening keeps focus on a sidebar link', async () => {
+    const widen = mockWiden();
+    await renderPage('/tools');
+    open();
+    const link = screen.getByRole('link', { name: 'Admin' });
+    link.focus();
+    widen();
+    expect(drawer()).toBeNull();
+    expect(document.activeElement).toBe(link);
+  });
+});
+
+describe('Modal Tab trap with focus on the dialog box', () => {
+  it('wraps to the last control on Shift+Tab and the first on Tab', () => {
+    render(<Modal title="T" onClose={() => {}}><button type="button">one</button><button type="button">two</button></Modal>);
+    const box = screen.getByRole('dialog');
+    box.focus();
+    fireEvent.keyDown(box, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement.textContent).toBe('two');
+    box.focus();
+    fireEvent.keyDown(box, { key: 'Tab' });
+    expect(document.activeElement.textContent).toBe('one');
   });
 });
