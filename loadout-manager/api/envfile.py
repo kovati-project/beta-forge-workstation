@@ -63,7 +63,7 @@ def _value(raw: str) -> str:
 
 
 _BOM = "\ufeff"
-_WS = r"[ \t\r\f\v]"
+_WS = r"[ \t\r\f]"        # after `export`: compose takes a \v there as part of the name
 _GAP = f"[{_GAP_CHARS}]"
 _LEAD = f"[{_GO_SPACE.replace(chr(10), '')}]"      # before a statement
 # A name as compose takes it: letters and numbers of any script, `_.-[]`, and inside
@@ -143,7 +143,7 @@ def _key_pattern(key: str) -> "re.Pattern[str]":
 
 def _byte_key_pattern(key: str) -> "re.Pattern[str]":
     """_key_pattern for bytes read as latin-1 (shell_value)."""
-    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\n\v\f\r]{_BYTE_GAP}*)?)"
+    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\f\r]{_BYTE_GAP}*)?)"
                       rf"{re.escape(key)}{_BYTE_GAP}*=")
 
 
