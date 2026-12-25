@@ -130,6 +130,8 @@ jobs:
       - run: bash scripts/tests/test-env-file.sh
       # #24: Label Studio export -> Alpaca JSONL, on fixture exports.
       - run: bash scripts/tests/test-convert-labelstudio.sh
+      # Docs name only repo files that exist; scripts/README.md lists every script.
+      - run: python3 scripts/tests/test_doc_refs.py
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

@@ -337,14 +337,17 @@ docker compose -f docker/compose.loadout.yml up -d     # loadout manager
 `up -d` recreates only the containers whose configuration changed. Do not use
 `docker compose restart`; it does not re-read `docker/.env`.
 
-Client machines (the Continue.dev configs in `configs/continue/` and
-`configs/open-webui/continue-config.json`, and `scripts/test-coding-agent.ps1`)
-address the workstation as `kovati.lan`. Add one hosts entry per client, and an
-IP change is then a one-line edit there:
+Client machines use two names for the workstation. The Continue.dev configs in
+`configs/continue/` and `scripts/test-coding-agent.ps1` reach the models at
+`https://ai.local/v1`, with an API key
+([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script's
+`-Server` (its OpenHands check) defaults to the client's `WORKSTATION_HOST`
+environment variable, else `kovati.lan`.
+Add one hosts entry per client, and an IP change is then a one-line edit there:
 
 ```text
 # Windows: C:\Windows\System32\drivers\etc\hosts   Linux/macOS: /etc/hosts
-<WORKSTATION_IP>  kovati.lan
+<WORKSTATION_IP>  ai.local kovati.lan
 ```
 
 If you set `WORKSTATION_HOST=kovati.lan` on the workstation too, give the
