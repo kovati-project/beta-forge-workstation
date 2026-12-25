@@ -14,7 +14,7 @@ export async function rotateSecret(key) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    throw await apiError(response, `HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rotate secret:', error);
     throw error;
@@ -27,7 +27,7 @@ export async function rotateAllSecrets() {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    throw await apiError(response, `HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rotate all secrets:', error);
     throw error;
@@ -193,7 +193,7 @@ export async function updateConfig(key, value) {
       body: JSON.stringify({ value }),
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to update config (HTTP ${response.status})`));
+    throw await apiError(response, `Failed to update config (HTTP ${response.status})`);
   } catch (error) {
     console.error('Failed to update config:', error);
     throw error;

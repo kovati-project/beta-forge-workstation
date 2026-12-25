@@ -25,6 +25,7 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
+from . import errors
 from . import service_locks
 from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
                       every_assignment, multiline_values, read_env, read_text, reference_line,
@@ -597,11 +598,9 @@ def _claim_rotation():
     """
     m = _main()
     if m.state["switching"]:
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     if not m._claim_rotation():
-        raise HTTPException(status_code=409,
-                            detail="a secret rotation is already in progress; retry when it finishes")
+        raise errors.busy("a secret rotation is already in progress; retry when it finishes")
 
 
 @contextlib.contextmanager
@@ -614,8 +613,7 @@ def outside_switch(label: str):
     await between any check of the state and the `with`."""
     m = _main()
     if not m._claim_maintenance(label):
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     try:
         yield
     finally:

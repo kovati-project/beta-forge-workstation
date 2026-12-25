@@ -18,6 +18,7 @@ async function call(url, options = {}) {
     else message = formatDetail(detail) || message;
     const err = new Error(message);
     err.status = response.status;
+    if (detail?.code) err.code = detail.code;
     throw err;
   }
   return body;

@@ -107,7 +107,7 @@ describe('a "busy" result of a streamed start', () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 1100)); });
     await settle(api);
     expect(container.querySelector('.busy-message').textContent)
-      .toBe(`Busy: ${busy('vllm-pair-a')} vllm-pair-a was stopped and has not been started again.`);
+      .toBe(`Busy: ${busy('vllm-pair-a')} This restart stopped vllm-pair-a but did not start it.`);
   });
 });
 

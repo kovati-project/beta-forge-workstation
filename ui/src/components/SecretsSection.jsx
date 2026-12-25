@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { getSecrets, rotateSecret, rotateAllSecrets } from '../utils/settingsAPI';
 import { useDialogs } from '../hooks/useDialogs';
 import { useRefreshable } from '../hooks/useRefreshable';
+import { busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
 import './SecretsSection.css';
 
@@ -11,6 +12,7 @@ export function SecretsSection({ isAppliance }) {
   const [showAll, setShowAll] = useState(false);
   const [rotating, setRotating] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);  // a rotation refused because something runs
   const [loadError, setLoadError] = useState(null);
   const [byHand, setByHand] = useState([]);
   const { confirm } = useDialogs();
@@ -60,6 +62,7 @@ export function SecretsSection({ isAppliance }) {
 
     setRotating(key);
     setError(null);
+    setBusy(null);
     try {
       const result = await rotateSecret(key);
       addByHand(result);
@@ -72,7 +75,9 @@ export function SecretsSection({ isAppliance }) {
       }
       await reload();
     } catch (err) {
-      setError(`Failed to rotate ${key}: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to rotate ${key}: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -95,6 +100,7 @@ export function SecretsSection({ isAppliance }) {
 
     setRotating('all');
     setError(null);
+    setBusy(null);
     try {
       const result = await rotateAllSecrets();
       addByHand(result);
@@ -108,7 +114,9 @@ export function SecretsSection({ isAppliance }) {
       }
       await reload();
     } catch (err) {
-      setError(`Failed to rotate all secrets: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to rotate all secrets: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -133,6 +141,7 @@ export function SecretsSection({ isAppliance }) {
     <div className="secrets-section">
       <RefreshButton row onClick={reload} refreshing={refreshing} disabled={rotating !== null} what="secrets" />
       {error && <div role="alert" className="error-banner">{error}</div>}
+      {busy && <div role="status" className="warning-banner">{busy}</div>}
       {loadError && <div role="alert" className="error-banner">{loadError}</div>}
       {byHand.length > 0 && (
         <div role="status" className="secrets-by-hand">

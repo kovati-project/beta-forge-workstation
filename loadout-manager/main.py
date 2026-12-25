@@ -1505,7 +1505,7 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     if profile_name not in profiles:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
     if state["switching"] or state["rotating"] or _maintenance:
-        raise HTTPException(409, _busy_detail())
+        raise api_errors.busy(_busy_detail())
 
     services = profiles[profile_name].get("services") or []
     disabled = _disabled_services()
@@ -1524,7 +1524,7 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
         raise HTTPException(409, reason)
 
     if not _claim_switch():
-        raise HTTPException(409, _busy_detail())
+        raise api_errors.busy(_busy_detail())
     return optional_services.left_out(services, disabled)
 
 
@@ -1551,7 +1551,7 @@ def _claim_stop(keep_resume: bool = False) -> None:
     `down`. The caller must then run do_stop(), which releases it.
     Records the time of the Stop unless `keep_resume`."""
     if not _claim_switch():
-        raise HTTPException(409, _busy_detail().replace("already ", ""))
+        raise api_errors.busy(_busy_detail().replace("already ", ""))
     if not keep_resume:
         state["last_stopped"] = time.time()
         save_state()
