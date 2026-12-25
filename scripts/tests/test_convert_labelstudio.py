@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "convert_labelstudio_to_alpaca.py"
@@ -183,6 +184,28 @@ with tempfile.TemporaryDirectory() as tmp:
         check(f"{sig.name} keeps the old file and leaves no temp file",
               r.returncode == 128 + sig and out.read_text() == "previous dataset\n"
               and sorted(os.listdir(tmp)) == before, f"{r.returncode} {os.listdir(tmp)} {r.stderr}")
+
+    # A reader that stops reading blocks the write; one SIGTERM must still end it
+    many = Path(tmp) / "many.json"
+    many.write_text(json.dumps([
+        {"data": {"instruction": "i"}, "annotations": [{"result": [
+            {"type": "textarea", "value": {"text": ["x" * 1000]}}]}]}] * 500))
+    p = subprocess.Popen([sys.executable, str(SCRIPT), str(many), "/dev/stdout"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    p.stdout.read(1)
+    time.sleep(0.5)
+    p.send_signal(signal.SIGTERM)
+    try:
+        code = p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        code = p.wait()
+    p.stdout.close()
+    check("one SIGTERM ends a write to a blocked pipe", code == -signal.SIGTERM, str(code))
+
+    converter.convert(str(FIXTURES / "annotated.json"), str(out))
+    check("signal handlers are restored after writing a file",
+          all(signal.getsignal(s) == signal.SIG_DFL for s in (signal.SIGTERM, signal.SIGHUP)))
 
     r = run("annotated.json", Path("/dev/null"))
     check("a device is written directly", r.returncode == 0, r.stderr)

@@ -14,6 +14,7 @@ output file is replaced in one step, so a failed run leaves it as it was. That
 needs write access to its directory; a read-only output file is not replaced.
 """
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -24,6 +25,24 @@ import tempfile
 
 class OutputError(Exception):
     """The output file cannot be written; the message is for the user."""
+
+
+@contextlib.contextmanager
+def exit_on_signals():
+    """Turn SIGTERM and SIGHUP into SystemExit, so cleanup handlers run.
+
+    An ignored signal (nohup) stays ignored. The old handlers are put back.
+    """
+    previous = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(sig) == signal.SIG_DFL:
+                previous[sig] = signal.signal(
+                    sig, lambda signum, _frame: sys.exit(128 + signum))
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def textarea_text(annotation: dict) -> str:
@@ -62,25 +81,27 @@ def write_jsonl(records: list, output_path: str) -> None:
     directory = os.path.dirname(target)
     refused = (f"cannot write {output_path}: the output directory {directory} "
                "needs write access")
-    try:
-        fd, tmp_path = tempfile.mkstemp(dir=directory,
-                                        prefix=os.path.basename(target) + ".", suffix=".tmp")
-    except OSError as e:
-        raise OutputError(f"{refused} ({e.strerror}).") from e
-    try:
-        with os.fdopen(fd, "w") as f:
-            for r in records:
-                f.write(json.dumps(r) + "\n")
-            f.flush()
-            os.fchmod(f.fileno(), stat.S_IMODE(mode))
-            os.fsync(f.fileno())
+    # Only here: a signal during a blocked pipe write must keep killing the process
+    with exit_on_signals():
         try:
-            os.replace(tmp_path, target)
-        except PermissionError as e:
+            fd, tmp_path = tempfile.mkstemp(dir=directory,
+                                            prefix=os.path.basename(target) + ".", suffix=".tmp")
+        except OSError as e:
             raise OutputError(f"{refused} ({e.strerror}).") from e
-    except BaseException:
-        os.unlink(tmp_path)
-        raise
+        try:
+            with os.fdopen(fd, "w") as f:
+                for r in records:
+                    f.write(json.dumps(r) + "\n")
+                f.flush()
+                os.fchmod(f.fileno(), stat.S_IMODE(mode))
+                os.fsync(f.fileno())
+            try:
+                os.replace(tmp_path, target)
+            except PermissionError as e:
+                raise OutputError(f"{refused} ({e.strerror}).") from e
+        except BaseException:
+            os.unlink(tmp_path)
+            raise
 
 
 def no_records_hint(tasks: list, skipped: dict) -> str:
@@ -168,11 +189,6 @@ def main() -> int:
                         help="instruction for tasks without data.instruction "
                              '(captioning exports), e.g. "Describe this image."')
     args = parser.parse_args()
-    # Exit through the exception handlers, so the temporary file is removed.
-    # An ignored signal (nohup) stays ignored.
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(sig) == signal.SIG_DFL:
-            signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
     return 0 if convert(args.input, args.output, args.default_instruction) else 1
 
 
