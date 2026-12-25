@@ -5,6 +5,9 @@
 
 set -e
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/wait-helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"      # wait_for_url (#291)
+MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"                      # as deploy-phase10.sh
 
 echo "=== Phase 10 Validation ==="
 echo ""
@@ -66,11 +69,13 @@ else
     check_fail "Node Exporter not responding on :9100"
 fi
 
-# 6. cAdvisor responding
-if curl -sf http://localhost:8989/api/v1.3/machine > /dev/null 2>&1; then
+# 6. cAdvisor responding (slow to start: waited for, like the deploy scripts do)
+CADVISOR_UP=0
+if wait_for_url http://localhost:8989/api/v1.3/machine "$MONITORING_TIMEOUT" 5; then
+    CADVISOR_UP=1
     check_pass "cAdvisor API responding on :8989"
 else
-    check_warn "cAdvisor not responding (might still initialize)"
+    check_warn "cAdvisor not responding on :8989 after ${MONITORING_TIMEOUT}s (check: docker logs cadvisor)"
 fi
 
 # 7. Docker compose file valid
@@ -114,7 +119,24 @@ echo "Prometheus target status:"
 echo ""
 
 # Query Prometheus for all targets
-TARGETS=$(curl -s http://localhost:9091/api/v1/targets) || TARGETS=""
+read_targets() {
+    TARGETS=$(curl -s http://localhost:9091/api/v1/targets) || TARGETS=""
+}
+read_targets
+
+# A target keeps its old health until the next scrape (15s), so a cAdvisor that
+# has only just started still reads as down: give it two scrapes.
+cadvisor_target_pending() {
+    jq -e '.data.activeTargets[]? | select(.labels.job == "docker-containers" and .health != "up")' \
+        <<< "$TARGETS" > /dev/null 2>&1
+}
+if (( CADVISOR_UP )); then
+    for _ in 1 2 3 4 5 6; do
+        cadvisor_target_pending || break
+        sleep 5
+        read_targets
+    done
+fi
 
 if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
     echo "Active targets: $(jq '.data.activeTargets | length' <<< "$TARGETS")"
@@ -126,7 +148,8 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
     jq -r '.data.activeTargets[] | "  \(.labels.job): \(.health)"' <<< "$TARGETS"
 
     # profile_gated targets (the vllm-* jobs) are down whenever their loadout is
-    # not active, so they do not count, as in the ServiceDown alert (alerts.yml).
+    # not active, so they do not count here, as in the ServiceDown alert
+    # (alerts.yml). The ones the active loadout expects are checked below.
     DOWN=$(jq -r '[.data.activeTargets[] | select(.health == "down" and .labels.profile_gated != "true") | .labels.job] | join(" ")' <<< "$TARGETS")
     # not scraped yet: normal for a few seconds after Prometheus starts
     UNSCRAPED=$(jq -r '[.data.activeTargets[] | select(.health == "unknown" and .labels.profile_gated != "true") | .labels.job] | join(" ")' <<< "$TARGETS")
@@ -138,6 +161,39 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
     fi
     if [ -n "$UNSCRAPED" ]; then
         check_warn "Prometheus targets not scraped yet: $UNSCRAPED (run this again)"
+    fi
+
+    # Gated targets that are not up, as "job<TAB>service<TAB>health". Which of
+    # them should be running is loadout-manager's loadout_service_expected, what
+    # the ProfileServiceDown alert joins against.
+    GATED=$(jq -r '.data.activeTargets[] | select(.health != "up" and .labels.profile_gated == "true") | [.labels.job, .labels.service // .labels.job, .health] | @tsv' <<< "$TARGETS")
+    if [ -n "$GATED" ]; then
+        if ! METRICS=$(curl -sf --max-time 5 http://localhost:8800/metrics) \
+                || ! grep -q '^loadout_switching ' <<< "$METRICS"; then
+            check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (loadout-manager did not answer on :8800, so whether the active loadout needs them is unknown)"
+        elif grep -Eq '^loadout_switching 1(\.0)?$' <<< "$METRICS"; then
+            check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (a loadout switch is in progress; run this again)"
+        else
+            EXPECTED_DOWN=""; EXPECTED_UNSCRAPED=""; NOT_EXPECTED=""
+            while IFS=$'\t' read -r job service health; do
+                if ! grep -Eq "^loadout_service_expected\{.*service=\"$service\"" <<< "$METRICS"; then
+                    NOT_EXPECTED+=" $job"
+                elif [ "$health" = down ]; then
+                    EXPECTED_DOWN+=" $job"
+                else
+                    EXPECTED_UNSCRAPED+=" $job"
+                fi
+            done <<< "$GATED"
+            if [ -n "$EXPECTED_DOWN" ]; then
+                check_fail "Gated targets down that the active loadout should be running:$EXPECTED_DOWN (vLLM takes minutes to load after a switch)"
+            fi
+            if [ -n "$EXPECTED_UNSCRAPED" ]; then
+                check_warn "Gated targets of the active loadout not scraped yet:$EXPECTED_UNSCRAPED (run this again)"
+            fi
+            if [ -n "$NOT_EXPECTED" ]; then
+                check_warn "Gated targets down, not in the active loadout (expected):$NOT_EXPECTED"
+            fi
+        fi
     fi
 else
     check_fail "Prometheus targets could not be read"
@@ -161,7 +217,7 @@ echo ""
 # ========== MANUAL CHECKS ==========
 echo "Manual verification checklist:"
 echo ""
-echo "[ ] Prometheus targets all 'UP':"
+echo "[ ] Prometheus targets 'UP' (vllm-* jobs are DOWN unless the active loadout runs them):"
 echo "    http://localhost:9091/targets (loopback only; https://ai.local/prometheus/ from a client)"
 echo ""
 echo "[ ] GPU metrics present in Prometheus:"
