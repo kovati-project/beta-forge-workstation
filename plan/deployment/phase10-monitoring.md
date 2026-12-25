@@ -13,6 +13,8 @@
 - [ ] Phase 06 deployed — Loadout Manager running at `:8800` (GPU orchestrator metrics; optional but recommended)
 - [ ] Config files exist on workstation: `configs/prometheus/prometheus.yml`, `configs/prometheus/alerts.yml`, `configs/grafana/provisioning/`
 
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
+
 ---
 
 ## Step 1 — Grafana Admin Password
@@ -58,7 +60,7 @@ ssh kasemo@10.10.10.2 "curl -sf http://localhost:8989/api/v1.3/machine | python3
 
 ## Step 4 — Log Into Grafana
 
-Open `http://10.10.10.2:3001` in a browser.
+Open `https://ai.local/grafana/` in a browser (port 3001 redirects there).
 
 Login: `admin` / `GF_ADMIN_PASSWORD`
 
@@ -84,7 +86,7 @@ For each import: set the Prometheus datasource to the provisioned `Prometheus` i
 
 In Prometheus: **Status → Targets** (`https://ai.local/prometheus/targets`; port 9091 is loopback only)
 
-The jobs are listed in `configs/prometheus/prometheus.yml`: Prometheus, Alertmanager, DCGM, Node Exporter (`host.docker.internal:9100`), cAdvisor, Loadout Manager and one per vLLM server. A vLLM target is `DOWN` while the active loadout does not run that server; there is no Ollama target.
+The jobs are listed in `configs/prometheus/prometheus.yml`: Prometheus, DCGM, Node Exporter (`host.docker.internal:9100`), cAdvisor, Loadout Manager and one per vLLM server. A vLLM target is `DOWN` while the active loadout does not run that server; there is no Ollama target. Alertmanager is where Prometheus sends alerts, not a scrape target.
 
 If any show `DOWN`, check `docker logs <container>` for that service.
 

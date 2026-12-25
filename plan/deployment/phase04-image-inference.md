@@ -13,6 +13,8 @@
 
 Phase 04 can run before, after, or in parallel with Phase 03. They use separate services and do not block each other. However, ComfyUI and vLLM both use GPU0, which is why only a loadout starts ComfyUI.
 
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
+
 ---
 
 ## Step 1 — Create Storage Layout
@@ -48,12 +50,12 @@ ssh kasemo@10.10.10.2 "docker logs -f comfyui"
 
 Minimum required for image generation.
 
-```bash
-ssh kasemo@10.10.10.2 "pip3 install -q huggingface_hub"
+Do not `pip3 install` into the system Python (Ubuntu 26.04 refuses it). `scripts/lib/hf-hub.sh` provides `huggingface-cli`, from a venv at `~/.local/share/beta-forge/hf-venv` if the host has none:
 
-ssh kasemo@10.10.10.2 "huggingface-cli download stabilityai/stable-diffusion-xl-base-1.0 \
-  --local-dir /data/models/comfyui/checkpoints/sdxl-base \
-  --include '*.safetensors'"
+```bash
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && source scripts/lib/hf-hub.sh && ensure_hf_hub && \
+  huggingface-cli download stabilityai/stable-diffusion-xl-base-1.0 \
+  --local-dir /data/models/comfyui/checkpoints/sdxl-base --include '*.safetensors'"
 ```
 
 ---
@@ -62,9 +64,9 @@ ssh kasemo@10.10.10.2 "huggingface-cli download stabilityai/stable-diffusion-xl-
 
 ```bash
 # SDXL VAE (fixes colour issues)
-ssh kasemo@10.10.10.2 "huggingface-cli download madebyollin/sdxl-vae-fp16-fix \
-  --local-dir /data/models/comfyui/vae \
-  --include '*.safetensors'"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && source scripts/lib/hf-hub.sh && ensure_hf_hub && \
+  huggingface-cli download madebyollin/sdxl-vae-fp16-fix \
+  --local-dir /data/models/comfyui/vae --include '*.safetensors'"
 
 # Real-ESRGAN 4× upscale model
 ssh kasemo@10.10.10.2 "wget -P /data/models/comfyui/upscale_models \
@@ -79,11 +81,11 @@ FLUX.1-dev fills all 24GB of GPU0. Only use it when LLM inference on GPU0 is idl
 
 ```bash
 # Accept license at https://huggingface.co/black-forest-labs/FLUX.1-dev first
-ssh kasemo@10.10.10.2 "huggingface-cli login"
+ssh kasemo@10.10.10.2 -t "cd ~/share/src/beta-workstation && source scripts/lib/hf-hub.sh && ensure_hf_hub && huggingface-cli login"
 
-ssh kasemo@10.10.10.2 "huggingface-cli download black-forest-labs/FLUX.1-dev \
-  --local-dir /data/models/comfyui/checkpoints/flux1-dev \
-  --include '*.safetensors'"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && source scripts/lib/hf-hub.sh && ensure_hf_hub && \
+  huggingface-cli download black-forest-labs/FLUX.1-dev \
+  --local-dir /data/models/comfyui/checkpoints/flux1-dev --include '*.safetensors'"
 ```
 
 ---

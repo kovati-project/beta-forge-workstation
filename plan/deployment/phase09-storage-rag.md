@@ -2,7 +2,7 @@
 
 **Services:** MinIO S3 API (`:9000`), MinIO Console (`:9001`), Qdrant (`:6333`/`:6334`), PostgreSQL (`:5432`), Langfuse (`:3002`); Qdrant, PostgreSQL and Langfuse are loopback only  
 **Compose file:** `docker/compose.storage.yml`  
-**Scripts:** `setup-storage-phase09.sh`, `deploy-phase09.sh`, `validate-phase09.sh`, `setup-qdrant.py`, `ingest-documents.py`, `sync-checkpoints.sh`
+**Scripts:** `deploy-phase09.sh`, `validate-phase09.sh`, `setup-qdrant.py`, `ingest-documents.py`, `sync-checkpoints.sh`
 
 ---
 
@@ -12,6 +12,8 @@
 - [ ] Phase 06 deployed — Loadout Manager running at `:8800`
 - [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 - [ ] ≥20GB free disk space for MinIO data and Qdrant vectors
+
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
 
 ---
 
@@ -52,7 +54,7 @@ Expected output:
 [...] backups/
 ```
 
-Open the console at `http://10.10.10.2:9001` to confirm.
+Open the console at `https://ai.local/minio/` to confirm.
 
 ---
 
@@ -78,7 +80,7 @@ Expected: `langfuse`, `n8n`, and `dify` databases listed alongside the default `
 
 ## Step 6 — Set Up Langfuse
 
-Open `https://langfuse.ai.local` in a browser and create an admin account (port 3002 is loopback only and sign-up is off by default, #474: see `docs/runbooks/caddy-subpaths.md`, "Langfuse accounts").
+Sign-up is off (#474), so there is no account to create until you open it. Follow [caddy-subpaths.md, "Langfuse accounts"](../../docs/runbooks/caddy-subpaths.md#langfuse-accounts): open sign-up, register at `https://langfuse.ai.local`, then close it again.
 
 Once logged in:
 1. **Settings → API Keys → Create API Key**
@@ -88,7 +90,13 @@ Once logged in:
 
 ## Step 7 — Ingest Documents (Optional)
 
-Place documents in `/data/documents/{research,code,security}` on the workstation, then run:
+The deploy script creates `/data/documents/*` with `sudo` and does not change their owner, so your user cannot write there. Take ownership first:
+
+```bash
+ssh kasemo@10.10.10.2 -t "sudo chown -R kasemo:kasemo /data/documents/{research,code,security,inbox}"
+```
+
+Then place documents in `/data/documents/{research,code,security}` and run:
 
 ```bash
 ssh kasemo@10.10.10.2 "python3 -m venv ~/.local/share/beta-forge/ingest-venv && ~/.local/share/beta-forge/ingest-venv/bin/pip install -q requests qdrant-client pypdf"
@@ -130,7 +138,7 @@ Expected: no failed checks.
 
 ## Syncing Checkpoints to MinIO
 
-Run after any training job completes (Phase 07):
+Run after any training job completes (Phase 07). The script needs the `mc` client on the host, which no deploy script installs; without it the script exits and prints how to install it.
 
 ```bash
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/sync-checkpoints.sh"

@@ -12,6 +12,8 @@
 - [ ] `docker/.env` exists (`bash scripts/init-secrets.sh`)
 - [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
+
 ---
 
 ## Step 1 — Secrets
@@ -82,7 +84,14 @@ ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-
 
 ## Step 8 — Configure Continue.dev (Client Machine)
 
-Copy `configs/continue/config.yaml` to `~/.continue/config.yaml` on the client and install the extension (`code --install-extension Continue.continue`). It reaches the models at `https://ai.local/v1` with `LLM_PROXY_LAN_API_KEY` (see [stable-llm-endpoint.md](../../docs/runbooks/stable-llm-endpoint.md)).
+This needs phase 13 (Caddy serves `https://ai.local`).
+
+1. Create the LAN key. `init-secrets.sh` does not generate it. On the workstation, run `openssl rand -hex 32` and add the result to `~/share/src/beta-workstation/docker/.env` as `LLM_PROXY_LAN_API_KEY=<key>` (no restart needed).
+2. On the client, make `ai.local` resolve to the workstation and trust Caddy's root CA (Continue may also need `NODE_EXTRA_CA_CERTS=<root.crt>`).
+3. Copy `configs/continue/config.yaml` to `~/.continue/config.yaml`, and put the key in `~/.continue/.env` as `KOVATI_LLM_API_KEY=<key>`.
+4. Install the extension: `code --install-extension Continue.continue`.
+
+Details: [stable-llm-endpoint.md, "LAN clients"](../../docs/runbooks/stable-llm-endpoint.md).
 
 ---
 

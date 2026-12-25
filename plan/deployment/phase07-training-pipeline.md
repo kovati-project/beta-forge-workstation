@@ -11,11 +11,13 @@
 - [ ] Phase 02 complete (driver, CUDA, Docker)
 - [ ] Phase 06 deployed — Loadout Manager running at `:8800` (the deploy script exits without it)
 - [ ] Phase 04 deployed — SDXL checkpoint downloaded (required for image LoRA)
-- [ ] Phase 03 deployed — Qwen2.5-32B downloaded (required for text fine-tuning)
+- [ ] For text fine-tuning: a base model under `/data/models/vllm` (phase 03 downloads only Qwen3.8-27B-FP8; see "Download the Base Model" below)
 - [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 - [ ] Disk space: ≥100GB free for datasets + checkpoints
 
 Kohya, Axolotl and Unsloth are started by their loadouts (`training-lora-image`, `training-lora-text`, `training-unsloth`).
+
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
 
 ---
 
@@ -30,7 +32,6 @@ Creates:
 - `/data/datasets/images/{raw,tagged,rejected}`
 - `/data/datasets/text/{raw,formatted,validation}`
 - `/data/checkpoints/{kohya,axolotl,unsloth}`
-- `/data/configs/kohya`
 
 ---
 
@@ -44,7 +45,7 @@ JupyterLab reserves GPU0, so it is started only when the active loadout leaves G
 
 URLs:
 ```
-Label Studio  → http://10.10.10.2:8081          (admin@local.dev, LABEL_STUDIO_PASSWORD in docker/.env)
+Label Studio  → https://ai.local/label-studio/  (admin@local.dev, LABEL_STUDIO_PASSWORD in docker/.env)
 JupyterLab    → http://10.10.10.2:8888/jupyter/ (JUPYTER_TOKEN in docker/.env)
 ```
 
@@ -77,11 +78,11 @@ scp my_images/*.jpg kasemo@10.10.10.2:/data/datasets/images/raw/
 
 Tag images using Kohya's WD14 auto-tagger:
 1. Open `https://kohya.ai.local` (after starting Kohya, see below; port 7860 is loopback only)
-2. Tools → WD14 Captioning → point at `/dataset/images/raw`
+2. Tools → WD14 Captioning → point at `/dataset/raw` (the container mounts `/data/datasets/images` as `/dataset`)
 3. Review and correct tags
 4. Move tagged images to `/data/datasets/images/tagged/`
 
-Or annotate manually in Label Studio (`http://10.10.10.2:8081`).
+Or annotate manually in Label Studio (`https://ai.local/label-studio/`; port 8081 alone does not serve a working UI).
 
 ### Activate the Loadout (Starts Kohya)
 
@@ -95,22 +96,18 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | python3 -m json.to
 
 ### Configure and Train
 
-Edit the config template on the workstation:
+**Loading `configs/kohya/sdxl_lora.toml` is not supported as written.** The `kohya` container does not mount the repository's `configs/`, and nothing in the repo shows that the GUI loads this file. Use it as a list of values and enter them in the GUI at `https://kohya.ai.local`, with the paths the container sees (`docker/compose.training.yml`):
 
-```bash
-ssh kasemo@10.10.10.2 "cp ~/share/src/beta-workstation/configs/kohya/sdxl_lora.toml \
-  /data/configs/kohya/my_concept_v1.toml"
-ssh kasemo@10.10.10.2 "nano /data/configs/kohya/my_concept_v1.toml"
-```
+| Setting | Value in the container | On the host |
+|---------|------------------------|-------------|
+| Base model | `/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors` | `/data/models/comfyui/checkpoints/...` |
+| Training images | `/dataset/tagged` | `/data/datasets/images/tagged` |
+| LoRA output | `/output/loras` | `/data/models/comfyui/loras` |
+| Logs | `/output/checkpoints/logs` | `/data/checkpoints/kohya/logs` |
 
-Key values to update:
-- `output_name = "my_concept_v1"`
-- `max_train_epochs = 20` (adjust for dataset size)
-- `learning_rate = 1e-4`
+The template says `train_data_dir = "/dataset/images/tagged"`, which does not exist in the container: use `/dataset/tagged`. Other values to set: `output_name`, `max_train_epochs = 20` (adjust for dataset size), `learning_rate = 1e-4`.
 
-Open `https://kohya.ai.local`, load the TOML config, and start training.
-
-Output LoRA saved to `/data/models/comfyui/loras/` — immediately usable in ComfyUI.
+The LoRA in `/data/models/comfyui/loras/` is immediately usable in ComfyUI.
 
 ### Return to Inference
 
@@ -131,10 +128,22 @@ cat > /tmp/train.jsonl << 'EOF'
 EOF
 scp /tmp/train.jsonl kasemo@10.10.10.2:/data/datasets/text/formatted/train.jsonl
 
-# Option B: export from Label Studio and convert
+# Option B: export from Label Studio and convert (on the workstation, in ~/share/src/beta-workstation)
 python3 scripts/convert_labelstudio_to_alpaca.py export.json \
   /data/datasets/text/formatted/train.jsonl
 ```
+
+### Download the Base Model
+
+The default `configs/axolotl/qlora_4gpu.yml` has `base_model: /workspace/models/qwen2.5-14b`, which is `/data/models/vllm/qwen2.5-14b` on the host. No script downloads it. The config does not name the exact repository; `Qwen/Qwen2.5-14B-Instruct` matches its model class (Qwen2):
+
+```bash
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && source scripts/lib/hf-hub.sh && ensure_hf_hub && \
+  huggingface-cli download Qwen/Qwen2.5-14B-Instruct \
+  --local-dir /data/models/vllm/qwen2.5-14b"
+```
+
+For 32B, download `Qwen/Qwen2.5-32B-Instruct` to another directory there and change `base_model`.
 
 ### Edit Config
 
@@ -147,7 +156,7 @@ ssh kasemo@10.10.10.2 "nano ~/share/src/beta-workstation/configs/axolotl/my_run.
 Update:
 - `output_dir: /workspace/outputs/my-run-001`
 - `num_epochs: 3`
-- `base_model: /workspace/models/qwen2.5-32b` (or another model path)
+- `base_model`, only if you use a model other than `qwen2.5-14b`
 
 ### Activate the Loadout (Starts Training)
 
@@ -211,8 +220,8 @@ The records hold the captions only, not the image paths.
 # Check always-on services
 ssh kasemo@10.10.10.2 "docker ps --filter name=label-studio --filter name=jupyterlab"
 
-# JupyterLab token
-ssh kasemo@10.10.10.2 "grep '^JUPYTER_TOKEN=' ~/share/src/beta-workstation/docker/.env"
+# JupyterLab token: stored as JUPYTER_TOKEN in ~/share/src/beta-workstation/docker/.env
+# (open the file on the workstation; do not print it into logs or shared terminals)
 
 # Monitor GPU during training
 ssh kasemo@10.10.10.2 "nvidia-smi dmon -s u -d 2"

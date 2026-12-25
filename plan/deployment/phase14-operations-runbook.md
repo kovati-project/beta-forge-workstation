@@ -110,8 +110,10 @@ ssh kasemo@10.10.10.2 "journalctl -u ai-workstation-healthcheck.service --since 
 
 Run a manual backup to verify it works before the timer fires:
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/backup.sh"
+ssh kasemo@10.10.10.2 -t "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh"
 ```
+
+`sudo` is needed: `/data/backups` and some volumes are root-only.
 
 Backups are written to `/data/backups/YYYYMMDD-HHMMSS/`. Each run creates a timestamped subdirectory containing:
 - One archive per source
@@ -145,8 +147,8 @@ Expected:
 Run all phase validate scripts to confirm nothing regressed:
 ```bash
 ssh kasemo@10.10.10.2 "for phase in 03 04 05 06 07 08 09 10 11 12 13; do
-  echo '=== Phase '$phase' ==='
-  cd ~/share/src/beta-workstation && bash scripts/validate-phase${phase}.sh 2>&1 | tail -5
+  echo '=== Phase '\$phase' ==='
+  cd ~/share/src/beta-workstation && bash scripts/validate-phase\${phase}.sh 2>&1 | tail -5
 done"
 ```
 
@@ -169,10 +171,10 @@ ssh kasemo@10.10.10.2 "journalctl -u ai-workstation -b --no-pager"
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/healthcheck.sh"
 
 # Run backup now
-ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/backup.sh"
+ssh kasemo@10.10.10.2 -t "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh"
 
 # Run backup for just configs (fast)
-ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/backup.sh configs"
+ssh kasemo@10.10.10.2 -t "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh configs"
 
 # Timer status
 ssh kasemo@10.10.10.2 "systemctl list-timers --all | grep ai-workstation"
@@ -200,6 +202,6 @@ The unit is kept in one place, the template `configs/systemd/ai-workstation.serv
 | Loadout Manager health check fails | Container not running — `docker ps \| grep loadout`; check `docker logs loadout-manager` |
 | The loadout is not restored | See the `GPU loadout:` line in the log; `curl http://localhost:8800/loadouts` lists the loadouts |
 | `start-all.sh` exits with "Code generation services failed" | compose.codegen.yml error is non-fatal (`\|\| echo "…"`) — check `docker logs openhands` |
-| Backup script fails | `/data/backups` not writable — `sudo chown kasemo:kasemo /data/backups` |
+| Backup script fails with permission errors | Run it with `sudo`, as the timer does; leave the owner of `/data/backups` as it is |
 | Timers not firing | `systemctl list-timers` shows timers but `ACTIVATES` column empty — `sudo systemctl daemon-reload && sudo systemctl restart ai-workstation-backup.timer` |
 | `$USER` not expanded in unit | Correct by design — `setup-systemd-service.sh` writes the literal user and path into the unit; systemd does not expand `$USER` in ExecStart/ExecStop |

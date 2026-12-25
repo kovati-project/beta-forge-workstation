@@ -241,9 +241,9 @@ steps, roles and CSRF rules.
 ## Backup and recovery
 
 ```bash
-bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
-bash scripts/backup.sh configs     # configs only (fast)
-BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
+sudo bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
+sudo bash scripts/backup.sh configs     # configs only (fast)
+sudo BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
 ```
 
 Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).

@@ -11,14 +11,17 @@
 
 - [ ] Phase 05 deployed — Open WebUI running at `:3000`
 - [ ] Phase 06 deployed — Loadout Manager running at `:8800`
+- [ ] Phase 07 storage created (`scripts/setup-storage-phase07.sh`): it makes `/data/n8n` owned by uid 1000, which n8n runs as
 - [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 - [ ] ≥5GB free disk space for n8n data volume
+
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
 
 ---
 
 ## Step 1 — Run Setup
 
-Creates `/data/n8n-files/` and prints credential reference information.
+Creates `/data/n8n-credentials/` and `/data/n8n-workflows/`, each with reference notes.
 
 ```bash
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/setup-phase08.sh"
@@ -167,8 +170,8 @@ ssh kasemo@10.10.10.2 "docker logs -f mcp-filesystem"
 # without it from inside each container
 ssh kasemo@10.10.10.2 "bash ~/share/src/beta-workstation/scripts/validate-phase08.sh"
 
-# Stop all agentic services
-ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.agentic.yml down"
+# Stop all agentic services (stop, not down: the stack holds databases)
+ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.agentic.yml stop"
 ```
 
 ---
