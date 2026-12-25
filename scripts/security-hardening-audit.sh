@@ -273,26 +273,18 @@ else
         # A missing one is already reported above.
         if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
     done
-    DIFY_FOUND=()
-    DIFY_ABSENT=()
-    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
-        if ! names=$(dify_network_names "$key"); then
-            check_warn "Network '$key' not checked: cannot query docker"
-        elif [ -z "$names" ]; then
-            DIFY_ABSENT+=("$key")
-        else
-            DIFY_FOUND+=("$key")
-            while IFS= read -r net; do ISOLATED+=("$net"); done <<< "$names"
-        fi
+    find_dify_networks
+    for key in "${DIFY_UNKNOWN[@]}"; do
+        check_warn "Network '$key' not checked: cannot query docker"
     done
-    # Neither network: no Dify. One without the other: Dify is only partly there.
-    for key in "${DIFY_ABSENT[@]}"; do
+    for key in "${DIFY_MISSING[@]}"; do
         if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
             echo "Network '$key' not present (Dify not deployed): not checked"
         else
             check_warn "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
         fi
     done
+    ISOLATED+=("${DIFY_FOUND[@]}")
     for net in "${ISOLATED[@]}"; do
         case $(network_internal "$net") in
             true)  check_pass "Network '$net' is internal" ;;
@@ -478,12 +470,11 @@ echo "    1. Visit http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "    2. Create admin account"
 echo "    3. Log in with admin credentials"
 echo ""
-echo "[ ] Configure Authentik Applications:"
-echo "    1. Open WebUI (OAuth2/OIDC)"
-echo "    2. Grafana"
-echo "    3. n8n"
-echo "    4. JupyterLab"
-echo "    5. Loadout Manager"
+echo "[ ] Set up forward auth in Authentik (one provider for every app, none per app):"
+echo "    1. Proxy provider, 'Forward auth (domain level)': https://ai.local, cookie domain ai.local"
+echo "    2. An application with that provider"
+echo "    3. The application selected in the authentik Embedded Outpost"
+echo "    4. The login address moved to HTTPS: docs/runbooks/authentik-https.md"
 echo ""
 echo "[ ] Set up MFA in Authentik:"
 echo "    1. Admin → Groups → Administrator → edit"

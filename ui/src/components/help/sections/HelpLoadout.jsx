@@ -9,7 +9,7 @@ export function HelpLoadout() {
     { name: 'image-studio', gpus: 'GPU 0', vram: '24 GB', useCase: 'ComfyUI / InvokeAI image generation; frees GPUs 1, 2, 3 for other work' },
     { name: 'training-lora-image', gpus: 'GPU 1 + 2', vram: '48 GB', useCase: 'Kohya image LoRA training; GPU 0 available for inference' },
     { name: 'training-lora-text', gpus: 'All 4 GPUs', vram: '96 GB', useCase: 'Axolotl FSDP fine-tuning at maximum capacity' },
-    { name: 'dual-stack', gpus: '0+3 / 1+2', vram: '48+48 GB', useCase: 'Run two independent inference models simultaneously' },
+    { name: 'inference-huihui-fp8-dual', gpus: '0+3 / 1+2', vram: '48+48 GB', useCase: 'Run two inference models simultaneously, one per NVLink pair' },
   ];
 
   return (

@@ -184,14 +184,20 @@ make_repo() {
     REPO="$WORK/case$N/repo"
     mkdir -p "$REPO/scripts" "$REPO/configs" "$REPO/docker"
     cp "$SCRIPT" "$REPO/scripts/backup.sh"
+    cp -R "$(dirname "$SCRIPT")/lib" "$REPO/scripts/"
     echo "x: 1" > "$REPO/configs/a.yml"
     printf 'AUTHENTIK_SECRET_KEY=s3cret\n' > "$REPO/docker/.env"
     chmod 644 "$REPO/docker/.env"
 }
 
-# run_backup <args...>: runs backup.sh; sets RC and OUT, and RUN to the new run dir
+# run_backup <args...>: runs backup.sh; sets RC and OUT, and RUN to the new run dir.
+# DISABLED_SERVICES is passed on, empty by default, so the checkout's own docker/.env
+# is never read; DISABLED_FROM_FILE=1 unsets it, so the script reads docker/.env.
 run_backup() {
-    OUT=$(PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
+    local disabled=(DISABLED_SERVICES="${DISABLED_SERVICES:-}")
+    [ -z "${DISABLED_FROM_FILE:-}" ] || disabled=(-u DISABLED_SERVICES)
+    OUT=$(env "${disabled[@]}" \
+          PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
           bash "${BACKUP_SH:-$SCRIPT}" "$@" 2>&1)
     RC=$?
     RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" 2>/dev/null | head -1)
@@ -585,6 +591,92 @@ check "manifest FAILED names the copy" [ "$(manifest_failed)" = "label-studio.do
 check "the other copy is archived" [ -f "$RUN/label-studio.ai-training_label-studio-data.tar.gz" ]
 check "no manifest mapping for the failed copy" \
     bash -c '! grep -q "^label-studio.docker_label-studio-data.tar.gz <- " "$1"' _ "$RUN/MANIFEST.txt"
+
+# ── DISABLED_SERVICES (#24): an opted-out service's volume never fails the run ──
+LS_COPIES="docker_label-studio-data ai-training_label-studio-data"
+OTHER_CORE="ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data"
+
+echo "backup.sh: label-studio disabled, stale copies, its container exists -> copies archived, run succeeds"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+DISABLED_SERVICES="label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_VOLUMES_IN_USE="$OTHER_CORE" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+for v in $LS_COPIES; do
+    check "archives $v" [ -f "$RUN/label-studio.$v.tar.gz" ]
+    check "manifest records which volume $v's archive holds" \
+        grep -qx "label-studio.$v.tar.gz <- volume $v (not mounted)" "$RUN/MANIFEST.txt"
+done
+check "says why it cannot fail" grep -q "label-studio is in DISABLED_SERVICES" <<<"$OUT"
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: label-studio disabled, its container exists but no volume -> SKIPPED, run succeeds"
+new_env
+stamp
+DISABLED_SERVICES="langfuse, label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$OTHER_CORE" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest says it is skipped because it is disabled" \
+    grep -qx "SKIPPED label-studio: label-studio is disabled (DISABLED_SERVICES) and has no volume" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: label-studio disabled, one volume -> archived as label-studio.tar.gz"
+new_env
+stamp
+DISABLED_SERVICES="label-studio" STUB_VOLUMES="ai-training_label-studio-data $OTHER_CORE" \
+STUB_DOCKER_LOG="$WORK/docker-run$N.log" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "archives label-studio" [ -f "$RUN/label-studio.tar.gz" ]
+check "from its volume" grep -q -- "-v ai-training_label-studio-data:/source:ro .* label-studio\.tar\.gz" "$WORK/docker-run$N.log"
+
+echo "backup.sh: label-studio disabled, one copy cannot be archived -> SKIPPED with the reason, run succeeds"
+new_env
+stamp
+DISABLED_SERVICES="label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_FAIL_SOURCES="docker_label-studio-data" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest names the copy under Skipped" \
+    grep -q "^SKIPPED label-studio.docker_label-studio-data: could not be archived" "$RUN/MANIFEST.txt"
+check "no partial archive is left" [ ! -e "$RUN/label-studio.docker_label-studio-data.tar.gz" ]
+check "the other copy is archived" [ -f "$RUN/label-studio.ai-training_label-studio-data.tar.gz" ]
+
+echo "backup.sh: other failures still fail the run while label-studio is disabled"
+new_env
+stamp
+DISABLED_SERVICES="label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_FAIL_SOURCES="ai-storage_qdrant-data docker_label-studio-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists only qdrant" [ "$(manifest_failed)" = "qdrant" ]
+
+echo "backup.sh: DISABLED_SERVICES does not turn off a core service that is not optional"
+new_env
+stamp
+DISABLED_SERVICES="open-webui" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="ai-training_label-studio-data ai-storage_postgres-data ai-storage_qdrant-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists open-webui" [ "$(manifest_failed)" = "open-webui" ]
+
+echo "backup.sh: label-studio not disabled -> its stale copies still fail the run while its container exists"
+new_env
+stamp
+DISABLED_SERVICES="langfuse" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_VOLUMES_IN_USE="$OTHER_CORE" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists label-studio" [ "$(manifest_failed)" = "label-studio" ]
+
+echo "backup.sh: DISABLED_SERVICES is read from docker/.env"
+new_env
+make_repo
+printf 'DISABLED_SERVICES=openhands,label-studio  # not on this host\n' >> "$REPO/docker/.env"
+stamp
+DISABLED_FROM_FILE=1 BACKUP_SH="$REPO/scripts/backup.sh" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_VOLUMES_IN_USE="$OTHER_CORE" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "both copies archived" \
+    bash -c '[ -f "$1/label-studio.docker_label-studio-data.tar.gz" ] && [ -f "$1/label-studio.ai-training_label-studio-data.tar.gz" ]' _ "$RUN"
 
 echo "backup.sh: invokeai-db, comfyui-custom-nodes and alertmanager-data are archived (#382)"
 new_env

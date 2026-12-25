@@ -187,6 +187,13 @@ def test_series_with_unexpected_labels_are_ignored_and_bounded(prom):
     assert list(temp)[:4] == ["0", "1", "2", "3"]                     # numeric order
 
 
+def test_gpu_label_with_a_trailing_newline_is_not_an_index():
+    # MAX_SERIES would hide an extra series in a response, so check the label filter.
+    from api import metrics_history as history_mod
+    assert history_mod._series_key({"gpu": "0"}, "gpu") == "0"
+    assert history_mod._series_key({"gpu": "0\n"}, "gpu") is None
+
+
 def test_queries_aggregate_away_labels_that_change_when_dcgm_is_recreated(prom):
     """dcgm-exporter's Hostname label changes on recreate; the stub cannot run
     PromQL, so check the aggregation is in the query text (by (gpu) / by (mountpoint))."""

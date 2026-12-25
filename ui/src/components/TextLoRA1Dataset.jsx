@@ -17,6 +17,8 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
   const [preview, setPreview] = useState([]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(mode === 'browse');
+  // The folder could not be listed: not the same as an empty one.
+  const [listFailed, setListFailed] = useState(false);
 
   // List the folder whenever Browse is shown. State is set only when the answer
   // arrives (and not after unmount).
@@ -26,11 +28,20 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
     getStorageList(DATASET_DIR).then(({ files: list, error: listError }) => {
       if (cancelled) return;
       setError(listError ? `Failed to load files: ${listError}` : null);
+      setListFailed(Boolean(listError));
       setFiles(list.filter((f) => !f.is_dir));
       setLoading(false);
     });
     return () => { cancelled = true; };
   }, [mode]);
+
+  // Back to Browse lists the folder again: the last answer no longer counts.
+  const showBrowse = () => {
+    if (mode === 'browse') return;
+    setLoading(true);
+    setError(null);
+    setMode('browse');
+  };
 
   const handleFileSelect = async (file) => {
     const path = filePath(file);
@@ -114,7 +125,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         <button
           className={`mode-tab ${mode === 'browse' ? 'active' : ''}`}
           aria-pressed={mode === 'browse'}
-          onClick={() => setMode('browse')}
+          onClick={showBrowse}
         >
           ● Browse /data/training/text/formatted/
         </button>
@@ -131,7 +142,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         <div className="browse-list">
           {loading ? (
             <div className="loading">Loading files...</div>
-          ) : files.length === 0 ? (
+          ) : listFailed ? null : files.length === 0 ? (
             <div className="empty">No files found in /data/training/text/formatted/</div>
           ) : (
             <table className="files-table">

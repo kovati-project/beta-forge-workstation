@@ -32,11 +32,9 @@ cd ~/share/src/beta-workstation && bash scripts/deploy-phase13.sh
 # Create admin account, then configure:
 ```
 
-**Configure Authentik applications:**
-1. Applications → Create → Open WebUI
-   - Launch URL: `https://ai.local`
-   - Provider: OAuth2/OIDC
-2. Repeat for Grafana, n8n, JupyterLab, Loadout Manager
+**Set up Authentik:**
+1. Forward auth: one proxy provider in domain mode, one application, selected in the embedded outpost. No OAuth2 provider per app. Steps: [phase 13 guide, step 6](../deployment/phase13-security-hardening.md)
+2. Login address: [authentik-https runbook](../../docs/runbooks/authentik-https.md)
 3. Create groups: `admins`, `users`, `readonly`
 4. Enable MFA: TOTP required for admin group
 

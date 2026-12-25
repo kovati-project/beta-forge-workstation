@@ -59,7 +59,7 @@ describe('Admin: a refused delete', () => {
 describe('Admin: a refused user form', () => {
   it('Create User keeps what was typed and can be sent again', async () => {
     const create = refusing(409, 'A user named "ana" already exists',
-      (req) => ({ pk: 3, username: req.body.username, email: req.body.email, is_active: true, group_names: [] }));
+      (req) => ({ pk: 3, username: req.body.username, email: req.body.email, type: 'internal', is_active: true, group_names: [] }));
     const { container, api } = await renderPage('/admin/users', { overrides: { 'POST /api/admin/users': create.handler } });
     const view = within(container);
     await click(api, view.getByRole('button', { name: '+ Create User' }));

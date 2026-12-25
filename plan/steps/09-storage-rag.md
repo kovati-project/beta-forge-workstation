@@ -1,6 +1,8 @@
 # Phase 09 — Storage, Vector DB & RAG
 [← Agentic Workflows](08-agentic-mcp.md) | [Next: Monitoring →](10-monitoring.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. Ollama embeddings are gone, and the compose file, passwords and scripts below are sketches. Use [`docker/compose.storage.yml`](../../docker/compose.storage.yml), [`scripts/setup-minio-buckets.sh`](../../scripts/setup-minio-buckets.sh), [`scripts/setup-qdrant.py`](../../scripts/setup-qdrant.py), [`scripts/ingest-documents.py`](../../scripts/ingest-documents.py) and [plan/deployment/phase09-storage-rag.md](../deployment/phase09-storage-rag.md).
+
 ---
 
 ## Objective

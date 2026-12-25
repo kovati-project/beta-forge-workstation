@@ -228,14 +228,26 @@ describe('Assistant config editor', () => {
     expect(calls(view.api, '/api/assistant/configs/claude', 'PUT')).toEqual([]);    // testing saves nothing
   });
 
-  it('tests a not-yet-saved config through the unnamed route', async () => {
+  it('tests a not-yet-saved config through the route that matches Create', async () => {
     const view = await openConfigs();
     await pick(view, '__new__');
     await change(view.api, field(view.container, 'Provider'), 'anthropic');
     await change(view.api, field(view.container, 'API key'), 'sk-ant-xyz');
     await click(view.api, button(view.container, 'Test'));
-    expect(calls(view.api, '/api/assistant/test', 'POST')[0]).toMatchObject({ provider: 'anthropic', api_key: 'sk-ant-xyz' });
+    expect(calls(view.api, '/api/assistant/configs/test', 'POST')[0]).toMatchObject({ provider: 'anthropic', api_key: 'sk-ant-xyz' });
     expect(view.api.callsTo('/api/assistant/configs', 'POST')).toHaveLength(0);
+    expect(pageText(view.container)).toMatch(/OK — models: claude-opus-5-5/);
+  });
+
+  it('a new form with no key is not tested with the active config\'s stored key', async () => {
+    const view = await renderPage('/loadout');
+    await change(view.api, field(view.container, 'Active config'), 'claude');   // same URL, key stored
+    await click(view.api, button(view.container, 'Configs'));
+    await pick(view, '__new__');
+    await change(view.api, field(view.container, 'Provider'), 'anthropic');
+    await click(view.api, button(view.container, 'Test'));
+    expect(pageText(view.container)).toMatch(/HTTP 401 \(the key or credentials were refused\)/);
+    expect(pageText(view.container)).not.toMatch(/OK — models/);
   });
 
   it('a Bedrock test says the model answered; a failed test shows the error', async () => {

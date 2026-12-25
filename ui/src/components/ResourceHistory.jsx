@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getGPUHistory, getSystemHistory } from '../utils/monitorAPI';
 import { RANGES } from '../utils/historyChart';
 import { HistoryChart } from './HistoryChart';
@@ -31,27 +31,40 @@ const isDownData = (data) => !data || data.available === false;
 // range now selected and `loading` needs no extra state. `asked`: the failure is what
 // picking a range (`picked`) got, and stays so while the refreshes keep failing with
 // the same reason (another reason inside an alert would be read as a new alert).
-function useHistory(load, range, picked) {
+// `held`: that alert is not raised yet, so another reason does not matter.
+function useHistory(load, range, picked, held = false) {
   const [result, setResult] = useState(null);
-  // A failure held from before another range was picked is dropped: coming back
-  // waits for the new answer instead of raising the old alert.
+  const heldRef = useRef(held);
+  useEffect(() => {
+    heldRef.current = held;
+  }, [held]);
+  // What was held from before another range was picked is dropped: coming back
+  // waits for the new answer, also before the other range has answered. An old
+  // failure would raise its alert again, and old graphs would have the other
+  // group raise its own before this one has answered.
   const [shown, setShown] = useState(range);
   if (shown !== range) {
     setShown(range);
-    if (result && isDownData(result.data)) setResult(null);
+    setResult(null);
   }
 
   useEffect(() => {
     let cancelled = false;
-    let first = true;
+    let sent = 0;
+    let taken = 0;
     const run = async () => {
-      const byPick = first && picked;
-      first = false;
+      const request = ++sent;
       const data = await load(range);
-      if (cancelled) return;
+      // An older answer never replaces a newer one.
+      if (cancelled || request < taken) return;
+      // The first answer is what the pick got, also when a refresh brings it.
+      const byPick = picked && taken === 0;
+      taken = request;
       const down = isDownData(data);
+      const unraised = heldRef.current;
       setResult((prev) => {
-        const still = prev?.range === range && prev.asked && prev.data?.reason === data?.reason;
+        const still = prev?.range === range && prev.asked
+          && (unraised || prev.data?.reason === data?.reason);
         return { range, data, asked: down && (byPick || still) };
       });
     };
@@ -126,7 +139,8 @@ export function ResourceHistory({ range, onRangeChange }) {
   const [firstRange] = useState(range);
   const rangeChanged = useSeen(range !== firstRange);
   const gpu = useHistory(getGPUHistory, range, rangeChanged);
-  const system = useHistory(getSystemHistory, range, rangeChanged);
+  // The Host alert waits for the GPU answer (below).
+  const system = useHistory(getSystemHistory, range, rangeChanged, gpu.loading);
 
   return (
     <div className="rh">

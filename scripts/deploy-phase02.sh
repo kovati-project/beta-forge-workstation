@@ -168,13 +168,10 @@ DRIVER_VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head 
 ok "nvidia-smi: $GPU_COUNT GPUs, driver $DRIVER_VER"
 [[ $GPU_COUNT -eq 4 ]] || warn "Expected 4 GPUs, found $GPU_COUNT"
 
-# NVLink check. Up links print "Link N: 14.062 GB/s", down ones "<inactive>";
-# the word "Active" does not appear (same parse as configs/drivers/verify-drivers.sh).
-for i in 0 1 2 3; do
-  LINKS=$(nvidia-smi nvlink --status -i $i 2>/dev/null \
-    | grep -Ec '^[[:space:]]*Link [0-9]+:.*([0-9.]+ ?GB/s|(^|[^[:alpha:]])Active)' || true)
-  ok "GPU$i NVLink: $LINKS active links"
-done
+# NVLink link count per GPU (scripts/check-nvlink.sh). Reported only: a link
+# that is down does not stop the deploy, as before; it is a warning.
+bash "$REPO_ROOT/scripts/check-nvlink.sh" \
+  || warn "NVLink: not every expected link is active (see above). Check the bridges, then: bash scripts/check-nvlink.sh"
 
 # Persistence mode via the distro nvidia-persistenced.service plus a drop-in
 # forcing --persistence-mode (see scripts/enable-gpu-persistence.sh). Replaces
@@ -348,24 +345,35 @@ ok "NVLink validation script at /opt/scripts/validate-nvlink.py"
 # ── Step 8: Storage layout ─────────────────────────────────────────────────────
 step "Step 8/8 — Storage layout"
 
+# Never chown -R here: a re-run on a deployed host would take the service data
+# under /data (PostgreSQL, Authentik, MinIO, Qdrant, ...) away from its
+# container user. Only /data itself and the directories this run creates change
+# owner; an existing directory below /data is left as it is.
+sudo mkdir -p /data
+sudo chown "$USER:$USER" /data
+# Parents come before their children, so each new one gets its owner too.
 for dir in \
-\
+  /data/models \
   /data/models/vllm \
+  /data/models/comfyui \
   /data/models/comfyui/checkpoints \
   /data/models/comfyui/loras \
   /data/models/comfyui/vae \
   /data/models/comfyui/upscale_models \
   /data/checkpoints \
   /data/datasets \
+  /data/outputs \
   /data/outputs/comfyui \
   /data/outputs/upscaled \
   /data/backups \
   /data/config \
   /data/n8n-files \
   /data/openhands; do
-  sudo mkdir -p "$dir"
+  if ! sudo test -d "$dir"; then
+    sudo mkdir -p "$dir"
+    sudo chown "$USER:$USER" "$dir"
+  fi
 done
-sudo chown -R "$USER:$USER" /data
 ok "Storage layout created under /data"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
