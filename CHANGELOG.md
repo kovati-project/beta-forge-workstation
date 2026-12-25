@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Added
+
+- When each platform secret was last rotated (#580): Settings > Secrets shows the time, and `GET /api/secrets` returns it as `last_rotated`, with `rotation_record` (`"recorded"` or `"not_recorded"`) and `all_services_recreated`. Only a rotation through the UI or API that changed the value is recorded; a failed or rolled back one leaves the earlier time. Times only, never a value or a hash, in `/data/loadout-manager/secret_rotations.json`. "Not recorded" is not "never rotated": changes made by hand, by `scripts/init-secrets.sh` or by restoring `docker/.env`, and rotations made before this, are not tracked (`docs/runbooks/rotate-postgres-passwords.md`).
+
 ### Fixed
 
 - `security-hardening-audit.sh` always failed its hardcoded-secrets check: it searched all of `docker/`, including `docker/.env` and its backups, and counted `PASSWORD=${...}` references too. It now reads the compose and config files in `docker/` and `configs/`, leaves out `.env` files (except `.env.example`), backups and the rendered configs, and fails only on a literal value. Findings are listed by file, line and name, without the value. The check goes by the name of the setting only: it does not find secrets in URLs (`user:pass@host`), after a space (`--requirepass`, `--password`), in SQL or in source code.
