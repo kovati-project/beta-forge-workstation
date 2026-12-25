@@ -355,16 +355,50 @@ env_file_assigns() {
     [[ -n "$found" ]]
 }
 
+# env_file_write FILE CONTENT: replaces what FILE holds with CONTENT (no newline added),
+# through the same inode (docker/.env is bind-mounted as a single file, so no mv). CONTENT
+# is first written to a mode 600 file next to FILE; if that fails (disk full), FILE is not
+# touched. If the copy over FILE then fails, that file is kept, its path and the command to
+# restore it are printed, ENV_FILE_DAMAGED is set and it returns 1. It is removed on
+# success. Its .env.bak-* name is gitignored and not synced. Never prints CONTENT.
+env_file_write() {
+    local file=$1 tmp
+    # checked first: a copy over an unwritable file fails with nothing lost
+    [[ -f "$file" && -w "$file" ]] \
+        || { printf '[!] %s: not a writable file - not written\n' "$file" >&2; return 1; }
+    tmp=$(umask 077; mktemp "$file.bak-write-XXXXXX") \
+        || { printf '[!] %s: cannot create a file next to it - not written\n' "$file" >&2; return 1; }
+    if ! printf '%s' "$2" > "$tmp"; then
+        rm -f "$tmp"
+        printf '[!] %s: could not write the new content next to it (disk full?) - not written\n' "$file" >&2
+        return 1
+    fi
+    if ! cat "$tmp" > "$file"; then
+        ENV_FILE_DAMAGED=1
+        [[ "$file" == /* ]] || file=$PWD/$file tmp=$PWD/$tmp
+        printf '[!] %s: writing it failed; it may now be cut short or empty.\n    The complete new content is kept in %s (mode 600).\n    Fix the cause (disk full?), then restore it with:\n      cat %q > %q && rm %q\n' \
+            "$file" "$tmp" "$tmp" "$file" "$tmp" >&2
+        return 1
+    fi
+    rm -f "$tmp"
+}
+
 # env_file_value FILE KEY: prints the value, without a newline. Prints nothing and
 # succeeds when the key is missing, or FILE is not a readable regular file (safe under
-# `set -e`).
+# `set -e`). Returns 2, with a message, if sed failed: not the same as a missing key, and
+# a caller about to write must not take it for one.
 env_file_value() {
     local LC_ALL=C   # bytes: a stray lead byte must not take the next character along
-    local value
+    local skip value
     [[ -f "$1" && -r "$1" ]] || return 0
-    # Each match starts with a "=": else an empty last line without a newline would be
-    # no line at all for tail, and the assignment before it would win.
-    value=$(LC_ALL=C sed -nE "$(env_file_sed_skip "$1" "$2")s/$(env_file_key_pattern "$2")/=/p" "$1" | tail -n 1)
+    # Each match starts with a "=": else an empty last line would be lost with the
+    # trailing newlines of $(...), and the assignment before it would win.
+    skip=$(env_file_sed_skip "$1" "$2") \
+        && value=$(LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1") || {
+        printf '[!] %s: could not read %s from it (sed failed)\n' "$1" "$2" >&2
+        return 2
+    }
+    value=${value##*$'\n'}   # the last assignment
     value=${value#=}
     _env_file_parse "$value"
 }

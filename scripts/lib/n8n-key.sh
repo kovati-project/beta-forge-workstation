@@ -25,10 +25,13 @@
 # Whenever the line is removed, docker/.env is first copied to
 # docker/.env.bak-<timestamp> (mode 600).
 #
+# The rewrite goes through env_file_write (lib/env-file.sh).
+#
 # Env: N8N_CONFIG_FILE (default /data/n8n/config)
 # Usage: source "$REPO_ROOT/scripts/lib/n8n-key.sh"
 #        n8n_retire_env_key "$REPO_ROOT/docker/.env"
-# Prints notices on stdout/stderr; always returns 0 (never aborts the caller).
+# Prints notices on stdout/stderr; returns 0 (never aborts the caller), except 1 when a
+# failed write left docker/.env incomplete: nothing should be started from it.
 
 # shellcheck source=env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
@@ -40,7 +43,10 @@ n8n_retire_env_key() {
 
     env_file_assigns "$env_file" N8N_ENCRYPTION_KEY || return 0
 
-    env_key=$(env_file_value "$env_file" N8N_ENCRYPTION_KEY)
+    if ! env_key=$(env_file_value "$env_file" N8N_ENCRYPTION_KEY); then
+        echo "[!] Leaving N8N_ENCRYPTION_KEY in $env_file." >&2
+        return 0
+    fi
 
     cfg_key=""
     if [[ -r "$cfg" ]]; then
@@ -58,8 +64,9 @@ n8n_retire_env_key() {
         return 0
     fi
 
-    local tmp
-    tmp=$(mktemp) || return 0
+    local tmp new
+    # next to docker/.env, not in /tmp: it holds the other secrets
+    tmp=$(umask 077; mktemp "$env_file.bak-n8n-XXXXXX") || return 0
     if ! LC_ALL=C sed -E "$(env_file_sed_skip "$env_file")/$assigns/d" "$env_file" > "$tmp"; then
         rm -f "$tmp"
         echo "[!] Could not rewrite $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
@@ -80,9 +87,13 @@ n8n_retire_env_key() {
         echo "[!] Could not back up $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
         return 0
     fi
-    # Rewrite in place (keep the inode): docker/.env is bind-mounted as a single
-    # file into loadout-manager, and `sed -i` would leave it reading the old one.
-    cat "$tmp" > "$env_file"
+    local ENV_FILE_DAMAGED=""
+    if ! { new="$(cat "$tmp" && printf x)" && env_file_write "$env_file" "${new%x}"; }; then
+        rm -f "$tmp"
+        echo "[!] Could not rewrite $env_file (backup: $backup)." >&2
+        [[ -z "$ENV_FILE_DAMAGED" ]] || return 1
+        return 0
+    fi
     rm -f "$tmp"
 
     if [[ "$cfg_key" == "$env_key" ]]; then

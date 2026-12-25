@@ -47,6 +47,18 @@ describe('secret rotation that leaves a database to recreate', () => {
     expect(byHand().textContent).toContain(COMMAND);
   });
 
+  it('puts the command into a status region that was there before the rotation', async () => {
+    backend();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const { container } = render(<SecretsSection />);
+    await screen.findAllByRole('button', { name: 'Rotate' });
+    const regions = [...container.querySelectorAll('[role="status"]')];
+    expect(regions.map((r) => r.textContent)).toEqual(regions.map(() => ''));
+    await rotate(0);
+    await vi.waitFor(() => expect(byHand()?.textContent).toContain(COMMAND));
+    expect(regions).toContain(byHand());
+  });
+
   it('shows nothing for a secret no database holds', async () => {
     backend();
     vi.spyOn(window, 'confirm').mockReturnValue(true);

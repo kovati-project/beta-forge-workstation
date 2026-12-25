@@ -115,6 +115,32 @@ describe('Settings status regions', () => {
   });
 });
 
+describe('Stack management status regions', () => {
+  const update = async (overrides) => {
+    const view = await renderPage('/settings', { overrides });
+    const section = view.container.querySelector('.stack-section');
+    const regions = emptyStatuses(section);
+    expect(regions.map((r) => r.textContent)).toEqual(['', '', '']);
+    await click(view.api, within(section).getByRole('button', { name: 'Update Images' }));
+    await answer(view.api, 'Update Images');
+    return { section, regions };
+  };
+
+  it('the update notice arrives in the region that was already there', async () => {
+    const { regions: [notice] } = await update({});
+    expect(notice.isConnected).toBe(true);
+    expect(notice.textContent).toBe('Update complete.');
+    expect(notice.className).toBe('success-banner');
+  });
+
+  it('a refused update arrives in the region that was already there', async () => {
+    const { regions: [, busy] } = await update({ 'POST /api/stack/update': refuse(SWITCHING) });
+    expect(busy.isConnected).toBe(true);
+    expect(busy.textContent).toBe(`Busy: ${SWITCHING}`);
+    expect(busy.className).toBe('warning-banner');
+  });
+});
+
 describe('Operations status regions', () => {
   const open = async (overrides) => {
     const view = await renderPage('/operations', { overrides });
@@ -159,6 +185,68 @@ describe('Operations status regions', () => {
   });
 });
 
+// What finished while its region was not on the page must not be in it when it
+// appears: the region is noted as it is inserted, then has to receive the text.
+describe('Operations outcomes delivered on return', () => {
+  // The first element matching `selector` to be inserted, with its text then.
+  const onInsert = (selector) => {
+    const seen = {};
+    const observer = new MutationObserver(() => {
+      const region = document.querySelector(selector);
+      if (!region) return;
+      Object.assign(seen, { region, text: region.textContent });
+      observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return seen;
+  };
+  const go = async (api, hash) => {
+    await act(async () => { window.location.hash = hash; });
+    await settle(api);
+  };
+
+  it('a restart that finished while away arrives in the region after it', async () => {
+    let finish;
+    const held = new Promise((resolve) => { finish = resolve; });
+    const api = createMockApi();
+    const mockFetch = api.fetch;
+    api.fetch = async (input, init) => {
+      if (String(input).includes('/api/operations/restart-service')) await held;
+      return mockFetch(input, init);
+    };
+    const { container } = await renderPage('/operations', { api });
+    await click(api, within(container).getByRole('button', { name: /^Services \(/ }));
+    await click(api, [...container.querySelectorAll('.btn-restart')].find((b) => !b.disabled));
+    await confirmIfAsked(api);
+    await go(api, '#/settings');
+    await act(async () => { finish(); });
+    await settle(api);
+
+    const seen = onInsert('.ops-header [role="status"][aria-atomic="false"]');
+    await go(api, '#/operations');
+    expect(seen.text).toBe('');
+    await vi.waitFor(() => expect(seen.region.textContent).toContain('restarted'));
+    expect(seen.region.isConnected).toBe(true);
+  });
+
+  it('a backup that ended on another tab arrives in the region after it', async () => {
+    const { container, api } = await renderPage('/operations');
+    const tab = (name) => within(container).getByRole('button', { name });
+    await click(api, tab('Maintenance'));
+    await click(api, tab('Start Backup'));
+    await confirmIfAsked(api);
+    await vi.waitFor(() => expect(container.querySelector('.backup-run-result')).not.toBeNull());
+    const result = container.querySelector('.backup-run-result').textContent;
+    await click(api, tab('Health'));
+
+    const seen = onInsert('.backup-run [role="status"]');
+    await click(api, tab('Maintenance'));
+    expect(seen.text).toBe('');
+    await vi.waitFor(() => expect(seen.region.textContent).toBe(result));
+    expect(seen.region.isConnected).toBe(true);
+  });
+});
+
 describe('the Models tab restart notice', () => {
   const restart = async (message) => {
     const mock = createMockApi({ overrides: { 'POST /api/services/vllm-pair-a/start': refuse(message) } });
@@ -186,5 +274,24 @@ describe('the Models tab restart notice', () => {
   it('knows the other closing marks', () => {
     expect(['a!', 'a?', 'a…', 'a (b.)', 'a "b."', 'a (b)', 'a '].map(asSentence))
       .toEqual(['a!', 'a?', 'a…', 'a (b.)', 'a "b."', 'a (b).', 'a.']);
+  });
+
+  it.each([
+    ['failed:', 'failed.'],
+    ['failed; ', 'failed.'],
+    ['failed :', 'failed.'],
+    ['done.:', 'done.'],
+    ['done.”', 'done.”'],
+    ['done.’', 'done.’'],
+    ['(see the log.)', '(see the log.)'],
+    ['failed (“disk full.”)', 'failed (“disk full.”)'],
+    ['waiting…', 'waiting…'],
+    ['waiting…”', 'waiting…”'],
+    ['waiting...', 'waiting...'],
+    ['he said “no”', 'he said “no”.'],
+    ['exit code (1)', 'exit code (1).'],
+    ['at 10:30', 'at 10:30.'],
+  ])('turns %j into %j', (text, sentence) => {
+    expect(asSentence(text)).toBe(sentence);
   });
 });

@@ -1,10 +1,12 @@
 import { Fragment, useState } from 'react';
 import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
+import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
@@ -26,6 +28,9 @@ export function StackManagementSection({ isAppliance }) {
   const { confirm } = useDialogs();
   // One banner per rollback outcome: several can arrive together.
   const [rollbackResults, setRollbackResults] = useState([]);
+  // the status regions come with the loaded section
+  const announce = useLiveRegionReady(!loading);
+  const quietResults = announce ? rollbackResults.filter((r) => r.tone !== 'error') : [];
 
   // Databases the update pulled a new image for but never recreates (#233).
   const manualLines = updateLines
@@ -145,11 +150,18 @@ export function StackManagementSection({ isAppliance }) {
   return (
     <div className="stack-section">
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {notice && <div className="success-banner" role="status">{notice}</div>}
-      {busy && <div className="warning-banner" role="status">{busy}</div>}
-      {rollbackResults.map(({ id, tone, text }) => (
-        <div key={id} className={`${tone}-banner`} role={tone === 'error' ? 'alert' : 'status'}>{text}</div>
+      <LiveStatus className="success-banner">{notice}</LiveStatus>
+      <LiveStatus className="warning-banner">{busy}</LiveStatus>
+      {/* Rollback outcomes: the failures first, each an alert. The region for the
+          others is not atomic, so only the one just added is read. */}
+      {rollbackResults.filter((r) => r.tone === 'error').map(({ id, text }) => (
+        <div key={id} className="error-banner" role="alert">{text}</div>
       ))}
+      <div role="status" aria-atomic="false" className={quietResults.length ? 'stack-results' : 'live-empty'}>
+        {quietResults.map(({ id, tone, text }) => (
+          <div key={id} className={`${tone}-banner`}>{text}</div>
+        ))}
+      </div>
       {manualLines.length > 0 && (
         <div className="warning-banner" role="alert">
           <strong>Databases not recreated, manual update needed</strong>

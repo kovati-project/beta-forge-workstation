@@ -14,7 +14,8 @@ from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
-_QUOTED = {'"': re.compile(r'"((?:\\.|[^"\\])*)"'), "'": re.compile(r"'((?:\\.|[^'\\])*)'")}
+_QUOTED = {'"': re.compile(r'"((?:\\.|[^"\\])*)"', re.S),
+           "'": re.compile(r"'((?:\\.|[^'\\])*)'", re.S)}
 
 
 def _value(raw: str) -> str:
@@ -179,6 +180,35 @@ def _assignment(path: Path, key: str) -> Optional[Tuple[int, str]]:
     return None
 
 
+def _assigned(statement: str) -> Iterator[Tuple[str, str]]:
+    """(name, value as written, quotes included) of every assignment in
+    ``statement`` (the lines of one entry), up to a quote that is never closed."""
+    rest = statement
+    while assign := _ASSIGN.match(rest):
+        name, rest = assign.group(1), rest[assign.end():]
+        quote = rest[:1]
+        end = len(rest)     # an unquoted value takes the rest of its line
+        if quote in _CLOSING:
+            closing = _CLOSING[quote].match(rest, 1)
+            if not closing:
+                return
+            end = closing.end()
+        yield name, rest[:end]
+        rest = rest[end:]
+
+
+def compose_value(path: Path, key: str) -> Optional[str]:
+    """The value compose takes for ``key``, else None. Unlike read_env() it follows
+    `KEY: value`, a second assignment on a line and a value over several lines.
+    ``${VAR}`` and the escapes of escape_line() are left as written: a caller that
+    needs the exact value asks reference_line() and escape_line() too."""
+    found = _assignment(path, key)
+    if not found:
+        return None
+    values = [raw for name, raw in _assigned(found[1]) if name == key]
+    return _value(values[-1]) if values else None
+
+
 def reference_line(path: Path, key: str) -> Optional[int]:
     """The line of the assignment compose takes for ``key`` if that value refers to
     a variable, which read_env() returns as written; else None."""
@@ -195,22 +225,16 @@ _UNREAD_ESCAPES = frozenset("abfv0")
 
 def escape_line(path: Path, key: str) -> Optional[int]:
     """The line of the assignment compose takes for ``key`` if that value is in
-    double quotes and has an escape read_env() does not resolve; else None."""
+    double quotes and has an escape _value() does not resolve; else None."""
     found = _assignment(path, key)
     if not found:
         return None
-    line, rest = found
-    while assign := _ASSIGN.match(rest):
-        name, rest = assign.group(1), rest[assign.end():]
-        quote = rest[:1]
-        closing = _CLOSING[quote].match(rest, 1) if quote in _CLOSING else None
-        if not closing:
-            return None
+    line, statement = found
+    for name, raw in _assigned(statement):
         # in pairs, so the `a` of `\\a` is no escape
-        escapes = re.findall(r"\\(.)", rest[1:closing.end() - 1], re.S)
-        if name == key and quote == '"' and _UNREAD_ESCAPES.intersection(escapes):
+        if (name == key and raw.startswith('"')
+                and _UNREAD_ESCAPES.intersection(re.findall(r"\\(.)", raw[1:-1], re.S))):
             return line
-        rest = rest[closing.end():]
     return None
 
 
