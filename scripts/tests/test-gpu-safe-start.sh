@@ -1433,6 +1433,14 @@ check "partly running: starts only the stopped container"  bash -c 'grep -Fxq "d
 check "partly running: nothing removed or recreated"       bash -c '! grep -Eq "^docker (rm|stop|restart|kill)" "$STUB_DOCKER_LOG" && ! gpu_up_issued'
 check "partly running: exits 0 and says what it did"       bash -c '[ "$RC" = 0 ] && grep -q "partly running" "$WORK/out"'
 
+# A service of the loadout that was opted out after it started stays down.
+run start-all.sh STUB_STATUS_JSON='{"active_profile":"training-lora-image","switching":false,"running_services":["kohya","label-studio"],"last_error":null}' \
+    STUB_CONTAINERS="kohya label-studio" STUB_RUNNING="kohya" DISABLED_SERVICES=label-studio
+check "partly running, the rest opted out: not started, not re-activated" \
+    bash -c '! grep -q "^docker start label-studio" "$STUB_DOCKER_LOG" && ! [ -s "$STUB_CURL_LOG" ]'
+check "partly running, the rest opted out: exits 0 and says why" \
+    bash -c '[ "$RC" = 0 ] && grep -q "label-studio is in DISABLED_SERVICES" "$WORK/out"'
+
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vllm-huihui"
 check "partly running, no container for the rest: not re-activated" no_post
 check "partly running, no container for the rest: exits non-zero"   rc_nonzero
