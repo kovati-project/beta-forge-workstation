@@ -61,12 +61,79 @@ else
     check_warn "Only $RO_COUNT services have read-only root filesystem"
 fi
 
-# 4. Check for hardcoded passwords/secrets in compose files
-SECRET_PATTERNS=$(grep -r "password.*changeme\|secret.*changeme\|PASSWORD=\|API_KEY=" docker/ 2>/dev/null | wc -l)
-if [ "$SECRET_PATTERNS" -eq 0 ]; then
-    check_pass "No obvious hardcoded secrets in compose files"
+# 4. Check for hardcoded passwords/secrets in compose and config files.
+# docker/.env, its copies and the rendered configs hold the generated secrets by design
+# (all gitignored, see .gitignore), so they are left out; source code, docs and tests
+# too. A finding names the file, line and key, never the value.
+scan_hardcoded_secrets() {
+    local dirs=() dir
+    for dir in docker configs; do
+        if [ -d "$dir" ]; then dirs+=("$dir"); fi
+    done
+    [ "${#dirs[@]}" -gt 0 ] || return 0
+    find "${dirs[@]}" \
+        \( -type d \( -name node_modules -o -name tests -o -name __pycache__ \) -prune \) -o \
+        -type f \
+        \( -name .env.example -o ! \( -name .env -o -name '.env.*' \) \) \
+        ! -name '*.bak' ! -name '*.bak[-.]*' ! -name '*.swp' ! -name '*.swo' \
+        ! -path configs/postgres/init.sql ! -path 'configs/postgres/.init.sql.*' \
+        ! -path configs/searxng/settings.yml \
+        ! -name '*.py' ! -name '*.js' ! -name '*.mjs' ! -name '*.cjs' \
+        ! -name '*.md' ! -name '*.txt' ! -name '*.in' \
+        -print0 | LC_ALL=C sort -z | LC_ALL=C xargs -0 -r awk -v sq="'" '
+        # A value that is no secret: nothing, a placeholder or a switch.
+        function harmless(v) {
+            v = tolower(v)
+            return v == "" || v ~ /^</ || v ~ /^@[a-z0-9_]+@$/ || v ~ /^empty(;empty)*;?$/ \
+                || v ~ /^(replace|change[-_]this|your[-_])/ \
+                || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/
+        }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            comment = line ~ /^[ \t]*(#|\/\/)/
+            low = tolower(line)
+            done = 0
+            # A NAME ending in one of these words, then = or :
+            while (match(low, "(password|passwd|secret|secret_?key|api_?keys?|token)[\"" sq "]?[ \t]*[=:][ \t]*")) {
+                head = substr(line, 1, done + RSTART - 1)
+                sep = substr(line, done + RSTART, RLENGTH)
+                v = substr(line, done + RSTART + RLENGTH)
+                done += RSTART + RLENGTH - 1
+                low = substr(low, RSTART + RLENGTH)
+
+                name = head
+                sub(/.*[^A-Za-z0-9_.-]/, "", name)
+                before = substr(head, 1, length(head) - length(name))
+                word = sep
+                sub(/[^A-Za-z_].*/, "", word)
+                # "$TOKEN" = x compares a variable; prose in a comment has colons.
+                if (before ~ /\$$/) continue
+                if (comment && sep !~ /=/) continue
+                if (before ~ /\$\{$/) {
+                    # ${NAME:-default}: only the default is written here.
+                    if (sep !~ /:$/ || v !~ /^-/) continue
+                    v = substr(v, 2)
+                }
+                sub("^[\"" sq "]", "", v)
+                while (v ~ /^\$\{[A-Za-z0-9_]+:?-/) sub(/^\$\{[A-Za-z0-9_]+:?-/, "", v)
+                if (v ~ /^\$/) continue
+                sub("[ \t\"" sq ",}\\]].*", "", v)
+                if (harmless(v)) continue
+                print FILENAME ":" FNR " " name word
+                break
+            }
+        }'
+    # An unreadable directory (find) or file (awk) must not pass as clean.
+    [[ "${PIPESTATUS[*]}" != *[1-9]* ]]
+}
+if ! SECRET_HITS=$(scan_hardcoded_secrets); then
+    check_fail "Hardcoded secrets not checked: cannot read every file under docker/ and configs/"
+elif [ -z "$SECRET_HITS" ]; then
+    check_pass "No obvious hardcoded secrets in compose and config files"
 else
-    check_fail "$SECRET_PATTERNS potential hardcoded secrets found (should use Docker secrets or env)"
+    check_fail "$(wc -l <<<"$SECRET_HITS") potential hardcoded secrets found (should use Docker secrets or env)"
+    while IFS= read -r hit; do echo "    $hit"; done <<<"$SECRET_HITS"
 fi
 
 # 5. Check for volume mounts with excessive permissions
