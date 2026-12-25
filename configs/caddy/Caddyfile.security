@@ -204,7 +204,9 @@ ai.local, localhost {
 	# docs/runbooks/stable-llm-endpoint.md); the path is kept, it serves /v1/*. Always via
 	# the loadout-manager-caddy alias, so the request arrives from Caddy's fixed ai-loadout
 	# address, the one peer the proxy takes X-Authentik-Username from
-	# (LOADOUT_TRUSTED_PROXIES).
+	# (LOADOUT_TRUSTED_PROXIES). Both routes also set X-Kovati-Via: the proxy treats a
+	# request with it (or with X-Forwarded-For) as a LAN request that needs a key even
+	# when LOADOUT_TRUSTED_PROXIES does not match Caddy's address.
 	#
 	# Two ways in:
 	#   * API key, `Authorization: Bearer <LLM_PROXY_LAN_API_KEY>`: desktop clients send
@@ -225,12 +227,16 @@ ai.local, localhost {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
-		reverse_proxy loadout-manager-caddy:8801
+		reverse_proxy loadout-manager-caddy:8801 {
+			header_up X-Kovati-Via caddy
+		}
 	}
 	redir /v1 /v1/ permanent
 	handle /v1/* {
 		import authentik_forward_auth
-		reverse_proxy loadout-manager-caddy:8801
+		reverse_proxy loadout-manager-caddy:8801 {
+			header_up X-Kovati-Via caddy
+		}
 	}
 
 	# ────── unauthenticated: Authentik admin setup ─────────────────

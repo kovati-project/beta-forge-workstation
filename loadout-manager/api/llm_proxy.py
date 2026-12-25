@@ -311,11 +311,32 @@ def _api_key() -> str:
     return _setting(API_KEY_SETTING)
 
 
+# Set by Caddy (header_up) on both https://ai.local/v1 routes (#213). A container that
+# sends it itself only makes its own check stricter.
+VIA_HEADER = "X-Kovati-Via"
+
+
+def _trusted_peer(request: Request) -> bool:
+    """The socket peer is a trusted proxy (LOADOUT_TRUSTED_PROXIES, by default exactly
+    Caddy's fixed ai-loadout IP). Only then is X-Authentik-Username believed."""
+    try:
+        return access._from_trusted_proxy(request)
+    except Exception:       # a broken setting never vouches for anyone
+        return False
+
+
 def _via_caddy(request: Request) -> bool:
-    """The request came through Caddy (https://ai.local/v1, #213): the socket peer is
-    a trusted proxy address (LOADOUT_TRUSTED_PROXIES, by default exactly Caddy's fixed
-    ai-loadout IP, which Caddy uses because it dials the loadout-manager-caddy alias)."""
-    return access._from_trusted_proxy(request)
+    """The request may come from the LAN (https://ai.local/v1, #213). Decided apart
+    from the identity trust above, and failing closed: Caddy's marker header, any
+    X-Forwarded-For (Caddy's reverse_proxy always sends one) or a trusted peer each
+    count. A LOADOUT_TRUSTED_PROXIES that misses Caddy's real address (a bad CIDR, a
+    changed CADDY_LOADOUT_IP) therefore never lets a made-up Bearer key in."""
+    if request.headers.get(VIA_HEADER) is not None or request.headers.get("x-forwarded-for") is not None:
+        return True
+    try:
+        return access._from_trusted_proxy(request)
+    except Exception:
+        return True
 
 
 def _keys(request: Request) -> List[str]:
@@ -330,9 +351,10 @@ def _keys(request: Request) -> List[str]:
 def _authorized(request: Request) -> bool:
     keys = _keys(request)
     if _via_caddy(request):
-        # From the LAN. Authentik forward auth vouched for the user (a browser session);
-        # Caddy strips this header on its key route, so only forward auth can set it.
-        if request.headers.get(access.IDENTITY_HEADER, "").strip():
+        # From the LAN. Authentik forward auth vouched for the user (a browser session):
+        # believed only from a trusted peer, and Caddy strips the header on its key
+        # route, so only forward auth can set it.
+        if _trusted_peer(request) and request.headers.get(access.IDENTITY_HEADER, "").strip():
             return True
         # Otherwise a key is the only way in, and without one configured nothing is
         # (fail closed: Caddy lets any Bearer request skip forward auth).

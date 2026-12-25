@@ -94,3 +94,13 @@ def test_the_key_exemption_does_not_open_other_apps(site):
     for path in ("/loadout/", "/grafana/", "/n8n/", "/prometheus/"):
         status, _, _ = _req(site, path, BEARER)
         assert status == 401, path
+
+
+def test_both_routes_mark_the_request_as_coming_through_caddy(site):
+    """The proxy treats X-Kovati-Via as a LAN request (key or trusted identity required),
+    even if LOADOUT_TRUSTED_PROXIES misses Caddy's address (#470 review)."""
+    status, _, _ = _req(site, "/v1/models", BEARER)
+    assert status == 200 and site.lm.seen[-1]["headers"]["x-kovati-via"] == "caddy"
+    assert "x-forwarded-for" in site.lm.seen[-1]["headers"]
+    status, _, _ = _req(site, "/v1/models", {**SESSION, "X-Kovati-Via": "spoofed"})
+    assert status == 200 and site.lm.seen[-1]["headers"]["x-kovati-via"] == "caddy"

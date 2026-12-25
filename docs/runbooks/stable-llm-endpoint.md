@@ -82,6 +82,14 @@ has no Authentik login, so the route is never open without a key. A request with
 Bearer key goes through Authentik forward auth (a browser). The LAN key is accepted only
 from Caddy, so setting it changes nothing for n8n, Dify and OpenHands.
 
+The endpoint decides "from the LAN" without relying on `LOADOUT_TRUSTED_PROXIES` alone:
+a request that carries Caddy's `X-Kovati-Via` header or any `X-Forwarded-For`, or comes
+from a trusted proxy address, needs a key (or, from a trusted proxy only, an Authentik
+identity). A wrong `LOADOUT_TRUSTED_PROXIES` or a changed `CADDY_LOADOUT_IP` therefore
+locks browser users out but never opens the models. A container that reaches
+`loadout-manager:8801` through a proxy adding `X-Forwarded-For` is treated the same way
+and needs a key (Dify's SSRF proxy deletes that header, `forwarded_for delete`).
+
 Client requirements: `ai.local` resolves to the workstation (hosts entry, as for the
 other Caddy sites) and the client trusts Caddy's internal root CA
 (`docs/runbooks/caddy-subpaths.md`; Node-based clients such as Continue may also need

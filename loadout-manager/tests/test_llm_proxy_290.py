@@ -482,6 +482,41 @@ def test_through_caddy_an_authentik_identity_needs_no_key(via_caddy, monkeypatch
     assert _caddy_chat(via_caddy, headers={"X-Authentik-Username": " "}).status_code == 401
 
 
+@pytest.mark.parametrize("trusted", ["not-a-cidr", "10.0.0.9/32"])
+@pytest.mark.parametrize("marker", [{"X-Kovati-Via": "caddy"}, {"X-Forwarded-For": "192.168.1.50"}])
+def test_a_trusted_proxy_setting_that_misses_caddy_never_opens_the_lan(proxy, monkeypatch, trusted, marker):
+    """Reproduced on #470: with LOADOUT_TRUSTED_PROXIES not covering Caddy's address the
+    request looked like a Docker-network one, and with LLM_PROXY_API_KEY unset a made-up
+    Bearer key got 200. Caddy's marker (or X-Forwarded-For) now makes it a LAN request."""
+    monkeypatch.setenv("LOADOUT_TRUSTED_PROXIES", trusted)
+    monkeypatch.setenv("LLM_PROXY_LAN_API_KEY", "real-lan-key")
+    client = TestClient(llm_proxy.app, client=CADDY)
+    for headers in ({"Authorization": "Bearer made-up"},
+                    {"Authorization": "Bearer made-up", "X-Authentik-Username": "admin"}):
+        _assert_openai_error(_caddy_chat(client, headers={**marker, **headers}), 401, "invalid_api_key")
+    ok = _caddy_chat(client, headers={**marker, "Authorization": "Bearer real-lan-key"})
+    assert ok.status_code == 200
+
+
+def test_with_the_marker_and_no_key_set_nothing_gets_in(proxy, monkeypatch):
+    """Fail closed: a LAN request with neither key configured is refused, whoever sends it."""
+    monkeypatch.setenv("LOADOUT_TRUSTED_PROXIES", "10.0.0.9/32")
+    client = TestClient(llm_proxy.app, client=CADDY)
+    r = _caddy_chat(client, headers={"X-Kovati-Via": "caddy", "Authorization": "Bearer x"})
+    _assert_openai_error(r, 401, "invalid_api_key")
+    assert "LLM_PROXY_LAN_API_KEY" in r.json()["error"]["message"]
+
+
+def test_a_container_that_sends_the_marker_only_makes_its_own_check_stricter(proxy, monkeypatch):
+    other = TestClient(llm_proxy.app, client=("172.29.0.5", 40000))
+    assert _caddy_chat(other).status_code == 200                 # no key set: open, as before
+    _assert_openai_error(_caddy_chat(other, headers={"X-Kovati-Via": "caddy"}), 401, "invalid_api_key")
+    monkeypatch.setenv("LLM_PROXY_LAN_API_KEY", "lan")
+    # an identity from an untrusted peer never counts, marker or not
+    r = _caddy_chat(other, headers={"X-Kovati-Via": "caddy", "X-Authentik-Username": "admin"})
+    _assert_openai_error(r, 401, "invalid_api_key")
+
+
 def test_the_identity_header_counts_only_from_caddy(proxy, monkeypatch):
     """A container on the Docker network cannot skip the key by claiming a user."""
     monkeypatch.setenv("LLM_PROXY_API_KEY", "s3cret")
