@@ -634,6 +634,23 @@ run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "render: a reference to a set variable: exits 0"         rc_is 0
 check "render: ...docker/.env is byte-identical"               cmp -s "$WORK/env.before" "$REPO/docker/.env"
 check "render: ...init.sql gets what compose reads, unprinted" bash -c 'grep -q "fake-referenced-password" "$0/configs/postgres/init.sql" && ! grep -q fake-ref "$1/out" "$1/err"' "$REPO" "$WORK"
+# one only compose reads that init.sql cannot take does not stop the deploy: a new one is
+# added after it, as for a missing one
+for row in 'a short KEY: line|N8N_DB_PASSWORD: fake-short\n' \
+           'a short second assignment|A="x" N8N_DB_PASSWORD=fake-short\n' \
+           'a value over several lines|N8N_DB_PASSWORD: "fake-short\nfake-rest-of-the-value"\n' \
+           'a shell variable|N8N_DB_PASSWORD: ${SHLVL}\n'; do
+    rm -f "$REPO/configs/postgres/init.sql"
+    # shellcheck disable=SC2059
+    printf "${pw}${row#*|}" > "$REPO/docker/.env"
+    cp "$REPO/docker/.env" "$WORK/env.before"
+    run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+    check "render, ${row%%|*}: exits 0"                          rc_is 0
+    check "render, ${row%%|*}: the earlier lines are intact"     bash -c 'head -c "$(stat -c %s "$0")" "$1" | cmp -s - "$0"' "$WORK/env.before" "$REPO/docker/.env"
+    check "render, ${row%%|*}: a new password is the last line"  bash -c 'tail -n 1 "$0" | grep -Eqx "N8N_DB_PASSWORD=[0-9a-f]{32}"' "$REPO/docker/.env"
+    check "render, ${row%%|*}: init.sql gets it"                 bash -c 'grep -qF "$(tail -n 1 "$0" | cut -d= -f2)" "$1"' "$REPO/docker/.env" "$REPO/configs/postgres/init.sql"
+    check "render, ${row%%|*}: no value is printed"              bash -c '! grep -Eq "fake-short|[0-9a-f]{32}" "$0/out" "$0/err"' "$WORK"
+done
 
 # A directory where a rendered file belongs (Docker's bind-mount of a missing file).
 fresh_init_repo

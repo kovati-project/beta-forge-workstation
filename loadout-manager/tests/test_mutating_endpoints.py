@@ -130,6 +130,7 @@ def test_update_never_ups_gpu_or_profile_services(stack):
     skipped = next(l for l in lines if l.startswith("Skipped GPU/loadout services"))
     for name in ("vllm-4gpu", "vllm-embed", "kohya", "comfyui", "axolotl"):
         assert name in skipped
+    assert "stop the current loadout and activate it again" in skipped
     assert lines[-1] == "Update complete"
 
 
@@ -178,7 +179,7 @@ def test_caddy_apply_finishes_even_if_the_client_disconnects_mid_apply(stack, mo
     import asyncio
     finished = []
 
-    async def fake_apply(name, compose_file, report=None):
+    async def fake_apply(name, compose_file, report=None, changing=None):
         if name == "caddy":
             await gate.wait()
             finished.append(name)

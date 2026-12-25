@@ -58,8 +58,11 @@
 # takes the key from a second assignment or a `KEY: value` line) they only append a new
 # last line, which compose takes over the earlier one. A value compose already reads from
 # such a place is left alone, with a warning; --ensure-webhook-token appends a new one
-# there, since loadout-manager does not read it either. Exit 4, nothing written: a quote is
-# never closed, so compose cannot read the file (env_file_can_edit, lib/env-file.sh).
+# there, since loadout-manager does not read it either. A KEY= line with a value is kept
+# unless a later assignment the scripts do not read (`KEY: ""`, `A=1 KEY=`) leaves compose
+# with an empty one; it is not judged by what a `$` in it expands to. Exit 4, nothing
+# written: a quote is never closed, so compose cannot read the file (env_file_can_edit,
+# lib/env-file.sh).
 #
 # Writes:  docker/.env          (loaded automatically by all compose files; mode 600
 #                                  from the start: it is created with umask 077)
@@ -210,22 +213,22 @@ render_postgres_init() {
             err "LANGFUSE_DB_PASSWORD / DIFY_DB_PASSWORD missing from $ENV_FILE — run: bash scripts/init-secrets.sh"
             return 1
         fi
-        if [[ -z "$N8N_DB_PASSWORD" ]] && env_file_compose "$ENV_FILE" N8N_DB_PASSWORD; then
-            if [[ ! "$ENV_FILE_VALUE" =~ ^[A-Za-z0-9._~-]{16,}$ ]]; then
-                err "N8N_DB_PASSWORD on line $ENV_FILE_LINE of $ENV_FILE must be at least 16 chars of [A-Za-z0-9._~-] - edit that line"
-                return 3
-            fi
+        if [[ -z "$N8N_DB_PASSWORD" ]] && env_file_compose "$ENV_FILE" N8N_DB_PASSWORD \
+                && [[ "$ENV_FILE_VALUE" =~ ^[A-Za-z0-9._~-]{16,}$ ]]; then
             N8N_DB_PASSWORD=$ENV_FILE_VALUE
             warn "N8N_DB_PASSWORD is set for compose on line $ENV_FILE_LINE of $ENV_FILE, but not on a KEY=value line of its own - used as it is, nothing written. Put it on its own line."
         elif [[ -z "$N8N_DB_PASSWORD" ]]; then
-            # docker/.env generated before N8N_DB_PASSWORD existed. n8n runs on
-            # SQLite so nothing consumes this role password; persist a fresh one
-            # so it is at least recoverable.
+            # docker/.env generated before N8N_DB_PASSWORD existed, or with one only
+            # compose reads that init.sql cannot take. n8n runs on SQLite and no compose
+            # file passes this role password on: persist a fresh one, which compose
+            # takes over an earlier line, so it is at least recoverable.
+            [[ -z "$ENV_FILE_LINE" ]] \
+                || warn "N8N_DB_PASSWORD on line $ENV_FILE_LINE of $ENV_FILE is not at least 16 chars of [A-Za-z0-9._~-] - the line is left as it is and a new password is added after it"
             write_mode N8N_DB_PASSWORD >/dev/null || return $?   # the line is appended either way
             N8N_DB_PASSWORD=$(openssl rand -hex 16)
             [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE"
             printf 'N8N_DB_PASSWORD=%s\n' "$N8N_DB_PASSWORD" >> "$ENV_FILE"
-            warn "N8N_DB_PASSWORD was missing — generated and appended to $ENV_FILE"
+            warn "N8N_DB_PASSWORD was missing or not usable — generated and appended to $ENV_FILE"
         fi
     fi
 
@@ -316,8 +319,18 @@ render_searxng_settings() {
     log "$dst rendered from template (base_url host: ${WORKSTATION_HOST})"
 }
 
-# For a KEY the reader finds empty: true, with a warning, if compose does read a value for
-# it (a second assignment on a line, `KEY: value`). It is set; writing one would replace it.
+# True if the host scripts read a value for KEY and compose is not given an empty one by a
+# later assignment they do not read (`KEY=x`, then `KEY: ""` or `A=1 KEY=`). A value on the
+# line compose does take is left as it is, whatever it expands to.
+reader_value_holds() {
+    [[ -n "$(read_env_value "$ENV_FILE" "$1")" ]] || return 1
+    env_file_can_edit "$ENV_FILE" "$1" >/dev/null 2>&1 || true   # for ENV_FILE_UNREAD
+    [[ -n "$ENV_FILE_UNREAD" ]] || return 0
+    env_file_compose "$ENV_FILE" "$1"
+}
+
+# For a KEY without such a value: true, with a warning, if compose does read one for it
+# (a second assignment on a line, `KEY: value`). It is set; writing one would replace it.
 set_for_compose_only() {
     env_file_compose "$ENV_FILE" "$1" || return 1
     warn "$1 is set for compose on line $ENV_FILE_LINE of $ENV_FILE, but not on a KEY=value line of its own - nothing written for it. The host scripts and loadout-manager do not read it there: put it on its own line."
@@ -348,7 +361,7 @@ ensure_webhook_token() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    if [[ -n "$(read_env_value "$ENV_FILE" "$key")" ]]; then
+    if reader_value_holds "$key"; then
         log "$key already set in $ENV_FILE - leaving it"
         return 0
     fi
@@ -394,7 +407,7 @@ ensure_langfuse_salt() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    if [[ -n "$(read_env_value "$ENV_FILE" LANGFUSE_SALT)" ]]; then
+    if reader_value_holds LANGFUSE_SALT; then
         log "LANGFUSE_SALT already set in $ENV_FILE"
         return 0
     fi
@@ -427,7 +440,7 @@ ensure_mcp_token() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    if [[ -n "$(read_env_value "$ENV_FILE" MCP_AUTH_TOKEN)" ]]; then
+    if reader_value_holds MCP_AUTH_TOKEN; then
         log "MCP_AUTH_TOKEN already set in $ENV_FILE"
         return 0
     fi
@@ -466,7 +479,7 @@ ensure_hex_keys() {
     fi
     local name value content assigns how
     for name in "$@"; do
-        [[ -z "$(read_env_value "$ENV_FILE" "$name")" ]] || continue
+        ! reader_value_holds "$name" || continue
         ! set_for_compose_only "$name" || continue
         how=$(write_mode "$name") || return $?
         value=$(openssl rand -hex "${HEX_KEY_BYTES:-32}") || return 1
@@ -535,11 +548,9 @@ ensure_jupyter_token() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    local current
-    current="$(read_env_value "$ENV_FILE" JUPYTER_TOKEN)"
-    if [[ -n "$current" ]]; then
+    if reader_value_holds JUPYTER_TOKEN; then
         log "JUPYTER_TOKEN already set in $ENV_FILE"
-        [[ "$current" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
+        [[ "$(read_env_value "$ENV_FILE" JUPYTER_TOKEN)" != changeme ]] || warn "JUPYTER_TOKEN is the old default 'changeme'; replace it with a real token (left unchanged here)."
         return 0
     fi
     ! set_for_compose_only JUPYTER_TOKEN || return 0
@@ -575,7 +586,7 @@ ensure_webui_admin() {
         err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
         return 1
     fi
-    if [[ -n "$(read_env_value "$ENV_FILE" WEBUI_ADMIN_PASSWORD)" ]]; then
+    if reader_value_holds WEBUI_ADMIN_PASSWORD; then
         log "WEBUI_ADMIN_PASSWORD already set in $ENV_FILE"
         return 0
     fi

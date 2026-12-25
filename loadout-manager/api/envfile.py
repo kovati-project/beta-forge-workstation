@@ -40,8 +40,9 @@ def _value(raw: str) -> str:
 
 _BOM = "\ufeff"
 _WS = r"[ \t\r\f\v]"
-# the start of an assignment, up to its value. `KEY: value` is one to compose too.
-_ASSIGN = re.compile(rf"{_WS}*(?:export{_WS}+)?([A-Za-z_][A-Za-z0-9_.-]*){_WS}*[=:]{_WS}*")
+# the start of an assignment, up to its value. `KEY: value` is one to compose too, and
+# so are dotted, dashed and bracketed names.
+_ASSIGN = re.compile(rf"{_WS}*(?:export{_WS}+)?([A-Za-z0-9_.\[\]-]+){_WS}*[=:]{_WS}*")
 # the rest of a quoted value: up to the first quote no backslash escapes
 _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 # what compose accepts after a closing quote: nothing, a comment or the next
@@ -56,7 +57,7 @@ _SPACE = " \t\n\r\f\v"    # [[:space:]] in the C locale, as env-file.sh has it
 _STATEMENT = re.compile(
     r"\s*(?:#.*|(?:export\s+)?[\w.\[\]-]+(?:[^\S ]+[\w.\[\]-]+)*\s*(?:[=:].*)?)?")
 _BARE_EXPORT = re.compile(r"\s*export\s+")          # "key cannot be empty"
-# a name _ASSIGN does not follow (compose takes `1A`, `a[0]`), its value quoted
+# a name _ASSIGN does not follow (compose takes `é`, or a tab inside), its value quoted
 _OTHER_OPENING = re.compile(r"""\s*(?:export\s+)?[\w.\[\]-]+\s*[=:]\s*(["'])""")
 # What compose substitutes in a value: `$NAME` and `${...}`. `$$` is a literal
 # `$`, and between double quotes so is `\$`.
