@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
-# Shared helper: remove a container if it exists under a different Compose project.
+# Shared helpers for the deploy scripts.
+
+# The compose files join an external network named ai-workstation, which none of
+# them creates: on a fresh host `up` fails without it. Idempotent; call it before
+# the first `up` of such a file.
+ensure_workstation_network() {
+    docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
+}
+
+# remove_orphan: remove a container if it exists under a different Compose project.
 # Prevents "container name already in use" on re-runs where a previous deployment
 # used a different project name or the container was started manually.
 #

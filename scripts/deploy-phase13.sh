@@ -172,6 +172,7 @@ if [ -f "$CADDY_SRC" ]; then
         # compose project is reported (remove_orphan explains it) and left alone,
         # instead of aborting the phase under `set -e` after Authentik started.
         if remove_orphan caddy ai-caddy; then
+            ensure_workstation_network
             if docker compose -f "$CADDY_COMPOSE" up -d; then
                 echo "✓ Caddy started"
                 if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then

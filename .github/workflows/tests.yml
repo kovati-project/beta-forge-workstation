@@ -137,6 +137,8 @@ jobs:
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
+      # Each phase script creates the external ai-workstation network when missing; docker is a stub.
+      - run: bash scripts/tests/test-phase-network.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

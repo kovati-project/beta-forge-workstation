@@ -43,15 +43,16 @@ ssh kasemo@10.10.10.2 "sudo mkdir -p /data/authentik/{postgres,redis,media,custo
 
 ---
 
-## Step 3 — Create Security Networks
+## Step 3 — Networks
 
-Authentik requires the `ai-inference` network (external) to be created before it starts. The deploy script creates all security networks automatically, but you can run it manually:
+There is nothing to create for Authentik. `docker/compose.auth.yml` defines its two networks and Compose creates them on the first start:
 
-```bash
-ssh kasemo@10.10.10.2 "for net in ai-inference ai-training ai-storage ai-monitoring ai-agents ai-auth; do
-  docker network create --driver bridge \$net 2>/dev/null || echo \"exists: \$net\"
-done"
-```
+| Network | Services |
+| ------- | -------- |
+| `ai-auth` | `authentik`, `authentik-worker` (Caddy joins it too) |
+| `ai-auth-backend` (internal) | `authentik`, `authentik-worker`, `postgres` (`authentik-postgres`), `redis` (`authentik-redis`) |
+
+Caddy (`docker/compose.caddy.yml`) also joins the external `ai-workstation` and `ai-loadout` networks. `deploy-phase13.sh` creates `ai-workstation` if it is missing; `ai-loadout` comes from Phase 06.
 
 ---
 
@@ -62,13 +63,12 @@ ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase13.sh"
 ```
 
 The script:
-1. Creates all 6 security networks
-2. Generates `.env` with random secrets (skips if `.env` exists)
-3. Adds `.env` to `.gitignore`
-4. Creates `/data/authentik/` directories
-5. Starts `compose.auth.yml` (Postgres, Redis, Authentik server, Authentik worker)
-6. Polls `http://localhost:9080/-/health/live/` — waits up to 60s
-7. Prints instructions for Caddy TLS setup (deferred — skip for now)
+1. Generates `.env` with random secrets (skips if `.env` exists)
+2. Adds `.env` to `.gitignore`
+3. Creates `/data/authentik/` directories
+4. Starts `compose.auth.yml` (Postgres, Redis, Authentik server, Authentik worker)
+5. Polls `http://localhost:9080/-/health/live/` — waits up to 60s
+6. Prints instructions for Caddy TLS setup (deferred — skip for now)
 
 Authentik takes 30–90s to initialise its database schema on first start. The polling loop handles this.
 
