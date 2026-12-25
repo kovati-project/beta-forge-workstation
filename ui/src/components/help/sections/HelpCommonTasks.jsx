@@ -9,13 +9,13 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Fine-tune a model with my own data',
-      desc: 'Upload a dataset and run the 5-step Text LoRA wizard to train a custom model.',
+      desc: 'Copy a dataset to the workstation, activate training-lora-text and run the job inside its container. The Training page cannot start jobs yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },
     {
       title: 'Train an image LoRA (Stable Diffusion)',
-      desc: 'Use the Image LoRA workflow to fine-tune a diffusion model on your image dataset.',
+      desc: 'Activate training-lora-image and run Kohya on your image dataset. The Training page cannot start jobs yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },
@@ -38,8 +38,8 @@ export function HelpCommonTasks({ onNavigate }) {
       tags: [{ label: '/#/expose', color: 'green' }],
     },
     {
-      title: 'Upload or manage a dataset',
-      desc: 'Drag-and-drop or URL-import datasets. Supports JSONL, CSV, and Parquet formats.',
+      title: 'Add a training dataset',
+      desc: 'Copy it to /data/datasets/text/ or /data/datasets/images/ on the workstation. Uploading through the browser is not available yet.',
       section: 'resources',
       tags: [{ label: '/#/resources', color: 'amber' }],
     },
@@ -57,7 +57,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Check why a service is not working',
-      desc: 'Run the 25-point diagnostics check or view logs for the specific service.',
+      desc: 'Check the service status under Operations → Services and view its log.',
       section: 'operations',
       tags: [{ label: '/#/operations', color: 'amber' }],
     },

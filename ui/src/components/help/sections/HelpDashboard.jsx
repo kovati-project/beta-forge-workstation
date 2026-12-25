@@ -58,13 +58,13 @@ export function HelpDashboard() {
 
       <Panel title="Activity Feed">
         <div className="help-body">
-          <p>A chronological log of recent system events: model loads, training job starts and completions, loadout switches, and user actions. Useful for quickly seeing what changed on the system.</p>
+          <p>A chronological log of recent events the Loadout Manager records: alerts firing and resolving, failed or test alert notifications, model downloads and deletions, changes to custom loadouts and assistant settings, switches confirmed through the loadout assistant, and automatic Whisper restarts. It is not a full audit log: an ordinary loadout switch and a training run do not appear in it.</p>
         </div>
       </Panel>
 
       <Panel title="Topbar Alert Indicator">
         <div className="help-body">
-          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary (running / idle counts). Go to Monitor → Alert History to review and dismiss alerts.</p>
+          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary (running / idle counts). Go to Monitor → Alerts to review them. An alert cannot be dismissed there: it goes away when its condition clears.</p>
         </div>
       </Panel>
     </div>

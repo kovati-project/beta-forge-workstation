@@ -32,7 +32,7 @@ export function HelpOperations() {
         <div className="help-body">
           <p>A quick-glance summary of overall system state:</p>
           <ul>
-            <li><strong>Status indicator</strong> — green (healthy) or red (error). Driven by the diagnostic check results.</li>
+            <li><strong>Status indicator</strong> — Healthy when Docker answers and the data disk is less than 90% full; Degraded when one of those fails, and Unknown when the disk cannot be read. The reasons are listed under it.</li>
             <li><strong>Uptime</strong> — time since the workstation last booted, shown in days, hours, and minutes</li>
             <li><strong>Disk usage gauge</strong> — percentage of total storage consumed</li>
             <li><strong>Last updated</strong> — when the health status was last refreshed</li>
@@ -42,7 +42,7 @@ export function HelpOperations() {
 
       <Panel title="Services Tab">
         <div className="help-body">
-          <p>Lists all running services with per-service restart controls. Use this tab to restart a specific service without cycling it through the Tools page.</p>
+          <p>Lists every service the compose files define, with its status and a restart control. GPU services (run by loadouts) and the Loadout Manager itself cannot be restarted here. Use this tab to restart a specific service without cycling it through the Tools page.</p>
           <div className="help-tip">
             <strong>When to restart:</strong> If a service's log shows repeated errors, a crash loop, or if the service is responding slowly and you want to clear its state, a restart is the first remedy to try.
           </div>

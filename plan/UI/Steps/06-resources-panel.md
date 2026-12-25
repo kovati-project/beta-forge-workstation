@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> `/api/models`, dataset upload, bucket listing and re-embedding,
+> among others, were not built.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Purpose
 
 The Resources panel is the operator's file manager and artifact browser for everything stored in the stack: AI models loaded into Ollama/vLLM, training datasets in MinIO, fine-tuned LoRA checkpoints, Qdrant vector collections, and raw storage usage. All actions are non-destructive reads or explicitly confirmed deletes/loads.
