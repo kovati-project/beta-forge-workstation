@@ -354,6 +354,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - `docs/authentik-caddy-debug-handoff.md` re-checked against main: the Caddyfile-copy (#62) and Authentik health-wait (#63) TODOs and the `dcgm-exporter` item are marked done, and stale facts and commands are corrected.
 - Adapress catch-up runbook, step 13: set OpenHands' model with `OPENHANDS_LLM_*` in `docker/.env` and move the values of a local override there (the file is kept as a backup). The override file remains only for checkouts without those settings, such as the runbook's pinned `5ab203c`.
 - The loadout gating validation record (`docs/validation/TASK-025-026-027-loadout-gating.md`) says which of its findings are fixed, still open or need a host check, as re-checked from code.
+- `docs/troubleshooting-runbook.md` re-checked against main: commands, names and settings that no longer work are corrected, and advice that deleted data or printed secrets (`docker system prune --all`, removing a volume without a restore, `bash -x scripts/start-all.sh`, `docker compose config` without `--quiet`) is replaced, also in the README.
 
 ### Upgrade notes
 
