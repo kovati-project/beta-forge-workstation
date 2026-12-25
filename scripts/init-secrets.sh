@@ -42,6 +42,14 @@
 #                                                      container creates at start while no user
 #                                                      exists (#245); never rotates, changes
 #                                                      nothing else
+#   bash scripts/init-secrets.sh --sync-db-role-passwords
+#                                                      set the Postgres app roles (langfuse, n8n,
+#                                                      dify; dify-db's dify) that do not accept the
+#                                                      password in docker/.env to that password
+#                                                      (#475). Saves their old hashes first, to
+#                                                      docker/postgres-roles.bak-*.sql (mode 600).
+#                                                      Changes running databases; docker/.env and
+#                                                      containers are left alone
 #
 # Writes:  docker/.env          (loaded automatically by all compose files; mode 600
 #                                  from the start: it is created with umask 077)
@@ -98,6 +106,7 @@ ENSURE_MCP_TOKEN=0
 ENSURE_JUPYTER_TOKEN=0
 ENSURE_DIFY_KEYS=0
 ENSURE_WEBUI_ADMIN=0
+SYNC_DB_ROLES=0
 for arg in "$@"; do
     case "$arg" in
         --force)                FORCE=1 ;;
@@ -109,6 +118,7 @@ for arg in "$@"; do
         --ensure-jupyter-token) ENSURE_JUPYTER_TOKEN=1 ;;
         --ensure-dify-keys)     ENSURE_DIFY_KEYS=1 ;;
         --ensure-webui-admin)   ENSURE_WEBUI_ADMIN=1 ;;
+        --sync-db-role-passwords) SYNC_DB_ROLES=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -516,6 +526,131 @@ ensure_webui_admin() {
     warn "Then sign in with that email and the password in docker/.env, and change the password under Settings > Account."
 }
 
+# Set every app role that rejects its docker/.env password to that password (#475).
+# docker/.env is the source of truth: it is what the consumers are started with.
+# All roles are tested first; a database's old hashes are saved before its first
+# ALTER ROLE, and nothing in it is changed if they cannot be. Values are not printed.
+sync_db_role_passwords() {
+    # shellcheck source=lib/db-roles.sh
+    source "$REPO_ROOT/scripts/lib/db-roles.sh"
+    if [[ ! -r "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found or not readable - run as its owner"
+        return 1
+    fi
+    if ! docker info >/dev/null 2>&1; then
+        err "cannot reach docker (is it running, and are you in the docker group?) - nothing checked"
+        return 1
+    fi
+
+    local rc=0 container admin role key consumer state password
+    local -a stale=()
+    while read -r container admin role key consumer <&3; do
+        state=$(db_role_state "$ENV_FILE" "$container" "$role" "$key")
+        case "$state" in
+            ok)
+                log "$container role $role already accepts $key" ;;
+            rejected)
+                password=$(db_role_env_value "$ENV_FILE" "$key")
+                if (( ${#password} < 16 )); then
+                    err "$container role $role: $key is shorter than 16 characters - not setting it"
+                    rc=1
+                else
+                    stale+=("$container $admin $role $key $consumer")
+                fi ;;
+            absent|stopped)
+                if [[ "$container" == postgres ]]; then
+                    err "container postgres is $state: role $role not checked. Start it, then run this again"
+                    rc=1
+                elif [[ "$state" == stopped ]]; then
+                    warn "$container is stopped: its $role role was not checked (start it and run this again)"
+                else
+                    log "$container is not deployed - skipped"
+                fi ;;
+            unset)
+                # an older docker/.env has no N8N_DB_PASSWORD, and nothing logs in as n8n
+                if [[ "$key" == N8N_DB_PASSWORD ]]; then
+                    warn "$container role $role: $(db_role_reason "$state" "$key") - skipped"
+                else
+                    err "$container role $role: $(db_role_reason "$state" "$key")"
+                    rc=1
+                fi ;;
+            *)
+                err "$container role $role: $(db_role_reason "$state" "$key") - left unchanged"
+                rc=1 ;;
+        esac
+    done 3<<<"$DB_ROLE_ROWS"
+
+    local row db statement backup stamp changed=""
+    local -a todo statements
+    stamp=$(date +%Y%m%d-%H%M%S)
+    for db in postgres dify-db; do
+        todo=() statements=()
+        for row in ${stale[@]+"${stale[@]}"}; do
+            read -r container admin role key consumer <<<"$row"
+            [[ "$container" == "$db" ]] || continue
+            if ! statement=$(db_role_alter_statement "$container" "$admin" "$role"); then
+                err "$container: could not read the current password hash of $role - nothing changed in $container"
+                rc=1 todo=()
+                break
+            fi
+            if [[ -z "$statement" ]]; then
+                err "$container has no role $role: it was not initialised from init.sql (docs/troubleshooting-runbook.md)"
+                rc=1
+                continue
+            fi
+            todo+=("$row")
+            statements+=("$statement")
+        done
+        (( ${#todo[@]} )) || continue
+
+        read -r container admin role key consumer <<<"${todo[0]}"
+        # *.bak-*: sync-and-deploy.ps1 neither sends nor deletes such a file
+        if ! backup=$(umask 077; mktemp "docker/postgres-roles.bak-$stamp-$db-XXXXXX.sql") \
+           || ! printf '%s\n' \
+                "-- Password hashes of $db roles before init-secrets.sh --sync-db-role-passwords." \
+                "-- Restore: docker exec -i $db psql -U $admin -d postgres -v ON_ERROR_STOP=1 < $backup" \
+                "${statements[@]}" > "$backup"; then
+            err "could not save the current hashes of $db - nothing changed in $db"
+            rc=1
+            continue
+        fi
+        log "current role hashes of $db saved to $backup (mode 600)"
+
+        for row in "${todo[@]}"; do
+            read -r container admin role key consumer <<<"$row"
+            password=$(db_role_env_value "$ENV_FILE" "$key")
+            if ! db_role_set_password "$container" "$admin" "$role" "$password"; then
+                err "$container: ALTER ROLE $role failed"
+                rc=1
+                continue
+            fi
+            state=$(db_role_probe "$container" "$role" "$password")
+            if [[ "$state" == ok ]]; then
+                log "$container role $role set to $key and verified over the network"
+                changed+=" $container/$role"
+            else
+                err "$container role $role was changed but still fails: $(db_role_reason "$state" "$key")"
+                rc=1
+            fi
+        done
+    done
+
+    local compose="docker compose --env-file docker/.env -f docker/compose"
+    if [[ "$changed" == *" postgres/langfuse"* ]]; then
+        warn "Apply to Langfuse (recreates it only if its settings differ from docker/.env):"
+        warn "  $compose.storage.yml up -d --no-deps langfuse"
+    fi
+    if [[ "$changed" == *" dify-db/dify"* ]]; then
+        warn "Apply to Dify:"
+        warn "  $compose.agentic.yml up -d --no-deps dify-api dify-worker dify-beat dify-plugin-daemon"
+    fi
+    if [[ -n "$changed" ]]; then
+        warn "A rebuilt volume would be initialised from configs/postgres/init.sql: keep it current with"
+        warn "  bash scripts/init-secrets.sh --render-postgres-init --force"
+    fi
+    return "$rc"
+}
+
 # Render-only modes: no prompts, no secret generation (used by deploy scripts).
 if (( ENSURE_WEBHOOK )); then
     ensure_webhook_token
@@ -546,6 +681,10 @@ if (( ENSURE_JUPYTER_TOKEN )); then
 fi
 if (( ENSURE_WEBUI_ADMIN )); then
     ensure_webui_admin
+    exit $?
+fi
+if (( SYNC_DB_ROLES )); then
+    sync_db_role_passwords
     exit $?
 fi
 if (( RENDER_SEARXNG )); then

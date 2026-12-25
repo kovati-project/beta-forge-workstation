@@ -108,6 +108,70 @@ curl -X POST http://localhost:8800/activate/inference-4gpu
 
 ---
 
+### Langfuse Crash-Loops with Prisma P1000 (Postgres Rejects the Password)
+
+**Symptom:** `langfuse` restarts over and over and its database has no tables. `docker logs langfuse` shows:
+
+```text
+Error: P1000: Authentication failed against database server at `postgres`, the provided database
+credentials for `langfuse` are not valid.
+```
+
+`pg_isready` still passes. The same drift can affect the `n8n` and `dify` roles of the shared
+`postgres`, and the `dify` role of `dify-db` (Dify then logs `password authentication failed`).
+
+**Cause:** `configs/postgres/init.sql` (and `POSTGRES_PASSWORD`) are applied only when a data
+directory is first created. A later change of `LANGFUSE_DB_PASSWORD`, `N8N_DB_PASSWORD` or
+`DIFY_DB_PASSWORD` in `docker/.env`, or a volume created before `init-secrets.sh` ran, leaves the
+role with another password.
+
+**Diagnosis:** both log in with the value from `docker/.env` and print key names, never values:
+
+```bash
+bash scripts/healthcheck.sh        # "DB role langfuse (postgres): ... does not authenticate"
+bash scripts/predeploy-check.sh    # "STALE   postgres/langfuse: ..."
+```
+
+Do not test by hand with `docker exec postgres psql -h 127.0.0.1` or the local socket: the image's
+`pg_hba.conf` trusts both, so any password "works". Only the container's network address (or
+another container) asks for one.
+
+**Fix:** `docker/.env` is what the services are started with, so the roles are set to it. If it is
+`docker/.env` that is wrong, correct it first. Run as the user who owns `docker/.env`:
+
+```bash
+bash scripts/init-secrets.sh --sync-db-role-passwords
+docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps langfuse
+bash scripts/healthcheck.sh
+```
+
+The sync changes only roles that reject their value, sends passwords on stdin, and first saves the
+old password hashes to `docker/postgres-roles.bak-<time>-<container>-*.sql` (mode 600, gitignored).
+It does not touch `docker/.env` or any container; it prints the `up -d` command for the services
+that use a changed role (a service that was started with an older value needs it). Delete the saved
+files once the services are healthy.
+
+**Roll back** (the file name says which container; `dify-db` uses `-U dify`):
+
+```bash
+docker exec -i postgres psql -U admin -d postgres -v ON_ERROR_STOP=1 < docker/postgres-roles.bak-<time>-postgres-<suffix>.sql
+```
+
+**"has no role langfuse":** the volume was initialised without `init.sql`. Create the role and its
+database in `docker exec -it postgres psql -U admin -d postgres` (the same for `n8n` / `dify`), then
+run the sync again to give the role its password:
+
+```sql
+CREATE ROLE langfuse LOGIN;
+CREATE DATABASE langfuse OWNER langfuse;
+GRANT CREATE ON DATABASE langfuse TO langfuse;
+```
+
+To replace the passwords themselves (not just re-align them), use
+[rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
+
+---
+
 ## GPU & CUDA Issues
 
 ### GPU Out of Memory (CUDA OOM)

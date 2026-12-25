@@ -16,8 +16,12 @@
 # its own project and working directory (its compose labels), which is also
 # what the deploy must pass (see docs/runbooks/deploy-integration-2026-11.md).
 #
-# Exit status: 0 if no vLLM container would be recreated and nothing is in
-# MISMATCH, 1 otherwise, 2 on usage errors.
+# It also logs in to the running databases as each app role with the password in
+# the env file (#475): STALE means the role does not accept it (init.sql only runs
+# on an empty volume), and a recreated consumer would fail to connect.
+#
+# Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH
+# and no role a service logs in with is STALE, 1 otherwise, 2 on usage errors.
 #
 # Usage: bash scripts/predeploy-check.sh [--env-file FILE] [--all]
 #   --env-file  env file for interpolation (default docker/.env; must be
@@ -35,7 +39,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --env-file) ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,29p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -111,6 +115,28 @@ if [[ -n "$missing" ]]; then
     echo "  (commented keys in .env.example are optional)"
 else
     echo "  none"
+fi
+
+# shellcheck source=lib/db-roles.sh
+source "$REPO_ROOT/scripts/lib/db-roles.sh"
+echo
+echo "Database role passwords ($(basename "$ENV_FILE") against the running databases):"
+stale=0
+while read -r container _ role key consumer <&3; do
+    state="$(db_role_state "$ENV_FILE" "$container" "$role" "$key")"
+    case "$state" in
+        ok)             printf '  %-8s %s\n' ok "$container/$role" ;;
+        absent|stopped) printf '  %-8s %s\n' skipped "$container/$role (container $state)" ;;
+        rejected)
+            stale=1
+            note="$(db_role_reason "$state" "$key")"
+            if db_role_is_used "$consumer"; then bad=1; else note="$note; no service uses it"; fi
+            printf '  %-8s %s\n' STALE "$container/$role: $note" ;;
+        *)              printf '  %-8s %s\n' unknown "$container/$role: $(db_role_reason "$state" "$key")" ;;
+    esac
+done 3<<<"$DB_ROLE_ROWS"
+if [[ $stale == 1 ]]; then
+    echo "  fix: bash scripts/init-secrets.sh --sync-db-role-passwords (docs/troubleshooting-runbook.md)"
 fi
 
 exit "$bad"
