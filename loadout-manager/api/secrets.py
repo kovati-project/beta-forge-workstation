@@ -186,9 +186,6 @@ _NOT_A_SECRET = {"true", "false", "none", "null"}         # blanking them hides 
 # This runs on the event loop over whole command outputs, so every pattern must
 # be linear in the text (#454): a name is only tried where it starts, not again
 # from each of its letters, and a URL only at its `://`.
-_NAME_BODY = (  # an env variable has the word anywhere; else it ends the name (apiKey)
-    rf"(?:(?-i:(?=[A-Z0-9_-]*?(?:{_SECRET_WORDS}))[A-Z0-9_-]+)|[\w-]*(?:{_SECRET_WORDS}))"
-    r"(?![\w-])")
 _NAME = (r"(?<![\w-])"
          r"(?![\w-]*?[_-](?:FILE|TOKENS)(?![\w-]))"       # as _NOT_SECRET_NAME
          # not secrets, in lower case only: database keys, tokenizer markers
@@ -196,29 +193,19 @@ _NAME = (r"(?<![\w-])"
          r"(?![\w-]))"
          # nor the `Duplicate key: "services"` of a YAML or JSON parser
          r"(?!(?<=duplicate )key:)(?!(?<=mapping )key:)"
-         + _NAME_BODY)
+         # an env variable has the word anywhere; else it ends the name (apiKey)
+         rf"(?:(?-i:(?=[A-Z0-9_-]*?(?:{_SECRET_WORDS}))[A-Z0-9_-]+)|[\w-]*(?:{_SECRET_WORDS}))"
+         r"(?![\w-])")
 # NAME=value, and NAME: "value" (YAML, JSON)
-_AFTER_NAME = r"""(?:=|["']?[ \t]*:[ \t]*(?=["']))"""
-_QUOTED_VALUE = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"""
 _NAMED_VALUE = re.compile(
-    rf"""(?P<head>{_NAME}{_AFTER_NAME})"""
-    rf"""(?P<value>{_QUOTED_VALUE}|["']?[^\s"',}}]+)""", re.IGNORECASE)
+    rf"""(?P<head>{_NAME}(?:=|["']?[ \t]*:[ \t]*(?=["'])))"""
+    r"""(?P<value>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|["']?[^\s"',}]+)""", re.IGNORECASE)
 # NAME: value without quotes, only where that is the whole line (an echoed YAML
 # line). In a sentence, what follows the colon is the error message:
 # `...environment.POSTGRES_PASSWORD: required variable ... is missing`.
-_YAML_AROUND = (r"""^(?P<head>[ \t]*(?:-[ \t]+)?["']?""", r"""["']?[ \t]*:[ \t]+)""")
 _YAML_VALUE = re.compile(
-    _YAML_AROUND[0] + _NAME + _YAML_AROUND[1] + r"""(?P<value>[^\s"']\S*)(?=[ \t\r]*$)""",
-    re.IGNORECASE | re.MULTILINE)
-# The names alone, for spans(): as above, and without what _NAME excludes, for a
-# line where that may be hidden ("***_key=" of "sort_key=").
-_NAMED_HEADS = [re.compile(name + _AFTER_NAME, re.IGNORECASE)
-                for name in (_NAME, r"(?<![\w-])" + _NAME_BODY)]
-_YAML_HEADS = [re.compile(_YAML_AROUND[0] + name + _YAML_AROUND[1], re.IGNORECASE | re.MULTILINE)
-               for name in (_NAME, r"(?<![\w-])" + _NAME_BODY)]
-_QUOTED = re.compile(_QUOTED_VALUE)
-_PLAIN = re.compile(r"""[^\s"',}]+""")
-_WORD = re.compile(r"\S*")
+    rf"""^(?P<head>[ \t]*(?:-[ \t]+)?["']?{_NAME}["']?[ \t]*:[ \t]+)"""
+    r"""(?P<value>[^\s"']\S*)(?=[ \t\r]*$)""", re.IGNORECASE | re.MULTILINE)
 _URL = re.compile(r"""://[^\s"']*""")
 _PORT_AND_PATH = re.compile(r"\d{1,5}/")
 # what may hold userinfo: up to the path, query or fragment, or a character no
@@ -299,90 +286,9 @@ def _blank_url_credentials(m: re.Match) -> str:
     return "://".join(parts)
 
 
-def next_unhidden(text: str, chars: str, hidden) -> List[int]:
-    """For each position of ``text``, and its end: where the first of ``chars``
-    from there on is that ``hidden`` does not mark; else the length."""
-    out = [len(text)] * (len(text) + 1)
-    for i in range(len(text) - 1, -1, -1):
-        out[i] = i if text[i] in chars and not hidden[i] else out[i + 1]
-    return out
-
-
-_SPACE = " \t\n\r\f\v"
-
-
-def _heads(patterns: list, text: str, hidden):
-    """Where a value starts in ``text``: after each name, and with ``hidden``
-    after one that counts as a name only because of what is hidden at it."""
-    strict = set()
-    for m in patterns[0].finditer(text):
-        strict.add(m.end())
-        yield m.end()
-    if hidden is not None:
-        for m in patterns[1].finditer(text):
-            if m.end() not in strict and any(hidden[max(m.start() - 12, 0):m.end()]):
-                yield m.end()
-
-
-def _value_spans(text: str, hidden=None) -> List[Tuple[int, int]]:
-    """The values that follow names and ``sig=``. Each name is looked for on its
-    own, so one that another value runs over (`token=a&api_key="b"`) still
-    counts. With ``hidden``, a quote or a space marked in it is part of a secret
-    and ends nothing: the value runs on to one that is not, or to the end of the
-    text. So hiding more never ends a value sooner. Linear in the text."""
-    nexts: dict = {}
-
-    def upto(at: int, chars: str) -> int:
-        if chars not in nexts:
-            nexts[chars] = next_unhidden(text, chars, hidden)
-        return nexts[chars][at]
-
-    found = []
-
-    def add(start: int, end: int, longer: bool) -> None:
-        if start < end and (longer or end - start > 5 or text[start:end].lower() not in _NOT_A_SECRET):
-            found.append((start, end))
-
-    run_from = run_to = 0       # the last unquoted value read: others may end with it
-    for at in _heads(_NAMED_HEADS, text, hidden):
-        if at >= len(text):
-            continue
-        quoted = _QUOTED.match(text, at)
-        if quoted:
-            end = quoted.end() - 1                          # its closing quote
-            longer = hidden is not None and bool(hidden[end])
-            add(at + 1, upto(end + 1, text[at]) if longer else end, longer)
-            continue
-        start = at + (text[at] in "\"'")
-        if not run_from <= start < run_to:
-            run = _PLAIN.match(text, start)
-            run_from, run_to = start, run.end() if run else start
-        end = run_to if start < run_to else start
-        longer = hidden is not None and end < len(text) and bool(hidden[end])
-        add(start, upto(end, _SPACE + "\"',}") if longer else end, longer)
-    for at in _heads(_YAML_HEADS, text, hidden):
-        if at >= len(text) or text[at] in _SPACE + "\"'":
-            continue
-        end = upto(at, _SPACE) if hidden is not None else _WORD.match(text, at).end()
-        line_end = text.find("\n", end)
-        if not text[end:line_end if line_end >= 0 else len(text)].strip():
-            add(at, end, False)
-    for m in _SIGNATURE_PARAM.finditer(text):
-        longer = hidden is not None and m.end() < len(text) and bool(hidden[m.end()])
-        add(m.end(1), upto(m.end(), _SPACE + "\"'&#") if longer else m.end(), True)
-    if hidden is not None:
-        # "user:password@" of a URL, where a secret holds what would end it early:
-        # everything up to the last "@" then
-        done = 0
-        for m in _URL.finditer(text):
-            start = m.start() + 3
-            if start < done:
-                continue
-            end = upto(start, _SPACE + "\"'")
-            if any(hidden[i] and text[i] in _SPACE + "\"'/?#<>\\`{}|" for i in range(start, end)):
-                add(start, text.rfind("@", start, end), True)
-            done = end
-    return found
+def _sub(pattern: "re.Pattern", repl, text):
+    """pattern.sub(repl, text), for a str or a traced.Traced."""
+    return pattern.sub(repl, text) if isinstance(text, str) else text.sub(pattern, repl)
 
 
 def redactor() -> Callable[[str], str]:
@@ -401,36 +307,16 @@ def redactor() -> Callable[[str], str]:
         unset = re.compile(rf'(The \\?")(?:{names})(\\?" variable)')
 
     def apply(text: str) -> str:
+        # also given a traced.Traced (receiver_mask): change ``text`` only
+        # with replace() and _sub()
         for form in ordered:
             text = text.replace(form, "***")
         if unset:
-            text = unset.sub(r"\1***\2", text)
-        text = _URL.sub(_blank_url_credentials, text)
-        text = _SIGNATURE_PARAM.sub(r"\1***", text)
-        return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
+            text = _sub(unset, r"\1***\2", text)
+        text = _sub(_URL, _blank_url_credentials, text)
+        text = _sub(_SIGNATURE_PARAM, r"\1***", text)
+        return _sub(_YAML_VALUE, _blank_value, _sub(_NAMED_VALUE, _blank_value, text))
 
-    def spans(text: str, hidden=None) -> List[Tuple[int, int]]:
-        """(start, end) of what apply() blanks, each rule reading ``text`` as it
-        is: for a caller that blanks more, and may so remove the names and
-        punctuation these rules go by (receiver_mask). With ``hidden``, what that
-        caller blanks, also of values that run on behind it (_value_spans)."""
-        found = _value_spans(text, hidden)
-        for form in ordered:
-            at = text.find(form)
-            while at >= 0:
-                found.append((at, at + len(form)))
-                at = text.find(form, at + 1)
-        if unset:
-            found += [(m.end(1), m.start(2)) for m in unset.finditer(text)]
-        for m in _URL.finditer(text):
-            was, now = m.group(), _blank_url_credentials(m)
-            if now != was:
-                head = len(os.path.commonprefix([was, now]))
-                tail = len(os.path.commonprefix([was[head:][::-1], now[head:][::-1]]))
-                found.append((m.start() + head, m.end() - tail))
-        return [(start, end) for start, end in found if start < end]
-
-    apply.spans = spans
     return apply
 
 
