@@ -12,6 +12,9 @@ The commands were checked against the code at `5ab203c`. The host facts come fro
 an earlier read-only check and were not re-checked: step 0 does that. None of
 the steps has been run on this host.
 
+**After step 14**, continue with [the next deploy](adapress-next-deploy.md): it combines
+steps 15 to 20 with the update to current `main`.
+
 Read this file from `main` on GitHub, or a copy of that. The checkout you move to
 holds an older version of it.
 
