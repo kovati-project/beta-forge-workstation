@@ -57,6 +57,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/env-file.sh"           # env_file_value: docker/.env values
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
@@ -311,9 +312,9 @@ if [[ -f "$RUN_FILE" && -r "$RUN_FILE" && -s "$RUN_FILE" ]]; then
 fi
 
 # ── 3. Pre-flight: ghcr.io login ─────────────────────────────────────────────
-if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
-    GHCR_TOKEN=$(grep "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" | cut -d= -f2-)
-    GHCR_USER=$(grep  "^GHCR_USER="  "$REPO_ROOT/docker/.env" | cut -d= -f2-)
+if [[ -n "$(env_file_value "$REPO_ROOT/docker/.env" GHCR_TOKEN)" ]]; then
+    GHCR_TOKEN=$(env_file_value "$REPO_ROOT/docker/.env" GHCR_TOKEN)
+    GHCR_USER=$(env_file_value "$REPO_ROOT/docker/.env" GHCR_USER)
     if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USER" ]]; then
         log "Refreshing ghcr.io login..."
         # Only the kohya image (a GPU service, never pulled here) needs it: a

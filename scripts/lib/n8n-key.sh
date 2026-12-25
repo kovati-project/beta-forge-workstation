@@ -26,14 +26,17 @@
 #        n8n_retire_env_key "$REPO_ROOT/docker/.env"
 # Prints notices on stdout/stderr; always returns 0 (never aborts the caller).
 
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
+
 n8n_retire_env_key() {
     local env_file="$1" cfg="${N8N_CONFIG_FILE:-/data/n8n/config}"
-    local env_key cfg_key backup
+    local env_key cfg_key backup assigns
+    assigns=$(env_file_key_pattern N8N_ENCRYPTION_KEY)
 
-    grep -q "^N8N_ENCRYPTION_KEY=" "$env_file" 2>/dev/null || return 0
+    grep -qE "$assigns" "$env_file" 2>/dev/null || return 0
 
-    env_key=$(grep "^N8N_ENCRYPTION_KEY=" "$env_file" | tail -n1 | cut -d= -f2-)
-    env_key="${env_key%$'\r'}"; env_key="${env_key#\"}"; env_key="${env_key%\"}"
+    env_key=$(env_file_value "$env_file" N8N_ENCRYPTION_KEY)
 
     cfg_key=""
     if [[ -r "$cfg" ]]; then
@@ -55,7 +58,7 @@ n8n_retire_env_key() {
     # file into loadout-manager, and `sed -i` would leave it reading the old one.
     local tmp
     tmp=$(mktemp) || return 0
-    grep -v '^N8N_ENCRYPTION_KEY=' "$env_file" > "$tmp" || true
+    grep -vE "$assigns" "$env_file" > "$tmp" || true
     cat "$tmp" > "$env_file"
     rm -f "$tmp"
 

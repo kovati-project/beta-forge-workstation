@@ -12,6 +12,8 @@
 
 # shellcheck source=optional-services.sh
 source "$(dirname "${BASH_SOURCE[0]}")/optional-services.sh"  # service_disabled
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"           # env_file_value
 
 # <container> <admin role> <app role> <docker/.env key> <service that logs in as it; - = none>
 # DIFY_DB_PASSWORD is in two places: the (unused) role in the shared postgres and the
@@ -25,25 +27,9 @@ dify-db dify dify DIFY_DB_PASSWORD dify-api"
 # db_role_is_used SERVICE: does a service this host runs log in with the role?
 db_role_is_used() { [[ "$1" != - ]] && ! service_disabled "$1"; }
 
-# db_role_env_value FILE KEY: what compose takes from the last `KEY=` line: CR,
-# surrounding quotes and a trailing ` # comment` removed. Anything this does not
-# interpret ($, escapes) is left in and fails db_role_password_readable.
-db_role_env_value() {
-    local value quote
-    value=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*=//p" "$1" | tail -n 1)
-    value=${value%$'\r'}
-    value=${value#"${value%%[![:space:]]*}"}
-    case "$value" in
-        \"*\"*|\'*\'*)
-            quote=${value:0:1}
-            value=${value:1}
-            value=${value%%"$quote"*} ;;
-        *)
-            value=${value%%[[:space:]]#*}
-            value=${value%"${value##*[![:space:]]}"} ;;
-    esac
-    printf '%s' "$value"
-}
+# db_role_env_value FILE KEY: the value compose takes (lib/env-file.sh). Anything it does
+# not interpret ($, escapes) is left in and fails db_role_password_readable.
+db_role_env_value() { env_file_value "$@"; }
 
 # The characters init-secrets.sh accepts for these passwords: safe inside a SQL
 # literal and a postgresql:// URL, and the same however compose reads the line.

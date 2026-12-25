@@ -13,11 +13,13 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$REPO_ROOT/docker/.env"
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"   # env_file_value
 
 env_value() {  # env_value NAME DEFAULT: process env, then docker/.env, then DEFAULT
     local name=$1 default=$2 val="${!1:-}"
-    if [ -z "$val" ] && [ -f "$ENV_FILE" ]; then
-        val=$(sed -n "s/^${name}=//p" "$ENV_FILE" | tail -1 | tr -d '"'"'"'\r')
+    if [ -z "$val" ]; then
+        val=$(env_file_value "$ENV_FILE" "$name")
     fi
     echo "${val:-$default}"
 }

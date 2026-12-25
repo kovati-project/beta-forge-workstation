@@ -12,13 +12,16 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/loadout-network.sh"
 #        check_loadout_network || exit 1
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
 check_loadout_network() {
     local repo_root env_file want have
     repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
     env_file="$repo_root/docker/.env"
     want="${LOADOUT_NET_SUBNET:-}"
-    if [[ -z "$want" && -r "$env_file" ]]; then
-        want="$(sed -n 's/^LOADOUT_NET_SUBNET=//p' "$env_file" | tail -n 1 | tr -d '\r"'"'"' ')"
+    if [[ -z "$want" ]]; then
+        want="$(env_file_value "$env_file" LOADOUT_NET_SUBNET)"
+        want="${want// /}"
     fi
     want="${want:-172.29.250.0/24}"
 

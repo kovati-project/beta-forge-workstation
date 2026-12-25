@@ -5,6 +5,8 @@
 set -e
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
@@ -113,7 +115,7 @@ fi
 # 3. docker/.env has the Authentik secrets docker/compose.auth.yml reads
 VARS_FOUND=0
 for var in AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY; do
-    if grep -q "^$var=." docker/.env 2>/dev/null; then
+    if [ -n "$(env_file_value docker/.env "$var")" ]; then
         VARS_FOUND=$(( VARS_FOUND + 1 ))
     fi
 done
