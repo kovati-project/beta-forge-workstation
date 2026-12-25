@@ -37,6 +37,9 @@ describe('the unfinished docker/.env write banner', () => {
       expect(text).toContain('Nothing is started or applied until this is fixed on the host');
       expect(text).toContain('docker/.env.bak-write-abc123 (812 bytes, written 2026-12-25 10:00:00)');
       expect(banner().querySelector('.env-write-command').textContent).toBe(COMMAND);
+      expect(text).toContain('You can still stop services on the Tools page.');
+      expect(text).toContain('Stop All and switching to idle usually work too, but can fail');
+      expect(text).not.toContain('Stopping still works');
       expect(text).not.toContain('comparing');
     });
 
@@ -151,5 +154,32 @@ describe('Restart Service on the Models tab, which stops and then starts', () =>
     const alert = within(container).getByText(/^Restart of .+ refused:/);
     expect(alert.getAttribute('role')).toBe('alert');
     expect(alert.textContent).toContain(COMMAND);
+  });
+
+  // The page polls every 3 s: the write can fail between the last poll and the click.
+  it('asks /status again before the stop', async () => {
+    let value = null;
+    const view = await renderPage('/resources', {
+      overrides: { 'GET /status': () => ({ ...status(), env_write_pending: value }) },
+    });
+    await click(view.api, within(view.container).getAllByRole('button', { name: 'Restart Service' })[0]);
+    value = pending();
+    await answer(view.api, 'Restart');
+    expect(sent(view.api, 'stop')).toEqual([]);
+    expect(within(view.container).getByText(/^Restart of .+ refused:/).textContent).toContain(COMMAND);
+  });
+
+  it('restarts when /status cannot be read and nothing was pending', async () => {
+    let down = false;
+    const view = await renderPage('/resources', {
+      overrides: { 'GET /status': () => (down ? error(500, 'no status') : status()) },
+    });
+    await click(view.api, within(view.container).getAllByRole('button', { name: 'Restart Service' })[0]);
+    down = true;
+    await answer(view.api, 'Restart');
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+    await settle(view.api);
+    expect(sent(view.api, 'stop')).toHaveLength(1);
+    expect(sent(view.api, 'start')).toHaveLength(1);
   });
 });
