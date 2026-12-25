@@ -5,6 +5,7 @@ rotated; third-party credentials in docker/.env are left alone. Rotation follows
 docs/runbooks/rotate-postgres-passwords.md: change the live credential first
 (ALTER ROLE for database passwords), then docker/.env, then RECREATE the
 consumers that are running (`docker compose restart` does not re-read .env).
+Stopped ones are recreated without being started (_recreate_if_stopped).
 """
 
 import asyncio
@@ -23,9 +24,9 @@ import anyio
 from fastapi import APIRouter, HTTPException
 
 try:
-    from config import MANAGED_SECRETS
+    from config import BATCH_SERVICES, MANAGED_SECRETS
 except ImportError:
-    from ..config import MANAGED_SECRETS
+    from ..config import BATCH_SERVICES, MANAGED_SECRETS
 from . import compose_deps
 from . import service_locks
 from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
@@ -420,22 +421,23 @@ async def _still_busy(compose_file: str, service: str, running: str,
     logger.warning("%s not recreated, %s still in progress on it", service, running)
     return {"service": service, "status": HELD_BACK,
             "detail": f"not recreated, {running} was still in progress on it after "
-                      f"{COMMAND_TIMEOUT}s. If it is running it still has the old value; once "
+                      f"{COMMAND_TIMEOUT}s. Its container may still have the old value; once "
                       f"that has finished, "
                       f"{db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, first)}"}
 
 
 async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
-    """Recreate the running ones of ``consumers`` ((compose file, service, compose
-    profile)) so they pick up a new value, one result each. What depends on a
-    database or Redis that is not healthy, or that could not be recreated here, is
-    held back: it keeps running with the old value and the result says so.
-    db_gate.held_back decides, as for every other path that applies a service.
+    """Recreate ``consumers`` ((compose file, service, compose profile)) so they
+    pick up a new value, one result each. What runs, or is restarting, is applied;
+    what depends on a database or Redis that is not healthy, or that could not be
+    recreated here, is held back: it keeps running with the old value and the
+    result says so. db_gate.held_back decides, as for every other path that applies
+    a service. What is stopped stays stopped (_recreate_if_stopped).
 
     The new value is already saved, so a service another action is running on is
     waited for, not refused (api/service_locks.py), and held back only if it stays
     busy. The claim covers the "is it running" check, the database wait and the
-    `up`, so a stop cannot slip in between and be undone."""
+    `up`, so a stop or start cannot slip in between and be undone."""
     from . import db_gate  # db_gate imports this module
 
     unhealthy, not_recreated, results = set(), set(), []
@@ -462,20 +464,27 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
     return results
 
 
+def _ps_failed(service: str, rc: int, out: str) -> Dict:
+    logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
+    return {"service": service, "status": "error",
+            "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
+
+
 async def _recreate_if_running(compose_file: str, service: str, profile: Optional[str] = None,
                                unhealthy: Optional[Set[str]] = None,
                                not_recreated: Optional[Set[str]] = None) -> Dict:
     """Recreate a running consumer so it picks up the new value, once what it
-    depends on allows it (db_gate.held_back). A stopped one is left stopped."""
+    depends on allows it (db_gate.held_back). One in a restart loop counts as
+    running: the old value may be why it loops. A stopped one is left stopped
+    (_recreate_if_stopped)."""
     from . import db_gate  # db_gate imports this module
 
-    rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["ps", "-q", "--status", "running", "--status", "restarting", service])
     if rc != 0:
-        logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
-        return {"service": service, "status": "error",
-                "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
+        return _ps_failed(service, rc, out)
     if not out:
-        return {"service": service, "status": "not running"}
+        return await _recreate_if_stopped(compose_file, service, profile, not_recreated or set())
     held = await db_gate.held_back(COMPOSE_DIR, compose_file, service, logger.info,
                                    unhealthy, not_recreated or set())
     if held:
@@ -497,6 +506,52 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
         return {"service": service, "status": "error",
                 "detail": f"docker compose up failed (exit {rc}); see the loadout-manager log"}
     return {"service": service, "status": "recreated"}
+
+
+async def _recreate_if_stopped(compose_file: str, service: str, profile: Optional[str],
+                               not_recreated: Set[str]) -> Dict:
+    """A stopped container keeps the environment it was created with, so starting
+    it (Tools, `docker start` in the host scripts) would bring the old value back.
+    It is recreated and not started; a service with no container gets none.
+
+    No database is waited for, since nothing starts. It is held back while a Redis
+    it depends on still has the old password, which the old container matches. A
+    batch job's container is kept, as its log is what the last run left."""
+    from . import db_gate  # db_gate imports this module
+
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["ps", "-q", "--status", "exited", "--status", "created", service])
+    if rc != 0:
+        return _ps_failed(service, rc, out)
+    if not out:
+        return {"service": service, "status": "not running"}
+    if service in BATCH_SERVICES:
+        logger.warning("%s is stopped and was not recreated, to keep its logs", service)
+        return {"service": service, "status": "not running",
+                "detail": "stopped, and not recreated so that its logs are kept. Its container "
+                          "still has the old value: recreate it before it runs again"}
+    first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
+             if c in not_recreated or await db_gate.has_old_password(c)]
+    if first:
+        logger.warning("%s (stopped) not recreated, %s still has the old password",
+                       service, " and ".join(first))
+        hint = db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, first)
+        return {"service": service, "status": HELD_BACK,
+                "detail": f"not recreated, because {' and '.join(first)}, which it depends on, "
+                          f"still has the old password. It is stopped, and starting it as it is "
+                          f"brings the old value back; once that is fixed, {hint}"}
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["up", "--no-start", "--no-deps", "--force-recreate", service],
+                         env=active_profile_env())
+    if rc != 0:
+        logger.error("recreate of the stopped %s failed (exit %s): %s", service, rc, log_tail(out))
+        why = (f"timed out after {COMMAND_TIMEOUT}s and may still complete" if rc == 124
+               else f"failed (exit {rc}); see the loadout-manager log")
+        return {"service": service, "status": "error",
+                "detail": f"it is stopped, and docker compose up --no-start {why}. Check that it "
+                          f"was recreated before starting it: the old container has the old value"}
+    return {"service": service, "status": "recreated",
+            "detail": "it was stopped: recreated, not started"}
 
 
 async def _db_container_state(container: str) -> str:

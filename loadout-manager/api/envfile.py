@@ -67,6 +67,32 @@ _REFERENCE_PLAIN = re.compile(r"\$\$|(\$)(?=[A-Za-z_{])")
 _BRACED = re.compile(r"\$\{[A-Za-z_]\w*(?:\}|:?[-?+](?=[^\n]*\}))", re.ASCII)
 
 
+def _single_quotable(value: str) -> bool:
+    """Whether ``'value'`` is read as ``value``: no `'` in it, and no odd number of
+    backslashes at its end, which would escape the closing quote."""
+    return "'" not in value and (len(value) - len(value.rstrip("\\"))) % 2 == 0
+
+
+def literal(value: str) -> str:
+    """What to write after ``KEY=`` so that compose takes ``value`` as it is: a
+    ``$`` in it is no variable and `` #`` starts no comment. A value with neither is
+    returned unchanged, and so is one already in single quotes: compose drops
+    quotes and blanks around those, as it always has.
+
+    Single quotes where they can be used, since env-file.sh reads that too. Else
+    double quotes with escapes, which compose and read_env() resolve and the host
+    scripts do not."""
+    if "$" not in value and " #" not in value:
+        return value
+    value = value.strip(" \t")
+    if len(value) > 1 and value[0] == value[-1] == "'" and _single_quotable(value[1:-1]):
+        return value
+    if _single_quotable(value):
+        return f"'{value}'"
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'"{escaped}"'
+
+
 def _key_pattern(key: str) -> "re.Pattern[str]":
     """env_file_key_pattern in env-file.sh: the start of a line that assigns
     ``key``, up to and including the ``=``; group 1 is what precedes the key."""
