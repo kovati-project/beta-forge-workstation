@@ -174,18 +174,29 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
         elif grep -Eq '^loadout_switching 1(\.0)?$' <<< "$METRICS"; then
             check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (a loadout switch is in progress; run this again)"
         else
-            EXPECTED_DOWN=""; EXPECTED_UNSCRAPED=""; NOT_EXPECTED=""
+            EXPECTED_DOWN=""; EXPECTED_LOADING=""; EXPECTED_UNSCRAPED=""; NOT_EXPECTED=""
             while IFS=$'\t' read -r job service health; do
                 if ! grep -Eq "^loadout_service_expected\{.*service=\"$service\"" <<< "$METRICS"; then
                     NOT_EXPECTED+=" $job"
                 elif [ "$health" = down ]; then
-                    EXPECTED_DOWN+=" $job"
+                    # The switch is over once the containers are up; a model
+                    # takes minutes more to load, with the healthcheck still
+                    # "starting". The service label is the container name.
+                    state=$(docker inspect --type container --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$service" 2>/dev/null) || state=""
+                    if [ "$state" = "running starting" ]; then
+                        EXPECTED_LOADING+=" $job"
+                    else
+                        EXPECTED_DOWN+=" $job"
+                    fi
                 else
                     EXPECTED_UNSCRAPED+=" $job"
                 fi
             done <<< "$GATED"
             if [ -n "$EXPECTED_DOWN" ]; then
-                check_fail "Gated targets down that the active loadout should be running:$EXPECTED_DOWN (vLLM takes minutes to load after a switch)"
+                check_fail "Gated targets down that the active loadout should be running:$EXPECTED_DOWN (check: docker logs <container>, then run this again)"
+            fi
+            if [ -n "$EXPECTED_LOADING" ]; then
+                check_warn "Gated targets of the active loadout still loading:$EXPECTED_LOADING (run this again)"
             fi
             if [ -n "$EXPECTED_UNSCRAPED" ]; then
                 check_warn "Gated targets of the active loadout not scraped yet:$EXPECTED_UNSCRAPED (run this again)"

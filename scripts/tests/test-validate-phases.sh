@@ -481,6 +481,24 @@ check "a target the active loadout runs is down: fails"   says '✗ Gated target
 check "...not READY"                                      lacks 'Phase 10 READY'
 check "...exits 1"                                        rc_is 1
 check "...the other one is only noted"                    says 'not in the active loadout (expected): vllm-pair-a'
+check "no such container: says to run it again"           says 'then run this again'
+# inspect.<container> is what `docker inspect` says: "<status> <health>"
+echo 'running starting' > "$WWW/inspect.vllm-4gpu"
+run 10
+check "still loading: a warning"                          says '⊘ Gated targets of the active loadout still loading: vllm-4gpu (run this again)'
+check "still loading: exits 0"                            rc_is 0
+check "still loading: the service's container is asked"   log_has 'docker inspect --type container .* vllm-4gpu$'
+check "...and not the one outside the loadout"            log_lacks 'docker inspect .* vllm-pair-a$'
+for state in 'running unhealthy' 'exited unhealthy' 'exited starting' 'restarting starting' 'running healthy' 'running '; do
+    echo "$state" > "$WWW/inspect.vllm-4gpu"
+    run 10
+    check "container '$state': fails"                     says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+    check "container '$state': exits 1"                   rc_is 1
+done
+rm "$WWW/inspect.vllm-4gpu"
+run 10
+check "container missing: fails"                          says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+check "container missing: exits 1"                        rc_is 1
 targets node:up vllm-4gpu:up:gated vllm-pair-a:down:gated
 run 10
 check "the loadout's targets up: passes"                  rc_is 0
