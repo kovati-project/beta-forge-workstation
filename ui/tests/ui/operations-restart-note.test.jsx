@@ -28,4 +28,21 @@ describe('Operations > Restart', () => {
     await confirmIfAsked(api);
     expect(pageText(container)).toContain(`caddy restarted (running). ${NOTE}`);
   });
+
+  // The active loadout's Activate button is disabled, so "activate a loadout" is not enough.
+  it('says on a GPU service to stop the active loadout before activating it again', async () => {
+    const { container, api } = await renderPage('/operations', {
+      overrides: {
+        'GET /api/operations/services': () => ({
+          available: true,
+          services: [{ name: 'kohya', container: 'kohya', status: 'running', port: null, gpu: true }],
+        }),
+      },
+    });
+    const tab = [...container.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Services ('));
+    await click(api, tab);
+    const restart = container.querySelector('.btn-restart');
+    expect(restart.disabled).toBe(true);
+    expect(restart.title).toContain('If the active one does, stop it and activate it again');
+  });
 });

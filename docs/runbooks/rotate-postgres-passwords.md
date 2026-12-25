@@ -22,7 +22,8 @@ A running consumer whose database or Redis does not get healthy within
 the reason and the command to run once that is fixed. Until then it runs with the old
 value. A consumer of a Redis that could not be recreated, or that still has another
 password than `docker/.env` (also from an earlier rotation), is held back too: recreate
-the Redis first, then the consumer, as the response says. Consumers that are not running (e.g. an exited `langfuse`) are not started:
+the Redis first, then the consumer, as the response says. Update stack, rollback,
+Operations > Restart and starting a service from Tools refuse it the same way. Consumers that are not running (e.g. an exited `langfuse`) are not started:
 recreate them yourself afterwards with `up -d` (`docker start` and the Tools switch
 keep the old value). Rotation is refused, with nothing changed, if `docker/.env` has a
 line compose cannot read, or if the current database password there refers to a

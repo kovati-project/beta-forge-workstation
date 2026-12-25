@@ -161,6 +161,31 @@ def test_restart_refusal_says_to_stop_the_active_loadout_first(dk, lm):
     assert "Activate one of" not in detail
 
 
+@pytest.mark.parametrize("service, over", [
+    ("kohya", {"services": ["kohya", "label-studio"]}),      # also in a built-in
+    ("vllm-pair-b", {"services": ["vllm-pair-b", "comfyui"]}),
+])
+def test_restart_refusal_knows_an_active_custom_loadout(dk, lm, service, over):
+    r = lm.client.post("/loadouts", json={"name": "mine", "description": "d", "vram_required_gb": 20, **over})
+    assert r.status_code == 201, r.text
+    dk.host.add(service, "running")
+    lm.state["active_profile"] = "mine"
+    detail = dk.client.post("/api/operations/restart-service",
+                            json={"service": service}).json()["detail"]["message"]
+    assert "The loadout mine is active: stop it and activate it again." in detail
+    assert "Activate" not in detail
+
+
+def test_restart_refusal_lists_a_custom_loadout_that_is_not_active(dk, lm):
+    r = lm.client.post("/loadouts", json={"name": "mine", "description": "d", "vram_required_gb": 20,
+                                          "services": ["kohya"]})
+    assert r.status_code == 201, r.text
+    dk.host.add("kohya", "running")
+    detail = dk.client.post("/api/operations/restart-service",
+                            json={"service": "kohya"}).json()["detail"]["message"]
+    assert "Activate one of: " in detail and "mine" in detail
+
+
 def test_restart_refuses_whisper_outside_the_active_loadout(dk):
     # whisper uses GPU memory, so it is a loadout member (#250): refused while
     # no loadout (or one without it) is active.

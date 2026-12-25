@@ -276,7 +276,7 @@ export function OperationsPanel() {
                 onClick={() => handleRestartService(svc.container)}
                 disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
                   || restarting}
-                title={svc.gpu ? 'GPU services belong to the active loadout; activate a loadout instead'
+                title={svc.gpu ? 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again'
                   : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
               >
                 {restarting ? 'Restarting...' : 'Restart'}

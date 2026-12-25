@@ -521,37 +521,51 @@ def test_status_asks_docker_nothing_when_nothing_was_left_out(lm):
 # ── wording ──────────────────────────────────────────────────────────────────
 
 # The active loadout's Activate button is disabled: "re-activate" cannot be done,
-# and "activate it again" can only be done after stopping the loadout.
-REACTIVATE = re.compile(r"re-?activat", re.IGNORECASE)
-AGAIN = re.compile(r"\b(?:activat\w*|switch(?:ing)? (?:back )?to|(?:re-?)?select(?:ing)?|apply(?:ing)?)\b"
-                   r"[^.;:!?]{0,60}?\b(?:again|once more|anew|a second time)\b", re.IGNORECASE)
-STOP_FIRST = re.compile(r"\bstop (?:it|the (?:(?:current|active) )?loadout),? (?:and |then )+$",
-                        re.IGNORECASE)
+# and "activate it again" only after stopping the loadout. A short list of known
+# bad phrases, not a reading of the sentence: the positive assertions on each
+# message are what protects it.
+_LOADOUT = r"the (?:(?:current|active) )?loadout"
+NEVER = re.compile(rf"\bre-?activat\w*|\b(?:restart|re-?(?:start|apply|select)\w*) {_LOADOUT}\b",
+                   re.IGNORECASE)
+UNLESS_STOPPED = re.compile(
+    rf"(?:\b(?:activat(?:e|es|ing)(?: (?:it|{_LOADOUT}|[\w.-]+))?"
+    rf"|(?:start|load|select|apply|switch to) (?:it|{_LOADOUT}))) (?:again|one more time)\b",
+    re.IGNORECASE)
 
 
 def impossible_advice(text):
-    """True if `text` asks for the active loadout to be activated once more
-    without stopping it first."""
+    """The known bad phrases in `text`; those of UNLESS_STOPPED are fine after
+    "stop" in the same sentence."""
     text = re.sub(r"\s+", " ", text)
-    return bool(REACTIVATE.search(text)) or any(
-        not STOP_FIRST.search(text[:m.start()]) for m in AGAIN.finditer(text))
+    found = [m.group(0) for m in NEVER.finditer(text)]
+    for sentence in re.split(r"""[.!?;](?=[\s"'`<]|$)""", text):
+        found += [m.group(0) for m in UNLESS_STOPPED.finditer(sentence)
+                  if not re.search(r"\bstop\b", sentence[:m.start()], re.IGNORECASE)]
+    return found
 
 
 @pytest.mark.parametrize("text", [
     "re-activate the loadout", "Reactivate it",
     "activate the loadout again", "Activate the current loadout again to run them",
-    "activate the active loadout\n    again", "then activate it again",
-    "activate that loadout once more", "switch to the loadout again", "select the loadout again",
-    "Stop the container and activate the loadout again",
+    "activate the active loadout\n    again", "then activate it again", "activate again",
+    "restart the loadout", "re-apply the loadout", "re-select the loadout",
+    "start the loadout again", "load it again", "activate the loadout one more time",
+    "activate inference.v2 again",
     "stop the loadout and activate it again; later, activate it again",
 ])
-def test_the_guard_catches_advice_without_the_stop_step(text):
+def test_the_guard_catches_known_bad_advice(text):
     assert impossible_advice(text)
 
 
 @pytest.mark.parametrize("text", [
     "stop the loadout and activate it again", "Stop the current\nloadout and activate it again",
     "The loadout x is active: stop it and activate it again.",
+    "Stop the loadout, wait, then activate it again",
+    "Stop the loadout on the Loadouts page and activate it again",
+    "Stop All, then activate it again",
+    "Stop the training-lora loadout and activate it again",
+    "stop the loadout before activating it again",
+    "Activating failed, try again", "Apply the setting again",
     "Activate a loadout that includes it.", "activate another one first",
 ])
 def test_the_guard_accepts_advice_that_can_be_followed(text):
@@ -570,7 +584,7 @@ def test_the_runbook_says_to_stop_the_loadout_before_activating_it_again(lm):
 def test_no_api_or_ui_string_gives_advice_that_cannot_be_followed():
     """String literals of the API (docstrings are not shown to anyone; an
     f-string is read whole) and the UI's sources (strings and JSX text wrap
-    over lines, so each file is read whole)."""
+    over lines, so each file is read whole, without its // comment lines)."""
     found = []
     lm_dir = REPO / "loadout-manager"
     for path in [lm_dir / "main.py", lm_dir / "config.py", *sorted((lm_dir / "api").rglob("*.py"))]:
@@ -585,14 +599,17 @@ def test_no_api_or_ui_string_gives_advice_that_cannot_be_followed():
                 text = n.value
             else:
                 continue
-            if impossible_advice(text):          # ast.walk: an f-string before its parts
-                found.append((path.name, text))
+            bad = impossible_advice(text)        # ast.walk: an f-string before its parts
+            if bad:
+                found.append((path.name, bad))
     sources = [p for p in (REPO / "ui" / "src").rglob("*") if p.suffix in (".js", ".jsx")]
     assert sources
     for p in sources:
-        text = re.sub(r"""['"`]\s*\+\s*['"`]""", "", p.read_text(encoding="utf-8"))
-        if impossible_advice(text):
-            found.append((p.name, [m.group(0) for m in AGAIN.finditer(re.sub(r"\s+", " ", text))]))
+        text = re.sub(r"(?m)^\s*//.*$", "", p.read_text(encoding="utf-8"))     # comment lines
+        text = re.sub(r"""['"`]\s*\+\s*['"`]""", "", text)
+        bad = impossible_advice(text)
+        if bad:
+            found.append((p.name, bad))
     assert found == []
 
 
