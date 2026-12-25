@@ -59,7 +59,19 @@ if [[ -n "$JUPYTER_SKIP" ]]; then
     echo "-  JupyterLab not checked: $JUPYTER_SKIP"
 else
     check "JupyterLab container running" "container_running jupyterlab"
+    JUPYTER_FAIL_BEFORE=$FAIL
     check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+    # A running container from before the /jupyter base URL answers 404 there for
+    # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
+    if (( FAIL > JUPYTER_FAIL_BEFORE )) && container_running jupyterlab; then
+        jupyter_code=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8888/jupyter/login 2>/dev/null) || true
+        if [[ "$jupyter_code" == 404 ]]; then
+            echo "   JupyterLab answers 404 at /jupyter/login: its container was created before the"
+            echo "   /jupyter base URL. Recreate it (ends running notebook kernels; files in"
+            echo "   /data/notebooks are kept):"
+            echo "     docker compose -f docker/compose.training.yml up -d --force-recreate jupyterlab"
+        fi
+    fi
 fi
 
 # Compose validation
