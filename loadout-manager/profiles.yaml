@@ -31,7 +31,7 @@ profiles:
     # small and outside the exclusive pair.
     vram_required_gb: 44
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-4gpu, inference-4gpu-large,
-                        training-lora-text, training-lora-image, training-unsloth]
+                        training-lora-text, training-lora-image, training-unsloth, image-studio]
 
   inference-pair-b:
     description: "NVLink pair B [GPU1,GPU2] — 32B-40B second model"
@@ -151,8 +151,8 @@ profiles:
       vllm-pair-b: ["1", "2"]
     exclusive_gpus: ["0", "1", "2"]
     vram_required_gb: 72
-    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-b, inference-4gpu, inference-4gpu-large,
-                        training-lora-text, training-lora-image]
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b, inference-4gpu, inference-4gpu-large,
+                        training-lora-text, training-lora-image, training-unsloth]
 
   # ── TRAINING PROFILES ────────────────────────────────────────────────────
 
@@ -195,7 +195,7 @@ profiles:
     exclusive_gpus: ["0", "3"]
     vram_required_gb: 48
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-4gpu,
-                        inference-4gpu-large, training-lora-text, training-lora-image]
+                        inference-4gpu-large, training-lora-text, training-lora-image, image-studio]
 
   # `environment` is handed to `docker compose pull/up` for this profile only
   # (see PROFILE_ENV_ALLOWLIST in main.py: the keys below, single digit 1-8) and

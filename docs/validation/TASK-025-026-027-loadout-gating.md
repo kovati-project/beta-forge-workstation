@@ -29,15 +29,15 @@ Line numbers are `loadout-manager/main.py` at `ac67cdd` unless another file is n
 | BUG-11 two activations both accepted | Fixed | #71 | `_claim_switch` 701, `_claim_activation` 1577 |
 | Observation: `active_profile` shows the outgoing profile during a switch | Fixed | #88; `phase` added in #341 | `do_switch` clears it at 1405, after teardown succeeds |
 | Observation: 96 GB profiles need every byte | Fixed in code; **needs a host check** | #88 (driver reserve), #193 (vLLM utilization) | `_vram_reserve_per_gpu` 761, `_vllm_gpu_fractions` 794 |
-| Observation: GPU overlap not declared incompatible | **Still open** (no issue) | - | `image-studio` against `inference-pair-a` and against `training-unsloth` (GPU0) |
+| Observation: GPU overlap not declared incompatible | Fixed (no issue) | - | `test_every_built_in_pair_that_shares_a_gpu_declares_it` checks every built-in pair |
 | Minor: GiB values labelled `_gb` | **Still open** (no issue) | - | `api/gpu.py` 102-104 divides by `1024**3` |
 | Real `compose` command lines, partial-start behaviour, real NVML figures, switching on hardware | **Needs a host check** | - | only partly covered by the host checklists on #75 and #220; tracked by #15, #16, #17 and #8 (open, `needs:profile-switch`) |
 
 Notes on the open and changed items:
 
-- **GPU overlap.** The backend accepts a switch between these pairs, and the UI neither dims
-  the card nor disables its Activate button for them. A switch tears everything down first, so they do not run together. Custom loadouts get
-  overlap incompatibility added automatically (`api/custom_loadouts.py`); built-ins do not.
+- **GPU overlap.** `image-studio` now lists `inference-pair-a` and `training-unsloth`, and they
+  list it, so a direct switch is refused until the active loadout is stopped. Custom loadouts get
+  this automatically (`api/custom_loadouts.py`); for the built-ins a test checks every pair.
   The third pair in the original row (`inference-small`/`image-studio`) is gone with that
   profile. `vllm-embed` on GPU1 is still outside `inference-pair-a.exclusive_gpus`, but the
   VRAM gate now counts it (`_check_vram`, `shared`).
