@@ -612,6 +612,69 @@ else
     echo "  (skipped: root writes a mode 444 file)"
 fi
 
+# A sed that fails, prints nothing or prints part of the file: docker/.env stays byte for
+# byte as it was and the step returns 1, also under `||`, where set -e is off (#549).
+# `fail` breaks every call; the others only the rewrite (its script has `s|(`).
+mkdir -p "$TMP/badsed"
+cat > "$TMP/badsed/sed" <<'FAKE'
+#!/usr/bin/env bash
+[[ "$SED_BREAKS" != fail ]] || exit 1
+[[ "$*" == *'s|('* ]] || exec "$REAL_SED" "$@"
+case "$SED_BREAKS" in
+    rewrite-fail)    exit 1 ;;
+    rewrite-partial) "$REAL_SED" "$@" | head -n 1; exit 1 ;;
+    rewrite-empty)   exit 0 ;;
+    rewrite-short)   "$REAL_SED" "$@" | head -n 2 ;;
+esac
+FAKE
+chmod +x "$TMP/badsed/sed"
+REAL_SED=$(command -v sed)
+badsed() { # <mode> <command...>: prints its output, then rc=<status>
+    local mode=$1 rc=0
+    shift
+    env PATH="$TMP/badsed:$PATH" REAL_SED="$REAL_SED" SED_BREAKS="$mode" WORKSTATION_HOST=fake.lan \
+        "$@" 2>&1 || rc=$?
+    echo "rc=$rc"
+}
+unchanged() { cmp -s "$TMP/before" "$E" && echo yes || echo no; }
+for row in webhook-token:ALERTMANAGER_WEBHOOK_TOKEN langfuse-salt:LANGFUSE_SALT mcp-token:MCP_AUTH_TOKEN \
+           jupyter-token:JUPYTER_TOKEN webui-admin:WEBUI_ADMIN_PASSWORD dify-keys:DIFY_INNER_API_KEY; do
+    IFS=: read -r flag k <<<"$row"
+    for mode in fail rewrite-fail rewrite-partial rewrite-empty rewrite-short; do
+        printf 'A=fake-a\n%s=\nZ=fake-z\n' "$k" > "$E"
+        cp "$E" "$TMP/before"
+        out=$(badsed "$mode" bash "$R/scripts/init-secrets.sh" "--ensure-$flag")
+        is "sed $mode, --ensure-$flag: returns 1, file as it was" "rc=1 yes" "$(tail -n 1 <<<"$out") $(unchanged)"
+        is "...nothing is reported as written, no value printed" "0 0" \
+            "$(grep -c 'generated and written' <<<"$out") $(grep -cE '[0-9a-f]{32}' <<<"$out")"
+    done
+    # a key that is there with a value is not taken for missing, and not added again
+    printf '%s=fake-kept\n' "$k" > "$E"
+    cp "$E" "$TMP/before"
+    out=$(badsed fail bash "$R/scripts/init-secrets.sh" "--ensure-$flag")
+    is "sed fail, --ensure-$flag over a set key: returns 1, file as it was" "rc=1 yes" "$(tail -n 1 <<<"$out") $(unchanged)"
+done
+# the per-server MCP tokens are optional (exit 0, a warning), the file still is not touched
+for mode in rewrite-fail rewrite-empty rewrite-short; do
+    printf 'MCP_AUTH_TOKEN=fake-shared\nMCP_FILESYSTEM_TOKEN=\nDIFY_INNER_API_KEY=fake-a\nDIFY_PLUGIN_DAEMON_KEY=fake-b\nDIFY_SANDBOX_API_KEY=fake-c\nDIFY_REDIS_PASSWORD=fake-d\nDIFY_INIT_PASSWORD=fake-e\n' > "$E"
+    cp "$E" "$TMP/before"
+    out=$(badsed "$mode" bash "$R/scripts/init-secrets.sh" --ensure-mcp-token)
+    is "sed $mode, per-server MCP tokens: warned, file as it was" "rc=0 yes 1" \
+        "$(tail -n 1 <<<"$out") $(unchanged) $(grep -c 'per-server MCP tokens could not be added' <<<"$out")"
+done
+for row in mcp-token.sh:ensure_mcp_token:MCP_AUTH_TOKEN jupyter-token.sh:ensure_jupyter_token:JUPYTER_TOKEN \
+           langfuse-salt.sh:ensure_langfuse_salt:LANGFUSE_SALT webui-admin.sh:ensure_webui_admin:WEBUI_ADMIN_PASSWORD; do
+    IFS=: read -r lib fn k <<<"$row"
+    printf 'A=fake-a\n%s=\nZ=fake-z\n' "$k" > "$E"
+    cp "$E" "$TMP/before"
+    out=$(badsed rewrite-empty env REPO_ROOT="$R" bash -c 'set -euo pipefail; source "$1/$2"; rc=0; "$3" || rc=$?; exit $rc' _ "$LIB" "$lib" "$fn")
+    is "sed rewrite-empty, $fn under ||: returns 1, file as it was" "rc=1 yes" "$(tail -n 1 <<<"$out") $(unchanged)"
+done
+# a last line without a newline stays one, and the fill still works with the real sed
+printf 'A=fake-a\nJUPYTER_TOKEN=' > "$E"
+ensure --ensure-jupyter-token
+is "fill: last line without a newline" "1 1" "$(grep -Ec '^JUPYTER_TOKEN=[0-9a-f]{32}$' "$E") $(wc -l < "$E")"
+
 printf 'A[0]="x" KEY=two\n' > "$E"
 is "env_file_compose: an assignment after a bracketed name" "1:two" "$(composed KEY)"
 printf 'MCP_AUTH_TOKEN=""\nA[0]="\nMCP_AUTH_TOKEN=fake-inside\n"\n' > "$E"
