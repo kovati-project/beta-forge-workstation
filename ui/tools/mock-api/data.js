@@ -77,6 +77,7 @@ export function status({ now = Date.now() } = {}) {
     running_services: ['vllm-4gpu', 'vllm-embed'],
     skipped_services: [],
     last_error: null,
+    env_write_pending: null,
     whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },

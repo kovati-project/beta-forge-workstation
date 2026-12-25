@@ -74,6 +74,7 @@ from . import service_locks
 from . import services as services_api
 from . import voice
 from .activity import log_event
+from .envfile import EnvPendingError
 
 logger = logging.getLogger(__name__)
 
@@ -452,6 +453,12 @@ async def _restart_to_free_memory() -> None:
         busy = _busy(lm, label)
         if busy:
             _held_back(busy)
+            return
+        try:
+            # a Docker SDK restart, so no command is refused for it
+            secrets_api.refuse_if_env_pending()
+        except EnvPendingError:
+            _held_back("a write of docker/.env did not finish")
             return
         if voice.probe_age() is not None or voice.proven():
             return

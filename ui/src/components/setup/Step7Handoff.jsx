@@ -16,7 +16,8 @@ import { busyText } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
 import { LiveStatus } from '../LiveStatus';
 
-// The wizard is outside the Shell, so nothing else polls /status here (#399).
+// The wizard is outside the Shell, so the handoff has its own /status poll (#399);
+// the one in pages/Setup.jsx only feeds the docker/.env banner.
 function LoadoutHandoff({ profile }) {
   const [status, setStatus] = useState(null);
   const [statusError, setStatusError] = useState(null);

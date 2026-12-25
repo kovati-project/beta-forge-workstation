@@ -257,6 +257,9 @@ function VllmModelsSection({ refreshKey, dl }) {
   const nameId = useId();
   // A start/stop of a slot's service this tab has in flight, from any page.
   const { state, serviceActionStarted, serviceActionEnded, refreshServices } = useApp();
+  // A ref: the answer to the confirm dialog comes after the render that asked.
+  const envPendingRef = useRef(null);
+  useEffect(() => { envPendingRef.current = state.envWritePending; }, [state.envWritePending]);
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
@@ -326,6 +329,11 @@ function VllmModelsSection({ refreshKey, dl }) {
       confirmLabel: 'Restart',
     }))) return;
     if (restartingRef.current) return;
+    // The start would be refused (409) after the stop had been done: do neither.
+    if (envPendingRef.current) {
+      setRestartError({ text: `Restart of ${svc} refused: ${envPendingRef.current.message}`, busy: false });
+      return;
+    }
     restartingRef.current = true;
     setRestarting(slot);
     setRestartError(null);
