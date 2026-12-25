@@ -24,7 +24,7 @@ Phase 06 is independent of Phases 03–05 being *running* — it only needs thei
 
 ## Step 1 — Copy Files to Workstation
 
-The `loadout-manager/` directory must be copied in addition to the standard `docker/scripts/configs/` directories:
+The `loadout-manager/` directory must be copied in addition to the standard `docker/`, `scripts/` and `configs/` directories:
 
 ```bash
 scp -r docker scripts configs loadout-manager kasemo@10.10.10.2:~/ai-workstation/
