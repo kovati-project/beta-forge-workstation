@@ -234,6 +234,290 @@ printf '%s\n' "$n8n_block" > "$E"
 is "only inside a block: nothing to retire" "" "$(retire)"
 is "only inside a block: the file is unchanged" "$n8n_block" "$(cat "$E")"
 
+# The writers edit whole lines. Where an edit would lose or change something else, the
+# earlier lines are left byte-identical: a new last line is appended, which compose takes,
+# or, for a value compose already reads, nothing is written. Only an unclosed quote (a
+# file compose cannot read) is refused, naming the key and the line only.
+echo "edits that would touch more than the key"
+refuses() { # <description> <KEY> <file content, printf format> <command...>
+    local what=$1 key=$2 rc=0
+    # shellcheck disable=SC2059
+    printf "$3" > "$E"; shift 3
+    cp "$E" "$TMP/before"
+    rm -f "$E".bak-*
+    "$@" > "$TMP/out" 2>&1 || rc=$?
+    is "$what: the file is byte-identical" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes || cat "$E")"
+    is "$what: says which key is not changed" "yes" "$(grep -Eq "$key (is )?not changed|Leaving $key" "$TMP/out" && echo yes || cat "$TMP/out")"
+    is "$what: no value is printed" "0" "$(grep -c fake "$TMP/out")"
+    REFUSED_RC=$rc
+}
+init() { bash "$R/scripts/init-secrets.sh" "$1"; }
+# what compose reads for KEY, as line:value
+composed() { if env_file_compose "$E" "$1"; then echo "$ENV_FILE_LINE:$ENV_FILE_VALUE"; else echo unset; fi; }
+# kept_then_appended <description> <KEY>: the file of before the run is still there byte for
+# byte, the line after it assigns KEY a new hex value, and that is what compose and the
+# reader get.
+kept_then_appended() {
+    local what=$1 key=$2 size lines new
+    size=$(stat -c %s "$TMP/before")
+    is "$what: the earlier lines are byte-identical" "yes" "$(head -c "$size" "$E" | cmp -s - "$TMP/before" && echo yes || cat "$E")"
+    lines=$(awk 'END { print NR }' "$TMP/before")
+    new=$(sed -n "$((lines + 1))p" "$E")
+    is "$what: a new line for the key is next" "yes" "$([[ "$new" =~ ^$key=[0-9a-f]{30,}$ ]] && echo yes || cat "$E")"
+    is "$what: compose takes the new value" "$((lines + 1)):${new#*=}" "$(composed "$key")"
+    is "$what: the host scripts read it" "${new#*=}" "$(env_file_value "$E" "$key")"
+    is "$what: no value is printed" "0" "$(grep -Ec 'fake|[0-9a-f]{30}' "$TMP/out")"
+}
+for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-salt:LANGFUSE_SALT \
+                webui-admin:WEBUI_ADMIN_PASSWORD webhook-token:ALERTMANAGER_WEBHOOK_TOKEN; do
+    flag=${flag_key%:*}; k=${flag_key#*:}
+    for form in \
+        "an unclosed quote, key missing|A=\"fake-multi\n" \
+        "an unclosed quote, key empty|$k=\nA=\"fake-multi\n" \
+        "an unclosed quote after a second assignment|A=\"x\" $k=fake-old\nB=\"fake-multi\n"; do
+        refuses "ensure-$flag, ${form%%|*}" "$k" "${form#*|}" init "--ensure-$flag"
+        is "ensure-$flag, ${form%%|*}: exit status" "4" "$REFUSED_RC"
+    done
+    # compose reads no value, and rewriting a line would lose or cut off something (or
+    # would not reach the line compose reads): a new last line, the others left alone
+    for form in \
+        "an empty second assignment|FOO=\"a\" $k=\n" \
+        "an empty KEY: line|$k:\n" \
+        "an empty value before a second key|$k=\"\" OTHER=\"fake-v\"\n" \
+        "an empty value before a block|$k=\"\" X=\"fake-multi\nfake-more\"\n" \
+        "a later empty second assignment|$k=\nA=\"x\" $k=\"\" # fake\n" \
+        "its own earlier value spans lines|$k=\"fake-multi\nfake-more\"\n$k=\n" \
+        "an empty KEY: line without a newline|A=1\n$k: \"\""; do
+        name=${form%%|*}
+        # shellcheck disable=SC2059
+        printf "${form#*|}" > "$E"
+        cp "$E" "$TMP/before"
+        others="$(composed OTHER) $(composed X) $(composed FOO) $(composed A)"
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        is "ensure-$flag, $name: exits 0" "0" "$rc"
+        [[ "$name" != *"without a newline" ]] || printf '\n' >> "$TMP/before"
+        kept_then_appended "ensure-$flag, $name" "$k"
+        is "ensure-$flag, $name: compose reads the other keys as before" "$others" \
+            "$(composed OTHER) $(composed X) $(composed FOO) $(composed A)"
+        cp "$E" "$TMP/before"
+        init "--ensure-$flag" > "$TMP/out" 2>&1
+        is "ensure-$flag, $name: a second run changes nothing" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes)"
+    done
+    # compose reads a value where the scripts do not: it is set, so nothing is written.
+    # The webhook token is the exception: loadout-manager does not read it there either.
+    for form in \
+        "1|a second assignment|A=\"x\" $k=fake-old\n" \
+        "2|on the closing line of a block|A=\"fake\nfake\" $k=\"fake-old\"\n" \
+        "1|a KEY: line|$k: fake-old\n" \
+        "2|a later second assignment|$k=\nA=\"x\" $k=fake-old B=fake\n" \
+        "1|twice on one line|$k=\"\" $k=fake-old\n"; do
+        IFS='|' read -r at name content <<<"$form"
+        # shellcheck disable=SC2059
+        printf "$content" > "$E"
+        cp "$E" "$TMP/before"
+        seen=$(composed "$k")
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        is "ensure-$flag, $name: exits 0" "0" "$rc"
+        case "$flag" in
+            webhook-token)
+                kept_then_appended "ensure-$flag, $name" "$k"
+                is "ensure-$flag, $name: warns that the manager did not read it" "1" \
+                    "$(grep -c "$k is on line $at of .*webhook would stay unauthenticated" "$TMP/out")" ;;
+            *)
+                if [[ "$flag" == mcp-token ]]; then   # the other MCP and Dify keys are added after it
+                    is "ensure-$flag, $name: compose reads the same token" "$seen" "$(composed "$k")"
+                else
+                    is "ensure-$flag, $name: the file is byte-identical" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes || cat "$E")"
+                fi
+                is "ensure-$flag, $name: warns with the line number" "1" "$(grep -c "$k is set for compose on line $at of" "$TMP/out")"
+                is "ensure-$flag, $name: no value is printed" "0" "$(grep -c fake "$TMP/out")" ;;
+        esac
+    done
+    # other keys' lines of those forms are not in the way, nor is a form compose reads over
+    keep=$'A="x" B=y\nC="multi\nline" D="z"\nE: f'
+    printf '%s\n' "$keep" > "$E"
+    ensure "--ensure-$flag"
+    is "ensure-$flag: added beside other keys' combined lines" "$keep" "$(head -n 4 "$E")"
+    is "ensure-$flag: ...after them" "1" "$(tail -n +5 "$E" | grep -Ec "^$k=[0-9a-f]{32,}\$")"
+    printf '%s\nA="x" %s=old\n%s="" # c\n' "$keep" "$k" "$k" > "$E"
+    ensure "--ensure-$flag"
+    is "ensure-$flag: its own later line wins and is filled" "1" "$(sed -n 6p "$E" | grep -Ec "^$k=[0-9a-f]{32,}\$")"
+    is "ensure-$flag: ...the earlier combined line is kept" "$keep"$'\n'"A=\"x\" $k=old" "$(head -n 5 "$E")"
+done
+
+# The groups: a key in the way is appended, one compose reads is left, the rest are added.
+printf 'A=1\nB="x" DIFY_INIT_PASSWORD=\nDIFY_PLUGIN_DAEMON_KEY="" C=fake-v\n' > "$E"
+cp "$E" "$TMP/before"
+rc=0; init --ensure-dify-keys > "$TMP/out" 2>&1 || rc=$?
+is "ensure-dify-keys, two keys in the way: exits 0" "0" "$rc"
+is "...the earlier lines are byte-identical" "yes" "$(head -c "$(stat -c %s "$TMP/before")" "$E" | cmp -s - "$TMP/before" && echo yes)"
+is "...all five keys have a value for compose" "0" "$(for n in DIFY_INNER_API_KEY DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_INIT_PASSWORD; do composed "$n"; done | grep -c unset)"
+is "...and C is as it was" "3:fake-v" "$(composed C)"
+printf 'B="x" DIFY_INIT_PASSWORD=fake-old\n' > "$E"
+ensure --ensure-dify-keys
+is "ensure-dify-keys, one key set for compose only: the others are added" "4 0" \
+    "$(grep -Ec '^DIFY_(INNER_API|PLUGIN_DAEMON|SANDBOX_API|REDIS)' "$E") $(grep -c '^DIFY_INIT_PASSWORD=' "$E")"
+refuses "ensure-dify-keys, an unclosed quote" DIFY_INNER_API_KEY 'A="fake-multi\n' init --ensure-dify-keys
+is "ensure-dify-keys, an unclosed quote: exit status" "4" "$REFUSED_RC"
+printf 'MCP_BROWSER_TOKEN="" B="fake-v"\n' > "$E"
+rc=0; init --ensure-mcp-token > "$TMP/out" 2>&1 || rc=$?
+is "ensure-mcp-token, a server token in the way: exits 0" "0" "$rc"
+is "...the line is as it was" 'MCP_BROWSER_TOKEN="" B="fake-v"' "$(head -n 1 "$E")"
+is "...every MCP token has a value for compose" "0" "$(for n in MCP_AUTH_TOKEN MCP_{FILESYSTEM,BROWSER,CODE_EXEC,FETCH}_TOKEN; do composed "$n"; done | grep -c unset)"
+is "...and B is as it was" "1:fake-v" "$(composed B)"
+is "...no value is printed" "0" "$(grep -c fake "$TMP/out")"
+
+# A compose-only value that refers to a variable is set only if it expands to something:
+# else compose reads it empty, and the key is added.
+unset NOPE NOPE2 SRC
+for flag_key in jupyter-token:JUPYTER_TOKEN mcp-token:MCP_AUTH_TOKEN langfuse-salt:LANGFUSE_SALT \
+                webui-admin:WEBUI_ADMIN_PASSWORD webhook-token:ALERTMANAGER_WEBHOOK_TOKEN; do
+    flag=${flag_key%:*}; k=${flag_key#*:}
+    for form in \
+        "KEY: \${UNSET}|$k: \${NOPE}\n" \
+        "KEY: \$UNSET|$k: \$NOPE\n" \
+        "KEY: quoted \${UNSET}|$k: \"\${NOPE}\"\n" \
+        "a second assignment of \${UNSET}|A=\"x\" $k=\${NOPE}\n" \
+        "a variable that is itself empty|SRC=\${NOPE}\n$k: \${SRC}\n" \
+        "a variable assigned further down|$k: \$SRC\nSRC=fake-src\n"; do
+        # shellcheck disable=SC2059
+        printf "${form#*|}" > "$E"
+        cp "$E" "$TMP/before"
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        is "ensure-$flag, ${form%%|*}: exits 0" "0" "$rc"
+        kept_then_appended "ensure-$flag, ${form%%|*}" "$k"
+    done
+    # compose does read something through the reference: writing a value would replace it
+    [[ "$flag" != webhook-token ]] || continue
+    for form in \
+        "a variable from the file|SRC=fake-src\n$k: \${SRC}\n|" \
+        "a variable from earlier on the line|SRC=\"fake-src\" $k=\$SRC\n|" \
+        "a variable from the environment|$k: \${SRC}\n|fake-env" \
+        "a default|$k: \${NOPE:-fake-default}\n|"; do
+        IFS='|' read -r name content exported <<<"$form"
+        # shellcheck disable=SC2059
+        printf "$content" > "$E"
+        cp "$E" "$TMP/before"
+        rc=0
+        if [[ -n "$exported" ]]; then
+            SRC=$exported init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        else
+            init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        fi
+        is "ensure-$flag, $name: exits 0" "0" "$rc"
+        # the other MCP tokens are added after it
+        is "ensure-$flag, $name: the earlier lines are all that names the key" "0" "$(grep -c "^$k=" "$E")"
+        is "ensure-$flag, $name: the earlier lines are byte-identical" "yes" "$(head -c "$(stat -c %s "$TMP/before")" "$E" | cmp -s - "$TMP/before" && echo yes || cat "$E")"
+        is "ensure-$flag, $name: says it is set" "1" "$(grep -c "$k is set for compose on line" "$TMP/out")"
+        is "ensure-$flag, $name: no value is printed" "0" "$(grep -c fake "$TMP/out")"
+    done
+done
+printf 'DIFY_INIT_PASSWORD: ${NOPE}\nDIFY_REDIS_PASSWORD: $NOPE\n' > "$E"
+rc=0; init --ensure-dify-keys > "$TMP/out" 2>&1 || rc=$?
+is "ensure-dify-keys, two keys that expand to nothing: exits 0" "0" "$rc"
+is "...all five keys are added" "5" "$(grep -Ec '^DIFY_[A-Z_]+=[0-9a-f]{30,}$' "$E")"
+
+# The wrappers the deploy and start scripts use: with an unclosed quote they name the line,
+# not a missing file or openssl, and do not say to run the flag again.
+for row in jupyter-token.sh:ensure_jupyter_token:JUPYTER_TOKEN mcp-token.sh:ensure_mcp_token:MCP_AUTH_TOKEN \
+           langfuse-salt.sh:ensure_langfuse_salt:LANGFUSE_SALT webui-admin.sh:ensure_webui_admin:WEBUI_ADMIN_PASSWORD; do
+    IFS=: read -r lib fn k <<<"$row"
+    out=$(in_lib 'A=1\nB="fake-open\n' "$lib" "rc=0; $fn || rc=\$?; echo rc=\$rc" 2>&1)
+    is "$fn, unclosed quote: returns 4" "rc=4" "$(tail -n 1 <<<"$out")"
+    is "$fn: names the line" "1" "$(grep -c "$k was not added to .*: the quote opened on line 2 is never closed" <<<"$out")"
+    is "$fn: blames nothing else, asks for no rerun of the flag" "0" "$(grep -Ec 'openssl|writable|--ensure-|fake' <<<"$out")"
+done
+
+n8n_refuses() { # <description> <content>
+    refuses "n8n, $1" N8N_ENCRYPTION_KEY "$2" retire
+    is "n8n, $1: the caller goes on" "0" "$REFUSED_RC"
+    is "n8n, $1: no backup is made" "" "$(find "$R/docker" -name '.env.bak-*')"
+}
+printf '{"encryptionKey": "fake-n8n"}\n' > "$TMP/n8n-config"
+n8n_refuses "a second key on its line"    'N8N_ENCRYPTION_KEY="fake-n8n" OTHER="fake-v"\n'
+n8n_refuses "a block opens on its line"   'N8N_ENCRYPTION_KEY="fake-n8n" X="fake-multi\nfake-more"\n'
+n8n_refuses "its value spans lines"       'A=1\nN8N_ENCRYPTION_KEY="fake-n8n\nfake-more"\n'
+n8n_refuses "an unclosed quote"           'N8N_ENCRYPTION_KEY=fake-n8n\nA="fake-multi\n'
+n8n_refuses "also a second assignment"    'N8N_ENCRYPTION_KEY=fake-n8n\nA="x" N8N_ENCRYPTION_KEY=fake-b\n'
+# shellcheck disable=SC2016
+printf 'A="x" B=y\nN8N_ENCRYPTION_KEY="fake-n8n" # c\nC="multi\nline"\n' > "$E"
+retire >/dev/null
+is "n8n: other keys' combined lines are not in the way" $'A="x" B=y\nC="multi\nline"' "$(cat "$E")"
+
+echo "env_file_compose"
+compose_line() { # <file content, printf format>: status and line for KEY
+    # shellcheck disable=SC2059
+    printf "$1" > "$TMP/env"
+    local rc=0
+    env_file_compose "$TMP/env" KEY || rc=$?
+    echo "$rc [$ENV_FILE_LINE]"
+}
+is "own line"                       "0 [1]" "$(compose_line 'KEY=a\n')"
+is "BOM, export, CRLF"              "0 [1]" "$(compose_line '\xEF\xBB\xBFexport KEY="a"\r\n')"
+is "the last assignment counts"     "1 []"  "$(compose_line 'KEY=a\nA="x" KEY=\n')"
+is "...and here it has a value"     "0 [2]" "$(compose_line 'KEY=\nA="x" KEY=b\n')"
+is "empty quotes before a second"   "1 []"  "$(compose_line 'KEY="" B=y\n')"
+is "CRLF, empty"                    "1 []"  "$(compose_line 'KEY: \r\n')"
+is "a value over several lines"     "0 [1]" "$(compose_line 'A="x" KEY="\nabc"\n')"
+is "inside another value: not set"  "1 []"  "$(compose_line 'A="\nKEY=a\n"\n')"
+is "part of an unquoted value"      "1 []"  "$(compose_line 'A=x KEY=a\n')"
+is "unclosed quote: compose fails"  "1 []"  "$(compose_line 'KEY=a\nA="x\n')"
+is "missing key"                    "1 []"  "$(compose_line 'A=a\n')"
+printf 'A="x" KEY="a b" # c\n' > "$TMP/env"
+env_file_compose "$TMP/env" KEY
+is "the value is parsed like the reader's" "a b" "$ENV_FILE_VALUE"
+
+# `$` as compose 2 interpolates it (checked against `docker compose config`)
+# description | file content (printf format) | line:value compose reads, or unset
+unset NOPE NOPE2 SRC
+table=(
+    'unset, braces|KEY: ${NOPE}\n|unset'
+    'unset, bare|KEY: $NOPE\n|unset'
+    'unset, second assignment|A="x" KEY=${NOPE}\n|unset'
+    'unset in double quotes|KEY: "${NOPE}"\n|unset'
+    'single quotes keep it|KEY: '\''${NOPE}'\''\n|1:${NOPE}'
+    'unset, then a comment|KEY: ${NOPE} # c\n|unset'
+    'CRLF|KEY: ${NOPE}\r\n|unset'
+    'two unset|KEY: ${NOPE}$NOPE2\n|unset'
+    'text around it|KEY: a-${NOPE}-b\n|1:a--b'
+    'from an earlier line|SRC=abc\nKEY: ${SRC}\n|2:abc'
+    'from a later line: nothing|KEY: ${SRC}\nSRC=abc\n|unset'
+    'from earlier on the line|SRC="abc" KEY=$SRC\n|1:abc'
+    'from a KEY: line|SRC: abc\nKEY: $SRC\n|2:abc'
+    'from a value that expands to nothing|SRC=${NOPE}\nKEY: ${SRC}\n|unset'
+    'from a single-quoted value|SRC='\''$x'\''\nKEY: ${SRC}\n|2:$x'
+    'redefined from itself|SRC=abc\nSRC=${SRC}\nKEY: $SRC\n|3:abc'
+    'default for unset|KEY: ${NOPE:-d}\n|1:d'
+    'default that is unset too|KEY: ${NOPE:-${NOPE2}}\n|unset'
+    'nested default|KEY: ${NOPE-${NOPE2:-d}}x\n|1:dx'
+    '- keeps a set empty value|SRC=\nKEY: ${SRC-d}\n|unset'
+    ':- replaces it|SRC=\nKEY: ${SRC:-d}\n|2:d'
+    ':+ for a set value|SRC=a\nKEY: ${SRC:+d}\n|2:d'
+    ':+ for unset|KEY: ${NOPE:+d}\n|unset'
+    '+ for a set empty value|SRC=\nKEY: ${SRC+d}\n|2:d'
+    'required and missing: compose fails|KEY: ${NOPE:?m}\n|unset'
+    'broken reference: compose fails|KEY: ${NOPE\n|unset'
+    'dollar dollar is a dollar|KEY: $$NOPE\n|1:$NOPE'
+    'escaped in double quotes|KEY: "\\$NOPE"\n|1:$NOPE'
+    'not escaped outside quotes|KEY: \\$NOPE\n|1:\'
+    'a dollar before no name|KEY: $1\n|1:$1'
+)
+for row in "${table[@]}"; do
+    IFS='|' read -r name content want <<<"$row"
+    # shellcheck disable=SC2059
+    printf "$content" > "$E"
+    is "env_file_compose: $name" "$want" "$(composed KEY)"
+done
+printf 'SRC=abc\nKEY: ${SRC}\n' > "$E"
+is "env_file_compose: the environment wins over the file" "2:from-env" "$(SRC=from-env composed KEY)"
+is "env_file_compose: ...set and empty too" "unset" "$(SRC='' composed KEY)"
+is "env_file_compose: no strict-mode error" "abc" \
+    "$(bash -c 'set -euo pipefail; source "$1"; env_file_compose "$2" KEY; echo "$ENV_FILE_VALUE"' _ "$LIB/env-file.sh" "$E" 2>&1)"
+
+echo "env_file_names"
+printf '\xEF\xBB\xBFA="1" B=2\nC: "x\nIN=no\n" D=fake E=no\n# F=no\n export G=\nH=x I=no\n' > "$TMP/env"
+is "every name compose assigns, none from inside a value" "A B C D G H" "$(env_file_names "$TMP/env" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
+
 echo
 echo "passed $PASS, failed $FAIL"
 (( FAIL == 0 ))

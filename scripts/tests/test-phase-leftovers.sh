@@ -765,6 +765,29 @@ timed wait_for_containers 6 nothing
 check "wait_for_containers: gives up"              rc_is 1
 check "wait_for_containers: near its 6 s limit"    test "$TOOK" -le 12
 
+# ── phase 09 when init.sql cannot be rendered ────────────────────────────────
+# A line of docker/.env in the way is for the operator to edit: a new full set of
+# secrets is not the advice. The real init-secrets.sh, on the temp docker/.env.
+echo "phase 09 and a docker/.env line in the way"
+cp "$ROOT/scripts/init-secrets.sh" "$REPO/scripts/"
+cp "$ROOT/configs/postgres/init.sql.template" "$REPO/configs/postgres/"
+pw='LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'
+for case in "a second assignment|${pw}A=\"x\" N8N_DB_PASSWORD=fake-pw\n" \
+            "an unclosed quote|${pw}A=\"fake-open\n" \
+            'a password the scripts do not read|LANGFUSE_DB_PASSWORD: aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'; do
+    # shellcheck disable=SC2059
+    printf "${case#*|}LANGFUSE_SALT=fake-salt\nJUPYTER_TOKEN=fake-token\n" > "$REPO/docker/.env"
+    rm -f "$REPO/configs/postgres/init.sql"
+    db deploy-phase09.sh
+    check "phase09, ${case%%|*}: fails"                    rc_is 1
+    check "phase09, ${case%%|*}: says to edit the line"    says 'Edit the line of docker/.env named above by hand'
+    check "phase09, ${case%%|*}: no full regeneration"     lacks 'Run: bash scripts/init-secrets.sh'
+done
+printf 'LANGFUSE_SALT=fake-salt\n' > "$REPO/docker/.env"
+db deploy-phase09.sh
+check "phase09, no passwords at all: still says to run init-secrets" says 'Run: bash scripts/init-secrets.sh'
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/init-secrets.sh"
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [[ "$FAILS" -eq 0 ]]
