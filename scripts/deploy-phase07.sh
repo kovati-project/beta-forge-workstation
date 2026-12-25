@@ -110,7 +110,7 @@ echo "  Waiting for the services (up to ${TRAINING_TIMEOUT}s each)..."
 DOWN=()
 if (( START_LABEL_STUDIO )); then
     if wait_for_url http://localhost:8081 "$TRAINING_TIMEOUT" 3; then
-        echo "  ✓ Label Studio running at http://${WORKSTATION_HOST}:8081"
+        echo "  ✓ Label Studio running (https://ai.local/label-studio/)"
     else
         echo "  ✗ Label Studio not responding after ${TRAINING_TIMEOUT}s — check: docker logs label-studio"
         DOWN+=(label-studio)
@@ -181,10 +181,16 @@ echo "   - Activate profile, which starts the training run at once: curl -X POST
 echo "   - Follow it: docker logs -f axolotl"
 echo ""
 echo "4. Label Studio (annotation):"
-echo "   - http://${WORKSTATION_HOST}:8081"
-echo "   - Login: admin@local.dev, password LABEL_STUDIO_PASSWORD in docker/.env"
-echo "   - Create project with Image Captioning template"
-echo "   - Import images from /data/datasets/images/raw/"
+if (( START_LABEL_STUDIO )); then
+    # Its pages link to the Caddy URL (LABEL_STUDIO_HOST); :8081 only serves /health.
+    echo "   - https://ai.local/label-studio/"
+    echo "   - Login: admin@local.dev, password LABEL_STUDIO_PASSWORD in docker/.env"
+    echo "   - Create project with Image Captioning template"
+    echo "   - Import images from /data/datasets/images/raw/"
+else
+    echo "   - Off on this host (DISABLED_SERVICES in docker/.env). To use it, remove"
+    echo "     label-studio from that line and run this script again."
+fi
 echo ""
 echo "5. JupyterLab (experimentation):"
 echo "   - http://${WORKSTATION_HOST}:8888/jupyter/"
