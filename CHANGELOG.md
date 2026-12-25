@@ -10,6 +10,9 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Changed
+
+- Admin > Users no longer deletes Authentik service accounts (accounts used by apps), because that can break an app's sign-in (#607). The table marks them and offers no Delete, and `DELETE /api/admin/users/{id}` answers 409. An account whose type Authentik does not report, or reports as something unknown, is treated the same way. Delete such accounts in Authentik itself.
 ### Added
 
 - When each platform secret was last rotated (#580): Settings > Secrets shows the time, and `GET /api/secrets` returns it as `last_rotated`, with `rotation_record` (`"recorded"` or `"not_recorded"`) and `all_services_recreated`. Only a rotation through the UI or API that changed the value is recorded; a failed or rolled back one leaves the earlier time. Times only, never a value or a hash, in `/data/loadout-manager/secret_rotations.json`. "Not recorded" is not "never rotated": changes made by hand, by `scripts/init-secrets.sh` or by restoring `docker/.env`, and rotations made before this, are not tracked (`docs/runbooks/rotate-postgres-passwords.md`).
