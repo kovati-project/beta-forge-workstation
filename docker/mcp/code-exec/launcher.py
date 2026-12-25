@@ -14,7 +14,8 @@ SETGID (compose: ``cap_drop: [ALL]``, ``cap_add: [SETUID, SETGID]``,
    kill(-1, SIGKILL), which kills every process of that uid, including
    setsid()'d or double-forked ones, then empties /scratch, /dev/shm and
    /dev/mqueue of the sandbox's files. It repeats until /proc shows no
-   sandbox-uid process;
+   sandbox-uid process and the helper found nothing of the sandbox's left; if
+   that does not happen, the server exits and the container restarts;
 4. reaps every child (it is PID 1) and reports run exit statuses.
 
 The server cannot signal sandbox processes and a sandbox process cannot signal
@@ -28,6 +29,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import sys
 import time
 
@@ -42,7 +44,7 @@ SERVER = ["/opt/mcp/bin/python", os.path.join(HERE, "server.py")]
 MAX_MSG = 256 * 1024
 
 runs = {}        # pid -> run id
-sweeps = {}      # pid -> sweep id
+reaped = {}      # pid of a sweep helper -> its exit status
 server_pid = None
 sock = None
 
@@ -91,7 +93,8 @@ def on_sigchld(*_):
         run_id = runs.pop(pid, None)
         if run_id is not None:
             send({"op": "exit", "id": run_id, "status": os.waitstatus_to_exitcode(status)})
-        sweeps.pop(pid, None)
+        else:
+            reaped[pid] = os.waitstatus_to_exitcode(status)
 
 
 def on_term(*_):
@@ -133,8 +136,37 @@ def start_run(msg: dict, fds: list) -> None:
     send({"op": "started", "id": msg["id"], "pid": pid})
 
 
+def unlock(path: str) -> None:
+    """Give the owner read, write and search permission on ``path`` and every
+    directory below it, so that all of it can be listed and removed."""
+    pending = [path]
+    while pending:
+        current = pending.pop()
+        try:
+            os.chmod(current, stat.S_IMODE(os.lstat(current).st_mode) | stat.S_IRWXU)
+        except OSError:
+            pass   # not ours, such as /dev/shm itself
+        try:
+            with os.scandir(current) as entries:
+                pending.extend(e.path for e in entries if e.is_dir(follow_symlinks=False))
+        except OSError:
+            pass
+
+
+def left_over(path: str) -> bool:
+    """True if ``path`` still holds something the current uid owns, or cannot be checked."""
+    try:
+        with os.scandir(path) as entries:
+            return any(e.stat(follow_symlinks=False).st_uid == os.getuid() for e in entries)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def wipe(path: str) -> None:
     """Delete everything under ``path`` that the current uid can delete."""
+    unlock(path)
     for root, dirs, files in os.walk(path, topdown=False):
         for name in files:
             try:
@@ -155,6 +187,7 @@ def wipe(path: str) -> None:
 def sweep(msg: dict) -> None:
     ok = False
     for _ in range(5):
+        reaped.clear()     # an earlier status must not pass for this helper's
         pid = os.fork()
         if pid == 0:
             try:
@@ -168,17 +201,17 @@ def sweep(msg: dict) -> None:
                             raise
                 for d in SHARED_DIRS:
                     wipe(d)
-                os._exit(0)
+                os._exit(74 if any(left_over(d) for d in SHARED_DIRS) else 0)
             finally:
                 os._exit(72)
-        sweeps[pid] = msg["id"]
         deadline = time.monotonic() + 5
-        while pid in sweeps and time.monotonic() < deadline:
+        while pid not in reaped and time.monotonic() < deadline:
             time.sleep(0.01)   # SIGCHLD (on_sigchld) reaps the helper
         time.sleep(0.05)
         # Zombies of killed runs are reaped by on_sigchld; anything left with
-        # the sandbox uid is still alive.
-        if not sandbox_pids():
+        # the sandbox uid is still alive. A helper that failed, or that found
+        # files it could not remove, is a failed sweep too.
+        if reaped.pop(pid, None) == 0 and not sandbox_pids():
             ok = True
             break
     send({"op": "swept", "id": msg["id"], "ok": ok})

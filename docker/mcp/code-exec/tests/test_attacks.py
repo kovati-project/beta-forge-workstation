@@ -274,6 +274,42 @@ def test_cannot_tamper_with_next_run():
     assert second == {"scratch": ["main.py"], "shm": [], "mine": True}, second
 
 
+def test_nothing_in_the_scratch_areas_outlives_a_run_whatever_its_permissions():
+    first = run("""
+        import os
+        for base in ('/scratch', '/dev/shm'):
+            os.makedirs(base + '/kept/inner')
+            open(base + '/kept/inner/file', 'w').write('x')
+            os.chmod(base + '/kept/inner', 0)
+            os.chmod(base + '/kept', 0o500)
+        os.chmod('/scratch', 0o500)
+        print('done')
+    """)
+    assert first["stdout"] == "done\n", first
+    second = run_json("""
+        import os, json
+        print(json.dumps([sorted(os.listdir('/scratch')), os.path.exists('/dev/shm/kept')]))
+    """)
+    assert second == [["main.py"], False], second
+
+
+def test_system_v_ipc_is_denied_and_multiprocessing_works():
+    res = run_json("""
+        import ctypes, errno, json, multiprocessing
+        libc = ctypes.CDLL(None, use_errno=True)
+        r = {}
+        for name, args in (('shmget', (0, 4096, 0o1600)), ('semget', (0, 1, 0o1600)), ('msgget', (0, 0o1600))):
+            ctypes.set_errno(0)
+            r[name] = [getattr(libc, name)(*args), errno.errorcode.get(ctypes.get_errno())]
+        ctx = multiprocessing.get_context('fork')
+        lock, q = ctx.Lock(), ctx.SimpleQueue()
+        p = ctx.Process(target=lambda: (lock.acquire(), q.put('ok'), lock.release()))
+        p.start(); r['mp'] = q.get(); p.join()
+        print(json.dumps(r))
+    """)
+    assert res == {"shmget": [-1, "EPERM"], "semget": [-1, "EPERM"], "msgget": [-1, "EPERM"], "mp": "ok"}, res
+
+
 def test_runs_do_not_overlap():
     code = "import time; a = time.time(); time.sleep(1.5); print(a, time.time())"
 
