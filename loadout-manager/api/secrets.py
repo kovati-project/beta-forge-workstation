@@ -149,8 +149,9 @@ async def stop_process(proc) -> None:
 # do not (env_file_complete). The routes refuse before they change anything;
 # start_process (and main._run_blocking) refuse the command itself, so a new path
 # cannot miss it. Stopping is allowed: it applies nothing, and it is what an
-# operator may need to do meanwhile. A compose `down` still reads the file, so it
-# can fail by itself on one cut inside a quoted value; a Docker SDK stop does not.
+# operator may need to do meanwhile. A compose `down` still reads the file, and a
+# cut anywhere in it can make compose reject it, so it can fail by itself; a
+# Docker SDK stop does not.
 # tests/test_env_pending.py lists the places that launch a process.
 
 # The `docker compose` subcommands that stay: the read-only ones, and the stops.
@@ -407,6 +408,51 @@ def _blank_spans(text, spans: List[Tuple[int, int]]):
     return "***".join(kept)
 
 
+def _in_turn(text, forms: List[str]):
+    """``text``, a str or a traced.Traced, with one form replaced after another."""
+    for form in forms:
+        text = text.replace(form, "***")
+    return text
+
+
+def blank_forms(text, forms: List[str], rules: Callable, longest: Optional[int] = None):
+    """``rules(text)`` with all that any of ``forms`` covers in ``text`` blanked.
+    Nothing is shown that ``rules`` would not show with the forms replaced one
+    after another, in their order. No form is empty; ``text`` is a str or a
+    traced.Traced, and ``rules`` takes either.
+
+    Where forms overlap, that can take a second reading with tracked positions,
+    which costs time and memory: a ``text`` longer than ``longest`` is then all
+    "***"."""
+    # Every form is looked for in the text as it came: replaced one after
+    # another, one form breaks the match of another that overlaps it.
+    string = text if isinstance(text, str) else text.text
+    spans, forms = _spans(string, forms)
+    covered, turns = _blank_spans(text, spans), _in_turn(text, forms)
+    if isinstance(text, str):
+        if covered == turns:
+            return rules(covered)
+    elif (covered.text, covered.at) == (turns.text, turns.at):
+        return rules(covered)
+    # Forms overlap. What rules() blanks depends on what is blanked before it,
+    # so hide as well what it leaves hidden after one form at a time. That is
+    # nothing more where it changes nothing then, unless a form with a `*` took
+    # a "***" put in along.
+    read = turns if isinstance(text, str) else turns.text
+    if rules(read) == read and not any("*" in form for form in forms):
+        return rules(covered)
+    if longest is not None and len(string) > longest:
+        return _blank_spans(text, [(0, len(string))])
+    probe = Traced.of(string, bytearray(len(string)))
+    out = rules(_blank_spans(probe, spans))
+    shown = set(rules(_in_turn(probe, forms)).at)
+    gone = [at >= 0 and at not in shown for at in out.at]
+    result = out if isinstance(text, str) else rules(covered)      # the same text
+    if True in gone:
+        result = result.blank(gone)
+    return result.text if isinstance(text, str) else result
+
+
 def redactor() -> Callable[[str], str]:
     """redact() with the secret values read once, for many lines in a row."""
     forms, fragments = set(), set()
@@ -431,37 +477,8 @@ def redactor() -> Callable[[str], str]:
         text = _sub(_SIGNATURE_PARAM, r"\1***", text)
         return _sub(_YAML_VALUE, _blank_value, _sub(_NAMED_VALUE, _blank_value, text))
 
-    def in_turn(text, forms):
-        for form in forms:
-            text = text.replace(form, "***")
-        return text
-
     def apply(text: str) -> str:
-        # Every form is looked for in the text as it came: replaced one after
-        # another, one form breaks the match of another that overlaps it.
-        string = text if isinstance(text, str) else text.text
-        spans, forms = _spans(string, ordered)
-        covered, turns = _blank_spans(text, spans), in_turn(text, forms)
-        if isinstance(text, str):
-            if covered == turns:
-                return rules(covered)
-        elif (covered.text, covered.at) == (turns.text, turns.at):
-            return rules(covered)
-        # Forms overlap. What the rules blank depends on what is blanked before
-        # them, so hide as well what they leave hidden after one form at a time.
-        # That is nothing more where they find nothing then, unless a form with
-        # a `*` took a "***" put in along.
-        read = turns if isinstance(text, str) else turns.text
-        if rules(read) == read and not any("*" in form for form in forms):
-            return rules(covered)
-        probe = Traced.of(string, bytearray(len(string)))
-        out = rules(_blank_spans(probe, spans))
-        shown = set(rules(in_turn(probe, forms)).at)
-        gone = [at >= 0 and at not in shown for at in out.at]
-        result = out if isinstance(text, str) else rules(covered)      # the same text
-        if True in gone:
-            result = result.blank(gone)
-        return result.text if isinstance(text, str) else result
+        return blank_forms(text, ordered, rules)
 
     return apply
 
@@ -517,13 +534,12 @@ def _redact_psql(out: str, *values: str) -> str:
     """psql echoes the failing statement (`LINE 1: ... PASSWORD '<new>'`), so its
     output is not safe to log or return as is. Drop the echoed context lines,
     blank any PASSWORD literal (to the end of its line, in case psql cut the
-    closing quote), and blank the given password values wherever they appear."""
+    closing quote), and blank the given password values wherever they appear, as
+    they are and with their quotes doubled, also where these overlap."""
     lines = [l for l in out.splitlines() if not _PSQL_CONTEXT.match(l)]
     text = _PASSWORD_LITERAL.sub(r"\1'***'", "\n".join(lines))
-    for v in values:
-        if v:
-            text = text.replace(v.replace("'", "''"), "***").replace(v, "***")
-    return text
+    forms = [form for v in values if v for form in (v.replace("'", "''"), v)]
+    return blank_forms(text, forms, lambda t: t)
 
 
 async def _set_role_password(container: str, user: str, db: str, role: str, value: str):

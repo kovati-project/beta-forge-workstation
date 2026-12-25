@@ -12,6 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- Follow-up to #584: where forms of a secret value overlap (or one overlaps itself), the psql output logged for a failed secret rotation and the error text shown for a hosted assistant model could still show part of it, as they replaced one form after another. Both now blank all that any form covers, and show nothing that was hidden before. An upstream error text over 100,000 characters in which values overlap may be shown as just `***`. Also: a code comment no longer says `compose down` can fail only on a `docker/.env` cut inside a quoted value, and the test that lists launch sites sees a `getattr` handed to `add_task`, `map` or `call_soon`.
 - Follow-up to #578 (#583): `BackupNoData` also fires when loadout-manager is scraped but has no backup metrics. One backup run that cannot be read no longer hides the others: it is counted (`health.unreadable_runs`), listed as `unreadable`, and no longer makes the Backups page fail. "Last backup" and the history are ordered by when the runs ran, not by their names. Ages under an hour are given in minutes, and an overdue age no longer reads the same as the limit. The Backups help text describes what the page does.
 
 ### Security

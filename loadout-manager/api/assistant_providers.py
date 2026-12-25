@@ -33,7 +33,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
-from .secrets import redact
+from .secrets import blank_forms, redactor
 from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
                        shown_request, url_secrets)
 
@@ -68,12 +68,22 @@ def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
     """Text from, or about, the upstream as a client may see it: without cfg's
     API key, the secret parts of its base_url, the values in ``also``, and what
     secrets.redact knows. Cut to ERROR_CHARS last, so no secret is left in half.
-    Values under 4 characters are not searched for on their own."""
+    Values under 4 characters are not searched for on their own.
+
+    Values that overlap are all blanked (secrets.blank_forms). Where they do in
+    a text over _SCAN_CHARS long, far longer than an error message, the result
+    can be just "***"."""
     values = [cfg.get("api_key"), *also, *url_secrets(cfg.get("base_url") or "")]
     forms = {f for v in values if v for f in echo_forms(v) if len(f) >= 4}
-    for form in sorted(forms, key=len, reverse=True):       # a whole before its parts
-        text = text.replace(form, "***")
-    return redact(text[:_SCAN_CHARS])[:ERROR_CHARS]
+    ordered = sorted(forms, key=len, reverse=True)          # a whole before its parts
+    known = redactor()
+
+    # the cuts are inside, so that blank_forms hides what they would have cut off
+    def rules(t):
+        return known(t[:_SCAN_CHARS])[:ERROR_CHARS]
+
+    shown = blank_forms(text, ordered, rules, longest=_SCAN_CHARS)
+    return shown[:ERROR_CHARS]                  # a "***" put in can make it longer
 
 
 # A tool call cut off by the token limit has arguments that are not what the
