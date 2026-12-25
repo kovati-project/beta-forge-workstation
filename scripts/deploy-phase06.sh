@@ -64,7 +64,7 @@ remove_orphan loadout-manager ai-loadout-mgr
 check_loadout_network || exit 1
 # compose.loadout.yml joins the external ai-workstation network (Alertmanager
 # reaches the alert webhook over it); create it if this runs before deploy-all.
-docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
+ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.loadout.yml" up -d
 echo "  Waiting for /health (up to 60s)..."
 healthy=false

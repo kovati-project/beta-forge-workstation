@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels the run of its previous commit. A push to main gets a
+# group of its own (the run id), so no run on main is ever cancelled or replaced
+# while it waits: cancel-in-progress: false alone would still drop a waiting run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pytest:
     name: loadout-manager (pytest)
@@ -97,6 +104,8 @@ jobs:
       - run: bash scripts/tests/test-phase-leftovers.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
+      # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.
+      - run: bash scripts/tests/test-phase13-data-owner.sh
       # #26: ingest-documents.py; standard library only, Qdrant and embeddings are stubs.
       - run: python3 scripts/tests/test_ingest_documents.py
       # deploy-phase11.sh syncs the running container's model and base URL into
@@ -144,6 +153,8 @@ jobs:
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
+      # Each phase script creates the external ai-workstation network when missing; docker is a stub.
+      - run: bash scripts/tests/test-phase-network.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

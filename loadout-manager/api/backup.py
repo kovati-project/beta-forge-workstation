@@ -112,7 +112,7 @@ def _run_dirs() -> List[Path]:
     """The run directories, newest name first."""
     if not BACKUP_ROOT.is_dir():
         return []
-    runs = [d for d in BACKUP_ROOT.iterdir() if RUN_ID.match(d.name) and _may_be_dir(d)]
+    runs = [d for d in BACKUP_ROOT.iterdir() if RUN_ID.fullmatch(d.name) and _may_be_dir(d)]
     return sorted(runs, key=lambda d: d.name, reverse=True)
 
 
@@ -399,7 +399,7 @@ async def restore_backup(backup_id: str):
 
 @router.delete("/backup/{backup_id}")
 async def delete_backup(backup_id: str) -> Dict:
-    if not RUN_ID.match(backup_id):
+    if not RUN_ID.fullmatch(backup_id):
         raise HTTPException(status_code=400, detail="Invalid backup id")
     if not (BACKUP_ROOT / backup_id).is_dir():
         raise HTTPException(status_code=404, detail=f"Backup {backup_id} not found")

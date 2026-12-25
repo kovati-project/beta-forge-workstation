@@ -50,6 +50,25 @@ write the value itself first. It does **not** take the backups in step 3 or re-r
 (step 6); do both yourself. The steps below remain the manual path and the reference
 for what the API does.
 
+**When a secret was last rotated.** A rotation made through the UI or the API that changed
+the value is recorded in `/data/loadout-manager/secret_rotations.json` (times only, never a
+value or a hash of one), shown in the Last Rotated column and returned by `GET /api/secrets`:
+
+| field | with a record | without one |
+|---|---|---|
+| `last_rotated` | UTC time, `2026-01-31T12:00:00Z` | `null` |
+| `rotation_record` | `"recorded"` | `"not_recorded"` |
+| `all_services_recreated` | `false` if a service that uses the secret failed to recreate, was held back, or the rotation was cut off before that; else `true` | `null` |
+
+A failed or rolled back rotation leaves the earlier record as it was, also one that could not
+be fully rolled back (the response says so). `all_services_recreated` is what happened at the
+time: recreating a service by hand afterwards does not change it.
+
+**"Not recorded" does not mean never rotated.** Not tracked: the manual steps below,
+`scripts/init-secrets.sh` (a full run over an existing `docker/.env` generates new values),
+any other edit of `docker/.env`, including restoring an earlier copy, and rotations made
+before the times were recorded. A time shown says nothing about such a change made after it.
+
 **Afterwards, recreate the database whose superuser password changed.**
 `POSTGRES_ADMIN_PASSWORD`, `DIFY_DB_PASSWORD` and `AUTHENTIK_PG_PASSWORD` are also the
 `POSTGRES_PASSWORD` of `postgres`, `dify-db` and `authentik-postgres`. Rotation never

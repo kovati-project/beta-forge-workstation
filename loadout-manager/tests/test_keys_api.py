@@ -85,6 +85,14 @@ def test_invalid_names_are_rejected(lm, keys, name):
     assert lm.client.get("/api/keys").json()["count"] == 0
 
 
+def test_name_with_a_trailing_newline_is_rejected(lm, keys):
+    bad = _generate(lm, "has space")
+    r = _generate(lm, "mine\n")
+    assert r.status_code == bad.status_code == 400, r.text
+    assert r.json() == bad.json()
+    assert lm.client.get("/api/keys").json()["count"] == 0
+
+
 def test_verify_api_key(lm, keys):
     key = _generate(lm, "svc").json()["key"]
     assert keys.verify_api_key(key) == "svc"
