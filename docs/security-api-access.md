@@ -315,7 +315,7 @@ docker compose -f docker/compose.loadout.yml down
 docker network rm ai-loadout 2>/dev/null || true
 docker compose -f docker/compose.loadout.yml up -d
 docker compose -f docker/compose.caddy.yml up -d     # recreated with the fixed address
-docker logs loadout-manager 2>&1 | grep 'trusted proxies'   # ... 172.29.250.254/32
+docker exec loadout-manager python -c 'from api import access; print(*access.trusted_proxies())'   # 172.29.250.254/32
 ```
 
 If `172.29.250.0/24` is taken (`docker network ls`; `docker network inspect`), set
