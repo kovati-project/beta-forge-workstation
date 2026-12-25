@@ -17,6 +17,7 @@ except ImportError:
 from . import runtime
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
+from .log_limit import warn_occasionally
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -108,7 +109,10 @@ async def get_system_metrics() -> Dict:
     # Storage: prefer /data (mounted data volume), fall back to root
     try:
         disk = psutil.disk_usage("/data")
-    except Exception:
+    except Exception as e:
+        if not isinstance(e, FileNotFoundError):    # no /data is expected outside the box
+            warn_occasionally(logger, "Cannot read the usage of /data (%s); the storage figures "
+                              "are those of the root filesystem", type(e).__name__)
         disk = psutil.disk_usage("/")
 
     vram_used_gb = await asyncio.to_thread(_nvml_gpu_vram_used_gb)

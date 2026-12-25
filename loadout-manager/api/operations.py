@@ -41,6 +41,7 @@ from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
+from .log_limit import warn_env_unreadable
 # _mask_url is not used here; the tests call it as operations._mask_url
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
                             mask_url as _mask_url, mask_value as _mask_value,
@@ -396,7 +397,8 @@ def _workstation_host() -> str:
     Empty when neither is set: the runbook then shows a placeholder."""
     try:
         value = read_env(secrets_api.ENV_FILE).get("WORKSTATION_HOST")
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         value = None
     return (value or os.getenv("WORKSTATION_HOST") or "").strip()
 
