@@ -1,8 +1,8 @@
 # Known gaps as of 2026-12-25
 
 The source of truth for open work is the
-[GitHub project board](https://github.com/orgs/kovati-project/projects/1) and the
-open issues in kovati-project/beta-forge-workstation. This page is a dated
+[GitHub project board](https://github.com/orgs/kovati-project/projects/1)
+(members only) and the open issues in kovati-project/beta-forge-workstation. This page is a dated
 summary of them, grouped by `section:` label, plus the gaps that have no issue
 yet. It deliberately has no completeness percentages; if it disagrees with the
 board, the board wins.
@@ -28,7 +28,7 @@ The 2026-06-06 audits it replaces are archived, and out of date, in
 An issue with two section labels is listed once.
 
 ### section:security
-- #75 Deploy main to the host, rotate the leaked passwords, enable UFW: steps 16 to 20 of the catch-up runbook left on the host (among them the API key, the firewall and the backup timer), and the first accounts of n8n, Dify and Langfuse
+- #75 Deploy main to the host, rotate the leaked passwords, enable UFW: left on the host are the rotation of the three database passwords, steps 16 to 20 of the catch-up runbook (among them the API key, the firewall and the backup timer), and the first accounts of n8n, Dify and Langfuse
 - #68 Container hardening: non-root GPU services (draft #372) and an isolated network for the browser and fetch MCP servers (prototype to be built)
 - #60 TASK-112: Admin user CRUD against live Authentik: code checked against the pinned version; the owner creates, edits and deletes a test user
 - #50 TASK-114: Caddy forward-auth end to end: a signed-in request still to be confirmed
@@ -74,7 +74,7 @@ An issue with two section labels is listed once.
 - #12, #13, #14 TASK-022 to TASK-024: activate `inference-pair-a`, `inference-pair-b` and `inference-4gpu`: need a loadout switch
 - #15 TASK-025: VRAM conflict gate: needs a loadout switch
 - #17 TASK-027: A switch tears down the previous services: needs a loadout switch
-- #18 TASK-028: `dual-stack`: needs a loadout switch
+- #18 TASK-028: `dual-stack`: to be removed (owner decision); its live check moves to `inference-huihui-fp8-dual`
 - #19 TASK-029: `image-studio`: needs a loadout switch
 - #250 Whisper as part of the loadouts (also voice): merged in #261; host check left
 
