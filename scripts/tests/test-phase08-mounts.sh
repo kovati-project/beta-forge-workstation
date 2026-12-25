@@ -19,10 +19,13 @@ fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
 
 mkdir -p "$WORK/bin"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/bin/curl"
-# docker: only `inspect ... --format ... n8n` answers, with $STUB_MOUNTS.
+# docker: only the script's own inspect of n8n answers, with $STUB_MOUNTS written
+# as "source destination" lines. The format string must match exactly: with the
+# fields swapped or separated otherwise, real docker would print other lines.
 cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-[[ "$1" == inspect && "$*" == *.Mounts*" n8n" ]] || exit 1
+format='{{range .Mounts}}{{.Source}} {{.Destination}}{{println}}{{end}}'
+[[ "$*" == "inspect --type container --format $format n8n" ]] || exit 1
 printf '%b' "$STUB_MOUNTS"
 STUB
 chmod +x "$WORK/bin/curl" "$WORK/bin/docker"

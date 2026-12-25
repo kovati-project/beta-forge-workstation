@@ -540,15 +540,18 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    # Check docker-compose file has correct networks:
    grep -A 3 "networks:" docker/compose.*.yml
 
-   # The stacks share the external `ai-workstation` network, set as the
-   # compose file's default network:
+   # The shared network is the external `ai-workstation`. Most compose files
+   # make it their default network:
    networks:
      default:
        name: ai-workstation
        external: true
 
-   # A service with its own `networks:` list must name it there to be on it
-   # (some are kept off it on purpose, such as the Dify database and Redis).
+   # Caddy and loadout-manager name it in their own `networks:` list instead
+   # (a service with such a list is only on what it names). Not every service is
+   # on it: nothing in compose.auth.yml is (to reach the Authentik database or
+   # Redis, use `--net ai-auth-backend`), and some others are kept off on
+   # purpose, such as the Dify database and Redis.
    ```
 
 2. **Ports not exposed correctly**
