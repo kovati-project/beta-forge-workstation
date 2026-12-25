@@ -287,8 +287,9 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert "import authentik_forward_auth" in _block(DIFY, "\thandle")
     assert not re.search(r"^\timport authentik_forward_auth", DIFY, re.M)
     assert DIFY.index("handle @dify_service_api") < DIFY.index("handle @dify_api")
-    # service API bypass, /triggers+/mcp bypass, gated api; /e/ goes to the plugin daemon; web app last
-    assert DIFY.count("reverse_proxy dify-api:5001") == 3 and "dify-web:3000" in DIFY
+    # service API bypass, /triggers+/mcp bypass, signed /files (#404), gated api; /e/ goes to the
+    # plugin daemon; web app last
+    assert DIFY.count("reverse_proxy dify-api:5001") == 4 and "dify-web:3000" in DIFY
     assert "reverse_proxy dify-plugin-daemon:5002" in DIFY
 
 

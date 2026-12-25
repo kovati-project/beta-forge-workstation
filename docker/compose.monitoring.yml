@@ -68,6 +68,23 @@ services:
       # No GF_INSTALL_PLUGINS (#290): the piechart and worldmap plugins it installed
       # are deprecated Angular plugins that Grafana 12+ no longer loads, and no
       # provisioned dashboard uses them (the built-in pie chart and geomap replace them).
+    # Grafana ignores an empty GF_* variable, so a first start with GF_ADMIN_PASSWORD
+    # empty creates admin / admin on a LAN port (#404): refuse that start (only this
+    # service is affected, `docker logs grafana` says why). Only the first one: the
+    # password is read when the database is created, so refusing an existing Grafana
+    # would take it down and leave its password as it is. /run.sh is the image's
+    # own entrypoint.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then
+          if [ ! -f /var/lib/grafana/grafana.db ]; then
+            echo "grafana: GF_ADMIN_PASSWORD is empty in docker/.env, refusing to create the admin account with the default password. Set it (a new install: bash scripts/init-secrets.sh), then: docker compose -f docker/compose.monitoring.yml up -d grafana" >&2
+            exit 1
+          fi
+          echo "grafana: WARNING: GF_ADMIN_PASSWORD is empty in docker/.env. If this Grafana was first started that way, its login is still admin/admin: change it with: docker exec grafana grafana cli admin reset-admin-password '<new password>'" >&2
+        fi
+        exec /run.sh
     depends_on:
       prometheus:
         condition: service_healthy

@@ -159,3 +159,74 @@ def test_a_signed_in_user_still_reaches_the_callback_routes_and_odd_paths(site):
                            ("/mcp/server/x/mcp", "dify-api"), ("/e/../console/api/x", "dify-api")]:
         status, body, _ = _get(site, path, SESSION)
         assert status == 200 and body["upstream"] == upstream, (path, status, body)
+
+
+# --- signed /files URLs (#404) ------------------------------------------------
+# dify-api puts timestamp, nonce and an HMAC `sign` in the file URLs it hands to
+# service-API clients. Only the routes whose Dify 1.20.0 handler checks that signature
+# may skip forward auth: the request below carries a bogus one, so whatever reaches
+# dify-api here is rejected there and nowhere else.
+
+FILE_ID = "0a1b2c3d-4e5f-6789-abcd-ef0123456789"
+SIGNED = "timestamp=1735120000&nonce=00ff&sign=Zm9v-_bar%3D"
+
+
+def _request(site, path, method="GET", headers=None):
+    site.api.seen.clear()
+    site.web.seen.clear()
+    site.plugin.seen.clear()
+    return site.request(HOST, path, headers, method=method)
+
+
+@pytest.mark.parametrize("path", [
+    f"/files/{FILE_ID}/file-preview?{SIGNED}",
+    f"/files/{FILE_ID}/file-preview?{SIGNED}&as_attachment=true",
+    f"/files/{FILE_ID.upper()}/image-preview?{SIGNED}",
+    f"/files/tools/{FILE_ID}.png?{SIGNED}",
+    f"/files/tools/{FILE_ID}.tar.gz?as_attachment=true&{SIGNED}",
+])
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_signed_file_urls_reach_dify_api_without_a_session(site, path, method):
+    status, _, _ = _request(site, path, method)
+    assert status == 200 and [r["path"] for r in site.api.seen] == [path], (method, path, status)
+
+
+@pytest.mark.parametrize("path", [
+    # no signature check in Dify 1.20.0: a made-up sign= must not open it
+    f"/files/workspaces/{FILE_ID}/webapp-logo?{SIGNED}",
+    # signed or token-checked, but not a download a service-API client needs
+    f"/files/upload/for-plugin?{SIGNED}&tenant_id=t&user_id=u",
+    f"/files/appdeploy/upload?{SIGNED}",
+    f"/files/appdeploy/{FILE_ID}/content?{SIGNED}&token=x",
+    f"/files/x?{SIGNED}", f"/files?{SIGNED}", f"/files/{FILE_ID}?{SIGNED}",
+    f"/files/{FILE_ID}/file-preview/x?{SIGNED}", f"/files/{FILE_ID}/preview?{SIGNED}",
+    f"/files/not-a-uuid/file-preview?{SIGNED}", f"/files/tools/{FILE_ID}?{SIGNED}",
+    f"/files/tools/{FILE_ID}.png/x?{SIGNED}",
+    # the path as sent has to be the plain one
+    f"/files/{FILE_ID}/file-preview/../../workspaces/{FILE_ID}/webapp-logo?{SIGNED}",
+    f"/files/tools/../workspaces/{FILE_ID}/webapp-logo?{SIGNED}",
+    f"/files/{FILE_ID}%2ffile-preview?{SIGNED}", f"//files/{FILE_ID}/file-preview?{SIGNED}",
+    f"/files//{FILE_ID}/file-preview?{SIGNED}", f"/Files/{FILE_ID}/file-preview?{SIGNED}",
+    f"/console/api/files/{FILE_ID}/file-preview?{SIGNED}", f"/console/api/setup?{SIGNED}",
+    # no signature parameter
+    f"/files/{FILE_ID}/file-preview", f"/files/tools/{FILE_ID}.png?timestamp=1&nonce=2",
+    f"/files/{FILE_ID}/image-preview?xsign=abc", f"/files/{FILE_ID}/image-preview?q=sign%3Dabc",
+])
+def test_a_made_up_signature_opens_nothing_else(site, path):
+    status, body, _ = _request(site, path)
+    assert status == 401, (path, status, body)
+    assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == []
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
+def test_signed_file_urls_are_read_only_without_a_session(site, method):
+    status, _, _ = _request(site, f"/files/{FILE_ID}/file-preview?{SIGNED}", method)
+    assert status == 401 and site.api.seen == []
+
+
+def test_signed_file_route_strips_client_supplied_authentik_headers(site):
+    status, _, _ = _request(site, f"/files/{FILE_ID}/file-preview?{SIGNED}",
+                            headers={"X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins",
+                                     "X-Authentik-Email": "root@example.com"})
+    assert status == 200
+    assert not any(h.startswith("x-authentik-") for h in site.api.seen[0]["headers"])

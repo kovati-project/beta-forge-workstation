@@ -273,6 +273,9 @@ webui.ai.local {
 # by external systems with neither a session nor a Bearer key; they skip forward auth on the
 # same plain-path condition and the secret in their URL is checked by Dify (see the block).
 #
+# Signed /files URLs (file downloads handed to service-API clients) skip forward auth too,
+# only on the routes where dify-api checks the signature (@dify_files).
+#
 # forward_auth is inside each handle, not above them: a site-level one runs before any
 # handle (directive order) and would gate the exempt route too.
 dify.ai.local {
@@ -317,6 +320,24 @@ dify.ai.local {
 
 	@dify_hooks expression `{http.request.orig_uri}.matches(r"^/(triggers|mcp)(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)*/?([?].*)?$")`
 	handle @dify_hooks {
+		request_header -X-Authentik-Username
+		request_header -X-Authentik-Groups
+		request_header -X-Authentik-Email
+		reverse_proxy dify-api:5001
+	}
+
+	# File URLs that dify-api signs itself (FILES_URL, `?timestamp=&nonce=&sign=`) and
+	# gives to service-API clients, which have no session. Only the GET routes whose
+	# Dify 1.20.0 handler verifies that HMAC (api/controllers/files/): an uploaded
+	# file's file-preview and image-preview, and /files/tools/. Not all of /files:
+	# /files/workspaces/<id>/webapp-logo checks nothing, so a made-up sign= must not
+	# open it. Re-check this list when DIFY_TAG is bumped.
+	@dify_files {
+		method GET HEAD
+		query sign=*
+		expression `{http.request.orig_uri}.matches(r"^/files/([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/(file|image)-preview|tools/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}([.][A-Za-z0-9_-]+)+)[?]")`
+	}
+	handle @dify_files {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
