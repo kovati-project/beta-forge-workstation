@@ -9,9 +9,11 @@ built and in what order, not that a live docker accepts them. All values are
 made up.
 """
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 from test_db_gate import (DOCKER, HEALTHY, STARTING, STOPPED, UNHEALTHY, _fake_sleep, _is_state,
                           _says, _state_checks, _ups)
@@ -111,6 +113,93 @@ def test_nothing_is_recreated_when_the_redis_recreate_fails(host):
     assert services["redis"]["status"] == "error"
     assert services["authentik"]["status"] == "held back"
     assert "authentik-redis, which it depends on, was not recreated" in services["authentik"]["detail"]
+
+
+# ── a Redis left with the old password ──────────────────────────────────────
+
+def _redis_has(api, password, container="authentik-redis"):
+    """`docker inspect` of the container's environment; ``password`` is a value or
+    a function returning it."""
+    def rule(argv):
+        if argv[:2] == ["docker", "inspect"] and "Config.Env" in argv[-2] and argv[-1] == container:
+            value = password() if callable(password) else password
+            return 0, [json.dumps(["PATH=/usr/bin", f"REDISCLI_AUTH={value}"])]
+    api.exec.rules.append(rule)
+
+
+def _command(service):
+    return f"docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps {service}"
+
+
+def test_the_hint_says_to_recreate_the_redis_first(host):
+    _running(host, *AUTHENTIK)
+    host.exec.on(lambda a: "up" in a and a[-1] == "redis", rc=1, lines=["no space"])
+    services = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))
+    for name in ("authentik", "authentik-worker"):
+        detail = services[name]["detail"]
+        assert "recreate authentik-redis first and only then " + name in detail
+        assert f"{_command('redis')} && {_command(name)}" in detail
+
+
+def test_a_failed_redis_recreate_is_still_seen_by_the_next_rotation(host, caplog):
+    _running(host, *AUTHENTIK)
+    _redis_has(host, "ak-redis-old")
+    host.exec.on(lambda a: "up" in a and a[-1] == "redis", rc=1, lines=["no space"])
+    _rotate(host, "AUTHENTIK_REDIS_PASSWORD")
+    host.exec.calls.clear()
+
+    body = _rotate(host, "AUTHENTIK_PG_PASSWORD")
+    assert body["status"] == "partial" and _ups(host.exec) == []
+    for name in ("authentik", "authentik-worker"):
+        s = _by_service(body)[name]
+        assert s["status"] == "held back"
+        assert "authentik-redis, which it depends on, still has another password" in s["detail"]
+        assert f"{_command('redis')} && {_command(name)}" in s["detail"]
+    new = host.secrets.read_env(host.env_file)["AUTHENTIK_REDIS_PASSWORD"]
+    for secret in ("ak-redis-old", new):
+        assert secret not in str(body) and secret not in caplog.text
+
+
+def test_a_redis_with_the_password_of_the_env_file_holds_nothing_back(host):
+    _running(host, *AUTHENTIK)
+    _redis_has(host, lambda: host.secrets.read_env(host.env_file)["AUTHENTIK_REDIS_PASSWORD"])
+    assert _rotate(host, "AUTHENTIK_REDIS_PASSWORD")["status"] == "rotated"
+    assert _rotate(host, "AUTHENTIK_PG_PASSWORD")["status"] == "rotated"
+
+
+def test_a_stale_and_stopped_redis_is_to_be_recreated_first(host):
+    _running(host, "authentik")
+    _says(host.exec, "authentik-redis", STOPPED)
+    _redis_has(host, "ak-redis-old")
+    s = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]
+    assert s["status"] == "held back"
+    assert f"{_command('redis')} && {_command('authentik')}" in s["detail"]
+
+
+def test_a_stale_redis_and_an_unhealthy_database_are_both_named(host):
+    _running(host, "authentik")
+    _says(host.exec, "authentik-postgres", UNHEALTHY)
+    _redis_has(host, "ak-redis-other")
+    detail = _by_service(_rotate(host, "AUTHENTIK_PG_PASSWORD"))["authentik"]["detail"]
+    assert "authentik-redis, which" in detail and "docker logs authentik-postgres" in detail
+
+
+@pytest.mark.parametrize("value", ["${OTHER}", '"fake\\apw"'])
+def test_a_redis_password_only_compose_resolves_is_not_compared(host, value):
+    host.env_file.write_text(f"AUTHENTIK_PG_PASSWORD=ak-pg-old\nAUTHENTIK_REDIS_PASSWORD={value}\n")
+    _running(host, "authentik")
+    _redis_has(host, "fake-resolved")
+    assert _rotate(host, "AUTHENTIK_PG_PASSWORD")["status"] == "rotated"
+
+
+def test_every_waited_for_redis_has_its_password_compared(api):
+    from api import db_gate
+    assert set(api.secrets.REDIS_PASSWORD_KEYS) == {
+        db_gate.container_of(DOCKER, f, s) for f, s in db_gate.WAIT_ONLY}
+    for f, s in db_gate.WAIT_ONLY:
+        key = api.secrets.REDIS_PASSWORD_KEYS[db_gate.container_of(DOCKER, f, s)]
+        env = yaml.safe_load((DOCKER / f).read_text())["services"][s]["environment"]
+        assert any(e.startswith(f"REDISCLI_AUTH=${{{key}") for e in env)
 
 
 def test_a_stopped_consumer_is_not_recreated_and_waits_for_nothing(host):

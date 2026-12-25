@@ -25,9 +25,9 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
-from .envfile import (EnvFileError, check_env_values, compose_environment, every_assignment,
-                      multiline_values, read_env, read_text, reference_line, restore,
-                      set_env_values)
+from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
+                      every_assignment, multiline_values, read_env, read_text, reference_line,
+                      restore, set_env_values)
 from .filecache import FileCache
 
 logger = logging.getLogger(__name__)
@@ -57,6 +57,10 @@ ROTATION_ENV_UNSAFE = ("docker/.env cannot be rewritten safely, so nothing was c
 ROTATION_ENV_REFERENCE = ("The current value in docker/.env refers to a variable ($NAME or ${...}), so it "
                           "could not be put back if the rotation failed; nothing was changed. The "
                           "loadout-manager log names the line: write the value itself there")
+ROTATION_ENV_ESCAPE = ("The current value in docker/.env is in double quotes with a backslash escape "
+                       "compose reads differently from this API, so it could not be put back if the "
+                       "rotation failed; nothing was changed. The loadout-manager log names the "
+                       "line: write the value in single quotes or without the escape there")
 ROTATION_NOT_ROLLED_BACK = ("Secret rotation failed and could NOT be fully rolled back: a database "
                             "password or docker/.env may no longer match. Check the loadout-manager "
                             "log and docs/runbooks/rotate-postgres-passwords.md (Rollback) before "
@@ -346,23 +350,81 @@ def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
 HELD_BACK = "held back"
 
 
+# The docker/.env key behind each Redis of db_gate.WAIT_ONLY. Both containers get
+# it as REDISCLI_AUTH (compose.auth.yml, compose.agentic.yml).
+REDIS_PASSWORD_KEYS = {"authentik-redis": "AUTHENTIK_REDIS_PASSWORD",
+                       "dify-redis": "DIFY_REDIS_PASSWORD"}
+
+
+async def _has_old_password(container: str) -> bool:
+    """True when the Redis ``container`` was created with another password than
+    docker/.env has now, say after a recreate that failed in an earlier operation.
+    False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
+    or a value in docker/.env that only compose can resolve). The output of the
+    inspect holds the password: it is never logged."""
+    key = REDIS_PASSWORD_KEYS.get(container)
+    if key is None:
+        return False
+    try:
+        want = read_env(ENV_FILE).get(key)
+        if not want or reference_line(ENV_FILE, key) or escape_line(ENV_FILE, key):
+            return False
+    except (OSError, UnicodeError):
+        return False
+    rc, out = await _run(["docker", "inspect", "--format", "{{json .Config.Env}}", container])
+    if rc != 0:
+        return False
+    try:
+        env = dict(item.partition("=")[::2] for item in json.loads(out))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return "REDISCLI_AUTH" in env and env["REDISCLI_AUTH"] != want
+
+
 async def _why_held(compose_file: str, service: str, unhealthy: Set[str],
-                    not_recreated: Set[str]) -> Optional[str]:
-    """Why ``service`` must not be recreated now, or None. Waits for the databases
-    and Redis it depends on (db_gate); one that does not get healthy goes into
-    ``unhealthy`` and is not waited for again by the same operation."""
+                    not_recreated: Set[str]) -> Tuple[Optional[str], List[str]]:
+    """(why ``service`` must not be recreated now, or None; the Redis containers
+    that have to be recreated before it). Waits for the databases and Redis it
+    depends on (db_gate); one that does not get healthy goes into ``unhealthy``
+    and is not waited for again by the same operation."""
     from . import db_gate  # db_gate imports this module
 
     containers = db_gate.dependencies(COMPOSE_DIR, compose_file, service)
-    # A healthy Redis that was not recreated still has the old password.
-    stale = [c for c in containers if c in not_recreated]
-    if stale:
-        return f"because {' and '.join(stale)}, which it depends on, was not recreated"
-    check = [c for c in containers if c not in unhealthy]
+    reasons, stale = [], []
+    for c in containers:
+        # A healthy Redis that was not recreated still has the old password.
+        if c in not_recreated:
+            reasons.append(f"because {c}, which it depends on, was not recreated")
+        elif await _has_old_password(c):
+            reasons.append(f"because {c}, which it depends on, still has another password "
+                           f"than docker/.env")
+        else:
+            continue
+        stale.append(c)
+    check = [c for c in containers if c not in unhealthy and c not in stale]
     healthy = await asyncio.gather(*(db_gate.wait_healthy(c, logger.info) for c in check))
     unhealthy.update(c for c, ok in zip(check, healthy) if not ok)
-    blocked = [c for c in containers if c in unhealthy]
-    return db_gate.why_held(blocked) if blocked else None
+    blocked = [c for c in containers if c in unhealthy and c not in stale]
+    if blocked:
+        reasons.append(db_gate.why_held(blocked))
+    return (", and ".join(reasons) or None), stale
+
+
+def _how_to_recreate(compose_file: str, service: str, first: List[str]) -> str:
+    """What the operator does about a held back ``service``; ``first`` are the Redis
+    containers that must be recreated before it (else it would get a password
+    its Redis does not have)."""
+    from . import db_gate, stack  # both import this module
+
+    before = [s for f, s in sorted(db_gate.WAIT_ONLY)
+              if f == compose_file and db_gate.container_of(COMPOSE_DIR, f, s) in first]
+    if not before:
+        return (f"recreate it (Operations > Restart, or on the host: "
+                f"{stack.recreate_command(compose_file, service)})")
+    order = [*before, service]
+    commands = " && ".join(stack.recreate_command(compose_file, s) for s in order)
+    return (f"recreate {' and '.join(first)} first and only then {service} (Operations > "
+            f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
 
 
 async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
@@ -397,15 +459,13 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
                 "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
         return {"service": service, "status": "not running"}
-    why = await _why_held(compose_file, service, set() if unhealthy is None else unhealthy,
-                          not_recreated or set())
+    why, first = await _why_held(compose_file, service,
+                                 set() if unhealthy is None else unhealthy, not_recreated or set())
     if why:
-        from . import stack  # stack imports this module
         logger.warning("%s not recreated, %s", service, why)
         return {"service": service, "status": HELD_BACK,
                 "detail": f"not recreated, {why}. It still runs with the old value; once that is "
-                          f"fixed, recreate it (Operations > Restart, or on the host: "
-                          f"{stack.recreate_command(compose_file, service)})"}
+                          f"fixed, {_how_to_recreate(compose_file, service, first)}"}
     rc, out = await _run(_compose(compose_file, profile)
                          + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())
@@ -452,6 +512,12 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
                             f"($NAME or ${{...}}). Write the value itself there (`$$` for a "
                             f"literal `$`), then rotate again",
                             public=ROTATION_ENV_REFERENCE, status=409)
+    # read_env() keeps `\a` and the like as written, compose does not: same problem.
+    if spec["db_roles"] and (line := escape_line(ENV_FILE, key)):
+        raise RotationError(f"docker/.env line {line}: the double-quoted value of {key} has a "
+                            f"backslash escape (\\a, \\b, \\f, \\v or \\0) that only compose "
+                            f"resolves. Write the value without it (or in single quotes), then "
+                            f"rotate again", public=ROTATION_ENV_ESCAPE, status=409)
     old = env.get(key) or None
     new = secrets.token_urlsafe(32)
     roles, skipped = [], []

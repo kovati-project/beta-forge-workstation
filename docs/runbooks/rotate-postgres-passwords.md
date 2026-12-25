@@ -20,11 +20,14 @@ reported as `not_deployed`; a stopped one blocks the rotation until it is starte
 A running consumer whose database or Redis does not get healthy within
 `DB_WAIT_TIMEOUT` seconds is not recreated: the response lists it as `held back` with
 the reason and the command to run once that is fixed. Until then it runs with the old
-value. Consumers that are not running (e.g. an exited `langfuse`) are not started:
+value. A consumer of a Redis that could not be recreated, or that still has another
+password than `docker/.env` (also from an earlier rotation), is held back too: recreate
+the Redis first, then the consumer, as the response says. Consumers that are not running (e.g. an exited `langfuse`) are not started:
 recreate them yourself afterwards with `up -d` (`docker start` and the Tools switch
 keep the old value). Rotation is refused, with nothing changed, if `docker/.env` has a
 line compose cannot read, or if the current database password there refers to a
-variable (`$NAME`, `${...}`): write the value itself first. It does **not** take the backups in step 3 or re-render `init.sql`
+variable (`$NAME`, `${...}`) or is double-quoted with `\a`, `\b`, `\f`, `\v` or `\0`:
+write the value itself first. It does **not** take the backups in step 3 or re-render `init.sql`
 (step 6); do both yourself. The steps below remain the manual path and the reference
 for what the API does.
 
