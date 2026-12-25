@@ -72,9 +72,10 @@ class Upstream:
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if self.command != "HEAD":
+                    self.wfile.write(body)
 
-            do_POST = do_GET
+            do_HEAD = do_POST = do_GET
 
         self.port = free_port()
         self.server = ThreadingHTTPServer(("127.0.0.1", self.port), H)
@@ -120,7 +121,9 @@ class CaddySite:
         cfg = re.sub(r"\n\tlog \{.*?\n\t\}\n", "\n", cfg, flags=re.S)          # access log file
         cfg = re.sub(r"^\ttls internal\n", "", cfg, flags=re.M)
         for host in self.hostnames:
-            cfg = re.sub(rf"^{re.escape(host)} \{{", f"http://{host}:{self.port} {{", cfg, flags=re.M)
+            # "ai.local, localhost" runs as its first name only
+            first = host.split(",")[0].strip()
+            cfg = re.sub(rf"^{re.escape(host)} \{{", f"http://{first}:{self.port} {{", cfg, flags=re.M)
         cfg = cfg.replace("authentik:9000", f"127.0.0.1:{self.authentik.port}")
         for name, up in self.upstreams.items():
             cfg = re.sub(rf"\b{re.escape(name)}:\d+\b", f"127.0.0.1:{up.port}", cfg)

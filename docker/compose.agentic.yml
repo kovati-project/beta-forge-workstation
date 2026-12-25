@@ -15,8 +15,10 @@ services:
     # The image runs as `node` (1000), so it needs no capabilities (#68).
     cap_drop:
       - ALL
+    # Loopback only (#474): the LAN goes through Caddy (https://ai.local/n8n/, Authentik).
+    # Host scripts use localhost:5678; containers use http://n8n:5678.
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     volumes:
       - /data/n8n:/home/node/.n8n
       - /data/n8n-files:/files
@@ -34,11 +36,13 @@ services:
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
       # Served behind Caddy at https://ai.local/n8n/ (prefix stripped by Caddy; n8n
-      # writes it into the page it serves). Direct :5678 keeps working.
+      # writes it into the page it serves).
       - N8N_PATH=/n8n/
       - N8N_EDITOR_BASE_URL=https://ai.local/n8n/
-      # Browser-facing URLs use WORKSTATION_HOST from docker/.env (#51)
-      - WEBHOOK_URL=http://${WORKSTATION_HOST:-10.10.10.2}:5678/
+      # The webhook URLs n8n shows. They go through Caddy, so they sit behind Authentik
+      # forward auth: a signed-in browser can call them, an outside system cannot
+      # (docs/runbooks/caddy-subpaths.md). Containers call http://n8n:5678/webhook/...
+      - WEBHOOK_URL=https://ai.local/n8n/
       - DB_TYPE=sqlite
       # Code node runs in a task runner (a child process in this container), not in
       # the n8n main process. n8n deprecated running without runners and turns them
@@ -48,10 +52,15 @@ services:
       # advisories). Set false only if a workflow really uses a bare repository.
       - N8N_GIT_NODE_DISABLE_BARE_REPOS=true
       # n8n's own AI features (assistant / AI builder). This does not point n8n at
-      # vLLM: workflows reach vLLM through an "OpenAI" credential whose Base URL is
-      # http://vllm-4gpu:8000/v1 (container name on the ai-workstation network) and
-      # whose API key is any non-empty string, used by the OpenAI Chat Model node.
+      # vLLM: workflows reach the LLM through an "OpenAI" credential whose Base URL is
+      # the stable address below (#290) and whose API key is LLM_PROXY_API_KEY, or any
+      # non-empty string while that is unset. Model `kovati-chat` is always the active
+      # loadout's chat model, so a loadout switch needs no change in n8n.
       - N8N_AI_ENABLED=true
+      # The stable LLM address (loadout-manager :8801, api/llm_proxy.py) for workflows
+      # and for whoever sets up the credential ({{ $env.KOVATI_LLM_BASE_URL }}).
+      - KOVATI_LLM_BASE_URL=http://loadout-manager:8801/v1
+      - KOVATI_LLM_MODEL=kovati-chat
 
   # ── Dify: LLM app development platform ────────────────────────────────────
   # One-shot: the dify-api image and the plugin daemon run as a non-root user (uid
@@ -182,6 +191,11 @@ services:
       # start_period do not count, so it cannot be marked unhealthy while migrating.
       start_period: 300s
 
+  # No healthcheck on dify-worker and dify-beat (#290). Dify's compose ships one for
+  # both, `celery inspect ping`, but disabled: it starts a Python process that imports
+  # the app on every run, and for beat it asks the workers, so it says nothing about
+  # beat itself. healthcheck.sh checks that both containers run.
+
   # Celery worker: every async queue (workflow runs, mail, plugin tasks, and dataset
   # indexing, which also needs a vector store and an embedding plugin, see VECTOR_STORE).
   # Same image and settings as dify-api, MODE=worker, no port, no migrations.
@@ -273,6 +287,10 @@ services:
     depends_on:
       dify-api:
         condition: service_healthy
+      # also direct, as dify-worker: update.sh does not follow a dependency through
+      # a dify-api that stays stopped
+      dify-db:
+        condition: service_healthy
       dify-redis:
         condition: service_healthy
 
@@ -327,6 +345,8 @@ services:
       - PLUGIN_STORAGE_TYPE=local
       - PLUGIN_STORAGE_LOCAL_ROOT=/app/storage
       - FORCE_VERIFYING_SIGNATURE=true
+      # Default true: the healthcheck below would write a request line every 30 s.
+      - HEALTH_API_LOG_ENABLED=false
     networks:
       - default
       - dify-backend
@@ -339,6 +359,15 @@ services:
         condition: service_healthy
     volumes:
       - dify-plugin-storage:/app/storage
+    healthcheck:
+      # The daemon's own probe route (no key; 0.6.15). Dify's compose has
+      # none; the image installs curl.
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5002/health/check"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      # `commandline migrate` runs before the server listens
+      start_period: 300s
 
   # One-shot: create the dify_plugin database if it is missing. dify-db's init only
   # creates `dify`, and an existing dify-db volume never re-runs it.
@@ -404,7 +433,15 @@ services:
       - dify-internal
     depends_on:
       dify-ssrf-proxy:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      # As in Dify's compose. --noproxy: this container's proxy is the SSRF proxy,
+      # which refuses loopback targets.
+      test: ["CMD", "curl", "-f", "--noproxy", "*", "http://127.0.0.1:8194/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
   # Dify's SSRF proxy (#305), as in Dify's own compose (ssrf_proxy, ubuntu/squid).
   # Forwards to public internet addresses only; configs/dify/ssrf-proxy/squid.conf
@@ -449,8 +486,19 @@ services:
     # The image runs as `dify` (1001), so it needs no capabilities (#68).
     cap_drop:
       - ALL
+    # Healthy, as dify-worker and dify-beat wait (#290). On the first start that is
+    # as long as dify-api's migrations take.
     depends_on:
-      - dify-api
+      dify-api:
+        condition: service_healthy
+    healthcheck:
+      # Listening only (Dify's compose has no probe). The image is Alpine: no curl,
+      # busybox nc; the server binds 0.0.0.0 (HOSTNAME in the image).
+      test: ["CMD", "nc", "-z", "127.0.0.1", "3000"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
     # Loopback only (#369), as dify-api (#329): on all interfaces it bypassed Caddy's
     # Authentik gate. Caddy reaches it by container name (dify-web:3000); the LAN goes
     # through https://dify.ai.local, the host keeps localhost:3010 (scripts/healthcheck.sh).
@@ -649,12 +697,12 @@ services:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
     # tag suffix means a host that still has an older image builds the new
     # one on `up` instead of silently running it: -auth for #138, -auth2 for
-    # per-server tokens (#215), -egress for the egress guard (#272), -locked
-    # for the hash-locked venvs (#376).
+    # per-server tokens (#215), -egress/-egress2/-egress3 for the egress guard (#272),
+    # -locked for the hash-locked venvs (#376).
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress-locked
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress3-locked
     container_name: mcp-fetch
     restart: unless-stopped
     # Not published (#138): fetch makes requests from inside the Docker
@@ -687,10 +735,11 @@ services:
     # 127.0.0.1:3102 inside this container, so Playwright is not reachable on
     # the Docker network at all (#164). It also refuses to start without the token.
     # The same entry point runs the egress filter (#272) on 127.0.0.1:3104 and
-    # appends --proxy-server/--proxy-bypass after these options, so Chromium
-    # only reaches public addresses; the -egress tag makes an older image rebuild.
+    # appends --proxy-server/--proxy-bypass/--config after these options, so
+    # Chromium only reaches public addresses, WebRTC included (do not add --config
+    # here: it refuses to start); the -egress2 tag makes an older image rebuild.
     build: ./mcp/browser
-    image: kovati/mcp-browser:v0.0.83-auth2-egress
+    image: kovati/mcp-browser:v0.0.83-auth2-egress2
     container_name: mcp-browser
     restart: unless-stopped
     # Not published (#164): it makes requests from inside the Docker network,

@@ -5,7 +5,7 @@ Two directions:
 * Pull — ``GET /api/alerts`` asks Alertmanager for the currently firing alerts
   (the Monitor page banner and the nav badge poll this).
 * Push — ``POST /api/alerts/webhook`` is the Alertmanager ``webhook_configs``
-  target (configs/prometheus/alertmanager.yml). Every notification, firing or
+  target (configs/alertmanager/alertmanager.yml). Every notification, firing or
   resolved, is recorded in the alert-history store behind
   ``GET /api/alerts/history``, and state changes go to the activity feed.
 
@@ -44,7 +44,7 @@ ALERT_HISTORY_PATH = Path(os.getenv(
 HISTORY_DAYS = 7
 HISTORY_MAX = 500
 # Alertmanager re-sends a firing alert every repeat_interval (4h at most in
-# configs/prometheus/alertmanager.yml) and sends "resolved" once. A firing
+# configs/alertmanager/alertmanager.yml) and sends "resolved" once. A firing
 # record not refreshed for longer than this is presumed over (the resolve was
 # missed, e.g. while loadout-manager was down) and is left out of the
 # Alertmanager-down fallback of GET /alerts (#289).
@@ -195,7 +195,10 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
     # Activity feed: state changes only, not Alertmanager's periodic repeats.
     if rec["status"] != previous:
         if rec["status"] == "firing":
-            log_event("alert", f"{name} firing ({rec['severity']}): {rec['description']}")
+            # Name and severity only: /api/activity needs no credentials (the
+            # dashboard polls it) and alert text can name hosts and addresses.
+            # The text is in /api/alerts/history (#409).
+            log_event("alert", f"{name} firing ({rec['severity']})")
         else:
             log_event("alert", f"{name} resolved after {rec['duration']}s")
 

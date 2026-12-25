@@ -119,6 +119,19 @@ check "a stage name is not treated as an untagged image" [ "$RC" -eq 0 ]
 run_df 'FROM debian:bookworm-slim'
 check "a codename Dockerfile base fails (#376)" bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    debian:bookworm-slim (codename" <<<"$2"' _ "$RC" "$OUT"
 
+echo "the loadout-manager Dockerfile, outside the compose directory (#291)"
+d="$WORK/lm"
+mkdir -p "$d/docker" "$d/loadout-manager/.venv/pkg"
+printf 'services:\n  s1:\n    image: unsloth/unsloth:v0.1.924-beta\n' > "$d/docker/compose.t.yml"
+printf 'FROM python:latest\n' > "$d/loadout-manager/Dockerfile"
+printf 'FROM vendored:latest\n' > "$d/loadout-manager/.venv/pkg/Dockerfile"
+RC=0
+OUT=$(COMPOSE_DIR="$d/docker" bash "$SCRIPT" --tags-only 2>&1) || RC=$?
+check "its floating base image fails" bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    python:latest (mutable" <<<"$2"' _ "$RC" "$OUT"
+check "Dockerfiles deeper in loadout-manager are not read" clean vendored:latest
+check "the workflow runs when that Dockerfile changes" \
+    [ "$(grep -c '"loadout-manager/Dockerfile\*"' "$REAL_ROOT/.github/workflows/compose-images.yml")" -eq 2 ]
+
 echo "registry lookup of digest-pinned images (stub docker)"
 # The stub knows one digest. Like a registry after the tag was republished,
 # name:tag@digest fails verification (the tag now points elsewhere), while
@@ -129,14 +142,23 @@ mkdir -p "$WORK/stubbin"
 cat > "$WORK/stubbin/docker" <<STUB
 #!/usr/bin/env bash
 [ "\$1 \$2" = "manifest inspect" ] || exit 0
+verbose=0; [ "\$3" = -v ] && { verbose=1; shift; }
+amd='{"platform": {"architecture": "amd64", "os": "linux"}}'
+arm='{"platform": {"architecture": "arm64", "os": "linux", "variant": "v8"}}'
+none='{"platform": {"architecture": "unknown", "os": "unknown"}}'
 name=\${3%@*}
 case "\$3" in
     *@sha256:*) [[ "\${name##*/}" == *:* ]] && { echo "manifest verification failed for digest \${3#*@}" >&2; exit 1; } ;;
 esac
 case "\$3" in
-    *@$GOOD)      echo '{}'; exit 0 ;;
+    *@$GOOD)      echo "{\"manifests\": [\$amd, \$none, \$arm]}"; exit 0 ;;
     *@sha256:*)   echo "manifest unknown" >&2; exit 1 ;;
-    *)            echo '{}'; exit 0 ;;
+    arm/index:*)  echo "{\"manifests\": [\$arm, \$none]}"; exit 0 ;;
+    # a single image: the platform is only in the -v output
+    arm/single:*) if [ \$verbose = 1 ]; then echo "{\"Descriptor\": \$arm}"; else echo '{"config": {}}'; fi; exit 0 ;;
+    amd/single:*) if [ \$verbose = 1 ]; then echo "{\"Descriptor\": \$amd}"; else echo '{"config": {}}'; fi; exit 0 ;;
+    no/platform:*) echo '{}'; exit 0 ;;
+    *)            echo "{\"manifests\": [\$amd]}"; exit 0 ;;
 esac
 STUB
 chmod +x "$WORK/stubbin/docker"
@@ -154,6 +176,15 @@ check "a registry with a port keeps it in the lookup" grep -q "^ok      localhos
 run_registry "ubuntu/squid:7.2-26.04@$BAD"
 check "a digest the registry does not have fails (exit 1)" \
     bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    ubuntu/squid:7.2-26.04@$2: manifest unknown" <<<"$3"' _ "$RC" "$BAD" "$OUT"
+
+echo "architecture (the host is x86_64)"
+run_registry amd/single:1.0 no/platform:1.0
+check "an amd64 image passes, single-arch too (exit 0)" bash -c '[ "$1" -eq 0 ] && grep -q "^ok      amd/single:1.0" <<<"$2"' _ "$RC" "$OUT"
+check "no readable platform is reported, not failed" grep -q "^unknown no/platform:1.0" <<<"$OUT"
+run_registry arm/index:1.0 arm/single:1.0
+check "arm64-only images fail (exit 1)" [ "$RC" -eq 1 ]
+check "an index without amd64 is flagged" flagged arm/index:1.0
+check "a single arm64 image is flagged" flagged arm/single:1.0
 
 echo "the repository's own compose files"
 RC=0

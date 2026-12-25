@@ -26,14 +26,21 @@ COMPOSE="docker compose"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="$(dirname "$SCRIPT_DIR")/docker"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
-export REPO_ROOT
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/env-file.sh"           # env_file_value: docker/.env values
+export REPO_ROOT   # after env-file.sh, which notes whether the caller passed it
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # active loadout (#123)
 source "$REPO_ROOT/scripts/lib/n8n-key.sh"            # n8n key cleanup (#134)
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
+source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
+source "$REPO_ROOT/scripts/lib/boot-services.sh"       # caddy_disabled; update.sh mirrors this script
+source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#385)
+
+unknown_disabled=$(unknown_disabled_services)
+[ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -91,15 +98,23 @@ fi
 # /data/n8n/config. A leftover line in docker/.env is dropped, but only when
 # that file holds a key, and the file itself is never deleted (#134): it is the
 # only copy of the key the stored credentials were encrypted with.
-n8n_retire_env_key "$REPO_ROOT/docker/.env"
+# Status 1: docker/.env is incomplete (also after a failed step above), start nothing
+# from it. 2: only the line could not be removed (said above), go on.
+n8n_rc=0
+n8n_retire_env_key "$REPO_ROOT/docker/.env" || n8n_rc=$?
+(( n8n_rc != 1 )) || exit 1
 
 # ── Pre-flight: ghcr.io login for auth-gated images (e.g. kohya-ss) ─────────
-if grep -q "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" 2>/dev/null; then
-    GHCR_TOKEN=$(grep "^GHCR_TOKEN=" "$REPO_ROOT/docker/.env" | cut -d= -f2-)
-    GHCR_USER=$(grep "^GHCR_USER=" "$REPO_ROOT/docker/.env" | cut -d= -f2-)
+# Only the optional kohya image needs it. A failed login (expired PAT, ghcr down,
+# DNS not up yet at boot) is a warning, never a reason to start nothing (#405).
+if [[ -n "$(env_file_value "$REPO_ROOT/docker/.env" GHCR_TOKEN)" ]]; then
+    GHCR_TOKEN=$(env_file_value "$REPO_ROOT/docker/.env" GHCR_TOKEN)
+    GHCR_USER=$(env_file_value "$REPO_ROOT/docker/.env" GHCR_USER)
     if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USER" ]]; then
         log_step "Logging into ghcr.io as $GHCR_USER..."
-        echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+        if ! echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin; then
+            log_error "ghcr.io login failed (continuing): pulling the kohya image may fail until GHCR_TOKEN in docker/.env is renewed"
+        fi
     fi
 fi
 
@@ -149,11 +164,13 @@ start_service() {
 }
 
 # 1. Storage layer (everything depends on this)
-# A plain `up -d` (#279): compose recreates a container only when its config or
-# image changed, so a start no longer restarts langfuse every time. No --no-deps:
-# minio and qdrant wait for their init-permissions containers (#68).
+# compose recreates a container only when its config or image changed (#279), so a
+# start does not restart langfuse every time. Databases are never recreated.
 log_step "Starting Storage stack (MinIO, Qdrant, PostgreSQL, Langfuse)..."
-$COMPOSE -f "$BASE/compose.storage.yml" up -d || exit 1
+up_keeping_databases compose.storage.yml || exit 1
+# With an unhealthy database, what depends on it was not started. The other stacks
+# still are, and the run ends non-zero.
+STORAGE_DB_DOWN="$UNHEALTHY_DBS"
 sleep 5
 
 # 2. Monitoring (start early to catch startup metrics)
@@ -161,7 +178,13 @@ start_service "Monitoring stack (Prometheus, Grafana, DCGM)" "compose.monitoring
 sleep 3
 
 # 3. Authentication (before user-facing services)
-start_service "Authentication (Authentik)" "compose.auth.yml" || exit 1
+log_step "Starting Authentication (Authentik)..."
+up_keeping_databases compose.auth.yml || { log_error "Failed to start Authentication (Authentik)"; exit 1; }
+# Authentik was not started then, so there is nothing to wait for below.
+if [ -n "$UNHEALTHY_DBS" ]; then
+    log_error "Stopping the startup: Authentik needs $UNHEALTHY_DBS, which is not healthy"
+    exit 1
+fi
 
 # Wait for Authentik to be healthy (replaces a blind sleep; cold start can take ~60s).
 # Uses the container healthcheck from compose.auth.yml when present, otherwise
@@ -226,8 +249,7 @@ done
 # manager, just started), so it starts here. Only once phase 13 has deployed the
 # Caddyfile, unless CADDY_ENABLED=false; a failure here is reported, not fatal.
 CADDYFILE="${CADDYFILE:-/data/caddy/Caddyfile}"
-CADDY_ENABLED_SETTING="$(sed -n 's/^CADDY_ENABLED=//p' "$BASE/.env" 2>/dev/null | tail -n 1 | tr -d '\r"'"'"' ' | tr '[:upper:]' '[:lower:]')"
-if [ "$CADDY_ENABLED_SETTING" = "false" ]; then
+if caddy_disabled; then
     log_step "Caddy is disabled (CADDY_ENABLED=false); not starting it."
 elif [ ! -f "$BASE/compose.caddy.yml" ]; then
     log_step "No compose.caddy.yml; not starting Caddy."
@@ -245,8 +267,30 @@ fi
 # The POSTs below (/activate, /api/services/whisper-stt/start) need the API key
 # when LOADOUT_REQUIRE_AUTH is on: take it from docker/.env unless exported (#394).
 loadout_load_api_key
+# how long to wait for a resumed loadout's switch (below): environment, else docker/.env
+# The whole value is taken (quotes and a trailing comment aside): "2m" is not 2.
+LOADOUT_SWITCH_WAIT="${LOADOUT_SWITCH_WAIT:-$(env_file_value "$BASE/.env" LOADOUT_SWITCH_WAIT)}"
 GPU_NOTE=""
-if ! loadout_read_state; then
+STATE_READ=1
+loadout_read_state || STATE_READ=0
+# A loadout that update-system.sh stopped for a driver update (#406). Used only when
+# nothing was chosen or stopped since. The record stays until the switch has
+# succeeded: a refused or failed one is reported and tried once more by the next
+# start (one attempt per start), until a loadout is activated or stopped.
+RESUME_PROFILE=""
+[ "$STATE_READ" = 1 ] && RESUME_PROFILE=$(loadout_resume_profile)
+if [ -n "$RESUME_PROFILE" ]; then
+    if loadout_resume_superseded; then
+        log_step "Not resuming '$RESUME_PROFILE' (stopped for a driver update): a loadout was chosen since."
+        rm -f "$(loadout_resume_file)"
+        RESUME_PROFILE=""
+    else
+        log_step "Resuming '$RESUME_PROFILE', stopped for a driver update."
+        LOADOUT_ACTIVE_PROFILE="$RESUME_PROFILE"
+        LOADOUT_RUNNING_SERVICES=""
+    fi
+fi
+if [ "$STATE_READ" = 0 ]; then
     GPU_NOTE="loadout state unreadable (no /status, no $LOADOUT_STATE_FILE)"
     log_step "No GPU loadout restored: $GPU_NOTE. Nothing started on the GPUs."
 elif [ "$LOADOUT_SWITCHING" = "true" ]; then
@@ -262,7 +306,10 @@ elif [ "$LOADOUT_ACTIVE_PROFILE" = "idle" ]; then
 else
     up_svcs="" down_svcs=""
     for svc in $LOADOUT_RUNNING_SERVICES; do
-        if container_running "$svc"; then up_svcs="$up_svcs $svc"; else down_svcs="$down_svcs $svc"; fi
+        if container_running "$svc"; then up_svcs="$up_svcs $svc"
+        # opted out since the loadout started (DISABLED_SERVICES): stays down
+        elif service_disabled "$svc"; then log_step "  $svc is in DISABLED_SERVICES; not starting it."
+        else down_svcs="$down_svcs $svc"; fi
     done
     if [ -z "$up_svcs" ]; then
         # Nothing of the loadout is up (the normal case at boot): have the
@@ -270,7 +317,13 @@ else
         log_step "Activating persisted loadout '$LOADOUT_ACTIVE_PROFILE' (source: $LOADOUT_SOURCE)..."
         if loadout_activate "$LOADOUT_ACTIVE_PROFILE"; then
             GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' activating (models keep loading in the background)"
-            sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+            if [ -z "$RESUME_PROFILE" ]; then
+                sleep 8  # vLLM keeps loading in the background; clients retry until it is up
+            else
+                # /activate only accepts the switch. Its outcome is waited for
+                # after the other stacks are up, before the record is dropped.
+                RESUME_ACCEPTED="$RESUME_PROFILE"
+            fi
         else
             log_error "Failed to activate '$LOADOUT_ACTIVE_PROFILE'; GPUs left idle"
             GPU_NOTE="activating '$LOADOUT_ACTIVE_PROFILE' FAILED"
@@ -325,7 +378,9 @@ fi
 
 # 7. Training support services that do not use a GPU. Kohya, JupyterLab and the
 # trainers sit behind compose profiles and run only inside a training loadout.
-if [ -f "$BASE/compose.training.yml" ]; then
+if service_disabled label-studio; then
+    log_step "Label Studio is in DISABLED_SERVICES; not starting it."
+elif [ -f "$BASE/compose.training.yml" ]; then
     log_step "Starting Label Studio (CPU)..."
     $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio || log_error "Label Studio failed to start (optional)"
     sleep 3
@@ -339,15 +394,28 @@ log_step "Starting agentic services (n8n, MCP servers)..."
 # A failure here is reported and makes the final exit non-zero (#188), but the
 # remaining stacks are still started: n8n and the MCP servers are not a
 # prerequisite of the web UI, codegen or voice.
-if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d n8n mcp-filesystem mcp-fetch mcp-browser; then
+agentic_services="n8n"
+for svc in mcp-filesystem mcp-fetch mcp-browser; do
+    if service_disabled "$svc"; then
+        log_step "  $svc is in DISABLED_SERVICES; not starting it."
+    else
+        agentic_services="$agentic_services $svc"
+    fi
+done
+# shellcheck disable=SC2086  # one word per service
+if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d $agentic_services; then
     log_error "Agentic services (n8n, MCP servers) failed to start; continuing with the other stacks"
     log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
     AGENTIC_FAILED=1
     START_FAILED=1
 fi
-log_step "Starting code generation services (OpenHands)..."
-$COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
-sleep 3
+if service_disabled openhands; then
+    log_step "OpenHands is in DISABLED_SERVICES; not starting it."
+else
+    log_step "Starting code generation services (OpenHands)..."
+    $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
+    sleep 3
+fi
 
 # 10. Start voice services
 # Piper is CPU, so it is always on. Whisper (speech-to-text) uses GPU memory, so
@@ -366,25 +434,38 @@ if [ -f "$BASE/compose.voice.yml" ]; then
     sleep 2
 fi
 
+# The resumed loadout's switch (#406): the record is dropped only once it succeeded.
+if [ -n "${RESUME_ACCEPTED:-}" ]; then
+    log_step "Waiting for the switch to '$RESUME_ACCEPTED'..."
+    switch_rc=0
+    loadout_wait_switched "$RESUME_ACCEPTED" || switch_rc=$?
+    case "$switch_rc" in
+        0) rm -f "$(loadout_resume_file)" ;;
+        1) log_error "Resuming '$RESUME_ACCEPTED' FAILED; GPUs not restored. The next start tries once more unless you activate or stop a loadout first."
+           log_error "  Retry now: curl -X POST $LOADOUT_API/activate/$RESUME_ACCEPTED"
+           GPU_NOTE="activating '$RESUME_ACCEPTED' FAILED"
+           START_FAILED=1 ;;
+        *) log_step "The switch to '$RESUME_ACCEPTED' has not finished; check $LOADOUT_API/status. The record is kept."
+           GPU_NOTE="loadout '$RESUME_ACCEPTED' still switching" ;;
+    esac
+fi
+
 echo ""
 log_step "=== Startup Complete ==="
 echo ""
 echo "Service URLs:"
 echo "  Open WebUI:     http://${WORKSTATION_HOST}:3000"
 echo "  Grafana:        http://${WORKSTATION_HOST}:3001"
-echo "  n8n:            http://${WORKSTATION_HOST}:5678"
+echo "  n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
 echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"
 echo ""
 log_step "Running health check..."
-if [ -f "./scripts/healthcheck.sh" ]; then
-    bash ./scripts/healthcheck.sh || true
-elif [ -f "$HOME/ai-workstation/scripts/healthcheck.sh" ]; then
-    bash "$HOME/ai-workstation/scripts/healthcheck.sh" || true
-fi
+bash "$SCRIPT_DIR/healthcheck.sh" || true
 
 echo ""
 log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
+    [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
     log_error "Startup finished with errors (see above)."
     exit 1

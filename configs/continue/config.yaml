@@ -1,16 +1,25 @@
 # Continue.dev (v1+ YAML format) — copy to ~/.continue/config.yaml on the client.
 # Same models as config.json, which older Continue releases read instead.
-# kovati.lan must resolve to the workstation on this client: add a hosts entry
-# (C:\Windows\System32\drivers\etc\hosts or /etc/hosts), e.g.
-#   192.168.1.102  kovati.lan
-# so an IP change is one hosts edit, not an edit of every apiBase (#51).
 #
-# Everything is served by vLLM on the workstation (docker/compose.inference.yml):
-#   :8002  vllm-4gpu   Qwen3.8-27B on all four GPUs, 262,144-token window.
-#                      Same server VS Code Copilot Chat and OpenHands use.
-#   :8003  vllm-embed  nomic-embed-text, for codebase search.
+# Since #213 the vLLM ports (:8002, :8003, ...) are bound to the workstation's
+# loopback; the LAN way in is Caddy: https://ai.local/v1, loadout-manager's stable
+# LLM endpoint (docs/runbooks/stable-llm-endpoint.md). It forwards to the active
+# loadout's vLLM servers by model name, embeddings included, and needs the key
+# LLM_PROXY_LAN_API_KEY from the workstation's docker/.env. Put it in
+# ~/.continue/.env as
+#   KOVATI_LLM_API_KEY=<the key>
+# On this client, ai.local must resolve to the workstation (hosts entry, e.g.
+#   192.168.1.104  ai.local
+# in C:\Windows\System32\drivers\etc\hosts or /etc/hosts), and Caddy's internal
+# root CA must be trusted (docs/runbooks/caddy-subpaths.md).
+#
+# Models (whatever the active loadout serves; GET https://ai.local/v1/models):
+#   qwen3.8-27b       vllm-4gpu, Qwen3.8-27B on all four GPUs, 262,144-token window.
+#                     Same model VS Code Copilot Chat and OpenHands use.
+#   nomic-embed-text  vllm-embed, for codebase search.
+#   kovati-chat       always the active loadout's chat model, whichever it is.
 # One model serves chat/agent, edit/apply and autocomplete; the entries below
-# differ only in request options. vLLM ignores the API key.
+# differ only in request options.
 name: Kovati Workstation
 version: 1.0.0
 schema: v1
@@ -21,8 +30,8 @@ models:
   - name: Qwen3.8 27B [Chat/agent]
     provider: vllm
     model: qwen3.8-27b
-    apiBase: http://kovati.lan:8002/v1
-    apiKey: EMPTY
+    apiBase: https://ai.local/v1
+    apiKey: ${{ secrets.KOVATI_LLM_API_KEY }}
     roles: [chat]
     capabilities: [tool_use]
     defaultCompletionOptions:
@@ -34,8 +43,8 @@ models:
   - name: Qwen3.8 27B [Edit/apply, no thinking]
     provider: vllm
     model: qwen3.8-27b
-    apiBase: http://kovati.lan:8002/v1
-    apiKey: EMPTY
+    apiBase: https://ai.local/v1
+    apiKey: ${{ secrets.KOVATI_LLM_API_KEY }}
     roles: [edit, apply]
     defaultCompletionOptions:
       contextLength: 262144
@@ -56,8 +65,8 @@ models:
   - name: Qwen3.8 27B [Autocomplete]
     provider: vllm
     model: qwen3.8-27b
-    apiBase: http://kovati.lan:8002/v1
-    apiKey: EMPTY
+    apiBase: https://ai.local/v1
+    apiKey: ${{ secrets.KOVATI_LLM_API_KEY }}
     roles: [autocomplete]
     promptTemplates:
       autocomplete: "<|fim_prefix|>{{{prefix}}}<|fim_suffix|>{{{suffix}}}<|fim_middle|>"
@@ -70,8 +79,8 @@ models:
   - name: Nomic Embed
     provider: openai
     model: nomic-embed-text
-    apiBase: http://kovati.lan:8003/v1
-    apiKey: EMPTY
+    apiBase: https://ai.local/v1
+    apiKey: ${{ secrets.KOVATI_LLM_API_KEY }}
     roles: [embed]
 
 context:

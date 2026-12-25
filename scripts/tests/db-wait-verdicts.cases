@@ -1,0 +1,27 @@
+# What a wait for one database makes of a series of looks: wait_db_healthy
+# (scripts/lib/databases.sh) and wait_healthy (loadout-manager/api/db_gate.py). Read by
+# loadout-manager/tests/test_db_gate.py and scripts/tests/test-phase-leftovers.sh.
+#
+# timeout|interval|looks|verdict (pass/fail)|number of looks|seconds paused in all
+# timeout and interval are DB_WAIT_TIMEOUT and DB_STABLE_INTERVAL, empty for the
+# default. looks are what `docker inspect` answers, one per look and the last one
+# for good: health ("none" without a healthcheck), Running, Restarting, StartedAt,
+# separated by ";". Stopped containers are left out: the API gives them up at once,
+# as nothing it does starts them.
+10||healthy true false t1|pass|1|0
+10||starting true false t1;healthy true false t1|pass|2|2
+4||unhealthy true false t1|fail|3|4
+5||starting true false t1|fail|4|5
+# no healthcheck: one start time for the interval, or the timeout when that is shorter
+10||none true false t1|pass|4|6
+10|3|none true false t1|pass|3|4
+1|5|none true false t1|pass|2|1
+0||none true false t1|fail|1|0
+10|300|none true false t1|pass|6|10
+12||none true false t1;none true false t2;none true false t3;none true false t4;none true false t5;none true false t6|fail|7|12
+10||none true true t1|fail|6|10
+20||none true true t1;none true false t2|pass|5|8
+# a long interval is looked at as often as a short one, so a restart is seen at once
+100|60|none true false t1;none true false t1;none true false t2|pass|33|64
+63|60|none true false t1;none true false t1;none true false t2|fail|33|63
+100|60|none true false t1;none true true t1;none true false t2|pass|33|64

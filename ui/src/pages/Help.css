@@ -203,6 +203,22 @@
   font-weight: 500;
 }
 
+/* A table too wide for a narrow screen scrolls sideways (the panel would clip
+   it) rather than breaking a loadout name in two. */
+.help-table-scroll {
+  overflow-x: auto;
+}
+
+/* Inside the box, or the panel clips the outline. */
+.help-table-scroll:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
+}
+
+.help-table-scroll .help-code {
+  white-space: nowrap;
+}
+
 /* Step list */
 
 .help-steps {
@@ -246,6 +262,10 @@
 
 .help-step-body strong {
   color: var(--text);
+}
+
+/* A step's heading. Any other <strong> in a step stays inline in its sentence. */
+.help-step-title {
   display: block;
   margin-bottom: 2px;
 }

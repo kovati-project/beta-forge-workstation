@@ -6,7 +6,11 @@ import { Unavailable } from './Unavailable';
 import { RefreshButton } from './RefreshButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useSharedServices } from '../hooks/useSharedServices';
+import { useInFlight } from '../hooks/useInFlight';
+import { useApp } from '../context/useApp';
 import { copyText } from '../utils/clipboard';
+import { withService } from '../utils/serviceActions';
+import { busyText } from '../utils/apiErrors';
 import './MCPServersSection.css';
 
 // None of the four is published on the host (#138, #164): they are reachable by
@@ -45,10 +49,12 @@ export function MCPServersSection() {
   const { services, loading, error, staleReason, refresh, refreshing } = useSharedServices();
   const [testResults, setTestResults] = useState({});
   const [copied, setCopied] = useState(null);
-  const [toggling, setToggling] = useState(null);
+  const toggles = useInFlight();   // per server
+  // A start/stop in flight shows in the app state, so no poll flips it back early.
+  const { state, serviceActionStarted, serviceActionEnded } = useApp();
   const [testing, setTesting] = useState(null);
   const testingRef = useRef(false);  // a double click lands before the re-render
-  const { notify } = useDialogs();
+  const { confirm, notify } = useDialogs();
 
   const getServerEntry = (server) => ({
     type: 'streamable_http',
@@ -106,18 +112,30 @@ export function MCPServersSection() {
     }
   };
 
-  const handleToggle = async (name, currentStatus) => {
-    setToggling(name);
-    try {
-      await toggleMCPService(name, currentStatus === 'stopped');
-      await refresh();
-    } catch (error) {
-      console.error('Toggle failed:', error);
-      notify(`Failed to ${currentStatus === 'stopped' ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
-    } finally {
-      setToggling(null);
-    }
-  };
+  const handleToggle = (name, currentStatus) => toggles.run(name, async () => {
+    const start = currentStatus === 'stopped';
+    // Stopping cuts off every agent client, so ask first (#270).
+    if (!start && !(await confirm({
+      title: `Stop ${name}?`,
+      message: 'Anything using it stops working until it is started again.',
+      confirmLabel: 'Stop',
+      danger: true,
+    }))) return;
+    await withService(name, async (send) => {
+      serviceActionStarted(name, start ? 'starting' : 'stopping');
+      try {
+        await toggleMCPService(name, start, send);
+      } catch (error) {
+        console.error('Toggle failed:', error);
+        const busy = busyText(error, name);
+        if (busy) notify(busy, { kind: 'warning' });
+        else notify(`Failed to ${start ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
+      } finally {
+        await refresh();
+        serviceActionEnded(name);
+      }
+    });
+  });
 
   const handleExportConfig = () => {
     const config = {
@@ -150,6 +168,8 @@ export function MCPServersSection() {
         <span>MCP spec 2025-03 · streamable_http</span>
         <RefreshButton onClick={refresh} refreshing={refreshing} what="MCP server status" />
       </div>
+      {/* Not a status region: on Expose the endpoints panel above announces the
+          same /api/services failure. */}
       {staleReason && <Unavailable what="MCP server status" reason={staleReason} />}
 
       {loading ? (
@@ -161,13 +181,16 @@ export function MCPServersSection() {
           {MCP_SERVERS.map((server) => {
             const svc = services[server.name];
             const isRunning = svc?.status === 'running';
+            // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
+            const optedOut = svc?.disabled_reason;
+            const reasonId = optedOut ? `${server.name}-opted-out` : undefined;
             const testResult = testResults[server.name];
             const connStr = getConnectionString(server);
 
             return (
               <div key={server.name} className="mcp-card">
                 <div className="card-header">
-                  <DotStatus status={isRunning ? 'running' : 'stopped'} />
+                  <DotStatus status={state.pendingServices[server.name] || (isRunning ? 'running' : 'stopped')} />
                   <span className="card-name">{server.name}</span>
                   <span className="card-port">:{server.port}</span>
                 </div>
@@ -177,6 +200,7 @@ export function MCPServersSection() {
                 </div>
 
                 <div className="card-role">Role: {server.role}</div>
+                {optedOut && <div className="card-role" id={reasonId}>Opted out: {optedOut}</div>}
 
                 {testResult && (
                   <div className={`test-result ${testResult.success ? 'success' : 'error'}`}>
@@ -201,10 +225,12 @@ export function MCPServersSection() {
                   <button
                     className={`toggle-btn ${isRunning ? 'active' : ''}`}
                     onClick={() => handleToggle(server.name, isRunning ? 'running' : 'stopped')}
-                    disabled={toggling === server.name}
-                    title={isRunning ? 'Stop' : 'Start'}
+                    disabled={toggles.isBusy(server.name) || Boolean(state.pendingServices[server.name]) || Boolean(optedOut && !isRunning)}
+                    aria-busy={Boolean(state.pendingServices[server.name]) || undefined}
+                    title={isRunning ? 'Stop' : optedOut || 'Start'}
                     aria-label={`${server.name} running`}
                     aria-pressed={isRunning}
+                    aria-describedby={reasonId}
                   >
                     {isRunning ? '●' : '○'}
                   </button>

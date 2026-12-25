@@ -3,10 +3,10 @@ Operations API - System maintenance, health checks, and runbook
 Endpoints for diagnostics, backups, service control, and operations
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
 import httpx
@@ -14,6 +14,8 @@ import re
 import shutil
 import os
 import tempfile
+import json
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +25,26 @@ try:
 except ImportError:
     _YAML_AVAILABLE = False
 
+try:
+    from config import SERVICE_MAP, LOG_ONLY_SERVICES
+except ImportError:
+    from ..config import SERVICE_MAP, LOG_ONLY_SERVICES
+
 from . import backup as backup_api
+from . import db_gate
+from . import progress
+from . import optional_services  # DISABLED_SERVICES
+from . import receiver_mask
 from . import runtime
+from . import service_locks
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
+from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
+from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
+                            mask_url as _mask_url, mask_value as _mask_value,
+                            receiver_values as _receiver_values, secret_kind as _secret_kind)
+from .url_mask import misread_userinfo
 
 router = APIRouter(tags=["operations"])
 
@@ -106,15 +123,16 @@ async def service_status():
 
     Each service is what Docker reports for its container (running, exited,
     restarting, ...) or ``not_deployed`` when it was never created on this host.
-    When Docker cannot be queried nothing is guessed:
-    ``{"available": false, "reason": ...}``.
+    When Docker cannot be queried nothing is guessed: 503
+    ``{"detail": {"message": ...}}`` (until #289, 200 ``{"available": false}``).
     """
     catalog = runtime.compose_catalog()
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
-        return {"available": False, "reason": str(e), "services": [], "total": len(catalog),
-                "running": 0, "timestamp": datetime.utcnow().isoformat()}
+        # The Docker error can name the socket path: log it, answer fixed text (#364).
+        logger.warning("Service status: Docker unavailable: %s", e)
+        raise unavailable(DOCKER_UNAVAILABLE)
 
     services = [{
         "name": s["name"],
@@ -156,15 +174,19 @@ class RestartRequest(BaseModel):
 # together with the container, so the new one is never created.
 SELF_SERVICE = "loadout-manager"
 _restart_lock = asyncio.Lock()
-_DETACHED: set = set()   # strong refs so detached restart tasks are not garbage collected
+# config.LOG_ONLY_SERVICES by container name, which is what the catalog has
+_LOG_ONLY_CONTAINERS = {SERVICE_MAP[n]: why for n, why in LOG_ONLY_SERVICES.items()}
 
 
 @router.post("/operations/restart-service")
 async def restart_service(
     body: Optional[RestartRequest] = None,
     service: Optional[str] = Query(None),
+    request: Request = None,
 ) -> Dict:
     """Recreate one service's container (`up -d --force-recreate --no-deps`).
+    A database container (db_gate.REPORT_ONLY) is restarted as it is instead
+    (`docker restart`), never recreated (#233); the response then has a ``note``.
 
     ``service`` is a compose service or container name, in the JSON body (what
     the UI sends) or as a query parameter. Recreate rather than `restart`, so a
@@ -173,11 +195,26 @@ async def restart_service(
     * GPU services (profiles.yaml ``gpu_assignment`` or compose ``device_ids``):
       the loadout decides what holds the GPUs; activate a loadout instead.
     * loadout-manager itself (it cannot recreate its own container).
+    * a service the host opted out of (DISABLED_SERVICES).
     * a service with no container on this host (never deployed): nothing to restart.
+    * a service whose database or Redis is not running and healthy, or whose Redis
+      still has another password than docker/.env (recreate the Redis first).
+    * a log-only service (config.LOG_ONLY_SERVICES) that is not running or
+      restarting: restarting one in place is allowed, starting one is not.
+    * a service another action is running on (api/service_locks.py).
 
     404 for a name that is not in the compose files, 502 when compose fails or
     the container is not running afterwards.
+
+    With ``Accept: text/event-stream``, a wait for a database is streamed as
+    progress lines, then the outcome (api/progress.py).
     """
+    return await progress.respond(request, lambda report: _restart_request(body, service, report))
+
+
+async def _restart_request(body: Optional[RestartRequest], service: Optional[str],
+                           report: Optional[progress.Report]) -> Dict:
+    """Body of POST /operations/restart-service."""
     name = ((body.service if body and body.service else service) or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="service is required")
@@ -191,17 +228,40 @@ async def restart_service(
             detail=f"{SELF_SERVICE} cannot recreate itself from the API (the container would be "
                    f"removed with the request). On the host: docker compose -f "
                    f"docker/{entry['compose_file']} up -d --force-recreate {label}")
+    # a recreate creates and starts it
+    optional_services.refuse_if_opted_out(secrets_api.ENV_FILE, label)
     if runtime.is_gpu_service(entry):
         names = {entry["name"], entry["container"]}
-        loadouts = [n for n, p in runtime.load_profiles().items()
+        host = secrets_api._main()
+        try:
+            profiles = host.load_profiles()         # custom loadouts included
+        except Exception as e:
+            logger.warning("Cannot read the loadouts: %s", e)
+            profiles = {}
+        loadouts = [n for n, p in profiles.items()
                     if names & set(p.get("gpu_assignment") or {})]
-        hint = (f"Activate one of: {', '.join(loadouts)}." if loadouts
-                else "Activate a loadout that includes it.")
+        active = host.state["active_profile"]
+        if active in loadouts:
+            # the UI's Activate button is disabled for the active loadout
+            hint = f"The loadout {active} is active: stop it and activate it again."
+        elif loadouts:
+            hint = f"Activate one of: {', '.join(loadouts)}."
+        else:
+            hint = "Activate a loadout that includes it."
         raise HTTPException(
             status_code=409,
             detail=f"{label} is a GPU service, owned by the active loadout; restarting it on its own "
                    f"can contend for VRAM. {hint}")
 
+    # Recreate and verify run as a task of their own (service_locks.run): if the
+    # client goes away mid-request (recreating Caddy drops the very connection the
+    # UI uses) the recreate still finishes instead of being cancelled half way.
+    return await service_locks.run("a restart", entry["container"],
+                                   lambda: _restart(entry, report), name=label)
+
+
+async def _restart(entry: Dict, report: Optional[progress.Report] = None) -> Dict:
+    label = entry["name"]
     try:
         before = runtime.service_status(entry, await runtime.container_states())
     except runtime.DockerUnavailable as e:
@@ -211,40 +271,59 @@ async def restart_service(
         raise HTTPException(status_code=409,
                             detail=f"{label} has no container on this host (not deployed); "
                                    f"there is nothing to restart")
-
-    # Recreate and verify run as a detached task, awaited through a shield: if the
-    # client goes away mid-request (recreating Caddy drops the very connection the
-    # UI uses) the recreate still finishes instead of being cancelled half way.
-    task = asyncio.ensure_future(_recreate_and_verify(entry, before["status"]))
-    _DETACHED.add(task)
-    task.add_done_callback(_DETACHED.discard)
-    return await asyncio.shield(task)
+    log_only = _LOG_ONLY_CONTAINERS.get(entry["container"])
+    if log_only and before["status"] not in ("running", "restarting"):
+        raise HTTPException(status_code=409,
+                            detail=f"{label} is {before['status']} and is not started from here: "
+                                   f"{log_only}.")
+    return await _recreate_and_verify(entry, before["status"], report)
 
 
-async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
+async def _recreate_and_verify(entry: Dict, previous_status: str,
+                               report: Optional[progress.Report] = None) -> Dict:
     label = entry["name"]
     profile = entry["profiles"][0] if entry["profiles"] else None
-    argv = secrets_api._compose(entry["compose_file"], profile) \
-        + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label), "--force-recreate", label]
+    database = db_gate.is_database(entry["compose_file"], label)
+    if database:
+        argv = ["docker", "restart", entry["container"]]
+    else:
+        held = await progress.wait_for_databases(
+            secrets_api.COMPOSE_DIR, entry["compose_file"], label, report,
+            f"What {label} depends on is healthy; recreating it…")
+        if held:
+            detail = f"{label} was not recreated, {held.why}"
+            if held.first:
+                hint = db_gate.how_to_recreate(
+                    secrets_api.COMPOSE_DIR, entry["compose_file"], label, held.first)
+                detail += f". Once that is fixed, {hint}"
+            raise HTTPException(status_code=409, detail=detail)
+        argv = secrets_api._compose(entry["compose_file"], profile) \
+            + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label),
+               "--force-recreate", label]
     # A switch tears down the managed stacks; recreating one of their
     # services at the same time is refused, in both directions.
     with secrets_api.outside_switch(f"restarting {label}"):
         async with _restart_lock:
             rc, out = await secrets_api._run(argv)
+    doing, done = ("Restarting", "restarted") if database else ("Recreating", "recreated")
     if rc != 0:
-        logger.error("Recreating %s failed (exit %s): %s", label, rc, out[-500:])
+        logger.error("%s %s failed (exit %s): %s", doing, label, rc, secrets_api.log_tail(out))
         raise HTTPException(status_code=502,
-                            detail=f"Recreating {label} failed (exit {rc}); see the loadout-manager log")
+                            detail=f"{doing} {label} failed (exit {rc}); see the loadout-manager log")
     try:
         after = runtime.service_status(entry, await runtime.container_states())["status"]
     except runtime.DockerUnavailable:
         after = None
     if after is not None and after != "running":
         raise HTTPException(status_code=502,
-                            detail=f"{label} was recreated but is {after}; see its logs "
+                            detail=f"{label} was {done} but is {after}; see its logs "
                                    f"(GET /api/operations/logs?service={label})")
-    return {"status": "restarted", "service": label, "container": entry["container"],
-            "previous_status": previous_status, "current_status": after or "unknown"}
+    result = {"status": "restarted", "service": label, "container": entry["container"],
+              "previous_status": previous_status, "current_status": after or "unknown"}
+    if database:
+        result["note"] = ("It holds a database, so it was not recreated: a new image or "
+                          "definition is not applied by a restart.")
+    return result
 
 
 @router.post("/operations/system-update")
@@ -376,7 +455,7 @@ def build_runbook() -> List[Dict]:
             "Check service logs: docker logs -f <container_name>, or the Logs tab here",
             f"Switch loadout: curl -X POST {api}/activate/<loadout>",
             "Update images: Settings, Stack update (GPU and loadout services are not "
-            "recreated by it; re-activate the loadout)",
+            "recreated by it; stop the loadout and activate it again)",
         ]},
         {"section": "Maintenance", "steps": [
             "Backups: scripts/install-backup-timer.sh installs ai-workstation-backup.timer "
@@ -423,7 +502,7 @@ def _log_level(message: str) -> str:
     return "WARNING" if level == "WARN" else level
 
 
-def _parse_logs(raw: bytes) -> List[Dict]:
+def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
     """`docker logs --timestamps` output as entries, newest first."""
     entries = []
     for line in raw.decode(errors="replace").splitlines():
@@ -432,6 +511,7 @@ def _parse_logs(raw: bytes) -> List[Dict]:
             continue
         m = _LOG_TS.match(line)
         timestamp, message = (m.group(1), m.group(2)) if m else (None, line)
+        message = redact(message)                       # secrets blanked (#480)
         entries.append({"timestamp": timestamp, "level": _log_level(message), "message": message})
     entries.reverse()
     return entries
@@ -445,6 +525,9 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
     itself).
     Read from `docker logs`; the level is taken from the line when it carries
     one, else UNKNOWN. ``total`` is the number of lines returned.
+
+    503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
+    container does not exist (until #289, 200 ``{"available": false}``).
     """
     service = (service or DEFAULT_LOG_SERVICE).strip()
     entry = runtime.find_service(service)
@@ -455,11 +538,12 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
     try:
         raw = await runtime.container_logs(entry["container"], limit)
     except runtime.DockerUnavailable as e:
-        return {**base, "available": False, "reason": str(e)}
+        logger.warning("Logs of %s: Docker unavailable: %s", entry["container"], e)
+        raise unavailable(DOCKER_UNAVAILABLE)
     if raw is None:
-        return {**base, "available": False,
-                "reason": f"container {entry['container']} does not exist on this host"}
-    logs = _parse_logs(raw)
+        raise unavailable(f"container {entry['container']} does not exist on this host")
+    logs = await asyncio.to_thread(lambda: _parse_logs(
+        raw, receiver_mask.log_redactor(entry["container"], ALERTMANAGER_CONFIG)))
     return {**base, "available": True, "logs": logs, "total": len(logs)}
 
 
@@ -467,7 +551,8 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
 
 ALERTMANAGER_CONFIG = os.getenv(
     "ALERTMANAGER_CONFIG",
-    "/configs/prometheus/alertmanager.yml",
+    # the live file, outside the git tree (#401); configs/alertmanager/init.sh creates it
+    "/data/loadout-manager/alertmanager/alertmanager.yml",
 )
 ALERTMANAGER_URL = os.getenv("ALERTMANAGER_URL", "http://alertmanager:9093")
 
@@ -478,15 +563,163 @@ ALERTMANAGER_URL = os.getenv("ALERTMANAGER_URL", "http://alertmanager:9093")
 # collide with alerts.py once the prefix is corrected. Removed to keep alerts.py canonical.
 
 
+def _read_failure(e: Exception) -> str:
+    """Why the config could not be read, without the message of a parse error,
+    which quotes the line it failed on."""
+    if isinstance(e, OSError):
+        return e.strerror or type(e).__name__
+    mark = getattr(e, "problem_mark", None)
+    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    return type(e).__name__ + where
+
+
 class AlertRoutingUpdate(BaseModel):
     route: Optional[Dict[str, Any]] = None
     receivers: Optional[list] = None
     inhibit_rules: Optional[list] = None
 
 
+# GET and PATCH /operations/alert-routing use one shape (#289): GET returns
+# {route, receivers, inhibit_rules} with each receiver as a full object, and
+# PATCH accepts that same body. Receivers hold credentials, so GET masks them:
+#
+# * a value under a key that names a secret (token, secret, password, key,
+#   credential: api_key, bot_token, app_token, token_id, alert_source_token,
+#   auth_password, credentials, client_secret, ...) and every string of
+#   http_headers' `values` and `secrets` lists becomes RECEIVER_SECRET_MASK;
+# * a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
+#   userinfo, a path, a query or a fragment keeps only scheme://host[:port] and
+#   becomes `https://host/••••••` (ntfy topics, Slack/Discord/Teams webhook
+#   paths and proxy passwords live there).
+# `*_file` keys are paths Alertmanager reads and are not masked.
+#
+# PATCH puts the stored value back wherever it gets a masked value, but only
+# when the entry it sits in can be matched to a stored entry for certain:
+# receivers by name; inside a receiver, a list that is unchanged (same length,
+# every entry equal once masked) by position, otherwise each entry by being the
+# only stored entry that looks the same once masked. Where different stored
+# values are shown alike (two URLs on one host), that look proves nothing after
+# a change: an entry gets its own back only if it, and every stored entry that
+# looks like it, is sent as GET gave it, in its place. A masked value that
+# cannot be matched is a 422 that asks for the real value; it is never guessed.
+def _is_mask(value: Any) -> bool:
+    # Any run of the mask character counts, as in api/config.py.
+    return isinstance(value, str) and bool(value.strip()) and set(value.strip()) == {RECEIVER_SECRET_MASK[0]}
+
+
+def _at(node: Any, path: tuple) -> Any:
+    """What is at ``path`` in ``node``; None when there is nothing."""
+    for step in path:
+        if isinstance(node, dict):
+            node = node.get(step)
+        elif isinstance(node, list) and isinstance(step, int) and step < len(node):
+            node = node[step]
+        else:
+            return None
+    return node
+
+
+def _typed_misread(node: Any, kind: Optional[str]) -> bool:
+    """Is a misread URL typed into ``node``? It shows as "***" like a stored one,
+    which makes it none."""
+    return any(k == "url" and RECEIVER_SECRET_MASK[0] not in v and misread_userinfo(v)
+               for _, k, v in _receiver_values(node, kind))
+
+
+def _match_list(new: list, old: Any, kind: Optional[str]) -> List[Any]:
+    """For each entry of ``new``, the stored entry it is for certain, or None."""
+    if not isinstance(old, list):
+        return [None] * len(new)
+    look = lambda x: _mask_value(kind, x)   # noqa: E731
+    dump = lambda x: json.dumps(x, sort_keys=True, default=str)     # noqa: E731
+    shown = [dump(look(o)) for o in old]
+    look_alikes = len(set(shown)) < len(shown)
+    # A real (unmasked) value among look-alike entries means the list changed in
+    # a way the masked view cannot show (one entry replaced by a new value on
+    # the same host, say): position then proves nothing.
+    has_real = any(n != look(n) for n in new)
+    if (len(old) == len(new) and all(look(n) == look(o) for n, o in zip(new, old))
+            and not (look_alikes and has_real) and not _typed_misread(new, kind)):
+        return list(old)
+    matches = []
+    for i, n in enumerate(new):
+        masked = [(p, k, v) for p, k, v in _receiver_values(n, kind) if RECEIVER_SECRET_MASK[0] in v]
+        same = [] if _typed_misread(n, kind) else [j for j, s in enumerate(shown) if s == dump(look(n))]
+        # The different real values that n's masked ones are shown for.
+        sources = {dump([_at(o, p) for p, _, _ in masked]) for o in old
+                   if all(_mask_value(k, _at(o, p)) == _mask_value(k, v) for p, k, v in masked)}
+        match = None
+        if len(sources) <= 1:
+            if len(same) == 1:
+                match = old[same[0]]
+        elif (i < len(old) and dump(n) == shown[i]
+                and all(j < len(new) and dump(new[j]) == shown[j] for j in same)):
+            match = old[i]
+        matches.append(match)
+    return matches
+
+
+def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problems: List[str]) -> Any:
+    """``new`` with each masked value replaced by the stored one in ``old``; a
+    masked value that cannot be matched for certain is reported in ``problems``."""
+    if isinstance(new, str):
+        if kind == "url":
+            try:
+                urlsplit(new)
+            except ValueError:
+                problems.append(f"{path} is not a valid URL")
+                return new
+        if kind is None or RECEIVER_SECRET_MASK[0] not in new:
+            return new
+        if isinstance(old, str) and old and (_is_mask(new) or _mask_url(old) == new):
+            return old
+        problems.append(f"{path} is masked but cannot be matched to a stored value: its entry was "
+                        "edited, or nothing is stored there, or several entries have URLs or "
+                        "secrets that look alike once masked and these were moved, added or "
+                        "removed. Send the real URL or secret instead of the mask for each entry "
+                        "that moved or changed")
+        return new
+    if isinstance(new, dict):
+        return {k: _restore_secrets(v, old.get(k) if isinstance(old, dict) else None,
+                                    _secret_kind(k), f"{path}.{k}", problems)
+                for k, v in new.items()}
+    if isinstance(new, list):
+        return [_restore_secrets(v, o, kind, f"{path}[{i}]", problems)
+                for i, (v, o) in enumerate(zip(new, _match_list(new, old, kind)))]
+    return new
+
+
+def _restore_receivers(new: Any, stored: Any) -> Tuple[Any, List[str]]:
+    """PATCH's receivers with masked secrets put back from the stored receiver of
+    the same name."""
+    if not isinstance(new, list):
+        return new, []
+    by_name = {r.get("name"): r for r in (stored or []) if isinstance(r, dict)}
+    problems: List[str] = []
+    out = []
+    for i, r in enumerate(new):
+        name = r.get("name") if isinstance(r, dict) else None
+        out.append(_restore_secrets(r, by_name.get(name), None, f"receivers[{i}]", problems))
+    return out, problems
+
+
+def _routing_view(config: Dict[str, Any]) -> Dict[str, Any]:
+    """The part of the Alertmanager config GET returns and PATCH accepts."""
+    return {
+        "route": config.get("route") or {},
+        "receivers": _mask_secrets(config.get("receivers") or []),
+        "inhibit_rules": config.get("inhibit_rules") or [],
+    }
+
+
 @router.get("/operations/alert-routing")
 async def get_alert_routing():
-    """Read the current AlertManager routing configuration."""
+    """Read the current AlertManager routing configuration.
+
+    ``{route, receivers, inhibit_rules, config_path}``: the same shape PATCH
+    accepts (``config_path`` is informational and ignored by PATCH). Receivers
+    are full objects with credentials masked (see RECEIVER_SECRET_MASK); until
+    #289 they were a list of names."""
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed — run: pip install pyyaml")
     if not os.path.exists(ALERTMANAGER_CONFIG):
@@ -494,15 +727,10 @@ async def get_alert_routing():
         raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
         with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = yaml.safe_load(f)
-        return {
-            "config_path": ALERTMANAGER_CONFIG,
-            "route": config.get("route", {}),
-            "receivers": [r.get("name") for r in config.get("receivers", [])],
-            "inhibit_rules": config.get("inhibit_rules", []),
-        }
+            config = yaml.safe_load(f) or {}
+        return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
     except Exception as e:
-        logger.exception("Failed to read the Alertmanager config")
+        logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
         raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")
 
 
@@ -599,6 +827,8 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
     """
     Patch the AlertManager routing config and reload it.
     Only fields present in the payload are updated; others are preserved.
+    The body has the shape GET returns; a receiver value equal to the mask GET
+    shows in place of a secret keeps the stored value.
 
     The merged config is validated before anything is written, written
     atomically, and Alertmanager is reloaded. If the reload fails (Alertmanager
@@ -620,8 +850,9 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
             with open(ALERTMANAGER_CONFIG, "r") as f:
                 original = f.read()
             config = yaml.safe_load(original) or {}
+            stored = yaml.safe_load(original) or {}     # as it was, for the scrub
         except (OSError, yaml.YAMLError) as e:
-            logger.exception("Failed to read the Alertmanager config")
+            logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
             raise HTTPException(status_code=500, detail="Failed to read the current Alertmanager config; see the loadout-manager log")
         if not isinstance(config, dict):
             raise HTTPException(status_code=500, detail="Current config is not a YAML mapping")
@@ -629,7 +860,11 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         if payload.route is not None:
             config["route"] = payload.route
         if payload.receivers is not None:
-            config["receivers"] = payload.receivers
+            receivers, problems = _restore_receivers(payload.receivers, config.get("receivers"))
+            if problems:
+                raise HTTPException(status_code=422, detail={
+                    "message": "Invalid Alertmanager config; nothing was written", "errors": problems})
+            config["receivers"] = receivers
         if payload.inhibit_rules is not None:
             config["inhibit_rules"] = payload.inhibit_rules
 
@@ -654,12 +889,13 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
                 resp = await client.post(f"{ALERTMANAGER_URL}/-/reload")
             if not 200 <= resp.status_code < 300:
                 # Alertmanager's text can name its config path: log it, do not return it (#364).
-                logger.error("Alertmanager rejected the reload (HTTP %s): %s",
-                             resp.status_code, (resp.text or "")[:300])
+                logger.error("Alertmanager rejected the reload (HTTP %s): %s", resp.status_code,
+                             receiver_mask.scrub_error(resp.text or "", config, stored))
                 failure = (f"Alertmanager rejected the reload (HTTP {resp.status_code}); "
                            "see the loadout-manager log")
         except Exception as e:
-            logger.error("Alertmanager reload failed: %s", e or type(e).__name__)
+            logger.error("Alertmanager reload failed: %s",
+                         receiver_mask.scrub_error(str(e), config, stored) or type(e).__name__)
             failure = "Alertmanager could not be reloaded (unreachable)"
 
         if failure:

@@ -41,6 +41,10 @@ Everything is protected except:
 * `POST /api/keys/bootstrap` (guards itself, see below)
 * `OPTIONS` (CORS preflight)
 
+`/api/activity` is open because the dashboard polls it without credentials, so
+its events carry no alert text (name and severity only; the rest is in
+`/api/alerts/history`) and no assistant backend URL (#409).
+
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
 (the Prometheus-backed Monitor graphs), `/schedule`, `/docs`,
@@ -48,6 +52,13 @@ So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network
 someone adds it to `OPEN_READ_PATHS` in `api/access.py`. The test
 `test_every_route_is_protected_unless_allowlisted` walks the route table to
 enforce this.
+
+The service log routes are open to any signed-in user and to read-only keys.
+They, and the streams that carry command output (stack update, setup, backup),
+blank secret values first (#480): the secret-named values of `docker/.env`,
+`NAME_PASSWORD=...` forms and URL passwords. That is a filter, not a guarantee:
+a credential a service generates itself and prints without such a name gets
+through. `docker logs` on the host is not filtered.
 
 Credentials, either one:
 
@@ -80,8 +91,10 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * `POST /api/stack/update` and `POST /api/stack/rollback/*`,
 * `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`,
 * `DELETE /api/vectors/collections/{name}` (drops a Qdrant collection and its points),
-* `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
-  today, gated before they are wired to Authentik),
+* user management is all under `/api/admin/users` (list, create, edit, delete,
+  and `POST /api/admin/users/{id}/promote|demote`), so the `/api/admin` prefix
+  above covers it. The `/api/auth/users` routes Settings > Auth used were removed
+  in #288 and answer 404; `GET /api/auth/status` stays open (see above),
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
   configs and their keys, activating a config, probing URLs, and chat, whose
   tools edit loadouts without a confirmation step),
@@ -89,9 +102,11 @@ These need the admin role on top of authentication: `/api/admin/*`,
   and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
   stopping a service and triggering a backup. The same applies to the Operations
   page's routes for these, `POST /api/operations/backup` (the same backup run) and
-  `POST /api/operations/restart-service` (force-recreates a service),
+  `POST /api/operations/restart-service` (force-recreates a service; restarts a database
+  container without recreating it),
 * (#302) `POST /api/training/start|stop|export`,
   `POST /api/models/vllm/activate|download` (and `.../download/cancel`, #361),
+  `DELETE /api/models/vllm/incomplete/{name}` (deletes a partial download, #398),
   `POST /schedule` and
   `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
   large models and changing scheduled loadout switches,
@@ -132,6 +147,27 @@ authentication for every `/api/setup` path there.
 could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
 otherwise escalate.
 
+### Storage browsing (`/api/storage/list`, `/preview`, `/detail?type=filesystem`)
+
+Read-only keys and non-admin users may call these, so they read the data
+directories only: `datasets/`, `outputs/`, `models/`, `checkpoints/` and
+`training/` under `/data` (`READABLE_ROOTS` in `api/storage.py`). The rest of
+`/data` answers 403, for every role, admins included: `backups/` (a run holds a
+copy of `docker/.env`), `loadout-manager/` (keys, the assistant's provider keys,
+the VPN key, Alertmanager's receivers) and other services' state. The Hugging
+Face token files (`token`, `stored_tokens`) under `models/` are refused too.
+
+* The path is checked after symlinks are resolved: a link in a data directory to
+  a refused place is refused, and a listing describes it as a link only.
+* Listing `/data` itself shows the readable directories only.
+* `preview` reads at most 256 KiB of a file (`truncated` says when that cut the
+  answer short).
+* `GET /api/storage/summary` still reports the size of `backups/`, marked
+  `"browsable": false`. Backup runs are listed by `GET /api/backup/history`.
+
+Do not put credentials under the readable directories. A new directory under
+`/data` is not readable until it is added to `READABLE_ROOTS`.
+
 ### Assistant backend URL (`/api/assistant/test`, `PUT /api/assistant/config`, `/api/assistant/configs`)
 
 `POST /api/assistant/test` sends one `GET <base_url>/models` from inside the
@@ -142,6 +178,10 @@ backend URL and then chat. So the URL is restricted the same way on both routes,
 and a URL the test refuses cannot be saved either:
 
 * only `http` and `https`;
+* no userinfo (`user:password@`), query or fragment (422): the key has its own
+  write-only field. A config saved before this rule keeps working, `GET
+  /api/assistant/config` and `/configs` show those parts as `***`, and the URL
+  has to be re-entered without them the next time it is saved;
 * link-local addresses (`169.254.0.0/16`, `fe80::/10`, which is where cloud
   instance-metadata services live), the metadata addresses `169.254.169.254`,
   `fd00:ec2::254` and `100.100.100.200`, the names `metadata.google.internal`,
@@ -308,7 +348,7 @@ docker compose -f docker/compose.loadout.yml down
 docker network rm ai-loadout 2>/dev/null || true
 docker compose -f docker/compose.loadout.yml up -d
 docker compose -f docker/compose.caddy.yml up -d     # recreated with the fixed address
-docker logs loadout-manager 2>&1 | grep 'trusted proxies'   # ... 172.29.250.254/32
+docker exec loadout-manager python -c 'from api import access; print(*access.trusted_proxies())'   # 172.29.250.254/32
 ```
 
 If `172.29.250.0/24` is taken (`docker network ls`; `docker network inspect`), set
@@ -368,7 +408,7 @@ history and activity feed with fake alerts. It now takes a shared secret:
 * `ALERTMANAGER_WEBHOOK_TOKEN` in `docker/.env` (generated by
   `scripts/init-secrets.sh`, listed in `config.MANAGED_SECRETS`, rotatable from the
   Secrets page, which recreates alertmanager).
-* `configs/prometheus/alertmanager.yml` sends it as `Authorization: Bearer ...`
+* `configs/alertmanager/alertmanager.yml` sends it as `Authorization: Bearer ...`
   (`http_config.authorization.credentials_file: /tmp/webhook-token`). Alertmanager
   cannot read environment variables in its config, so the compose entrypoint writes
   the variable to that file (mode 600) before starting it. No secret is in the repo.
@@ -401,6 +441,110 @@ Accepted: IP literals, names without a dot (`localhost`, `loadout-manager`),
 another DNS name (a tailnet name, a corporate domain), add it there or you will
 see `400 Host ... is not allowed`.
 
+## Error responses (#289)
+
+Every error response of the API, whatever its status, has one body:
+
+```json
+{"detail": {"message": "AlertManager config not found; see the loadout-manager log"}}
+{"detail": {"message": "Invalid Alertmanager config; nothing was written",
+            "errors": ["route.receiver 'nope' is not a defined receiver"]}}
+```
+
+* `message` is always there. It is fixed text chosen by the route: it never
+  carries a path inside the container or on the host, an exception's text, or an
+  upstream service's reply (#364/#367); those go to the loadout-manager log.
+* One exception to the fixed text: when a container exits right after
+  `POST /api/services/{name}/start`, `message` is its last log lines, with
+  secret values blanked (#480).
+* `errors` is there only when there is a list of separate problems: request
+  validation (422, FastAPI's `{loc, msg, type}` items; `message` is then
+  `"field: problem; ..."`), a custom loadout (`POST/PUT /loadouts`) and the
+  Alertmanager routing (`PATCH /api/operations/alert-routing`).
+* A few routes add their own fields next to `message` so a client can branch
+  without parsing text: `GET /api/admin/status` (`authentik`, `url`) and
+  `GET /api/voice/status` (`whisper`, `piper`, `whisper_reason`).
+* The access layer's own answers (400 Host not allowed, 403 Origin / CSRF /
+  admin only / read-only key, 401 with `WWW-Authenticate: Bearer`) use the same
+  body. In appliance mode the 401 used to be the plain text `Unauthorized`.
+* An unexpected exception is a 500 with the message
+  `Internal server error; see the loadout-manager log`.
+
+Route code keeps raising `HTTPException(status, "text")`; the exception
+handlers in `loadout-manager/api/errors.py` give every error this shape.
+
+Not covered: the OpenAI-compatible model endpoint (`api/llm_proxy.py`, its own
+app serving `/v1/*`) answers errors in OpenAI's `{"error": {...}}` shape,
+which its clients expect.
+
+**For API consumers.** Until #289 `detail` was usually a string (and a raw list
+for validation errors). Read `detail.message`; to support both versions, use
+`detail.message` when `detail` is an object and `detail` itself when it is a
+string. Status codes did not change, except the 200 → 503 below.
+
+### "Cannot be read right now" is 503
+
+Routes that report on another service answer **503** with the body above when
+that service cannot be read. Until #289 they answered 200
+`{"available": false, "reason": ...}`, which a script could mistake for data:
+
+| Route | 503 when |
+|---|---|
+| `GET /api/services` | there is no Docker client or Docker does not answer (was 200 `{}`) |
+| `GET /api/operations/services` | Docker cannot be queried |
+| `GET /api/operations/logs` | Docker cannot be queried, or the service's container does not exist |
+| `GET /api/metrics/containers` | Prometheus cannot be queried |
+| `GET /api/metrics/gpu/history`, `GET /api/metrics/system/history` | Prometheus is unreachable, times out, fails the query, or has no data for the range |
+| `GET /api/traces` | Langfuse keys are missing or rejected, or Langfuse is unreachable |
+| `GET /api/admin/users`, `/api/admin/groups`, `/api/admin/oauth2-apps`, `/api/admin/auth-logs` | `AUTHENTIK_TOKEN` is not set, or Authentik refuses or cannot be reached |
+
+When Docker is the source the message is fixed (`Docker cannot be queried; see
+the loadout-manager log`): Docker's own error can name its socket path.
+Successful answers of these routes still carry `"available": true` for older
+clients.
+
+Not changed: fields that say one part of a larger answer is missing stay as they
+are (`/status` `gpu_telemetry.available`, `GET /api/metrics/gpu` `available`,
+`GET /api/network` `routes_available` and `interfaces.available`), and so does
+`GET /api/training/status`, whose `available: false` means "this API does not
+track training jobs", not an outage.
+
+### Alert routing: one shape, secrets masked
+
+`GET /api/operations/alert-routing` returns `{route, receivers, inhibit_rules,
+config_path}`, and `PATCH` accepts the same body (`config_path` is ignored), so
+GET → PATCH of the unchanged body → GET gives the same answer. Until #289 GET
+returned only receiver names. Receivers are full objects, so their credentials
+are masked:
+
+* the value under any key that names a secret (`token`, `secret`, `password`,
+  `key`, `credential` anywhere in the name: `api_key`, `bot_token`,
+  `app_token`, `token_id`, `alert_source_token`, `auth_password`,
+  `credentials`, `client_secret`, ...), and every string of the `values` and
+  `secrets` lists of `http_headers`, reads `••••••`;
+* a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
+  userinfo, a path, a query or a fragment keeps only scheme, host and port:
+  `https://ntfy.sh/••••••`, `http://proxy.example:3128/••••••`. Where a
+  password cannot be told from the rest of the URL (an unencoded `/`, `?` or
+  `#`, or an `@` further on), no host is named: `https://***/••••••`;
+* `*_file` keys (paths Alertmanager reads) are not masked, and the `global`
+  section is never returned.
+
+On PATCH a masked value is replaced by the stored one only when its entry can
+be matched for certain: receivers by name; inside a receiver, an unchanged list
+(same length, every entry equal once masked) by position, otherwise each entry
+by being the only stored entry that looks the same once masked. Where different
+stored values are shown alike (two URLs on one host), an entry gets its own back
+only if it, and every stored entry that looks like it, is sent as `GET` gave it,
+in its place. A masked value that cannot be matched (an entry was edited, or
+entries that are shown alike were removed, inserted or reordered, or nothing is
+stored there) is a 422 that names the field and writes nothing; send the real
+value for it.
+
+Validation errors (422) list `{loc, msg, type}` only: the submitted value
+(pydantic's `input`) and `ctx` are dropped, so a password sent in a malformed
+body is not echoed back.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -414,3 +558,13 @@ see `400 Host ... is not allowed`.
 | `LOADOUT_ALLOWED_ORIGINS` | empty | extra browser origins for writes and CORS |
 | `LOADOUT_ALLOWED_HOSTS` | empty | extra Host names accepted (DNS-rebinding allowlist) |
 | `WORKSTATION_HOST` | `10.10.10.2` | also added to the allowed origins |
+
+A value saved on the Settings page (`PATCH /api/config/<key>`) is taken as typed: compose does
+not expand a `$NAME` or `${NAME}` in it, nor cut it at ` #`. One that holds either is written
+quoted in `docker/.env`. A value with `$` or ` #` that also holds a `'` or ends in a single
+`\\` needs double quotes with escapes: compose and the loadout manager read it as typed, but the
+host scripts (`scripts/lib/env-file.sh`) keep the escapes. So editing a value that refers to a variable, say
+`http://${WORKSTATION_HOST}:5173`, makes the reference plain text; only a value sent back
+unchanged stays as it was. The loadout manager does not expand references in the variables
+above anyway; for a setting that compose reads and should follow another variable, edit
+`docker/.env` on the host.

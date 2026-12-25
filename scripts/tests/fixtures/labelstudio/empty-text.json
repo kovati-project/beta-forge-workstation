@@ -1,0 +1,24 @@
+[
+  {
+    "id": 1,
+    "data": {
+      "instruction": "Empty list."
+    },
+    "annotations": [
+      {
+        "id": 71,
+        "was_cancelled": false,
+        "result": [
+          {
+            "from_name": "response",
+            "to_name": "instruction",
+            "type": "textarea",
+            "value": {
+              "text": []
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

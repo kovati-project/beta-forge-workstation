@@ -7,17 +7,13 @@
   padding: 12px;
   flex: 3;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   gap: 10px;
   min-height: 140px;
 }
 
 .service-grid-notice {
   grid-column: 1 / -1;
-}
-
-.service-grid-notice:empty {
-  display: none;
 }
 
 .service-grid-empty {
@@ -65,14 +61,28 @@
   overflow: hidden;
 }
 
+/* Long names wrap, at the hyphens where they can; the tiles of a row stretch alike. */
 .service-tile-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.service-tile-header .dot-status {
+  flex-shrink: 0;
 }
 
 .service-tile-port {
   font-size: var(--fs-xs);
   color: var(--text3);
   font-weight: 400;
+}
+
+/* status_detail: why a running service is degraded (#246) */
+.service-tile-detail {
+  font-size: var(--fs-xs);
+  color: var(--amber);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

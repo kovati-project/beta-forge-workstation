@@ -204,7 +204,8 @@ async def _execute(job: Job, repo: str) -> None:
         text = ANSI.sub("", line.decode(errors="replace")).rstrip()
         if text:
             name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
-            job.add(text)
+            # the script's tools can name credentials in their errors (#480)
+            job.add(secrets_api.redact_log(text))
     rc = await proc.wait()
     job.rc = rc
     if rc == 0:
@@ -285,7 +286,7 @@ async def delete_backup(backup_id: str) -> Dict:
     if proc.returncode != 0:
         # The helper's output names host paths (#364): log it, do not return it.
         logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
-                     (out or b"").decode(errors="replace")[-300:])
+                     secrets_api.log_tail((out or b"").decode(errors="replace")))
         raise HTTPException(status_code=500, detail=f"Deleting backup {backup_id} failed; "
                                                     "see the loadout-manager log")
     return {"status": "deleted", "backup_id": backup_id}

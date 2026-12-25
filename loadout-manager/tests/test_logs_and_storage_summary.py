@@ -57,7 +57,7 @@ def test_logs_n_at_the_cap_is_accepted(logs_api):
 def test_logs_n_out_of_range_is_400_and_never_reaches_docker(logs_api, n):
     r = logs_api.client.get("/api/services/vllm-a/logs", params={"n": n})
     assert r.status_code == 400
-    assert "20000" in r.json()["detail"]
+    assert "20000" in r.json()["detail"]["message"]
     assert logs_api.container.calls == []
 
 
@@ -349,7 +349,7 @@ def test_stream_beyond_the_cap_is_429_and_does_not_leak_a_slot(api, monkeypatch)
         assert all(held)
         r = api.client.get("/api/services/vllm-a/logs/stream")
         assert r.status_code == 429
-        assert str(services.MAX_LOG_STREAMS) in r.json()["detail"]
+        assert str(services.MAX_LOG_STREAMS) in r.json()["detail"]["message"]
         assert services._open_log_streams == services.MAX_LOG_STREAMS   # untouched by the refusal
         assert not services._acquire_log_stream()                       # the cap holds
     finally:

@@ -3,7 +3,8 @@ Voice API — Whisper STT & Piper TTS integration
 Endpoints for speech-to-text and text-to-speech
 
 Backends:
-  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (host port 9099).
+  WHISPER_URL  faster-whisper-server, OpenAI-compatible HTTP (compose sets
+               http://whisper:8000; host port 9099 is loopback only, #213).
                It uses GPU memory, so it is part of the loadouts (docker/
                compose.inference.yml, profiles.yaml) and only runs while the
                active loadout includes it (#250).
@@ -49,7 +50,9 @@ WHISPER_SERVICE = "whisper"  # compose service name in profiles.yaml
 
 def whisper_unavailable_reason() -> Optional[str]:
     """Why speech-to-text cannot work for a reason that is not a fault, or None
-    when the active loadout includes whisper (whether or not it is up yet).
+    when the active loadout includes whisper (whether or not it is up yet). A
+    host that opted out of whisper (DISABLED_SERVICES) is such a reason, unless
+    the running loadout was started with it.
     Fails open (None) when the loadout state cannot be read, so a manager
     problem shows up as the usual "unreachable" error, not a false 'unavailable'."""
     try:
@@ -60,6 +63,9 @@ def whisper_unavailable_reason() -> Optional[str]:
         return None
     if main.state.get("switching"):
         return None
+    if (main.left_out_now([WHISPER_SERVICE])
+            and WHISPER_SERVICE not in main.state["running_services"]):
+        return "unavailable: this host has opted out of whisper (DISABLED_SERVICES in docker/.env)"
     owners = sorted(n for n, p in profiles.items() if WHISPER_SERVICE in ((p or {}).get("services") or []))
     if active and WHISPER_SERVICE in ((profiles.get(active) or {}).get("services") or []):
         return None
@@ -99,12 +105,17 @@ async def get_voice_status():
         results["whisper"] = "unavailable"
         results["whisper_reason"] = unavailable
 
+    # /health stays 200 after a failed model load, which the watch sees (#403)
+    broken = None if unavailable else fault("load") or fault("memory")
+    if broken:
+        results["whisper"] = f"error: {broken}"
+
     async with httpx.AsyncClient(timeout=3.0) as client:
         # /health is local to the server; /v1/models queries the Hugging Face
         # Hub in faster-whisper-server and can exceed the 3s timeout.
         # piper-openai's /health is 200 only when the Wyoming port answers.
         for name, url in (("whisper", WHISPER_URL), ("piper", PIPER_URL)):
-            if name == "whisper" and unavailable:
+            if name == "whisper" and (unavailable or broken):
                 continue
             try:
                 resp = await client.get(f"{url}/health")
@@ -244,18 +255,26 @@ async def list_models():
 # WHISPER__TTL (300 s), so a probe that transcribes on every poll would keep
 # ~2 GB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
 #
+# /api/ps does not say that a model is loaded (#463): v0.5.0 lists a model from
+# the moment it is asked for, so also while it loads or downloads, and after the
+# load failed (model_manager.py; only a successful unload removes it). Only a
+# transcription that worked shows a loaded model.
+#
 #   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
 #      degraded.
-#   2. A real transcription of 0.5 s of silence only when /api/ps shows a model
-#      already loaded (the probe adds no load). After a success it runs at most
-#      once per PROBE_TTL_SECONDS, longer than the model TTL, so a healthy probe
-#      alone cannot keep the model resident. After a failed or undecided probe it
-#      retries every PROBE_RETRY_SECONDS (shorter than the model TTL), so while a
-#      loaded model keeps failing the probe may keep it resident until it recovers.
+#   2. A real transcription of 0.5 s of silence only when /api/ps lists a model.
+#      After a success it runs at most once per PROBE_TTL_SECONDS, longer than
+#      the model TTL, so a healthy probe alone cannot keep the model resident
+#      (a success is forgotten once /api/ps lists nothing).
+#      After a failed or undecided probe it retries every PROBE_RETRY_SECONDS
+#      (shorter than the model TTL), so while a loaded model keeps failing the
+#      probe may keep it resident until it recovers. At most one is under way
+#      (transcription_probe).
 #   3. Real /voice/transcribe outcomes count as probes: a success proves health
 #      and a CUDA/model-load failure marks degraded, with nothing loaded by us.
-#   4. Model not loaded and no recent outcome: healthy-idle. Whisper loads on
-#      demand, so there is nothing to verify without loading it.
+#   4. No model listed and no recent outcome: healthy-idle, unless the watch
+#      (api/whisper_watch.py, #403) has seen a failed load: a transcription of
+#      silence after each container start, and GPU memory held after it failed.
 #
 # The check runs as one shared background task. Callers wait at most
 # BLOCK_BUDGET_SECONDS for it and otherwise get the last known result, so the
@@ -268,13 +287,26 @@ PROBE_TTL_SECONDS = 600.0
 # the full PROBE_TTL_SECONDS.
 PROBE_RETRY_SECONDS = 120.0
 PS_TIMEOUT_SECONDS = 3.0
-PROBE_TIMEOUT_SECONDS = 8.0
+PROBE_TIMEOUT_SECONDS = 8.0   # how long the check waits for the transcription
 BLOCK_BUDGET_SECONDS = 2.0
 PENDING = (None, "whisper probe pending")
+# Two verdicts the watch (api/whisper_watch.py) tells apart from the others.
+PS_TIMED_OUT = (None, "whisper /api/ps timed out")
+PROBE_DROPPED = "transcription probe failed"   # no HTTP answer at all
 
 _probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
 _transcription: dict = {"at": 0.0, "result": None, "ttl": 0.0}  # last transcription outcome
 _inflight: dict = {"task": None, "loop": None}
+# Unlike a transcription outcome these do not expire. "load": the probe failed on
+# a model that was not known to work. "memory": api/whisper_watch.py found GPU
+# memory held with no loaded model. Cleared by a successful transcription.
+_fault: dict = {"load": None, "memory": None}
+# The one transcription probe, and what has been seen of the running server.
+# task, sent_at: the probe under way. checked: a probe or a real transcription
+# gave a verdict. worked_at: the last success since /api/ps last listed nothing.
+# dropped: the last probe to finish lost its connection.
+_probe: dict = {"task": None, "sent_at": 0.0, "checked": False, "worked_at": None,
+                "dropped": False}
 
 # A failed real transcription only counts against whisper when it looks like a
 # GPU/model fault; bad audio from a user must not mark the service degraded.
@@ -299,10 +331,141 @@ def record_transcription(ok: bool, detail: str = "") -> None:
     """Feed a real /voice/transcribe outcome to the probe (see 3. above)."""
     if not ok and not _FAULT_RE.search(detail):
         return
-    if not ok:
+    if ok:
+        _probe.update(checked=True, worked_at=_now(), dropped=False)
+        clear_faults()
+    else:
         logger.error("whisper transcription fault: %s", detail)
     _transcription.update(at=_now(), result=(ok, "" if ok else "transcription failed (GPU or model fault)"),
                           ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
+
+
+def fault(kind: str) -> Optional[str]:
+    return _fault[kind]
+
+
+def set_fault(kind: str, detail: Optional[str]) -> None:
+    if _fault[kind] != detail:
+        if detail:
+            logger.error("whisper is degraded: %s", detail)
+        _fault[kind] = detail
+        _probe_cache["result"] = None  # the cached verdict is out of date
+
+
+def clear_faults() -> None:
+    set_fault("load", None)
+    set_fault("memory", None)
+
+
+def model_fault() -> bool:
+    """True while something says the model is broken: a failed load or
+    transcription, or leaked memory. An unanswered /api/ps says no such thing."""
+    failed = (_fresh(_transcription, _transcription["ttl"], _now())
+              and _transcription["result"][0] is False)
+    return failed or any(_fault.values())
+
+
+def probe_age() -> Optional[float]:
+    """Seconds the probe under way has been waiting; None when there is none."""
+    task = _probe["task"]
+    if task is None or task.done() or task.get_loop().is_closed():
+        return None
+    return _now() - _probe["sent_at"]
+
+
+def probe_checked() -> bool:
+    return _probe["checked"]
+
+
+def proven() -> bool:
+    """True while a listed model is known to be loaded: a transcription worked
+    lately and /api/ps has not listed nothing since."""
+    at = _probe["worked_at"]
+    return at is not None and _now() - at < PROBE_TTL_SECONDS
+
+
+def worked() -> bool:
+    """True when a transcription worked and no look at /api/ps since has found
+    nothing listed, however long ago that was (proven() expires). A model that
+    now fails is then probably still loaded, not one whose load failed."""
+    return _probe["worked_at"] is not None
+
+
+def forget_probe() -> None:
+    """What was seen no longer counts. A probe under way stays the only one."""
+    _probe.update(checked=False, worked_at=None, dropped=False)
+
+
+def new_server(old_alive_at: float) -> None:
+    """Another whisper process than the one last seen answering at
+    `old_alive_at`. A probe sent before that went to the old one and is given up
+    (a broken connection usually ends it first). A later one may be at the new
+    process and stays the only one. `dropped` stays, so a crash during each load
+    counts (#456)."""
+    task = _probe["task"]
+    if task is not None and _probe["sent_at"] <= old_alive_at:
+        if not task.done() and not task.get_loop().is_closed():
+            task.cancel()
+        _probe["task"] = None
+    _probe.update(checked=False, worked_at=None)
+    _transcription["result"] = None
+    _probe_cache["result"] = None
+
+
+def _record(ok: Optional[bool], detail: str) -> Tuple[Optional[bool], str]:
+    """Take the outcome of a finished probe; ok None when it says nothing."""
+    if ok is None:
+        return None, detail
+    dropped = detail == PROBE_DROPPED
+    once = dropped and not _probe["dropped"]
+    _probe["dropped"] = dropped
+    if once:  # one network error says nothing about the model (#456)
+        return None, detail
+    _transcription.update(at=_now(), result=(ok, detail),
+                          ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
+    _probe_cache["result"] = None
+    _probe["checked"] = True
+    if ok:
+        _probe["worked_at"] = _now()
+        clear_faults()
+    elif not proven():  # a model that worked lately is loaded: no failed load
+        what = "worked earlier and now fails" if worked() else "failed to load"
+        set_fault("load", f"the model {what} ({detail})")
+    return ok, detail
+
+
+async def _send_probe() -> Tuple[Optional[bool], str]:
+    try:
+        async with httpx.AsyncClient() as client:
+            result = await _transcribe_probe(client)
+    except Exception:
+        logger.exception("whisper probe error")
+        return None, "whisper probe error"
+    return _record(*result)
+
+
+async def transcription_probe(wait: float) -> Optional[Tuple[Optional[bool], str]]:
+    """Transcribe silence, which makes whisper load its model, and record the
+    outcome. Returns it, or None when it is not there after `wait` seconds.
+
+    At most one is under way, whoever asks (#463): it waits on the server's load
+    lock and holds a server thread even after a client gave up, so the request is
+    never given up. A later caller waits for the same one."""
+    loop = asyncio.get_running_loop()
+    task = _probe["task"]
+    if task is None or task.done() or task.get_loop().is_closed():
+        task = _probe["task"] = loop.create_task(_send_probe())
+        _probe["sent_at"] = _now()
+    elif task.get_loop() is not loop:
+        return None
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), wait)
+    except asyncio.TimeoutError:
+        return None
+    except asyncio.CancelledError:
+        if task.cancelled():  # new_server()
+            return None
+        raise
 
 
 def _fresh(entry: dict, ttl: float, now: float) -> bool:
@@ -310,23 +473,29 @@ def _fresh(entry: dict, ttl: float, now: float) -> bool:
 
 
 async def _models_loaded(client: httpx.AsyncClient):
-    """(loaded, verdict): verdict is None when /api/ps answered, else a result."""
+    """(listed, verdict): how many models /api/ps lists, loaded or not (see
+    above). verdict is None when it answered, else a result."""
     try:
         resp = await client.get(f"{WHISPER_URL}/api/ps", timeout=PS_TIMEOUT_SECONDS)
     except httpx.TimeoutException:
-        return False, (None, "whisper /api/ps timed out")
+        return 0, PS_TIMED_OUT
     except httpx.HTTPError as e:
         logger.error("whisper /api/ps unreachable: %s", str(e) or type(e).__name__, exc_info=True)
-        return False, (False, "whisper unreachable")
+        return 0, (False, "whisper unreachable")
     if resp.status_code in (404, 405):
-        return False, (None, "whisper has no /api/ps; cannot check without loading a model")
+        return 0, (None, "whisper has no /api/ps; cannot check without loading a model")
     if resp.status_code != 200:
         logger.error("whisper /api/ps failed: HTTP %s: %s", resp.status_code, resp.text[:120])
-        return False, (False, f"whisper /api/ps failed: HTTP {resp.status_code}")
+        return 0, (False, f"whisper /api/ps failed: HTTP {resp.status_code}")
     try:
-        return bool(resp.json().get("models")), None
+        listed = len(resp.json().get("models") or [])
     except ValueError:
-        return False, (None, "whisper /api/ps returned invalid JSON")
+        return 0, (None, "whisper /api/ps returned invalid JSON")
+    if not listed:  # unloaded: what a success showed is over, the next load is new
+        _probe["worked_at"] = None
+        if _transcription["result"] and _transcription["result"][0]:
+            _transcription["result"] = None
+    return listed, None
 
 
 async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], str]:
@@ -336,12 +505,14 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
     files = {"file": ("probe.wav", _silent_wav(), "audio/wav")}
     try:
         resp = await client.post(f"{WHISPER_URL}/v1/audio/transcriptions", files=files,
-                                 data={"model": WHISPER_MODEL_ALIAS}, timeout=PROBE_TIMEOUT_SECONDS)
+                                 data={"model": WHISPER_MODEL_ALIAS},
+                                 # no read timeout: see transcription_probe
+                                 timeout=httpx.Timeout(None, connect=PS_TIMEOUT_SECONDS))
     except httpx.TimeoutException:
         return None, "transcription probe timed out"
     except httpx.HTTPError as e:
         logger.error("transcription probe failed: %s", str(e) or type(e).__name__, exc_info=True)
-        return False, "transcription probe failed"
+        return False, PROBE_DROPPED
     if resp.status_code == 200:
         return True, ""
     logger.error("transcription probe failed: HTTP %s: %s", resp.status_code, resp.text[:120])
@@ -350,18 +521,25 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
 
 async def _check() -> Tuple[Optional[bool], str]:
     async with httpx.AsyncClient() as client:
-        loaded, verdict = await _models_loaded(client)
-        if verdict is not None:
-            return verdict
-        now = _now()
-        if _fresh(_transcription, _transcription["ttl"], now):
-            return _transcription["result"]
-        if not loaded:
-            return True, "idle: model not loaded (loads on demand)"
-        result = await _transcribe_probe(client)
-        _transcription.update(at=_now(), result=result,
-                              ttl=PROBE_TTL_SECONDS if result[0] else PROBE_RETRY_SECONDS)
-        return result
+        listed, verdict = await _models_loaded(client)
+    if verdict is not None:
+        return verdict
+    broken = fault("load") or fault("memory")
+    if broken and not listed:  # seen after any outcome still cached
+        return False, broken
+    if _fresh(_transcription, _transcription["ttl"], _now()):
+        result = _transcription["result"]
+    elif not listed:
+        return True, "idle: model not loaded (loads on demand)"
+    else:
+        result = await transcription_probe(PROBE_TIMEOUT_SECONDS)
+    if result is None or result[0] is None:
+        if fault("load"):  # no new answer: the failure already known stands
+            return False, fault("load")
+        return None, result[1] if result else "whisper transcription probe still under way"
+    if not result[0] and fault("load"):
+        return False, fault("load")
+    return result
 
 
 async def _run_check() -> Tuple[Optional[bool], str]:

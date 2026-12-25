@@ -1,4 +1,5 @@
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
+import { LiveStatus } from './LiveStatus';
 import './SystemMetrics.css';
 
 function MetricCard({ value, label, color = '--text' }) {
@@ -15,22 +16,24 @@ function MetricCard({ value, label, color = '--text' }) {
 export function SystemMetrics() {
   const { metrics, error } = useSystemMetrics();
 
-  if (error) {
-    return (
-      <div className="system-metrics">
-        <div role="status" className="error-state">⚠ API unreachable — retrying…</div>
-      </div>
-    );
-  }
+  // One tree for every state, so the status region is there before its text.
+  const frame = (content) => (
+    <div className="system-metrics">
+      <LiveStatus className="error-state">{error && '⚠ API unreachable — retrying…'}</LiveStatus>
+      {content}
+    </div>
+  );
+
+  if (error) return frame(null);
 
   if (!metrics) {
-    return (
-      <div className="system-metrics">
+    return frame(
+      <>
         <div className="skeleton-card"></div>
         <div className="skeleton-card"></div>
         <div className="skeleton-card"></div>
         <div className="skeleton-card"></div>
-      </div>
+      </>
     );
   }
 
@@ -51,8 +54,8 @@ export function SystemMetrics() {
   let storageColor = '--text';
   if (storagePct > 80) storageColor = '--amber';
 
-  return (
-    <div className="system-metrics">
+  return frame(
+    <>
       <MetricCard
         value={`${Math.round(cpu)}%`}
         label="CPU Load"
@@ -73,6 +76,6 @@ export function SystemMetrics() {
         label="Data Storage"
         color={storageColor}
       />
-    </div>
+    </>
   );
 }

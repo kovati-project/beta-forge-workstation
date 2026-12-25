@@ -52,6 +52,13 @@
   white-space: nowrap;
 }
 
+.service-reason {
+  padding: 0 12px;
+  font-size: var(--fs-xs);
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
 .service-gpu-tags {
   display: flex;
   gap: 4px;
@@ -79,28 +86,9 @@
   opacity: 0.5;
 }
 
-.service-managed-tooltip {
-  display: none;
-  position: absolute;
-  background-color: var(--surface2);
-  border: 1px solid var(--border2);
-  border-radius: 3px;
-  padding: 6px 8px;
-  font-size: var(--fs-2xs);
-  color: var(--text2);
-  z-index: 10;
-  white-space: nowrap;
-  bottom: -50px;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.service-card.managed:hover .service-managed-tooltip {
-  display: block;
-}
-
 .service-badge-system,
-.service-badge-batch {
+.service-badge-batch,
+.service-badge-logs {
   font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.5px;
@@ -199,6 +187,19 @@
   }
 }
 
+/* On a phone the port, status, button and badge leave the name no room (it shrank
+   to one letter or to nothing): let them wrap and keep the name whole. */
+@media (max-width: 600px) {
+  .service-card-row {
+    flex-wrap: wrap;
+  }
+
+  .service-card-row .service-name {
+    flex: 1 0 auto;
+    max-width: calc(100% - 20px); /* the status dot and the gap */
+  }
+}
+
 .logs-live {
   margin-left: 8px;
   font-size: var(--fs-base);
@@ -242,4 +243,15 @@
 .logs-export:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* status_detail from /api/services: why a running service is degraded (#246) */
+.service-status-detail {
+  font-size: var(--fs-xs);
+  color: var(--amber);
+  min-width: 0;
+  max-width: 40%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

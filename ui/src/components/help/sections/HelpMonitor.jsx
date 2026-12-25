@@ -1,3 +1,4 @@
+import { BACKFILL_LINES, MAX_LINES } from '../../../utils/logTail';
 import { Panel } from '../../Panel';
 
 export function HelpMonitor() {
@@ -56,23 +57,23 @@ export function HelpMonitor() {
 
       <Panel title="Log Viewer">
         <div className="help-body">
-          <p>Streams live log output from any running service container.</p>
+          <p>Streams live log output from a service&apos;s container.</p>
           <ol className="help-steps">
             <li className="help-step">
               <span className="help-step-number">1</span>
-              <div className="help-step-body">Select a service from the dropdown. Only running services are listed.</div>
+              <div className="help-step-body">Select a service from the dropdown. It lists the services the Loadout Manager manages that have a container, running or stopped. <span className="help-code">axolotl</span>, the default, is always listed and shows as unavailable if it has no container. Services the Tools page cannot start or stop are listed too, and Dify has one entry per container (for example <span className="help-code">dify-api</span> and <span className="help-code">dify-worker</span>). If the service list cannot be read, a short built-in list is offered instead.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>
-              <div className="help-step-body">The last 200 lines of log output are shown and auto-refreshed.</div>
+              <div className="help-step-body">The last {BACKFILL_LINES} lines of the log are loaded first, then new lines appear as the service writes them. The panel keeps up to {MAX_LINES} lines.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">3</span>
-              <div className="help-step-body">Use the search box to filter lines by keyword. Use the level filter (ALL / INFO / WARN / ERROR) to focus on issues.</div>
+              <div className="help-step-body">Use the <span className="help-code">grep</span> filter to show only the lines containing some text, or write <span className="help-code">/pattern/</span> for a regular expression. Use the level filter (ALL / INFO / WARN / ERROR) to focus on issues.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">4</span>
-              <div className="help-step-body">Click <strong>Download</strong> to save the log as a text file for offline analysis.</div>
+              <div className="help-step-body">Click the Download button to save the last {MAX_LINES} lines of the selected service&apos;s log as a text file for offline analysis. The level and grep filters do not apply to the file.</div>
             </li>
           </ol>
         </div>

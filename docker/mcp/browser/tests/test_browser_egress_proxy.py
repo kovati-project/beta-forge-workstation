@@ -30,6 +30,7 @@ EGRESS = HERE.parent / "egress-proxy.mjs"
 AUTH_PROXY = HERE.parent / "auth-proxy.mjs"
 HARNESS = HERE / "egress_harness.mjs"
 STUB = HERE / "stub_upstream.py"
+BROWSER_CONFIG = HERE.parent / "egress-browser.json"
 TOKEN = "t0ken-" + "1a2b3c4d" * 6
 
 
@@ -97,11 +98,15 @@ BLOCKED = [
     "255.255.255.255", "240.0.0.1", "192.0.2.1", "198.18.0.1", "203.0.113.9",
     "::", "::1", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1",
     "::ffff:127.0.0.1", "::ffff:10.1.2.3", "::ffff:169.254.169.254", "64:ff9b::a00:1", "2002:a00:1::1",
-    "2001:0:4136:e378::1", "2001:db8::1",
+    "2001:0:4136:e378::1", "2001:db8::1", "192.0.0.9", "192.88.99.1",
+    # IETF protocol assignments (2001::/23), some of which ipaddress calls global
+    "2001:1::1", "2001:3::1", "2001:4:112::1", "2001:20::1", "2001:30::1", "2001:1ff:ffff::1",
+    # outside global unicast (2000::/3): site-local, IPv4-compatible and -translated, unassigned
+    "fec0::1", "::7f00:1", "::a00:1", "::ffff:0:a00:1", "100::1", "4000::1", "5f00::1", "3fff::1",
     "localhost", "mcp-filesystem", "", "not an ip",
 ]
 ALLOWED = ["1.1.1.1", "8.8.8.8", "93.184.215.14", "172.15.255.255", "172.32.0.1", "100.128.0.1",
-           "2606:4700:4700::1111"]
+           "2606:4700:4700::1111", "2001:200::1", "2a00:1450:4001:81d::200e"]
 
 
 def _classify(addresses):
@@ -288,8 +293,10 @@ def test_auth_proxy_starts_the_filter_and_forces_chromium_through_it():
             except OSError:
                 time.sleep(0.1)
         assert argv is not None, "upstream stub did not start"
-        assert argv[-8:] == ["--host", "127.0.0.1", "--port", str(up),
-                             "--proxy-server", f"http://127.0.0.1:{egress}", "--proxy-bypass", "<-loopback>"]
+        assert argv[-10:-1] == ["--host", "127.0.0.1", "--port", str(up),
+                                "--proxy-server", f"http://127.0.0.1:{egress}", "--proxy-bypass", "<-loopback>",
+                                "--config"]
+        assert Path(argv[-1]) == BROWSER_CONFIG
         # the filter is up on loopback with the real policy
         status, s = _connect(egress, f"127.0.0.1:{listen}")
         s.close()
@@ -301,6 +308,30 @@ def test_auth_proxy_starts_the_filter_and_forces_chromium_through_it():
         except subprocess.TimeoutExpired:
             proc.kill()
         proc.stdout.close()
+
+
+def test_the_forced_config_turns_non_proxied_webrtc_udp_off():
+    args = json.loads(BROWSER_CONFIG.read_text())["browser"]["launchOptions"]["args"]
+    # full Chromium reads the first switch, the headless shell the second
+    assert "--webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+    assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+    dockerfile = (HERE.parent / "Dockerfile").read_text()
+    assert any(line.startswith("COPY ") and BROWSER_CONFIG.name in line.split() for line in dockerfile.splitlines())
+
+
+@pytest.mark.parametrize("extra_args, extra_env", [
+    (["--config", "/tmp/other.json"], {}),
+    (["--config=/tmp/other.json"], {}),
+    ([], {"PLAYWRIGHT_MCP_CONFIG": "/tmp/other.json"}),
+])
+def test_auth_proxy_refuses_another_playwright_config(extra_args, extra_env):
+    # Playwright MCP takes one config file; the forced one must not be swapped out or swap one out silently.
+    env = dict(os.environ, MCP_AUTH_TOKEN=TOKEN, **extra_env)
+    r = subprocess.run([NODE, str(AUTH_PROXY), "--listen-port", str(_free_port()), "--upstream-port",
+                        str(_free_port()), "--egress-port", str(_free_port()), "--", "true", *extra_args],
+                       env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1
+    assert "PLAYWRIGHT_MCP_CONFIG cannot be used" in r.stderr
 
 
 @pytest.mark.parametrize("ports", [("5", "6", "5"), ("5", "6", "6"), ("5", "6", "abc")])

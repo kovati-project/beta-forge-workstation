@@ -6,6 +6,8 @@
 set -e
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
+source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value: docker/.env values
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
 cd "$REPO_ROOT"
 
@@ -89,6 +91,72 @@ else
     check_warn "Only $NO_NEW services have no-new-privileges"
 fi
 
+# 8. OpenHands sandbox port bindings (#217). A container keeps the bind it was created
+# with, so ones from before the fix still publish on every address, and `docker ps`
+# shows no ports for a stopped one: read HostConfig.PortBindings. Read-only.
+check_openhands_sandbox_ports() {
+    local bind_ip names name json ip odd mode count=0 unread=0 other=0
+    local bad=()
+    bind_ip=$(env_file_value docker/.env OPENHANDS_SANDBOX_BIND_IP)
+    bind_ip=${bind_ip:-172.17.0.1}
+
+    if ! names=$(docker ps -a --format '{{.Names}}' 2>/dev/null); then
+        check_warn "OpenHands sandbox ports not checked: cannot query docker"
+        return 0
+    fi
+
+    while IFS= read -r name; do
+        case "$name" in
+            openhands-runtime-*|openhands-invariant-server) ;;
+            *) continue ;;
+        esac
+        count=$(( count + 1 ))
+        if ! json=$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$name" 2>/dev/null); then
+            check_warn "OpenHands sandbox ports: cannot inspect $name"
+            unread=$(( unread + 1 ))
+            continue
+        fi
+        if ! grep -q '"HostIp":' <<<"$json"; then
+            # No bindings: with host networking every port is on the host anyway.
+            if ! mode=$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name" 2>/dev/null); then
+                check_warn "OpenHands sandbox ports: cannot inspect $name"
+                unread=$(( unread + 1 ))
+            elif [ "$mode" = "host" ]; then
+                check_warn "OpenHands sandbox ports: $name uses host networking, so its ports are not limited to $bind_ip"
+                other=$(( other + 1 ))
+            fi
+            continue
+        fi
+        # Read every binding: a wildcard may follow another address. Not through $(...),
+        # which would drop an empty HostIp in last place.
+        odd=""
+        while IFS= read -r ip; do
+            case "$ip" in
+                ""|0.0.0.0|::) bad+=("$name (HostIp '$ip')"); odd=""; break ;;
+                "$bind_ip"|127.*|::1) ;;
+                *) odd=${odd:-$ip} ;;
+            esac
+        done < <(grep -o '"HostIp":"[^"]*"' <<<"$json" | sed 's/^"HostIp":"//; s/"$//')
+        if [ -n "$odd" ]; then
+            check_warn "OpenHands sandbox ports: $name is bound to $odd, not $bind_ip"
+            other=$(( other + 1 ))
+        fi
+    done <<<"$names"
+
+    if [ "${#bad[@]}" -gt 0 ]; then
+        check_fail "${#bad[@]} OpenHands sandbox container(s) publish ports on every address (#217)"
+        printf '    %s\n' "${bad[@]}"
+        echo "    Remove them by hand (docs/security/access-model.md, \"OpenHands sandbox ports\"):"
+        echo "      docker rm -f <name>"
+        echo "    This ends a running session and loses anything installed inside the sandbox."
+    elif [ "$count" -eq 0 ]; then
+        check_pass "No OpenHands sandbox containers"
+    elif [ "$unread" -eq 0 ] && [ "$other" -eq 0 ]; then
+        check_pass "OpenHands sandbox ports bound to $bind_ip or loopback ($count container(s))"
+    fi
+}
+check_openhands_sandbox_ports
+
 echo ""
 echo "Docker Security Checks: $PASSED passed, $FAILED failed"
 echo ""
@@ -145,7 +213,8 @@ echo ""
 if sudo ufw status | grep -q "Status: active"; then
     check_pass "UFW firewall enabled"
 else
-    check_warn "UFW firewall not enabled (sudo ufw enable)"
+    # Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
+    check_warn "UFW firewall not enabled (do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user)"
 fi
 
 # Check SSH key-only auth
@@ -162,21 +231,21 @@ echo "Authentik Identity Provider:"
 echo ""
 
 # Check if Authentik is running
-if docker ps | grep -q authentik; then
+if container_running authentik; then
     check_pass "Authentik service running"
 else
     check_fail "Authentik service not running"
 fi
 
 # Check Authentik database
-if docker ps | grep -q "authentik-postgres"; then
+if container_running authentik-postgres; then
     check_pass "Authentik PostgreSQL running"
 else
     check_fail "Authentik PostgreSQL not running"
 fi
 
 # Check Authentik Redis
-if docker ps | grep -q "authentik-redis"; then
+if container_running authentik-redis; then
     check_pass "Authentik Redis running"
 else
     check_fail "Authentik Redis not running"
@@ -266,7 +335,7 @@ else
     echo "Top priorities:"
     echo "  1. Remove hardcoded secrets, use Docker secrets or .env"
     echo "  2. Create and enable network segmentation"
-    echo "  3. Enable UFW firewall and restrict jumpbox access"
+    echo "  3. Enable the firewall with scripts/setup-ufw.sh (docs/runbooks/ufw-setup.md)"
     echo "  4. Audit and drop unnecessary Linux capabilities"
 fi
 
@@ -276,7 +345,7 @@ echo "Manual Security Checklist:"
 echo "================================"
 echo ""
 echo "[ ] Authentik Initial Setup:"
-echo "    1. Visit http://${WORKSTATION_HOST}:9000/if/flow/initial-setup/"
+echo "    1. Visit http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "    2. Create admin account"
 echo "    3. Log in with admin credentials"
 echo ""
@@ -288,19 +357,20 @@ echo "    4. JupyterLab"
 echo "    5. Loadout Manager"
 echo ""
 echo "[ ] Set up MFA in Authentik:"
-echo "    1. Admin → Groups → admins → edit"
+echo "    1. Admin → Groups → Administrator → edit"
 echo "    2. Enable TOTP MFA policy"
 echo "    3. Test with admin account"
 echo ""
-echo "[ ] Create user groups:"
-echo "    1. admins (can edit policies, manage users)"
-echo "    2. users (can access inference/training)"
-echo "    3. readonly (can access monitoring only)"
+echo "[ ] Check the role groups (created by configs/authentik/blueprints/kovati-rbac-groups.yaml):"
+echo "    1. Administrator (manages the workstation)"
+echo "    2. Developer (dev tooling)"
+echo "    3. User (end-user apps)"
 echo ""
-echo "[ ] Firewall Configuration:"
-echo "    1. sudo ufw status (should be active)"
-echo "    2. sudo ufw allow from 10.10.10.1 (jumpbox)"
-echo "    3. Verify only required ports accessible from jumpbox"
+echo "[ ] Firewall Configuration (docs/runbooks/ufw-setup.md; keep a second SSH session open):"
+echo "    1. bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user   # dry run"
+echo "    2. sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user --apply"
+echo "    3. sudo bash scripts/setup-ufw.sh --check --allow-from <your management CIDR>"
+echo "    4. From outside that network, the published ports must not answer"
 echo ""
 echo "[ ] BMC Hardening:"
 echo "    1. Change BMC password: ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user set password 1 <new-pass>"
@@ -313,7 +383,7 @@ echo "    2. Rotate API keys"
 echo "    3. Verify old credentials revoked"
 echo ""
 echo "[ ] Test Forward Auth:"
-echo "    1. Visit https://ai.local/webui"
+echo "    1. Visit https://webui.ai.local/"
 echo "    2. Should redirect to Authentik login"
 echo "    3. Log in with created user"
 echo "    4. Should redirect back to Open WebUI"

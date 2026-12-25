@@ -100,7 +100,8 @@ The token keeps other clients out, but not the model: a page the model reads
 can tell it to fetch or open an internal URL. So both servers only connect to
 **public internet addresses**. Private (RFC1918, Docker networks), loopback,
 link-local (`169.254.169.254` cloud metadata), CGNAT, multicast and reserved
-addresses are refused, and so is any host name that resolves to one, which
+addresses are refused (for IPv6, everything outside global unicast `2000::/3`,
+and 6to4/Teredo), and so is any host name that resolves to one, which
 covers every container name (`openhands`, `loadout-manager`, `qdrant`,
 `grafana`, `n8n`, ...) and every host on the LAN, the workstation included.
 
@@ -121,8 +122,13 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
   (`docker/mcp/browser/disable-tools.cjs` removes it when the image is built).
   `browser_evaluate` runs in the page and stays. `file://` URLs are refused by
   Playwright MCP itself (no `--allow-unrestricted-file-access`).
+  WebRTC's UDP does not go through an HTTP proxy, so it is turned off
+  (`docker/mcp/browser/egress-browser.json`, forced on Playwright MCP with
+  `--config`; pages that need it, such as video calls, do not work here). For
+  the same reason the server refuses to start with another `--config` or
+  `PLAYWRIGHT_MCP_CONFIG`: add settings to that file and rebuild.
 
 Consequence: neither server can open pages served on the LAN or by other
 containers (a local wiki, Gitea, Grafana). There is no allow-list; use the
-service's own client for those. Not covered: WebRTC in the browser (UDP, not
-proxied); network-level isolation of these two containers is tracked in #68.
+service's own client for those. These are filters inside the two containers,
+which still sit on `ai-workstation`; network-level isolation is tracked in #68.

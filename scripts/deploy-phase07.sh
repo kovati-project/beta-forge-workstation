@@ -11,6 +11,13 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 # shellcheck source=lib/jupyter-token.sh
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"
+# shellcheck source=lib/jupyter-gpu.sh
+source "$REPO_ROOT/scripts/lib/jupyter-gpu.sh"         # jupyter_gpu0_free
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"        # wait_for_url (#291)
+TRAINING_TIMEOUT="${PHASE07_TIMEOUT:-300}"             # per service
 
 echo "=== Phase 07: Training Pipeline Deploy ==="
 echo ""
@@ -30,9 +37,13 @@ bash "$REPO_ROOT/scripts/setup-storage-phase07.sh"
 # ── 3. Verify training compose file ───────────────────────────────────────────
 echo "[3/4] Verifying docker compose file..."
 # compose.training.yml has no JUPYTER_TOKEN default: jupyterlab refuses to start without
-# one. If it cannot be added, jupyterlab is skipped below (Label Studio is not affected).
+# one, or with the old "changeme". Then it is skipped below and does not fail the phase
+# (Label Studio is not affected).
 JUPYTER_TOKEN_OK=1
 ensure_jupyter_token || JUPYTER_TOKEN_OK=0
+# a write of docker/.env that did not finish: apply nothing from a cut-short file
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+jupyter_token_usable || JUPYTER_TOKEN_OK=0
 if [[ ! -f "$REPO_ROOT/docker/compose.training.yml" ]]; then
     echo "  ✗ docker/compose.training.yml not found"
     exit 1
@@ -57,28 +68,27 @@ if container_running jupyterlab; then
     JUPYTER_NOTE="already running; left as is"
 elif [[ "${PHASE07_FORCE_JUPYTERLAB:-}" == "1" ]]; then
     echo "  PHASE07_FORCE_JUPYTERLAB=1: starting jupyterlab without checking GPU0"
-elif ! loadout_read_state; then
+elif ! jupyter_gpu0_free; then
     START_JUPYTER=0
-    JUPYTER_NOTE="not started: cannot tell which loadout holds GPU0 (no /status, no state file)"
-elif [[ "$LOADOUT_SWITCHING" == "true" ]]; then
-    START_JUPYTER=0
-    JUPYTER_NOTE="not started: a loadout switch is in progress"
-elif [[ -n "$LOADOUT_ACTIVE_PROFILE" && "$LOADOUT_ACTIVE_PROFILE" != "idle" ]]; then
-    rc=0
-    loadout_profile_uses_gpu "$LOADOUT_ACTIVE_PROFILE" 0 || rc=$?
-    if [[ $rc -ne 1 ]]; then   # 0 = holds GPU0, 2 = unknown profile: both refuse
-        START_JUPYTER=0
-        JUPYTER_NOTE="not started: loadout '$LOADOUT_ACTIVE_PROFILE' holds GPU0"
-    fi
+    JUPYTER_NOTE="not started: $JUPYTER_GPU0_REASON"
 fi
 
 if (( START_JUPYTER && ! JUPYTER_TOKEN_OK )); then
     START_JUPYTER=0
-    JUPYTER_NOTE="blocked: JUPYTER_TOKEN is not set in docker/.env (see the error above); jupyterlab would refuse to start"
+    JUPYTER_NOTE="blocked: JUPYTER_TOKEN is not set in docker/.env, or is still 'changeme'; jupyterlab would refuse to start"
 fi
 
-remove_orphan label-studio ai-training
-targets=(label-studio)
+# Opted out (DISABLED_SERVICES): not created, not started, not waited for, as in
+# start-all.sh. A container that already exists is left alone.
+START_LABEL_STUDIO=1
+targets=()
+if service_disabled label-studio; then
+    START_LABEL_STUDIO=0
+    echo "  -  label-studio is in DISABLED_SERVICES; not starting it"
+else
+    remove_orphan label-studio ai-training
+    targets+=(label-studio)
+fi
 if (( START_JUPYTER )); then
     remove_orphan jupyterlab ai-training
     targets+=(jupyterlab)
@@ -89,25 +99,63 @@ else
         echo "     PHASE07_FORCE_JUPYTERLAB=1 bash scripts/deploy-phase07.sh to share GPU0 anyway."
     fi
 fi
-docker compose -f "$REPO_ROOT/docker/compose.training.yml" up -d "${targets[@]}"
-echo "  Waiting for startup (10s)..."
-sleep 10
+# With no target, `up -d` would start every unprofiled service (label-studio).
+if (( ${#targets[@]} )); then
+    docker compose -f "$REPO_ROOT/docker/compose.training.yml" up -d "${targets[@]}"
+fi
 
-# Verify startup
-if curl -sf http://localhost:8081 &>/dev/null; then
-    echo "  ✓ Label Studio running at http://${WORKSTATION_HOST}:8081"
+# Verify startup (#291): a phase that "completes" with a service down hides it.
+echo "  Waiting for the services (up to ${TRAINING_TIMEOUT}s each)..."
+DOWN=()
+if (( START_LABEL_STUDIO )); then
+    if wait_for_url http://localhost:8081 "$TRAINING_TIMEOUT" 3; then
+        echo "  ✓ Label Studio running at http://${WORKSTATION_HOST}:8081"
+    else
+        echo "  ✗ Label Studio not responding after ${TRAINING_TIMEOUT}s — check: docker logs label-studio"
+        DOWN+=(label-studio)
+    fi
 else
-    echo "  ⚠  Label Studio not responding yet — check: docker logs label-studio"
+    echo "  -  Label Studio skipped (DISABLED_SERVICES)"
 fi
 
 if (( START_JUPYTER )) || [[ "$JUPYTER_NOTE" == already* ]]; then
-    if curl -sf http://localhost:8888/jupyter/login &>/dev/null; then
+    # Without a usable token it may be restarting by design: ask once, do not wait.
+    jupyter_limit=$TRAINING_TIMEOUT
+    (( JUPYTER_TOKEN_OK )) || jupyter_limit=0
+    # A running container from before the /jupyter base URL answers 404 there for
+    # good: say so instead of waiting out the timeout (#455). Not recreated here,
+    # that would end its running kernels.
+    jupyter_code=""
+    if [[ "$JUPYTER_NOTE" == already* ]]; then
+        jupyter_code=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8888/jupyter/login 2>/dev/null) || true
+    fi
+    if [[ "$jupyter_code" == 404 ]]; then
+        echo "  ✗ JupyterLab answers 404 at /jupyter/login: its container was created before the"
+        echo "     /jupyter base URL. Recreate it (ends running notebook kernels; files in"
+        echo "     /data/notebooks are kept):"
+        echo "       docker compose -f docker/compose.training.yml up -d --force-recreate jupyterlab"
+        if (( JUPYTER_TOKEN_OK )); then
+            DOWN+=(jupyterlab)
+        else
+            echo "     Set a real JUPYTER_TOKEN in docker/.env first: it is empty or 'changeme'."
+        fi
+    elif wait_for_url http://localhost:8888/jupyter/login "$jupyter_limit" 3; then
         echo "  ✓ JupyterLab running at http://${WORKSTATION_HOST}:8888/jupyter/"
+    elif (( ! JUPYTER_TOKEN_OK )); then
+        echo "  ⚠  JupyterLab refuses to start: JUPYTER_TOKEN in docker/.env is empty or 'changeme'."
+        echo "     Set a real one, then: docker compose -f docker/compose.training.yml up -d jupyterlab"
     else
-        echo "  ⚠  JupyterLab not responding yet — check: docker logs jupyterlab"
+        echo "  ✗ JupyterLab not responding after ${TRAINING_TIMEOUT}s — check: docker logs jupyterlab"
+        DOWN+=(jupyterlab)
     fi
 else
     echo "  -  JupyterLab skipped (see above)"
+fi
+
+if (( ${#DOWN[@]} )); then
+    echo "" >&2
+    echo "=== Phase 07 FAILED: not responding: ${DOWN[*]} (the containers are left as they are) ===" >&2
+    exit 1
 fi
 
 echo ""
@@ -133,13 +181,13 @@ echo "   - Run: docker compose -f docker/compose.training.yml --profile training
 echo ""
 echo "4. Label Studio (annotation):"
 echo "   - http://${WORKSTATION_HOST}:8081"
-echo "   - Default: admin@local.dev / changeme"
+echo "   - Login: admin@local.dev, password LABEL_STUDIO_PASSWORD in docker/.env"
 echo "   - Create project with Image Captioning template"
 echo "   - Import images from /data/datasets/images/raw/"
 echo ""
 echo "5. JupyterLab (experimentation):"
-echo "   - http://${WORKSTATION_HOST}:8888"
-echo "   - Token: check 'docker logs jupyterlab' for URL with token"
+echo "   - http://${WORKSTATION_HOST}:8888/jupyter/"
+echo "   - Token: JUPYTER_TOKEN in docker/.env"
 echo ""
 echo "Troubleshooting:"
 echo "  - Check GPU assignment: docker inspect kohya | grep NVIDIA_VISIBLE_DEVICES"

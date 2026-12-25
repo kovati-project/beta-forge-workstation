@@ -3,6 +3,10 @@
 # Validate Phase 07: Training Pipeline
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-token.sh"      # jupyter_token_usable
+source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-gpu.sh"        # jupyter_gpu0_free
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -33,17 +37,49 @@ check "Notebooks directory exists" "[[ -d /data/notebooks ]]"
 
 # Services
 echo ""
-check "Label Studio container running" "container_running label-studio"
-check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
-check "JupyterLab container running" "container_running jupyterlab"
-check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+# Opted out and not there: nothing to check (as healthcheck.sh).
+LABEL_STUDIO_SKIP=0
+if service_disabled label-studio && ! container_running label-studio; then
+    LABEL_STUDIO_SKIP=1
+    echo "-  Label Studio is in DISABLED_SERVICES; not checked"
+else
+    check "Label Studio container running" "container_running label-studio"
+    check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
+fi
+# Absent for a reason deploy-phase07.sh does not start it for: nothing to check.
+JUPYTER_SKIP=""
+if ! jupyter_token_usable; then
+    # it may be restarting by design, which `docker ps` still lists
+    curl -sf --max-time 5 -o /dev/null http://localhost:8888/jupyter/login 2>/dev/null \
+        || JUPYTER_SKIP="JUPYTER_TOKEN is empty or 'changeme' in docker/.env, so it refuses to start"
+elif ! container_running jupyterlab && ! jupyter_gpu0_free; then
+    JUPYTER_SKIP="not running, $JUPYTER_GPU0_REASON"
+fi
+if [[ -n "$JUPYTER_SKIP" ]]; then
+    echo "-  JupyterLab not checked: $JUPYTER_SKIP"
+else
+    check "JupyterLab container running" "container_running jupyterlab"
+    JUPYTER_FAIL_BEFORE=$FAIL
+    check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+    # A running container from before the /jupyter base URL answers 404 there for
+    # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
+    if (( FAIL > JUPYTER_FAIL_BEFORE )) && container_running jupyterlab; then
+        jupyter_code=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8888/jupyter/login 2>/dev/null) || true
+        if [[ "$jupyter_code" == 404 ]]; then
+            echo "   JupyterLab answers 404 at /jupyter/login: its container was created before the"
+            echo "   /jupyter base URL. Recreate it (ends running notebook kernels; files in"
+            echo "   /data/notebooks are kept):"
+            echo "     docker compose -f docker/compose.training.yml up -d --force-recreate jupyterlab"
+        fi
+    fi
+fi
 
 # Compose validation
 echo ""
 check "compose.training.yml is valid" "docker compose -f docker/compose.training.yml config > /dev/null"
 check "Kohya service defined" "output_has 'kohya' docker compose -f docker/compose.training.yml config"
 check "Axolotl service defined" "output_has 'axolotl' docker compose -f docker/compose.training.yml config"
-check "Label Studio volume mounted" "output_has 'label-studio-data' docker inspect label-studio"
+(( LABEL_STUDIO_SKIP )) || check "Label Studio volume mounted" "output_has 'label-studio-data' docker inspect label-studio"
 
 # Configs
 echo ""
@@ -59,7 +95,7 @@ warn "JupyterLab has GPU 0 assigned — verify: docker inspect jupyterlab | grep
 
 # Manual checks
 echo ""
-warn "Label Studio login works with admin@local.dev / changeme"
+warn "Label Studio login works with admin@local.dev and LABEL_STUDIO_PASSWORD from docker/.env"
 warn "Can access uploaded dataset files from Label Studio UI"
 warn "JupyterLab token accessible in docker logs jupyterlab"
 warn "PyTorch and CUDA available in JupyterLab container"

@@ -1,0 +1,71 @@
+[
+  {
+    "id": 1,
+    "data": {
+      "instruction": "First was empty."
+    },
+    "annotations": [
+      {
+        "id": 41,
+        "was_cancelled": false,
+        "result": []
+      },
+      {
+        "id": 42,
+        "was_cancelled": false,
+        "result": [
+          {
+            "from_name": "response",
+            "to_name": "instruction",
+            "type": "textarea",
+            "value": {
+              "text": [
+                "From the second."
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "data": {
+      "instruction": "Both have text."
+    },
+    "annotations": [
+      {
+        "id": 43,
+        "was_cancelled": false,
+        "result": [
+          {
+            "from_name": "response",
+            "to_name": "instruction",
+            "type": "textarea",
+            "value": {
+              "text": [
+                "Kept."
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "id": 44,
+        "was_cancelled": false,
+        "result": [
+          {
+            "from_name": "response",
+            "to_name": "instruction",
+            "type": "textarea",
+            "value": {
+              "text": [
+                "Ignored."
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

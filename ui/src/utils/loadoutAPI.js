@@ -1,5 +1,6 @@
 // Custom loadouts (/loadouts) and the loadout assistant (/api/assistant).
 // Errors throw with the backend's reason: 422s carry {message, errors[]}.
+import { formatDetail } from './apiErrors.js';
 
 async function call(url, options = {}) {
   const response = await fetch(url, {
@@ -10,10 +11,14 @@ async function call(url, options = {}) {
   if (!response.ok) {
     const detail = body?.detail;
     let message = `HTTP ${response.status}`;
-    if (typeof detail === 'string') message = detail;
-    else if (detail?.errors) message = detail.errors.join('\n');
+    // A loadout's own problems are a list of strings, one per line; anything
+    // else (a message, a request validation list) reads as formatDetail gives it.
+    if (Array.isArray(detail?.errors) && detail.errors.length
+        && detail.errors.every((e) => typeof e === 'string')) message = detail.errors.join('\n');
+    else message = formatDetail(detail) || message;
     const err = new Error(message);
     err.status = response.status;
+    if (detail?.code) err.code = detail.code;
     throw err;
   }
   return body;

@@ -13,14 +13,39 @@ un-leak them; only rotating them on the live host does.
 follows this same procedure for `POSTGRES_ADMIN_PASSWORD`, `LANGFUSE_DB_PASSWORD`,
 `N8N_DB_PASSWORD`, `DIFY_DB_PASSWORD` (both instances) and `AUTHENTIK_PG_PASSWORD`:
 `ALTER ROLE` first (SQL on stdin, never in argv), then `docker/.env`, then
-`up -d --force-recreate` of the consumers that are running. If an `ALTER ROLE` fails,
+`up -d --force-recreate` of the consumers that are running or restarting. If an `ALTER ROLE` fails,
 roles already changed are put back and `docker/.env` is not touched. A database
 container that was never created (e.g. `dify-db` on a host without Dify) is skipped and
 reported as `not_deployed`; a stopped one blocks the rotation until it is started.
-Consumers that are not running (e.g. an exited `langfuse`) are not started: start them
-yourself afterwards. It does **not** take the backups in step 3 or re-render `init.sql`
+A running consumer whose database or Redis does not get healthy within
+`DB_WAIT_TIMEOUT` seconds is not recreated: the response lists it as `held back` with
+the reason and the command to run once that is fixed. Until then it runs with the old
+value. A consumer of a Redis that could not be recreated, or that still has another
+password than `docker/.env` (also from an earlier rotation), is held back too: recreate
+the Redis first, then the consumer, as the response says. Update stack, rollback,
+Operations > Restart and starting a service from Tools refuse it the same way. A stopped consumer (e.g. an
+exited `langfuse`) is recreated too and left stopped (`up --no-start`), so that a later
+`docker start` or Tools start uses the new value; one whose container was never created
+gets none. It is held back only while its Redis has the old password. Rotation is refused, with nothing changed, if `docker/.env` has a
+line compose cannot read, or if the current database password there refers to a
+variable (`$NAME`, `${...}`) or is double-quoted with `\a`, `\b`, `\f`, `\v` or `\0`:
+write the value itself first. It does **not** take the backups in step 3 or re-render `init.sql`
 (step 6); do both yourself. The steps below remain the manual path and the reference
 for what the API does.
+
+**Afterwards, recreate the database whose superuser password changed.**
+`POSTGRES_ADMIN_PASSWORD`, `DIFY_DB_PASSWORD` and `AUTHENTIK_PG_PASSWORD` are also the
+`POSTGRES_PASSWORD` of `postgres`, `dify-db` and `authentik-postgres`. Rotation never
+recreates a database container, so its definition now differs and Update stack and
+`update.sh` report "Manual update needed" until you do. The new password works already
+(Postgres ignores `POSTGRES_PASSWORD` on an existing data volume). Back up first
+(`bash scripts/backup.sh volumes`), then run, for the ones that apply:
+
+```bash
+docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres
+docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db
+docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres
+```
 
 All values in this document are placeholders. Never paste a real password into a
 ticket, a commit message, a chat, or a shell command line that ends up in history.
@@ -222,7 +247,7 @@ there is no window where a service starts with a password the database rejects.
 2. **Services are healthy on the new credentials.**
 
    ```bash
-   curl -sf http://localhost:3002/api/health && echo langfuse ok
+   curl -sf "http://localhost:3002/api/public/health?failIfDatabaseUnavailable=true" && echo langfuse ok
    docker logs --since 10m langfuse 2>&1 | grep -iE 'password|auth(entication)? failed' || echo "no auth errors"
    docker logs --since 10m dify-api 2>&1 | grep -iE 'password|auth(entication)? failed' || echo "no auth errors"
    ```
@@ -266,14 +291,18 @@ Use this when `langfuse` is not running, e.g. it exited with `password authentic
 failed for user "langfuse"` because the Postgres role and `LANGFUSE_DB_PASSWORD` in
 `docker/.env` disagree. Steps 3 to 8 above (rotate, which sets role and `.env` together,
 then recreate `langfuse`) are the fix for the mismatch; #75 steps 3 to 5 are the same
-thing from the UI. Once Langfuse is healthy, give loadout-manager API keys:
+thing from the UI. If you only need the roles to match `docker/.env` again (no new
+passwords), run `bash scripts/init-secrets.sh --sync-db-role-passwords` instead: see
+[the troubleshooting guide](../troubleshooting-runbook.md) (Langfuse P1000).
+Once Langfuse is healthy, give loadout-manager API keys:
 
 1. Check Langfuse is up: `docker logs langfuse --tail 20` shows no
-   `password authentication failed`, and `curl -s localhost:3002/api/health` answers
+   `password authentication failed`, and `curl -s "localhost:3002/api/public/health?failIfDatabaseUnavailable=true"` answers
    `{"status":"OK",...}`.
-2. Open the Langfuse UI (`http://<WORKSTATION_HOST>:3002`; set `LANGFUSE_URL` in
-   `docker/.env` first if you browse from another machine, then recreate `langfuse`).
-   On a fresh database, sign up, create an organization and a project.
+2. Open the Langfuse UI (`https://langfuse.ai.local`; port 3002 is loopback only).
+   On a fresh database, create the first account (sign-up is off by default:
+   [Langfuse accounts](caddy-subpaths.md#langfuse-accounts)), then an organization and a
+   project.
 3. In the project: Settings -> API Keys -> Create new API key. Copy the public key
    (`pk-lf-...`) and the secret key (`sk-lf-...`); the secret is shown only once.
 4. Put both in `docker/.env` as `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (see

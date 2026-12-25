@@ -5,6 +5,8 @@
 
 set -e
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh" # DISABLED_SERVICES (#385)
 
 echo "=== Phase 11 Validation ==="
 echo ""
@@ -45,11 +47,20 @@ else
     check_fail "vllm-embed not serving nomic-embed-text on :8003"
 fi
 
+# Opted out and not there: nothing to check (as healthcheck.sh).
+OPENHANDS_SKIP=0
+if service_disabled openhands && ! container_running openhands; then
+    OPENHANDS_SKIP=1
+    echo "-  OpenHands is in DISABLED_SERVICES; not checked"
+fi
+
 # 3. OpenHands responding
-if curl -sf http://localhost:3003 > /dev/null 2>&1; then
-    check_pass "OpenHands responding on :3003"
-else
-    check_fail "OpenHands not responding on :3003"
+if (( ! OPENHANDS_SKIP )); then
+    if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+        check_pass "OpenHands responding on :3003"
+    else
+        check_fail "OpenHands not responding on :3003"
+    fi
 fi
 
 # 4. Docker compose file valid
@@ -60,10 +71,12 @@ else
 fi
 
 # 5. OpenHands container running
-if docker ps | grep -q openhands; then
-    check_pass "OpenHands container running"
-else
-    check_fail "OpenHands container not running"
+if (( ! OPENHANDS_SKIP )); then
+    if container_running openhands; then
+        check_pass "OpenHands container running"
+    else
+        check_fail "OpenHands container not running"
+    fi
 fi
 
 # 6. Config files exist
@@ -94,9 +107,13 @@ else
 fi
 
 # 9. OpenHands overseer (opt-in, #291): checked only when docker/.env has its token,
-#    which is when deploy-phase11.sh starts it.
+#    which is when deploy-phase11.sh starts it (not with openhands in DISABLED_SERVICES).
 OVERSEER_ENV="$(dirname "${BASH_SOURCE[0]}")/../docker/.env"
-if grep -qE '^OVERSEER_API_TOKEN="?[^"[:space:]]' "$OVERSEER_ENV" 2>/dev/null; then
+# shellcheck source=lib/optional-services.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"
+if service_disabled openhands; then
+    check_warn "Overseer not checked: openhands is in DISABLED_SERVICES"
+elif grep -qE '^OVERSEER_API_TOKEN="?[^"[:space:]]' "$OVERSEER_ENV" 2>/dev/null; then
     if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' openhands-overseer 2>/dev/null)" = healthy ]; then
         check_pass "openhands-overseer container healthy"
     else

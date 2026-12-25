@@ -17,9 +17,14 @@ log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 COMMAND="${1:-help}"
 
 # Paths come from the repo root, not the caller's cwd (#169).
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
+# shellcheck source=lib/nvidia-driver.sh
+source "$REPO_ROOT/scripts/lib/nvidia-driver.sh"
+# How nvidia_choose_package's messages spell the override here.
+NV_HINT_OPEN=--open
+NV_HINT_PROPRIETARY=--proprietary
 
 # Every compose stack, in start order. Shared by `images` and `check`.
 COMPOSE_FILES=(
@@ -46,7 +51,11 @@ ${YELLOW}Usage:${NC}
   bash scripts/update-system.sh <command> [args]
 
 ${YELLOW}Commands:${NC}
-  driver [VERSION] [--force]  Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum).
+  driver [VERSION] [--open|--proprietary] [--dry-run] [--force]
+                         Update NVIDIA driver (e.g., 595, 580, or latest; 580 minimum).
+                         Keeps the installed kernel module flavour (open or proprietary)
+                         unless --open / --proprietary says otherwise; Blackwell and newer
+                         GPUs need open. --dry-run prints the package and changes nothing.
                          Aborts before installing if GPU services cannot be confirmed stopped
   images [--all-profiles] [FILE]
                          Pull images for the active loadout's services plus the
@@ -59,6 +68,7 @@ ${YELLOW}Commands:${NC}
 
 ${YELLOW}Examples:${NC}
   bash scripts/update-system.sh driver latest
+  bash scripts/update-system.sh driver 595 --dry-run
   bash scripts/update-system.sh images
   bash scripts/update-system.sh images --all-profiles
   bash scripts/update-system.sh images compose.inference.yml
@@ -137,7 +147,9 @@ cmd_check() {
 }
 
 # Update NVIDIA driver.
-# Usage: driver [VERSION] [--force]
+# Usage: driver [VERSION] [--open|--proprietary] [--dry-run] [--force]
+# The installed module flavour is kept unless an option names one, and the
+# proprietary flavour is refused while a GPU needs the open modules.
 # The driver is installed and the machine rebooted only after every GPU service
 # is confirmed stopped: the loadout-manager /stop answered 2xx (or is not
 # running at all), `compose down` succeeded for every stack that can hold a GPU
@@ -145,10 +157,17 @@ cmd_check() {
 # Otherwise it aborts before `apt`; --force goes on anyway (the reboot ends the
 # stragglers, but a driver install under a busy GPU can fail or wedge).
 cmd_driver() {
-    local version="latest" force=0 arg
+    local version="latest" force=0 dry_run=0 want="" arg
     for arg in "$@"; do
         case "$arg" in
             --force) force=1 ;;
+            --dry-run) dry_run=1 ;;
+            --open|--proprietary)
+                if [ -n "$want" ] && [ "$want" != "${arg#--}" ]; then
+                    log_error "--open and --proprietary exclude each other"
+                    return 1
+                fi
+                want=${arg#--} ;;
             -*) log_error "Unknown option for driver: $arg"; return 1 ;;
             "") ;;
             *) version="$arg" ;;
@@ -156,12 +175,34 @@ cmd_driver() {
     done
 
     echo -e "${BLUE}=== NVIDIA Driver Update ===${NC}"
-    
+
+    nvidia_detect_installed || return 1
+    nvidia_scan_gpus
+    log_step "Installed driver flavour: ${NV_FLAVOUR:-none found}${NV_SOURCE:+ ($NV_SOURCE)}"
+
+    local listed=""
     if [ "$version" = "latest" ]; then
         log_step "Finding latest NVIDIA driver..."
-        version=$(apt list --upgradable 2>/dev/null | grep nvidia-driver | grep -oE '[0-9]+$' | head -1)
-        if [ -z "$version" ]; then
-            log_warn "Already on latest driver"
+        # apt's lines end in "[upgradable from: ...]"; the package name is what
+        # precedes the first "/" (#407). Only the branch is taken from it (and,
+        # with nothing installed to go by, the variant). Several listed: the highest.
+        listed=$(apt list --upgradable 2>/dev/null | cut -d/ -f1 \
+            | grep -E '^nvidia-driver-[0-9]+(-server)?(-open)?$' | LC_ALL=C sort -t- -k3,3n | tail -n 1)
+        if [ -n "$listed" ]; then
+            version=${listed#nvidia-driver-}
+            version=${version%%-*}
+        elif [ -n "$want" ] && [ "$want" != "$NV_FLAVOUR" ]; then
+            # Nothing newer, but a flavour change was asked for: same branch.
+            if [ -z "$NV_BRANCH" ]; then
+                log_error "Cannot tell the installed driver branch; give it: driver <VERSION> --$want"
+                return 1
+            fi
+            version=$NV_BRANCH
+        else
+            log_warn "Already on latest driver (as of the last 'sudo apt update')"
+            if [ "$NV_FLAVOUR" = proprietary ] && [ ${#NV_OPEN_ONLY_GPUS[@]} -gt 0 ]; then
+                log_warn "But a GPU here needs the open kernel modules (${NV_OPEN_ONLY_GPUS[*]}): run driver latest --open"
+            fi
             return 0
         fi
     fi
@@ -172,7 +213,17 @@ cmd_driver() {
         return 1
     fi
 
-    log_warn "This will stop all GPU services and reboot the system"
+    nvidia_choose_package "$version" "$want" "$listed" || return 1
+    local package=$NV_PACKAGE
+
+    if [ "$dry_run" = 1 ]; then
+        log_step "Package that would be installed: $package"
+        log_step "Dry run, nothing changed. Without --dry-run: back up the volumes, stop the loadout and GPU stacks,"
+        log_step "run 'sudo apt update' and 'sudo apt install -y $package', then reboot."
+        return 0
+    fi
+
+    log_warn "This will install $package, stop all GPU services and reboot the system"
     echo -n "Continue? (yes/no): "
     read -r confirm
     if [ "$confirm" != "yes" ]; then
@@ -198,8 +249,28 @@ cmd_driver() {
     local not_stopped=() rc stack
     log_step "Stopping GPU workloads..."
     loadout_load_api_key
+    # /stop clears the active loadout: record it first, so start-all.sh can
+    # activate it again after the reboot (#406).
+    local resume="" resume_saved=1
+    if loadout_read_state; then
+        loadout_resume_save || resume_saved=0
+        resume="$LOADOUT_ACTIVE_PROFILE"
+        [ -n "$resume" ] || resume=$(loadout_resume_profile)
+        [ "$resume" != idle ] || resume=""
+    else
+        log_warn "Cannot read the active loadout (manager down, no state file): note it yourself"
+    fi
+    if [ -n "$resume" ]; then
+        log_step "Active loadout: $resume"
+        if [ "$resume_saved" = 1 ]; then
+            log_step "start-all.sh activates it again (after the reboot, or if this update aborts)."
+        else
+            log_warn "Could not record it in $(loadout_resume_file). Re-activate it yourself:"
+            log_warn "  curl -X POST $LOADOUT_API/activate/$resume"
+        fi
+    fi
     rc=0
-    loadout_stop || rc=$?
+    loadout_stop "?keep_resume=true" || rc=$?   # not the operator's Stop (#406)
     case "$rc" in
         0) ;;
         2) log_warn "Loadout Manager not reachable; relying on compose down and the GPU process check" ;;
@@ -239,15 +310,16 @@ cmd_driver() {
     fi
     
     # Update driver
-    log_step "Updating NVIDIA driver to version $version..."
+    log_step "Updating NVIDIA driver to version $version ($package)..."
     sudo apt update
-    sudo apt install -y "nvidia-driver-$version" || {
+    sudo apt install -y "$package" || {
         log_error "Driver installation failed"
         return 1
     }
     
     log_step "Driver updated. System will reboot in 30 seconds (Ctrl-C to cancel)..."
     log_step "After reboot, run: bash scripts/start-all.sh"
+    [ -z "$resume" ] || log_step "Loadout to be restored: $resume"
     sleep 30
     
     sudo reboot

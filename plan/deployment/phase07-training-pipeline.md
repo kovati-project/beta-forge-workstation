@@ -207,8 +207,27 @@ python3 scripts/convert_labelstudio_to_alpaca.py \
   /data/datasets/text/formatted/train.jsonl
 ```
 
-Input: Label Studio JSON export with `instruction` / `input` fields and `textarea` annotation results.  
+Input: Label Studio export in the JSON format (not JSON-MIN or CSV) with `instruction` / `input` fields and `textarea` annotation results.  
 Output: One `{"instruction": ..., "input": ..., "output": ...}` JSON object per line.
+
+Unannotated and cancelled (skipped in the UI) tasks, and tasks without textarea
+text or an instruction, are left out and counted in the summary. If no record is
+left, the script exits 1 and does not write the output file.
+
+A task with several annotations gives one record, from the first annotation in
+export order that is not cancelled and has textarea text.
+
+The Image Captioning template has no `instruction` field, so give one for all tasks
+that lack it (tasks with their own keep it):
+
+```bash
+python3 scripts/convert_labelstudio_to_alpaca.py \
+  /path/to/captioning-export.json \
+  /data/datasets/text/formatted/train.jsonl \
+  --default-instruction "Describe this image."
+```
+
+The records hold the captions only, not the image paths.
 
 ---
 

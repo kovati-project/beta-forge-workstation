@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/useApp';
 import { DotStatus } from './DotStatus';
 import { ServicesNotice } from './ServicesNotice';
-import { statusColor } from '../utils/statusColor';
+import { statusColor, statusDetail } from '../utils/statusColor';
 import './ServiceHealthGrid.css';
 
 // Service categories for ordering
@@ -19,6 +19,22 @@ const SERVICE_CATEGORIES = {
   'comfyui': 'image',
   'kohya': 'training',
   'axolotl': 'training',
+  'unsloth': 'training',
+  'label-studio': 'training',
+  'jupyterlab': 'training',
+  'openhands': 'agentic',
+  'dify-web': 'agentic',
+  'dify-api': 'agentic',
+  'dify-worker': 'agentic',
+  'dify-beat': 'agentic',
+  'dify-plugin-daemon': 'agentic',
+  'dify-sandbox': 'agentic',
+  'dify-ssrf-proxy': 'agentic',
+  'dify-db': 'agentic',
+  'dify-redis': 'agentic',
+  'whisper-stt': 'voice',
+  'piper-tts': 'voice',
+  'piper-openai': 'voice',
   'qdrant': 'storage',
   'minio': 'storage',
   'postgres': 'storage',
@@ -29,6 +45,14 @@ const SERVICE_CATEGORIES = {
   'grafana': 'monitoring',
   'prometheus': 'monitoring',
   'loki': 'monitoring',
+  'alertmanager': 'monitoring',
+  'dcgm-exporter': 'monitoring',
+  'node-exporter': 'monitoring',
+  'cadvisor': 'monitoring',
+  'authentik': 'auth',
+  'authentik-worker': 'auth',
+  'authentik-postgres': 'auth',
+  'loadout-manager': 'platform',
 };
 
 // Category display order: the order in which categories first appear above,
@@ -58,7 +82,7 @@ export function ServiceHealthGrid() {
 
   return (
     <div className="service-health-grid">
-      <div className="service-grid-notice"><ServicesNotice /></div>
+      <ServicesNotice className="service-grid-notice" />
       {orderedServices.length === 0 ? (
         // Nothing to show: loading, or the notice above says why there is nothing.
         !state.servicesError && !state.servicesLoaded && <div className="service-grid-empty">Loading services…</div>
@@ -69,7 +93,8 @@ export function ServiceHealthGrid() {
             key={name}
             className="service-tile"
             onClick={() => handleServiceClick(name)}
-            aria-label={`${name}: ${service.status || 'unknown'}. Show in Tools`}
+            aria-label={`${name}: ${service.status || 'unknown'}${statusDetail(service) ? ` (${statusDetail(service)})` : ''}. Show in Tools`}
+            title={statusDetail(service) || undefined}
           >
             <div className="service-tile-header">
               <DotStatus status={statusColor(service?.status)} />
@@ -78,6 +103,9 @@ export function ServiceHealthGrid() {
             <div className="service-tile-port">
               {service.port ? `:${service.port}` : '—'}
             </div>
+            {statusDetail(service) && (
+              <div className="service-tile-detail">{statusDetail(service)}</div>
+            )}
           </button>
         ))
       )}

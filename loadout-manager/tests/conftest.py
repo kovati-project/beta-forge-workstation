@@ -509,9 +509,11 @@ def lm(main_module, monkeypatch, tmp_path):
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
-                      last_switched=None, running_services=[], last_error=None, phase=None)
+                      last_switched=None, last_stopped=None, running_services=[], last_error=None, phase=None,
+                      skipped_services=[])
     main._maintenance.clear()
     main._ws_clients.clear()
+    monkeypatch.setattr(main, "_skipped_ps_failed_at", None)
 
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
@@ -541,7 +543,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main._maintenance.clear()
     NVML.reset()
     main.state.update(active_profile=None, switching=False,
-                      last_switched=None, running_services=[], last_error=None, phase=None)
+                      last_switched=None, last_stopped=None, running_services=[], last_error=None, phase=None)
 
 
 # ── api/* router harness ─────────────────────────────────────────────────────
@@ -596,6 +598,9 @@ class FakeExec:
                 return await self._real(*argv, **kwargs)
             if out is not None:
                 return self._keep(argv, FakeProc(*out))
+        # the fake host's databases and Redis are healthy unless a rule says otherwise
+        if argv[:2] == ["docker", "inspect"] and "State.Health" in argv[-2]:
+            return self._keep(argv, FakeProc(0, ["healthy true false 2026-01-01T00:00:00Z"]))
         return self._keep(argv, FakeProc(0, []))
 
     def _keep(self, argv, proc):

@@ -131,41 +131,42 @@ def test_stop_vllm_huihui_coder_does_not_touch_the_base(lm, svc):
     assert (coder.stopped, base.stopped) == (1, 0)
 
 
-def test_stop_postgres_does_not_stop_authentik_postgres(lm, svc):
-    auth_pg = FakeContainer("authentik-postgres")
-    pg = FakeContainer("postgres")
+def test_start_postgres_does_not_start_authentik_postgres(lm, svc):
+    auth_pg = FakeContainer("authentik-postgres", "exited")
+    pg = FakeContainer("postgres", "exited")
     svc.install(auth_pg, pg)
 
-    assert svc.api.client.post("/api/services/postgres/stop").status_code == 200
-    assert (pg.stopped, auth_pg.stopped) == (1, 0)
+    assert svc.api.client.post("/api/services/postgres/start").status_code == 200
+    assert (pg.started, auth_pg.started) == (1, 0)
 
 
 def test_missing_container_is_404_not_a_lookalike(lm, svc):
+    other = FakeContainer("piper-openai")
     auth_pg = FakeContainer("authentik-postgres")
-    svc.install(auth_pg)
+    svc.install(other, auth_pg)
 
-    assert svc.api.client.post("/api/services/postgres/stop").status_code == 404
-    assert auth_pg.stopped == 0
+    assert svc.api.client.post("/api/services/piper-tts/stop").status_code == 404
+    assert other.stopped == 0
     assert svc.api.client.get("/api/services/postgres/logs").status_code == 404
 
 
 def test_authentik_does_not_match_its_worker_or_postgres(lm, svc):
-    worker = FakeContainer("authentik-worker")
-    apg = FakeContainer("authentik-postgres")
-    ak = FakeContainer("authentik")
+    worker = FakeContainer("authentik-worker", "exited")
+    apg = FakeContainer("authentik-postgres", "exited")
+    ak = FakeContainer("authentik", "exited")
     svc.install(worker, apg, ak)
 
-    assert svc.api.client.post("/api/services/authentik/stop").status_code == 200
-    assert (ak.stopped, worker.stopped, apg.stopped) == (1, 0, 0)
+    assert svc.api.client.post("/api/services/authentik/start").status_code == 200
+    assert (ak.started, worker.started, apg.started) == (1, 0, 0)
 
 
 def test_leading_slash_names_are_matched(lm, svc):
-    other = FakeContainer("/authentik-postgres")
-    pg = FakeContainer("/postgres")
-    svc.install(other, pg)
+    other = FakeContainer("/piper-openai")
+    piper = FakeContainer("/piper")
+    svc.install(other, piper)
 
-    assert svc.api.client.post("/api/services/postgres/stop").status_code == 200
-    assert (pg.stopped, other.stopped) == (1, 0)
+    assert svc.api.client.post("/api/services/piper-tts/stop").status_code == 200
+    assert (piper.stopped, other.stopped) == (1, 0)
 
 
 def test_list_services_reports_each_container_by_exact_name(lm, svc):
@@ -204,8 +205,8 @@ def test_every_service_map_name_is_a_real_container_name():
 
 
 def test_container_lookup_never_uses_get_by_id_prefix(lm, svc):
-    client = svc.install(FakeContainer("postgres"))
-    svc.api.client.post("/api/services/postgres/stop")
+    client = svc.install(FakeContainer("minio"))
+    assert svc.api.client.post("/api/services/minio/stop").status_code == 200
     assert client.get_calls == []
 
 
@@ -218,7 +219,7 @@ def test_gpu_service_start_is_refused_with_no_active_profile(lm, svc, name):
     svc.install(c)
     r = start(svc.api, name)
     assert r.status_code == 409, r.text
-    assert "/activate" in r.json()["detail"]
+    assert "/activate" in r.json()["detail"]["message"]
     assert c.started == 0
     assert lm.state["switching"] is False
 
@@ -235,8 +236,8 @@ def test_gpu_start_outside_the_active_profile_is_refused(lm, svc):
     svc.install(c)
     r = start(svc.api, "vllm-4gpu")
     assert r.status_code == 409
-    assert "inference-pair-a" in r.json()["detail"]
-    assert "inference-4gpu" in r.json()["detail"]      # names a profile that has it
+    assert "inference-pair-a" in r.json()["detail"]["message"]
+    assert "inference-4gpu" in r.json()["detail"]["message"]      # names a profile that has it
     assert c.started == 0
     assert lm.state["active_profile"] == "inference-pair-a"
     assert lm.state["switching"] is False
@@ -261,7 +262,7 @@ def test_whisper_outside_the_active_loadout_is_refused(lm, svc, active):
     svc.install(c)
     r = start(svc.api, "whisper-stt")
     assert r.status_code == 409, r.text
-    assert "/activate" in r.json()["detail"] and "inference-4gpu" in r.json()["detail"]
+    assert "/activate" in r.json()["detail"]["message"] and "inference-4gpu" in r.json()["detail"]["message"]
     assert c.started == 0
     running = FakeContainer("whisper")
     svc.install(running)
@@ -327,6 +328,7 @@ def test_active_member_start_is_refused_while_a_switch_runs(lm, svc):
     svc.install(c)
     r = start(svc.api, "vllm-pair-a")
     assert r.status_code == 409 and c.started == 0
+    assert r.json()["detail"]["code"] == "busy"
     assert lm.state["switching"] is True               # not released by the refused call
 
 
@@ -392,7 +394,7 @@ def test_slot_is_released_when_compose_hangs(lm, svc, monkeypatch):
     monkeypatch.setattr(svc.mod, "COMPOSE_TIMEOUT_S", 0.05)
 
     r = start(svc.api, "vllm-pair-a")
-    assert r.status_code == 500 and "exit 124" in r.json()["detail"]
+    assert r.status_code == 500 and "exit 124" in r.json()["detail"]["message"]
     assert proc.killed
     assert during == [(["starting vllm-pair-a"], False)]    # held while compose ran
     assert lm.main._maintenance == []                       # ...and released after
@@ -461,7 +463,7 @@ def data(api, monkeypatch, tmp_path):
     (root / "loadout-manager/state.json").write_text("{}")
     (root / "backups/run1/dump.sql").write_text("x")
     monkeypatch.setattr(storage, "DATA_DIR", root)
-    monkeypatch.setattr(storage.services_api, "docker_client", None)
+    monkeypatch.setattr(storage.services_api, "docker_client", FakeDockerClient())
     return SimpleNamespace(root=root, storage=storage, mp=monkeypatch)
 
 
@@ -542,7 +544,7 @@ def mounts(data, *containers):
 def test_file_inside_a_running_containers_mount_is_refused(api, data):
     mounts(data, FakeContainer("axolotl", mounts=[data.root / "datasets/text"]))
     r = delete(api, "datasets/text/a.jsonl")
-    assert r.status_code == 409 and "axolotl" in r.json()["detail"]
+    assert r.status_code == 409 and "axolotl" in r.json()["detail"]["message"]
     assert (data.root / "datasets/text/a.jsonl").exists()
 
 
@@ -593,7 +595,7 @@ def test_read_only_mount_does_not_hide_a_writable_one(api, data):
            FakeContainer("mcp-filesystem", ro_mounts=[data.root / "datasets"]),
            FakeContainer("axolotl", mounts=[data.root / "datasets/text"]))
     r = delete(api, "datasets/text/a.jsonl")
-    assert r.status_code == 409 and "axolotl" in r.json()["detail"]
+    assert r.status_code == 409 and "axolotl" in r.json()["detail"]["message"]
 
 
 def test_mount_without_rw_flag_counts_as_writable(api, data):
@@ -618,10 +620,15 @@ def test_unreadable_docker_state_fails_closed(api, data):
     assert (data.root / "datasets/text/a.jsonl").exists()
 
 
-def test_without_docker_the_static_rules_still_apply(api, data):
-    assert data.storage.services_api.docker_client is None
-    assert delete(api, "models/vllm/qwen").status_code == 403
-    assert delete(api, "datasets/text/a.jsonl").status_code == 200
+def test_without_a_docker_client_nothing_is_deleted(api, data):
+    """Docker unreachable when the manager started: what running containers use
+    is unknown, not "nothing" (#440, as #420 for models)."""
+    data.mp.setattr(data.storage.services_api, "docker_client", None)
+    r = delete(api, "datasets/text/a.jsonl")
+    assert r.status_code == 503
+    assert r.json()["detail"]["message"] == "Cannot check running containers' mounts, refusing to delete"
+    assert (data.root / "datasets/text/a.jsonl").exists()
+    assert delete(api, "models/vllm/qwen").status_code == 403      # the static rules first
 
 
 def test_first_start_of_minio_runs_its_init_container(lm, svc, monkeypatch):
@@ -640,3 +647,20 @@ def test_first_start_of_minio_runs_its_init_container(lm, svc, monkeypatch):
     r = start(svc.api, "minio")
     assert r.status_code == 200, r.text
     assert seen == [("compose.storage.yml", ("up", "-d", "minio"), None)]
+
+
+# ── required secrets (#440) ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("line,missing", [
+    ('POSTGRES_ADMIN_PASSWORD=""', True),
+    ("POSTGRES_ADMIN_PASSWORD=''", True),
+    ('POSTGRES_ADMIN_PASSWORD="" # not set yet', True),
+    ('POSTGRES_ADMIN_PASSWORD="s3cret"', False),
+    ("export POSTGRES_ADMIN_PASSWORD=s3cret", False),
+])
+def test_required_secrets_are_read_as_compose_reads_them(monkeypatch, tmp_path, line, missing):
+    from api import services
+    env = tmp_path / ".env"
+    env.write_text(line + "\n")
+    monkeypatch.setattr(services, "_ENV_FILE", env)
+    assert services._missing_secrets("postgres") == (["POSTGRES_ADMIN_PASSWORD"] if missing else [])

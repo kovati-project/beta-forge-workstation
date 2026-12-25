@@ -13,21 +13,33 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_exists
+# shellcheck source=lib/databases.sh
+source "$REPO_ROOT/scripts/lib/databases.sh"       # up_keeping_databases (#233)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 
 # compose.storage.yml has no LANGFUSE_SALT default (#197): Langfuse refuses to start without
-# one. Add it to docker/.env if it is missing (never rotated), before the file is sourced
+# one. Add it to docker/.env if it is missing (never rotated), before compose reads the file
 # below. If that fails the deploy goes on; only Langfuse is affected.
 if [ -f "$REPO_ROOT/docker/.env" ]; then
     ensure_langfuse_salt || echo "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
 fi
+# a write of docker/.env that did not finish: apply nothing from a cut-short file
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
-# Load generated secrets (e.g. MINIO_ROOT_PASSWORD) so we never hardcode them below.
-if [ -f "$REPO_ROOT/docker/.env" ]; then
-    # shellcheck disable=SC1091
-    source "$REPO_ROOT/docker/.env"
-fi
+# For lib/databases.sh
+log_step()  { echo "$1"; }
+log_error() { echo "ERROR: $1" >&2; }
+warn()      { echo "WARNING: $1"; }
+MANUAL=()
+
+# docker/.env is not sourced: it is not shell (an unquoted `DISABLED_SERVICES=a b` would run
+# `b`), and it would override exported variables. compose reads it itself, and the helpers
+# read the keys they need from it.
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 
 echo "=== Phase 09: Storage, Vector DB & RAG ==="
 echo ""
@@ -54,9 +66,16 @@ fi
 if [ ! -f "configs/postgres/init.sql" ]; then
     if [ -f "configs/postgres/init.sql.template" ] && [ -f "docker/.env" ]; then
         echo "configs/postgres/init.sql not found — rendering from template..."
-        if ! bash "$REPO_ROOT/scripts/init-secrets.sh" --render-postgres-init; then
+        render_rc=0
+        bash "$REPO_ROOT/scripts/init-secrets.sh" --render-postgres-init || render_rc=$?
+        if [ "$render_rc" != 0 ]; then
             echo "ERROR: could not render configs/postgres/init.sql"
-            echo "       Run: bash scripts/init-secrets.sh"
+            # 3, 4: a line of docker/.env is in the way; new secrets would not help
+            if [ "$render_rc" = 3 ] || [ "$render_rc" = 4 ]; then
+                echo "       Edit the line of docker/.env named above by hand, then run this again."
+            else
+                echo "       Run: bash scripts/init-secrets.sh"
+            fi
             exit 1
         fi
     else
@@ -72,16 +91,19 @@ fi
 
 # Create storage directories
 echo "Creating storage directories..."
-sudo mkdir -p /data/minio
-sudo mkdir -p /data/documents/{research,code,security,inbox,processed}
-sudo chmod -R 755 /data/documents
+# sudo adds the caller's umask to its own: keep new directories traversable
+(umask 022 && sudo mkdir -p /data/minio /data/documents/{research,code,security,inbox,processed})
+# Not recursive: a redeploy must not rewrite the modes of the documents (#407)
+sudo chmod 755 /data/documents
 echo "✓ Storage directories ready"
 echo ""
 
 # Start services
 echo "Starting services..."
 for _c in minio qdrant postgres langfuse; do
-    remove_orphan "$_c" ai-storage
+    if ! service_disabled "$_c"; then
+        remove_orphan "$_c" ai-storage
+    fi
 done
 
 # init.sql is rendered mode 600 (it holds passwords) but the postgres image reads it
@@ -92,7 +114,21 @@ done
 # The EXIT trap puts it back to 600 however this script ends (#291).
 PG_INIT="configs/postgres/init.sql"
 PG_FIRST_INIT=0
-PG_TIMEOUT="${PHASE09_PG_TIMEOUT:-180}"
+# How long to wait for PostgreSQL, the database wait below included (DB_WAIT_TIMEOUT),
+# so in its range: a larger number is cut to the maximum. Leading zeros count as digits
+# here as in db_wait_seconds: a zero-padded value of more than four is not a number,
+# however large or small.
+pg_timeout() {
+    local LC_ALL=C
+    if [[ "${PHASE09_PG_TIMEOUT:-}" =~ ^[[:space:]]*([0-9]{1,4}|[1-9][0-9]{4,})[[:space:]]*$ ]] \
+        && { [ "${#BASH_REMATCH[1]}" -gt 4 ] || [ $((10#${BASH_REMATCH[1]})) -gt 3600 ]; }; then
+        echo "PHASE09_PG_TIMEOUT is over 3600; using 3600." >&2
+        echo 3600
+    else
+        db_wait_seconds PHASE09_PG_TIMEOUT 180 0 3600
+    fi
+}
+PG_TIMEOUT=$(pg_timeout)
 restore_pg_init_mode() {
     if [ "$PG_FIRST_INIT" -eq 1 ] && [ -f "$PG_INIT" ]; then
         chmod 600 "$PG_INIT" || echo "WARNING: could not restore $PG_INIT to mode 600: chmod 600 $REPO_ROOT/$PG_INIT" >&2
@@ -114,8 +150,16 @@ if ! docker compose -f docker/compose.storage.yml build minio; then
 fi
 echo "✓ MinIO image built"
 
-docker compose -f docker/compose.storage.yml up -d minio qdrant postgres langfuse
-echo "✓ Containers started"
+# A postgres or qdrant that is already there is only started, never recreated (#233):
+# a changed image or definition is reported with the command to apply it after a
+# backup. A missing one is created. Langfuse waits for a healthy postgres, and is not
+# started without one.
+DB_WAIT_TIMEOUT="${DB_WAIT_TIMEOUT:-$PG_TIMEOUT}"
+up_keeping_databases compose.storage.yml
+report_kept_databases compose.storage.yml
+if [ "${START_FAILED:-0}" -ne 1 ]; then
+    echo "✓ Containers started"
+fi
 echo ""
 
 if [ "$PG_FIRST_INIT" -eq 1 ]; then
@@ -140,6 +184,13 @@ if [ "$PG_FIRST_INIT" -eq 1 ]; then
         exit 1
     fi
     echo ""
+fi
+
+# As in deploy-phase13.sh: a database that did not get healthy fails the phase. Checked after
+# the first-init wait above, which says how to recover a half-initialised PostgreSQL.
+if [ "${START_FAILED:-0}" -eq 1 ]; then
+    echo "ERROR: a storage database is not healthy (see above); fix it and re-run this script"
+    exit 1
 fi
 
 # Wait for services to be ready
@@ -191,7 +242,9 @@ else
     FAILED=1
 fi
 
-if curl -sf http://localhost:3002 > /dev/null 2>&1; then
+if service_disabled langfuse; then
+    echo "⊘ Langfuse is in DISABLED_SERVICES; not started"
+elif curl -sf http://localhost:3002 > /dev/null 2>&1; then
     echo "✓ Langfuse running on :3002"
 else
     echo "⊘ Langfuse initializing..."
@@ -232,8 +285,10 @@ echo "   bash scripts/setup-minio-buckets.sh to restore it)"
 echo "   (buckets are already created; check with: bash scripts/setup-minio-buckets.sh --check)"
 echo "   (Qdrant collections too: python3 scripts/setup-qdrant.py --check)"
 echo ""
-echo "2. Ingest documents:"
-echo "   python3 scripts/ingest-documents.py"
+echo "2. Ingest documents, from a venv (the system Python lacks the packages and refuses pip):"
+echo "   python3 -m venv ~/.local/share/beta-forge/ingest-venv"
+echo "   ~/.local/share/beta-forge/ingest-venv/bin/pip install requests qdrant-client pypdf"
+echo "   ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py"
 echo ""
 echo "3. Configure Open WebUI RAG:"
 echo "   Admin → Documents → Vector Database"
@@ -243,7 +298,9 @@ echo ""
 echo "4. Access services:"
 echo "   MinIO Console: http://${WORKSTATION_HOST}:9001 (admin / see docker/.env MINIO_ROOT_PASSWORD)"
 echo "   Qdrant API: http://localhost:6333/docs (loopback only; SSH tunnel from a client)"
-echo "   Langfuse: http://${WORKSTATION_HOST}:3002"
+echo "   Langfuse: https://langfuse.ai.local (port 3002 is loopback only; sign-up is off, see docs/runbooks/caddy-subpaths.md)"
 echo ""
 echo "5. Run validation:"
 echo "   bash scripts/validate-phase09.sh"
+echo ""
+print_database_notes

@@ -12,17 +12,17 @@ sudo mkdir -p /data/n8n-credentials
 sudo tee /data/n8n-credentials/README.md <<EOF
 # n8n Credentials
 
-Store credential templates here. n8n UI at :5678 to add credentials:
+Store credential templates here. n8n UI at https://ai.local/n8n/ to add credentials:
 
-1. **vLLM Qwen3.8-27B (OpenAI Compatible)**
+1. **Kovati LLM (OpenAI Compatible)**, the active loadout's chat model (#290)
    - Type: OpenAI API
-   - Base URL: http://vllm-4gpu:8000/v1   (model: qwen3.8-27b)
-   - API Key: EMPTY
+   - Base URL: http://loadout-manager:8801/v1   (model: kovati-chat)
+   - API Key: LLM_PROXY_API_KEY from docker/.env, or any non-empty string if unset
 
-1b. **vLLM embeddings (OpenAI Compatible)**
+1b. **Embeddings (OpenAI Compatible)**
    - Type: OpenAI API
-   - Base URL: http://vllm-embed:8000/v1  (model: nomic-embed-text)
-   - API Key: EMPTY
+   - Base URL: http://loadout-manager:8801/v1   (model: nomic-embed-text)
+   - API Key: as above
 
 2. **Loadout Manager**
    - Type: HTTP Header Auth
@@ -97,7 +97,7 @@ sudo chown -R "$(id -u):$(id -g)" /data/n8n-credentials /data/n8n-workflows
 echo "✓ Created /data/n8n-credentials/"
 echo "✓ Created /data/n8n-workflows/ with reference templates"
 echo ""
-echo "Next: Visit n8n UI at http://${WORKSTATION_HOST}:5678 to:"
+echo "Next: Visit n8n UI at https://ai.local/n8n/ (port 5678 is loopback only) to:"
 echo "  1. Create owner account"
 echo "  2. Add credentials (vLLM, Loadout Manager, SSH, etc.)"
 echo "  3. Build first workflow from templates above"

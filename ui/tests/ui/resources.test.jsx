@@ -92,6 +92,27 @@ describe('Resources > Storage', () => {
     expect(schedule).toMatch(/install-backup-timer\.sh/);
   });
 
+  it('offers no way into a directory the API will not list', async () => {
+    const directory = (name, browsable) =>
+      ({ name, path: `/data/${name}`, browsable, size_human: '8.0 GB', mountpoint: '/data' });
+    const { container, api } = await renderPage('/resources?tab=storage', {
+      overrides: { 'GET /api/storage/summary': () => ({
+        partitions: [],
+        collections: { minio: [], qdrant: [], postgres: [],
+          filesystem: [directory('models', true), directory('backups', false)] },
+      }) },
+    });
+    const view = within(container);
+    expect(view.getByRole('button', { name: 'Open models' })).toBeTruthy();
+    expect(view.queryByRole('button', { name: 'Open backups' })).toBeNull();
+    const row = [...container.querySelectorAll('.collection-row')]
+      .find((tr) => tr.textContent.includes('/data/backups'));
+    expect(row.textContent).toMatch(/8\.0 GB/);
+    fireEvent.click(row);
+    await settle(api);
+    expect(api.callsTo('/api/storage/detail', 'GET')).toEqual([]);
+  });
+
   it('reports a failed storage summary and a failed backup history separately', async () => {
     const { container } = await renderPage('/resources?tab=storage', {
       overrides: {

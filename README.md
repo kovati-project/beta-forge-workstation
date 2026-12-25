@@ -2,7 +2,7 @@
 
 Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX A5500 (96GB NVLink VRAM).
 
-**Access:** `kasemo@<WORKSTATION_HOST>` (via jumpbox `10.10.10.1`); the host address is set once in `docker/.env`, see [Changing the workstation host](#changing-the-workstation-host)
+**Access:** `kasemo@<WORKSTATION_HOST>`; the host address is set once in `docker/.env`, see [Changing the workstation host](#changing-the-workstation-host)
 
 **Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md); a running host reports it at `GET /api/version`
 
@@ -15,9 +15,9 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001); ComfyUI (8188) |
 | UI | Open WebUI (3000), SearXNG (8080) |
 | Orchestration | Loadout Manager (8800) — VRAM-aware GPU profile switching |
-| Agentic | n8n (5678), Dify (`dify.ai.local`), MCP servers |
+| Agentic | n8n (`ai.local/n8n/`), Dify (`dify.ai.local`), MCP servers |
 | Training | Kohya_ss (7860), Axolotl, JupyterLab (8888), Label Studio (8081) |
-| Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (3002) |
+| Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (`langfuse.ai.local`) |
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |
 | Auth | Authentik (9080), Caddy reverse proxy |
 | Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
@@ -189,10 +189,15 @@ that model family; check them before pointing `large` elsewhere.
 ### Update NVIDIA drivers
 
 ```bash
+bash scripts/update-system.sh driver latest --dry-run   # print the package, change nothing
 bash scripts/update-system.sh driver latest
 ```
 
+The installed kernel module flavour (open or proprietary) is kept; `--open` or `--proprietary` changes it. Blackwell and newer GPUs (RTX 50xx, RTX PRO Blackwell, B-series) only work with the open modules, so the proprietary flavour is refused while one is in the machine. With no driver installed, the proprietary flavour is chosen unless such a GPU is present.
+
 This stops GPU services, upgrades the driver, and reboots. It aborts before installing anything if the GPU services cannot be confirmed stopped (a refused or failed `/stop`, a failed `compose down`, or a process still on a GPU); add `--force` to install anyway. If the loadout manager enforces auth, set `LOADOUT_API_KEY` (environment or `docker/.env`). After reboot: `bash scripts/start-all.sh`.
+
+The install scripts, `scripts/deploy-phase02.sh` and `configs/drivers/install-nvidia.sh`, follow the same flavour rules when they are run again on a host that has a driver; `DRIVER_FLAVOUR=open` or `proprietary` takes the place of the options. They install `DRIVER_VERSION` (default 595); when it is not set and the installed branch is newer, that branch is kept. `install-nvidia.sh` has to be run from a checkout of the repository, because it uses `scripts/lib/nvidia-driver.sh`.
 
 ### Check for available updates
 
@@ -247,16 +252,20 @@ The Prometheus TSDB is not archived by default — it is the bulk of every night
 of a live TSDB is not crash-consistent; `BACKUP_PROMETHEUS=1` archives it anyway. Optional
 sources that are not present (Dify when it is not deployed, Grafana data, the service directories
 under `/data`) are listed as `SKIPPED` in the run's `MANIFEST.txt`; a skip never fails the run.
-The four core Docker volumes (`open-webui-data`, `label-studio-data`,
-`postgres-data`, `qdrant-data`) are different: if one does not exist (renamed, removed) while its
-service is deployed (a container named `open-webui`, `label-studio`, `postgres` or `qdrant` exists,
-in any state) the run is marked FAILED, retention is skipped and the log names the volume. If no such
+The core Docker volumes (`open-webui-data`, `label-studio-data`,
+`postgres-data`, `qdrant-data`, `invokeai-db`) are different: if one does not exist (renamed, removed)
+while its service is deployed (a container named `open-webui`, `label-studio`, `postgres`, `qdrant`
+or `invokeai` exists, in any state) the run is marked FAILED, retention is skipped and the log names the volume. If no such
 container was ever created on the host, the source is `SKIPPED` ("service not deployed") instead. A volume whose name matches several
 leftover volumes with none mounted by a container (typical after `docker compose down` with a
-duplicate from an older project name) is a **failure** for everything except regenerable
-Prometheus and Grafana data: the live volume cannot be identified, so the run is marked FAILED,
+duplicate from an older project name) is a **failure** for `open-webui-data`, `postgres-data` and
+`qdrant-data`: the live volume cannot be identified, so the run is marked FAILED,
 retention is skipped and the log names the volume. Start the stack or remove the stale volume
-and re-run. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
+and re-run. The other sources differ: several unmounted `label-studio-data` copies are all archived
+(as `label-studio.<volume>.tar.gz`; still a failure if a `label-studio` container exists and mounts
+none of them); several `invokeai-db` copies are all archived whether mounted or not
+(`invokeai-db.<volume>.tar.gz`); the optional ones (Dify, Prometheus, Grafana, `alertmanager-data`,
+`comfyui-custom-nodes`) are `SKIPPED`. `MANIFEST.txt` says which volume each copy holds. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
 the `models` bucket (weights are not part of `all`). Dify's database gets a logical dump
 (`dify-db-dump.sql.gz`) next to its volume copy, like the other Postgres instances.
 
@@ -282,8 +291,8 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Service | URL | Action |
 |---|---|---|
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
-| n8n | `http://<WORKSTATION_HOST>:5678` | Complete owner setup |
-| Langfuse | `https://langfuse.ai.local` | Create admin account (needs the hosts entry below) |
+| n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
+| Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
 | Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
@@ -303,21 +312,21 @@ overseer API (loopback-only port 3004, #291; [runbook](docs/runbooks/openhands-o
 
 ## Changing the workstation host
 
-Every browser-facing URL (Grafana's root URL, n8n webhooks, Dify's web API
-prefix, the SearXNG `base_url`, OAuth redirect URIs shown by the loadout
-manager, and the URLs the deploy/validate scripts print) comes from one value,
-`WORKSTATION_HOST` in `docker/.env`. It can be an IP or a hostname such as
+Every browser-facing URL that carries the host (the SearXNG `base_url`, OAuth
+redirect URIs shown by the loadout manager, and the URLs the deploy/validate
+scripts print) comes from one value, `WORKSTATION_HOST` in `docker/.env`. It can be an IP or a hostname such as
 `kovati.lan`; when unset it falls back to `10.10.10.2`. Service-to-service
 traffic (Open WebUI, Caddy, Prometheus, n8n/Dify to vLLM) uses container names
-on the Docker networks and does not depend on it.
+on the Docker networks and does not depend on it. n8n, Dify and OpenHands reach the
+active loadout's model at `http://loadout-manager:8801/v1`, model `kovati-chat`, which
+follows a loadout switch ([docs/runbooks/stable-llm-endpoint.md](docs/runbooks/stable-llm-endpoint.md)).
 
 To move the workstation to a new address:
 
 ```bash
 # on the workstation
-sed -i 's/^WORKSTATION_HOST=.*/WORKSTATION_HOST=192.168.1.102/' docker/.env   # or add the line
+sed -i 's/^WORKSTATION_HOST=.*/WORKSTATION_HOST=<new-address>/' docker/.env   # or add the line
 bash scripts/init-secrets.sh --render-searxng          # re-renders base_url, keeps the key
-docker compose -f docker/compose.agentic.yml up -d     # n8n, Dify
 docker compose -f docker/compose.monitoring.yml up -d  # Grafana
 docker compose -f docker/compose.webui.yml up -d       # SearXNG
 docker compose -f docker/compose.loadout.yml up -d     # loadout manager
@@ -333,7 +342,7 @@ IP change is then a one-line edit there:
 
 ```text
 # Windows: C:\Windows\System32\drivers\etc\hosts   Linux/macOS: /etc/hosts
-192.168.1.102  kovati.lan
+<WORKSTATION_IP>  kovati.lan
 ```
 
 If you set `WORKSTATION_HOST=kovati.lan` on the workstation too, give the

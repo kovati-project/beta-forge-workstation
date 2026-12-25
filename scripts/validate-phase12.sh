@@ -3,6 +3,9 @@
 # Phase 12 validation: Verify voice I/O stack deployment
 
 set -e
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running (exact name)
+# shellcheck source=lib/env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value
 
 echo "=== Phase 12 Validation ==="
 echo ""
@@ -29,7 +32,7 @@ echo "Automated checks:"
 echo ""
 
 # 1. Whisper container running
-if docker ps | grep -q whisper; then
+if container_running whisper; then
     check_pass "Whisper container running"
 else
     check_warn "Whisper container not running (it only runs in loadouts that include it; activate inference-4gpu or a huihui loadout)"
@@ -37,7 +40,7 @@ fi
 
 # 2. Piper (Wyoming) and its OpenAI-compatible HTTP adapter running
 for c in piper piper-openai; do
-    if docker ps --format '{{.Names}}' | grep -qx "$c"; then
+    if container_running "$c"; then
         check_pass "$c container running"
     else
         check_fail "$c container not running"
@@ -75,7 +78,7 @@ for dir in /data/models/whisper /data/models/piper /data/audio; do
 done
 
 # 7. Whisper model files exist (HF cache layout: hub/models--<org>--<name>)
-WHISPER_MODEL=$(sed -n 's/^WHISPER_MODEL=//p' docker/.env 2>/dev/null | tail -1)
+WHISPER_MODEL=$(env_file_value docker/.env WHISPER_MODEL)
 WHISPER_MODEL=${WHISPER_MODEL:-Systran/faster-whisper-large-v3}
 if [ -d "/data/models/whisper/hub/models--${WHISPER_MODEL//\//--}/snapshots" ]; then
     check_pass "Whisper model $WHISPER_MODEL in cache"

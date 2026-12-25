@@ -11,11 +11,17 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+PIPER_TIMEOUT="${PHASE12_TIMEOUT:-300}"
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 
 echo "=== Phase 12: Voice I/O ==="
 echo ""
+
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Verify Phase 03 (vLLM) and Phase 05 (Open WebUI) for context
 echo "Checking dependencies..."
@@ -83,29 +89,27 @@ echo "✓ Piper TTS starting (Whisper STT is not started here: it comes with a l
 echo ""
 
 echo ""
-echo "Waiting for Piper..."
-for i in {1..120}; do
-    if curl -sf http://localhost:5000/health > /dev/null 2>&1; then
-        break
-    fi
-    if [ $i -eq 120 ]; then
-        echo "WARNING: Piper still initializing"
-    fi
-    sleep 1
-done
+echo "Waiting for Piper (up to ${PIPER_TIMEOUT}s; the first start downloads the voice)..."
+PIPER_UP=0
+# /health on the adapter answers only while piper itself does.
+wait_for_url http://localhost:5000/health "$PIPER_TIMEOUT" 2 && PIPER_UP=1
 
 echo ""
 echo "Verifying services..."
+# Whisper is not this phase's to start, so its absence is not a failure.
 if curl -sf http://localhost:9099/health > /dev/null 2>&1; then
     echo "✓ Whisper STT responding on :9099 (the active loadout includes it)"
 else
     echo "⊘ Whisper STT not running: it only runs in loadouts that include it (inference-4gpu, huihui, ...)"
 fi
 
-if curl -sf http://localhost:5000/health > /dev/null 2>&1; then
+if [ "$PIPER_UP" -eq 1 ]; then
     echo "✓ Piper TTS (piper-openai adapter) responding on :5000"
 else
-    echo "⊘ Piper TTS initializing (might need more time)"
+    echo "✗ Piper TTS not responding on :5000 after ${PIPER_TIMEOUT}s. Check: docker logs piper; docker logs piper-openai"
+    echo "" >&2
+    echo "=== Phase 12 FAILED: Piper is not serving (the containers are left as they are) ===" >&2
+    exit 1
 fi
 
 echo ""
@@ -113,7 +117,7 @@ echo "=== Setup Complete ==="
 echo ""
 echo "Voice I/O services ready:"
 echo ""
-echo "  Whisper STT (transcription):  http://${WORKSTATION_HOST}:9099 (only while a loadout that includes it is active)"
+echo "  Whisper STT (transcription):  http://localhost:9099 (loopback only, #213; only while a loadout that includes it is active)"
 echo "  Piper TTS (synthesis):        http://localhost:5000 (loopback only; Open WebUI uses piper-openai:8000)"
 echo ""
 echo "Next steps:"

@@ -1,10 +1,18 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useSharedServices } from '../hooks/useSharedServices';
 import { getInitialLogs } from '../utils/monitorAPI';
-import { appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches } from '../utils/logTail';
+import { downloadServiceLogs } from '../utils/logDownload';
+import {
+  BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
+} from '../utils/logTail';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LogViewerSection.css';
 
-const SERVICES = [
+const DEFAULT_SERVICE = 'axolotl';
+
+// Offered until GET /api/services has answered, and when it cannot.
+const FALLBACK_SERVICES = [
   'axolotl',
   'vllm-4gpu',
   'vllm-embed',
@@ -18,8 +26,16 @@ const SERVICES = [
   'piper-tts',
 ];
 
-const BACKFILL_LINES = 200; // loaded first; the stream replays (and de-duplicates) the same tail
-const MAX_LINES = 500; // kept in the panel
+// The names the log endpoints accept are the ones GET /api/services reports (both
+// use the backend's SERVICE_MAP); `image` is null when a service has no container,
+// so there is no log to fetch. The default and the selected name are always offered:
+// they show as unavailable without a container, and axolotl, a batch job that often
+// has none, can still be chosen again after looking at another service.
+function logServiceOptions(services, selected) {
+  const found = Object.keys(services).filter((name) => services[name].image);
+  const names = found.length > 0 ? found : FALLBACK_SERVICES;
+  return [...new Set([...names, DEFAULT_SERVICE, selected])].sort();
+}
 
 const STATUS_TEXT = {
   connecting: 'connecting...',
@@ -38,7 +54,7 @@ const getLogLevel = (line) => {
 };
 
 export function LogViewerSection() {
-  const [serviceName, setServiceName] = useState('axolotl');
+  const [serviceName, setServiceName] = useState(DEFAULT_SERVICE);
   const [logLines, setLogLines] = useState([]);
   const [loadError, setLoadError] = useState(null);
   const [logLevel, setLogLevel] = useState('ALL');
@@ -46,6 +62,15 @@ export function LogViewerSection() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('connecting');
+  const [downloading, setDownloading] = useState(() => new Set()); // services being saved
+  const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
+
+  const failed = useDeliveredFailure(); // the logs of a service picked here
+  const { deliver } = failed;
+  const picked = useRef(false); // a service was chosen: a failed load is news
+
+  const { services } = useSharedServices(); // the app's /api/services poll
+  const serviceOptions = logServiceOptions(services, serviceName);
 
   const logContainerRef = useRef(null);
 
@@ -108,6 +133,7 @@ export function LogViewerSection() {
       setLogLines(appendLines([], shown, MAX_LINES));
       setLoadError(data.error || null);
       setLoading(false);
+      if (data.error && picked.current) deliver(serviceName);
       if (data.error) return; // nothing to follow
       connect();
     };
@@ -118,7 +144,7 @@ export function LogViewerSection() {
       if (timer) clearTimeout(timer);
       if (source) source.close();
     };
-  }, [serviceName]);
+  }, [serviceName, deliver]);
 
   useEffect(() => {
     if (autoScroll && logContainerRef.current) {
@@ -126,16 +152,53 @@ export function LogViewerSection() {
     }
   }, [filteredLines, autoScroll, loading]);
 
+  const clearDownloadError = (service) => {
+    setDownloadErrors((prev) => ({ ...prev, [service]: null }));
+  };
+
+  // A failure that was on screen is not shown again after switching back.
+  const selectService = (name) => {
+    clearDownloadError(serviceName);
+    // The last service's failure must not show under this name.
+    setLoadError(null);
+    setLoading(true);
+    failed.forget();
+    picked.current = true;
+    setServiceName(name);
+  };
+
+  // Saves as many lines as the panel can hold, unaffected by the level and grep filters.
+  // Busy and error state belong to the service being saved, which need not be the
+  // selected one by the time the request ends.
+  const handleDownload = async () => {
+    const service = serviceName;
+    setDownloading((prev) => new Set(prev).add(service));
+    clearDownloadError(service);
+    try {
+      await downloadServiceLogs(service, MAX_LINES);
+    } catch (error) {
+      setDownloadErrors((prev) => ({ ...prev, [service]: `Download failed: ${error.message || error}` }));
+    } finally {
+      setDownloading((prev) => {
+        const next = new Set(prev);
+        next.delete(service);
+        return next;
+      });
+    }
+  };
+
+  const isDownloading = downloading.has(serviceName);
+
   return (
     <div className="log-viewer-section">
       <div className="log-controls">
         <select
           value={serviceName}
-          onChange={(e) => setServiceName(e.target.value)}
+          onChange={(e) => selectService(e.target.value)}
           className="service-select"
           aria-label="Service"
         >
-          {SERVICES.map((svc) => (
+          {serviceOptions.map((svc) => (
             <option key={svc} value={svc}>
               {svc}
             </option>
@@ -173,12 +236,26 @@ export function LogViewerSection() {
           />
           <span>Auto-scroll</span>
         </label>
+
+        <button
+          type="button"
+          className="log-download"
+          onClick={handleDownload}
+          disabled={isDownloading}
+          title={`Save the last ${MAX_LINES} log lines of this service as a .log file`}
+        >
+          {isDownloading ? 'Downloading…' : 'Download'}
+        </button>
       </div>
+
+      {downloadErrors[serviceName] && (
+        <div className="log-download-error" role="alert">{downloadErrors[serviceName]}</div>
+      )}
 
       {loading ? (
         <div className="log-content loading">Loading logs...</div>
       ) : loadError ? (
-        <Unavailable what={`${serviceName} logs`} reason={loadError} />
+        <Unavailable role={failed.role(serviceName)} what={`${serviceName} logs`} reason={loadError} />
       ) : (
         <div
           ref={logContainerRef}

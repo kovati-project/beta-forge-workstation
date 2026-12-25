@@ -119,6 +119,33 @@ groups:
           summary: "GPU {{ $labels.gpu }} ECC double-bit error detected"
           description: "GPU {{ $labels.gpu }} has {{ $value }} double-bit ECC errors — HARDWARE FAULT. Stop workloads immediately."
 
+      # Row remapping (#402): the card replaces a failing VRAM row with a spare.
+      # ROW_REMAP_FAILURE is non-zero when that could not be done (no spare row
+      # left or the remap failed): the card needs replacing.
+      # UNCORRECTABLE_REMAPPED_ROWS counts rows remapped after uncorrectable
+      # errors over the card's whole life, so only an increase is news; the remap
+      # takes effect at the next GPU reset. Both are in configs/dcgm/counters.csv;
+      # a card without row remapping has no series.
+      - alert: GPURowRemapFailure
+        expr: DCGM_FI_DEV_ROW_REMAP_FAILURE > 0
+        for: 0m
+        labels:
+          severity: critical
+          component: gpu
+        annotations:
+          summary: "GPU {{ $labels.gpu }} VRAM row remapping failed"
+          description: "GPU {{ $labels.gpu }} could not remap a faulty memory row — HARDWARE FAULT. Stop workloads and plan to replace the card."
+
+      - alert: GPUUncorrectableRemappedRows
+        expr: increase(DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS[1h]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: gpu
+        annotations:
+          summary: "GPU {{ $labels.gpu }} remapped a VRAM row after an uncorrectable error"
+          description: "GPU {{ $labels.gpu }} remapped a faulty memory row in the last hour. Reset the GPU (or reboot) to apply it; see `nvidia-smi -q -d ROW_REMAPPER`."
+
       # NVLink Errors
       # The previous metric name (..._FLIT_ERR_COUNT_TOTAL) does not exist in
       # DCGM; the field is ..._FLIT_ERROR_COUNT_TOTAL, enabled in
@@ -393,3 +420,22 @@ groups:
         annotations:
           summary: "GPU sustained high utilization"
           description: "GPU {{ $labels.gpu }} sustained > 95% average utilization for 30+ min (normal for training)"
+
+  # A service that is up but cannot do its job, as loadout-manager sees it (#403).
+  - name: loadout_service_health
+    interval: 30s
+    rules:
+      # whisper (api/whisper_watch.py): its own healthcheck stays green when the
+      # model failed to load. vLLM and piper (api/service_probe.py, #467): /v1/models
+      # fails or lacks the expected model; piper returns no valid speech. A series
+      # exists only while the service runs (vLLM and whisper: in the active
+      # loadout) and no switch is running.
+      - alert: LoadoutServiceDegraded
+        expr: loadout_service_degraded == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: inference
+        annotations:
+          summary: "{{ $labels.service }} is up but not working"
+          description: "{{ $labels.service }} has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs {{ $labels.service }}."

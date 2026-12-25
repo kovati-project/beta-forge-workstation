@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: syntax check
-        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/verify-drivers.sh scripts/tests/*.sh; do bash -n "$f"; done
+        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/*.sh scripts/tests/*.sh; do bash -n "$f"; done
       # #291: shellcheck at warning level (style/info are not gated). Repo-wide
       # exclusions, with the reason for each, are in .shellcheckrc. Pinned release
       # binary, so a runner image update cannot add new warnings.
@@ -62,7 +62,7 @@ jobs:
           v=v0.12.0
           curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$v/shellcheck-$v.linux.x86_64.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/shellcheck-$v/shellcheck" --version
-          "$RUNNER_TEMP/shellcheck-$v/shellcheck" -S warning scripts/*.sh scripts/lib/*.sh scripts/tests/*.sh configs/drivers/verify-drivers.sh
+          "$RUNNER_TEMP/shellcheck-$v/shellcheck" -S warning scripts/*.sh scripts/lib/*.sh scripts/tests/*.sh configs/drivers/*.sh
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
@@ -72,6 +72,12 @@ jobs:
       # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
       # service on top of the running loadout.
       - run: bash scripts/tests/test-gpu-safe-start.sh
+      # #384: update.sh --to only fast-forwards, and keeps the retry record.
+      - run: bash scripts/tests/test-update-target.sh
+      # #405: deploy-ui.sh does not restart loadout-manager mid-switch.
+      - run: bash scripts/tests/test-deploy-ui-switch.sh
+      # #401: update.sh applies changed monitoring configs to the running services.
+      - run: bash scripts/tests/test-update-monitoring.sh
       # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
       # update-system advice, runbook step 6.
       - run: bash scripts/tests/test-script-defects.sh
@@ -79,10 +85,20 @@ jobs:
       - run: bash scripts/tests/test-deploy-all-args.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
+      # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
+      - run: bash scripts/tests/test-phase-leftovers.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
       # #291: phase 11's opt-in overseer step and validate-phase11's overseer checks.
       - run: bash scripts/tests/test-deploy-phase11-overseer.sh
+      # #26: ingest-documents.py; standard library only, Qdrant and embeddings are stubs.
+      - run: python3 scripts/tests/test_ingest_documents.py
+      # deploy-phase11.sh syncs the running container's model and base URL into
+      # OpenHands (#383); docker, curl and sudo are stubs.
+      - run: bash scripts/tests/test-deploy-phase11-settings.sh
+      # #217: the security audit fails on OpenHands sandboxes (stopped ones too)
+      # that publish on every address; docker is a stub.
+      - run: bash scripts/tests/test-audit-openhands-ports.sh
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
       # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh
@@ -106,6 +122,14 @@ jobs:
       - run: bash scripts/tests/check-compose-images.sh --tags-only
       # Stub ufw / sudo / id / ss on PATH; never touches a real firewall.
       - run: bash scripts/tests/test-setup-ufw.sh
+      # predeploy-check.sh lists missing .env keys whatever order the host locale sorts in.
+      - run: bash scripts/tests/test-predeploy-env-keys.sh
+      # #475: stale Postgres role passwords are reported, and synced only on request.
+      - run: bash scripts/tests/test-db-role-passwords.sh
+      # The one docker/.env reader and the scripts that use it (export, quotes, CRLF, comments).
+      - run: bash scripts/tests/test-env-file.sh
+      # #24: Label Studio export -> Alpaca JSONL, on fixture exports.
+      - run: bash scripts/tests/test-convert-labelstudio.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)
@@ -178,8 +202,13 @@ jobs:
       - name: check and unit-test alert rules
         run: |
           docker run --rm --entrypoint sh -v "$PWD/configs/prometheus:/work:ro" \
-            prom/prometheus:v3.15.0 -c \
+            prom/prometheus:v3.16.0 -c \
             'promtool check rules /work/alerts.yml && promtool test rules /work/tests/alerts_test.yml'
+      # #401: the shipped Alertmanager default, with the image compose runs.
+      - name: check the Alertmanager config
+        run: |
+          docker run --rm --entrypoint amtool -v "$PWD/configs/alertmanager:/work:ro" \
+            prom/alertmanager:v0.35.1 check-config /work/alertmanager.yml
 
   ui:
     name: ui (vite build)

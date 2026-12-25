@@ -122,8 +122,10 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Loopback only (#474): the LAN goes through Caddy (https://langfuse.ai.local, Authentik;
+    # SDKs use /api/public there with the project keys). Containers use http://langfuse:3000.
     ports:
-      - "3002:3000"
+      - "127.0.0.1:3002:3000"
     environment:
       - DATABASE_URL=postgresql://langfuse:${LANGFUSE_DB_PASSWORD}@postgres:5432/langfuse
       - NEXTAUTH_SECRET=${LANGFUSE_NEXTAUTH_SECRET}
@@ -136,9 +138,13 @@ services:
       # sign-in callback URLs from it). Langfuse cannot run under a path prefix
       # (Next.js basePath is compile-time), so Caddy serves it on its own host,
       # https://langfuse.ai.local (see docs/runbooks/caddy-subpaths.md). Sign-in on
-      # the published port 3002 redirects there; to use that port instead (no Caddy),
-      # set LANGFUSE_URL=http://<WORKSTATION_HOST>:3002 in docker/.env.
+      # the published port 3002 (loopback) redirects there; to use that port instead (no
+      # Caddy), tunnel it over SSH and set LANGFUSE_URL=http://localhost:3002 in docker/.env.
       - NEXTAUTH_URL=${LANGFUSE_URL:-https://langfuse.ai.local}
+      # Sign-up is closed (#474): Langfuse has no invite-only mode, so open sign-up lets
+      # anyone who reaches it register. It also blocks the very first account; see
+      # docs/runbooks/caddy-subpaths.md ("Langfuse accounts"). Only "true" or "false".
+      - AUTH_DISABLE_SIGNUP=${LANGFUSE_AUTH_DISABLE_SIGNUP:-true}
       - LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES=true
     # Refuse to start with a clear message when the salt is empty; only this service is
     # affected. (langfuse:2 itself rejects an empty SALT too, with "A strong Salt is
@@ -159,8 +165,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # The image has BusyBox wget but no curl. Next.js binds to $HOSTNAME (the container ID),
+    # not to loopback, so localhost is refused. $$: expanded in the container, not by compose.
+    # Without the parameter the endpoint answers 200 even when Postgres is down.
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      test: ["CMD-SHELL", "wget -q -T 5 -O /dev/null \"http://$$HOSTNAME:3000/api/public/health?failIfDatabaseUnavailable=true\""]
       interval: 30s
       timeout: 10s
       retries: 3

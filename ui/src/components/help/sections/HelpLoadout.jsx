@@ -59,28 +59,28 @@ export function HelpLoadout() {
           <li className="help-step">
             <span className="help-step-number">1</span>
             <div className="help-step-body">
-              <strong>Go to /#/loadout</strong>
+              <strong className="help-step-title">Go to /#/loadout</strong>
               Navigate to the Loadout page from the sidebar.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong>Click the loadout card</strong>
+              <strong className="help-step-title">Click the loadout card</strong>
               Each card shows GPU assignment, VRAM budget, and active services. Click the card for the loadout you want.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
-              <strong>Wait for the switching banner</strong>
+              <strong className="help-step-title">Wait for the switching banner</strong>
               A yellow banner appears at the top of the dashboard while the switch is in progress. The banner clears when the new loadout is fully active.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">4</span>
             <div className="help-step-body">
-              <strong>Verify on Dashboard</strong>
+              <strong className="help-step-title">Verify on Dashboard</strong>
               The active loadout banner updates to the new loadout name and the service health grid reflects the new running services.
             </div>
           </li>

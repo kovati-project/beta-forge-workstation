@@ -1,0 +1,26 @@
+[
+  {
+    "id": 1,
+    "data": {
+      "instruction": "Pre-annotated only."
+    },
+    "annotations": [],
+    "predictions": [
+      {
+        "id": 51,
+        "result": [
+          {
+            "from_name": "response",
+            "to_name": "instruction",
+            "type": "textarea",
+            "value": {
+              "text": [
+                "Model guess."
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

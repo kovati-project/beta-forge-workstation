@@ -108,6 +108,70 @@ curl -X POST http://localhost:8800/activate/inference-4gpu
 
 ---
 
+### Langfuse Crash-Loops with Prisma P1000 (Postgres Rejects the Password)
+
+**Symptom:** `langfuse` restarts over and over and its database has no tables. `docker logs langfuse` shows:
+
+```text
+Error: P1000: Authentication failed against database server at `postgres`, the provided database
+credentials for `langfuse` are not valid.
+```
+
+`pg_isready` still passes. The same drift can affect the `n8n` and `dify` roles of the shared
+`postgres`, and the `dify` role of `dify-db` (Dify then logs `password authentication failed`).
+
+**Cause:** `configs/postgres/init.sql` (and `POSTGRES_PASSWORD`) are applied only when a data
+directory is first created. A later change of `LANGFUSE_DB_PASSWORD`, `N8N_DB_PASSWORD` or
+`DIFY_DB_PASSWORD` in `docker/.env`, or a volume created before `init-secrets.sh` ran, leaves the
+role with another password.
+
+**Diagnosis:** both log in with the value from `docker/.env` and print key names, never values:
+
+```bash
+bash scripts/healthcheck.sh        # "DB role langfuse (postgres): ... does not authenticate"
+bash scripts/predeploy-check.sh    # "STALE   postgres/langfuse: ..."
+```
+
+Do not test by hand with `docker exec postgres psql -h 127.0.0.1` or the local socket: the image's
+`pg_hba.conf` trusts both, so any password "works". Only the container's network address (or
+another container) asks for one.
+
+**Fix:** `docker/.env` is what the services are started with, so the roles are set to it. If it is
+`docker/.env` that is wrong, correct it first. Run as the user who owns `docker/.env`:
+
+```bash
+bash scripts/init-secrets.sh --sync-db-role-passwords
+docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps langfuse
+bash scripts/healthcheck.sh
+```
+
+The sync changes only roles that reject their value, sends passwords on stdin, and first saves the
+old password hashes to `docker/postgres-roles.bak-<time>-<container>-*.sql` (mode 600, gitignored).
+It does not touch `docker/.env` or any container; it prints the `up -d` command for the services
+that use a changed role (a service that was started with an older value needs it). Delete the saved
+files once the services are healthy.
+
+**Roll back** (the file name says which container; `dify-db` uses `-U dify`):
+
+```bash
+docker exec -i postgres psql -U admin -d postgres -v ON_ERROR_STOP=1 < docker/postgres-roles.bak-<time>-postgres-<suffix>.sql
+```
+
+**"has no role langfuse":** the volume was initialised without `init.sql`. Create the role and its
+database in `docker exec -it postgres psql -U admin -d postgres` (the same for `n8n` / `dify`), then
+run the sync again to give the role its password:
+
+```sql
+CREATE ROLE langfuse LOGIN;
+CREATE DATABASE langfuse OWNER langfuse;
+GRANT CREATE ON DATABASE langfuse TO langfuse;
+```
+
+To replace the passwords themselves (not just re-align them), use
+[rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
+
+---
+
 ## GPU & CUDA Issues
 
 ### GPU Out of Memory (CUDA OOM)
@@ -172,6 +236,83 @@ curl http://localhost:8800/status | jq '.running_services'
    curl -X POST http://localhost:8800/stop
    curl -X POST http://localhost:8800/activate/<active-profile>
    ```
+
+### Speech-to-text fails or whisper shows "degraded"
+
+The `LoadoutServiceDegraded` alert, or `degraded` on the Dashboard, means whisper
+does not answer (a crash loop, or a hang), or it answers `/health` but its model
+failed to load. Look for the reason, then check what is on GPU 2:
+
+```bash
+docker logs --since 1h whisper 2>&1 | grep -iE "error|cuda|memory"
+docker exec whisper nvidia-smi --query-compute-apps=used_memory --format=csv,noheader
+curl -s http://localhost:9099/api/ps
+```
+
+`/api/ps` does not show that a model is loaded: it lists a model while it loads or
+downloads, and still after the load failed (read from the server's source). Only a
+transcription that works shows that.
+
+A wrong `WHISPER_MODEL` in `docker/.env` or a full GPU needs fixing first; then
+`docker restart whisper`. loadout-manager restarts whisper by itself only to free
+GPU memory that stays held for two minutes after a failed load, or with nothing
+listed (at most hourly, three times a day, never during a loadout switch, a secret
+rotation or maintenance). It does not restart while its own check transcription is
+still waiting, and asks once more right before: a load that another request has
+under way makes that check wait. A load that a request starts just after that
+check's answer can still be cut off; send the request again. It also leaves whisper
+alone while `/api/ps` lists more than one model.
+
+While another service of the loadout is starting (Docker reports it `starting` or
+`restarting`) the restart waits, because memory freed during a vLLM start can
+abort that start. It waits at most 15 minutes, counted across the retries of a
+crash loop, since the memory whisper holds can be why vLLM cannot start. A vLLM
+container created before it had a healthcheck cannot be seen starting. When the
+restart is held back for the limits, maintenance, a second model or another
+service, the log says why (`degraded but not restarted: ...`).
+
+A model that worked and then answers with errors is restarted too, once its last
+success is more than 10 minutes old: `/api/ps` and the memory look the same as
+after a failed load, and a restart is what clears a broken CUDA state. If the cause was passing, e.g.
+`out of memory` during a long transcription, the restart loses a transcription that
+is still running; run it again. The loadout-manager log then says `Restarting
+whisper: its model worked earlier and now fails`, instead of `... left by a failed
+model load`; `docker logs whisper` has the error. If this keeps happening, make room
+on GPU 2 or set `LOADOUT_WHISPER_AUTORESTART=false`.
+
+`LOADOUT_WHISPER_AUTORESTART=false` in `docker/.env` turns the restart off. If it
+reports degraded although transcriptions work, the second command shows what an
+idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.
+
+A whisper that hangs (`/api/ps` times out) is not restarted: run
+`docker restart whisper`. It is reported after 5 minutes of silence, by the alert
+5 minutes later, and only if it was healthy since its container started; the
+Dashboard can still show it as running. Two warnings in the loadout-manager log
+cover what raises no alert: `has not answered /api/ps` and `load check has not
+finished` (after 10 minutes: the model may never load).
+
+### A vLLM service or piper shows "degraded"
+
+loadout-manager also checks that vLLM and Piper do their job, not only that their
+containers run (#467); the same `LoadoutServiceDegraded` alert fires, with
+`service` = the container name. Nothing is restarted: this only reports. The
+Dashboard's `status_detail` says what failed:
+
+- **vLLM** (each vLLM service of the active loadout, once its Docker healthcheck has
+  left `starting`): `GET /v1/models` every 30 s. Degraded after two failed checks in a
+  row: no answer, an error, no model, or a model list without the
+  `--served-model-name` that `docker/compose.inference.yml` gives the service. Check
+  with `curl -s http://localhost:<port>/v1/models` (the vLLM ports answer on the
+  workstation only, #213) and `docker logs --since 1h <service>`.
+  `LOADOUT_VLLM_COMPLETION_PROBE=true` in `docker/.env` adds a 1-token completion
+  (every 10 minutes, 2 minutes after a failure); it costs GPU time, so it is off by
+  default.
+- **piper**: synthesises "ok" through `piper-openai` every 10 minutes (2 minutes after
+  a failure) and expects a WAV with audio. Degraded after two failures in a row. Check
+  `docker logs piper-openai` and `docker logs piper`; the Wyoming server and the
+  adapter are separate containers.
+
+Neither is probed during a loadout switch, a secret rotation or other maintenance.
 
 ### NVLink Issues
 
@@ -410,7 +551,7 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 
 ### Can't Reach Services from Host/Jumpbox
 
-**Symptom:** `curl http://localhost:3000` works but `curl http://ai.local/webui` fails
+**Symptom:** `curl http://localhost:3000` works but `curl -k https://webui.ai.local/` fails
 
 **Diagnosis:**
 ```bash
@@ -418,14 +559,14 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 docker port <service-name>
 
 # Check if DNS resolves
-nslookup ai.local
-dig ai.local
+nslookup webui.ai.local
+dig webui.ai.local
 
 # Test the host directly (WORKSTATION_HOST from docker/.env)
 curl http://<WORKSTATION_HOST>:3000
 
 # Test via Caddy proxy (if set up)
-curl -k https://ai.local/webui
+curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/caddy-subpaths.md)
 ```
 
 **Fixes:**
@@ -496,6 +637,9 @@ docker exec n8n npm run start
    # Check webhook URL is accessible
    curl -X POST http://localhost:5678/hook/my-webhook-id
 
+   # From another machine or an outside service it cannot work: port 5678 is loopback
+   # only and https://ai.local/n8n/webhook/... is behind Authentik (#474, see
+   # docs/runbooks/caddy-subpaths.md "n8n webhooks")
    # If external: verify DNS and firewall
    nslookup ai.local
    telnet ai.local 443
@@ -511,18 +655,22 @@ docker exec n8n npm run start
 ### n8n LLM nodes can't reach vLLM
 
 n8n reads no environment variable for an LLM endpoint (the old `N8N_AI_OPENAI_*` lines in
-`compose.agentic.yml` were never read and were removed in #271). Workflows reach vLLM through a
-credential:
+`compose.agentic.yml` were never read and were removed in #271). Workflows reach the LLM through a
+credential pointing at loadout-manager's stable address (#290,
+[runbooks/stable-llm-endpoint.md](runbooks/stable-llm-endpoint.md)):
 
-1. In n8n, **Credentials → New → OpenAI**: API key any non-empty string (vLLM does not check it
-   unless started with `--api-key`), **Base URL** `http://vllm-4gpu:8000/v1`.
-2. Use it in an **OpenAI Chat Model** node (or the OpenAI node), model name as served by vLLM
-   (`curl -s http://localhost:8000/v1/models`).
-3. A loadout with `vllm-4gpu` must be active; with another loadout the name does not resolve.
+1. In n8n, **Credentials → New → OpenAI**: API key `LLM_PROXY_API_KEY` from `docker/.env`, or any
+   non-empty string while that is unset, **Base URL** `http://loadout-manager:8801/v1`.
+2. Use it in an **OpenAI Chat Model** node (or the OpenAI node) with model `kovati-chat`, which is
+   always the active loadout's chat model.
+3. A loadout with a vLLM chat server must be active. The error says which case applies:
+   `loadout_switching`, `no_active_model` or `model_not_ready` (503; vLLM is still loading
+   after a switch). A credential still on `http://vllm-4gpu:8000/v1` works only while an
+   `inference-4gpu` loadout is active: re-point it.
 
 ```bash
 # From inside the n8n container
-docker exec n8n wget -qO- http://vllm-4gpu:8000/v1/models
+docker exec n8n wget -qO- http://loadout-manager:8801/v1/models
 ```
 
 ### n8n after an upgrade
@@ -718,7 +866,7 @@ curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is M
    ```bash
    # In Authentik UI (http://localhost:9080, or https://auth.ai.local)
    # Admin → Providers → Create new OAuth2 provider
-   # Set redirect URI to: https://ai.local/webui
+   # Set the redirect URI the app expects (Open WebUI: https://webui.ai.local/oauth/oidc/callback)
    # Copy Client ID and Client Secret
    # Then add to application
    ```
@@ -810,7 +958,7 @@ bash scripts/backup.sh volumes
 bash scripts/healthcheck.sh > /tmp/health.txt
 cat /tmp/health.txt
 
-# 3. Stop everything (one compose project per file, so one `down` per stack;
+# 3. Stop everything (one compose project per file, so one command per stack;
 #    --profile '*' includes the profiled GPU services). Stack names are the
 #    compose.<stack>.yml files, the systemd unit stops them all in this order.
 #    THIS IS A FULL OUTAGE: it also stops loadout-manager (8800), Caddy and
@@ -818,8 +966,13 @@ cat /tmp/health.txt
 #    Bring everything back with `bash scripts/start-all.sh` (it re-activates the
 #    loadout that was active), or just the manager with
 #    `docker compose -f docker/compose.loadout.yml up -d`.
-for stack in webui agentic codegen voice training studio inference loadout caddy auth monitoring storage; do
+#    The stacks with a database are only stopped: `down` would remove the database
+#    containers and the next start would recreate them, without a backup.
+for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
+done
+for stack in agentic auth storage; do
+  docker compose -f docker/compose.$stack.yml --profile '*' stop
 done
 
 # 4. Check logs
@@ -832,8 +985,9 @@ cat /tmp/logs.txt
 docker compose -f docker/compose.<tier>.yml up -d <service>
 
 # 6. If that fails, restart the entire tier (GPU tiers: inference, training,
-#    studio start nothing on a bare `up -d`; use /activate)
-docker compose -f docker/compose.<tier>.yml --profile '*' down
+#    studio start nothing on a bare `up -d`; use /activate). For agentic, auth and
+#    storage, back up first (step 1): their `up -d` can recreate the database.
+docker compose -f docker/compose.<tier>.yml --profile '*' stop
 docker compose -f docker/compose.<tier>.yml up -d
 
 # 7. If that fails, consider restore from backup

@@ -24,6 +24,9 @@
 # The JSON is parsed with sed on purpose: no jq or python3 dependency. Both
 # /status (FastAPI) and state.json (json.dump) are flat enough for it.
 
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"   # env_file_value
+
 LOADOUT_API="${LOADOUT_API:-http://localhost:8800}"
 LOADOUT_STATE_FILE="${LOADOUT_STATE_FILE:-/data/loadout-manager/state.json}"
 
@@ -32,10 +35,17 @@ LOADOUT_ACTIVE_PROFILE=""    # "" when none is set
 LOADOUT_RUNNING_SERVICES=""  # space-separated, from the same source
 LOADOUT_SWITCHING="false"    # "true" while the manager is mid-switch
 LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
+LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
+LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
 
 # _json_string <key>  (JSON on stdin) -> the string value, or nothing for null.
 _json_string() {
     tr -d '\n' | sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p'
+}
+
+# _json_number <key>  (JSON on stdin) -> the number as written, or nothing for null.
+_json_number() {
+    tr -d '\n' | sed -n 's/.*"'"$1"'": *\([0-9][0-9.eE+-]*\).*/\1/p'
 }
 
 # _json_list <key>  (JSON on stdin) -> the string elements, space separated.
@@ -51,6 +61,8 @@ loadout_read_state() {
     LOADOUT_RUNNING_SERVICES=""
     LOADOUT_SWITCHING="false"
     LOADOUT_SOURCE=""
+    LOADOUT_LAST_SWITCHED=""
+    LOADOUT_LAST_STOPPED=""
     local body
     if body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) && [[ -n "$body" ]]; then
         LOADOUT_SOURCE="api"
@@ -62,6 +74,8 @@ loadout_read_state() {
     fi
     LOADOUT_ACTIVE_PROFILE=$(printf '%s' "$body" | _json_string active_profile)
     LOADOUT_RUNNING_SERVICES=$(printf '%s' "$body" | _json_list running_services)
+    LOADOUT_LAST_SWITCHED=$(printf '%s' "$body" | _json_number last_switched)
+    LOADOUT_LAST_STOPPED=$(printf '%s' "$body" | _json_number last_stopped)
     if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
         LOADOUT_SWITCHING="true"
     fi
@@ -92,8 +106,9 @@ output_has() {
 }
 
 # container_exists <name>: does a container (running or not) have this name?
+# --type: a bare `docker inspect` also matches an image or volume of that name.
 container_exists() {
-    docker inspect "$1" &>/dev/null
+    docker inspect --type container "$1" &>/dev/null
 }
 
 # compose_config_drifted <container> <compose-file> <service>: 0 only when the
@@ -165,14 +180,8 @@ loadout_start_service() {
 # update.sh, update-system.sh (#394).
 loadout_load_api_key() {
     [[ -n "${LOADOUT_API_KEY:-}" ]] && return 0
-    local env_file="${REPO_ROOT:-.}/docker/.env" v
-    [[ -r "$env_file" ]] || return 0
-    v=$(grep -E '^LOADOUT_API_KEY=' "$env_file" | tail -n1 | cut -d= -f2-) || v=""
-    v="${v%$'\r'}"
-    case "$v" in
-        \"*\") v="${v#\"}"; v="${v%\"}" ;;
-        \'*\') v="${v#\'}"; v="${v%\'}" ;;
-    esac
+    local v
+    v=$(env_file_value "${REPO_ROOT:-.}/docker/.env" LOADOUT_API_KEY)
     [[ -n "$v" ]] && LOADOUT_API_KEY="$v"
     return 0
 }
@@ -202,7 +211,35 @@ _loadout_wait_stopped() {
     done
 }
 
-# loadout_stop: POST /stop (stops every managed GPU service) and wait for it to
+# loadout_wait_switched <profile>: after POST /activate was accepted, wait (up to
+# LOADOUT_SWITCH_WAIT seconds of elapsed time, default 120, also used when the
+# value is not a whole number) for the background switch. Returns
+#   0  <profile> is active
+#   1  the switch ended without it (last_error on stderr)
+#   2  not known: still switching, or /status did not answer
+loadout_wait_switched() {
+    local profile="$1" deadline body err wait="${LOADOUT_SWITCH_WAIT:-120}"
+    # checked here for the environment and docker/.env alike: "2m" or "09" in
+    # $(( )) is an error, and the caller must not take that for success
+    if [[ ! "$wait" =~ ^[0-9]+$ ]]; then
+        echo "  WARNING: LOADOUT_SWITCH_WAIT='$wait' is not a number of seconds; using 120" >&2
+        wait=120
+    fi
+    deadline=$((SECONDS + 10#$wait))
+    while :; do
+        body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
+        if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
+            err=$(printf '%s' "$body" | _json_string last_error)
+            [[ -z "$err" && "$(printf '%s' "$body" | _json_string active_profile)" == "$profile" ]] && return 0
+            echo "  The switch to '$profile' did not succeed: ${err:-it is not the active loadout}" >&2
+            return 1
+        fi
+        (( SECONDS < deadline )) || return 2
+        sleep 2
+    done
+}
+
+# loadout_stop [query]: POST /stop (stops every managed GPU service) and wait for it to
 # finish: the manager accepts /stop at once and stops in the background (#275),
 # so the outcome comes from GET /status (_loadout_wait_stopped). Returns
 #   0  everything stopped
@@ -210,11 +247,12 @@ _loadout_wait_stopped() {
 #   1  anything else (401/403 from auth enforcement, 409 = a switch is running,
 #      a service would not stop (last_error), 5xx, timeout); the reason is
 #      printed to stderr, never swallowed.
-# Sends LOADOUT_API_KEY as a Bearer token when set.
+# Sends LOADOUT_API_KEY as a Bearer token when set. The query "?keep_resume=true"
+# is for a stop around a reboot: it does not count as the operator's Stop (#406).
 loadout_stop() {
     local code body_file rc=0
     body_file=$(mktemp)
-    code=$(_loadout_post 180 "$body_file" "$LOADOUT_API/stop" 2>/dev/null) || rc=$?
+    code=$(_loadout_post 180 "$body_file" "$LOADOUT_API/stop${1:-}" 2>/dev/null) || rc=$?
     if [[ $rc -eq 0 && "$code" == 2* ]]; then
         rm -f "$body_file"
         _loadout_wait_stopped
@@ -246,4 +284,47 @@ loadout_profile_uses_gpu() {
         END { if (!found) exit 3 }' "$file") || return 2
     gpus=$(printf '%s' "$gpus" | sed 's/^[^[]*\[//; s/\].*//' | tr -d "\"' " | tr ',' ' ')
     case " $gpus " in *" $gpu "*) return 0 ;; *) return 1 ;; esac
+}
+
+# ── Resume marker (#406) ─────────────────────────────────────────────────────
+# POST /stop clears the manager's active_profile, so a script that stops the
+# GPUs around a reboot (update-system.sh driver) records the loadout first and
+# start-all.sh activates it again. The file holds the profile name and the
+# manager's last_switched and last_stopped at that moment: a later activation or
+# operator Stop changes one of them, so the marker never overrides what the
+# operator chose afterwards.
+loadout_resume_file() {
+    printf '%s' "${LOADOUT_RESUME_FILE:-${REPO_ROOT:-.}/scripts/.resume-loadout}"
+}
+
+# loadout_resume_profile: the profile name in the marker, or nothing.
+loadout_resume_profile() {
+    local file
+    file=$(loadout_resume_file)
+    [[ -r "$file" ]] || return 0
+    sed -n '1p' "$file"
+}
+
+# loadout_resume_save: call after loadout_read_state and before POST /stop.
+# A named loadout is recorded; "idle" (nothing to restore) removes a marker; no
+# active profile keeps an existing one that still applies (written by an earlier
+# run that stopped the loadout and did not get to the reboot). Returns 1 if it
+# cannot be written.
+loadout_resume_save() {
+    local file
+    file=$(loadout_resume_file)
+    case "$LOADOUT_ACTIVE_PROFILE" in
+        "") if [[ -e "$file" ]] && loadout_resume_superseded; then rm -f "$file"; fi ;;
+        idle) rm -f "$file" ;;
+        *) printf '%s\n%s\n%s\n' "$LOADOUT_ACTIVE_PROFILE" "$LOADOUT_LAST_SWITCHED" "$LOADOUT_LAST_STOPPED" 2>/dev/null > "$file" ;;
+    esac
+}
+
+# loadout_resume_superseded: 0 when the state just read shows a choice made after
+# the marker was written (a loadout is active or being switched to, something was
+# activated since, or the operator pressed Stop).
+loadout_resume_superseded() {
+    [[ "$LOADOUT_SWITCHING" == "true" || -n "$LOADOUT_ACTIVE_PROFILE" ]] && return 0
+    [[ "$(sed -n '2p' "$(loadout_resume_file)")" != "$LOADOUT_LAST_SWITCHED" \
+        || "$(sed -n '3p' "$(loadout_resume_file)")" != "$LOADOUT_LAST_STOPPED" ]]
 }

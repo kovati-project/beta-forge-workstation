@@ -1,0 +1,26 @@
+[
+  {
+    "id": 1,
+    "data": {
+      "instruction": "Classify."
+    },
+    "annotations": [
+      {
+        "id": 81,
+        "was_cancelled": false,
+        "result": [
+          {
+            "from_name": "label",
+            "to_name": "instruction",
+            "type": "choices",
+            "value": {
+              "choices": [
+                "Positive"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

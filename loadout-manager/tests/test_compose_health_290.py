@@ -64,6 +64,15 @@ def test_dependents_wait_for_healthy(compose, service, deps):
         assert svcs[dep].get("healthcheck"), dep
 
 
+def test_langfuse_healthcheck_can_pass_in_its_image():
+    # #31: the image has no curl, the server does not listen on loopback and
+    # /api/health is a 404, so the old probe left a working Langfuse unhealthy.
+    kind, probe = _services("compose.storage.yml")["langfuse"]["healthcheck"]["test"]
+    assert kind == "CMD-SHELL"  # a shell has to expand $HOSTNAME
+    assert probe.startswith("wget ")
+    assert "http://$$HOSTNAME:3000/api/public/health?failIfDatabaseUnavailable=true" in probe
+
+
 def test_authentik_redis_healthcheck_authenticates():
     redis = _services("compose.auth.yml")["redis"]
     # a bare `redis-cli ping` gets NOAUTH from a password-protected server
@@ -112,6 +121,42 @@ def test_label_studio_has_no_default_password():
     assert _env(ls)["LABEL_STUDIO_PASSWORD"] == "${LABEL_STUDIO_PASSWORD:-}"
     assert "refusing to start" in ls["command"][2]
     assert ls["command"][2].rstrip().endswith("exec label-studio")
+
+
+def test_grafana_refuses_a_first_start_without_an_admin_password(tmp_path):
+    """#404: Grafana ignores an empty GF_SECURITY_ADMIN_PASSWORD and creates admin/admin
+    on its LAN port. No `${VAR:?}` (it would break `compose config` without a .env).
+    The password is read only then, so an existing database still starts, with a warning."""
+    import subprocess
+    gf = _services("compose.monitoring.yml")["grafana"]
+    assert _env(gf)["GF_SECURITY_ADMIN_PASSWORD"] == "${GF_ADMIN_PASSWORD:-}"
+    argv = gf["entrypoint"]
+    assert argv[:2] == ["/bin/sh", "-c"], argv
+    snippet = argv[2].replace("$$", "$")
+    assert snippet.rstrip().endswith("exec /run.sh")   # the image's own entrypoint
+    snippet = snippet.replace("exec /run.sh", "echo started").replace("/var/lib/grafana", str(tmp_path))
+
+    def start(env):
+        return subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", **env},
+                              capture_output=True, text=True)
+
+    empty = ({}, {"GF_SECURITY_ADMIN_PASSWORD": ""})
+    for env in empty:
+        r = start(env)
+        assert r.returncode == 1 and "started" not in r.stdout, env
+        assert "refusing to create" in r.stderr
+    r = start({"GF_SECURITY_ADMIN_PASSWORD": "pw"})
+    assert r.returncode == 0 and r.stdout.strip() == "started" and r.stderr == ""
+    (tmp_path / "grafana.db").write_text("")
+    for env in empty:
+        r = start(env)
+        assert r.returncode == 0 and r.stdout.strip() == "started", env
+        assert "WARNING" in r.stderr and "reset-admin-password" in r.stderr
+
+
+def test_grafana_admin_password_is_generated():
+    script = (REPO / "scripts" / "init-secrets.sh").read_text(encoding="utf-8")
+    assert "GF_ADMIN_PASSWORD=$(gen" in script and " GF_ADMIN_PASSWORD " in script
 
 
 # A major-only tag (caddy:2-alpine, redis:7-alpine, langfuse:2) or a Python

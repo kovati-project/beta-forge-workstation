@@ -389,7 +389,7 @@ def test_stop_releases_the_switch_slot_even_if_stopping_fails(lm, monkeypatch):
     lm.client.post("/stop")
     assert lm.state["switching"] is False
     assert lm.state["phase"] is None
-    assert "docker socket gone" in lm.state["last_error"]
+    assert "Stop failed: RuntimeError" in lm.state["last_error"]
 
 
 # ── Edge cases ───────────────────────────────────────────────────────────────
@@ -413,12 +413,15 @@ def test_activate_while_switching_flag_set_is_409_and_starts_nothing(lm):
     lm.state["switching"] = True
     r = lm.activate("inference-pair-a")
     assert r.status_code == 409
+    assert r.json()["detail"] == {"message": "Profile switch already in progress", "code": "busy"}
     assert lm.docker.calls == []
 
 
 def test_stop_while_switching_is_409(lm):
     lm.state["switching"] = True
-    assert lm.client.post("/stop").status_code == 409
+    r = lm.client.post("/stop")
+    assert r.status_code == 409
+    assert r.json()["detail"] == {"message": "Profile switch in progress", "code": "busy"}
     assert lm.docker.calls == []
 
 

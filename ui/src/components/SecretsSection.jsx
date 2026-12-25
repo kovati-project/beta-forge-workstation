@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { getSecrets, rotateSecret, rotateAllSecrets } from '../utils/settingsAPI';
 import { useDialogs } from '../hooks/useDialogs';
 import { useRefreshable } from '../hooks/useRefreshable';
+import { busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import './SecretsSection.css';
 
 export function SecretsSection({ isAppliance }) {
@@ -11,7 +13,9 @@ export function SecretsSection({ isAppliance }) {
   const [showAll, setShowAll] = useState(false);
   const [rotating, setRotating] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);  // a rotation refused because something runs
   const [loadError, setLoadError] = useState(null);
+  const [byHand, setByHand] = useState([]);
   const { confirm } = useDialogs();
 
   // On mount, on Refresh and after a rotation; an answer that arrives after
@@ -30,27 +34,55 @@ export function SecretsSection({ isAppliance }) {
   });
 
   const failedServices = (result) =>
-    (result.services || []).filter((s) => s.status === 'error').map((s) => s.service);
+    (result.services || []).filter((s) => s.status === 'error');
+  const names = (services) => services.map((s) => s.service).join(', ');
+  // What failed and how to go on: a stopped service must not just be started.
+  const withDetail = (services) =>
+    services.filter((s) => s.detail).map((s) => `${s.service}: ${s.detail}`);
+
+  // Running services left alone because their database or Redis is not ready;
+  // `detail` says which, and how to apply the new value afterwards.
+  const heldBack = (result) =>
+    (result.services || []).filter((s) => s.status === 'held back')
+      .map((s) => `${s.service}: ${s.detail}`);
+
+  // Databases a rotation leaves to the operator (#379). Kept across rotations:
+  // one that changes no database password must not drop an earlier entry.
+  const addByHand = (result) => {
+    const next = result.recreate_by_hand || [];
+    setByHand((prev) => [
+      ...prev.filter((p) => !next.some((n) => n.container === p.container)),
+      ...next,
+    ]);
+  };
 
   const handleRotate = async (key) => {
     if (rotating) return;
     if (!(await confirm({
       title: `Rotate ${key}?`,
-      message: 'Running services that use it will be recreated with the new value.',
+      message: 'Services that use it are recreated with the new value: a running one restarts, a stopped one stays stopped. Their old container logs are lost.',
       confirmLabel: 'Rotate',
       danger: true,
     }))) return;
 
     setRotating(key);
     setError(null);
+    setBusy(null);
     try {
       const result = await rotateSecret(key);
+      addByHand(result);
       if (result.status !== 'rotated') {
-        setError(`${key} was rotated, but recreating ${failedServices(result).join(', ')} failed. Recreate them manually.`);
+        const failed = failedServices(result);
+        const parts = [`${key} was rotated, but not every service has the new value.`];
+        if (failed.length) parts.push(`Recreating ${names(failed)} failed.`, ...withDetail(failed));
+        parts.push(...heldBack(result));
+        setError(parts.join(' '));
       }
       await reload();
     } catch (err) {
-      setError(`Failed to rotate ${key}: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to rotate ${key}: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -61,7 +93,7 @@ export function SecretsSection({ isAppliance }) {
     if (rotating) return;
     if (!(await confirm({
       title: `Rotate ${rotatable.length} secrets?`,
-      message: 'Running services that use them will be recreated with the new values.',
+      message: 'Services that use them are recreated with the new values: running ones restart, stopped ones stay stopped. Their old container logs are lost.',
       confirmLabel: 'Continue',
       danger: true,
     }))) return;
@@ -73,18 +105,24 @@ export function SecretsSection({ isAppliance }) {
 
     setRotating('all');
     setError(null);
+    setBusy(null);
     try {
       const result = await rotateAllSecrets();
+      addByHand(result);
       if (result.status !== 'rotated') {
         const failedKeys = (result.failed || []).map((f) => f.key);
         const parts = [];
         if (failedKeys.length) parts.push(`not rotated: ${failedKeys.join(', ')}`);
-        if (failedServices(result).length) parts.push(`recreate failed: ${failedServices(result).join(', ')}`);
+        const failed = failedServices(result);
+        if (failed.length) parts.push(`recreate failed: ${names(failed)}`, ...withDetail(failed));
+        parts.push(...heldBack(result));
         setError(`Rotation incomplete (${parts.join('; ')}).`);
       }
       await reload();
     } catch (err) {
-      setError(`Failed to rotate all secrets: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to rotate all secrets: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -109,7 +147,20 @@ export function SecretsSection({ isAppliance }) {
     <div className="secrets-section">
       <RefreshButton row onClick={reload} refreshing={refreshing} disabled={rotating !== null} what="secrets" />
       {error && <div role="alert" className="error-banner">{error}</div>}
+      <LiveStatus className="warning-banner">{busy}</LiveStatus>
       {loadError && <div role="alert" className="error-banner">{loadError}</div>}
+      <LiveStatus className="secrets-by-hand">
+        {byHand.length > 0 && (<>
+          <p>
+            The new password already works. {byHand.map((d) => d.container).join(', ')} holds a
+            database, so it was not recreated, and Update stack will report &quot;Manual update
+            needed&quot; until you do it. On the host, in the repository directory, back up first
+            (<code>bash scripts/backup.sh volumes</code>), then run (clients lose the connection
+            for a moment):
+          </p>
+          {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
+        </>)}
+      </LiveStatus>
 
       <table className="secrets-table">
         <thead>

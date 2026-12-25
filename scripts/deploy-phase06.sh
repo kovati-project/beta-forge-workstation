@@ -15,6 +15,9 @@ LM_DIR="$REPO_ROOT/loadout-manager"
 echo "=== Phase 06: Loadout Manager Deploy ==="
 echo ""
 
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+
 # ── 1. Verify files ───────────────────────────────────────────────────────────
 echo "[1/5] Verifying loadout manager files..."
 for f in profiles.yaml main.py requirements.txt Dockerfile; do

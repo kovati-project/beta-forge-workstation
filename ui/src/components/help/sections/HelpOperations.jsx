@@ -47,7 +47,7 @@ export function HelpOperations() {
           <div className="help-tip">
             <strong>When to restart:</strong> If a service's log shows repeated errors, a crash loop, or if the service is responding slowly and you want to clear its state, a restart is the first remedy to try.
           </div>
-          <p style={{marginTop: 8}}>Each card shows the service name, port, and current status. The <strong>Restart</strong> button prompts for confirmation before restarting the Docker container.</p>
+          <p style={{marginTop: 8}}>Each card shows the service name, port, and current status. The <strong>Restart</strong> button prompts for confirmation before restarting the Docker container. A database is restarted as it is and never recreated. Another service is recreated, and only when the database or Redis it depends on is running and healthy.</p>
         </div>
       </Panel>
 

@@ -315,6 +315,10 @@ docker compose -f ~/ai-workstation/docker/compose.training.yml up -d label-studi
 
 ## Step 6 — Dataset Format Conversion Scripts
 
+This is the original sketch. The current script is
+[`scripts/convert_labelstudio_to_alpaca.py`](../../scripts/convert_labelstudio_to_alpaca.py);
+usage is in [the phase 07 deployment guide](../deployment/phase07-training-pipeline.md#dataset-format-converter).
+
 ```python
 # ~/ai-workstation/scripts/convert_labelstudio_to_alpaca.py
 """Convert Label Studio conversational export to Alpaca JSONL for Axolotl."""

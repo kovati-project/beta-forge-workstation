@@ -15,8 +15,8 @@
 # `docker exec`, so nothing has to be installed on the host and no separate mc
 # image is needed (MinIO no longer publishes images to Docker Hub or quay.io).
 # Credentials come from docker/.env (MINIO_ROOT_PASSWORD; user "admin" as in
-# compose.storage.yml) and are passed as an environment variable, never on a
-# command line.
+# compose.storage.yml), are passed into the container as environment variables
+# and reach mc on stdin, never on a command line.
 #
 # Usage: bash scripts/setup-minio-buckets.sh [--check]
 #   --check   report what is missing and exit 1 if anything is; change nothing
@@ -36,12 +36,14 @@ CHECK_ONLY=0
 case "${1:-}" in
     "") ;;
     --check) CHECK_ONLY=1 ;;
-    -h|--help) sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $1 (usage: $0 [--check])" >&2; exit 2 ;;
 esac
 
-if [ -z "${MINIO_ROOT_PASSWORD:-}" ] && [ -f "$REPO_ROOT/docker/.env" ]; then
-    MINIO_ROOT_PASSWORD="$(grep -E '^MINIO_ROOT_PASSWORD=' "$REPO_ROOT/docker/.env" | tail -n1 | cut -d= -f2-)"
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"   # env_file_value
+if [ -z "${MINIO_ROOT_PASSWORD:-}" ]; then
+    MINIO_ROOT_PASSWORD="$(env_file_value "$REPO_ROOT/docker/.env" MINIO_ROOT_PASSWORD)"
 fi
 if [ -z "${MINIO_ROOT_PASSWORD:-}" ]; then
     echo "ERROR: MINIO_ROOT_PASSWORD is not set and not found in docker/.env" >&2
@@ -66,7 +68,14 @@ export CHECK_ONLY
 # The body runs inside the minio container (POSIX sh).
 read -r -d '' MC_SCRIPT <<'SH' || true
 set -u
-if ! err=$(mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" 2>&1 >/dev/null); then
+# Without keys on the command line mc reads them from stdin, one per line, as
+# they are. As arguments, any user on the host could read them in `ps` (#407).
+# The alias is saved either way; backup.sh uses it.
+if ! err=$(mc alias set local http://localhost:9000 2>&1 >/dev/null <<KEYS
+$MINIO_ROOT_USER
+$MINIO_ROOT_PASSWORD
+KEYS
+); then
     echo "ERROR: cannot log in to MinIO: $err" >&2; exit 3
 fi
 rc=0

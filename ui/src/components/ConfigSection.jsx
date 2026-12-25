@@ -1,10 +1,18 @@
 import { useState } from 'react';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
+import { busyText } from '../utils/apiErrors';
 import './ConfigSection.css';
+
+// Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
+// recreated, so that its log is kept.
+const TRAINING_JOBS = ['axolotl', 'unsloth'];
+const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s)).join(', ');
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
@@ -16,6 +24,7 @@ export function ConfigSection({ isAppliance }) {
   const [showValue, setShowValue] = useState(false);
   const [saving, setSaving] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
 
   // On mount, on Refresh and after a save; a late or superseded answer is
@@ -27,8 +36,13 @@ export function ConfigSection({ isAppliance }) {
     setLoadError(data.error || null);
     setLoading(false);
   });
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('config');
+  };
   const refresh = (
-    <RefreshButton row onClick={reload} refreshing={refreshing} disabled={saving !== null} what="configuration" />
+    <RefreshButton row onClick={reloadAndTell} refreshing={refreshing} disabled={saving !== null} what="configuration" />
   );
 
   function startEdit(entry) {
@@ -53,16 +67,19 @@ export function ConfigSection({ isAppliance }) {
   async function handleSave(entry) {
     const { key } = entry;
     if (!canSave(entry)) return;
+    const jobs = trainingJobs(entry.affects || []);
     if (entry.affects?.length > 0
         && !(await confirm({
           title: `Save ${key}?`,
-          message: `This recreates ${entry.affects.join(', ')} if running; anything using them is interrupted.`,
+          message: `This recreates ${entry.affects.join(', ')}. A running service restarts, which interrupts anything using it; a stopped one stays stopped and loses its old container log.`
+            + (jobs ? ` A stopped training job (${jobs}) is not recreated, to keep its log: it keeps the old value until you recreate it.` : ''),
           confirmLabel: 'Save',
         }))) {
       return;
     }
     setSaving(key);
     setError(null);
+    setBusy(null);
     try {
       await updateConfig(key, draft);
       setSaved(key);
@@ -70,9 +87,11 @@ export function ConfigSection({ isAppliance }) {
       setEditing(null);
       setDraft('');
       // Refresh to update value_set indicator
-      await reload();
+      await reloadAndTell();
     } catch (err) {
-      setError(`Failed to save ${key}: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to save ${key}: ${err.message}`);
     } finally {
       setSaving(null);
     }
@@ -94,7 +113,7 @@ export function ConfigSection({ isAppliance }) {
     return (
       <div className="config-section">
         {refresh}
-        <Unavailable what="configuration" reason={loadError} />
+        <Unavailable key={failed.key('config')} role={failed.role('config')} what="configuration" reason={loadError} />
       </div>
     );
   }
@@ -110,6 +129,7 @@ export function ConfigSection({ isAppliance }) {
     <div className="config-section">
       {refresh}
       {error && <div role="alert" className="error-banner">{error}</div>}
+      <LiveStatus className="warning-banner">{busy}</LiveStatus>
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">
@@ -138,7 +158,10 @@ export function ConfigSection({ isAppliance }) {
                         <div className="config-edit-row">
                           {entry.affects?.length > 0 && (
                             <div className="restart-notice">
-                              Saving will restart: {entry.affects.join(', ')}
+                              Saving recreates: {entry.affects.join(', ')}
+                              {trainingJobs(entry.affects) && (
+                                <>. A stopped training job ({trainingJobs(entry.affects)}) is not recreated and keeps the old value.</>
+                              )}
                             </div>
                           )}
                           <div className="config-input-row">
@@ -168,6 +191,12 @@ export function ConfigSection({ isAppliance }) {
                               </button>
                             )}
                           </div>
+                          {draft.includes('$') && (
+                            <div className="literal-notice">
+                              A changed value is saved as typed: {'${NAME}'} in it is not filled in.
+                              To use a variable, edit docker/.env on the host.
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <span className={entry.value_set ? 'value-set' : 'value-unset'}>

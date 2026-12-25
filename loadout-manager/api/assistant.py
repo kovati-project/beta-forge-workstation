@@ -75,6 +75,8 @@ except ImportError:
 
 from . import assistant_providers as providers
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
+from .url_mask import (mask_url as _mask_url, misread_userinfo, request_logged_as,
+                       parseable, requestable, shown_request, userinfo_of)
 
 logger = logging.getLogger(__name__)
 
@@ -161,13 +163,45 @@ def clear_proposals() -> None:
 
 # ── Config ───────────────────────────────────────────────────────────────────
 
+NOT_A_URL = "base_url is not a valid URL; check the host and port"
+NO_SECRETS_IN_URL = "base_url must not contain credentials, a query or a fragment"
+
+
+def _parse_url(url: str):
+    try:
+        return urlparse(url)
+    except ValueError:          # its text quotes the authority, a password included
+        raise ValueError(NOT_A_URL)
+
+
+def _hostname(url: str) -> str:
+    try:
+        return urlparse(url).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _refuse_secrets(url: str, has_query_or_fragment: bool) -> None:
+    """Refuse a new URL that holds, or may hold, a secret, and a mask of one."""
+    if userinfo_of(url) is not None or has_query_or_fragment:
+        hint = " (remove any user name and password; write an '@' in the path as %40)" if misread_userinfo(url) else ""
+        raise ValueError(NO_SECRETS_IN_URL + hint)
+    if "***" in url:
+        raise ValueError("base_url holds a masked value ('***'); enter the whole URL")
+    if not parseable(url):
+        raise ValueError(NOT_A_URL)
+
+
 def normalize_base_url(url: str) -> str:
     if not isinstance(url, str):
         raise ValueError("base_url must be a string")
     url = url.strip().rstrip("/")
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url must be an http(s) URL, e.g. http://vllm-4gpu:8000/v1")
+    # The key has its own write-only field (api_key); a credential in the URL
+    # would be part of a setting that GET /api/assistant/config shows.
+    _refuse_secrets(url, "?" in url or "#" in url)
     if parsed.path in ("", "/"):
         url += "/v1"
     return url
@@ -220,13 +254,16 @@ def check_target(url: str) -> None:
     exists to stop the casual probe, and the caller could save the same URL
     through PUT /api/assistant/config anyway (which runs this check too).
     """
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
     host = (parsed.hostname or "").rstrip(".").lower()
     if not host:
         raise ValueError("base_url has no host")
     if host in _METADATA_NAMES:
         raise ValueError(f"{host} is a cloud metadata name; refusing to use it as a backend")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:          # its text quotes what stands for the port
+        raise ValueError(NOT_A_URL)
     for addr in _resolve(host, port):
         why = _blocked_reason(addr)
         if why:
@@ -382,13 +419,12 @@ def normalize_anthropic_url(url: Any) -> str:
     if not isinstance(url, str):
         raise ValueError("base_url must be a string")
     url = url.strip().rstrip("/")
-    parsed = urlparse(url)
+    parsed = _parse_url(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url must be an http(s) URL, e.g. https://api.anthropic.com")
     if parsed.scheme == "http" and not _is_private_host(parsed.hostname):
         raise ValueError("base_url must be https unless the host is local or on your LAN")
-    if parsed.query or parsed.fragment or parsed.username or parsed.password:
-        raise ValueError("base_url must not contain credentials, a query or a fragment")
+    _refuse_secrets(url, bool(parsed.query or parsed.fragment))
     return url[:-3] if url.endswith("/v1") else url
 
 
@@ -403,7 +439,7 @@ def is_hosted(cfg: Dict) -> bool:
     if provider == "bedrock":
         return True
     if provider == "anthropic":
-        return not _is_private_host(urlparse(cfg.get("base_url") or "").hostname or "")
+        return not _is_private_host(_hostname(cfg.get("base_url") or ""))
     return False
 
 
@@ -455,7 +491,10 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
 
     api_key: omitted = keep, "" = clear. A key belongs to the endpoint it was
     saved for, so changing the provider, base_url, region or Bedrock auth drops
-    it unless the same update brings a new one."""
+    it unless the same update brings a new one.
+
+    base_url: the mask a reader was shown, sent back for the same provider,
+    means "unchanged" (see _is_shown_mask)."""
     if not isinstance(update, dict):
         raise ValueError("the body must be a JSON object")
     provider = update.get("provider", base.get("provider", "openai"))
@@ -472,11 +511,16 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
     cfg["provider"] = provider
 
     if "base_url" in update:
-        if provider == "anthropic":
-            cfg["base_url"] = normalize_anthropic_url(update["base_url"])
-        else:
-            cfg["base_url"] = normalize_base_url(update["base_url"])
-        check_target(cfg["base_url"])               # blocking DNS; callers are threads
+        url = update["base_url"]
+        # The settings form always sends the URL it shows: the mask of the saved
+        # one keeps the saved one, and with it the key.
+        kept = provider == base.get("provider") and _is_shown_mask(url, base.get("base_url"))
+        if not kept:
+            normalize = normalize_anthropic_url if provider == "anthropic" else normalize_base_url
+            cfg["base_url"] = normalize(url)
+        # A kept URL that cannot be requested has nothing to check: nothing is sent to it.
+        if not kept or requestable(cfg["base_url"]):
+            check_target(cfg["base_url"])           # blocking DNS; callers are threads
     if "region" in update:
         cfg["region"] = providers.validate_region(update["region"])
     if "auth" in update:
@@ -582,12 +626,26 @@ def delete_config(name: str, path: Optional[Path] = None) -> None:
         _write_store(store, path)
 
 
+def _is_shown_mask(url: Any, stored: Optional[str]) -> bool:
+    """Is `url` what a reader is shown for `stored`, a saved URL that could not be
+    typed in again (it has userinfo, a query or a fragment)? Any other unchanged
+    URL is validated like a new one; so is a mask with anything else edited."""
+    if not stored:
+        return False
+    shown = _mask_url(stored)
+    has_refused_part = shown != stored or "?" in stored or "#" in stored
+    return has_refused_part and url == shown
+
+
 def public_config(cfg: Dict) -> Dict:
-    """For the UI: everything but the key, which is never sent back."""
+    """For the UI and any caller who may read: never the key, and no credential
+    that is part of the URL."""
     out = {k: v for k, v in cfg.items() if k != "api_key"}
+    if "base_url" in out:
+        out["base_url"] = _mask_url(out["base_url"] or "")
     out["api_key_set"] = bool(cfg.get("api_key"))
     out["hosted"] = is_hosted(cfg)
-    out["endpoint"] = describe_endpoint(cfg)
+    out["endpoint"] = _mask_url(describe_endpoint(cfg))
     return out
 
 
@@ -611,15 +669,28 @@ def resolve_self(cfg: Dict, catalog: Dict[str, Dict]) -> Dict:
         return {"service": None, "reason": "runs_on is set to external"}
     if runs_on != "auto":
         return {"service": runs_on, "reason": "runs_on is set explicitly"}
-    parsed = urlparse(cfg.get("base_url") or "")
+    url = cfg.get("base_url") or ""
+    # a misread URL gets no request, and its host and port may be part of a password
+    if not parseable(url) or misread_userinfo(url):
+        return {"service": None, "reason": "the saved URL is not valid; re-enter it"}
+    return _service_at(url, catalog)
+
+
+def _service_at(url: str, catalog: Dict[str, Dict]) -> Dict:
+    """The managed service a parseable URL points at."""
+    parsed = urlparse(url)
     host = canonical_host(parsed.hostname or "")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     for name, entry in catalog.items():
         if host in (name.lower(), str(entry.get("container_name", "")).lower()):
             return {"service": name, "reason": f"{host} is the managed container {name}"}
     local = set(_LOCAL_HOSTS)
-    if os.environ.get("WORKSTATION_HOST"):
-        local.add(os.environ["WORKSTATION_HOST"].lower())
+    # From docker/.env, read now (#429): the container environment no longer
+    # carries it, and a copy there would go stale after a change in Settings.
+    from .access import WORKSTATION_HOST_SETTING, _setting
+    workstation_host = _setting(WORKSTATION_HOST_SETTING, "")
+    if workstation_host:
+        local.add(workstation_host.lower())
     if host in local:
         for name, entry in catalog.items():
             if port in entry.get("host_ports", []):
@@ -659,17 +730,22 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if provider == "bedrock":
         raise AssistantUnavailable("Bedrock has no model list here; enter a model or "
                                    "inference profile ID")
+    providers.require_url(cfg["base_url"])
+    url = providers.join_url(cfg["base_url"], "models")
+    shown = shown_request(cfg["base_url"], url)     # errors reach the client
     try:
-        async with httpx.AsyncClient(timeout=timeout) as c:
-            r = await c.get(f"{cfg['base_url']}/models", headers=_headers(cfg))
+        with request_logged_as(shown):
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.get(url, headers=_headers(cfg))
     except httpx.HTTPError as e:
-        raise AssistantUnavailable(f"{cfg['base_url']} unreachable: {type(e).__name__}: {e}")
+        raise AssistantUnavailable(f"{_mask_url(cfg['base_url'])} unreachable: "
+                                   f"{type(e).__name__}: {providers.scrub(str(e), cfg)}")
     if r.status_code != 200:
-        raise AssistantUnavailable(f"{cfg['base_url']}/models returned HTTP {r.status_code}")
+        raise AssistantUnavailable(f"{shown} returned HTTP {r.status_code}")
     try:
         return [m["id"] for m in r.json().get("data", []) if m.get("id")]
     except Exception:
-        raise AssistantUnavailable(f"{cfg['base_url']}/models returned an unexpected body")
+        raise AssistantUnavailable(f"{shown} returned an unexpected body")
 
 
 async def probe(cfg: Dict) -> List[str]:
@@ -713,15 +789,18 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         return await providers.bedrock_complete(cfg, messages, tools)
     body = {"model": cfg["model"], "messages": messages, "tools": tools,
             "tool_choice": "auto", "temperature": 0.2, "max_tokens": 1500}
+    providers.require_url(cfg["base_url"])
+    url = providers.join_url(cfg["base_url"], "chat/completions")
     try:
-        async with httpx.AsyncClient(timeout=cfg.get("timeout_s", 120)) as c:
-            r = await c.post(f"{cfg['base_url']}/chat/completions",
-                             headers=_headers(cfg), json=body)
+        with request_logged_as(shown_request(cfg["base_url"], url)):
+            async with httpx.AsyncClient(timeout=cfg.get("timeout_s", 120)) as c:
+                r = await c.post(url, headers=_headers(cfg), json=body)
     except httpx.HTTPError as e:
-        raise AssistantUnavailable(f"{cfg['base_url']} unreachable: {type(e).__name__}: {e}")
+        raise AssistantUnavailable(f"{_mask_url(cfg['base_url'])} unreachable: "
+                                   f"{type(e).__name__}: {providers.scrub(str(e), cfg)}")
     if r.status_code != 200:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
-                                   f"{r.text[:300]}")
+                                   f"{providers.scrub(r.text, cfg)}")
     try:
         return r.json()["choices"][0]["message"]
     except Exception:
@@ -832,7 +911,7 @@ async def _run_tool(name: str, args: Dict, ops, refusal: Optional[str]) -> Dict:
     if name == "list_loadouts":
         return {"loadouts": ops.list_loadouts()}
     if name == "get_status":
-        return ops.status()
+        return await asyncio.to_thread(ops.status)     # may ask docker
     if name in ("create_loadout", "update_loadout"):
         lname = args.get("name")
         spec = {k: v for k, v in args.items() if k != "name"}
@@ -875,7 +954,7 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                              "profile ID in the assistant settings.")
         models = await list_models(cfg)
         if not models:
-            raise AssistantUnavailable(f"{describe_endpoint(cfg)} serves no models")
+            raise AssistantUnavailable(f"{_mask_url(describe_endpoint(cfg))} serves no models")
         cfg = {**cfg, "model": models[0]}
 
     convo = [{"role": "system",

@@ -4,13 +4,14 @@
  */
 
 import { withBase } from './basePath.js';
-import { errorDetail } from './apiErrors';
+import { apiError, errorDetail, unavailableFrom } from './apiErrors';
+import { fetchWithProgress } from './progress.js';
 import { readSSE } from './sse';
 
 // A streamed action (backup, image update) answers 200 once it starts; whether it
 // worked is its last line. Resolves with the lines, rejects with the failure line.
 async function streamedResult(res, label, isSuccess) {
-  if (!res.ok) throw new Error(await errorDetail(res, `${label}: ${res.status}`));
+  if (!res.ok) throw await apiError(res, `${label}: ${res.status}`);
   const lines = await readSSE(res);
   const last = lines[lines.length - 1];
   if (last === undefined) throw new Error(`${label}: the stream ended without a result`);
@@ -27,19 +28,26 @@ export const operationsAPI = {
 
   async getServices() {
     const res = await fetch('/api/operations/services');
-    if (!res.ok) throw new Error(`Services: ${res.status}`);
+    if (!res.ok) {
+      // 503 when Docker cannot be queried (#289; was 200 {available: false}).
+      const down = await unavailableFrom(res, { services: [] });
+      if (down) return down;
+      throw new Error(`Services: ${res.status}`);
+    }
     return res.json();
   },
 
   // `service` is a compose service or container name; the container name is
   // unambiguous (two compose services are both called "postgres").
-  async restartService(service) {
-    const res = await fetch('/api/operations/restart-service', {
+  // `onProgress` gets a line while the restart waits for a database.
+  async restartService(service, onProgress, signal) {
+    const res = await fetchWithProgress('/api/operations/restart-service', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ service }),
-    });
-    if (!res.ok) throw new Error(await errorDetail(res, `Restart: ${res.status}`));
+      signal,
+    }, onProgress);
+    if (!res.ok) throw await apiError(res, `Restart: ${res.status}`);
     return res.json();
   },
 
@@ -69,7 +77,12 @@ export const operationsAPI = {
     url.searchParams.set('limit', limit);
 
     const res = await fetch(url);
-    if (!res.ok) throw new Error(await errorDetail(res, `Logs: ${res.status}`));
+    if (!res.ok) {
+      // 503 when Docker cannot be queried or the container does not exist.
+      const down = await unavailableFrom(res, { logs: [] });
+      if (down) return down;
+      throw new Error(await errorDetail(res, `Logs: ${res.status}`));
+    }
     return res.json();
   },
 };

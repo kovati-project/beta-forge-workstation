@@ -13,6 +13,15 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, used by databases.sh
+# shellcheck source=lib/databases.sh
+source "$REPO_ROOT/scripts/lib/databases.sh"       # up_keeping_databases (#233)
+# For lib/databases.sh
+log_step()  { echo "$1"; }
+log_error() { echo "ERROR: $1" >&2; }
+warn()      { echo "WARNING: $1"; }
+MANUAL=()
 AUTHENTIK_TIMEOUT="${PHASE13_AUTHENTIK_TIMEOUT:-300}"
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
@@ -23,6 +32,9 @@ CADDY_COMPOSE="$REPO_ROOT/docker/compose.caddy.yml"
 
 echo "=== Phase 13: Security Hardening ==="
 echo ""
+
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Verify dependencies
 echo "Checking dependencies..."
@@ -56,7 +68,16 @@ echo "Starting Authentik Identity Provider..."
 for _c in authentik authentik-worker authentik-postgres authentik-redis; do
     remove_orphan "$_c" ai-auth-stack
 done
-docker compose -f "$AUTH_COMPOSE" up -d
+# An authentik-postgres that is already there is only started, never recreated
+# (#233): a changed image or definition is reported with the command to apply it
+# after a backup. A missing one is created.
+up_keeping_databases compose.auth.yml
+report_kept_databases compose.auth.yml
+# Authentik and its worker are not started then (also when redis is not healthy).
+if [ "${START_FAILED:-0}" -eq 1 ]; then
+    echo "ERROR: $UNHEALTHY_DBS is not healthy; fix it and re-run this script"
+    exit 1
+fi
 echo "✓ Authentik services starting"
 echo ""
 
@@ -204,10 +225,15 @@ echo ""
 
 # Firewall: scripts/setup-ufw.sh adds the SSH allow rules before it enables UFW
 # (no lockout), and is a dry run unless --apply is given.
-echo "Firewall Setup:"
+echo "Firewall Setup (docs/runbooks/ufw-setup.md; keep a second SSH session open):"
 echo ""
-echo "  bash scripts/setup-ufw.sh --allow-from <your management CIDR>            # dry run: prints the rules"
-echo "  sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --apply"
+# --docker-user: without it UFW does not filter the ports Docker publishes.
+echo "  bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user            # dry run: prints the rules"
+echo "  sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user --apply"
+echo "  sudo bash scripts/setup-ufw.sh --check --allow-from <your management CIDR>"
+echo ""
+echo "  Default deny also blocks host services the script has no rule for (file sharing:"
+echo "  SMB, NFS, ...): 'ufw allow' those before --apply."
 echo ""
 
 echo ""
@@ -228,7 +254,7 @@ echo "   Log in with your credentials"
 echo ""
 echo "2. Configure Applications in Authentik:"
 echo "   Admin → Applications → Create:"
-echo "   - Open WebUI (OAuth2/OIDC, launch URL: https://ai.local/webui)"
+echo "   - Open WebUI (OAuth2/OIDC, launch URL: https://webui.ai.local/)"
 echo "   - Grafana (OAuth2/OIDC, launch URL: https://ai.local/grafana)"
 echo "   - n8n (OAuth2/OIDC, launch URL: https://ai.local/n8n)"
 echo "   - JupyterLab (OAuth2/OIDC, launch URL: https://ai.local/jupyter)"
@@ -249,10 +275,10 @@ echo "   docker ps --filter name=caddy"
 echo "   curl -k https://localhost/.health   (should print OK)"
 echo ""
 echo "6. Test Forward Auth:"
-echo "   curl https://ai.local/webui (should redirect to Authentik login)"
+echo "   curl -k https://webui.ai.local/ (should redirect to Authentik login)"
 echo ""
 echo "7. Harden Host Firewall:"
-echo "   bash scripts/validate-phase13.sh  (includes UFW configuration)"
+echo "   See \"Firewall Setup\" above and docs/runbooks/ufw-setup.md"
 echo ""
 echo "8. Run Security Audit:"
 echo "   bash scripts/security-hardening-audit.sh"
@@ -266,3 +292,5 @@ echo ""
 echo "10. Document security exceptions:"
 echo "    Services that need elevated privileges (Loadout, OpenHands, cAdvisor)"
 echo "    should have explicit comments in compose files explaining why."
+echo ""
+print_database_notes

@@ -36,7 +36,7 @@ def web(lm, access):
 def test_foreign_origin_write_is_403(lm, web, method, path, origin):
     r = web.request(method, path, headers={"Origin": origin, **XRW})
     assert r.status_code == 403, (method, path, origin)
-    assert "origin" in r.json()["detail"].lower()
+    assert "origin" in r.json()["detail"]["message"].lower()
     assert lm.docker.calls == []
 
 
@@ -112,7 +112,7 @@ def test_dns_rebinding_hostname_origin_does_not_match_host(lm, web):
 def test_browser_write_without_header_is_403(lm, web):
     r = web.post("/stop", headers={"Origin": "https://ai.local"})
     assert r.status_code == 403
-    assert "X-Requested-With" in r.json()["detail"]
+    assert "X-Requested-With" in r.json()["detail"]["message"]
     assert lm.docker.calls == []
 
 

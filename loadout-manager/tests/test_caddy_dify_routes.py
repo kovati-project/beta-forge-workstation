@@ -29,11 +29,11 @@ def site():
         yield c
 
 
-def _get(site, path, headers=None):
+def _get(site, path, headers=None, method="GET"):
     site.api.seen.clear()
     site.web.seen.clear()
     site.plugin.seen.clear()
-    return site.request(HOST, path, headers)
+    return site.request(HOST, path, headers, method=method)
 
 
 @pytest.mark.parametrize("path", [
@@ -152,6 +152,83 @@ def test_traversal_and_encoded_variants_of_the_callback_routes_need_a_session(si
     status, body, _ = _get(site, path)
     assert status == 401, (path, status, body)
     assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == []
+
+
+# --- /files: URLs that Dify signed (timestamp, nonce, sign= in the query; #404) ---
+
+SIGNED = "timestamp=1766620800&nonce=0a1b2c3d&sign=Zm9vYmFyLWJhei1xdXV4"
+FILE_ID = "0a1b2c3d-4e5f-6789-abcd-ef0123456789"
+
+
+@pytest.mark.parametrize("path", [
+    f"/files/{FILE_ID}/file-preview?{SIGNED}",
+    f"/files/{FILE_ID.upper()}/image-preview?{SIGNED}",
+    f"/files/tools/{FILE_ID}.png?{SIGNED}", f"/files/tools/{FILE_ID}.tar.gz?{SIGNED}&as_attachment=true",
+])
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_signed_file_urls_reach_dify_api_without_a_session(site, path, method):
+    status, _, _ = _get(site, path, method=method)
+    assert status == 200 and [r["path"] for r in site.api.seen] == [path], (method, path, status)
+
+
+# The exempt routes are downloads. Every other method needs a session.
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_signed_file_urls_are_read_only_without_a_session(site, method):
+    status, _, _ = _get(site, f"/files/{FILE_ID}/file-preview?{SIGNED}", method=method)
+    assert status == 401 and site.api.seen == [], (method, status)
+
+
+# dify-api checks this signature too, but the plugin daemon is the only caller and gets
+# the URL on INTERNAL_FILES_URL (dify-api:5001, compose.agentic.yml), never through Caddy.
+def test_plugin_upload_is_not_exempt(site):
+    path = f"/files/upload/for-plugin?{SIGNED}&tenant_id=t&user_id=u"
+    for method in ("POST", "GET"):
+        status, _, _ = _get(site, path, method=method)
+        assert status == 401 and site.api.seen == [], (method, status)
+
+
+@pytest.mark.parametrize("path", [
+    "/files/x", "/files/x/file-preview", "/files/x/file-preview?timestamp=1&nonce=n",
+    "/files/x/file-preview?sign=", "/files/x/file-preview?sign=&timestamp=1",
+    "/files/x/file-preview?nosign=abc", "/files/x/file-preview?xsign=abc", "/files/x?sign",
+    "/files", "/files/", "/files?sign=abc", "/files/?sign=abc", "/filesx/y?sign=abc", "/Files/x?sign=abc",
+    "/files/../console/api/setup?sign=abc", "/files/x/../../console/api/setup?sign=abc",
+    "/files/%2e%2e/console?sign=abc", "/files//x?sign=abc", "//files/x?sign=abc",
+    "/files/x%2f..%2fconsole?sign=abc", "/files/a\\..\\console?sign=abc", "/files/a;/../console?sign=abc",
+])
+def test_unsigned_or_odd_file_urls_need_a_session(site, path):
+    status, body, _ = _get(site, path)
+    assert status == 401, (path, status, body)
+    assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == []
+
+
+# Only a route whose Dify 1.20.0 handler checks the signature may skip forward auth:
+# whatever a made-up sign= reaches here has to be rejected by dify-api itself.
+@pytest.mark.parametrize("path", [
+    f"/files/workspaces/{FILE_ID}/webapp-logo?{SIGNED}",  # checks nothing
+    f"/files/appdeploy/upload?{SIGNED}", f"/files/appdeploy/{FILE_ID}/content?{SIGNED}",
+    f"/files/docs?{SIGNED}", f"/files/swagger.json?{SIGNED}",
+    f"/files/x?{SIGNED}", f"/files/{FILE_ID}?{SIGNED}", f"/files/{FILE_ID}/preview?{SIGNED}",
+    f"/files/{FILE_ID}/file-preview/x?{SIGNED}", f"/files/not-a-uuid/file-preview?{SIGNED}",
+    f"/files/tools/{FILE_ID}?{SIGNED}", f"/files/tools/{FILE_ID}.png/x?{SIGNED}",
+    f"/files/tools/../workspaces/{FILE_ID}/webapp-logo?{SIGNED}",
+])
+def test_a_made_up_signature_opens_no_other_files_route(site, path):
+    status, body, _ = _get(site, path)
+    assert status == 401, (path, status, body)
+    assert site.api.seen == []
+
+
+def test_signed_file_route_strips_client_supplied_authentik_headers(site):
+    status, _, _ = _get(site, f"/files/{FILE_ID}/file-preview?{SIGNED}",
+                        {"X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins"})
+    assert status == 200
+    assert not any(h.startswith("x-authentik-") for h in site.api.seen[0]["headers"])
+
+
+def test_a_signed_in_user_still_reaches_unsigned_files(site):
+    status, body, _ = _get(site, "/files/x/file-preview", SESSION)
+    assert status == 200 and body["upstream"] == "dify-api", (status, body)
 
 
 def test_a_signed_in_user_still_reaches_the_callback_routes_and_odd_paths(site):

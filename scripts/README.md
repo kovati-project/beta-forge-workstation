@@ -64,7 +64,7 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | ------ | ------- | ------- |
 | `../sync-and-deploy.ps1` | dev machine (Windows) | `git pull` the host checkout (or copy with `-Method Archive`/`Rsync`), optionally run `deploy-all.sh`; see [Deployment model](#deployment-model) |
 | `host-consolidate-checkouts.sh` | workstation (as kasemo) | report stale repo copies; `--apply` archives and removes them, `--switch-main` also puts the checkout on `main` |
-| `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...) |
+| `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...). `--sync-db-role-passwords` sets Postgres app roles that reject their `docker/.env` password back to it, saving the old hashes first |
 | `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
@@ -116,15 +116,15 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | Script | Purpose |
 | ------ | ------- |
 | `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded |
-| `update.sh` | `git pull`, then apply what changed. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
-| `healthcheck.sh` | Check ~30 service endpoints; print GPU status and active loadout profile |
+| `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
+| `healthcheck.sh` | Check ~30 service endpoints and the Postgres app role passwords; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
-| `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first), `model-add` / `model-remove` |
+| `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first; keeps the open / proprietary kernel module flavour unless `--open` / `--proprietary`, `--dry-run` prints the package), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` to MinIO |
-| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch |
+| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
 | `release.sh` | Release helper: `check`, `bump X.Y.Z`, `notes`, `tag`; local only, see `docs/releasing.md` |
@@ -145,14 +145,18 @@ sudo bash scripts/setup-systemd-service.sh
 | ------ | ------- |
 | `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). Run by `deploy-phase09.sh` |
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
-| `ingest-documents.py` | Chunk and embed documents from `/data/documents/` into Qdrant |
+| `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks |
 | `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |
-| `convert_labelstudio_to_alpaca.py` | Convert Label Studio exports to Alpaca fine-tuning format |
+| `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); of several annotations on a task, the first non-cancelled one with textarea text is used; exits 1 if no record is produced. Needs write access to the output's directory (it writes a temporary file there and renames it); a read-only output file is refused |
 
 ```bash
-pip3 install -q qdrant-client requests
 python3 scripts/setup-qdrant.py          # initialise Qdrant collections
-python3 scripts/ingest-documents.py      # ingest docs from /data/documents/
+
+# ingest-documents.py needs packages; a venv, because PEP 668 hosts refuse pip into the system Python
+python3 -m venv ~/.local/share/beta-forge/ingest-venv
+~/.local/share/beta-forge/ingest-venv/bin/pip install requests qdrant-client pypdf   # pypdf: PDF files only
+~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py                # ingest /data/documents/
+~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py notes.md report.pdf --collection documents
 
 pip3 install -q pyaudio websockets
 python3 scripts/whisper-realtime.py      # live speech transcription
@@ -167,8 +171,8 @@ These steps cannot be automated — visit each URL after `deploy-all.sh` complet
 | Service | URL | Action |
 | ------- | --- | ------ |
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
-| n8n | `http://<WORKSTATION_HOST>:5678` | Complete first-run owner setup |
-| Langfuse | `https://langfuse.ai.local` | Create admin account (needs the hosts entry, see the main README) |
+| n8n | `https://ai.local/n8n/` | Complete first-run owner setup at once (needs the hosts entry, see the main README) |
+| Langfuse | `https://langfuse.ai.local` | Create the first account; sign-up is off by default ([how](../docs/runbooks/caddy-subpaths.md#langfuse-accounts)) |
 | Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
 
 ---

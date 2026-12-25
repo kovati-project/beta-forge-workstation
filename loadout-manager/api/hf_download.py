@@ -14,17 +14,26 @@ be stopped from another thread, so the files are fetched here instead:
 
 Error messages raised here name repo paths and HTTP statuses only, never a
 path on the host.
+
+The Hub redirects a download to a signed CDN URL, whose query is a credential:
+it is left out of the request log, and httpx's errors (which quote the URL) are
+replaced before they reach the caller, which logs the traceback.
 """
 
+import errno
 import fnmatch
 import hashlib
 import os
+import socket
+import ssl
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, List, Optional
 from urllib.parse import quote
 
 import httpx
+
+from .url_mask import mask_url, request_logged_as
 
 IGNORE_PATTERNS = ("*.gguf",)
 PART_SUFFIX = ".incomplete"
@@ -209,22 +218,28 @@ def _download(http: httpx.Client, repo_id: str, rf: RemoteFile, part: Path,
         part.touch()
         return offset > 0
     headers = {"Range": f"bytes={offset}-"} if offset else {}
-    with http.stream("GET", file_url(repo_id, rf.path), headers=headers) as r:
-        if offset and r.status_code == 200:
-            # The server ignored the Range: start this file again.
-            offset = 0
-            on_progress(0)
-        elif r.status_code not in (200, 206):
-            r.raise_for_status()
-            raise DownloadError(f"{rf.path}: unexpected HTTP {r.status_code}")
-        done = offset
-        with open(part, "ab" if offset else "wb") as f:
-            for chunk in r.iter_bytes(CHUNK_SIZE):
-                if cancel.is_set():
-                    raise Cancelled()
-                f.write(chunk)
-                done += len(chunk)
-                on_progress(done)
+    try:
+        with request_logged_as(mask_url), \
+                http.stream("GET", file_url(repo_id, rf.path), headers=headers) as r:
+            if offset and r.status_code == 200:
+                # The server ignored the Range: start this file again.
+                offset = 0
+                on_progress(0)
+            elif r.status_code not in (200, 206):
+                # not raise_for_status(): its message holds the URL
+                if r.is_success:
+                    raise DownloadError(f"{rf.path}: unexpected HTTP {r.status_code}")
+                raise DownloadError(_status_text(r.status_code))
+            done = offset
+            with open(part, "ab" if offset else "wb") as f:
+                for chunk in r.iter_bytes(CHUNK_SIZE):
+                    if cancel.is_set():
+                        raise Cancelled()
+                    f.write(chunk)
+                    done += len(chunk)
+                    on_progress(done)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise DownloadError(describe_error(e)) from None
     return offset > 0
 
 
@@ -240,6 +255,30 @@ def _status_text(code: int) -> str:
     return f"Hugging Face answered HTTP {code}"
 
 
+def _network_cause(e: BaseException) -> str:
+    """What is under a network error, for the log and the UI: fixed words, class
+    names and errno names only. Never the text of an exception, which can quote
+    a signed URL."""
+    found, seen = "", set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if isinstance(e, ssl.SSLCertVerificationError):
+            # the number says which check failed; the message names the host
+            code = getattr(e, "verify_code", None)
+            return "certificate verify failed" + (f", code {code}" if code else "")
+        if isinstance(e, ssl.SSLError):
+            return "TLS error"
+        if isinstance(e, socket.gaierror):
+            return "name resolution failed"
+        # requests' errors are OSErrors as well; the system's own are built in
+        if isinstance(e, OSError) and type(e).__module__ == "builtins":
+            if e.errno in errno.errorcode:
+                return f"{type(e).__name__} {errno.errorcode[e.errno]}"
+            found = type(e).__name__
+        e = e.__cause__ or e.__context__
+    return found
+
+
 def describe_error(e: BaseException) -> str:
     """User-facing text for a failed download, without host paths."""
     if isinstance(e, DownloadError):
@@ -251,7 +290,9 @@ def describe_error(e: BaseException) -> str:
         return _status_text(code)
     if (isinstance(e, httpx.HTTPError)
             or type(e).__module__.split(".")[0] in ("requests", "urllib3", "huggingface_hub")):
-        return f"Network error talking to Hugging Face ({type(e).__name__})"
+        cause = _network_cause(e)
+        return (f"Network error talking to Hugging Face ({type(e).__name__}"
+                f"{f': {cause}' if cause else ''})")
     if isinstance(e, OSError):
         return f"Could not write the model files ({type(e).__name__}); see the loadout-manager log"
     return f"Download failed ({type(e).__name__}); see the loadout-manager log"

@@ -107,7 +107,8 @@ HUIHUI_JSON='{"active_profile":"inference-huihui-fp8-dual","switching":false,"ru
 # run_hc VAR=val...: run the real script in a clean env; output in $WORK/out, URLs in $WORK/curl.log
 run_hc() {
     : > "$WORK/curl.log"
-    env PATH="$STUB:$PATH" STUB_CURL_LOG="$WORK/curl.log" WORKSTATION_HOST=test.invalid \
+    # DISABLED_SERVICES= : never the repo's own docker/.env
+    env PATH="$STUB:$PATH" STUB_CURL_LOG="$WORK/curl.log" WORKSTATION_HOST=test.invalid DISABLED_SERVICES= \
         "$@" bash "$SCRIPT" > "$WORK/out" 2>&1
     return $?
 }
@@ -251,9 +252,70 @@ rc=$?
 check "caddy running but /.health fails: exit non-zero" test "$rc" -ne 0
 check "caddy failure is named" said "Caddy (https://localhost/.health)"
 
-# 13. OpenHands overseer (#291): opt-in. Skipped when not running and not configured;
+# 13. Opted-out optional services (#385) are not required
+NO_MCP="authentik-postgres authentik-redis dcgm-exporter vllm-huihui-fp8 vllm-huihui-coder-fp8 vllm-embed"
+run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "no setting, MCP not running: exit non-zero (as before)" test "$rc" -ne 0
+run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem,mcp-fetch"
+rc=$?
+check "MCP disabled and not running: exit 0" test "$rc" -eq 0
+check "MCP disabled: says so" said "MCP Filesystem Server (disabled)"
+run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-fetch"
+rc=$?
+check "only mcp-fetch disabled: mcp-filesystem is still required" test "$rc" -ne 0
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem mcp-fetch"
+rc=$?
+check "disabled but running: still shown as checked" bash -c '[ "$1" -eq 0 ] && ! grep -q "(disabled)" "$2"' _ "$rc" "$WORK/out"
+
+# A service of the loadout that was opted out after it started is only required
+# while it runs.
+run_hc STUB_RUNNING="$ALWAYS_ON vllm-huihui-coder-fp8 vllm-embed" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
+rc=$?
+check "opted-out loadout service, not running: exit 0" test "$rc" -eq 0
+check "opted-out loadout service: says so" said "vllm-huihui-fp8 (disabled)"
+check "opted-out loadout service: not probed" not_probed "localhost:8004"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
+rc=$?
+check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
+
+# A write of docker/.env that did not finish (#561): the scripts that start stacks refuse,
+# so the check says why services may be down. A copy of the scripts, with a fake docker/.env.
+echo "an unfinished write of docker/.env"
+R="$WORK/repo"
+mkdir -p "$R/scripts" "$R/docker"
+cp "$SCRIPT" "$R/scripts/"
+cp -R "$HERE/../lib" "$R/scripts/"
+printf 'A=fake' > "$R/docker/.env"
+printf 'A=fake-a\nB=fake-b\n' > "$R/docker/.env.bak-write-abc123"
+SCRIPT="$R/scripts/healthcheck.sh"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "pending write: a warning, exit 0 with healthy services" test "$rc" -eq 0
+check "pending write: says so"                 said "docker/.env: a write of it did not finish"
+check "pending write: counted as a warning"    said "2 warning(s)"   # and no deploy stamp
+check "pending write: repeated at the end, where systemctl status shows it" \
+    bash -c 'tail -n 6 "$0" | grep -q "write of docker/.env did not finish"' "$WORK/out"
+check "pending write: no value is printed"     bash -c '! grep -q "fake-a\|fake-b" "$0"' "$WORK/out"
+check "pending write: nothing changed"         bash -c '[ "$(cat "$0/.env")" = A=fake ] && [ -f "$0/.env.bak-write-abc123" ]' "$R/docker"
+steps=$(sed -n 's/.*For the steps, run: //p' "$WORK/out" | head -n1)
+( cd "$WORK" && eval "$steps" ) > "$WORK/steps" 2>&1
+check "pending write: the command it gives prints the steps" grep -q 'test -s .*\.env\.bak-write-abc123 && cat ' "$WORK/steps"
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_STATUS_DOWN=1
+rc=$?
+check "pending write with services down: fails and says why" \
+    bash -c '[ "$1" -ne 0 ] && grep -q "did not finish" "$2"' _ "$rc" "$WORK/out"
+cp "$R/docker/.env" "$R/docker/.env.bak-write-abc123"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+check "a copy equal to docker/.env: nothing said, kept" \
+    bash -c '! grep -q "did not finish" "$0" && [ -f "$1" ]' "$WORK/out" "$R/docker/.env.bak-write-abc123"
+
+# 14. OpenHands overseer (#291): opt-in. Skipped when not running and not configured;
 # a failure when OVERSEER_API_TOKEN is set but the container is down; /health probed
 # when running. The configured cases run a copy whose docker/.env the test controls.
+SCRIPT="$HERE/../healthcheck.sh"
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
 check "overseer not running, not configured: skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "OpenHands overseer (:3004) (not running; opt-in)" "$2"' _ "$rc" "$WORK/out"
@@ -279,7 +341,7 @@ check "overseer cannot reach OpenHands: a warning, exit 0" bash -c '[ "$1" -eq 0
 COPY="$WORK/copy"
 mkdir -p "$COPY/scripts/lib" "$COPY/docker"
 cp "$SCRIPT" "$COPY/scripts/healthcheck.sh"
-cp "$(dirname "$SCRIPT")/lib/workstation-host.sh" "$COPY/scripts/lib/"
+cp -R "$HERE/../lib" "$COPY/scripts/"
 SECRET_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 printf 'OVERSEER_API_TOKEN=%s\n' "$SECRET_TOKEN" > "$COPY/docker/.env"
 SAVED_SCRIPT=$SCRIPT
@@ -289,6 +351,9 @@ rc=$?
 check "overseer configured but not running: exit non-zero" test "$rc" -ne 0
 check "overseer configured but not running: says how to start it" said "OVERSEER_API_TOKEN is set in docker/.env; start it: bash scripts/deploy-phase11.sh"
 check "overseer configured: the token is never printed" bash -c '! grep -q "$1" "$2"' _ "$SECRET_TOKEN" "$WORK/out"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES=openhands
+rc=$?
+check "overseer configured, openhands disabled: skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "needs openhands, which is disabled" "$2"' _ "$rc" "$WORK/out"
 printf 'OVERSEER_API_TOKEN=\n' > "$COPY/docker/.env"
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?

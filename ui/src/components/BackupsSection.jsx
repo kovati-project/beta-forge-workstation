@@ -12,6 +12,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './BackupsSection.css';
 
 function BackupStatus({ backup, short = false }) {
@@ -47,9 +48,20 @@ export function BackupsSection({ isAppliance }) {
     setHistoryError(reasonOf(hist));
   };
 
+  const failed = useDeliveredFailure(); // the history, read again after an action
+
+  // "Last backup" comes with the config, so it changes with the history. A failed
+  // re-read keeps the section as it was and says so.
+  const reload = async () => {
+    const [cfg] = await Promise.all([getBackupConfig(), loadHistory()]);
+    failed.deliver('history');
+    if (cfg.unavailable) setError(`Could not refresh the last backup: ${cfg.unavailable}`);
+    else setConfig(cfg);
+  };
+
   // Every Run Backup button (here and on the Storage and Operations pages) is
   // this hook: it asks first, streams the log and keeps the result.
-  const backup = useBackupRun({ onFinished: loadHistory });
+  const backup = useBackupRun({ onFinished: reload });
   const backingUp = backup.running;
 
   useEffect(() => {
@@ -95,7 +107,8 @@ export function BackupsSection({ isAppliance }) {
     await deleting.run(backup.id, async () => {
       try {
         await deleteBackup(backup.id);
-        await loadHistory();
+        setError(null);
+        await reload();
       } catch (err) {
         setError(`Failed to delete backup: ${err.message}`);
       }
@@ -211,7 +224,7 @@ export function BackupsSection({ isAppliance }) {
             {historyError ? (
               <tr>
                 <td colSpan="4" className="empty">
-                  <Unavailable what="backup history" reason={historyError} />
+                  <Unavailable key={failed.key('history')} role={failed.role('history')} what="backup history" reason={historyError} />
                 </td>
               </tr>
             ) : history.length === 0 ? (

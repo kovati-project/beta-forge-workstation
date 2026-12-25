@@ -4,6 +4,7 @@ import { getStorageSummary, getBackupHistory } from '../utils/resourcesAPI';
 import { getBackupConfig } from '../utils/settingsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { VBar } from './VBar';
 import { backupState } from '../utils/backupStatus';
 import { Btn } from './Btn';
@@ -62,22 +63,27 @@ function CollectionTable({ type, columns, rows, onSelect }) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((row) => (
-          <tr
-            key={row.name}
-            className="collection-row"
-            onClick={() => onSelect(type, row.name)}
-          >
-            {columns.map((c) => (
-              <td key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</td>
-            ))}
-            <td className="col-arrow">
-              {/* The row is clickable with a mouse; this is the keyboard and
-                  screen-reader way in (#286). The row handles the click. */}
-              <button type="button" className="row-open" aria-label={`Open ${row.name}`}>›</button>
-            </td>
-          </tr>
-        ))}
+        {rows.map((row) => {
+          // A directory the API will not list (backups) keeps its size row, with
+          // nothing to open.
+          const open = row.browsable !== false;
+          return (
+            <tr
+              key={row.name}
+              className={open ? 'collection-row' : 'collection-row collection-row--static'}
+              onClick={open ? () => onSelect(type, row.name) : undefined}
+            >
+              {columns.map((c) => (
+                <td key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</td>
+              ))}
+              <td className="col-arrow">
+                {/* The row is clickable with a mouse; this is the keyboard and
+                    screen-reader way in (#286). The row handles the click. */}
+                {open && <button type="button" className="row-open" aria-label={`Open ${row.name}`}>›</button>}
+              </td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -103,7 +109,7 @@ function ScheduleValue({ config }) {
   );
 }
 
-function BackupSection({ backupConfig, backups, historyError, backup }) {
+function BackupSection({ backupConfig, backups, historyError, historyFailed, backup }) {
   return (
     <>
       <section className="storage-section">
@@ -127,7 +133,7 @@ function BackupSection({ backupConfig, backups, historyError, backup }) {
 
       <section className="storage-section">
         <h3>Backup History</h3>
-        {historyError ? <Unavailable what="backup history" reason={historyError} /> : (
+        {historyError ? <Unavailable key={historyFailed.key('history')} role={historyFailed.role('history')} what="backup history" reason={historyError} /> : (
         <table className="backups-table">
           <thead>
             <tr>
@@ -196,11 +202,13 @@ export function StorageTab() {
     });
   }, []);
 
+  const historyFailed = useDeliveredFailure();
   // After a run: the history only, so the page does not blank out to "Loading".
   const reloadHistory = async () => {
     const history = await settle(getBackupHistory());
     setBackups(history.value?.backups ?? []);
     setHistoryError(reasonOf(history));
+    historyFailed.deliver('history');
   };
   const backup = useBackupRun({ onFinished: reloadHistory });
 
@@ -327,6 +335,7 @@ export function StorageTab() {
       <BackupSection
         backupConfig={backupConfig}
         historyError={historyError}
+        historyFailed={historyFailed}
         backups={backups}
         backup={backup}
       />

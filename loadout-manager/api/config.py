@@ -14,19 +14,11 @@ except ImportError:
 
 from . import access as api_access
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import read_env, set_env_values
+from .envfile import (EnvFileError, EnvValueError, literal, read_env, reference_line,
+                      set_env_values)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
-
-# Services a setting can name in its `affects` list that are not in
-# config.COMPOSE_FILES (that map drives the service list and start/stop, so it
-# is left alone). A test checks every `affects` entry resolves to a file.
-_EXTRA_COMPOSE_FILES = {
-    "unsloth": "compose.training.yml",
-    "label-studio": "compose.training.yml",
-    "jupyterlab": "compose.training.yml",
-}
 
 MASKED = "••••••"
 
@@ -43,29 +35,31 @@ class UpdateConfigRequest(BaseModel):
 
 
 def _compose_file(service: str):
-    return COMPOSE_FILES.get(service) or _EXTRA_COMPOSE_FILES.get(service)
+    """The file of a service a setting names in its `affects` list; a test
+    checks every entry resolves to one."""
+    return COMPOSE_FILES.get(service)
 
 
 async def _recreate_services(service_names: List[str]) -> List[Dict]:
-    """Recreate the affected services that are running, so they re-read docker/.env.
+    """Recreate the affected services, so they re-read docker/.env.
 
     `docker compose restart` keeps the container's old environment, so it is not
-    used. Same pattern as secret rotation (api/secrets.py): a running service is
-    recreated with `up -d --force-recreate --no-deps`, the result is awaited and
-    its exit code checked. A stopped service (including a GPU or profile service
-    that is simply not in the active loadout) is NOT started; it reads the new
-    value whenever it is next started.
+    used. Same code as secret rotation (secrets.recreate_consumers): a running
+    service is recreated with `up -d --force-recreate --no-deps`, the result is
+    awaited and its exit code checked, and one whose database or Redis is not
+    healthy is held back. A stopped service (including a GPU or profile service
+    that is simply not in the active loadout) is NOT started: its container is
+    recreated so that a later start does not bring the old value back.
     """
-    results = []
+    results, consumers = [], []
     for svc in service_names:
         compose_file = _compose_file(svc)
         if compose_file is None:
             results.append({"service": svc, "status": "error",
                             "detail": "no compose file known for this service"})
             continue
-        results.append(await secrets_api._recreate_if_running(
-            compose_file, svc, SERVICE_PROFILES.get(svc)))
-    return results
+        consumers.append((compose_file, svc, SERVICE_PROFILES.get(svc)))
+    return results + await secrets_api.recreate_consumers(consumers)
 
 
 @router.get("/config")
@@ -118,6 +112,16 @@ VALIDATORS: Dict[str, Callable[[str], Optional[str]]] = {
 }
 
 
+def _write_value(key: str, value: str) -> None:
+    """Write a setting so that compose takes it literally (envfile.literal). The
+    form is filled with the value as docker/.env has it, so one that refers to a
+    variable and comes back unchanged is left as it is."""
+    env_file = secrets_api.ENV_FILE
+    if value == read_env(env_file).get(key) and reference_line(env_file, key):
+        return
+    set_env_values(env_file, {key: literal(value)})
+
+
 def _validate_value(key: str, value: str) -> None:
     """400 for a value the key cannot take."""
     check = VALIDATORS.get(key)
@@ -131,9 +135,10 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     """Update a single user-configurable setting and apply it.
 
     The value is written to docker/.env, then every affected service that is
-    running is recreated and the outcome awaited. If a recreate fails the value
-    is still saved (a later start picks it up) but the response is a 502 that
-    says which services did not pick it up, instead of claiming success.
+    running is recreated and the outcome awaited. If a recreate fails, or a
+    service is held back because its database or Redis is not healthy, the value
+    is still saved but the response is a 502 that says which services did not
+    pick it up (and which did), instead of claiming success.
     """
     if key not in CONFIG_SCHEMA_MAP:
         raise HTTPException(status_code=400, detail=f"Unknown config key: {key}")
@@ -159,18 +164,24 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     # refused while this recreates.
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
-            set_env_values(secrets_api.ENV_FILE, {key: body.value})
+            _write_value(key, body.value)
+        except EnvFileError as e:          # names keys and lines only, never a value
+            logger.error("config %s: %s", key, e)
+            raise HTTPException(status_code=400 if isinstance(e, EnvValueError) else 409,
+                                detail=str(e))
         except OSError as e:
             logger.exception("Failed to update .env for %s", key)
             raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
         services = await _recreate_services(affects) if affects else []
 
-    failed = [s for s in services if s["status"] == "error"]
+    failed = [s for s in services if s["status"] in ("error", secrets_api.HELD_BACK)]
     if failed:
         for s in failed:
-            logger.error("config %s: recreate %s failed: %s", key, s["service"], s.get("detail"))
+            logger.error("config %s: %s not recreated: %s", key, s["service"], s.get("detail"))
+        applied = [s["service"] for s in services if s["status"] == "recreated"]
         raise HTTPException(status_code=502, detail=(
             f"{key} was saved to docker/.env but not applied: "
-            + "; ".join(f"{s['service']}: {s.get('detail') or 'error'}" for s in failed)))
+            + "; ".join(f"{s['service']}: {s.get('detail') or 'error'}" for s in failed)
+            + (f". Applied to: {', '.join(applied)}" if applied else "")))
 
     return {"status": "updated", "key": key, "affects": affects, "services": services}

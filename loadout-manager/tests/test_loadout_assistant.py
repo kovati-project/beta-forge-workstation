@@ -246,7 +246,7 @@ def test_confirm_runs_the_gates_again(lm, model):
     (prop,) = _chat(lm).json()["proposals"]
     lm.make_active("inference-4gpu")              # state changed after the proposal
     r = _confirm(lm, prop["id"])
-    assert r.status_code == 409 and "incompatible" in r.json()["detail"]
+    assert r.status_code == 409 and "incompatible" in r.json()["detail"]["message"]
     assert not lm.docker.calls and lm.state["switching"] is False
     # Refused before anything ran, so the user may retry once the way is clear.
     assert lm.client.post("/stop").status_code == 200
@@ -259,7 +259,7 @@ def test_confirm_is_refused_while_served_by_a_managed_service(lm, model):
     (prop,) = _chat(lm).json()["proposals"]
     _set_backend(lm, base_url="http://vllm-4gpu:8000/v1")     # backend moved onto the stack
     r = _confirm(lm, prop["id"])
-    assert r.status_code == 409 and "vllm-4gpu" in r.json()["detail"]
+    assert r.status_code == 409 and "vllm-4gpu" in r.json()["detail"]["message"]
     assert not lm.docker.calls
 
 
@@ -341,7 +341,7 @@ def test_unreachable_backend_is_502(lm, monkeypatch):
         raise a.AssistantUnavailable("connection refused")
     monkeypatch.setattr(a, "list_models", down)
     r = _chat(lm)
-    assert r.status_code == 502 and "connection refused" in r.json()["detail"]
+    assert r.status_code == 502 and "connection refused" in r.json()["detail"]["message"]
 
 
 def test_think_blocks_are_stripped(lm, model):
@@ -424,7 +424,7 @@ def test_test_endpoint_refuses_a_name_that_resolves_to_link_local(lm, monkeypatc
     monkeypatch.setattr(lm.main.assistant_api, "_resolve",
                         lambda host, port: ["93.184.216.34", "169.254.169.254"])
     r = lm.client.post("/api/assistant/test", json={"base_url": "http://rebind.example.com:8000"})
-    assert r.status_code == 422 and "169.254.169.254" in r.json()["detail"]
+    assert r.status_code == 422 and "169.254.169.254" in r.json()["detail"]["message"]
     assert seen == []
 
 

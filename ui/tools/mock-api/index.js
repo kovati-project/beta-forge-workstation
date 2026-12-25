@@ -6,12 +6,16 @@
 //
 // Modes (what the backend is doing):
 //   normal       every endpoint answers with realistic data
-//   unavailable  the {"available": false, "reason": ...} answers and empty lists
-//                that the real API gives when Prometheus, Docker, Authentik,
-//                NVML ... cannot be reached
+//   unavailable  the answers the real API gives when Prometheus, Docker, Authentik,
+//                NVML ... cannot be reached: 503 {"detail": {"message": ...}} where
+//                the API answers 503 (#289), else empty lists or the null /
+//                {"available": false} fields that are part of a larger answer
 //   network      every request fails to connect (fetch rejects with a TypeError)
-//   401          every request is refused: {"detail": "Authentication required"}
-//   500          every request fails: {"detail": "Internal Server Error"}
+//   401          every request is refused: {"detail": {"message": "Authentication required"}}
+//   500          every request fails: {"detail": {"message": "Internal server error; ..."}}
+//
+// Every error body has the API's one shape (api/errors.py): {"detail": {"message",
+// "errors"?}}; build it with error(status, message, extra).
 //
 // `overrides` replaces single endpoints: { 'GET /api/alerts': (req) => reply } where
 // `reply` is a body (200) or the result of reply(status, body) / sse([...]).
@@ -24,15 +28,21 @@ import * as assistant from './assistant.js';
 export const MODES = ['normal', 'unavailable', 'network', '401', '500'];
 
 export const reply = (status, body) => ({ __reply: true, status, body });
+// An error answer in the API's shape: {"detail": {"message": ..., ...extra}}.
+export const error = (status, message, extra = {}) => reply(status, { detail: { message, ...extra } });
 export const sse = (lines) => ({
   __reply: true, status: 200, contentType: 'text/event-stream',
   text: lines.map((l) => `data: ${l}\n\n`).join(''),
 });
 
 const FAILURES = {
-  401: () => reply(401, { detail: 'Authentication required' }),
-  500: () => reply(500, { detail: 'Internal Server Error' }),
+  401: () => error(401, 'Authentication required'),
+  500: () => error(500, 'Internal server error; see the loadout-manager log'),
 };
+
+const logsReply = (r, body) => (r.query.get('download')
+  ? { __reply: true, status: 200, contentType: 'text/plain; charset=utf-8', text: body.logs.map((l) => `${l}\n`).join('') }
+  : body);
 
 // path template -> RegExp; ":name" matches one segment.
 function compile(path) {
@@ -79,28 +89,29 @@ const ROUTES = [
   ['POST', '/api/assistant/dismiss', () => ({ dismissed: true })],
 
   // services
-  ['GET', '/api/services', () => d.services(), () => ({})],
+  ['GET', '/api/services', () => d.services(), () => error(503, d.DOCKER_UNAVAILABLE)],
   ['POST', '/api/services/:name/start', (r) => ({ name: r.params.name, status: 'starting' })],
   ['POST', '/api/services/:name/stop', (r) => ({ name: r.params.name, status: 'stopping' })],
-  ['GET', '/api/services/:name/logs', () => d.logLines(), () => ({ logs: [] })],
+  // ?download=1 is the same lines as a text/plain attachment.
+  ['GET', '/api/services/:name/logs', (r) => logsReply(r, d.logLines()), (r) => logsReply(r, { logs: [] })],
   ['GET', '/api/services/:name/logs/stream', () => sse(['2026-11-29T11:00:00.000000000Z INFO stream line one'])],
 
   // monitor
   ['GET', '/api/metrics/gpu', () => d.metricsGpu(), () => d.metricsGpuNvmlDown()],
   ['GET', '/api/metrics/system', () => d.metricsSystem()],
   ['GET', '/api/metrics/containers', () => d.metricsContainers(),
-    () => ({ available: false, reason: 'Prometheus could not be queried for container metrics (ConnectError)' })],
+    () => error(503, 'Prometheus could not be queried for container metrics (ConnectError)')],
   ['GET', '/api/metrics/gpu/history', (r) => d.gpuHistory(r.query.get('range') || '1h', r.now),
-    () => ({ available: false, reason: 'Prometheus is unreachable (ConnectError)' })],
+    () => error(503, 'Prometheus is unreachable (ConnectError)')],
   ['GET', '/api/metrics/system/history', (r) => d.systemHistory(r.query.get('range') || '1h', r.now),
-    () => ({ available: false, reason: 'Prometheus is unreachable (ConnectError)' })],
+    () => error(503, 'Prometheus is unreachable (ConnectError)')],
   ['GET', '/api/alerts', () => d.alerts(), () => []],
   ['GET', '/api/alerts/history', () => d.alertHistory(), () => ({ alerts: [] })],
   ['GET', '/api/alerts/channels', () => d.alertChannels(), () => d.alertChannelsNone()],
   ['POST', '/api/alerts/channels/test', () => d.alertChannelsTest(),
-    () => reply(409, { detail: 'No notification channel is configured (see docs/runbooks/alert-notifications.md)' })],
+    () => error(409, 'No notification channel is configured (see docs/runbooks/alert-notifications.md)')],
   ['GET', '/api/traces', () => d.traces(),
-    () => ({ available: false, reason: 'Langfuse API keys are not configured', traces: [], count: 0, total: null })],
+    () => error(503, 'Langfuse API keys are not configured')],
 
   // expose
   ['GET', '/api/keys', () => d.keys(), () => ({ keys: [], count: 0 })],
@@ -117,9 +128,10 @@ const ROUTES = [
   ['POST', '/api/models/vllm/activate', (r) => ({ slot: r.body?.slot, model: r.body?.model, status: 'active' })],
   ['POST', '/api/models/vllm/download', () => ({ status: 'started' })],
   ['GET', '/api/models/vllm/download/status', () => ({}), () => ({})],
-  ['POST', '/api/models/vllm/download/cancel', () => reply(409, { detail: 'No download is in progress' })],
+  ['POST', '/api/models/vllm/download/cancel', () => error(409, 'No download is in progress')],
+  ['DELETE', '/api/models/vllm/incomplete/:name', (r) => ({ status: 'deleted', name: r.params.name })],
   ['POST', '/api/models/local/register', (r) => ({ name: r.body?.name, status: 'registered' })],
-  ['POST', '/api/models/load-lora', () => reply(501, { detail: 'Loading a LoRA is not implemented' })],
+  ['POST', '/api/models/load-lora', () => error(501, 'Loading a LoRA is not implemented')],
   ['GET', '/api/storage/summary', () => d.storageSummary(),
     () => ({ partitions: [], collections: { minio: [], qdrant: [], postgres: [], filesystem: [] } })],
   ['GET', '/api/storage/detail', (r) => d.storageDetail(r.query.get('type'), r.query.get('name'))],
@@ -133,10 +145,10 @@ const ROUTES = [
   // backups (api/backup.py) and the Operations alias
   ['GET', '/api/backup/config', () => d.backupConfig(), () => d.backupConfigNoTimer()],
   ['GET', '/api/backup/history', () => d.backupHistory(), () => ({ backups: [] })],
-  ['PATCH', '/api/backup/config', () => reply(501, { detail: 'The backup schedule is the systemd timer on the host.' })],
+  ['PATCH', '/api/backup/config', () => error(501, 'The backup schedule is the systemd timer on the host.')],
   ['POST', '/api/backup/run', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
   ['GET', '/api/backup/job', () => ({ job: null })],
-  ['GET', '/api/backup/job/stream', () => reply(404, { detail: 'No backup has been started from the API' })],
+  ['GET', '/api/backup/job/stream', () => error(404, 'No backup has been started from the API')],
   ['DELETE', '/api/backup/:id', (r) => ({ status: 'deleted', backup_id: r.params.id })],
 
   // settings
@@ -151,24 +163,26 @@ const ROUTES = [
     'Update complete',
   ])],
   ['GET', '/api/auth/status', () => d.authStatus(), () => ({ running: false, port: 9100 })],
-  ['GET', '/api/auth/users', () => d.authUsers(), () => d.authUsersNoToken()],
 
   // admin
   ['GET', '/api/admin/status', () => d.adminStatus(),
-    () => reply(503, { detail: { authentik: 'token_not_configured', message: 'AUTHENTIK_TOKEN is not set', url: 'https://auth.ai.local' } })],
-  ['GET', '/api/admin/users', () => d.adminUsers(), () => d.noToken({ users: [], count: 0 })],
-  ['GET', '/api/admin/groups', () => d.adminGroups(), () => d.noToken({ groups: [] })],
-  ['GET', '/api/admin/oauth2-apps', () => d.adminApps(), () => d.noToken({ applications: [], count: 0 })],
+    () => error(503, 'AUTHENTIK_TOKEN is not set', { authentik: 'token_not_configured', url: 'https://auth.ai.local' })],
+  ['GET', '/api/admin/users', () => d.adminUsers(), () => error(503, d.NO_TOKEN)],
+  ['DELETE', '/api/admin/users/:id', (r) => ({ status: 'deleted', user_id: Number(r.params.id) })],
+  ['POST', '/api/admin/users/:id/promote', (r) => ({ status: 'promoted', user_id: Number(r.params.id), role: 'admin', group: 'authentik Admins' })],
+  ['POST', '/api/admin/users/:id/demote', (r) => ({ status: 'demoted', user_id: Number(r.params.id), role: 'user' })],
+  ['GET', '/api/admin/groups', () => d.adminGroups(), () => error(503, d.NO_TOKEN)],
+  ['GET', '/api/admin/oauth2-apps', () => d.adminApps(), () => error(503, d.NO_TOKEN)],
   ['GET', '/api/admin/security-policies', () => d.adminPolicies()],
-  ['GET', '/api/admin/auth-logs', () => d.adminLogs(), () => d.noToken({ logs: [], total: 0 })],
+  ['GET', '/api/admin/auth-logs', () => d.adminLogs(), () => error(503, d.NO_TOKEN)],
 
   // operations
   ['GET', '/api/operations/health', () => d.opsHealth(), () => d.opsHealthDegraded()],
-  ['GET', '/api/operations/services', () => d.opsServices(), () => d.opsServicesNoDocker()],
+  ['GET', '/api/operations/services', () => d.opsServices(), () => error(503, d.DOCKER_UNAVAILABLE)],
   ['GET', '/api/operations/diagnostics', () => d.opsDiagnostics()],
   ['GET', '/api/operations/runbook', () => d.opsRunbook()],
   ['GET', '/api/operations/logs', (r) => d.opsLogs(r.query.get('service') || undefined),
-    (r) => d.opsLogsMissing(r.query.get('service') || undefined)],
+    (r) => error(503, `container ${r.query.get('service') || 'loadout-manager'} does not exist on this host`)],
   ['POST', '/api/operations/backup', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
   ['POST', '/api/operations/restart-service', (r) => ({ service: r.body?.service, current_status: 'running' })],
 
@@ -179,9 +193,9 @@ const ROUTES = [
 
   // training
   ['GET', '/api/training/status', () => d.trainingStatus()],
-  ['POST', '/api/training/start', () => reply(501, { detail: 'Cannot start a training job from the API.' })],
-  ['POST', '/api/training/stop', () => reply(501, { detail: 'Cannot stop a training job from the API.' })],
-  ['POST', '/api/training/export', () => reply(501, { detail: 'Cannot export a checkpoint from the API.' })],
+  ['POST', '/api/training/start', () => error(501, 'Cannot start a training job from the API.')],
+  ['POST', '/api/training/stop', () => error(501, 'Cannot stop a training job from the API.')],
+  ['POST', '/api/training/export', () => error(501, 'Cannot export a checkpoint from the API.')],
 
   // first-boot wizard
   // A running system has finished the wizard; a test for the wizard overrides this.
@@ -234,7 +248,7 @@ export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now(
       result = (state.mode === 'unavailable' ? route.unavailable : route.normal)(req);
     } else {
       unmocked.push(key);
-      result = reply(404, { detail: 'Not Found' });
+      result = error(404, 'Not Found');
     }
     return result;
   }

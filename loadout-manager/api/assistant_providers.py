@@ -14,8 +14,9 @@ that conversation and tool list into the provider's request, and translate the
 reply back into one canonical assistant message. The loop, the proposal/confirm
 flow and self-protection never see a provider-specific shape.
 
-Nothing here follows redirects, logs a request body, or puts a key into an error
-message. Errors are AssistantUnavailable (the caller maps it to HTTP 502).
+Nothing here follows redirects or logs a request body. Errors are
+AssistantUnavailable (the caller maps it to HTTP 502); whatever an upstream said
+goes through scrub() before it is put into one.
 
 Bedrock endpoint: always https://bedrock-runtime.<region>.amazonaws.com, built
 from a region that matched REGION_RE. There is no way to give it a URL.
@@ -28,9 +29,13 @@ import asyncio
 import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
+
+from .secrets import redact
+from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
+                       shown_request, url_secrets)
 
 ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com"
@@ -46,12 +51,29 @@ class AssistantUnavailable(RuntimeError):
     """The model server could not be reached or returned an unusable reply."""
 
 
-def redact(text: str, *secrets: Optional[str]) -> str:
-    """`text` with every non-empty secret replaced, for anything shown to a user."""
-    for s in secrets:
-        if s and len(s) >= 4:
-            text = text.replace(s, "***")
-    return text
+# ── Upstream text in error messages ──────────────────────────────────────────
+# An upstream can echo what it was sent: the request path with its query (a
+# 404's "Cannot POST /v1?..."), or a header holding the key.
+
+ERROR_CHARS = 300           # of an upstream's text, shown in an error
+_SCAN_CHARS = 100_000       # of it, searched by the slower patterns
+# A saved URL can be refused for an "@" in its path, or for an unencoded "/", "?"
+# or "#" in a password; a new one holds no user name or password at all.
+INVALID_URL = ("The saved URL is not valid. Re-enter it without a user name or password, "
+               "and write any '@' in its path as %40.")
+_CREDENTIAL_HEADERS = ("authorization", "x-api-key", "x-amz-security-token")
+
+
+def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
+    """Text from, or about, the upstream as a client may see it: without cfg's
+    API key, the secret parts of its base_url, the values in ``also``, and what
+    secrets.redact knows. Cut to ERROR_CHARS last, so no secret is left in half.
+    Values under 4 characters are not searched for on their own."""
+    values = [cfg.get("api_key"), *also, *url_secrets(cfg.get("base_url") or "")]
+    forms = {f for v in values if v for f in echo_forms(v) if len(f) >= 4}
+    for form in sorted(forms, key=len, reverse=True):       # a whole before its parts
+        text = text.replace(form, "***")
+    return redact(text[:_SCAN_CHARS])[:ERROR_CHARS]
 
 
 # A tool call cut off by the token limit has arguments that are not what the
@@ -64,6 +86,17 @@ def _truncated() -> AssistantUnavailable:
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
+
+def _host_of(shown: str) -> str:
+    """The host an error names. A mask of a misread URL need not be parseable."""
+    return (parseable(shown) and urlsplit(shown).hostname) or "the model server"
+
+
+def require_url(url: str) -> None:
+    """Refuse a saved URL no request can be made to, without repeating it."""
+    if not requestable(url):
+        raise AssistantUnavailable(INVALID_URL)
+
 
 def validate_region(region: Any) -> str:
     if not isinstance(region, str) or not REGION_RE.fullmatch(region.strip()):
@@ -90,11 +123,20 @@ def bedrock_url(region: str, model: str) -> str:
             f"{quote(validate_bedrock_model(model), safe='')}/converse")
 
 
+def join_url(base_url: str, path: str) -> str:
+    """``base_url`` with ``path`` added to its path. A query saved in base_url
+    stays a query; a fragment, which is never sent, is dropped."""
+    parts = urlsplit(base_url)
+    return urlunsplit((parts.scheme, parts.netloc, f"{parts.path.rstrip('/')}/{path}",
+                       parts.query, ""))
+
+
 def anthropic_url(base_url: str, path: str) -> str:
-    base = base_url.rstrip("/")
-    if base.endswith("/v1"):
-        base = base[:-3]
-    return f"{base}/v1/{path}"
+    parts = urlsplit(base_url)
+    prefix = parts.path.rstrip("/")
+    if prefix.endswith("/v1"):
+        prefix = prefix[:-3]
+    return join_url(urlunsplit(parts._replace(path=prefix)), f"v1/{path}")
 
 
 # ── Shared bits ──────────────────────────────────────────────────────────────
@@ -133,17 +175,20 @@ def _call(i: int, call_id: Any, name: Any, args: Any) -> Dict:
 
 
 async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: float,
-                *secrets: Optional[str]) -> Dict:
+                cfg: Dict) -> Dict:
     """POST and return the JSON body of a 200; anything else is AssistantUnavailable.
     Redirects are not followed."""
-    host = httpx.URL(url).host
+    shown = shown_request(cfg.get("base_url") or "", url)       # bedrock has no base_url
+    host = _host_of(shown)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as c:
-            r = await c.post(url, headers=headers, content=payload)
+        with request_logged_as(shown):
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.post(url, headers=headers, content=payload)
     except httpx.HTTPError as e:
-        raise AssistantUnavailable(redact(f"{host} unreachable: {type(e).__name__}: {e}", *secrets))
+        raise AssistantUnavailable(f"{host} unreachable: {type(e).__name__}: "
+                                   f"{scrub(str(e), cfg)}")
     if r.status_code != 200:
-        raise AssistantUnavailable(redact(_error_text(r, host), *secrets))
+        raise AssistantUnavailable(_error_text(r, host, cfg, headers))
     try:
         body = r.json()
     except ValueError:
@@ -153,7 +198,7 @@ async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: floa
     return body
 
 
-def _error_text(r: httpx.Response, host: str) -> str:
+def _error_text(r: httpx.Response, host: str, cfg: Dict, headers: Dict[str, str]) -> str:
     detail = ""
     try:
         body = r.json()
@@ -162,7 +207,9 @@ def _error_text(r: httpx.Response, host: str) -> str:
             detail = (err.get("message") if isinstance(err, dict) else err) or body.get("message") or ""
     except ValueError:
         pass
-    detail = str(detail or r.text)[:300]
+    # what was sent to authenticate, also where cfg has no key (AWS SigV4)
+    sent = [v for k, v in headers.items() if k.lower() in _CREDENTIAL_HEADERS]
+    detail = scrub(str(detail or r.text), cfg, *sent)
     hint = ""
     if r.status_code in (401, 403):
         hint = " (the key or credentials were refused)"
@@ -234,23 +281,29 @@ def from_anthropic(body: Dict) -> Dict:
 
 
 async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
+    require_url(cfg["base_url"])
     payload = {"model": cfg["model"], "max_tokens": MAX_TOKENS, **to_anthropic(messages, tools)}
     body = await _post(anthropic_url(cfg["base_url"], "messages"), anthropic_headers(cfg),
-                       json.dumps(payload).encode(), cfg.get("timeout_s", 120), cfg.get("api_key"))
+                       json.dumps(payload).encode(), cfg.get("timeout_s", 120), cfg)
     return from_anthropic(body)
 
 
 async def anthropic_list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
-    url = anthropic_url(cfg["base_url"], "models") + "?limit=100"
-    host = httpx.URL(url).host
+    require_url(cfg["base_url"])
+    url = anthropic_url(cfg["base_url"], "models")
+    join = "&limit=100" if urlsplit(url).query else "?limit=100"    # params= drops a query
+    url, shown = url + join, shown_request(cfg["base_url"], url) + join  # limit is no secret
+    host = _host_of(shown)
+    headers = anthropic_headers(cfg)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as c:
-            r = await c.get(url, headers=anthropic_headers(cfg))
+        with request_logged_as(shown):
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.get(url, headers=headers)
     except httpx.HTTPError as e:
-        raise AssistantUnavailable(redact(f"{host} unreachable: {type(e).__name__}: {e}",
-                                          cfg.get("api_key")))
+        raise AssistantUnavailable(f"{host} unreachable: {type(e).__name__}: "
+                                   f"{scrub(str(e), cfg)}")
     if r.status_code != 200:
-        raise AssistantUnavailable(redact(_error_text(r, host), cfg.get("api_key")))
+        raise AssistantUnavailable(_error_text(r, host, cfg, headers))
     try:
         return [m["id"] for m in r.json().get("data", []) if m.get("id")]
     except Exception:
@@ -361,5 +414,5 @@ async def bedrock_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -
         raise AssistantUnavailable(str(e))
     payload = json.dumps(to_converse(messages, tools)).encode()
     headers = await bedrock_headers(cfg, url, payload)
-    body = await _post(url, headers, payload, cfg.get("timeout_s", 120), cfg.get("api_key"))
+    body = await _post(url, headers, payload, cfg.get("timeout_s", 120), cfg)
     return from_converse(body)

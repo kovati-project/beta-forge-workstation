@@ -56,6 +56,15 @@
   margin: 8px 0;
 }
 
+.loadout-skipped {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-base);
+  color: var(--amber);
+  word-break: break-word;
+}
+
 .loadout-banner-buttons {
   display: flex;
   gap: 8px;

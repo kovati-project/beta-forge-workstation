@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
-import { errorDetail } from '../utils/apiErrors';
+import { apiError, busyText } from '../utils/apiErrors';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { Tag } from './Tag';
@@ -59,8 +59,10 @@ export function ActiveLoadoutBanner() {
     try {
       const response = await fetch('/stop', { method: 'POST' });
       if (!response.ok) {
-        const detail = await errorDetail(response, `HTTP ${response.status}`);
-        notify(`Failed to stop services: ${detail}`, { kind: 'error' });
+        const error = await apiError(response, `HTTP ${response.status}`);
+        const busy = busyText(error);
+        if (busy) notify(busy, { kind: 'warning' });
+        else notify(`Failed to stop services: ${error.message}`, { kind: 'error' });
       }
     } catch (error) {
       notify(`Error stopping services: ${error.message}`, { kind: 'error' });
@@ -141,6 +143,12 @@ export function ActiveLoadoutBanner() {
             </Tag>
           ))}
         </div>
+
+        {state.skippedServices.length > 0 && (
+          <ul className="loadout-skipped">
+            {state.skippedServices.map((s) => <li key={s.service}>{s.reason}</li>)}
+          </ul>
+        )}
 
         {lastError}
 

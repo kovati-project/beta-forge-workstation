@@ -11,18 +11,26 @@
 # tokens (#215); those are optional (the servers fall back to MCP_AUTH_TOKEN), so
 # failing to add them only warns.
 #
-# ensure_mcp_token returns 0 when the token is present afterwards, and 1 (with a
-# message on stderr saying what to do) when it could not be ensured: no
-# docker/.env, an unwritable file, no openssl. It does not exit, so the caller
-# decides: start-all.sh stops, update.sh skips the stacks that need the token.
+# ensure_mcp_token returns 0 when compose gets a token afterwards. Else it returns, with a
+# message on stderr saying what to do, 4 when a quote in docker/.env is never closed
+# (compose cannot read the file) and 1 otherwise: no docker/.env, an unwritable file, no
+# openssl. It does not exit, so the caller decides: start-all.sh stops, update.sh skips
+# the stacks that need the token.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/mcp-token.sh"
 #        ensure_mcp_token || exit 1          # needs REPO_ROOT
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_unclosed_hint
 ensure_mcp_token() {
-    local root="${REPO_ROOT:?ensure_mcp_token needs REPO_ROOT}"
-    if bash "$root/scripts/init-secrets.sh" --ensure-mcp-token; then
-        return 0
+    local root="${REPO_ROOT:?ensure_mcp_token needs REPO_ROOT}" rc=0
+    bash "$root/scripts/init-secrets.sh" --ensure-mcp-token || rc=$?
+    (( rc )) || return 0
+    if (( rc == 4 )); then
+        env_file_unclosed_hint "$root/docker/.env" MCP_AUTH_TOKEN
+        return 4
     fi
+    # an unfinished write of docker/.env: init-secrets.sh has said what to do
+    env_file_complete "$root/docker/.env" 2>/dev/null || return 1
     {
         echo "ERROR: MCP_AUTH_TOKEN is missing from $root/docker/.env and could not be added."
         echo "  The MCP servers (mcp-filesystem, mcp-fetch, mcp-browser, mcp-code-exec) refuse"

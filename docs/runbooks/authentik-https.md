@@ -39,11 +39,11 @@ The forward-auth endpoints stay where they are: `/outpost.goauthentik.io/*` on
 ### 1. Clients: hosts entries
 
 Add `auth.ai.local` next to `ai.local`, pointing at the workstation's LAN address
-(currently `192.168.1.102`; `192.168.1.103` is the same box on `eno1`):
+(`<WORKSTATION_IP>`; it is DHCP-assigned, so check it with `ip -4 addr` on the host):
 
 ```text
 # Linux/macOS: /etc/hosts    Windows: C:\Windows\System32\drivers\etc\hosts (as admin)
-192.168.1.102  ai.local auth.ai.local
+<WORKSTATION_IP>  ai.local auth.ai.local
 ```
 
 The certificate for `auth.ai.local` is issued by the same Caddy internal CA as

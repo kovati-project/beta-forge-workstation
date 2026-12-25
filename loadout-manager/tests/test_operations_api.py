@@ -127,17 +127,63 @@ def test_restart_refuses_services_in_a_loadouts_gpu_assignment(dk, name):
     dk.host.add(name, "running")
     r = dk.client.post("/api/operations/restart-service", json={"service": name})
     assert r.status_code == 409
-    assert "GPU service" in r.json()["detail"] and "Activate" in r.json()["detail"]
+    assert "GPU service" in r.json()["detail"]["message"] and "Activate" in r.json()["detail"]["message"]
     assert dk.exec.calls == []
 
 
 def test_restart_refusal_names_the_loadouts_that_use_the_service(dk):
     dk.host.add("kohya", "running")
     detail = dk.client.post("/api/operations/restart-service",
-                            json={"service": "kohya"}).json()["detail"]
+                            json={"service": "kohya"}).json()["detail"]["message"]
     kohya_loadouts = [n for n, p in dk.runtime.load_profiles().items()
                       if "kohya" in (p.get("gpu_assignment") or {})]
     assert kohya_loadouts and all(n in detail for n in kohya_loadouts)
+
+
+@pytest.mark.parametrize("active", [None, "inference-4gpu"])
+def test_restart_refusal_says_to_activate_a_loadout_that_is_not_active(dk, lm, active):
+    dk.host.add("kohya", "running")
+    lm.state["active_profile"] = active
+    detail = dk.client.post("/api/operations/restart-service",
+                            json={"service": "kohya"}).json()["detail"]["message"]
+    assert "Activate one of: " in detail and "training-lora-image" in detail
+    assert "stop it" not in detail
+
+
+def test_restart_refusal_says_to_stop_the_active_loadout_first(dk, lm):
+    # its Activate button is disabled, so "Activate one of" naming it cannot be done
+    dk.host.add("kohya", "running")
+    lm.state["active_profile"] = "training-lora-image"
+    r = dk.client.post("/api/operations/restart-service", json={"service": "kohya"})
+    detail = r.json()["detail"]["message"]
+    assert r.status_code == 409 and dk.exec.calls == []
+    assert "The loadout training-lora-image is active: stop it and activate it again." in detail
+    assert "Activate one of" not in detail
+
+
+@pytest.mark.parametrize("service, over", [
+    ("kohya", {"services": ["kohya", "label-studio"]}),      # also in a built-in
+    ("vllm-pair-b", {"services": ["vllm-pair-b", "comfyui"]}),
+])
+def test_restart_refusal_knows_an_active_custom_loadout(dk, lm, service, over):
+    r = lm.client.post("/loadouts", json={"name": "mine", "description": "d", "vram_required_gb": 20, **over})
+    assert r.status_code == 201, r.text
+    dk.host.add(service, "running")
+    lm.state["active_profile"] = "mine"
+    detail = dk.client.post("/api/operations/restart-service",
+                            json={"service": service}).json()["detail"]["message"]
+    assert "The loadout mine is active: stop it and activate it again." in detail
+    assert "Activate" not in detail
+
+
+def test_restart_refusal_lists_a_custom_loadout_that_is_not_active(dk, lm):
+    r = lm.client.post("/loadouts", json={"name": "mine", "description": "d", "vram_required_gb": 20,
+                                          "services": ["kohya"]})
+    assert r.status_code == 201, r.text
+    dk.host.add("kohya", "running")
+    detail = dk.client.post("/api/operations/restart-service",
+                            json={"service": "kohya"}).json()["detail"]["message"]
+    assert "Activate one of: " in detail and "mine" in detail
 
 
 def test_restart_refuses_whisper_outside_the_active_loadout(dk):
@@ -160,20 +206,20 @@ def test_restart_refuses_a_gpu_service_by_container_name(dk):
 def test_restart_refuses_loadout_manager_itself(dk):
     dk.host.add("loadout-manager", "running")
     r = dk.client.post("/api/operations/restart-service", json={"service": "loadout-manager"})
-    assert r.status_code == 409 and "itself" in r.json()["detail"]
+    assert r.status_code == 409 and "itself" in r.json()["detail"]["message"]
     assert dk.exec.calls == []
 
 
 def test_restart_of_an_undeployed_service_is_409(dk):
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
-    assert r.status_code == 409 and "not deployed" in r.json()["detail"]
+    assert r.status_code == 409 and "not deployed" in r.json()["detail"]["message"]
     assert dk.exec.calls == []
 
 
 def test_restart_with_docker_down_is_503(dk):
     dk.host.error = dk.host.DockerException("socket gone")
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
-    assert r.status_code == 503 and r.json()["detail"] == "Docker not available"
+    assert r.status_code == 503 and r.json()["detail"]["message"] == "Docker not available"
     assert "socket gone" not in r.text
     assert dk.exec.calls == []
 
@@ -183,7 +229,7 @@ def test_restart_reports_a_compose_failure(dk):
     dk.exec.on(lambda a: "--force-recreate" in a, rc=1, lines=["pull access denied for grafana"])
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
     assert r.status_code == 502
-    assert "exit 1" in r.json()["detail"] and "pull access denied" not in r.json()["detail"]
+    assert "exit 1" in r.json()["detail"]["message"] and "pull access denied" not in r.json()["detail"]["message"]
 
 
 def test_restart_reports_a_container_that_did_not_come_up(dk):
@@ -193,7 +239,7 @@ def test_restart_reports_a_container_that_did_not_come_up(dk):
         dk.host.containers["grafana"].status = "restarting"
     dk.exec.on(lambda a: "--force-recreate" in a, effect=crashes)
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
-    assert r.status_code == 502 and "restarting" in r.json()["detail"]
+    assert r.status_code == 502 and "restarting" in r.json()["detail"]["message"]
 
 
 def test_restart_of_a_profile_gated_service_passes_its_profile(dk):
@@ -210,9 +256,10 @@ def test_restart_uses_the_compose_file_of_the_container_that_was_named(dk):
     dk.host.add("postgres", "running")
     dk.client.post("/api/operations/restart-service", json={"service": "authentik-postgres"})
     dk.client.post("/api/operations/restart-service", json={"service": "postgres"})
-    auth, storage = _up(dk)
-    assert auth[auth.index("-f") + 1].endswith("compose.auth.yml")
-    assert storage[storage.index("-f") + 1].endswith("compose.storage.yml")
+    # both hold a database, so both are restarted as they are, never recreated
+    assert [c for c in dk.exec.calls if c[:2] == ["docker", "restart"]] == [
+        ["docker", "restart", "authentik-postgres"], ["docker", "restart", "postgres"]]
+    assert _up(dk) == []
 
 
 def test_services_list_marks_gpu_services(dk):
@@ -226,7 +273,7 @@ def test_services_list_marks_gpu_services(dk):
 def test_system_update_is_501_and_says_where_updates_live(api):
     r = api.client.post("/api/operations/system-update")
     assert r.status_code == 501
-    detail = r.json()["detail"]
+    detail = r.json()["detail"]["message"]
     assert "scripts/update-system.sh" in detail and "/api/stack/update" in detail
     assert api.exec.calls == [] and api.docker.calls == []
 
@@ -253,7 +300,7 @@ def test_restart_finishes_even_if_the_client_disconnects_mid_request(dk, monkeyp
     dk.host.add("caddy", "running")
     finished = []
 
-    async def slow_recreate(entry, previous_status):
+    async def slow_recreate(entry, previous_status, report=None):
         await gate.wait()
         finished.append(entry["name"])
         return {"status": "restarted", "service": entry["name"]}
@@ -268,7 +315,7 @@ def test_restart_finishes_even_if_the_client_disconnects_mid_request(dk, monkeyp
             operations.restart_service(body=operations.RestartRequest(service="caddy"), service=None))
         for _ in range(100):
             await asyncio.sleep(0.01)
-            if operations._DETACHED:
+            if operations.service_locks._DETACHED:
                 break
         req.cancel()                          # the client went away
         try:

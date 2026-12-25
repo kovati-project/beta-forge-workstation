@@ -1,16 +1,19 @@
-# Alert notifications (email, webhook, API)
+# Alert notifications (webhook, email, API)
 
 By default alerts go nowhere outside the box. Every Alertmanager receiver posts
 to the Loadout Manager webhook (`/api/alerts/webhook`), which records firing and
 resolved alerts in the alert history and activity feed on the Monitor page.
 Nobody is paged.
 
-Three ways to get alerts out, all opt-in, none enabled by default:
+Three ways to get alerts out, all opt-in, none enabled by default. The
+webhook is the default receiver: one setting, `ALERT_WEBHOOK_URL`, set to an
+ntfy topic URL or a Discord webhook URL, delivers alerts to a phone or a
+channel.
 
 | Channel | Direction | What it is |
 |---|---|---|
+| Webhook (default) | push | an HTTP POST to a URL you choose: ntfy, Discord, a chat bridge or your own endpoint, optionally with a bearer token or basic auth |
 | Email | push | SMTP mail to one or more addresses |
-| Webhook | push | an HTTP POST to a URL you choose, optionally with a bearer token or basic auth (ntfy, a chat bridge, your own endpoint) |
 | API | pull | `GET /api/alerts` returns the currently firing alerts, authenticated with a workstation API key |
 
 "API call" was read as both: the authenticated outbound HTTP call is the
@@ -22,7 +25,7 @@ it.
 ## How it works
 
 Alertmanager keeps deciding grouping, repeats and resolves exactly as in
-`configs/prometheus/alertmanager.yml` and sends each notification to
+its config and sends each notification to
 loadout-manager. loadout-manager records it, then forwards it to the enabled
 channels (`loadout-manager/api/notify.py`), so there is one notification per
 Alertmanager notification, never instead of the in-app history.
@@ -30,7 +33,10 @@ Alertmanager notification, never instead of the in-app history.
 Forwarding lives in loadout-manager, not in `alertmanager.yml`, because
 Alertmanager cannot read environment variables, and templating its config at
 container start would conflict with `PATCH /api/operations/alert-routing`
-(which rewrites that file). `alertmanager.yml` stays static and editable.
+(which rewrites that file). `alertmanager.yml` stays static and editable: the
+default is `configs/alertmanager/alertmanager.yml`, and Alertmanager runs a copy of
+it under `/data/loadout-manager/alertmanager/`
+([configs/alertmanager/README.md](../../configs/alertmanager/README.md)).
 
 Sending runs in the background and cannot fail the Alertmanager webhook call. A
 failed delivery is retried up to 3 times for transient errors (5xx, 429,
@@ -61,22 +67,53 @@ over `<NAME>`. If a `_FILE` path is set but unreadable, the channel is reported
 as not configured and nothing is sent; it never falls back to sending without
 the credential.
 
-### Webhook
+### Webhook (default)
+
+The quickest setup is one line in `docker/.env`, then recreate loadout-manager
+and send the test (see [Check it works](#check-it-works)):
 
 ```
-ALERT_WEBHOOK_URL=https://ntfy.example.org/kovati-3f9c...   # a secret
-ALERT_WEBHOOK_BEARER_TOKEN=tk_...                           # optional
+# ntfy: pick a long, unguessable topic name; subscribe to it in the ntfy app
+ALERT_WEBHOOK_URL=https://ntfy.sh/kovati-<random>
+# or Discord: Server settings > Integrations > Webhooks > New webhook > Copy URL
+ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/<id>/<token>
+```
+
+The URL is a secret: whoever has it can read (ntfy) or post to (Discord) the
+channel. It is never logged or returned; `GET /api/alerts/channels` and the UI
+show only its scheme and host. `ALERT_WEBHOOK_URL_FILE` can point to a file
+holding it instead. Write an `@` in its path or query as `%40`
+(`?email=me%40example.com`), and in a user name or password percent-encode `@`,
+`/`, `?` and `#` as `%40`, `%2F`, `%3F` and `%23`: some URLs with these bare
+cannot be told from one with a password and are refused.
+
+Optional settings:
+
+```
+ALERT_WEBHOOK_BEARER_TOKEN=tk_...    # e.g. an ntfy access token for a protected topic
 # or
 ALERT_WEBHOOK_BASIC_USER=ops
 ALERT_WEBHOOK_BASIC_PASSWORD=...
-ALERT_WEBHOOK_FORMAT=text                                   # optional: json (default) | text
+ALERT_WEBHOOK_FORMAT=ntfy            # auto (default) | json | ntfy (= text) | discord
 ```
+
+The payload format is picked from the URL unless `ALERT_WEBHOOK_FORMAT` is set:
+
+| URL | `auto` sends |
+|---|---|
+| `https://discord.com/api/webhooks/...` (also `discordapp.com`, `ptb.`/`canary.discord.com`) | `discord` |
+| `https://ntfy.sh/...`, or a host whose first label is `ntfy` (`https://ntfy.example.org/...`) | `ntfy` |
+| anything else | `json` |
 
 - `json` posts Alertmanager's webhook JSON (version 4) with only the alerts that
   passed the filters. Use it for your own endpoint.
-- `text` posts one plain-text line per alert with `Title` and `Priority`
-  headers (5 for critical, 3 for warning), which is what ntfy turns into a
-  proper phone notification.
+- `ntfy` (also accepted as `text`) posts one plain-text line per alert with
+  `Title` and `Priority` headers (5 for critical, 3 for warning), which is what
+  ntfy turns into a proper phone notification. Set it explicitly for an ntfy
+  server whose host name does not start with `ntfy.`.
+- `discord` posts `{"content": ...}`: the alert names in bold, then one line per
+  alert, cut to Discord's 2000-character limit. Mentions are disabled, so alert
+  text cannot ping `@everyone` or a role.
 - Bearer and basic auth are mutually exclusive; setting both disables the
   channel with an error. Credentials over plain `http://` are sent but logged
   as a warning; prefer https.
@@ -115,6 +152,9 @@ Alertmanager cannot present a key.
 
 ## Check it works
 
+In the UI: Monitor page, alert channels section, **Send test**. It shows each
+channel's state (host and format, never the URL) and the result. Or over the API:
+
 ```bash
 # which channels are on, how the last delivery went (no secrets in the answer)
 curl -s -H "Authorization: Bearer nk_..." http://<host>:8800/api/alerts/channels
@@ -141,8 +181,8 @@ Empty the variables (or delete the lines) and recreate loadout-manager.
 - Forwarding runs inside loadout-manager. While it is down, Alertmanager's
   webhook calls fail and are retried by Alertmanager, but nothing is sent off the
   box until it is back. This is not an independent paging path.
-- Delivery is tested here against stubbed SMTP and HTTP, not a real mail server
-  or ntfy. Run the test endpoint once after configuring.
-- Which channel and server to use (self-hosted ntfy, ntfy.sh, a chat bridge,
-  your SMTP relay) is your decision; the repo ships none.
+- Delivery is tested here against stubbed SMTP and HTTP, not a real mail server,
+  ntfy or Discord. Run the test endpoint once after configuring.
+- The repo ships no URL: which ntfy server or Discord channel (or SMTP relay)
+  to use is your decision.
 - Narrow what leaves the box with `ALERT_NOTIFY_MIN_SEVERITY=critical`.

@@ -71,7 +71,7 @@ export function HelpCommonTasks({ onNavigate }) {
       title: 'Add a new user to the system',
       desc: 'Create a user account via the Authentik-backed user management panel.',
       section: 'admin',
-      tags: [{ label: '/#/admin', color: 'purple' }],
+      tags: [{ label: '/#/admin/users', color: 'purple' }],
     },
     {
       title: 'Back up my configuration',

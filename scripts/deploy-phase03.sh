@@ -9,9 +9,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"      # env_file_complete
 
 echo "=== Phase 03: Text Inference Deploy ==="
 echo ""
+
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # ── Verify compose file exists ────────────────────────────────────────────────
 if [[ ! -f "$REPO_ROOT/docker/compose.inference.yml" ]]; then
@@ -151,7 +156,8 @@ echo ""
 echo "Optional models for the pair A/B profiles (each stops the default stack):"
 echo ""
 echo "  vLLM 32B model (pair A):"
-echo "    pip3 install -q huggingface_hub"
+# A private venv (lib/hf-hub.sh): pip3 into the system Python fails on PEP 668 hosts (#291).
+echo "    source \"$REPO_ROOT/scripts/lib/hf-hub.sh\" && ensure_hf_hub"
 echo "    huggingface-cli download Qwen/Qwen2.5-32B-Instruct \\"
 echo "      --local-dir /data/models/vllm/qwen2.5-32b --exclude '*.gguf'"
 echo "    ln -sfn qwen2.5-32b /data/models/vllm/current"

@@ -3,6 +3,8 @@ import { getGPUHistory, getSystemHistory } from '../utils/monitorAPI';
 import { RANGES } from '../utils/historyChart';
 import { HistoryChart } from './HistoryChart';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
+import { useSeen } from '../hooks/useSeen';
 import './ResourceHistory.css';
 
 const REFRESH_MS = 60000;
@@ -22,17 +24,34 @@ const SYSTEM_CHARTS = [
 const gpuLabel = (k) => `GPU ${k}`;
 const systemLabel = (k) => (k === 'host' ? 'Host' : k);
 
+const isDownData = (data) => !data || data.available === false;
+
 // Loads one history endpoint for `range` and refreshes it every minute. The result
 // is stored with the range it answers, so a stale answer is never shown for the
-// range now selected and `loading` needs no extra state.
-function useHistory(load, range) {
+// range now selected and `loading` needs no extra state. `asked`: the failure is what
+// picking a range (`picked`) got, and stays so while the refreshes keep failing.
+function useHistory(load, range, picked) {
   const [result, setResult] = useState(null);
+  // A failure held from before another range was picked is dropped: coming back
+  // waits for the new answer instead of raising the old alert.
+  const [shown, setShown] = useState(range);
+  if (shown !== range) {
+    setShown(range);
+    if (result && isDownData(result.data)) setResult(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
+    let first = true;
     const run = async () => {
+      const byPick = first && picked;
+      first = false;
       const data = await load(range);
-      if (!cancelled) setResult({ range, data });
+      if (cancelled) return;
+      const down = isDownData(data);
+      setResult((prev) => ({
+        range, data, asked: down && (byPick || (prev?.range === range && prev.asked)),
+      }));
     };
     run();
     const id = setInterval(run, REFRESH_MS);
@@ -40,54 +59,64 @@ function useHistory(load, range) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [load, range]);
+  }, [load, range, picked]);
 
-  return result && result.range === range ? { loading: false, data: result.data } : { loading: true, data: null };
+  return result && result.range === range
+    ? { loading: false, data: result.data, asked: result.asked }
+    : { loading: true, data: null };
 }
 
-function ChartGroup({ heading, state, charts, labelFor, colorFor }) {
-  if (state.loading) {
-    return (
-      <div className="rh-group">
-        <div className="rh-group-heading">{heading}</div>
-        <div className="rh-loading">Loading history...</div>
-      </div>
-    );
-  }
-  const { data } = state;
-  if (!data || data.available === false) {
-    return (
-      <div className="rh-group">
-        <div className="rh-group-heading">{heading}</div>
-        <Unavailable what={`${heading.toLowerCase()} history`} reason={data?.reason} />
-      </div>
-    );
-  }
+const isDown = (state) => !state.loading && isDownData(state.data);
+
+// `quiet`: another group already announces this failure.
+function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, quiet }) {
+  const { loading, data } = state;
+  const down = isDown(state);
+  // A failure is news once graphs were shown, or after picking another range.
+  const news = useSeen((!loading && !down) || rangeChanged) && !quiet;
+  // After a pick it is an alert; found by a refresh, it goes in the status region.
+  const alert = down && state.asked && !quiet;
+  const polled = news && !alert;
+  const notice = down && (
+    <Unavailable
+      key={alert ? 'alert' : 'plain'}
+      role={alert ? 'alert' : undefined}
+      what={`${heading.toLowerCase()} history`}
+      reason={data?.reason}
+    />
+  );
   return (
     <div className="rh-group">
       <div className="rh-group-heading">{heading}</div>
-      <div className="rh-grid">
-        {charts.map((c) => (
-          <HistoryChart
-            key={c.key}
-            title={c.title}
-            metric={data.metrics?.[c.key]}
-            start={data.start}
-            end={data.end}
-            step={data.step}
-            floor={c.floor}
-            labelFor={labelFor}
-            colorFor={colorFor}
-          />
-        ))}
-      </div>
+      <LiveStatus>{polled && notice}</LiveStatus>
+      {!polled && notice}
+      {loading && <div className="rh-loading">Loading history...</div>}
+      {!loading && !down && (
+        <div className="rh-grid">
+          {charts.map((c) => (
+            <HistoryChart
+              key={c.key}
+              title={c.title}
+              metric={data.metrics?.[c.key]}
+              start={data.start}
+              end={data.end}
+              step={data.step}
+              floor={c.floor}
+              labelFor={labelFor}
+              colorFor={colorFor}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 export function ResourceHistory({ range, onRangeChange }) {
-  const gpu = useHistory(getGPUHistory, range);
-  const system = useHistory(getSystemHistory, range);
+  const [firstRange] = useState(range);
+  const rangeChanged = useSeen(range !== firstRange);
+  const gpu = useHistory(getGPUHistory, range, rangeChanged);
+  const system = useHistory(getSystemHistory, range, rangeChanged);
 
   return (
     <div className="rh">
@@ -115,8 +144,17 @@ export function ResourceHistory({ range, onRangeChange }) {
         charts={GPU_CHARTS}
         labelFor={gpuLabel}
         colorFor={(k) => Number(k) || 0}
+        rangeChanged={rangeChanged}
       />
-      <ChartGroup heading="Host" state={system} charts={SYSTEM_CHARTS} labelFor={systemLabel} />
+      {/* Both come from Prometheus: with both gone, the GPU group says it. */}
+      <ChartGroup
+        heading="Host"
+        state={system}
+        charts={SYSTEM_CHARTS}
+        labelFor={systemLabel}
+        rangeChanged={rangeChanged}
+        quiet={gpu.loading || isDown(gpu)}
+      />
     </div>
   );
 }

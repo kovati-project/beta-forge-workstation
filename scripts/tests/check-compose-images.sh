@@ -5,9 +5,14 @@
 # nothing is downloaded). ${VAR:-default} references are resolved to their
 # default. Services with a build: key (loadout-manager, minio, the MCP servers)
 # are built locally rather than pulled, so their images are skipped; the base
-# images their Dockerfiles start FROM (every Dockerfile under COMPOSE_DIR) are
-# checked instead, with ARG defaults substituted (#290). FROM scratch and FROM
-# an earlier build stage are not images and are skipped.
+# images their Dockerfiles start FROM (every Dockerfile under COMPOSE_DIR, and
+# those of ../loadout-manager, the one build context outside it) are checked
+# instead, with ARG defaults substituted (#290). FROM scratch and FROM an earlier
+# build stage are not images and are skipped.
+#
+# An image must have a linux/amd64 build: the workstation is x86_64, and a registry can
+# replace a multi-arch tag with an arm64-only one (ghcr.io/goauthentik/server:2025.2.4).
+# Such a tag still resolves, and the container then dies with "exec format error".
 #
 # KNOWN_BROKEN lists images with an open issue. They are reported, not failed,
 # and the check fails if one of them starts resolving again so the list cannot
@@ -74,7 +79,16 @@ list_images() {
         | sed -E 's/["'"'"']//g; s/\s+#.*$//' \
         | sed -E 's/\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}/\1/g'
 }
-# One image per FROM line of every Dockerfile under COMPOSE_DIR. ${ARG} and
+# NUL-separated paths of the Dockerfiles to read. loadout-manager is not searched
+# below its top level: a .venv or node_modules there is not ours to check.
+list_dockerfiles() {
+    local names=( \( -name Dockerfile -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \) )
+    find "$COMPOSE_DIR" -type f "${names[@]}" -print0
+    if [ -d "$COMPOSE_DIR/../loadout-manager" ]; then
+        find "$COMPOSE_DIR/../loadout-manager" -maxdepth 1 -type f "${names[@]}" -print0
+    fi
+}
+# One image per FROM line of every listed Dockerfile. ${ARG} and
 # ${ARG:-x} are replaced with the ARG's default from the same file; stage names
 # (FROM x AS build ... FROM build) and scratch are not images.
 list_base_images() {
@@ -99,7 +113,7 @@ list_base_images() {
                 if (toupper($(i + 1)) == "AS") stage[$(i + 2)] = 1
             }
         ' "$f"
-    done < <(find "$COMPOSE_DIR" -type f \( -name Dockerfile -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \) -print0)
+    done < <(list_dockerfiles)
 }
 mapfile -t BUILT < <(list_images | awk '$1 == 1 { print $2 }' | sort -u)
 mapfile -t IMAGES < <({ list_images | awk '$1 == 0 { print $2 }'; list_base_images; } | sort -u)
@@ -133,6 +147,18 @@ image_repo() {
     local img=${1%%@*} name
     name="${img##*/}"
     if [[ "$img" == */* ]]; then echo "${img%/*}/${name%%:*}"; else echo "${name%%:*}"; fi
+}
+
+# has_amd64 <image> <its manifest>: yes, no, or unknown when no platform can be read
+# (a rate limit, or a manifest without one). A multi-arch index names its platforms;
+# for a single image they take a second request (-v reads its config).
+has_amd64() {
+    local json=$2 platforms
+    if ! grep -q '"platform"' <<<"$json"; then json=$(docker manifest inspect -v "$1" 2>/dev/null) || true; fi
+    platforms=$(tr -d ' \t\n' <<<"$json" | grep -oE '"platform":\{[^}]*\}' | grep -v '"unknown"') || true
+    if [ -z "$platforms" ]; then echo unknown
+    elif grep -qE '"architecture":"amd64".*"os":"linux"|"os":"linux".*"architecture":"amd64"' <<<"$platforms"; then echo yes
+    else echo no; fi
 }
 
 fail=0
@@ -177,8 +203,16 @@ for img in "${IMAGES[@]}"; do
     # pinned digest still pulls, so look up name@digest instead.
     ref=$img
     if [[ "$img" == *@sha256:* ]]; then ref="$(image_repo "$img")@${img#*@}"; fi
-    if out=$(docker manifest inspect "$ref" 2>&1 >/dev/null); then
-        if [ -n "${KNOWN_BROKEN[$img]:-}" ]; then
+    if out=$(docker manifest inspect "$ref" 2>&1); then
+        arch=$(has_amd64 "$ref" "$out")
+        if [ "$arch" = no ] && [ -n "${KNOWN_BROKEN[$img]:-}" ]; then
+            echo "known   $img (${KNOWN_BROKEN[$img]})"
+        elif [ "$arch" = no ]; then
+            echo "FAIL    $img (no linux/amd64 image behind this tag)"
+            fail=1
+        elif [ "$arch" = unknown ]; then
+            echo "unknown $img (resolves, but its architecture could not be read)"
+        elif [ -n "${KNOWN_BROKEN[$img]:-}" ]; then
             echo "STALE   $img resolves again; remove it from KNOWN_BROKEN (${KNOWN_BROKEN[$img]})"
             fail=1
         else

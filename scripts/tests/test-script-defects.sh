@@ -15,6 +15,11 @@
 #   update-system.sh      check: a failing `pull --dry-run` is shown and exits
 #                         non-zero (#181); every stack is dry-run, profiles on,
 #                         and one failing stack does not stop the rest (#188)
+#   update-system.sh      driver: keeps the open / proprietary kernel module
+#                         flavour, --open / --proprietary / --dry-run, refuses
+#                         proprietary on a Blackwell GPU
+#   deploy-phase02.sh,    the same flavour rules (scripts/lib/nvidia-driver.sh),
+#   install-nvidia.sh     under set -e; a refusal changes nothing
 #   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
 #
@@ -126,6 +131,8 @@ case "$1" in
       for v in ${STUB_VOLUMES:-}; do echo "$v"; done
     fi ;;
   inspect)
+    # the health probe of lib/databases.sh: the databases and redis are healthy
+    case "$*" in *State.Restarting*) echo "healthy true false t0"; exit 0 ;; esac
     # STUB_ORPHANS="name:project:running ..." (running = true|false)
     name="" fmt=""
     for a in "${@:2}"; do case "$a" in --format|-*) ;; *Labels*|*State.Running*|*Config.Image*) ;; *) name=$a ;; esac; done
@@ -168,8 +175,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$url" in
-  */stop)
+  */stop|*/stop\?*)
     echo "curl $method /stop auth=$auth" >> "$STUB_DOCKER_LOG"
+    echo "stop query: ${url##*/stop}" >> "$STUB_DOCKER_LOG"
     [ -n "${STUB_STOP_UNREACH:-}" ] && exit 7
     code=${STUB_STOP_CODE:-200}
     [ -n "$out" ] && echo '{"detail":"stub stop answer"}' > "$out"
@@ -194,12 +202,30 @@ case "$*" in *driver_version*) echo 590.00; exit 0 ;; esac
 exit 0
 SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
-# `update-system.sh check` also asks apt: keep it off the host's.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
+# `update-system.sh check` / `driver latest` ask apt: keep it off the host's.
+# STUB_APT_LIST = what `apt list --upgradable` prints (default nothing).
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/apt"
 # systemctl: a no-op that records its arguments in $WORK/systemctl.log.
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+# dpkg-query (update-system.sh driver): STUB_DPKG = "<status> <package>" entries,
+# separated by ";" (default: nothing installed). Like the real one, it lists only
+# the packages that match a name pattern it was given.
+cat > "$STUB/dpkg-query" <<'DPKGEOF'
+#!/usr/bin/env bash
+pats=()
+for a in "$@"; do case "$a" in -*) ;; *) pats+=("$a") ;; esac; done
+[ -z "${STUB_DPKG_WARN:-}" ] || printf '%b\n' "$STUB_DPKG_WARN" >&2
+printf '%s\n' "${STUB_DPKG:-}" | tr ';' '\n' | while read -r st name; do
+    for p in "${pats[@]}"; do
+        # shellcheck disable=SC2053  # $p is a glob, as for dpkg-query
+        if [[ "$name" == $p ]]; then printf '%s  %s\n' "$st" "$name"; break; fi
+    done
+done
+DPKGEOF
 chmod +x "$STUB"/*
+# No loaded module and no GPUs unless a test says so: never the host's.
+export NVIDIA_PROC_VERSION="$WORK/no-proc-version" NVIDIA_PCI_DIR="$WORK/no-pci"
 
 export STUB_DOCKER_LOG="$WORK/docker.log"
 RC=0
@@ -227,6 +253,8 @@ rc_is()   { [ "$RC" = "$1" ]; }
 rc_nonzero() { [ "$RC" != 0 ]; }
 
 COMPOSE_FILES=$(cd "$REAL_ROOT/docker" && ls compose.*.yml)
+# shellcheck source=../lib/databases.sh
+source "$REAL_ROOT/scripts/lib/databases.sh"   # which stacks hold a database
 
 # ══ reset-secrets.sh ══════════════════════════════════════════════════════════
 echo "reset-secrets.sh"
@@ -267,6 +295,31 @@ check "a failing down is reported with the compose error"    err_has 'stub: comp
 check "a failing down names the stack"                       err_has 'could not stop docker/compose.webui.yml'
 check "the other stacks are still stopped"                   log_has 'compose.storage.yml --profile \* down'
 check "the summary lists the stack that did not stop"        out_has 'did not stop cleanly: docker/compose.webui.yml'
+
+# copies kept by a write that did not finish: init-secrets.sh must not offer the old
+# secrets from them after the reset
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+printf 'GHCR_TOKEN=ghp_older\n' > "$REPO/docker/.env.bak-write-def456"
+chmod 600 "$REPO"/docker/.env.bak-write-*
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "pending copies: exits 0"                              rc_is 0
+check "pending copies: none left under the restore name"     bash -c '! compgen -G "$0/docker/.env.bak-write-*"' "$REPO"
+check "pending copies: kept under another name, mode 600"    bash -c 'set -- "$0"/docker/.env.bak-*-write-def456; grep -qx GHCR_TOKEN=ghp_older "$1" && [ "$(stat -c %a "$1")" = 600 ] && [ -e "${1%def456}abc123" ]' "$REPO"
+check "pending copies: named before the question and after"  bash -c 'grep -q "docker/.env.bak-write-def456" "$0" && grep -Eq "bak-write-def456 renamed to docker/.env.bak-[0-9-]+-write-def456" "$0"' "$WORK/out"
+check "pending copies: no value is printed"                  bash -c '! grep -q "ghp_\|tok-keep-me" "$0" "$1"' "$WORK/out" "$WORK/err"
+check "pending copies: a later write is not refused"         bash -c 'printf "A=fake\n" > "$0/docker/.env"; source "$0/scripts/lib/env-file.sh"; env_file_complete "$0/docker/.env"' "$REPO"
+
+seed_secret_files
+rm "$REPO/docker/.env"
+printf 'GHCR_TOKEN=ghp_older\n' > "$REPO/docker/.env.bak-write-def456"
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "no docker/.env, a pending copy: renamed all the same" bash -c '! compgen -G "$0/docker/.env.bak-write-*" && compgen -G "$0/docker/.env.bak-*-write-def456"' "$REPO"
+
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
+check "answering n keeps a pending copy as it is"            test -f "$REPO/docker/.env.bak-write-abc123"
 
 seed_secret_files
 run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
@@ -332,6 +385,175 @@ fresh_init_repo
 run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
 check "first run (no .env): exits 0"                         rc_is 0
 check "first run: no backup, nothing 'kept'"                 bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && ! grep -q "Kept from" "$0/docker/.env"' "$REPO"
+
+# The carry-over finds the lines lib/env-file.sh's reader does (follow-up to #499):
+# `export KEY=`, indentation and spaces around `=`. Each is kept as written.
+fresh_init_repo
+printf '%s\n' \
+    'export HUGGINGFACE_TOKEN=hf_keep_me' \
+    '  AUTHENTIK_TOKEN=tok-keep-me' \
+    $'\texport   VLLM_TAG = "v0.99.1" # pinned' \
+    'LOADOUT_API_KEY=first' \
+    'export LOADOUT_API_KEY=second' \
+    '  MCP_ACCEPT_LEGACY_TOKEN=1' \
+    'export GF_ADMIN_PASSWORD=old-grafana-pw' \
+    '  WEBUI_SECRET_KEY = old-webui-secret' \
+    'export GHCR_TOKEN=ghp_oldtoken' \
+    'export WORKSTATION_HOST=kovati.test' \
+    '  # export COMMENTED_OUT=no' \
+    $'CRLF_KEY=crlf-value\r' > "$REPO/docker/.env"
+printf 'export LAST_KEY=no-newline' >> "$REPO/docker/.env"
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
+# the names assigned in docker/.env, one per line, found as the reader finds them
+assigned_names() {
+    sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' "$REPO/docker/.env"
+}
+check "carry-over forms: exits 0"                            rc_is 0
+check "carry-over: an export line is kept as written"        grep -Fxq 'export HUGGINGFACE_TOKEN=hf_keep_me' "$REPO/docker/.env"
+check "carry-over: an indented line is kept as written"      grep -Fxq '  AUTHENTIK_TOKEN=tok-keep-me' "$REPO/docker/.env"
+check "carry-over: tab, export, spaced =, quotes, comment"   grep -Fxq $'\texport   VLLM_TAG = "v0.99.1" # pinned' "$REPO/docker/.env"
+check "carry-over: indented MCP_ACCEPT_LEGACY_TOKEN is kept" grep -Fxq '  MCP_ACCEPT_LEGACY_TOKEN=1' "$REPO/docker/.env"
+check "carry-over: a CRLF line keeps its CR"                 grep -Fxq $'CRLF_KEY=crlf-value\r' "$REPO/docker/.env"
+check "carry-over: a last line without newline is kept"      grep -Fxq 'export LAST_KEY=no-newline' "$REPO/docker/.env"
+check "carry-over: a later export line wins over a plain one" bash -c 'grep -Fxq "export LOADOUT_API_KEY=second" "$0" && ! grep -Fxq "LOADOUT_API_KEY=first" "$0"' "$REPO/docker/.env"
+check "carry-over: a commented line is not carried"          bash -c '! grep -q COMMENTED_OUT "$0"' "$REPO/docker/.env"
+check "carry-over: export/indented generated keys are not"   bash -c '! grep -Eq "old-grafana-pw|old-webui-secret" "$0"' "$REPO/docker/.env"
+check "carry-over: no key is assigned twice"                 test -z "$(assigned_names | sort | uniq -d)"
+check "carry-over: exported GHCR_TOKEN and host survive"     bash -c 'grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0" && grep -qx "WORKSTATION_HOST=kovati.test" "$0"' "$REPO/docker/.env"
+check "carry-over: the kept keys are named"                  out_has 'keeping key.*HUGGINGFACE_TOKEN AUTHENTIK_TOKEN VLLM_TAG LOADOUT_API_KEY MCP_ACCEPT_LEGACY_TOKEN CRLF_KEY LAST_KEY'
+check "carry-over: no value is printed"                      bash -c '! grep -Eq "hf_keep_me|tok-keep-me|v0\.99\.1|second|crlf-value|no-newline|ghp_oldtoken|old-grafana-pw" "$0/out" "$0/err"' "$WORK"
+# the printed hint, run as written, gives the new password
+hint=$(sed -n 's/^ *Show one: *//p' "$WORK/out")
+shown=$(cd "$REPO" && eval "$hint")
+check "carry-over: the printed hint shows the new password"  bash -c '[[ "$0" =~ ^[0-9a-f]{32}$ ]]' "$shown"
+
+# regenerate over a docker/.env holding <printf format>; [VAR=value...] for the script
+regen() {
+    fresh_init_repo
+    # shellcheck disable=SC2059  # the argument is a printf format (\n, \xc3)
+    printf "$1" > "$REPO/docker/.env"
+    shift
+    cp "$REPO/docker/.env" "$WORK/old.env"
+    run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh "$@"
+}
+has_line() { LC_ALL=C grep -Fxq -- "$1" "$REPO/docker/.env"; }
+has_text() { LC_ALL=C grep -Fq -- "$1" "$REPO/docker/.env"; }
+lacks_text() { ! has_text "$1"; }
+unprinted() { ! LC_ALL=C grep -Eq -- "$1" "$WORK/out" "$WORK/err"; }
+
+# Under a UTF-8 locale (LANG only, as on the host) a stray multibyte lead byte at the
+# end of a line must not join it with the next one: `read` swallows the newline.
+utf8=(LANG=C.UTF-8 LC_ALL= LC_CTYPE=)
+check "utf8: the locale is there (else these cases prove nothing)" \
+    env "${utf8[@]}" bash -c 'x=$(printf "\303\251"); [ "${#x}" = 1 ]'
+regen '# cl\xe9\nHUGGINGFACE_TOKEN=fake-hf\nAFTER=1\n' "${utf8[@]}"
+check "utf8: a comment ending in a lead byte: exits 0"       rc_is 0
+check "utf8: ...the key after it is kept"                    has_line 'HUGGINGFACE_TOKEN=fake-hf'
+check "utf8: ...and the one after that"                      has_line 'AFTER=1'
+regen 'NOTE=fake\xc3\nGF_ADMIN_PASSWORD=fake-old\n' "${utf8[@]}"
+check "utf8: a carried line ending in a lead byte is kept"   has_line $'NOTE=fake\xc3'
+check "utf8: ...and does not drag the old password along"    lacks_text 'fake-old'
+regen 'WEBUI_SECRET_KEY=fake-old\xc3\nVLLM_TAG=v1\n' "${utf8[@]}"
+check "utf8: a generated line does not swallow the next key" has_line 'VLLM_TAG=v1'
+check "utf8: ...and its old value is gone"                   lacks_text 'fake-old'
+
+# A quoted value over several lines is one entry: carried whole (or dropped whole, for a
+# generated key and for the forms not carried), and nothing inside it is taken for a key.
+fresh_init_repo
+cert=$'export CERT="-----BEGIN fake\n  ZmFrZWJhc2U2NA=\n-----END fake-----" # pinned'
+bundle=$'BUNDLE=\'first\nFAKE_INNER=not-a-key\nlast\n\''
+escaped=$'  ESCAPED = "a\\"\nINNER_ESC=x\nb\\\\"'
+crlf=$'CRLF_BLOCK="a\r\nb"\r'
+printf '%s\n' "$cert" "$bundle" "$escaped" "$crlf" \
+    $'GF_ADMIN_PASSWORD="fake-old\nINNER_GEN=fake-inner\nfake-old-end"' \
+    $'YAML_KEY: "one\nINNER_YAML=two\nthree"' \
+    $'dotted.key="one\nINNER_DOT=two\nthree"' \
+    'export ONE_LINE="q \"x\" y"' \
+    'AFTER=1' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh "${utf8[@]}"
+has_block() { [[ "$(cat "$REPO/docker/.env")"$'\n' == *$'\n'"$1"$'\n'* ]]; }
+check "multi-line: exits 0"                                  rc_is 0
+check "multi-line: an export block is carried verbatim"      has_block "$cert"
+check "multi-line: an unprefixed block is carried verbatim"  has_block "$bundle"
+check "multi-line: escaped quotes do not close a block"      has_block "$escaped"
+check "multi-line: a CRLF block is carried verbatim"         has_block "$crlf"
+check "multi-line: escaped quotes on one line"               has_line 'export ONE_LINE="q \"x\" y"'
+check "multi-line: the key after the blocks is kept"         has_line 'AFTER=1'
+check "multi-line: a generated key's block is dropped whole" bash -c '! grep -Eq "INNER_GEN|fake-old" "$0"' "$REPO/docker/.env"
+check "multi-line: nothing inside a KEY: or a.b block is carried" bash -c '! grep -Eq "INNER_YAML|INNER_DOT" "$0"' "$REPO/docker/.env"
+check "multi-line: a line inside a block is there once"      bash -c '[ "$(grep -c FAKE_INNER "$0")" = 1 ]' "$REPO/docker/.env"
+check "multi-line: only key names are logged"                out_has 'does not generate: CERT BUNDLE ESCAPED CRLF_BLOCK ONE_LINE AFTER$'
+check "multi-line: nothing from inside a value is printed"   unprinted 'ZmFrZWJhc2U2NA|INNER|BEGIN fake|not-a-key|fake-old|fake-inner'
+
+regen 'export LAST="a\n\nb"' "${utf8[@]}"
+check "multi-line: a block closed on a last line without newline" has_block $'export LAST="a\n\nb"'
+
+# A quote that is never closed: stop before writing anything, naming only the key.
+for case in 'BROKEN|A=1\nexport BROKEN="fake-open\nHUGGINGFACE_TOKEN=fake-hf\n' \
+            'GF_ADMIN_PASSWORD|GF_ADMIN_PASSWORD=\047fake-open\\\047\nHUGGINGFACE_TOKEN=fake-hf\n'; do
+    key=${case%%|*}
+    regen "${case#*|}"
+    check "unterminated $key: fails"                         rc_nonzero
+    check "unterminated $key: says which key"                err_has "value of $key has no closing quote"
+    check "unterminated $key: docker/.env is unchanged"      cmp -s "$WORK/old.env" "$REPO/docker/.env"
+    check "unterminated $key: no backup, no init.sql"        bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && [ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
+    check "unterminated $key: no value is printed"           unprinted 'fake-open|fake-hf'
+done
+
+# A UTF-8 BOM (compose strips it) must not hide the first key, nor move down with it.
+regen '\xEF\xBB\xBFHUGGINGFACE_TOKEN=fake-hf\nAFTER=1\n' "${utf8[@]}"
+check "bom: exits 0"                                         rc_is 0
+check "bom: the first key is carried"                        has_line 'HUGGINGFACE_TOKEN=fake-hf'
+check "bom: the BOM is not carried into the new file"        lacks_text $'\xEF\xBB\xBF'
+regen '\xEF\xBB\xBFGHCR_TOKEN=fake-ghcr\nGHCR_USER=octo\n'
+check "bom: a GHCR_TOKEN on the first line survives"         has_line 'GHCR_TOKEN=fake-ghcr'
+
+regen 'GHCR_TOKEN=fake-real\nGHCR_USER=octo\nNOTES="x\nGHCR_TOKEN=fake-inner\nGHCR_USER=inner\n"\n'
+check "block: exits 0"                                       rc_is 0
+check "block: GHCR_TOKEN inside a value is not taken"        has_line 'GHCR_TOKEN=fake-real'
+check "block: nor is GHCR_USER"                              has_line 'GHCR_USER=octo'
+
+# Compose reads on after a closing quote, so one line can hold two assignments. Carried by
+# its first key, the line lost the second (first key generated) or brought the second's old
+# value back (second key generated): stop before writing, naming the keys only.
+# Only the key that starts the line is named: a later one may be part of a secret.
+for case in 'GF_ADMIN_PASSWORD|2|A=1\nGF_ADMIN_PASSWORD="fake-old" VLLM_TAG=fake-tag\n' \
+            'VLLM_TAG|1|VLLM_TAG="fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
+            'GF_ADMIN_PASSWORD|1|GF_ADMIN_PASSWORD="fake-old" export VLLM_TAG="fake-tag"\n' \
+            'VLLM_TAG|1|VLLM_TAG=\047fake-tag\047GF_ADMIN_PASSWORD="fake-old"\n' \
+            'NOTE|2|NOTE="fake-tag\nmore" GF_ADMIN_PASSWORD=fake-old\n' \
+            'YAML|1|YAML: "fake-tag" GF_ADMIN_PASSWORD=fake-old\n' \
+            'ONE|1|ONE="fake-tag" TWO="fake-start\nfake-end"\n' \
+            'ONE|2|ONE="fake-start\nfake-end" TWO="x\ny"\n'; do
+    IFS='|' read -r keys at _ <<<"$case"
+    case=${case#*|}
+    regen "${case#*|}"
+    check "two on a line ($keys): fails"                     rc_nonzero
+    check "two on a line ($keys): names the first key, line" err_has "one line assigns more than one key \($keys, \(name not shown\)\), line $at "
+    check "two on a line ($keys): docker/.env is unchanged"  cmp -s "$WORK/old.env" "$REPO/docker/.env"
+    check "two on a line ($keys): no backup, no init.sql"    bash -c '! ls "$0"/docker/.env.bak-* >/dev/null 2>&1 && [ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
+    check "two on a line ($keys): no value is printed"       unprinted 'fake-old|fake-tag|fake-start|fake-end'
+done
+# an unescaped quote inside a secret makes its tail look like a key: it is not echoed
+regen 'HUGGINGFACE_TOKEN="fake"frag=ment"\n'
+check "stray quote in a secret: fails"                       rc_nonzero
+check "stray quote in a secret: names the line's key"        err_has 'more than one key \(HUGGINGFACE_TOKEN,'
+check "stray quote in a secret: its tail is not printed"     unprinted 'frag|ment'
+regen 'PW="ab"SEKRETTAIL=zz\n'
+check "a tail spelt like a key: fails"                       rc_nonzero
+check "a tail spelt like a key: is not printed"              unprinted 'SEKRETTAIL'
+regen 'ONE="x" # TWO="z\nFOUR=a FIVE="b\nSIX="c=d E=f"\nAFTER=1\n'
+check "one assignment per line: exits 0"                     rc_is 0
+check "...a comment after a quoted value is kept"            has_line 'ONE="x" # TWO="z'
+check "...so are = in a quoted or unquoted value"            bash -c 'grep -qxF "FOUR=a FIVE=\"b" "$0" && grep -qxF "SIX=\"c=d E=f\"" "$0" && grep -qx AFTER=1 "$0"' "$REPO/docker/.env"
+
+# .gitignore: an entry is not glued onto a last line that has no newline
+fresh_init_repo
+printf 'node_modules' > "$REPO/.gitignore"
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "gitignore without a final newline: last line intact"  grep -qx 'node_modules' "$REPO/.gitignore"
+check "gitignore without a final newline: entry added"       grep -qx 'docker/.env' "$REPO/.gitignore"
+check "gitignore: no blank line is added"                    bash -c '! grep -qx "" "$0"' "$REPO/.gitignore"
 
 # The real file (not the /dev/tty-less copy) must run quietly when there is no
 # controlling terminal (before, every keystroke read printed a /dev/tty error). setsid drops it; without setsid the check is skipped.
@@ -436,6 +658,64 @@ run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
 check "full run over an existing .env: keeps OVERSEER_API_TOKEN" bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -qx "OVERSEER_API_TOKEN=keep-this-overseer-token" "$0"' "$REPO/docker/.env"
 fresh_init_repo
 
+# --render-postgres-init appends a missing N8N_DB_PASSWORD. One compose already reads from a
+# second assignment is used as it is; an empty one there does not stop the append.
+pw='LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'
+fresh_init_repo
+# shellcheck disable=SC2059
+printf "${pw}A=\"x\" N8N_DB_PASSWORD=fake-second-assignment\n" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: N8N_DB_PASSWORD as a second assignment: exits 0" rc_is 0
+check "render: ...docker/.env is byte-identical"               cmp -s "$WORK/env.before" "$REPO/docker/.env"
+check "render: ...init.sql gets compose's value, unprinted"    bash -c 'grep -q "fake-second-assignment" "$0/configs/postgres/init.sql" && ! grep -q fake-second "$1/out" "$1/err"' "$REPO" "$WORK"
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}A=\"x\" N8N_DB_PASSWORD=\n" > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: an empty second assignment: appends"            bash -c '[ "$0" = 0 ] && grep -qxF "A=\"x\" N8N_DB_PASSWORD=" "$1" && tail -n 1 "$1" | grep -Eq "^N8N_DB_PASSWORD=[0-9a-f]{32}$"' "$RC" "$REPO/docker/.env"
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}A=\"fake-open\n" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: an unclosed quote: exits 4, nothing written"    bash -c '[ "$0" = 4 ] && cmp -s "$1" "$2" && [ ! -e "$3" ]' "$RC" "$WORK/env.before" "$REPO/docker/.env" "$REPO/configs/postgres/init.sql"
+printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD="" A=1\n' > "$REPO/docker/.env"
+rm -f "$REPO/configs/postgres/init.sql"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: an empty one on a combined line: appends"       bash -c '[ "$0" = 0 ] && grep -qxF "N8N_DB_PASSWORD=\"\" A=1" "$1" && grep -Eq "^N8N_DB_PASSWORD=[0-9a-f]{32}$" "$1"' "$RC" "$REPO/docker/.env"
+# a reference that gives compose nothing is an empty value; one that gives a password is it
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}N8N_DB_PASSWORD: \${NOPE}\n" > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: a reference to an unset variable: appends"      bash -c '[ "$0" = 0 ] && tail -n 1 "$1" | grep -Eq "^N8N_DB_PASSWORD=[0-9a-f]{32}$"' "$RC" "$REPO/docker/.env"
+rm -f "$REPO/configs/postgres/init.sql"
+# shellcheck disable=SC2059
+printf "${pw}SRC=fake-referenced-password\nN8N_DB_PASSWORD: \${SRC}\n" > "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+check "render: a reference to a set variable: exits 0"         rc_is 0
+check "render: ...docker/.env is byte-identical"               cmp -s "$WORK/env.before" "$REPO/docker/.env"
+check "render: ...init.sql gets what compose reads, unprinted" bash -c 'grep -q "fake-referenced-password" "$0/configs/postgres/init.sql" && ! grep -q fake-ref "$1/out" "$1/err"' "$REPO" "$WORK"
+# one only compose reads that init.sql cannot take does not stop the deploy: a new one is
+# added after it, as for a missing one
+for row in 'a short KEY: line|N8N_DB_PASSWORD: fake-short\n' \
+           'a short second assignment|A="x" N8N_DB_PASSWORD=fake-short\n' \
+           'a value over several lines|N8N_DB_PASSWORD: "fake-short\nfake-rest-of-the-value"\n' \
+           'a shell variable|N8N_DB_PASSWORD: ${SHLVL}\n'; do
+    rm -f "$REPO/configs/postgres/init.sql"
+    # shellcheck disable=SC2059
+    printf "${pw}${row#*|}" > "$REPO/docker/.env"
+    cp "$REPO/docker/.env" "$WORK/env.before"
+    run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+    check "render, ${row%%|*}: exits 0"                          rc_is 0
+    check "render, ${row%%|*}: the earlier lines are intact"     bash -c 'head -c "$(stat -c %s "$0")" "$1" | cmp -s - "$0"' "$WORK/env.before" "$REPO/docker/.env"
+    check "render, ${row%%|*}: a new password is the last line"  bash -c 'tail -n 1 "$0" | grep -Eqx "N8N_DB_PASSWORD=[0-9a-f]{32}"' "$REPO/docker/.env"
+    check "render, ${row%%|*}: init.sql gets it"                 bash -c 'grep -qF "$(tail -n 1 "$0" | cut -d= -f2)" "$1"' "$REPO/docker/.env" "$REPO/configs/postgres/init.sql"
+    check "render, ${row%%|*}: no value is printed"              bash -c '! grep -Eq "fake-short|[0-9a-f]{32}" "$0/out" "$0/err"' "$WORK"
+done
+
 # A directory where a rendered file belongs (Docker's bind-mount of a missing file).
 fresh_init_repo
 printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD=cccccccccccccccccccc\n' > "$REPO/docker/.env"
@@ -452,6 +732,21 @@ check "settings.yml is a directory: nothing moved inside it" bash -c '[ -z "$(ls
 rmdir "$REPO/configs/searxng/settings.yml"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "missing init.sql: renders a regular file"             bash -c '[ -f "$0" ] && [ ! -d "$0" ]' "$REPO/configs/postgres/init.sql"
+fresh_init_repo
+
+# --render-postgres-init adds a missing N8N_DB_PASSWORD on a line of its own, also
+# when docker/.env has no newline at the end (follow-up to #499).
+two_db_keys=$'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb'
+for ending in '' $'\n'; do
+    case "$ending" in '') label="no final newline" ;; *) label="final newline" ;; esac
+    fresh_init_repo
+    printf '%s%s' "$two_db_keys" "$ending" > "$REPO/docker/.env"
+    run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+    check "render, $label: exits 0"                          rc_is 0
+    check "render, $label: the old lines are intact"         bash -c '[ "$(head -n 2 "$0")" = "$1" ]' "$REPO/docker/.env" "$two_db_keys"
+    check "render, $label: N8N_DB_PASSWORD on its own line"  grep -Eqx 'N8N_DB_PASSWORD=[0-9a-f]{32}' "$REPO/docker/.env"
+    check "render, $label: three lines, no blank one"        bash -c '[ "$(wc -l < "$0")" = 3 ] && ! grep -qx "" "$0"' "$REPO/docker/.env"
+done
 fresh_init_repo
 
 # ══ docker output piped into grep -q / head under pipefail ════════════════════
@@ -493,7 +788,9 @@ check "lint: ignores comments and the helper"                empty pipefail_dock
 
 # ══ systemd ExecStop ══════════════════════════════════════════════════════════
 echo "systemd units"
-# check_unit <file>: one single-project `down --profile '*'` per compose file.
+# check_unit <file>: one single-project `down --profile '*'` per compose file, or
+# `stop` for a stack that holds a database: `down` would remove the database
+# container and the next start would recreate it from the new image (#406).
 unit_stop_lines() { grep '^ExecStop=' "$1"; }
 unit_ok() {
     local unit=$1 line n_expected got want
@@ -501,7 +798,10 @@ unit_ok() {
     [ "$(unit_stop_lines "$unit" | wc -l | tr -d ' ')" = "$n_expected" ] || return 1
     while IFS= read -r line; do
         [ "$(grep -o ' -f ' <<< "$line" | wc -l | tr -d ' ')" = 1 ] || return 1   # one project per down
-        [[ "$line" == *" --profile '*' down" ]] || return 1
+        local file verb=down
+        file=$(grep -o 'compose\.[a-z]*\.yml' <<< "$line")
+        [[ "$DB_SERVICES" == *" $file:"* ]] && verb=stop
+        [[ "$line" == *" --profile '*' $verb" ]] || return 1
     done < <(unit_stop_lines "$unit")
     got=$(unit_stop_lines "$unit" | grep -o 'compose\.[a-z]*\.yml' | sort)
     want=$(echo "$COMPOSE_FILES" | sort)
@@ -513,7 +813,7 @@ unit_stop_timeout_ok() { local t; t=$(sed -n 's/^TimeoutStopSec=//p' "$1"); [ "$
 
 # The committed unit is a template (#279): placeholders, no one machine's home dir.
 TEMPLATE="$REAL_ROOT/configs/systemd/ai-workstation.service.in"
-check "unit template: one down --profile '*' per stack"     unit_ok "$TEMPLATE"
+check "unit template: one down --profile '*' per stack (stop for database stacks)" unit_ok "$TEMPLATE"
 check "unit template: no ExecStop merges projects"          unit_no_merge "$TEMPLATE"
 check "unit template: one failure does not skip the rest"   unit_tolerates_failure "$TEMPLATE"
 check "unit template: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$TEMPLATE"
@@ -527,11 +827,11 @@ run_in "$WORK/elsewhere" '' setup-systemd-service.sh SUDO_USER=opsuser
 GEN="$WORK/systemd/ai-workstation.service"
 check "setup-systemd-service.sh (stubbed) exits 0"           rc_is 0
 check "generated unit exists"                                test -s "$GEN"
-check "generated unit: one down --profile '*' per stack"     unit_ok "$GEN"
+check "generated unit: one down --profile '*' per stack (stop for database stacks)" unit_ok "$GEN"
 check "generated unit: no ExecStop merges projects"          unit_no_merge "$GEN"
 check "generated unit: one failure does not skip the rest"   unit_tolerates_failure "$GEN"
 check "generated unit: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$GEN"
-check "generated unit: paths point at the project dir"       grep -q "^ExecStop=-docker compose -f $REPO/docker/compose.storage.yml" "$GEN"
+check "generated unit: paths point at the project dir"       grep -q "^ExecStop=-docker compose -f $REPO/docker/compose.storage.yml --profile '\*' stop$" "$GEN"
 check "generated unit: ExecStart and WorkingDirectory too"   bash -c 'grep -qx "ExecStart=$1/scripts/start-all.sh" "$0" && grep -qx "WorkingDirectory=$1" "$0"' "$GEN" "$REPO"
 check "generated unit: runs as the sudo user"                grep -qx 'User=opsuser' "$GEN"
 check "generated unit: no placeholder left"                  bash -c '! grep -q "@[A-Z_]*@" "$0"' "$GEN"
@@ -629,7 +929,9 @@ check "images: points at /activate for GPU services"         out_has 'activate/<
 check "images: no longer advises a bare up -d --force-recreate" bash -c '! grep -q "up -d --force-recreate" "$0" "$1"' "$WORK/out" "$WORK/err"
 
 # `driver`: needs a "yes", a backup script, apt (via sudo stub).
-driver_run() { run_in "$REPO" 'yes\n' update-system.sh driver 590 "$@"; }
+RESUME="$REPO/scripts/.resume-loadout"
+driver_run() { rm -f "$RESUME"; driver_keep "$@"; }
+driver_keep() { run_in "$REPO" 'yes\n' update-system.sh driver 590 LOADOUT_STATE_FILE="$WORK/no-such-state.json" "$@"; }
 driver_run
 check "driver: stops inference with --profile '*'"           log_has "compose -f $REPO/docker/compose.inference.yml --profile \\* down"
 check "driver: stops training with --profile '*'"            log_has "compose -f $REPO/docker/compose.training.yml --profile \\* down"
@@ -687,10 +989,469 @@ driver_run STUB_SMI_FAIL=1
 check "driver: nvidia-smi not answering is a warning, not an abort" bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
 check "driver: ...and says the GPUs were not verified"       out_has 'not verifying that the GPUs are free'
 
+# The loadout is recorded before /stop clears it, so start-all.sh restores it (#406).
+ON_4GPU='{"active_profile": "inference-4gpu", "switching": false, "last_switched": 1700000000.25, "last_stopped": 1699999000.5, "running_services": ["vllm-4gpu"], "last_error": null}'
+NOTHING='{"active_profile": null, "switching": false, "last_switched": 1700000000.25, "last_stopped": 1699999000.5, "running_services": [], "last_error": null}'
+marker_is() { [ "$(cat "$RESUME" 2>/dev/null)" = "$(printf '%s\n%s\n%s' "$1" "$2" 1699999000.5)" ]; }
+driver_run STUB_STATUS="$ON_4GPU"
+check "driver: records the active loadout"                   marker_is inference-4gpu 1700000000.25
+check "driver: its /stop does not count as the operator's"   log_has 'stop query: .keep_resume=true'
+check "driver: prints it"                                    out_has 'Active loadout: inference-4gpu'
+check "driver: names it again before the reboot"             out_has 'Loadout to be restored: inference-4gpu'
+# aborted runs keep the record: the loadout is already stopped on the second try
+driver_run STUB_STATUS="$ON_4GPU" STUB_FAIL_DOWN="compose.inference.yml"
+check "driver: an abort keeps the record"                    marker_is inference-4gpu 1700000000.25
+driver_keep STUB_STATUS="$NOTHING"
+check "driver: a re-run with the loadout already stopped keeps it" marker_is inference-4gpu 1700000000.25
+check "driver: ...and still names it"                        out_has 'Loadout to be restored: inference-4gpu'
+printf 'inference-4gpu\n1600000000.0\n' > "$RESUME"
+driver_keep STUB_STATUS="$NOTHING"
+check "driver: a record older than a later activation is dropped" test ! -e "$RESUME"
+printf 'inference-4gpu\n1700000000.25\n1600000000.0\n' > "$RESUME"
+driver_keep STUB_STATUS="$NOTHING"
+check "driver: a record older than a later Stop is dropped"  test ! -e "$RESUME"
+check "driver: ...and not announced"                         bash -c '! grep -q "Loadout to be restored" "$0"' "$WORK/out"
+driver_run STUB_STATUS="$ON_4GPU"
+driver_keep STUB_STATUS='{"active_profile": "idle", "switching": false, "last_switched": 1700000500.0, "last_error": null}'
+check "driver: 'idle' active: nothing to restore"            test ! -e "$RESUME"
+driver_run
+check "driver: unreadable state is said, nothing recorded"   bash -c 'grep -q "Cannot read the active loadout" "$0" && [ ! -e "$1" ]' "$WORK/out" "$RESUME"
+driver_run STUB_STATUS="$ON_4GPU" LOADOUT_RESUME_FILE="$WORK/no-such-dir/marker"
+check "driver: a record that cannot be written gives the command" out_has 'curl -X POST .*/activate/inference-4gpu'
+rm -f "$RESUME"
+run_in "$REPO" 'no\n' update-system.sh driver 590 STUB_STATUS="$ON_4GPU"
+check "driver: cancelled: nothing recorded"                  test ! -e "$RESUME"
+
 run_in "$REPO" 'yes\n' update-system.sh driver 590 --bogus
 check "driver: unknown option is rejected before anything runs" bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
 run_in "$REPO" 'yes\n' update-system.sh driver 570
 check "driver: versions below 580 are still refused"         bash -c '[ "$RC" != 0 ] && ! grep -q "compose" "$STUB_DOCKER_LOG"'
+
+# ══ update-system.sh driver latest (#407) ═════════════════════════════════════
+echo "update-system.sh driver latest"
+apt_line() { echo "$1/noble-updates $2.95.05-0ubuntu1 amd64 [upgradable from: $2.82.07-0ubuntu1]"; }
+latest_run() { run_in "$REPO" 'yes\n' update-system.sh driver latest "STUB_APT_LIST=$1"; }
+latest_run "Listing...
+$(apt_line libnvidia-compute-590 590)
+$(apt_line nvidia-driver-580-open 580)
+$(apt_line nvidia-driver-590-open 590)"
+check "latest: an upgrade is found and installed"            log_has '^sudo apt install -y nvidia-driver-590-open$'
+check "latest: exits 0"                                      rc_is 0
+check "latest: says which package before asking"             out_has 'will install nvidia-driver-590-open'
+latest_run "$(apt_line nvidia-driver-580-server 580)"
+check "latest: a -server driver stays a -server driver"      log_has '^sudo apt install -y nvidia-driver-580-server$'
+latest_run "$(apt_line nvidia-driver-580 580)"
+check "latest: the plain driver"                             log_has '^sudo apt install -y nvidia-driver-580$'
+latest_run "$(apt_line libnvidia-compute-590 590)"
+check "latest: no driver package listed: says so"            out_has 'Already on latest driver'
+check "latest: ...and touches nothing"                       bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
+latest_run "$(apt_line nvidia-driver-570 570)"
+check "latest: a branch below 580 is still refused"          bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
+
+# ══ update-system.sh driver: open / proprietary kernel modules ════════════════
+echo "update-system.sh driver: module flavour"
+pci() { # pci <machine> <address> <vendor> <device> <class>: one sysfs PCI function
+    local d="$WORK/pci/$1/$2"
+    mkdir -p "$d"
+    echo "$3" > "$d/vendor"; echo "$4" > "$d/device"; echo "$5" > "$d/class"
+}
+# RTX 4090 + A5500: both run either flavour. The 0x2c05 entries are not NVIDIA
+# GPUs (another vendor; an NVIDIA audio function) and must not count.
+pci older 0000:41:00.0 0x10de 0x2684 0x030000
+pci older 0000:42:00.0 0x10de 0x2233 0x030200
+pci older 0000:43:00.0 0x1002 0x2c05 0x030000
+pci older 0000:43:00.1 0x10de 0x2c05 0x040300
+# RTX 4090 + RTX 5070 Ti (Blackwell)
+pci blackwell 0000:41:00.0 0x10de 0x2684 0x030000
+pci blackwell 0000:81:00.0 0x10de 0x2c05 0x030000
+OLDER="NVIDIA_PCI_DIR=$WORK/pci/older"
+BLACKWELL="NVIDIA_PCI_DIR=$WORK/pci/blackwell"
+echo "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  580.95.05  Release Build" > "$WORK/proc-open"
+echo "NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.95.05  Tue Sep 23 2025" > "$WORK/proc-closed"
+PROC_OPEN="NVIDIA_PROC_VERSION=$WORK/proc-open"
+PROC_CLOSED="NVIDIA_PROC_VERSION=$WORK/proc-closed"
+HAS_OPEN="STUB_DPKG=ii  nvidia-driver-580-open"
+HAS_CLOSED="STUB_DPKG=ii  nvidia-driver-580"
+installs() { grep -Eq "^sudo apt install -y $1\$" "$STUB_DOCKER_LOG"; }
+# nothing stopped, installed or rebooted
+untouched() { ! grep -Eq '^sudo|compose .* down|/stop' "$STUB_DOCKER_LOG"; }
+refused() { [ "$RC" != 0 ] && untouched; }
+
+driver_run "$OLDER" "$HAS_OPEN"
+check "flavour: an open driver stays open"                   installs nvidia-driver-590-open
+# A two-line dpkg-query warning: its continuation looks like a status line to awk.
+# Nothing later shows a stray entry, so look at the list itself: the first tier
+# grep reads the whole filtered list on stdin.
+(
+    export PATH="$STUB:$PATH" "${HAS_OPEN?}" \
+        "STUB_DPKG_WARN=dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 5 package 'foo':\n missing 'Description' field"
+    log_error() { echo "$*" >&2; }
+    grep() {
+        if [ "$1 $2" = "-E --" ]; then tee -a "$WORK/filtered" | command grep "$@"; else command grep "$@"; fi
+    }
+    : > "$WORK/filtered"
+    # shellcheck source=../lib/nvidia-driver.sh
+    source "$REAL_ROOT/scripts/lib/nvidia-driver.sh"
+    nvidia_detect_installed
+)
+check "flavour: a dpkg-query warning adds nothing to the package list" \
+    test "$(LC_ALL=C sort -u "$WORK/filtered")" = nvidia-driver-580-open
+check "flavour: says what is installed"                      out_has 'Installed driver flavour: open \(installed: nvidia-driver-580-open\)'
+check "flavour: names the package before asking"             out_has 'will install nvidia-driver-590-open,'
+check "flavour: no switch warning when keeping it"           bash -c '! grep -q SWITCHING "$0"' "$WORK/out"
+driver_run "$OLDER" "$HAS_CLOSED"
+check "flavour: a proprietary driver stays proprietary"      installs nvidia-driver-590
+# A real host after a switch to open: held metapackage, removed-but-configured
+# proprietary packages, an old kernel's proprietary modules still installed.
+driver_run "$BLACKWELL" "STUB_DPKG=rc  nvidia-driver-580;rc  nvidia-dkms-580;ii  linux-modules-nvidia-580-7.0.0-43-generic;hi  nvidia-driver-580-open;un  nvidia-driver-590"
+check "flavour: rc / un / linux-modules leftovers are ignored" installs nvidia-driver-590-open
+driver_run "$OLDER" "STUB_DPKG=ii  nvidia-driver-580-server-open"
+check "flavour: -server-open stays -server-open"             installs nvidia-driver-590-server-open
+driver_run "$OLDER" "STUB_DPKG=ii  nvidia-headless-no-dkms-580-server-open;ii  nvidia-utils-580-server"
+check "flavour: a headless install is detected"              installs nvidia-driver-590-server-open
+driver_run "$OLDER" "STUB_DPKG=ii  nvidia-open;ii  nvidia-kernel-open-dkms"
+check "flavour: nvidia-open (NVIDIA repo) is open"           installs nvidia-driver-590-open
+driver_run "$OLDER" "$PROC_OPEN"
+check "flavour: no packages: the loaded open module counts"  installs nvidia-driver-590-open
+driver_run "$OLDER" "$PROC_CLOSED"
+check "flavour: no packages: the loaded closed module counts" installs nvidia-driver-590
+driver_run "$OLDER" "$HAS_OPEN" "$PROC_CLOSED"
+check "flavour: packages win over the loaded module"         installs nvidia-driver-590-open
+check "flavour: ...and the difference is said"               out_has 'loaded module is proprietary but the installed packages are open'
+
+BOTH="STUB_DPKG=ii  nvidia-driver-580;ii  nvidia-driver-590-open"
+driver_run "$OLDER" "$BOTH"
+check "flavour: both installed, none loaded: refuses"        refused
+check "flavour: ...and asks for an option"                   err_has 'pass --open or --proprietary'
+driver_run "$OLDER" "$BOTH" "$PROC_CLOSED"
+check "flavour: both installed: the loaded module decides"   installs nvidia-driver-590
+driver_run "$OLDER" "$BOTH" --open
+check "flavour: both installed: --open decides"              installs nvidia-driver-590-open
+
+# A failed DKMS build on a new kernel: unpacked and half-configured, no module.
+driver_run "$OLDER" "STUB_DPKG=iF  nvidia-dkms-580-open;iU  nvidia-driver-580-open"
+check "half-installed: a failed DKMS build stays open"       installs nvidia-driver-590-open
+check "half-installed: ...and is reported as open"           out_has 'Installed driver flavour: open'
+for st in iU iF iH iW it iHR; do
+    driver_run "$OLDER" "STUB_DPKG=$st  nvidia-driver-580-open"
+    check "dpkg state $st counts as installed"               installs nvidia-driver-590-open
+done
+
+OPEN_MODS="ii  linux-modules-nvidia-580-server-open-7.0.0-44-generic;ii  linux-modules-nvidia-580-server-open-generic"
+driver_run "$OLDER" "STUB_DPKG=$OPEN_MODS"
+check "only open linux-modules: stays open (and -server)"    installs nvidia-driver-590-server-open
+run_in "$REPO" 'yes\n' update-system.sh driver latest --proprietary "$OLDER" "STUB_DPKG=$OPEN_MODS"
+check "only open linux-modules: the branch is read too"      installs nvidia-driver-580-server
+MIXED_MODS="STUB_DPKG=ii  linux-modules-nvidia-580-7.0.0-43-generic;ii  linux-modules-nvidia-580-open-7.0.0-44-generic"
+driver_run "$OLDER" "$MIXED_MODS"
+check "open and closed linux-modules only: asks for a flag"  refused
+check "open and closed linux-modules only: ...says so"       err_has 'pass --open or --proprietary'
+driver_run "$OLDER" "$MIXED_MODS" "$PROC_CLOSED"
+check "linux-modules never override the loaded module"       installs nvidia-driver-590
+
+# GTX 1080 (Pascal): the open modules do not support it.
+pci pascal 0000:41:00.0 0x10de 0x1b80 0x030000
+PASCAL="NVIDIA_PCI_DIR=$WORK/pci/pascal"
+driver_run "$PASCAL" "$HAS_CLOSED" --open
+check "--open on a pre-Turing GPU: warns, names it"          out_has '0000:41:00.0 \[10de:1b80\]'
+check "--open on a pre-Turing GPU: says why"                 out_has 'support Turing and newer only'
+driver_run "$PASCAL" "$HAS_CLOSED"
+check "pre-Turing kept proprietary: no such warning"         bash -c '! grep -q "Turing" "$0"' "$WORK/out"
+driver_run "$OLDER" "$HAS_CLOSED" --open
+check "--open on Turing or newer: no such warning"           bash -c '! grep -q "Turing" "$0"' "$WORK/out"
+
+driver_run "$OLDER" "$HAS_CLOSED" --open
+check "--open: switches a proprietary driver"                installs nvidia-driver-590-open
+check "--open: warns about the switch"                       out_has 'SWITCHING kernel modules from proprietary to open'
+driver_run "$OLDER" "$HAS_OPEN" --proprietary
+check "--proprietary: switches on older GPUs"                installs nvidia-driver-590
+check "--proprietary: warns about the switch"                out_has 'SWITCHING kernel modules from open to proprietary'
+driver_run "$OLDER" "$HAS_OPEN" --open --proprietary
+check "--open with --proprietary is rejected"                refused
+
+driver_run "$BLACKWELL" "$HAS_OPEN" --proprietary
+check "blackwell: --proprietary is refused before anything"  refused
+check "blackwell: ...names the GPU"                          err_has '0000:81:00.0 \[10de:2c05\]'
+check "blackwell: ...and not the 4090"                       bash -c '! grep -q "10de:2684" "$0"' "$WORK/err"
+driver_run "$BLACKWELL" "$HAS_OPEN" --proprietary --force
+check "blackwell: --force does not override the refusal"     refused
+driver_run "$BLACKWELL" "$HAS_CLOSED"
+check "blackwell: a kept proprietary driver is refused too"  refused
+check "blackwell: ...pointing at --open"                     err_has 'Re-run with --open'
+driver_run "$BLACKWELL" "$HAS_CLOSED" --open
+check "blackwell: --open fixes it"                           installs nvidia-driver-590-open
+driver_run "$BLACKWELL"
+check "blackwell: nothing installed: chooses open"           installs nvidia-driver-590-open
+driver_run "$OLDER"
+check "older GPUs, nothing installed: proprietary as before" installs nvidia-driver-590
+check "older GPUs: no missing-GPU warning"                   bash -c '! grep -q "NO NVIDIA GPU FOUND" "$0"' "$WORK/out"
+driver_run "$HAS_CLOSED"
+check "no GPU visible: proprietary is installed"             installs nvidia-driver-590
+check "no GPU visible: ...with a loud warning"               out_has 'NO NVIDIA GPU FOUND'
+
+run_in "$REPO" '' update-system.sh driver 590 --dry-run "$BLACKWELL" "$HAS_OPEN"
+check "dry run: exits 0"                                     rc_is 0
+check "dry run: shows the exact package"                     out_has 'Package that would be installed: nvidia-driver-590-open$'
+check "dry run: does not ask"                                bash -c '! grep -q "Continue?" "$0"' "$WORK/out"
+check "dry run: touches nothing"                             untouched
+check "dry run: makes no backup"                             bash -c '! grep -q "Creating backup" "$0"' "$WORK/out"
+run_in "$REPO" '' update-system.sh driver 590 --dry-run "$BLACKWELL" "$HAS_CLOSED"
+check "dry run: shows the refusal too"                       refused
+
+run_in "$REPO" '' update-system.sh driver latest --dry-run "$OLDER" "$HAS_OPEN" "STUB_APT_LIST=$(apt_line nvidia-driver-590 590)"
+check "latest: keeps open even if apt lists the plain name"  out_has 'Package that would be installed: nvidia-driver-590-open$'
+latest_flavour() { run_in "$REPO" 'yes\n' update-system.sh driver latest "$OLDER" "$@"; }
+latest_flavour "$HAS_CLOSED" "STUB_APT_LIST=$(apt_line nvidia-driver-590 590)" --open
+check "latest --open: the listed branch, open"               installs nvidia-driver-590-open
+latest_flavour "$HAS_CLOSED" --open
+check "latest --open, nothing newer: same branch, open"      installs nvidia-driver-580-open
+latest_flavour "$HAS_OPEN" --open
+check "latest --open on open, nothing newer: nothing to do"  bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo" "$STUB_DOCKER_LOG"'
+latest_flavour --open
+check "latest --open, branch unknown: asks for a version"    err_has 'give it: driver <VERSION> --open'
+check "latest --open, branch unknown: touches nothing"       refused
+run_in "$REPO" 'yes\n' update-system.sh driver latest "$BLACKWELL" "$HAS_CLOSED"
+check "latest, nothing newer, closed on Blackwell: says so"  out_has 'run driver latest --open'
+
+# ══ deploy-phase02.sh / install-nvidia.sh: module flavour ═════════════════════
+echo "deploy-phase02.sh / install-nvidia.sh: module flavour"
+mkdir -p "$REPO/configs/drivers" "$WORK/lonely/configs/drivers" "$WORK/tmp"
+# Copies: no root check (CI may differ), and a nouveau blacklist that already
+# exists, so nothing depends on the host's /etc.
+# shellcheck disable=SC2016  # the pattern is the script's literal text
+sed 's#\[\[ \$EUID -ne 0 \]\]#true#' "$REAL_ROOT/scripts/deploy-phase02.sh" > "$REPO/scripts/deploy-phase02.sh"
+: > "$WORK/blacklist-nouveau.conf"
+sed "s#/etc/modprobe.d/blacklist-nouveau.conf#$WORK/blacklist-nouveau.conf#" \
+    "$REAL_ROOT/configs/drivers/install-nvidia.sh" > "$REPO/configs/drivers/install-nvidia.sh"
+cp "$REPO/configs/drivers/install-nvidia.sh" "$WORK/lonely/configs/drivers/"
+
+DSTUB="$WORK/drv-bin"
+mkdir -p "$DSTUB"
+# Unlike the one above, exits 1 when a pattern matches nothing, as the real
+# dpkg-query does: a `set -e` caller must survive that. Prints the name only when
+# the format asks for it.
+cat > "$DSTUB/dpkg-query" <<'DPKGEOF'
+#!/usr/bin/env bash
+pats=() names=0 rc=0
+for a in "$@"; do
+    case "$a" in *'{Package}'*) names=1 ;; esac
+    case "$a" in -*) ;; *) pats+=("$a") ;; esac
+done
+list=$(printf '%s\n' "${STUB_DPKG:-}" | tr ';' '\n')
+for p in "${pats[@]}"; do
+    found=0
+    while read -r st name; do
+        # shellcheck disable=SC2053  # $p is a glob, as for dpkg-query
+        [[ -n "$name" && "$name" == $p ]] || continue
+        found=1
+        if [ "$names" = 1 ]; then printf '%s  %s\n' "$st" "$name"; else printf '%s ' "$st"; fi
+    done <<< "$list"
+    [ "$found" = 1 ] || rc=1
+done
+exit $rc
+DPKGEOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$DSTUB/dpkg"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$DSTUB/wget"
+printf '#!/usr/bin/env bash\necho v22.0.0\n' > "$DSTUB/node"
+printf '#!/usr/bin/env bash\necho 10.0.0\n' > "$DSTUB/npm"
+printf '#!/usr/bin/env bash\necho adapress\n' > "$DSTUB/hostname"
+chmod +x "$DSTUB"/*
+DPATH="PATH=$DSTUB:$STUB:$PATH"
+
+phase02() { run_in "$REPO" '' deploy-phase02.sh "$DPATH" "$@"; }
+nvinstall() { run_in "$REPO" 'n\n' ../configs/drivers/install-nvidia.sh "$DPATH" TMPDIR="$WORK/tmp" "$@"; }
+p2_installs() { grep -Eq "^sudo apt-get install -y -q $1 $2\$" "$STUB_DOCKER_LOG"; }
+nv_installs() { grep -Eq "^sudo apt-get install -y $1 $2\$" "$STUB_DOCKER_LOG"; }
+no_driver_install() { ! grep -Eq '^sudo apt(-get)? install .*nvidia' "$STUB_DOCKER_LOG"; }
+# refused: non-zero, and no sudo call beyond the access probe
+host_unchanged() { [ "$RC" != 0 ] && ! grep -qv '^sudo -n true$' < <(grep '^sudo' "$STUB_DOCKER_LOG"); }
+
+for script in phase02 nvinstall; do
+    if [ "$script" = phase02 ]; then installs_pkg=p2_installs; else installs_pkg=nv_installs; fi
+
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-580-open"
+    check "$script: an open driver stays open"                 "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    check "$script: ...and says what is installed"             out_has 'Installed driver flavour: open \(installed: nvidia-driver-580-open\)'
+    check "$script: exits 0"                                   rc_is 0
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-580"
+    check "$script: a proprietary driver stays proprietary"    "$installs_pkg" nvidia-driver-595 nvidia-utils-595
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-headless-no-dkms-580-server-open"
+    check "$script: -server-open keeps both (utils: -server)"  "$installs_pkg" nvidia-driver-595-server-open nvidia-utils-595-server
+    "$script" "$OLDER" "STUB_DPKG=ii  linux-modules-nvidia-580-open-generic"
+    check "$script: only open linux-modules: stays open"       "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    "$script" "$OLDER" "$PROC_OPEN"
+    check "$script: no packages: the loaded open module counts" "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    "$script" "$OLDER"
+    check "$script: fresh host: proprietary"                   "$installs_pkg" nvidia-driver-595 nvidia-utils-595
+    check "$script: fresh host: exits 0 (nothing matches dpkg-query)" rc_is 0
+    "$script" "$BLACKWELL"
+    check "$script: fresh Blackwell host: open"                "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    "$script" "$BLACKWELL" "STUB_DPKG=ii  nvidia-driver-580-open" DRIVER_VERSION=610
+    check "$script: DRIVER_VERSION keeps the flavour"          "$installs_pkg" nvidia-driver-610-open nvidia-utils-610
+
+    "$script" "$BLACKWELL" "STUB_DPKG=ii  nvidia-driver-580"
+    check "$script: proprietary on Blackwell is refused, host unchanged" host_unchanged
+    check "$script: ...says how to get the open driver"        err_has 'Re-run with DRIVER_FLAVOUR=open'
+    "$script" "$BLACKWELL" DRIVER_FLAVOUR=proprietary
+    check "$script: asking for proprietary on Blackwell is refused too" host_unchanged
+    "$script" "$BLACKWELL" "STUB_DPKG=ii  nvidia-driver-580" DRIVER_FLAVOUR=open
+    check "$script: DRIVER_FLAVOUR=open switches"              "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    check "$script: ...with a warning"                         out_has 'SWITCHING kernel modules from proprietary to open'
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-580;ii  nvidia-driver-590-open"
+    check "$script: both flavours installed: refused, host unchanged" host_unchanged
+    check "$script: ...asks for DRIVER_FLAVOUR"                err_has 'pass DRIVER_FLAVOUR=open or DRIVER_FLAVOUR=proprietary'
+    "$script" "$OLDER" DRIVER_FLAVOUR=Open
+    check "$script: a bad DRIVER_FLAVOUR is refused"           host_unchanged
+    check "$script: ...and named"                              err_has "DRIVER_FLAVOUR must be open or proprietary \(got 'Open'\)"
+    "$script" "$OLDER" DRIVER_VERSION=595-open
+    check "$script: a suffixed DRIVER_VERSION is still refused" host_unchanged
+done
+
+nvinstall "$OLDER" "STUB_DPKG=ii  nvidia-driver-595-open"
+check "nvinstall: the open driver already there: nothing installed" bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo apt(-get)? install" "$STUB_DOCKER_LOG"'
+check "nvinstall: ...and says so"                             out_has 'nvidia-driver-595-open already installed'
+nvinstall "$OLDER" "STUB_DPKG=hi  nvidia-driver-595"
+check "nvinstall: a held, installed driver is skipped"        no_driver_install
+nvinstall "$OLDER" "STUB_DPKG=rc  nvidia-driver-595;ii  nvidia-driver-595-open" DRIVER_FLAVOUR=proprietary
+check "nvinstall: a removed (rc) package is not 'installed'"  nv_installs nvidia-driver-595 nvidia-utils-595
+nvinstall "$OLDER" "STUB_DPKG=iF  nvidia-driver-595-open"
+check "nvinstall: a half-configured driver is installed again" nv_installs nvidia-driver-595-open nvidia-utils-595
+run_in "$REPO" 'n\n' ../../lonely/configs/drivers/install-nvidia.sh "$DPATH" "$OLDER"
+check "nvinstall: without scripts/lib: stops, host unchanged" host_unchanged
+check "nvinstall: ...and says why"                            err_has 'run this script from a checkout'
+
+# A newer installed branch is kept unless DRIVER_VERSION is set.
+for script in phase02 nvinstall; do
+    if [ "$script" = phase02 ]; then installs_pkg=p2_installs; else installs_pkg=nv_installs; fi
+
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-610-server-open"
+    check "$script: newer branch: says it is kept"             out_has 'Keeping the installed driver branch 610, newer than the default 595'
+    if [ "$script" = phase02 ]; then
+        check "$script: newer branch: not downgraded"          p2_installs nvidia-driver-610-server-open nvidia-utils-610-server
+    else
+        check "$script: newer branch: nothing to install"      out_has 'nvidia-driver-610-server-open already installed'
+        check "$script: newer branch: no driver install"       no_driver_install
+    fi
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-610-open" DRIVER_VERSION=595
+    check "$script: explicit DRIVER_VERSION downgrades"        "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    check "$script: ...without the keep message"               not out_has 'Keeping the installed driver branch'
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-610-open" DRIVER_VERSION=
+    check "$script: an empty DRIVER_VERSION is the default"    out_has 'Keeping the installed driver branch 610'
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-open 610.43.02-1ubuntu1"
+    check "$script: nvidia-open: branch from its version"      "$installs_pkg" nvidia-driver-610-open nvidia-utils-610
+    echo "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  610.43.02  Release Build" > "$WORK/proc-new"
+    "$script" "$OLDER" "NVIDIA_PROC_VERSION=$WORK/proc-new"
+    check "$script: no packages: the loaded module's branch"   "$installs_pkg" nvidia-driver-610-open nvidia-utils-610
+done
+
+# Run through a symlink from outside the checkout.
+mkdir -p "$WORK/links"
+ln -sf "$REPO/scripts/deploy-phase02.sh" "$WORK/links/deploy-phase02.sh"
+ln -sf "$REPO/scripts/update-system.sh" "$WORK/links/update-system.sh"
+phase02_link() { run_in "$REPO" '' "../../links/deploy-phase02.sh" "$DPATH" "$OLDER"; }
+phase02_link
+check "phase02: works through a symlink"                       p2_installs nvidia-driver-595 nvidia-utils-595
+run_in "$REPO" '' ../../links/update-system.sh driver 595 --dry-run "$OLDER"
+check "update-system: works through a symlink"                 out_has 'Package that would be installed: nvidia-driver-595$'
+
+# dpkg-query failures: only exit 1 (nothing matched) means "not installed".
+QSTUB="$WORK/dpkg-fail-bin"
+mkdir -p "$QSTUB"
+cat > "$QSTUB/dpkg-query" <<'DPKGEOF'
+#!/usr/bin/env bash
+echo "dpkg-query: stub failure $STUB_DPKG_RC" >&2
+exit "$STUB_DPKG_RC"
+DPKGEOF
+chmod +x "$QSTUB/dpkg-query"
+QPATH="PATH=$QSTUB:$DSTUB:$STUB:$PATH"
+for script in phase02 nvinstall update; do
+    for code in 1 2 127; do
+        case "$script" in
+            phase02) phase02 "$QPATH" "$OLDER" STUB_DPKG_RC=$code ;;
+            nvinstall) nvinstall "$QPATH" "$OLDER" STUB_DPKG_RC=$code ;;
+            update) driver_run "$QPATH" "$OLDER" STUB_DPKG_RC=$code ;;
+        esac
+        if [ "$code" = 1 ]; then
+            check "$script: dpkg-query exit 1 is 'nothing installed'" out_has 'No installed NVIDIA driver found'
+            check "$script: ...and goes on"                    rc_is 0
+        else
+            check "$script: dpkg-query exit $code aborts"      rc_nonzero
+            check "$script: ...saying why"                     err_has "dpkg-query failed \(exit $code\)"
+            check "$script: ...with its message"               err_has "stub failure $code"
+            check "$script: ...changing nothing"               not grep -Eq '^sudo (apt|reboot|tee|dpkg)|compose .* down|/stop' "$STUB_DOCKER_LOG"
+        fi
+    done
+done
+
+# ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
+echo "setup-minio-buckets.sh / sync-checkpoints.sh"
+# A docker that runs the in-container script for real, and an mc that records its
+# arguments and, for `alias set`, what it got on stdin.
+MSTUB="$WORK/minio-bin"
+mkdir -p "$MSTUB"
+cat > "$MSTUB/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_DOCKER_LOG"
+case "$1" in
+  inspect) echo true ;;
+  exec)
+    while [ "$1" != sh ]; do shift; done
+    exec "$@" ;;
+esac
+EOF
+cat > "$MSTUB/mc" <<'EOF'
+#!/usr/bin/env bash
+echo "mc $*" >> "$STUB_DOCKER_LOG"
+case "$1 $2" in
+  "alias set") cat > "$WORK/mc.stdin" ;;
+  "alias ls") exit 1 ;;
+  "ilm rule") echo '{"Expiration":{"Days":90}}' ;;
+esac
+exit 0
+EOF
+chmod +x "$MSTUB"/*
+cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts/"
+PW='p@ss:w0rd/ "q" $x `y` \n %20'
+for s in setup-minio-buckets.sh sync-checkpoints.sh; do
+    : > "$WORK/mc.stdin"
+    # sync-checkpoints.sh takes the value as compose does, so it is quoted there
+    if [ "$s" = sync-checkpoints.sh ]; then
+        printf "MINIO_ROOT_PASSWORD='%s'\n" "$PW" > "$REPO/docker/.env"
+    else
+        printf 'MINIO_ROOT_PASSWORD=%s\n' "$PW" > "$REPO/docker/.env"
+    fi
+    run_in "$REPO" '' "$s" "PATH=$MSTUB:$PATH"
+    check "$s: exits 0"                                      rc_is 0
+    check "$s: saves the alias backup.sh uses"               log_has '^mc alias set local http://localhost:9000$'
+    check "$s: the password is on no command line"           bash -c '! grep -qF -- "$1" "$STUB_DOCKER_LOG"' _ "$PW"
+    check "$s: mc gets user and password on stdin, as is"    bash -c '[ "$(cat "$WORK/mc.stdin")" = "admin"$'\''\n'\''"$1" ]' _ "$PW"
+done
+: > "$REPO/docker/.env"
+
+# ══ storage setup: owner and modes (#407) ═════════════════════════════════════
+echo "setup-storage*.sh"
+# `id` is stubbed so the result does not depend on who runs the tests.
+ISTUB="$WORK/id-bin"
+mkdir -p "$ISTUB" "$WORK/data/models" "$WORK/data/outputs"
+printf '#!/usr/bin/env bash\ncase "$1" in -u) echo "${STUB_UID:-4242}" ;; -g) echo "${STUB_GID:-4343}" ;; esac\n' > "$ISTUB/id"
+chmod +x "$ISTUB/id"
+for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
+    sed "s#/data\([/ \"']\|\$\)#$WORK/data\1#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
+done
+for s in setup-storage.sh setup-storage-phase04.sh; do
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
+    check "$s: exits 0"                                      rc_is 0
+    check "$s: chowns to the invoking user"                  log_has '^sudo chown -R 4242:4343 '
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID=1234 SUDO_GID=1235
+    check "$s: under sudo, chowns to the user behind it, not root" log_has '^sudo chown -R 1234:1235 '
+    run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
+    check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep -q "chown" "$STUB_DOCKER_LOG"'
+done
+run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH"
+check "phase07 storage: exits 0"                             rc_is 0
+check "phase07 storage: no recursive chmod"                  bash -c '! grep -q "^sudo chmod -R" "$STUB_DOCKER_LOG"'
+check "phase07 storage: the top directories are still 755"   log_has "^sudo chmod 755 .*$WORK/data/models( |\$)"
+check "deploy-phase09: no recursive chmod of documents"      bash -c '! grep -q "chmod -R" "$1"' _ "$REAL_ROOT/scripts/deploy-phase09.sh"
 
 # ══ update-system.sh images (#169) ════════════════════════════════════════════
 echo "update-system.sh images"
@@ -800,6 +1561,102 @@ check "running container in the right project: left alone"   bash -c '! grep -q 
 check "running container in the right project: exits 0"      rc_is 0
 orphan vllm-4gpu ai-inference STUB_ORPHANS=""
 check "no such container: nothing to do"                     rc_is 0
+
+# ══ phases 03, 07 and 12 report a service that is down (#291) ═════════════════
+echo "deploy-phase03.sh / deploy-phase07.sh / deploy-phase12.sh"
+for s in deploy-phase03.sh deploy-phase07.sh deploy-phase12.sh validate-phase07.sh; do
+    sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
+done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/setup-storage-phase07.sh"
+mkdir -p "$WORK/data/models/vllm/qwen3.8-27b-fp8" "$WORK/data/models/hf-cache" "$WORK/binph"
+echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
+ln -sfn qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
+# curl: GET /status says no loadout is active. STUB_DOWN="8081 ..." ports never
+# answer; with STUB_SLOW=n each other port refuses its first n probes.
+cat > "$WORK/binph/curl" <<'PHEOF'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do case "$a" in http*) url=$a ;; esac; done
+case "$url" in
+  */status) echo '{"active_profile":"idle","switching":false,"running_services":[],"gpus":[]}'; exit 0 ;;
+  *:8800/*) exit 0 ;;   # the loadout manager phase 07 requires
+esac
+port=${url#*://*:}; port=${port%%/*}
+[[ " ${STUB_DOWN:-} " == *" $port "* ]] && exit 7
+if [ -n "${STUB_SLOW:-}" ]; then
+  n=$(cat "$STUB_SLOW_DIR/$port" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_SLOW_DIR/$port"
+  [ "$n" -ge "$STUB_SLOW" ] || exit 7
+fi
+exit 0
+PHEOF
+chmod +x "$WORK/binph/curl"
+export STUB_SLOW_DIR="$WORK/slow"
+unset DISABLED_SERVICES JUPYTER_TOKEN
+ph_env() { printf 'JUPYTER_TOKEN=%s\nLABEL_STUDIO_PASSWORD=x\n' "${1:-tok-not-a-real-secret}" > "$REPO/docker/.env"; }
+ph() { # ph <script> [VAR=value ...]
+    local script=$1
+    shift
+    rm -rf "$STUB_SLOW_DIR"; mkdir -p "$STUB_SLOW_DIR"
+    run_in "$WORK/elsewhere" '' "$script" PATH="$WORK/binph:$STUB:$PATH" \
+        PHASE07_TIMEOUT=12 PHASE12_TIMEOUT=12 PHASE03_MODEL_TIMEOUT=0 PHASE03_EMBED_TIMEOUT=0 "$@"
+}
+no_complete() { ! grep -Eq 'Deploy complete|Setup Complete' "$WORK/out"; }
+log_lacks()   { ! grep -Eq -- "$1" "$STUB_DOCKER_LOG"; }
+
+ph_env
+ph deploy-phase07.sh
+check "phase07: both answer: exits 0"                        rc_is 0
+ph deploy-phase07.sh STUB_SLOW=2
+check "phase07: slow to start: waits, exits 0"               rc_is 0
+ph deploy-phase07.sh STUB_DOWN=8081
+check "phase07: Label Studio down: fails"                    rc_nonzero
+check "phase07: Label Studio down: names it"                 err_has 'Phase 07 FAILED: not responding: label-studio'
+check "phase07: Label Studio down: not reported as complete" no_complete
+ph deploy-phase07.sh STUB_DOWN=8888
+check "phase07: JupyterLab down: fails and names it"         err_has 'not responding: jupyterlab'
+ph deploy-phase07.sh STUB_DOWN=8081 DISABLED_SERVICES=label-studio
+check "phase07: label-studio disabled: exits 0"              rc_is 0
+check "phase07: label-studio disabled: not started"          log_lacks 'up -d.*label-studio'
+check "phase07: label-studio disabled: jupyterlab starts"    log_has 'up -d jupyterlab$'
+ph deploy-phase07.sh DISABLED_SERVICES=label-studio STUB_PS=jupyterlab
+check "phase07: disabled + jupyter running: no bare up -d"   log_lacks 'compose.training.yml up'
+ph_env changeme
+ph deploy-phase07.sh STUB_DOWN=8888
+check "phase07: token 'changeme': exits 0"                   rc_is 0
+check "phase07: token 'changeme': jupyterlab not started"    log_lacks 'up -d.*jupyterlab'
+check "phase07: token 'changeme': says why"                  out_has "blocked: JUPYTER_TOKEN is not set in docker/.env, or is still 'changeme'"
+ph deploy-phase07.sh STUB_DOWN=8888 STUB_PS=jupyterlab
+check "phase07: crash-looping on 'changeme': exits 0"        rc_is 0
+check "phase07: crash-looping on 'changeme': says why"       out_has 'JupyterLab refuses to start'
+ph_env
+ph deploy-phase07.sh STUB_DOWN=8888 STUB_PS=jupyterlab
+check "phase07: running with a good token but down: fails"   rc_nonzero
+
+ph validate-phase07.sh DISABLED_SERVICES=label-studio
+check "validate-phase07: a disabled label-studio is not checked" bash -c '! grep -q "Label Studio container running" "$WORK/out"'
+ph validate-phase07.sh
+check "validate-phase07: otherwise it is"                    out_has 'Label Studio container running'
+
+ph deploy-phase12.sh
+check "phase12: Piper answers: exits 0"                      rc_is 0
+ph deploy-phase12.sh STUB_SLOW=2
+check "phase12: Piper slow to start: waits, exits 0"         rc_is 0
+ph deploy-phase12.sh STUB_DOWN=9099
+check "phase12: Whisper absent: still exits 0"               rc_is 0
+ph deploy-phase12.sh STUB_DOWN=5000
+check "phase12: Piper down: fails"                           rc_nonzero
+check "phase12: Piper down: names it"                        err_has 'Phase 12 FAILED: Piper is not serving'
+check "phase12: Piper down: no 'Setup Complete'"             no_complete
+
+ph deploy-phase03.sh
+check "phase03: exits 0"                                     rc_is 0
+check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
+hint=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
+cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+check "phase03: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
+rm -f "$REPO/docker/.env"
 
 # ══ runbook ═══════════════════════════════════════════════════════════════════
 echo "runbook deploy-integration-2026-11.md"

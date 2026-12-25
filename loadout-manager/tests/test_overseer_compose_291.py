@@ -25,7 +25,7 @@ def test_overseer_has_a_compose_healthcheck_on_its_health_route():
     hc = _overseer()["healthcheck"]
     probe = " ".join(hc["test"])
     assert hc["test"][0] == "CMD"
-    assert hc["test"][1] == "python"  # python:3.12-slim has no curl
+    assert hc["test"][1] == "python"  # python:3.12.16-slim has no curl
     assert "http://localhost:8080/health" in probe
     # /health bounds its own OpenHands check to 3 s (overseer/overseer/api.py),
     # the client gives up at 4 s, and Docker at the timeout: in that order.
@@ -53,3 +53,15 @@ def test_overseer_drops_all_capabilities():
     svc = _overseer()
     assert svc["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in svc["security_opt"]
+
+
+def test_overseer_restores_the_llm_key_openhands_runs_with():
+    """After an escalated run the overseer writes this key back into OpenHands' settings.
+    With a fixed value, every later run would get 401 once LLM_PROXY_API_KEY is set."""
+    doc = yaml.safe_load((REPO / "docker" / "compose.codegen.yml").read_text(encoding="utf-8"))
+
+    def value(service, name):
+        env = dict(e.split("=", 1) for e in doc["services"][service]["environment"])
+        return env[name]
+
+    assert value("openhands-overseer", "LOCAL_LLM_API_KEY") == value("openhands", "LLM_API_KEY")

@@ -232,30 +232,21 @@ ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
 
 ## Step 6 — Host Firewall
 
+Use `scripts/setup-ufw.sh` ([runbook](../../docs/runbooks/ufw-setup.md)). Do not
+type `ufw default deny incoming` / `ufw enable` by hand: with the wrong source
+network that cuts off SSH, and UFW alone does not filter Docker's published ports.
+The script allows SSH from your management network first and refuses to apply when
+your own SSH client is outside it.
+
 ```bash
-# UFW on workstation
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-
-# Allow from jumpbox only (10.10.10.1)
-sudo ufw allow from 10.10.10.1 to any port 3000  # Open WebUI
-sudo ufw allow from 10.10.10.1 to any port 8800  # Loadout Manager
-sudo ufw allow from 10.10.10.1 to any port 11434 # Ollama
-sudo ufw allow from 10.10.10.1 to any port 8000  # vLLM pair A
-sudo ufw allow from 10.10.10.1 to any port 8001  # vLLM pair B
-sudo ufw allow from 10.10.10.1 to any port 8002  # vLLM 4GPU
-sudo ufw allow from 10.10.10.1 to any port 8188  # ComfyUI
-sudo ufw allow from 10.10.10.1 to any port 5678  # n8n
-sudo ufw allow from 10.10.10.1 to any port 3001  # Grafana
-sudo ufw allow from 10.10.10.1 to any port 8888  # JupyterLab
-
-# Management VLAN for BMC
-sudo ufw allow from <mgmt-vlan-cidr> to any port 22  # SSH
-
-# Enable
-sudo ufw enable
-sudo ufw status verbose
+# Keep a second SSH session (and console/BMC access) open.
+bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user            # dry run
+sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user --apply
+sudo bash scripts/setup-ufw.sh --check --allow-from <your management CIDR>
 ```
+
+Default deny also blocks host services the script has no rule for (file sharing:
+SMB, NFS, ...): `ufw allow` those before `--apply`.
 
 ---
 

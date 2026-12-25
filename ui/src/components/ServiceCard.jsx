@@ -2,13 +2,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
-import { statusColor, statusLabel } from '../utils/statusColor';
+import { useServiceProgress } from '../hooks/useServiceProgress';
+import { statusColor, statusDetail, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
+import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { appendLines, createReplayFilter } from '../utils/logTail';
-import { errorDetail } from '../utils/apiErrors';
+import { downloadServiceLogs } from '../utils/logDownload';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -94,26 +96,7 @@ function ServiceCardExpanded({ service, serviceName }) {
     setExporting(true);
     setExportError(null);
     try {
-      const response = await fetch(`/api/services/${serviceName}/logs?n=${exportLines}`);
-      if (!response.ok) {
-        throw new Error(await errorDetail(response, `HTTP ${response.status}`));
-      }
-      const data = await response.json();
-      const lines = data.logs || [];
-      if (lines.length === 0) throw new Error('No log lines returned');
-
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      const blob = new Blob([lines.join('\n') + '\n'], {
-        type: 'text/plain;charset=utf-8',
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${serviceName}-${stamp}.log`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      await downloadServiceLogs(serviceName, exportLines);
     } catch (error) {
       setExportError(`Export failed: ${error.message || error}`);
     } finally {
@@ -149,6 +132,13 @@ function ServiceCardExpanded({ service, serviceName }) {
           {service.mem_gb && ` · Memory: ${service.mem_gb.toFixed(1)} GB`}
         </span>
       </div>
+
+      {service.log_only_reason && (
+        <div className="expanded-row">
+          <span className="expanded-label">Start/stop:</span>
+          <span className="expanded-value">Not from this page: {service.log_only_reason}</span>
+        </div>
+      )}
 
       <div className="expanded-logs">
         <div className="expanded-logs-header">
@@ -200,6 +190,7 @@ function ServiceCardInner({
   service,
   onToggleService,
   isManaged,
+  pending,
 }) {
   // Opened from a Dashboard tile (#/tools?focus=<name>): this card starts
   // expanded and is scrolled into view. Under the HashRouter the query is part
@@ -208,17 +199,31 @@ function ServiceCardInner({
   const [searchParams] = useSearchParams();
   const focused = searchParams.get('focus') === serviceName;
   const [expanded, setExpanded] = useState(focused);
-  const [toggling, setToggling] = useState(false);
+  // A start/stop in flight is app state, so a remounted card is still busy.
+  const toggling = Boolean(pending);
+  // Set when the switch has focus during a start/stop, cleared when focus leaves
+  // it: an opted-out service is unavailable once stopped, and the switch must
+  // still keep focus.
+  const [holdFocus, setHoldFocus] = useState(false);
   const { confirm } = useDialogs();
+  const waitingFor = useServiceProgress(serviceName);
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
+  // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
+  const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
+  const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
+  const managedId = isManaged ? `svc-${serviceName}-managed` : undefined;
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }, [focused]);
 
   const handleToggle = async (checked) => {
+    // A label click does not focus the switch in Safari and macOS Firefox. Read
+    // before the dialog takes the focus.
+    const hadFocus = cardRef.current?.querySelector('input[role="switch"]') === document.activeElement;
     // Starting is harmless; stopping takes the service away from everyone using it.
     if (!checked && !(await confirm({
       title: `Stop ${serviceName}?`,
@@ -228,12 +233,18 @@ function ServiceCardInner({
     }))) {
       return;
     }
-    setToggling(true);
-    try {
-      await onToggleService(serviceName, checked);
-    } finally {
-      setToggling(false);
-    }
+    if (hadFocus) setHoldFocus(true);
+    await onToggleService(serviceName, checked);
+  };
+
+  // A remounted card: focus can reach the switch while the request still runs.
+  const handleToggleFocus = () => {
+    if (toggling) setHoldFocus(true);
+  };
+
+  const handleToggleBlur = (e) => {
+    // Switching to another window also fires blur, but focus stays on the switch.
+    if (document.activeElement !== e.target) setHoldFocus(false);
   };
 
   const handleOpen = () => {
@@ -270,6 +281,12 @@ function ServiceCardInner({
           {statusLabel(service.status)}
         </Tag>
 
+        {statusDetail(service) && (
+          <span className="service-status-detail" title={statusDetail(service)}>
+            {statusDetail(service)}
+          </span>
+        )}
+
         {getServiceUrl(serviceName) && (
           <Btn variant="gray" size="sm" onClick={handleOpen}>
             Open ↗
@@ -290,14 +307,29 @@ function ServiceCardInner({
           >
             BATCH
           </span>
+        ) : service.log_only_reason ? (
+          <span className="service-badge-logs" title={service.log_only_reason}>
+            LOGS ONLY
+          </span>
         ) : (
-          <Toggle
-            checked={service.status === 'running'}
-            disabled={isManaged || toggling}
-            onChange={handleToggle}
-            title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : ''}
-            aria-label={`${serviceName} running`}
-          />
+          <>
+            {service.disabled_reason && (
+              <span className="service-badge-logs" title={service.disabled_reason}>
+                OPTED OUT
+              </span>
+            )}
+            <Toggle
+              checked={service.status === 'running'}
+              disabled={isManaged || toggling || startRefused}
+              keepFocus={toggling || holdFocus}
+              busy={toggling}
+              onChange={handleToggle}
+              onFocus={handleToggleFocus}
+              onBlur={handleToggleBlur}
+              aria-label={`${serviceName} running`}
+              aria-describedby={[reasonId, managedId].filter(Boolean).join(' ') || undefined}
+            />
+          </>
         )}
 
         <button
@@ -310,16 +342,22 @@ function ServiceCardInner({
         </button>
       </div>
 
-      {expanded && (
-        <ServiceCardExpanded service={service} serviceName={serviceName} />
+      <LiveStatus className="service-reason">{waitingFor}</LiveStatus>
+
+      {service.disabled_reason && (
+        <div className="service-reason" id={reasonId}>
+          Opted out: {service.disabled_reason}
+        </div>
       )}
 
       {isManaged && (
-        <div className="service-managed-tooltip">
-          Managed by loadout {service.managed_by_loadout}
-          <br />
-          Switch loadout to change
+        <div className="service-reason" id={managedId}>
+          Managed by loadout {service.managed_by_loadout}. Switch loadout to change.
         </div>
+      )}
+
+      {expanded && (
+        <ServiceCardExpanded service={service} serviceName={serviceName} />
       )}
     </div>
   );

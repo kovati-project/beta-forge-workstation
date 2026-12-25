@@ -1,4 +1,4 @@
-"""Outbound alert notifications: email and an authenticated webhook.
+"""Outbound alert notifications: a webhook (the default receiver) and email.
 
 Alertmanager already posts every notification to ``POST /api/alerts/webhook``
 (api/alerts.py), which records it in the in-app history. This module forwards the
@@ -19,12 +19,15 @@ Channels (all settings are process environment; a secret may instead be given as
 ``<NAME>_FILE``, the path of a file holding it, which wins over ``<NAME>``):
 
   webhook   ALERT_WEBHOOK_URL            http(s) endpoint, receives a POST (secret: ntfy topics
-                                         and similar are the only access control)
+                                         and Discord webhook URLs are the only access control).
+                                         The default receiver: this one setting is enough
+                                         for ntfy or Discord.
             ALERT_WEBHOOK_BEARER_TOKEN   -> ``Authorization: Bearer <token>``
             ALERT_WEBHOOK_BASIC_USER / ALERT_WEBHOOK_BASIC_PASSWORD -> HTTP Basic
-            ALERT_WEBHOOK_FORMAT         ``json`` (default: Alertmanager's webhook JSON) or
-                                         ``text`` (plain message plus Title/Priority/Tags
-                                         headers, what ntfy renders nicely)
+            ALERT_WEBHOOK_FORMAT         ``auto`` (default, see webhook_format()), ``json``
+                                         (Alertmanager's webhook JSON), ``text`` or ``ntfy``
+                                         (plain message plus Title/Priority headers, what
+                                         ntfy renders) or ``discord`` (JSON ``content``)
   email     ALERT_EMAIL_TO               comma-separated recipients
             ALERT_SMTP_HOST, ALERT_SMTP_PORT (default 587)
             ALERT_SMTP_SECURITY          ``starttls`` (default), ``ssl`` or ``none``
@@ -55,6 +58,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .activity import log_event
+from .url_mask import request_logged_as, requestable
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +101,7 @@ def _secret(name: str) -> str:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return f.read().strip()
-        except OSError as e:
+        except (OSError, UnicodeError) as e:
             raise ConfigError(f"{name}_FILE is not readable ({type(e).__name__})")
     return _env(name)
 
@@ -115,15 +119,45 @@ def send_resolved() -> bool:
     return True if not raw else raw in _TRUE
 
 
+WEBHOOK_FORMATS = ("auto", "json", "text", "ntfy", "discord")
+_DISCORD_HOSTS = {"discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"}
+DISCORD_LIMIT = 2000   # characters in a Discord message's content
+
+
+def webhook_format(setting: str, host: str, path: str) -> str:
+    """The payload format actually sent: ``json``, ``text`` or ``discord``.
+
+    ``auto`` picks ``discord`` for a Discord webhook URL (discord.com/api/webhooks/...),
+    ``text`` for ntfy.sh or a host whose first label is ``ntfy`` (ntfy.example.org),
+    and ``json`` for anything else. ``ntfy`` is another name for ``text``."""
+    if setting == "ntfy":
+        return "text"
+    if setting != "auto":
+        return setting
+    host = host.lower()
+    if host in _DISCORD_HOSTS and path.startswith("/api/webhooks/"):
+        return "discord"
+    if host == "ntfy.sh" or host.split(".", 1)[0] == "ntfy":
+        return "text"
+    return "json"
+
+
 def webhook_config() -> Optional[Dict[str, Any]]:
     """None when the webhook channel is off; a dict when on; ConfigError when
     it is half-configured."""
     url = _secret("ALERT_WEBHOOK_URL")
     if not url:
         return None
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(url)
+    except ValueError:          # its text can quote the netloc
+        parts = None
+    if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
         raise ConfigError("ALERT_WEBHOOK_URL is not an http(s):// URL")
+    if not requestable(url):
+        raise ConfigError("ALERT_WEBHOOK_URL is not a valid URL (check the host and port; "
+                          "percent-encode '@', '/', '?' and '#' in a user name or password "
+                          "as %40, %2F, %3F and %23, and an '@' in the path or query as %40)")
     token = _secret("ALERT_WEBHOOK_BEARER_TOKEN")
     user = _env("ALERT_WEBHOOK_BASIC_USER")
     password = _secret("ALERT_WEBHOOK_BASIC_PASSWORD")
@@ -131,15 +165,19 @@ def webhook_config() -> Optional[Dict[str, Any]]:
         raise ConfigError("set either ALERT_WEBHOOK_BEARER_TOKEN or ALERT_WEBHOOK_BASIC_USER/PASSWORD, not both")
     if bool(user) != bool(password):
         raise ConfigError("ALERT_WEBHOOK_BASIC_USER and ALERT_WEBHOOK_BASIC_PASSWORD must be set together")
-    fmt = (_env("ALERT_WEBHOOK_FORMAT") or "json").lower()
-    if fmt not in ("json", "text"):
-        raise ConfigError("ALERT_WEBHOOK_FORMAT must be json or text")
+    setting = (_env("ALERT_WEBHOOK_FORMAT") or "auto").lower()
+    if setting not in WEBHOOK_FORMATS:
+        raise ConfigError("ALERT_WEBHOOK_FORMAT must be one of " + ", ".join(WEBHOOK_FORMATS))
+    fmt = webhook_format(setting, parts.hostname, parts.path)
     auth = "bearer" if token else "basic" if user else "none"
     if auth != "none" and parts.scheme == "http":
         # Credentials are still sent (the operator may be on a private network);
         # the status endpoint shows the scheme so it is visible.
         logger.warning("Alert webhook sends %s credentials over plain http", auth)
-    return {"url": url, "host": parts.hostname, "scheme": parts.scheme,
+    # For the log: the path or query of a webhook URL is often its token.
+    shown = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}/***"
+    return {"url": url, "shown": shown, "host": parts.hostname,
+            "scheme": parts.scheme,
             "token": token, "user": user, "password": password, "auth": auth, "format": fmt}
 
 
@@ -247,6 +285,16 @@ def build_text(alerts: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def build_discord(alerts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """A Discord webhook message: the title in bold, then one line per alert, cut
+    to Discord's 2000-character limit. Mentions are disabled so alert text can
+    never ping @everyone or a role."""
+    content = f"**{build_title(alerts)}**\n{build_text(alerts)}"
+    if len(content) > DISCORD_LIMIT:
+        content = content[:DISCORD_LIMIT - 1] + "\u2026"
+    return {"content": content, "allowed_mentions": {"parse": []}}
+
+
 def build_json(payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> Dict[str, Any]:
     body = dict(payload)
     body["alerts"] = alerts
@@ -273,6 +321,8 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
         headers.update({"Title": build_title(alerts).encode("ascii", "replace").decode(),
                         "Priority": priority, "Content-Type": "text/plain; charset=utf-8"})
         kwargs = {"content": build_text(alerts).encode("utf-8")}
+    elif cfg["format"] == "discord":
+        kwargs = {"json": build_discord(alerts)}
     else:
         kwargs = {"json": build_json(payload, alerts)}
     if cfg["auth"] == "bearer":
@@ -280,8 +330,9 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
     elif cfg["auth"] == "basic":
         raw = base64.b64encode(f"{cfg['user']}:{cfg['password']}".encode("utf-8")).decode()
         headers["Authorization"] = f"Basic {raw}"
-    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False) as client:
-        resp = await client.post(cfg["url"], headers=headers, **kwargs)
+    with request_logged_as(cfg["shown"]):
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False) as client:
+            resp = await client.post(cfg["url"], headers=headers, **kwargs)
     if resp.status_code >= 500 or resp.status_code in (408, 429):
         raise _Retryable(f"HTTP {resp.status_code}")
     if not 200 <= resp.status_code < 300:
@@ -370,6 +421,9 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
             except ConfigError as e:
                 results[name] = {"ok": False, "at": _now(), "error": f"not configured: {e}"}
                 _last[name] = results[name]
+                # a ConfigError names the setting, never its value
+                logger.warning("Alert notification via %s not sent: %s", name, e)
+                log_event("alert_notify", f"{name} notification not sent: {e}")
                 continue
             if cfg is not None:
                 jobs.append((name, make(cfg)))

@@ -47,6 +47,67 @@ SERVICE_MAP = {
     "grafana": "grafana",
     "authentik": "authentik",
     "caddy": "caddy",
+    # Dify has one entry per container, like every app here: a log is one
+    # container's. The one-shot init containers of any stack are not listed.
+    "dify-web": "dify-web",
+    "dify-api": "dify-api",
+    "dify-worker": "dify-worker",
+    "dify-beat": "dify-beat",
+    "dify-plugin-daemon": "dify-plugin-daemon",
+    "dify-sandbox": "dify-sandbox",
+    "dify-ssrf-proxy": "dify-ssrf-proxy",
+    "dify-db": "dify-db",
+    "dify-redis": "dify-redis",
+    "openhands": "openhands",
+    "label-studio": "label-studio",
+    "jupyterlab": "jupyterlab",
+    "unsloth": "unsloth",
+    "searxng": "searxng",
+    # The OpenAI-compatible HTTP API in front of piper (port 5000).
+    "piper-openai": "piper-openai",
+    "alertmanager": "alertmanager",
+    "dcgm-exporter": "dcgm-exporter",
+    "node-exporter": "node-exporter",
+    "cadvisor": "cadvisor",
+    "authentik-worker": "authentik-worker",
+    "authentik-postgres": "authentik-postgres",
+    "loadout-manager": "loadout-manager",
+}
+
+_DIFY = "one container of Dify; starting or stopping it alone leaves Dify half up"
+_MONITORING = "monitoring and alerting depend on it"
+_SIGN_IN = "part of the sign-in every app is behind"
+
+# Listed for their status and logs only: POST /api/services/<name>/start|stop
+# refuse them (409), and GET /api/services gives the reason as log_only_reason.
+# Name -> why. Also for Dify: a first start here is `up --no-deps`, which would
+# skip its database and init containers.
+LOG_ONLY_SERVICES: Dict[str, str] = {
+    **{name: _DIFY for name in SERVICE_MAP if name.startswith("dify-")},
+    "alertmanager": _MONITORING,
+    "dcgm-exporter": _MONITORING,
+    "node-exporter": _MONITORING,
+    "cadvisor": _MONITORING,
+    "authentik-worker": _SIGN_IN,
+    "authentik-postgres": _SIGN_IN,
+    "loadout-manager": "it is the Loadout Manager, which serves this page",
+}
+
+# The platform the rest depends on: POST /api/services/<name>/stop refuses them
+# (409). They can still be started, and restarted on the Operations page. The UI
+# offers no toggle for them (ui/src/utils/serviceRegistry.js ALWAYS_ON_SERVICES;
+# tests/test_ui_service_names.py keeps the two equal).
+SYSTEM_SERVICES = frozenset({
+    "authentik", "postgres", "redis", "caddy",   # sign-in, and the way back in
+    "open-webui", "prometheus", "grafana",
+})
+
+# In SERVICE_MAP but not applied by POST /api/stack/update (and so without a
+# rollback): they were listed for status, logs and start/stop, which must not
+# change what an update pulls or recreates. authentik-worker is still updated in
+# lock step with authentik (api/stack.py LOCKSTEP).
+NOT_STACK_UPDATED = frozenset(LOG_ONLY_SERVICES) | {
+    "openhands", "label-studio", "jupyterlab", "unsloth", "searxng", "piper-openai",
 }
 
 PORT_MAP = {
@@ -82,6 +143,29 @@ PORT_MAP = {
     "grafana": 3001,       # host port (mapped 3001→3000 inside container)
     "authentik": 9080,     # host port (mapped 9080→9000 inside container)
     "caddy": 80,
+    # Host ports; None: not published.
+    "dify-web": 3010,
+    "dify-api": 5001,
+    "dify-worker": None,
+    "dify-beat": None,
+    "dify-plugin-daemon": None,
+    "dify-sandbox": None,
+    "dify-ssrf-proxy": None,
+    "dify-db": None,
+    "dify-redis": None,
+    "openhands": 3003,
+    "label-studio": 8081,
+    "jupyterlab": 8888,
+    "unsloth": 8501,       # Unsloth Studio (its JupyterLab is on 8889)
+    "searxng": 8080,
+    "piper-openai": 5000,
+    "alertmanager": 9093,
+    "dcgm-exporter": 9400,
+    "node-exporter": None,
+    "cadvisor": 8989,
+    "authentik-worker": None,
+    "authentik-postgres": None,
+    "loadout-manager": 8800,
 }
 
 COMPOSE_FILES = {
@@ -115,13 +199,35 @@ COMPOSE_FILES = {
     "grafana":     "compose.monitoring.yml",
     "authentik":   "compose.auth.yml",
     "caddy":       "compose.caddy.yml",
+    "dify-web":           "compose.agentic.yml",
+    "dify-api":           "compose.agentic.yml",
+    "dify-worker":        "compose.agentic.yml",
+    "dify-beat":          "compose.agentic.yml",
+    "dify-plugin-daemon": "compose.agentic.yml",
+    "dify-sandbox":       "compose.agentic.yml",
+    "dify-ssrf-proxy":    "compose.agentic.yml",
+    "dify-db":            "compose.agentic.yml",
+    "dify-redis":         "compose.agentic.yml",
+    "openhands":          "compose.codegen.yml",
+    "label-studio":       "compose.training.yml",
+    "jupyterlab":         "compose.training.yml",
+    "unsloth":            "compose.training.yml",
+    "searxng":            "compose.webui.yml",
+    "piper-openai":       "compose.voice.yml",
+    "alertmanager":       "compose.monitoring.yml",
+    "dcgm-exporter":      "compose.monitoring.yml",
+    "node-exporter":      "compose.monitoring.yml",
+    "cadvisor":           "compose.monitoring.yml",
+    "authentik-worker":   "compose.auth.yml",
+    "authentik-postgres": "compose.auth.yml",
+    "loadout-manager":    "compose.loadout.yml",
 }
 
 # Maps UI service name → actual compose service name when they differ.
 # Only needed when the UI name differs from the compose service key.
 # Defaults to the SERVICE_MAP value (the container_name, which equals the compose
-# service key for everything except redis).
-COMPOSE_SERVICE_NAME: dict[str, str] = {"redis": "redis"}
+# service key for everything except Authentik's redis and postgres).
+COMPOSE_SERVICE_NAME: dict[str, str] = {"redis": "redis", "authentik-postgres": "postgres"}
 
 # Services that are gated behind a compose profile — must pass --profile when starting
 SERVICE_PROFILES = {
@@ -193,6 +299,8 @@ GPU_ASSIGNMENT = {
     "kohya": [1, 2],
     "comfyui": [0],
     "invokeai": [0],
+    "jupyterlab": [0],
+    "unsloth": [0, 3],
     "whisper-stt": [WHISPER_GPU],
 }
 
@@ -370,6 +478,9 @@ OPTIONAL_SECRETS = frozenset({
 SECRETS_REQUIRED = {
     "langfuse": ["LANGFUSE_DB_PASSWORD", "LANGFUSE_NEXTAUTH_SECRET"],
     "postgres": ["POSTGRES_ADMIN_PASSWORD"],
+    # Both containers refuse to start without these (compose.training.yml, #290).
+    "label-studio": ["LABEL_STUDIO_PASSWORD"],
+    "jupyterlab":   ["JUPYTER_TOKEN"],
     "minio":    ["MINIO_ROOT_PASSWORD"],
     "grafana":  ["GF_ADMIN_PASSWORD"],
     # ghcr.io/bmaltais/kohya-ss is a public package — no GHCR auth needed.
@@ -402,7 +513,7 @@ REQUIRED_HOST_DIRS = {
 # port (not the host-published port). Each can be overridden with an
 # environment variable of the same name.
 PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://prometheus:9090")
-LANGFUSE_URL = os.getenv("LANGFUSE_URL", "http://langfuse:3000")
+LANGFUSE_URL = os.getenv("LOADOUT_LANGFUSE_URL", "http://langfuse:3000")
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "minio:9000")   # host:port, no scheme
 QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333")
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")

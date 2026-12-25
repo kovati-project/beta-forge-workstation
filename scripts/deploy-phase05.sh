@@ -71,6 +71,8 @@ ensure_mcp_token || exit 1
 # With WEBUI_ADMIN_PASSWORD, Open WebUI creates its admin at start while it has no users
 # (#245); without it the first visitor becomes admin. Compose does not need it: carry on.
 ensure_webui_admin || echo "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the first visitor to Open WebUI becomes admin"
+# a write above that did not finish: apply nothing from a cut-short docker/.env
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d
@@ -86,7 +88,9 @@ echo ""
 echo "=== Deploy complete ==="
 echo ""
 echo "Next steps (in browser at http://${WORKSTATION_HOST}:3000):"
-echo "  1. Register your admin account (first signup = admin)"
+echo "  1. Sign in as the admin: WEBUI_ADMIN_EMAIL (default admin@kovati.local) and the initial"
+echo "     WEBUI_ADMIN_PASSWORD in docker/.env, or your existing account if there already was one."
+echo "     (No password set there: the first sign-up becomes admin.)"
 echo "  2. Admin → Settings → General: verify WEBUI_SECRET_KEY entropy"
 echo "  3. Verify models visible: Admin → Settings → Connections"
 echo "  4. Test chat with qwen3.8-27b"

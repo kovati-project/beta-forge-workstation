@@ -15,11 +15,18 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/webui-admin.sh"
 #        ensure_webui_admin || ...          # needs REPO_ROOT
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_unclosed_hint
 ensure_webui_admin() {
-    local root="${REPO_ROOT:?ensure_webui_admin needs REPO_ROOT}"
-    if bash "$root/scripts/init-secrets.sh" --ensure-webui-admin; then
-        return 0
+    local root="${REPO_ROOT:?ensure_webui_admin needs REPO_ROOT}" rc=0
+    bash "$root/scripts/init-secrets.sh" --ensure-webui-admin || rc=$?
+    (( rc )) || return 0
+    if (( rc == 4 )); then
+        env_file_unclosed_hint "$root/docker/.env" WEBUI_ADMIN_PASSWORD
+        return 4
     fi
+    # an unfinished write of docker/.env: init-secrets.sh has said what to do
+    env_file_complete "$root/docker/.env" 2>/dev/null || return 1
     {
         echo "ERROR: WEBUI_ADMIN_PASSWORD is missing from $root/docker/.env and could not be added."
         echo "  Until it is set, the first person to open Open WebUI (:3000) becomes its admin."

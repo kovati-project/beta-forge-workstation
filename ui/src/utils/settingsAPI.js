@@ -1,5 +1,6 @@
 // Settings API utilities
-import { errorDetail } from './apiErrors';
+import { apiError, errorDetail } from './apiErrors';
+import { fetchWithProgress } from './progress.js';
 
 export async function getSecrets() {
   const response = await fetch('/api/secrets');
@@ -13,7 +14,7 @@ export async function rotateSecret(key) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    throw await apiError(response, `HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rotate secret:', error);
     throw error;
@@ -26,7 +27,7 @@ export async function rotateAllSecrets() {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    throw await apiError(response, `HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rotate all secrets:', error);
     throw error;
@@ -58,61 +59,6 @@ export async function getAuthStatus() {
   }
 }
 
-// {available: false, reason, users: []} when the users cannot be read.
-export async function getAuthUsers() {
-  try {
-    const response = await fetch('/api/auth/users');
-    if (response.ok) return await response.json();
-    return {
-      available: false,
-      reason: await errorDetail(response, `HTTP ${response.status}`),
-      users: [],
-    };
-  } catch (error) {
-    console.error('Failed to fetch auth users:', error);
-    return { available: false, reason: error.message, users: [] };
-  }
-}
-
-export async function promoteUser(userId) {
-  try {
-    const response = await fetch(`/api/auth/users/${userId}/promote`, {
-      method: 'POST',
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to promote user'));
-  } catch (error) {
-    console.error('Failed to promote user:', error);
-    throw error;
-  }
-}
-
-export async function demoteUser(userId) {
-  try {
-    const response = await fetch(`/api/auth/users/${userId}/demote`, {
-      method: 'POST',
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to demote user'));
-  } catch (error) {
-    console.error('Failed to demote user:', error);
-    throw error;
-  }
-}
-
-export async function deleteUser(userId) {
-  try {
-    const response = await fetch(`/api/auth/users/${userId}`, {
-      method: 'DELETE',
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to delete user'));
-  } catch (error) {
-    console.error('Failed to delete user:', error);
-    throw error;
-  }
-}
-
 // {images: [...]}, or {images: [], error} when they could not be read.
 export async function getStackImages() {
   try {
@@ -136,20 +82,22 @@ export async function updateAllServices() {
       method: 'POST',
     });
     if (response.ok) return response; // Return response for streaming
-    throw new Error(await errorDetail(response, `Update failed: HTTP ${response.status}`));
+    throw await apiError(response, `Update failed: HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to update services:', error);
     throw error;
   }
 }
 
-export async function rollbackService(serviceName) {
+// `onProgress` gets a line while the rollback waits for a database.
+export async function rollbackService(serviceName, onProgress, signal) {
   try {
-    const response = await fetch(`/api/stack/rollback/${encodeURIComponent(serviceName)}`, {
+    const response = await fetchWithProgress(`/api/stack/rollback/${encodeURIComponent(serviceName)}`, {
       method: 'POST',
-    });
+      signal,
+    }, onProgress);
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Rollback failed: HTTP ${response.status}`));
+    throw await apiError(response, `Rollback failed: HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rollback service:', error);
     throw error;
@@ -245,7 +193,7 @@ export async function updateConfig(key, value) {
       body: JSON.stringify({ value }),
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to update config (HTTP ${response.status})`));
+    throw await apiError(response, `Failed to update config (HTTP ${response.status})`);
   } catch (error) {
     console.error('Failed to update config:', error);
     throw error;

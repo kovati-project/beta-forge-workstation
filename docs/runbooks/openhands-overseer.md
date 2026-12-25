@@ -231,8 +231,10 @@ also blocks its own new conversations:
 2. saves `ESCALATION_LLM_MODEL` and a freshly minted Bedrock token (12 hours
    at most) as OpenHands' model and API key,
 3. starts the handoff conversation and waits for it to be running,
-4. restores `openai/qwen3.8-27b`, the vLLM URL and `LOCAL_LLM_API_KEY`, even
-   if step 3 failed (and stops the handoff conversation if it never started).
+4. restores the model and URL that were saved before step 2, and
+   `LOCAL_LLM_API_KEY` (the same value as OpenHands' own `LLM_API_KEY`: set or
+   change `LLM_PROXY_API_KEY` and both containers must be recreated), even if
+   step 3 failed (and stops the handoff conversation if it never started).
    The swap is recorded in the database first, so if the overseer dies between
    steps 2 and 4, it restores the local settings on its next start, before
    any task starts a conversation.

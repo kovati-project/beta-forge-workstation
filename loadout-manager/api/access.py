@@ -54,6 +54,7 @@ from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
 from .envfile import read_env
+from .errors import error_response
 from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
 
@@ -130,8 +131,6 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/stack/update        pulls every image in the stack
 #   /api/stack/rollback/*    swaps a service's image
 #   /api/backup/restore/*    restores a backup
-#   /api/auth/users/*       promote, demote, delete a user (placeholders today; gated
-#                            before they are wired to Authentik, #161)
 #   /loadouts                create, edit, delete custom loadouts (what the GPU stack runs)
 #   /api/assistant           backend URL and key (PUT config), probing arbitrary URLs
 #                            (test), and chat, whose tools edit loadouts without a
@@ -143,6 +142,7 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/operations/restart-service  force-recreates a service, i.e. stop + start (#216)
 #   /api/training/start|stop|export          GPU work (#302)
 #   /api/models/vllm/activate|download       repoint a vLLM slot, pull large models (#302)
+#   /api/models/vllm/incomplete              delete a partial download (#398)
 #   /schedule                add or delete a scheduled loadout switch (#302)
 #   /api/operations/alert-routing  rewrites Alertmanager's routing and reloads it (#328)
 #   /api/alerts/channels/test      sends a notification through every channel (#328)
@@ -153,7 +153,7 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/mcp                 POST /api/mcp/test and /api/mcp/{name}/test open an MCP
 #                            session on each probed server; every MCP read is a GET (#353)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
-                        "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
+                        "/api/backup/restore", "/loadouts", "/api/assistant",
                         "/activate", "/stop", "/api/backup/run",
                         "/api/training/start", "/api/training/stop", "/api/training/export",
                         "/api/models/vllm/activate", "/api/models/vllm/download", "/schedule",
@@ -161,7 +161,7 @@ ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback"
                         "/api/operations/alert-routing", "/api/alerts/channels/test",
                         "/api/backup/config", "/api/network", "/api/models/load-lora",
                         "/api/operations/system-update", "/api/models/local/register",
-                        "/api/mcp")
+                        "/api/mcp", "/api/models/vllm/incomplete")
 _SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.
@@ -198,7 +198,9 @@ def _setting(key: str, default: str) -> str:
             value = _env_file_values().get(key)
         except OSError:
             value = None
-    value = (value or "").strip().strip('"').strip("'")
+    # read_env and compose have already removed the quotes (#408); stripping
+    # them again would eat a quote that is part of the value (#429).
+    value = (value or "").strip()
     return value or default
 
 
@@ -388,9 +390,8 @@ def check_host(request: HTTPConnection) -> Optional[JSONResponse]:
         return None
     logger.warning("400 %s %s: Host %r not allowed", request.scope.get("method", "GET"),
                    request.url.path, host)
-    return JSONResponse(status_code=400, content={
-        "detail": f"Host {host!r} is not allowed. Reach this service by IP address, "
-                  f"ai.local or WORKSTATION_HOST, or add the name to {ALLOWED_HOSTS_SETTING}."})
+    return error_response(400, f"Host {host!r} is not allowed. Reach this service by IP address, "
+                               f"ai.local or WORKSTATION_HOST, or add the name to {ALLOWED_HOSTS_SETTING}.")
 
 
 # ── Origin / CSRF (FR-03) ────────────────────────────────────────────────────
@@ -456,13 +457,11 @@ def check_csrf(request: HTTPConnection) -> Optional[JSONResponse]:
     origin = request.headers.get("origin")
     if origin is not None and not origin_allowed(origin, request.headers.get("host", "")):
         logger.warning("403 %s %s: origin %r not allowed", method, request.url.path, origin)
-        return JSONResponse(status_code=403, content={
-            "detail": f"Origin {origin!r} is not allowed. Add it to LOADOUT_ALLOWED_ORIGINS "
-                      "if it is a legitimate front end."})
+        return error_response(403, f"Origin {origin!r} is not allowed. Add it to LOADOUT_ALLOWED_ORIGINS "
+                                   "if it is a legitimate front end.")
     browser_like = origin is not None or "cookie" in request.headers
     if browser_like and not (request.headers.get(CSRF_HEADER) or _presented_key(request)):
-        return JSONResponse(status_code=403, content={
-            "detail": "Missing X-Requested-With header (required on browser writes)."})
+        return error_response(403, "Missing X-Requested-With header (required on browser writes).")
     return None
 
 
@@ -477,7 +476,7 @@ def webhook_authorized(request: HTTPConnection) -> bool:
     """Whether a POST to the Alertmanager webhook carries the shared secret.
 
     Alertmanager sends ``Authorization: Bearer <token>`` (http_config in
-    configs/prometheus/alertmanager.yml). With no token configured the webhook
+    configs/alertmanager/alertmanager.yml). With no token configured the webhook
     stays open, as before, so an upgrade cannot silently drop alerts on a host
     whose docker/.env predates the setting; startup logs a warning then.
     Independent of LOADOUT_REQUIRE_AUTH: the webhook cannot present an API key."""
@@ -546,11 +545,11 @@ def role_for(request: HTTPConnection, auth_method: str) -> str:
 
 
 def unauthorized() -> JSONResponse:
-    return JSONResponse(
-        status_code=401,
-        content={"detail": "Authentication required: send an API key "
-                           "(Authorization: Bearer nk_... or X-API-Key) "
-                           "or sign in through https://ai.local/loadout/"},
+    return error_response(
+        401,
+        "Authentication required: send an API key "
+        "(Authorization: Bearer nk_... or X-API-Key) "
+        "or sign in through https://ai.local/loadout/",
         headers={"WWW-Authenticate": "Bearer"},
     )
 
@@ -579,9 +578,8 @@ def check_admin(request: Request) -> Optional[JSONResponse]:
         return None
     logger.warning("403 %s %s: %s lacks admin (group %r)", request.method, request.url.path,
                    getattr(request.state, "user", "?"), admin_group())
-    return JSONResponse(status_code=403, content={
-        "detail": f"Admin only: sign in as a member of the '{admin_group()}' group "
-                  "or use an API key with scope 'admin'."})
+    return error_response(403, f"Admin only: sign in as a member of the '{admin_group()}' group "
+                               "or use an API key with scope 'admin'.")
 
 
 def check_scope(request: Request) -> Optional[JSONResponse]:
@@ -592,9 +590,8 @@ def check_scope(request: Request) -> Optional[JSONResponse]:
         return None
     logger.warning("403 %s %s: read-only API key %r", request.method, request.url.path,
                    getattr(request.state, "user", "?"))
-    return JSONResponse(status_code=403, content={
-        "detail": "This API key is read-only (GET and HEAD only). "
-                  "Use a key with scope 'admin' to change anything."})
+    return error_response(403, "This API key is read-only (GET and HEAD only). "
+                               "Use a key with scope 'admin' to change anything.")
 
 
 def check_permissions(request: Request) -> Optional[JSONResponse]:

@@ -1,5 +1,5 @@
 // Monitor API utilities
-import { errorDetail } from './apiErrors.js';
+import { errorDetail, unavailableFrom } from './apiErrors.js';
 
 export async function getGPUMetrics() {
   try {
@@ -24,12 +24,14 @@ export async function getSystemMetrics() {
 }
 
 // {available: true, containers: [...]}, or {available: false, reason} when the
-// request failed or the API could not query Prometheus. A container's cpu_percent,
+// request failed or the API could not query Prometheus (503, #289). A container's cpu_percent,
 // restarts and oom_killed are null when their source did not answer.
 export async function getContainerMetrics() {
   try {
     const response = await fetch('/api/metrics/containers');
     if (response.ok) return await response.json();
+    const down = await unavailableFrom(response);
+    if (down) return down;
     return { available: false, reason: `Container metrics request failed (HTTP ${response.status})` };
   } catch (error) {
     console.error('Failed to fetch container metrics:', error);
@@ -44,6 +46,9 @@ async function getHistory(path, range) {
   try {
     const response = await fetch(`${path}?range=${encodeURIComponent(range)}`);
     if (response.ok) return await response.json();
+    // 503: Prometheus could not answer or has no data; the message says which.
+    const down = await unavailableFrom(response);
+    if (down) return down;
     if (response.status === 401) {
       return { available: false, reason: 'Sign in required to read history (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
     }
@@ -64,6 +69,9 @@ export async function getTraces(params = {}, { signal } = {}) {
     const query = new URLSearchParams(params).toString();
     const response = await fetch(`/api/traces?${query}`, signal ? { signal } : undefined);
     if (response.ok) return await response.json();
+    // 503: no Langfuse keys, keys rejected, or Langfuse unreachable.
+    const down = await unavailableFrom(response, { traces: [] });
+    if (down) return down;
     if (response.status === 401) {
       return { traces: [], available: false, reason: 'Sign in required to read traces (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
     }

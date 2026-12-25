@@ -59,7 +59,7 @@ export function App() {
                           <Route path="/monitor/:tab?" element={<Monitor />} />
                           <Route path="/settings" element={<Settings />} />
                           <Route path="/voice" element={<Voice />} />
-                          <Route path="/admin" element={<Admin />} />
+                          <Route path="/admin/:tab?" element={<Admin />} />
                           <Route path="/operations" element={<Operations />} />
                           <Route path="/help/:section?" element={<Help />} />
                         </Routes>

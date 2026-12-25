@@ -83,7 +83,7 @@ fi
 # notes are printed before running (pre-flight info).
 declare -a PHASES=(
     "3|Text Inference (vLLM Qwen3.8-27B + embeddings)|scripts/deploy-phase03.sh|Downloads Qwen3.8-27B-FP8 (~31 GB) on first run. Stops pair A/B and Ollama."
-    "4|Image Inference (ComfyUI)|scripts/deploy-phase04.sh|"
+    "4|Image Inference (Rembg; ComfyUI comes with the image-studio loadout)|scripts/deploy-phase04.sh|"
     "5|Open WebUI (UI + SearXNG)|scripts/deploy-phase05.sh|Requires Phase 03."
     "6|Loadout Manager (GPU orchestrator)|scripts/deploy-phase06.sh|"
     "7|Training Pipeline (Kohya + Axolotl + JupyterLab)|scripts/deploy-phase07.sh|"
@@ -137,6 +137,12 @@ if [[ ! -f "$REPO_ROOT/docker/.env" ]] && [[ "$DRY_RUN" == false ]]; then
     err "docker/.env not found — secrets not initialised."
     err "Run:  bash scripts/init-secrets.sh"
     exit 1
+fi
+
+# A write of docker/.env that did not finish: no phase may apply a cut-short file.
+# (env_file_complete: lib/env-file.sh, sourced by workstation-host.sh)
+if [[ "$DRY_RUN" == false ]]; then
+    env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 fi
 
 # ── Check /data/ directories exist ───────────────────────────────────────────
@@ -264,7 +270,7 @@ echo ""
 echo "Service URLs (if all phases deployed):"
 echo "  Open WebUI:     http://${WORKSTATION_HOST}:3000"
 echo "  Grafana:        http://${WORKSTATION_HOST}:3001"
-echo "  n8n:            http://${WORKSTATION_HOST}:5678"
+echo "  n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
 echo "  Authentik:      http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"
 echo "  OpenHands:      https://openhands.ai.local (port 3003 is loopback only)"

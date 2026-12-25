@@ -30,6 +30,8 @@ WARNINGS=0
 # scripts/.deployed-commit (key=value lines) into the synced tree.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -93,6 +95,56 @@ check_optional() {
     fi
 }
 
+# check_wanted NAME CONTAINER: required, unless the host opted out of the service
+# (DISABLED_SERVICES, #385) and it is not running.
+check_wanted() {
+    if service_disabled "$2" && ! container_running "$2"; then
+        echo -e "  ${YELLOW}◇${NC} $1 (disabled)"
+    else
+        check_command "$1" "container_running $2"
+    fi
+}
+
+# Each Postgres app role must accept the password docker/.env holds for it (#475):
+# pg_isready passes while Langfuse crash-loops on a stale one. A rejected password
+# fails the check when a service logs in with the role, else it is a warning. A
+# database that is not running prints nothing here (its own check covers it).
+check_db_role_passwords() {
+    local container admin role key consumer state name stale=0
+    while read -r container admin role key consumer <&3; do
+        state=$(db_role_state "$REPO_DIR/docker/.env" "$container" "$role" "$key")
+        name="DB role $role ($container)"
+        case "$state" in
+            absent|stopped) ;;
+            ok)
+                echo -e "  ${GREEN}✓${NC} $name accepts $key"
+                HEALTHY=$(( HEALTHY + 1 )) ;;
+            rejected)
+                stale=1
+                if db_role_is_used "$consumer"; then
+                    echo -e "  ${RED}✗${NC} $name: $(db_role_reason "$state" "$key")"
+                    UNHEALTHY=$(( UNHEALTHY + 1 ))
+                else
+                    echo -e "  ${YELLOW}⚠${NC} $name: $(db_role_reason "$state" "$key"); no service uses it"
+                    WARNINGS=$(( WARNINGS + 1 ))
+                fi ;;
+            unset)
+                if db_role_is_used "$consumer"; then
+                    echo -e "  ${YELLOW}⚠${NC} $name: $(db_role_reason "$state" "$key")"
+                    WARNINGS=$(( WARNINGS + 1 ))
+                else
+                    echo -e "  ${YELLOW}◇${NC} $name: $(db_role_reason "$state" "$key")"
+                fi ;;
+            *)
+                echo -e "  ${YELLOW}⚠${NC} $name: $(db_role_reason "$state" "$key")"
+                WARNINGS=$(( WARNINGS + 1 )) ;;
+        esac
+    done 3<<<"$DB_ROLE_ROWS"
+    if [ "$stale" -eq 1 ]; then
+        echo "    fix: bash scripts/init-secrets.sh --sync-db-role-passwords (docs/troubleshooting-runbook.md)"
+    fi
+}
+
 # vllm_port SERVICE: host port a vLLM service publishes (from docker/compose.inference.yml)
 vllm_port() {
     case "$1" in
@@ -122,12 +174,15 @@ in_running_services() {
 #                   Docker's healthcheck must not say unhealthy; a body with
 #                   "openhands": false is a warning (the overseer is up, but
 #                   cannot reach OpenHands, so no task can start)
-#   not running  -> a failure when the token is set, otherwise skipped
+#   not running  -> a failure when the token is set, otherwise skipped; also
+#                   skipped when OpenHands, which it needs, is in DISABLED_SERVICES
 # The token itself is only tested for presence, never read into a variable.
 check_overseer() {
     local name="OpenHands overseer (:3004)" body health
     if ! container_running openhands-overseer; then
-        if grep -qsE '^OVERSEER_API_TOKEN="?[^"[:space:]]' "$REPO_DIR/docker/.env"; then
+        if service_disabled openhands; then   # deploy-phase11.sh does not start it then
+            echo -e "  ${YELLOW}◇${NC} $name (needs openhands, which is disabled)"
+        elif grep -qsE '^OVERSEER_API_TOKEN="?[^"[:space:]]' "$REPO_DIR/docker/.env"; then
             echo -e "  ${RED}✗${NC} $name (not running, but OVERSEER_API_TOKEN is set in docker/.env; start it: bash scripts/deploy-phase11.sh)"
             UNHEALTHY=$(( UNHEALTHY + 1 ))
         else
@@ -230,6 +285,19 @@ check_deploy_stamp() {
     fi
 }
 
+# A write of docker/.env that did not finish: the scripts that start stacks refuse, which
+# is why services can be down (after a reboot, say). Read-only, a warning: nothing is
+# removed or restored here.
+ENV_WRITE_PENDING=0
+check_env_write() {
+    env_file_pending "$REPO_DIR/docker/.env" || return 0
+    ENV_WRITE_PENDING=1
+    echo -e "${BLUE}Configuration:${NC}"
+    echo -e "  ${YELLOW}⚠${NC} $(env_file_pending_note "$REPO_DIR/docker/.env")"
+    WARNINGS=$(( WARNINGS + 1 ))
+    echo ""
+}
+
 echo -e "${BLUE}=== AI Workstation Health Check ===${NC}"
 echo -e "Time: $(date)"
 echo ""
@@ -238,6 +306,7 @@ echo ""
 # Warnings only: a stale or unstamped deployment does not fail the health check.
 check_deploy_stamp
 echo ""
+check_env_write
 
 # 1. Docker and basic infrastructure
 echo -e "${BLUE}Infrastructure:${NC}"
@@ -255,6 +324,7 @@ check_service "Qdrant (Vector DB)" "http://localhost:6333/" "200"
 # Postgres speaks no HTTP. The old check expected HTTP 000 from :5432, which is
 # exactly what a dead Postgres returns, so it passed when Postgres was down.
 check_command "PostgreSQL (pg_isready)" "docker exec postgres pg_isready"
+check_db_role_passwords
 
 # 3. Monitoring services
 echo ""
@@ -315,6 +385,17 @@ if status_json=$(printf '%s\n' "$auth_cfg" | curl -sf --max-time 10 -K - http://
     echo "$status_json" | grep -Eq '"switching": ?true' && LOADOUT_SWITCHING=1
     RUNNING_SERVICES=$(echo "$status_json" | grep -o '"running_services":\[[^]]*\]' \
         | sed 's/^[^[]*\[//; s/\]$//' | tr -d '"' | tr ',' ' ')
+    # A listed service the host opted out of since (DISABLED_SERVICES) is only
+    # required while it runs, as check_wanted has it.
+    wanted_services=""
+    for svc in $RUNNING_SERVICES; do
+        if service_disabled "$svc" && ! container_running "$svc"; then
+            echo -e "  ${YELLOW}◇${NC} $svc (disabled)"
+        else
+            wanted_services="$wanted_services $svc"
+        fi
+    done
+    RUNNING_SERVICES="${wanted_services# }"
     echo -e "  ${GREEN}✓${NC} Loadout status (/status)"
     HEALTHY=$(( HEALTHY + 1 ))
     if [ -n "$LOADOUT_LAST_ERROR" ]; then
@@ -405,8 +486,8 @@ if container_running dify-db; then
 else
     echo -e "  ${YELLOW}◇${NC} Dify PostgreSQL (not running)"
 fi
-check_command "MCP Filesystem Server" "container_running mcp-filesystem"
-check_command "MCP Fetch Server" "container_running mcp-fetch"
+check_wanted "MCP Filesystem Server" mcp-filesystem
+check_wanted "MCP Fetch Server" mcp-fetch
 
 # 9. Voice services
 echo ""
@@ -498,6 +579,10 @@ fi
 
 if [ $WARNINGS -gt 0 ]; then
     echo -e "  ${YELLOW}⚠ $WARNINGS warning(s)${NC}"
+fi
+# repeated here: `systemctl status` shows only the end of the timer's output
+if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
+    echo -e "  ${YELLOW}⚠${NC} A write of docker/.env did not finish: stacks are not started (see Configuration above)"
 fi
 
 echo ""

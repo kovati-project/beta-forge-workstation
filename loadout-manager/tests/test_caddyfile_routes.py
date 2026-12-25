@@ -120,9 +120,11 @@ def test_n8n_path_and_caddy_strips():
     assert env["N8N_PATH"] == "/n8n/"
     assert env["N8N_EDITOR_BASE_URL"] == "https://ai.local/n8n/"
     assert "uri strip_prefix /n8n" in _route("/n8n")
-    # webhooks are called by outside systems, which cannot pass Authentik: they stay on the
-    # direct port instead of moving behind forward auth
-    assert not env["WEBHOOK_URL"].startswith("https://ai.local")
+    # #474: the port is loopback only, so the advertised webhook URL is the Caddy one. It is
+    # behind forward auth like the rest of /n8n/: nothing opens a webhook path without it
+    assert env["WEBHOOK_URL"] == "https://ai.local/n8n/"
+    assert "import authentik_forward_auth" in _route("/n8n")
+    assert not re.search(r"(?m)^\s*(handle|handle_path|@\w+ path)\s+/(n8n/)?(webhook|form)", CADDYFILE)
 
 
 def test_jupyter_base_url_and_caddy_keeps_the_prefix():
@@ -288,8 +290,14 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert "import authentik_forward_auth" in _block(DIFY, "\thandle")
     assert not re.search(r"^\timport authentik_forward_auth", DIFY, re.M)
     assert DIFY.index("handle @dify_service_api") < DIFY.index("handle @dify_api")
-    # service API bypass, /triggers+/mcp bypass, gated api; /e/ goes to the plugin daemon; web app last
-    assert DIFY.count("reverse_proxy dify-api:5001") == 3 and "dify-web:3000" in DIFY
+    # service API bypass, /triggers+/mcp bypass, signed /files bypass (#404), gated api; /e/ goes
+    # to the plugin daemon; web app last
+    assert DIFY.count("reverse_proxy dify-api:5001") == 4 and "dify-web:3000" in DIFY
+    assert DIFY.index("handle @dify_files") < DIFY.index("handle @dify_api")
+    files = _block(DIFY, "\thandle @dify_files")
+    assert "authentik_forward_auth" not in files and "reverse_proxy dify-api:5001" in files
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+        assert f"request_header -{h}" in files
     assert "reverse_proxy dify-plugin-daemon:5002" in DIFY
 
 
@@ -464,8 +472,8 @@ SITE_ADDRESSES = set(re.findall(r"^([a-z0-9.]+\.local)(?:, [a-z.]+)? \{", CADDYF
 
 
 def test_registry_was_parsed():
-    assert REGISTRY_URLS["whisper-stt"] == "http://{host}:9099"
-    assert {"grafana", "n8n", "dify", "open-webui", "authentik"} <= set(REGISTRY_URLS)
+    assert REGISTRY_URLS["axolotl"] == "http://{host}:6006"
+    assert {"grafana", "n8n", "dify-web", "open-webui", "authentik"} <= set(REGISTRY_URLS)
     assert {"ai.local", "webui.ai.local", "dify.ai.local", "auth.ai.local"} <= SITE_ADDRESSES
 
 
@@ -487,7 +495,7 @@ def test_dashboard_links_to_caddy_apps_use_a_host_and_path_caddy_serves():
 
 @pytest.mark.parametrize("name", [
     "grafana", "prometheus", "n8n", "jupyterlab", "minio", "minio-console", "label-studio",
-    "open-webui", "dify", "openhands", "langfuse", "authentik",
+    "open-webui", "dify-web", "openhands", "langfuse", "authentik",
     "comfyui", "invokeai", "kohya", "unsloth",
 ])
 def test_dashboard_links_for_apps_behind_caddy_are_not_direct_ports(name):

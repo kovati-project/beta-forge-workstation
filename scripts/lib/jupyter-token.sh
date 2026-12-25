@@ -12,11 +12,18 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/jupyter-token.sh"
 #        ensure_jupyter_token || ...          # needs REPO_ROOT
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
 ensure_jupyter_token() {
-    local root="${REPO_ROOT:?ensure_jupyter_token needs REPO_ROOT}"
-    if bash "$root/scripts/init-secrets.sh" --ensure-jupyter-token; then
-        return 0
+    local root="${REPO_ROOT:?ensure_jupyter_token needs REPO_ROOT}" rc=0
+    bash "$root/scripts/init-secrets.sh" --ensure-jupyter-token || rc=$?
+    (( rc )) || return 0
+    if (( rc == 4 )); then
+        env_file_unclosed_hint "$root/docker/.env" JUPYTER_TOKEN
+        return 4
     fi
+    # an unfinished write of docker/.env: init-secrets.sh has said what to do
+    env_file_complete "$root/docker/.env" 2>/dev/null || return 1
     {
         echo "ERROR: JUPYTER_TOKEN is missing from $root/docker/.env and could not be added."
         echo "  JupyterLab refuses to start without it (compose.training.yml has no default)."
@@ -25,4 +32,18 @@ ensure_jupyter_token() {
         echo "    bash scripts/init-secrets.sh --ensure-jupyter-token"
     } >&2
     return 1
+}
+
+# jupyter_token_usable: would the jupyterlab service accept the token compose hands it?
+# It refuses an empty one and the old default "changeme". An exported JUPYTER_TOKEN
+# wins over docker/.env, as it does in compose. Needs REPO_ROOT.
+jupyter_token_usable() {
+    local token
+    if [[ -n "${JUPYTER_TOKEN+set}" ]]; then
+        token=$JUPYTER_TOKEN
+    else
+        token=$(env_file_value "${REPO_ROOT:?}/docker/.env" JUPYTER_TOKEN)
+        token=${token// /}
+    fi
+    [[ -n "$token" && "$token" != changeme ]]
 }

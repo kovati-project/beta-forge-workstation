@@ -11,11 +11,16 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 
 echo "=== Phase 11: Code Generation ==="
 echo ""
+
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
@@ -58,42 +63,50 @@ sudo chmod 755 /data/openhands /data/code-cache
 echo "✓ Directories created"
 echo ""
 
-# Start OpenHands service
-echo "Starting OpenHands..."
-remove_orphan openhands ai-codegen
-docker compose -f docker/compose.codegen.yml up -d openhands
-echo "✓ OpenHands container started"
-echo ""
-
-# Wait for OpenHands to be ready
-echo "Waiting for OpenHands to initialize..."
-for i in {1..30}; do
-    if curl -sf http://localhost:3003 > /dev/null 2>&1; then
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        echo "WARNING: OpenHands still initializing (might take a moment)"
-    fi
-    sleep 1
-done
-
-# Verify OpenHands is responding
-echo ""
-echo "Verifying services..."
-if curl -sf http://localhost:3003 > /dev/null 2>&1; then
-    echo "✓ OpenHands responding on :3003"
+# Opted out (DISABLED_SERVICES): not created, not started, not waited for, as in
+# start-all.sh. A container that already exists is left alone.
+if service_disabled openhands; then
+    echo "-  openhands is in DISABLED_SERVICES; not starting it"
 else
-    echo "⊘ OpenHands initializing (might need more time)"
-fi
+    # Start OpenHands service
+    echo "Starting OpenHands..."
+    remove_orphan openhands ai-codegen
+    docker compose -f docker/compose.codegen.yml up -d openhands
+    echo "✓ OpenHands container started"
+    echo ""
 
-# OpenHands keeps its own saved settings in /data/openhands/state, and those
-# win over the LLM_* env vars after the first start. Sync model and base URL
-# from compose.codegen.yml into them. Posting without llm_api_key keeps the
-# stored key.
-WANT_MODEL=$(grep -oP 'LLM_MODEL=\K\S+' docker/compose.codegen.yml)
-WANT_URL=$(grep -oP 'LLM_BASE_URL=\K\S+' docker/compose.codegen.yml)
-if SETTINGS=$(curl -sf http://localhost:3003/api/settings); then
-    BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
+    # Wait for OpenHands to be ready
+    echo "Waiting for OpenHands to initialize..."
+    for i in {1..30}; do
+        if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+            break
+        fi
+        if [ $i -eq 30 ]; then
+            echo "WARNING: OpenHands still initializing (might take a moment)"
+        fi
+        sleep 1
+    done
+
+    # Verify OpenHands is responding
+    echo ""
+    echo "Verifying services..."
+    if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+        echo "✓ OpenHands responding on :3003"
+    else
+        echo "⊘ OpenHands initializing (might need more time)"
+    fi
+
+    # OpenHands keeps its own saved settings in /data/openhands/state, and those
+    # win over the LLM_* env vars after the first start. Sync model and base URL
+    # into them, as the running container has them: compose.codegen.yml's defaults,
+    # or OPENHANDS_LLM_MODEL / OPENHANDS_LLM_BASE_URL from docker/.env (#383).
+    # Posting without llm_api_key keeps the stored key.
+    WANT_MODEL=$(docker exec openhands printenv LLM_MODEL || true)
+    WANT_URL=$(docker exec openhands printenv LLM_BASE_URL || true)
+    if [ -z "$WANT_MODEL" ] || [ -z "$WANT_URL" ]; then
+        echo "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
+    elif SETTINGS=$(curl -sf http://localhost:3003/api/settings); then
+        BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
 import json, os, sys
 s = json.load(sys.stdin)
 want = {"llm_model": os.environ["WANT_MODEL"], "llm_base_url": os.environ["WANT_URL"]}
@@ -103,12 +116,13 @@ s.update(want)
 drop = {"llm_api_key_set", "search_api_key_set", "provider_tokens_set", "secrets_store", "email", "email_verified"}
 print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}))
 ' <<< "$SETTINGS")
-    if [ -n "$BODY" ]; then
-        curl -sf -X POST http://localhost:3003/api/settings -H 'Content-Type: application/json' -d "$BODY" > /dev/null \
-            && echo "✓ OpenHands saved settings now use $WANT_MODEL via $WANT_URL" \
-            || echo "WARNING: could not update OpenHands settings to $WANT_MODEL via $WANT_URL"
-    else
-        echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
+        if [ -n "$BODY" ]; then
+            curl -sf -X POST http://localhost:3003/api/settings -H 'Content-Type: application/json' -d "$BODY" > /dev/null \
+                && echo "✓ OpenHands saved settings now use $WANT_MODEL via $WANT_URL" \
+                || echo "WARNING: could not update OpenHands settings to $WANT_MODEL via $WANT_URL"
+        else
+            echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
+        fi
     fi
 fi
 
@@ -122,14 +136,12 @@ fi
 echo ""
 echo "OpenHands overseer:"
 OVERSEER_TIMEOUT=${PHASE11_OVERSEER_TIMEOUT:-180}
-# env_value KEY: KEY's value in docker/.env (last definition wins, quotes and CR dropped)
-env_value() {
-    local line
-    line=$(grep -E "^$1=" docker/.env 2>/dev/null | tail -n1) || true
-    line=${line#*=}; line=${line%$'\r'}; line=${line#\"}; line=${line%\"}
-    printf '%s' "$line"
-}
-if [ ! -f docker/.env ]; then
+# env_value KEY: the value compose reads for KEY from docker/.env (lib/env-file.sh)
+env_value() { env_file_value "$REPO_ROOT/docker/.env" "$1" || true; }
+if service_disabled openhands; then
+    # its depends_on would start openhands
+    echo "⊘ Overseer skipped: openhands is in DISABLED_SERVICES, and the overseer needs it"
+elif [ ! -f docker/.env ]; then
     echo "⊘ Overseer skipped: docker/.env not found (run: bash scripts/init-secrets.sh)"
 elif [ ! -r docker/.env ]; then
     echo "⊘ Overseer skipped: docker/.env is not readable by $(id -un); run this phase as the user who owns it"
@@ -171,8 +183,8 @@ echo ""
 echo "Code generation stack ready:"
 echo ""
 echo "  OpenHands (autonomous agent):      https://openhands.ai.local (http://localhost:3003 on the host; loopback only)"
-echo "  vLLM Qwen3.8-27B (chat/agent/FIM): http://${WORKSTATION_HOST}:8002/v1"
-echo "  vLLM nomic-embed-text:             http://${WORKSTATION_HOST}:8003/v1"
+echo "  LLM API for LAN clients (#213):    https://ai.local/v1 with LLM_PROXY_LAN_API_KEY as Bearer key"
+echo "    (qwen3.8-27b, nomic-embed-text, kovati-chat; the vLLM ports :8002/:8003 are loopback only)"
 echo ""
 echo "Next steps:"
 echo ""
@@ -186,8 +198,8 @@ echo "   Copy configs/continue/config.yaml to:"
 echo "   ~/.continue/config.yaml"
 echo ""
 echo "3. Configure VS Code Copilot Chat (Manage Models -> Custom Endpoint):"
-echo "   URL http://${WORKSTATION_HOST}:8002/v1, model qwen3.8-27b, tool calling on,"
-echo "   any non-empty API key (vLLM does not check it)"
+echo "   URL https://ai.local/v1, model qwen3.8-27b, tool calling on,"
+echo "   API key = LLM_PROXY_LAN_API_KEY from docker/.env (docs/runbooks/stable-llm-endpoint.md)"
 echo ""
 echo "4. Test Continue.dev:"
 echo "   Ctrl+L (VS Code): Start a code chat session"

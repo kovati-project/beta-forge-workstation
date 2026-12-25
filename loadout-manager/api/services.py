@@ -18,13 +18,24 @@ logger = logging.getLogger(__name__)
 try:
     from config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                         COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
-                        BATCH_SERVICES, SECRETS_REQUIRED)
+                        BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
+                        SYSTEM_SERVICES)
 except ImportError:
     from ..config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
-                          BATCH_SERVICES, SECRETS_REQUIRED)
+                          BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
+                          SYSTEM_SERVICES)
 
+from .envfile import read_env  # noqa: E402
+from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
+from . import db_gate  # noqa: E402
+from . import progress  # noqa: E402
+from . import service_locks  # noqa: E402
+from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
+from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
+from . import receiver_mask  # noqa: E402
+from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
 
 router = APIRouter()
 
@@ -65,15 +76,8 @@ def _missing_secrets(service_name: str) -> list:
     required = SECRETS_REQUIRED.get(service_name, [])
     if not required:
         return []
-    if not _ENV_FILE.exists():
-        return required
-    env_vars: dict = {}
     try:
-        for line in _ENV_FILE.read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, _, v = line.partition("=")
-                env_vars[k.strip()] = v.strip()
+        env_vars = read_env(_ENV_FILE)      # {} when there is no file
     except Exception:
         return required
     return [k for k in required if not env_vars.get(k)]
@@ -117,20 +121,20 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
-        env=_active_profile_env() if subcommand == "up" else None,
+        env=secrets_api.compose_env(_active_profile_env() if subcommand == "up" else None),
+        start_new_session=True,
     )
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)
+    except asyncio.CancelledError:
+        await secrets_api.stop_process(proc)    # before the claim on it is released
+        raise
     except asyncio.TimeoutError:
-        proc.kill()
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except asyncio.TimeoutError:
-            pass
+        await secrets_api.stop_process(proc)
         logger.error("compose %s %s timed out after %ss", subcommand, compose_file, COMPOSE_TIMEOUT_S)
         return 124, f"timed out after {COMPOSE_TIMEOUT_S}s"
     output = stdout.decode(errors="replace") if stdout else ""
-    for line in output.splitlines():
+    for line in secrets_api.redact(output).splitlines():
         logger.info("compose[%s]: %s", subcommand, line)
     if proc.returncode != 0:
         logger.error("compose %s %s exited %d", subcommand, compose_file, proc.returncode)
@@ -243,7 +247,7 @@ def _gpu_gate(name: str, action: str):
                     + f". {hint}."))
     label = f"{action} {name}"
     if not lm._claim_maintenance(label):
-        raise HTTPException(status_code=409, detail="Profile switch in progress")
+        raise busy("Profile switch in progress")
     return lm, label
 
 
@@ -318,8 +322,19 @@ _PROBE_GRACE_SECONDS = 30
 async def _functional_status(name: str, status: str, uptime: int):
     """(status, detail): "running" becomes "degraded" when the service's
     functional probe fails. Stopped and other states pass through untouched."""
-    if name != "whisper-stt" or status != "running":
+    if status != "running":
         return status, None
+    if name != "whisper-stt":
+        # vLLM and Piper (#467): the verdict of api/service_probe.py's background
+        # watch, read from its cache; this never waits on a probe.
+        try:
+            from . import service_probe
+        except ImportError:
+            import api.service_probe as service_probe
+        if not service_probe.probed(name):
+            return status, None
+        detail = service_probe.verdict(name)
+        return ("degraded", detail) if detail else (status, None)
     try:
         from . import voice
     except ImportError:
@@ -339,20 +354,38 @@ async def _functional_status(name: str, status: str, uptime: int):
     return status, None
 
 
+def _opted_out() -> frozenset:
+    """DISABLED_SERVICES for the listings. An unreadable docker/.env shows nothing
+    as opted out here; a start still refuses (optional_services)."""
+    try:
+        return optional_services.disabled_services(_ENV_FILE)
+    except OSError as e:
+        logger.warning("Cannot read DISABLED_SERVICES: %s", e)
+        return frozenset()
+
+
 @router.get("/services")
 async def list_services() -> Dict:
-    """List all managed services with their status."""
+    """List all managed services with their status.
+
+    503 ``{"detail": {"message": ...}}`` when there is no Docker client (until
+    #289 this answered 200 ``{}``, which read as "no services")."""
     result = {}
-    
+
     if not docker_client:
-        return result
-    
+        raise unavailable(DOCKER_UNAVAILABLE)
+
     # One inspect per container: off the event loop (#274).
-    containers = await asyncio.to_thread(docker_client.containers.list, all=True)
+    try:
+        containers = await asyncio.to_thread(docker_client.containers.list, all=True)
+    except (docker.errors.DockerException, OSError) as e:   # requests errors are OSErrors
+        logger.warning("Service list: Docker unavailable: %s", e)
+        raise unavailable(DOCKER_UNAVAILABLE)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 
     by_name = {_container_name(c): c for c in containers}
+    opted_out = _opted_out()
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
@@ -370,6 +403,8 @@ async def list_services() -> Dict:
             "uptime_seconds": uptime,
             "compose_file": COMPOSE_FILES.get(svc_name),
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
+            "log_only_reason": LOG_ONLY_SERVICES.get(svc_name),
+            "disabled_reason": optional_services.opt_out_reason(_compose_service(svc_name), opted_out),
         }
     
     return result
@@ -399,6 +434,8 @@ async def get_service(name: str) -> Dict:
         "uptime_seconds": uptime,
         "compose_file": COMPOSE_FILES.get(name),
         "gpus": GPU_ASSIGNMENT.get(name, []),
+        "log_only_reason": LOG_ONLY_SERVICES.get(name),
+        "disabled_reason": optional_services.opt_out_reason(_compose_service(name), _opted_out()),
     }
 
 
@@ -410,23 +447,44 @@ def _sdk_find(docker_name: str):
     return _find_exact(_list_named(docker_name), docker_name)
 
 
+def _refuse_log_only(name: str) -> None:
+    """409 for a service that is listed for its status and logs only."""
+    reason = LOG_ONLY_SERVICES.get(name)
+    if reason:
+        raise HTTPException(status_code=409,
+                            detail=f"{name} cannot be started or stopped here: {reason}.")
+
+
 @router.post("/services/{name}/start")
-async def start_service(name: str) -> Dict:
+async def start_service(name: str, request: Request = None) -> Dict:
     """Start a service via Docker SDK (fast, no path-resolution issues).
     Falls back to docker compose only when the container doesn't exist yet.
-    GPU services are refused unless they belong to the active profile."""
+    GPU services are refused unless they belong to the active profile;
+    log-only services (config.LOG_ONLY_SERVICES) and those the host opted out
+    of (DISABLED_SERVICES) always. One that is not running is also refused (409)
+    while a database or Redis it depends on is not running and healthy, and any
+    start while another action on the service runs (api/service_locks.py).
+
+    With ``Accept: text/event-stream``, a wait for a database is streamed as
+    progress lines, then the outcome (api/progress.py)."""
+    return await progress.respond(request, lambda report: _gated_start(name, report))
+
+
+async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
+    """Body of POST /services/{name}/start: the refusals, then _start under the
+    GPU gate and the service's claim."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
+    _refuse_log_only(name)
+    optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "starting")
-    try:
-        return await _start(name)
-    finally:
-        _release_gate(gate)
+    return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name, report),
+                                   name=name, done=lambda: _release_gate(gate))
 
 
-async def _start(name: str) -> Dict:
+async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
     # Pre-flight: secrets gate
     missing = _missing_secrets(name)
     if missing:
@@ -451,6 +509,29 @@ async def _start(name: str) -> Dict:
 
     docker_name = SERVICE_MAP[name]
     container = await asyncio.to_thread(_sdk_find, docker_name)
+    compose_file = COMPOSE_FILES.get(name)
+    svc = _compose_service(name)
+
+    # A stopped container as much as a missing one: without its database it only
+    # crash-loops. Neither `docker start` nor `up --no-deps` looks. A running one
+    # is not changed by a start, so it is not waited for.
+    if compose_file and (container is None or container.status != "running"):
+        held = await progress.wait_for_databases(
+            _COMPOSE_DIR, compose_file, svc, report,
+            f"What {name} depends on is healthy; starting it…")
+        if held:
+            if held.first:
+                # An existing container keeps the password it was created with, so it
+                # is recreated; one that was never created can only be started.
+                hint = db_gate.how_to_recreate(
+                    _COMPOSE_DIR, compose_file, svc, held.first,
+                    then=None if container else f"start {name}")
+                todo = f"Once that is fixed, {hint}"
+            else:
+                todo = ("Start that first; bash scripts/start-all.sh starts "
+                        "the databases before their clients.")
+            raise HTTPException(status_code=409,
+                                detail=f"Cannot start {name}, {held.why}. {todo}")
 
     if container:
         try:
@@ -461,24 +542,23 @@ async def _start(name: str) -> Dict:
                 await asyncio.to_thread(container.reload)
                 if container.status == "exited":
                     logs = await asyncio.to_thread(
-                        lambda: container.logs(tail=30).decode("utf-8", errors="ignore")
+                        lambda: secrets_api.redact_log(
+                            container.logs(tail=30).decode("utf-8", errors="ignore"))
                     )
                     raise HTTPException(status_code=500, detail=logs.strip() or "Container exited immediately")
             return {"status": "starting", "service": name}
         except HTTPException:
             raise
         except docker.errors.APIError as e:
-            logger.error("Starting %s failed: %s", name, e.explanation or e)
+            logger.error("Starting %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
             raise HTTPException(status_code=500, detail=f"Docker could not start {name}; see the loadout-manager log")
         except Exception:
             logger.exception("Starting %s failed", name)
             raise HTTPException(status_code=500, detail=f"Could not start {name}; see the loadout-manager log")
 
     # Container has never been created — fall back to compose to create + start it.
-    compose_file = COMPOSE_FILES.get(name)
     if not compose_file:
         raise HTTPException(status_code=400, detail=f"No compose file for {name}")
-    svc = _compose_service(name)
     profile = SERVICE_PROFILES.get(name)
     # --no-deps, except for a service that waits for a one-shot init container (#68)
     deps = deps_flag(_COMPOSE_DIR, compose_file, svc)
@@ -498,7 +578,7 @@ async def _start(name: str) -> Dict:
             pass
 
     if rc != 0:
-        logger.error("docker compose up %s failed (exit %s): %s", svc, rc, output.strip())
+        logger.error("docker compose up %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(output))
         raise HTTPException(status_code=500, detail=f"docker compose up failed for {name} (exit {rc}); "
                                                     "see the loadout-manager log")
     return {"status": "starting", "service": name}
@@ -507,16 +587,23 @@ async def _start(name: str) -> Dict:
 @router.post("/services/{name}/stop")
 async def stop_service(name: str) -> Dict:
     """Stop a service via Docker SDK. GPU services are refused unless they
-    belong to the active profile."""
+    belong to the active profile; log-only services and system services
+    (config.SYSTEM_SERVICES) always. 409 too while another action on the service
+    runs (api/service_locks.py)."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
+    _refuse_log_only(name)
+    if name in SYSTEM_SERVICES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{name} is a system service the platform depends on, so it is not stopped "
+                   f"from here. Restart it on the Operations page, or stop it on the host with "
+                   f"docker compose.")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "stopping")
-    try:
-        return await _stop(name)
-    finally:
-        _release_gate(gate)
+    return await service_locks.run("a stop", SERVICE_MAP[name], lambda: _stop(name),
+                                   name=name, done=lambda: _release_gate(gate))
 
 
 async def _stop(name: str) -> Dict:
@@ -529,7 +616,7 @@ async def _stop(name: str) -> Dict:
         await asyncio.to_thread(container.stop, timeout=10)
         return {"status": "stopping", "service": name}
     except docker.errors.APIError as e:
-        logger.error("Stopping %s failed: %s", name, e.explanation or e)
+        logger.error("Stopping %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
         raise HTTPException(status_code=500, detail=f"Docker could not stop {name}; see the loadout-manager log")
     except Exception:
         logger.exception("Stopping %s failed", name)
@@ -543,20 +630,50 @@ async def _stop(name: str) -> Dict:
 MAX_LOG_LINES = 20000
 
 
+def _redact_logs_of(name: str, text: str) -> str:
+    """A service's container log as a response may hold it (secrets blanked).
+    Blocking."""
+    return receiver_mask.log_redactor(SERVICE_MAP.get(name),
+                                      operations_api.ALERTMANAGER_CONFIG)(text)
+
+
+def _log_lines(text: str) -> list:
+    """Docker's timestamped log text as the lines GET /logs and the stream both send.
+
+    Only a newline ends a line: Docker stamps those, and the UI takes a line
+    without a timestamp for the end of the replayed overlap. A bare carriage
+    return (tqdm progress) therefore does what it does in a terminal: the line
+    shows its timestamp and the last non-empty text written after one.
+    """
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    out = []
+    for line in lines:
+        stamp = secrets_api.LOG_STAMP.match(line)
+        head = stamp.end() if stamp else 0
+        written = [part for part in line[head:].split("\r") if part]
+        out.append(line[:head] + (written[-1] if written else ""))
+    return out
+
+
 @router.get("/services/{name}/logs")
 async def get_logs(name: str, n: int = 200, download: bool = False):
     """Get last N log lines for a service (1..MAX_LOG_LINES, else 400).
 
-    ``download=1`` returns the same lines as a text/plain attachment.
+    Secret values in them are blanked (_redact_logs_of), as in the stream.
+    ``download=1`` returns the whole text as a text/plain attachment, carriage
+    returns included.
     """
     if n < 1 or n > MAX_LOG_LINES:
         raise HTTPException(status_code=400, detail=f"n must be between 1 and {MAX_LOG_LINES}")
     container = await asyncio.to_thread(_get_container, name)
 
     try:
-        # Blocking Docker SDK call: keep it off the event loop.
-        raw = await asyncio.to_thread(lambda: container.logs(tail=n, timestamps=True))
-        logs = raw.decode('utf-8', errors='ignore')
+        # Blocking Docker SDK call, and redacting up to MAX_LOG_LINES lines:
+        # keep both off the event loop.
+        logs = await asyncio.to_thread(lambda: _redact_logs_of(
+            name, container.logs(tail=n, timestamps=True).decode('utf-8', errors='ignore')))
     except Exception:
         logger.exception("Reading logs of %s failed", name)
         raise HTTPException(status_code=500, detail=f"Could not read the logs of {name}; see the loadout-manager log")
@@ -564,7 +681,7 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
         from fastapi.responses import PlainTextResponse
         return PlainTextResponse(
             logs, headers={"Content-Disposition": f'attachment; filename="{name}.log"'})
-    return {"logs": logs.splitlines()}
+    return {"logs": _log_lines(logs)}
 
 
 # Each open log stream parks one worker thread in a blocking Docker read for as
@@ -638,6 +755,17 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         stream = None
         pending = None
         job = None            # the concurrent future of the thread call in flight
+
+        def next_line(it):
+            """The next chunk's lines, redacted and split as for GET /logs (the UI
+            compares the two); blocking, so it runs in the pool."""
+            chunk = next(it, _end)
+            if chunk is _end:
+                return _end
+            # no strip(): "<timestamp> " (an empty line) must keep its space, or
+            # the timestamp is not recognised and can be redacted (#480)
+            return _log_lines(_redact_logs_of(name, chunk.decode('utf-8', errors='ignore')))
+
         try:
             job = _log_stream_pool.submit(
                 lambda: container.logs(stream=True, follow=True, timestamps=True, **log_opts))
@@ -645,7 +773,7 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
             job = None
             it = iter(stream)
             while True:
-                job = _log_stream_pool.submit(next, it, _end)
+                job = _log_stream_pool.submit(next_line, it)
                 pending = asyncio.wrap_future(job)
                 while True:
                     done, _ = await asyncio.wait({pending}, timeout=1.0)
@@ -653,15 +781,16 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                         break
                     if await request.is_disconnected():
                         return
-                line = pending.result()
+                lines = pending.result()
                 job = None
-                if line is _end:
+                if lines is _end:
                     return
-                decoded = line.decode('utf-8', errors='ignore').strip()
-                if decoded:
-                    yield f"data: {decoded}\n\n"
-        except Exception as e:
-            yield f"data: Error: {e}\n\n"
+                for line in lines:
+                    yield f"data: {line}\n\n"
+        except Exception:
+            # Docker's text names host paths (#364): log it, do not send it.
+            logger.exception("Streaming logs of %s failed", name)
+            yield f"data: Error: could not read the logs of {name}; see the loadout-manager log\n\n"
         finally:
             close = getattr(stream, "close", None)
             if close:

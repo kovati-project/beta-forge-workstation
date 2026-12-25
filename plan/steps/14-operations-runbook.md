@@ -237,18 +237,16 @@ docker image prune -f
 ### Updating NVIDIA Drivers
 
 ```bash
-# ALWAYS back up first
-~/ai-workstation/scripts/backup.sh
+# Print the package that would be installed, change nothing
+~/ai-workstation/scripts/update-system.sh driver latest --dry-run
 
-# Stop all GPU workloads
-curl -X POST http://localhost:8800/stop
-docker compose -f ~/ai-workstation/docker/compose.webui.yml down
+# Back up the configs first: `update-system.sh driver` backs up only the volumes
+~/ai-workstation/scripts/backup.sh configs
 
-# Update driver
-sudo apt update
-sudo apt install -y nvidia-driver-560  # or latest
-
-sudo reboot
+# Backs up the volumes, stops the GPU services, updates the driver and reboots.
+# Keeps the installed module flavour (open or proprietary), which a hand-typed
+# `apt install nvidia-driver-<n>` does not.
+~/ai-workstation/scripts/update-system.sh driver latest
 
 # After reboot: validate NVLink before starting services
 python3 /opt/scripts/validate-nvlink.py

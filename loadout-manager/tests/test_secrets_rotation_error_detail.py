@@ -37,7 +37,7 @@ def test_rotate_error_is_fixed_and_logged(failing_rotation, caplog):
     with caplog.at_level(logging.ERROR, logger="api.secrets"):
         r = api.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
     assert r.status_code == 502
-    assert r.json()["detail"] == api.secrets.ROTATION_FAILED
+    assert r.json()["detail"]["message"] == api.secrets.ROTATION_FAILED
     assert SECRET not in r.text and "kovati-internal" not in r.text
     assert SECRET in caplog.text and "MINIO_ROOT_PASSWORD" in caplog.text
 
@@ -63,7 +63,7 @@ def test_env_write_failure_does_not_return_the_path(seeded, monkeypatch, caplog)
     with caplog.at_level(logging.ERROR, logger="api.secrets"):
         r = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
     assert r.status_code == 502
-    assert r.json()["detail"] == seeded.secrets.ROTATION_ROLLED_BACK
+    assert r.json()["detail"]["message"] == seeded.secrets.ROTATION_ROLLED_BACK
     assert SECRET not in r.text and str(seeded.env_file) not in r.text
     assert str(seeded.env_file) in caplog.text
     assert seeded.env_file.read_text() == before

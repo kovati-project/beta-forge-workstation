@@ -19,7 +19,7 @@ try:
     from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
     from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
-from .envfile import read_env, set_env_values
+from .envfile import EnvFileError, read_env, set_env_values
 from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
@@ -229,6 +229,9 @@ async def generate_secrets() -> Dict:
             "kept": [k for k in GENERATED_SECRETS if k not in new],
             "file": str(ENV_FILE),
         }
+    except EnvFileError as e:              # names keys and lines only, never a value
+        logger.error("Secret generation refused: %s", e)
+        raise HTTPException(status_code=409, detail=str(e))
     except OSError as e:
         logger.exception("Secret generation failed")
         raise HTTPException(status_code=500, detail="Secret generation failed; see the loadout-manager log")
@@ -375,6 +378,9 @@ async def setup_network(request: Request) -> Dict:
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         set_env_values(ENV_FILE, updates)
+    except EnvFileError as e:              # names keys and lines only, never a value
+        logger.error("Network setup refused: %s", e)
+        raise HTTPException(status_code=409, detail=str(e))
     except OSError as e:
         logger.exception("Network setup failed")
         raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")
@@ -409,7 +415,8 @@ _provision_task: Optional["asyncio.Task"] = None
 async def _provision(job: Job) -> None:
     files = _stack_files()
     if not files:
-        job.finish("fail", f"✗ No compose files found in {secrets_api.COMPOSE_DIR}")
+        logger.error("No compose files found in %s", secrets_api.COMPOSE_DIR)
+        job.finish("fail", "✗ No compose files found; see the loadout-manager log")
         return
     failed = []
     for i, cf in enumerate(files):
@@ -417,7 +424,8 @@ async def _provision(job: Job) -> None:
         cmd = secrets_api._compose(cf) + ["--profile", "*", "pull", "--ignore-buildable"]
         try:
             proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                env=secrets_api.compose_env(), start_new_session=True)
             tail = ""
 
             async def drain():
@@ -430,15 +438,20 @@ async def _provision(job: Job) -> None:
             try:
                 rc = await asyncio.wait_for(drain(), PULL_TIMEOUT_S)
             except asyncio.TimeoutError:
-                proc.kill()
+                await secrets_api.stop_process(proc)    # the compose plugin too
                 rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
+            except asyncio.CancelledError:
+                await secrets_api.stop_process(proc)
+                raise
         except Exception as e:
-            rc, tail = -1, f"{type(e).__name__}: {e}"
+            logger.exception("Pulling %s failed", cf)
+            rc, tail = -1, f"{type(e).__name__}; see the loadout-manager log"
         if rc == 0:
             job.add(f"✓ {cf}")
         else:
             failed.append(cf)
-            job.add(f"✗ {cf}: {tail[:200] or f'exit {rc}'}")
+            # redacted before the cut: no half a secret (#480)
+            job.add(f"✗ {cf}: {secrets_api.redact(tail)[:200] or f'exit {rc}'}")
         job.add(f"Progress: {i + 1}/{len(files)}")
     if failed:
         job.finish("fail", f"✗ {len(failed)} of {len(files)} stacks failed to pull: "
@@ -485,7 +498,8 @@ async def _compose_output(cf: str, args: List[str]) -> tuple:
     "timed out after 30s") is returned (#289)."""
     proc = await asyncio.create_subprocess_exec(
         *(secrets_api._compose(cf) + args),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        env=secrets_api.compose_env())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), COMPOSE_CHECK_TIMEOUT_S)
     except asyncio.TimeoutError:
@@ -517,16 +531,17 @@ async def _check_stack(cf: str) -> List[tuple]:
     try:
         rc, out, err = await _compose_output(cf, ["config", "--services"])
         if rc != 0:
-            return [(cf, False, f"compose config failed: {err.strip()[:200]}")]
+            return [(cf, False, f"compose config failed: {secrets_api.redact(err.strip())[:200]}")]
         expected = [s for s in out.split() if s]
         if not expected:
             return [(cf, False, "no services found")]
         rc, out, err = await _compose_output(cf, ["ps", "-a", "--format", "json"])
         if rc != 0:
-            return [(cf, False, f"compose ps failed: {err.strip()[:200]}")]
+            return [(cf, False, f"compose ps failed: {secrets_api.redact(err.strip())[:200]}")]
         running = _parse_ps(out)
     except Exception as e:
-        return [(cf, False, f"{type(e).__name__}: {e}")]
+        logger.exception("Checking %s failed", cf)
+        return [(cf, False, f"could not be checked ({type(e).__name__}); see the loadout-manager log")]
     results = []
     for svc in expected:
         row = running.get(svc)
