@@ -247,16 +247,20 @@ The Prometheus TSDB is not archived by default — it is the bulk of every night
 of a live TSDB is not crash-consistent; `BACKUP_PROMETHEUS=1` archives it anyway. Optional
 sources that are not present (Dify when it is not deployed, Grafana data, the service directories
 under `/data`) are listed as `SKIPPED` in the run's `MANIFEST.txt`; a skip never fails the run.
-The four core Docker volumes (`open-webui-data`, `label-studio-data`,
-`postgres-data`, `qdrant-data`) are different: if one does not exist (renamed, removed) while its
-service is deployed (a container named `open-webui`, `label-studio`, `postgres` or `qdrant` exists,
-in any state) the run is marked FAILED, retention is skipped and the log names the volume. If no such
+The core Docker volumes (`open-webui-data`, `label-studio-data`,
+`postgres-data`, `qdrant-data`, `invokeai-db`) are different: if one does not exist (renamed, removed)
+while its service is deployed (a container named `open-webui`, `label-studio`, `postgres`, `qdrant`
+or `invokeai` exists, in any state) the run is marked FAILED, retention is skipped and the log names the volume. If no such
 container was ever created on the host, the source is `SKIPPED` ("service not deployed") instead. A volume whose name matches several
 leftover volumes with none mounted by a container (typical after `docker compose down` with a
-duplicate from an older project name) is a **failure** for everything except regenerable
-Prometheus and Grafana data: the live volume cannot be identified, so the run is marked FAILED,
+duplicate from an older project name) is a **failure** for `open-webui-data`, `postgres-data` and
+`qdrant-data`: the live volume cannot be identified, so the run is marked FAILED,
 retention is skipped and the log names the volume. Start the stack or remove the stale volume
-and re-run. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
+and re-run. The other sources differ: several unmounted `label-studio-data` copies are all archived
+(as `label-studio.<volume>.tar.gz`; still a failure if a `label-studio` container exists and mounts
+none of them); several `invokeai-db` copies are all archived whether mounted or not
+(`invokeai-db.<volume>.tar.gz`); the optional ones (Dify, Prometheus, Grafana, `alertmanager-data`,
+`comfyui-custom-nodes`) are `SKIPPED`. `MANIFEST.txt` says which volume each copy holds. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
 the `models` bucket (weights are not part of `all`). Dify's database gets a logical dump
 (`dify-db-dump.sql.gz`) next to its volume copy, like the other Postgres instances.
 
@@ -308,7 +312,9 @@ manager, and the URLs the deploy/validate scripts print) comes from one value,
 `WORKSTATION_HOST` in `docker/.env`. It can be an IP or a hostname such as
 `kovati.lan`; when unset it falls back to `10.10.10.2`. Service-to-service
 traffic (Open WebUI, Caddy, Prometheus, n8n/Dify to vLLM) uses container names
-on the Docker networks and does not depend on it.
+on the Docker networks and does not depend on it. n8n, Dify and OpenHands reach the
+active loadout's model at `http://loadout-manager:8801/v1`, model `kovati-chat`, which
+follows a loadout switch ([docs/runbooks/stable-llm-endpoint.md](docs/runbooks/stable-llm-endpoint.md)).
 
 To move the workstation to a new address:
 

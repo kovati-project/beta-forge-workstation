@@ -86,7 +86,7 @@ describe('Settings panels: Refresh and stale answers', () => {
   const cases = [
     ['secrets', '/api/secrets', () => ({ secrets: [{ ...d.secrets().secrets[0], key: 'NEW_SECRET_KEY' }] }), 'NEW_SECRET_KEY'],
     ['network status', '/api/network', () => ({ ...d.network(), caddy_running: true, caddy_status: 'restarting-now' }), 'restarting-now'],
-    ['auth status and users', '/api/auth/users', () => ({ ...d.authUsers(), users: [{ ...d.authUsers().users[0], username: 'newcomer' }] }), 'newcomer'],
+    ['auth status', '/api/auth/status', () => ({ ...d.authStatus(), port: 9123 }), '9123'],
     ['configuration', '/api/config', () => ({ config: [{ ...d.config().config[1], key: 'NEW_CONFIG_KEY' }] }), 'NEW_CONFIG_KEY'],
     ['image list', '/api/stack/images', () => ({ images: [{ ...d.stackImages().images[0], service: 'new-service-x' }] }), 'new-service-x'],
   ];
@@ -94,7 +94,7 @@ describe('Settings panels: Refresh and stale answers', () => {
   it.each(cases)('Refresh %s asks %s again and shows the answer', async (what, path, next, marker) => {
     let answer = null;
     const original = {
-      '/api/secrets': d.secrets, '/api/network': d.network, '/api/auth/users': d.authUsers,
+      '/api/secrets': d.secrets, '/api/network': d.network, '/api/auth/status': d.authStatus,
       '/api/config': d.config, '/api/stack/images': d.stackImages,
     }[path];
     const { container, api } = await renderPage('/settings', {
