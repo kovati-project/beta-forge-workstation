@@ -756,12 +756,21 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         job = None            # the concurrent future of the thread call in flight
 
         held = bytearray()    # the unfinished line
+        failed = []           # the read error to raise once ``held`` is sent
 
         def next_line(it):
             """The next whole lines, redacted and split as for GET /logs (the UI
             compares the two); blocking, so it runs in the pool."""
+            if failed:
+                raise failed[0]
             while True:
-                chunk = next(it, _end)
+                try:
+                    chunk = next(it, _end)
+                except Exception as e:
+                    if not held:
+                        raise
+                    failed.append(e)        # first what is held, then the error
+                    chunk = _end
                 if chunk is _end:
                     if not held:
                         return _end

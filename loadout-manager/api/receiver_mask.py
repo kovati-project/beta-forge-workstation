@@ -175,6 +175,13 @@ def _looks_secret(word: str) -> bool:
     return len(word) >= _TOKEN_CHARS or any(c.isdigit() for c in word)
 
 
+def _is_integration_key(path: tuple) -> bool:
+    """Is ``path`` one of _KEY_FIELDS as a field of an integration? Not where
+    the user chose the name: a header, an OAuth2 parameter, a PagerDuty detail."""
+    return (len(path) >= 3 and path[-1] in _KEY_FIELDS and isinstance(path[-2], int)
+            and str(path[-3]).endswith("_configs"))
+
+
 def _plain_words(url: str) -> set:
     """The user name, query values and fragment of ``url`` that do not look
     secret, and so are not searched for on their own: blanking "high", "true" or
@@ -213,15 +220,19 @@ def _secrets_in(config: Any):
     The same test, a digit or 16 characters, applies to a user name, a query
     value and a fragment (_plain_words) and to the integration keys of
     _KEY_FIELDS ("routing_key: critical" is not blanked). Every other secret
-    field is blanked whatever it looks like."""
+    field is blanked whatever it looks like.
+
+    Under a map of _SECRET_MAP_KEYS neither exception holds: each value is
+    blanked, and so is everything in one that is a URL."""
     whole: Dict[str, str] = {}
     parts: set = set()
     for path, kind, value in receiver_values(config):
         if RECEIVER_SECRET_MASK[0] in value:
             continue
+        keys = [str(s).lower() for s in path if isinstance(s, str)]
+        mapped = not _SECRET_MAP_KEYS.isdisjoint(keys)
         if kind != "url":
-            name = next((str(s).lower() for s in reversed(path) if isinstance(s, str)), "")
-            if name in _KEY_FIELDS and not _looks_secret(value.strip()):
+            if _is_integration_key(path) and not _looks_secret(value.strip()):
                 continue
             texts = [value, *value.splitlines()]
             credential = _CREDENTIAL.fullmatch(value.strip())
@@ -229,11 +240,14 @@ def _secrets_in(config: Any):
                 texts.append(credential[1])
             for text in texts:
                 whole.update((form, "***") for form in echo_forms(text.strip()))
-            continue
-        shown = mask_url(value)
-        if shown != value:
-            whole.update((form, shown) for form in echo_forms(value))
-        plain = _plain_words(value)
+            # a URL in a map (redirect_url) may be quoted in part
+            if not (mapped and ("://" in value or secret_kind(keys[-1]) == "url")):
+                continue
+        else:
+            shown = mask_url(value)
+            if shown != value:
+                whole.update((form, shown) for form in echo_forms(value))
+        plain = set() if mapped else _plain_words(value)
         found = [s for s in url_secrets(value) if s not in plain]
         try:
             path = urlsplit(value).path

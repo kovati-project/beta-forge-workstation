@@ -317,3 +317,71 @@ def test_a_config_changed_during_a_stream_is_picked_up(stream):
         yield b"9f3a\n"
 
     assert stream(chunks) == ["first added-9f3a", "then ***"]
+
+
+# ── Under a map, the user chooses the names ──────────────────────────────────
+# The scrubber before #540 went by the name of a map's key: it blanked a value
+# under a name like a secret's, and took apart one under a name like a URL's.
+# Whatever it blanked there is still blanked: these cover every such case.
+MAP_NAMES = ["api_key", "routing_key", "service_key", "user_key", "password", "token",
+             "client_secret", "credentials", "X-Api-Key", "audience", "url", "redirect_url",
+             "token_url", "x_file"]
+MAP_VALUES = ["hunterzz", "critical", "Zq9xKw2m", "12345678", "longlettersonlytoken"]
+
+
+def _in_maps(name, value):
+    """The configs that hold ``value`` under ``name`` in each map."""
+    for http in ({"proxy_connect_header": {name: [value]}},
+                 {"oauth2": {"endpoint_params": {name: value}}},
+                 {"oauth2": {"proxy_connect_header": {name: [value]}}}):
+        yield {"receivers": [{"name": "r", "webhook_configs": [{"http_config": http}]}]}
+
+
+@pytest.mark.parametrize("name", MAP_NAMES)
+def test_every_value_in_a_map_is_blanked(api, name):
+    from api import receiver_mask
+    for value in MAP_VALUES:
+        for config in _in_maps(name, value):
+            scrub = receiver_mask.scrubber(config)
+            assert scrub(f"refused {value} REASON") == "refused *** REASON", config
+
+
+URL_PARTS = ["https://{}@h.example/x", "https://u:{}@h.example/x", "https://h.example/a?x={}",
+             "https://h.example/a?token={}", "https://h.example/a#{}", "https://h.example/a?{}",
+             "https://h.example/{}", "https://h.example/cb/{}"]
+
+
+@pytest.mark.parametrize("name", ["redirect_url", "audience", "X-Url"])
+@pytest.mark.parametrize("template", URL_PARTS)
+def test_the_parts_of_a_url_in_a_map_are_blanked(api, name, template):
+    from api import receiver_mask
+    for value in MAP_VALUES:
+        # a short plain last segment behind others is no token, here as anywhere
+        if "/cb/" in template and not (len(value) >= 16 or any(c.isdigit() for c in value)):
+            continue
+        for config in _in_maps(name, template.format(value)):
+            scrub = receiver_mask.scrubber(config)
+            assert scrub(f"unknown code {value} REASON") == "unknown code *** REASON", config
+
+
+def test_a_url_in_a_map_under_a_url_name_needs_no_scheme(api):
+    from api import receiver_mask
+    for config in _in_maps("redirect_url", "h.example/cb/Zq9xKw2m"):
+        assert receiver_mask.scrubber(config)("code Zq9xKw2m") == "code ***"
+
+
+def test_a_pagerduty_detail_named_like_a_key_is_blanked(api):
+    from api import receiver_mask
+    config = {"receivers": [{"name": "r", "pagerduty_configs": [{"details": {"api_key": "hunterzz"}}]}]}
+    assert receiver_mask.scrubber(config)("refused hunterzz") == "refused ***"
+
+
+def test_a_stream_that_fails_sends_the_held_line_first(stream):
+    def chunks():
+        yield b"one\ncut off at /services/T000/B000/"
+        yield b"XyZslack9f3a"
+        raise RuntimeError("read timed out")
+
+    assert stream(chunks) == [
+        "one", "cut off at /***",
+        "Error: could not read the logs of alertmanager; see the loadout-manager log"]
