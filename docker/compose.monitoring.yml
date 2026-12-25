@@ -60,7 +60,7 @@ services:
       - GF_SECURITY_ADMIN_USER=admin
       # Grafana ignores an empty GF_* override and falls back to admin/admin on its
       # LAN port (#404). Not `${VAR:?}` (that breaks `compose config` for the whole
-      # file); the entrypoint below refuses to start without it. init-secrets.sh
+      # file); the entrypoint below refuses a first start without it. init-secrets.sh
       # generates it. Grafana applies it only when it creates the admin (first start).
       - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:-}
       # Served behind Caddy at https://ai.local/grafana/ (Caddy does NOT strip the
@@ -77,9 +77,14 @@ services:
       - /bin/sh
       - -c
       - |
+        # Only a first start is refused (no database yet). The password is not read
+        # again, so refusing an existing Grafana would take it down and change nothing.
         if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then
-          echo "grafana: GF_ADMIN_PASSWORD is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh)" >&2
-          exit 1
+          if [ ! -f /var/lib/grafana/grafana.db ]; then
+            echo "grafana: GF_ADMIN_PASSWORD is empty in docker/.env, refusing to create the admin account with the default password. Set it there (for example: openssl rand -hex 16); a full re-run of init-secrets.sh would replace every secret." >&2
+            exit 1
+          fi
+          echo "grafana: WARNING: GF_ADMIN_PASSWORD is empty in docker/.env. If this Grafana was first started that way, its login is still admin/admin: docker exec grafana grafana cli admin reset-admin-password '<new password>'" >&2
         fi
         exec /run.sh
     depends_on:

@@ -157,12 +157,13 @@ def test_traversal_and_encoded_variants_of_the_callback_routes_need_a_session(si
 # --- /files: URLs that Dify signed (timestamp, nonce, sign= in the query; #404) ---
 
 SIGNED = "timestamp=1766620800&nonce=0a1b2c3d&sign=Zm9vYmFyLWJhei1xdXV4"
+FILE_ID = "0a1b2c3d-4e5f-6789-abcd-ef0123456789"
 
 
 @pytest.mark.parametrize("path", [
-    f"/files/0a1b2c3d-4e5f-6789-abcd-ef0123456789/file-preview?{SIGNED}",
-    f"/files/0a1b2c3d-4e5f-6789-abcd-ef0123456789/image-preview?{SIGNED}",
-    f"/files/tools/0a1b2c3d.png?{SIGNED}", f"/files/tools/0a1b2c3d.png?{SIGNED}&as_attachment=true",
+    f"/files/{FILE_ID}/file-preview?{SIGNED}",
+    f"/files/{FILE_ID.upper()}/image-preview?{SIGNED}",
+    f"/files/tools/{FILE_ID}.png?{SIGNED}", f"/files/tools/{FILE_ID}.tar.gz?{SIGNED}&as_attachment=true",
     "/files/upload/for-plugin?sign=abc&timestamp=1&nonce=n&tenant_id=t&user_id=u",
 ])
 def test_signed_file_urls_reach_dify_api_without_a_session(site, path):
@@ -186,8 +187,24 @@ def test_unsigned_or_odd_file_urls_need_a_session(site, path):
     assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == []
 
 
+# Only a route whose Dify 1.20.0 handler checks the signature may skip forward auth:
+# whatever a made-up sign= reaches here has to be rejected by dify-api itself.
+@pytest.mark.parametrize("path", [
+    f"/files/workspaces/{FILE_ID}/webapp-logo?{SIGNED}",  # checks nothing
+    f"/files/appdeploy/upload?{SIGNED}", f"/files/appdeploy/{FILE_ID}/content?{SIGNED}",
+    f"/files/x?{SIGNED}", f"/files/{FILE_ID}?{SIGNED}", f"/files/{FILE_ID}/preview?{SIGNED}",
+    f"/files/{FILE_ID}/file-preview/x?{SIGNED}", f"/files/not-a-uuid/file-preview?{SIGNED}",
+    f"/files/tools/{FILE_ID}?{SIGNED}", f"/files/tools/{FILE_ID}.png/x?{SIGNED}",
+    f"/files/tools/../workspaces/{FILE_ID}/webapp-logo?{SIGNED}",
+])
+def test_a_made_up_signature_opens_no_other_files_route(site, path):
+    status, body, _ = _get(site, path)
+    assert status == 401, (path, status, body)
+    assert site.api.seen == []
+
+
 def test_signed_file_route_strips_client_supplied_authentik_headers(site):
-    status, _, _ = _get(site, f"/files/x/file-preview?{SIGNED}",
+    status, _, _ = _get(site, f"/files/{FILE_ID}/file-preview?{SIGNED}",
                         {"X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins"})
     assert status == 200
     assert not any(h.startswith("x-authentik-") for h in site.api.seen[0]["headers"])

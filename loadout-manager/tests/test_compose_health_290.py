@@ -114,9 +114,10 @@ def test_label_studio_has_no_default_password():
     assert ls["command"][2].rstrip().endswith("exec label-studio")
 
 
-def test_grafana_refuses_to_start_without_an_admin_password():
-    """#404: Grafana ignores an empty GF_SECURITY_ADMIN_PASSWORD and serves admin/admin
-    on its LAN port. No `${VAR:?}` (it would break `compose config` without a .env)."""
+def test_grafana_refuses_a_first_start_without_an_admin_password(tmp_path):
+    """#404: Grafana ignores an empty GF_SECURITY_ADMIN_PASSWORD and creates admin/admin
+    on its LAN port. No `${VAR:?}` (it would break `compose config` without a .env).
+    The password is read only then, so an existing database still starts, with a warning."""
     import subprocess
     gf = _services("compose.monitoring.yml")["grafana"]
     assert _env(gf)["GF_SECURITY_ADMIN_PASSWORD"] == "${GF_ADMIN_PASSWORD:-}"
@@ -124,15 +125,24 @@ def test_grafana_refuses_to_start_without_an_admin_password():
     assert argv[:2] == ["/bin/sh", "-c"], argv
     snippet = argv[2].replace("$$", "$")
     assert snippet.rstrip().endswith("exec /run.sh")   # the image's own entrypoint
-    snippet = snippet.replace("exec /run.sh", "echo started")
-    for env in ({}, {"GF_SECURITY_ADMIN_PASSWORD": ""}):
-        r = subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", **env},
-                           capture_output=True, text=True)
+    snippet = snippet.replace("exec /run.sh", "echo started").replace("/var/lib/grafana", str(tmp_path))
+
+    def start(env):
+        return subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", **env},
+                              capture_output=True, text=True)
+
+    empty = ({}, {"GF_SECURITY_ADMIN_PASSWORD": ""})
+    for env in empty:
+        r = start(env)
         assert r.returncode == 1 and "started" not in r.stdout, env
-        assert "refusing to start" in r.stderr
-    r = subprocess.run(["sh", "-c", snippet], env={"PATH": "/usr/bin:/bin", "GF_SECURITY_ADMIN_PASSWORD": "pw"},
-                       capture_output=True, text=True)
-    assert r.returncode == 0 and r.stdout.strip() == "started"
+        assert "refusing to create" in r.stderr
+    r = start({"GF_SECURITY_ADMIN_PASSWORD": "pw"})
+    assert r.returncode == 0 and r.stdout.strip() == "started" and r.stderr == ""
+    (tmp_path / "grafana.db").write_text("")
+    for env in empty:
+        r = start(env)
+        assert r.returncode == 0 and r.stdout.strip() == "started", env
+        assert "WARNING" in r.stderr and "reset-admin-password" in r.stderr
 
 
 def test_grafana_admin_password_is_generated():
