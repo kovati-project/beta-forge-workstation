@@ -72,7 +72,7 @@ docker logs --tail 50 authentik
 # - "OperationalError" → PostgreSQL not running
 # - "Connection refused" → Redis not running
 # - Migration errors → delete nothing: /data/authentik/postgres holds every
-#   account. Restore from a backup run (/data/backups/<run>/MANIFEST.txt says how)
+#   account. Restore it from a backup: see "Docker Volume Corruption" below
 
 # Fix: start what is not running (--no-recreate leaves the database container as
 # it is; authentik waits for PostgreSQL and Redis to be healthy)
@@ -457,9 +457,9 @@ du -sh /data/checkpoints/
 docker builder prune -f
 docker image prune -f
 
-# Intermediate training checkpoints (checkpoint-<step> directories; the finished
-# model next to them stays) not changed for 30 days. List them first
-find /data/checkpoints -type d -name 'checkpoint-*' -prune -mtime +30 -print
+# Intermediate training checkpoints (checkpoint-<step> directories) not changed for
+# 30 days. A run that never finished has nothing else. List them first
+sudo find /data/checkpoints -type d -name 'checkpoint-*' -prune -mtime +30 -print
 ```
 
 These delete for good. Run one only after you have read the list above, or copied the images
@@ -488,8 +488,16 @@ again).
 # docker/compose.inference.yml or configs/axolotl/ points to
 du -sh /data/models/vllm/*
 ls -l /data/models/vllm
-sudo rm -rf /data/models/vllm/<unused-model>
 # (copying models into MinIO frees nothing: it keeps its data in /data/minio)
+```
+
+```bash
+# Delete one of them for good
+MODEL=<unused-model>
+sudo rm -rf "/data/models/vllm/${MODEL:?}"
+```
+
+```bash
 
 # Remove single Docker images you no longer need
 docker image ls
@@ -524,40 +532,66 @@ docker run --rm -v <volume-name>:/data:ro alpine ls -la /data | head -20
 sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 ```
 
-**Fix (if corrupted):** restore it from a backup. Authentik's database and n8n are
-not volumes but directories under `/data`; `MANIFEST.txt` in each backup run covers
-both kinds, and the PostgreSQL dumps.
+**Fix (if corrupted):** restore it from a backup. This block only looks and copies:
 
 ```bash
-# 1. Stop what uses it (`docker ps -a --filter volume=<volume-name>` names it)
-docker compose -f docker/compose.<stack>.yml stop <service>
+# The volume (name as in `docker volume ls`)
+V=<volume-name>
+
+# 1. Stop every container that uses it. Several can: init containers, API and worker
+docker ps -a --filter volume="${V:?}"
+docker ps -q --filter volume="${V:?}" | xargs -r docker stop
 
 # 2. Keep a copy of the volume as it is (it holds the data: root only)
-docker run --rm -v <volume-name>:/source:ro -v /data/backups:/backup alpine \
-  sh -c 'umask 077; tar czf /backup/corrupted-<volume-name>-$(date +%Y%m%d-%H%M%S).tar.gz -C /source .'
+docker volume inspect "${V:?}" >/dev/null &&
+  docker run --rm -e V="$V" -v "$V":/source:ro -v /data/backups:/backup alpine \
+    sh -c 'umask 077; tar czf "/backup/corrupted-$V-$(date +%Y%m%d-%H%M%S).tar.gz" -C /source .' &&
+  echo copied
 
-# 3. Find the last good run with this volume's archive (postgres.tar.gz,
-#    open-webui.tar.gz, qdrant.tar.gz, ...) and check that it reads
-sudo sh -c 'ls -l /data/backups/*/<archive>.tar.gz'
-docker run --rm -v /data/backups/<run>:/source:ro alpine tar tzf /source/<archive>.tar.gz >/dev/null && echo readable
+# 3. Find the last good run that has this volume's archive (open-webui.tar.gz,
+#    qdrant.tar.gz, ...)
+sudo sh -c 'ls -l /data/backups/*/*.tar.gz'
 ```
-
-Go on only if step 2 wrote its copy and step 3 printed `readable`: step 4 destroys the data in
-the volume.
 
 ```bash
-# 4. Replace the volume with the backup
-docker compose -f docker/compose.<stack>.yml rm -f <service>
-docker volume rm <volume-name>
-docker volume create <volume-name>
-docker run --rm -v <volume-name>:/target -v /data/backups/<run>:/source:ro alpine \
-  tar xzf /source/<archive>.tar.gz -C /target
-
-# 5. Start the service (name the stack's compose file and the service; for a GPU
-# service (vLLM, Kohya, ComfyUI, trainers) re-activate its loadout instead:
-# curl -X POST http://localhost:8800/activate/<active-profile>)
-docker compose -f docker/compose.<stack>.yml up -d <service>
+# The run's folder name, and the archive name without .tar.gz. Check that it reads
+RUN=<run>
+ARCHIVE=<archive>
+docker run --rm -v "/data/backups/${RUN:?}":/source:ro alpine \
+  tar tzf "/source/${ARCHIVE:?}.tar.gz" >/dev/null && echo readable
 ```
+
+Go on, in the same terminal, only if you saw `copied` and `readable`. Step 4 destroys the data in
+the volume. It stops at the first command that fails:
+
+```bash
+# 4. Remove the containers that hold the volume, then replace the volume
+: "${V:?}" "${RUN:?}" "${ARCHIVE:?}" &&
+  docker ps -aq --filter volume="$V" | xargs -r docker rm &&
+  { ! docker volume inspect "$V" >/dev/null 2>&1 || docker volume rm "$V"; } &&
+  docker volume create "$V" &&
+  docker run --rm -v "$V":/target -v "/data/backups/$RUN":/source:ro alpine \
+    tar xzf "/source/$ARCHIVE.tar.gz" -C /target &&
+  echo restored
+```
+
+Only if you saw `restored`, start the services again (otherwise fix the cause and repeat step 4):
+
+```bash
+# 5. For a GPU service (vLLM, Kohya, ComfyUI, trainers) re-activate its loadout instead:
+#    curl -X POST http://localhost:8800/activate/<active-profile>
+docker compose -f docker/compose.<stack>.yml up -d
+```
+
+**PostgreSQL volumes** (`postgres-data`, `dify-db-data`): the archive is a copy of a running
+database, and such a copy does not always start. If it doesn't, use the `.sql.gz` dump of the same
+run: repeat step 4 without its `docker run` command, start only the database, and load the dump as
+that run's `MANIFEST.txt` shows.
+
+**Directories under `/data`** (Authentik's database, n8n and others are not volumes): stop the
+containers that use the directory and move it aside (`sudo mv /data/<dir> /data/<dir>.damaged`)
+before you run the restore command from `MANIFEST.txt`. Unpacking over the damaged files mixes
+the two.
 
 ---
 
@@ -661,11 +695,18 @@ curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/ca
    # Check Caddyfile is mounted (from /data/caddy/Caddyfile)
    docker inspect caddy | grep Caddyfile
 
-   # After a change in configs/caddy/Caddyfile.security: compare, copy (cp keeps the
-   # mounted file) and reload
+   # After a change in configs/caddy/Caddyfile.security: compare. Lines only in
+   # /data/caddy/Caddyfile are local edits, which the next block replaces
    diff configs/caddy/Caddyfile.security /data/caddy/Caddyfile
-   sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile
-   docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+   ```
+
+   ```bash
+   # Validate, keep the old file, copy (cp keeps the mounted file) and reload
+   docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
+       < configs/caddy/Caddyfile.security &&
+     sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak-$(date +%Y%m%d-%H%M%S)" &&
+     sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile &&
+     docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
    ```
 
 2. **DNS resolution failing**
@@ -934,7 +975,8 @@ print(db.execute("SELECT email, role FROM user LIMIT 5").fetchall())
    # The volume holds every account and chat. Restore it as under "Docker Volume
    # Corruption" above: stack webui, service open-webui, volume
    # ai-webui_open-webui-data, archive open-webui.tar.gz.
-   # Only without any backup start empty (step 4 there without the restore). Open
+   # Only without any backup start empty: steps 1 and 2 there first (a damaged
+   # database can often still be read), then step 4 without its `docker run`. Open
    # WebUI then creates the admin from WEBUI_ADMIN_EMAIL and WEBUI_ADMIN_PASSWORD
    # in docker/.env
    ```
@@ -1088,7 +1130,9 @@ cat /tmp/health.txt
 # 3. Check logs, before step 4: `down` removes containers and their logs with them
 docker logs <failing-service> > /tmp/logs.txt 2>&1
 cat /tmp/logs.txt
+```
 
+```bash
 # 4. Stop everything (one compose project per file, so one command per stack;
 #    --profile '*' includes the profiled GPU services). Stack names are the
 #    compose.<stack>.yml files; the systemd unit stops them all the same way.
@@ -1105,18 +1149,24 @@ done
 for stack in agentic auth storage; do
   docker compose -f docker/compose.$stack.yml --profile '*' stop
 done
+```
 
+```bash
 # 5. Try to restart just the failing service (a GPU service: re-activate its
 #    loadout instead, curl -X POST http://localhost:8800/activate/<profile>;
 #    start loadout-manager first if step 4 stopped it)
 docker compose -f docker/compose.<tier>.yml up -d <service>
+```
 
+```bash
 # 6. If that fails, restart the entire tier (GPU tiers: inference, training,
 #    studio start nothing on a bare `up -d`; use /activate). For agentic, auth and
 #    storage, back up first (step 1): their `up -d` can recreate the database.
 docker compose -f docker/compose.<tier>.yml --profile '*' stop
 docker compose -f docker/compose.<tier>.yml up -d
+```
 
+```bash
 # 7. If that fails, consider restore from backup
 # Each run in /data/backups/ has its restore commands in MANIFEST.txt
 sudo ls /data/backups
