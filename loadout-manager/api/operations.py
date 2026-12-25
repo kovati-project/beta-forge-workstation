@@ -535,9 +535,11 @@ class AlertRoutingUpdate(BaseModel):
 # when the entry it sits in can be matched to a stored entry for certain:
 # receivers by name; inside a receiver, a list that is unchanged (same length,
 # every entry equal once masked) by position, otherwise each entry by being the
-# only stored entry that looks the same once masked. A masked value that
-# cannot be matched (entries removed, inserted or reordered so that two look
-# alike) is a 422 that asks for the real value; it is never guessed.
+# only stored entry that looks the same once masked. Where different stored
+# values are shown alike (two URLs on one host), that look proves nothing after
+# a change: an entry gets its own back only if it, and every stored entry that
+# looks like it, is sent as GET gave it, in its place. A masked value that
+# cannot be matched is a 422 that asks for the real value; it is never guessed.
 RECEIVER_SECRET_MASK = "••••••"
 _SECRET_KEY = re.compile(r"token|secret|passw|credential|key", re.IGNORECASE)
 _SECRET_LIST_KEYS = frozenset({"values"})      # http_headers.<name>.values
@@ -602,24 +604,68 @@ def _mask_secrets(node: Any) -> Any:
     return node
 
 
+def _receiver_values(node: Any, kind: Optional[str] = None, path: tuple = ()):
+    """(path, kind, value) of every URL and secret in ``node``."""
+    if isinstance(node, str):
+        if kind is not None:
+            yield path, kind, node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            yield from _receiver_values(v, _secret_kind(k), path + (k,))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from _receiver_values(v, kind, path + (i,))
+
+
+def _at(node: Any, path: tuple) -> Any:
+    """What is at ``path`` in ``node``; None when there is nothing."""
+    for step in path:
+        if isinstance(node, dict):
+            node = node.get(step)
+        elif isinstance(node, list) and isinstance(step, int) and step < len(node):
+            node = node[step]
+        else:
+            return None
+    return node
+
+
+def _typed_misread(node: Any, kind: Optional[str]) -> bool:
+    """Is a misread URL typed into ``node``? It shows as "***" like a stored one,
+    which makes it none."""
+    return any(k == "url" and RECEIVER_SECRET_MASK[0] not in v and misread_userinfo(v)
+               for _, k, v in _receiver_values(node, kind))
+
+
 def _match_list(new: list, old: Any, kind: Optional[str]) -> List[Any]:
     """For each entry of ``new``, the stored entry it is for certain, or None."""
     if not isinstance(old, list):
         return [None] * len(new)
     look = lambda x: _mask_value(kind, x)   # noqa: E731
-    looks_old = [json.dumps(look(o), sort_keys=True, default=str) for o in old]
-    look_alikes = len(set(looks_old)) < len(looks_old)
+    dump = lambda x: json.dumps(x, sort_keys=True, default=str)     # noqa: E731
+    shown = [dump(look(o)) for o in old]
+    look_alikes = len(set(shown)) < len(shown)
     # A real (unmasked) value among look-alike entries means the list changed in
     # a way the masked view cannot show (one entry replaced by a new value on
     # the same host, say): position then proves nothing.
     has_real = any(n != look(n) for n in new)
     if (len(old) == len(new) and all(look(n) == look(o) for n, o in zip(new, old))
-            and not (look_alikes and has_real)):
+            and not (look_alikes and has_real) and not _typed_misread(new, kind)):
         return list(old)
     matches = []
-    for n in new:
-        same = [o for o in old if look(o) == look(n)]
-        matches.append(same[0] if len(same) == 1 else None)
+    for i, n in enumerate(new):
+        masked = [(p, k, v) for p, k, v in _receiver_values(n, kind) if RECEIVER_SECRET_MASK[0] in v]
+        same = [] if _typed_misread(n, kind) else [j for j, s in enumerate(shown) if s == dump(look(n))]
+        # The different real values that n's masked ones are shown for.
+        sources = {dump([_at(o, p) for p, _, _ in masked]) for o in old
+                   if all(_mask_value(k, _at(o, p)) == _mask_value(k, v) for p, k, v in masked)}
+        match = None
+        if len(sources) <= 1:
+            if len(same) == 1:
+                match = old[same[0]]
+        elif (i < len(old) and dump(n) == shown[i]
+                and all(j < len(new) and dump(new[j]) == shown[j] for j in same)):
+            match = old[i]
+        matches.append(match)
     return matches
 
 
@@ -637,8 +683,9 @@ def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problem
             return new
         if isinstance(old, str) and old and (_is_mask(new) or _mask_url(old) == new):
             return old
-        problems.append(f"{path} is masked but cannot be matched to a stored value (entries were "
-                        "added, removed or reordered, or nothing is stored there); send the real value")
+        problems.append(f"{path} is masked but cannot be matched to a stored value (its entry was "
+                        "edited, or entries that are shown alike were moved, added or removed, or "
+                        "nothing is stored there); send the real value")
         return new
     if isinstance(new, dict):
         return {k: _restore_secrets(v, old.get(k) if isinstance(old, dict) else None,
