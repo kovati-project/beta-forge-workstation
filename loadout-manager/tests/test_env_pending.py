@@ -708,7 +708,8 @@ _REGEX = "a regex match position, starts nothing"
 _LOCKED = "service_locks.run: runs a coroutine under a lock; what that launches is listed or gated"
 LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
-    ("main.py", "_run_blocking", "subprocess.run"): (1, _GATE),
+    ("main.py", "_run_in_group", "subprocess.Popen"):
+        (1, "the runner of _run_blocking, which asks first (checked below)"),
     ("api/setup.py", "_compose_output", "asyncio.create_subprocess_exec"): (1, _GATE),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
@@ -843,6 +844,17 @@ def test_every_launch_site_is_listed():
     """A new one is added to LAUNCHES once it goes through secrets.start_process
     or asks secrets.refuse_if_env_pending() itself, or needs neither (say why)."""
     assert _launches() == {site: count for site, (count, _) in LAUNCHES.items()}
+
+
+def test_only_the_gated_runner_uses_the_switchs_process_runner():
+    """main._run_in_group has no gate of its own: nothing but _run_blocking,
+    which has, may name it."""
+    users = []
+    for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
+        for top in ast.parse(path.read_text(encoding="utf-8")).body:
+            users += [(path.name, getattr(top, "name", "")) for n in ast.walk(top)
+                      if getattr(n, "attr", getattr(n, "id", None)) == "_run_in_group"]
+    assert users == [("main.py", "_run_blocking")]
 
 
 @pytest.mark.parametrize("source", [
