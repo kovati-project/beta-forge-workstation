@@ -92,7 +92,7 @@ else
         check_fail "Missing networks: ${MISSING[*]}"
     fi
 
-    # Isolation: the database networks must have no route outside.
+    # Isolation: these networks must have no route outside.
     ISOLATED=()
     for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
         # A missing one is already reported above.
@@ -110,6 +110,8 @@ else
         fi
     done
     ISOLATED+=("${DIFY_FOUND[@]}")
+    find_mcp_network || check_fail "Network '$PHASE13_MCP_NETWORK' not checked: cannot query docker"
+    ISOLATED+=("${MCP_FOUND[@]}")
     for net in "${ISOLATED[@]}"; do
         if [ "$(network_internal "$net")" = "true" ]; then
             check_pass "Network '$net' is internal"

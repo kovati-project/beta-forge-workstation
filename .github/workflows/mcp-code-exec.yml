@@ -188,11 +188,11 @@ jobs:
 
       - name: the relay names its clients, and gets by without one of the servers
         run: |
-          docker logs mcp-relay 2>&1 | grep -E 'client [0-9.]+ connected to mcp-browser-isolated:3101'
           docker stop mcp-fetch
           ask() { docker run --rm --network ai-workstation --entrypoint node kovati/mcp-relay:1 -e "
             fetch('http://$1/mcp').then((r) => console.log(r.status), (e) => console.log(e.cause.code))"; }
           test "$(ask mcp-browser:3101)" = 401
+          docker logs mcp-relay 2>&1 | grep -E 'client [0-9.]+ connected to mcp-browser-isolated:3101'
           gone=$(ask mcp-fetch:3103); echo "mcp-fetch stopped: $gone"; test "$gone" != 401
           docker start mcp-fetch
           for _ in $(seq 60); do [ "$(ask mcp-fetch:3103)" = 401 ] && exit 0; sleep 1; done
