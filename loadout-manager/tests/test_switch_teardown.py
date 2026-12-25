@@ -183,7 +183,7 @@ def test_failed_switch_can_be_retried(lm):
 @pytest.mark.parametrize("mode", ["up_nonzero_rc", "up_timeout"])
 def test_failed_start_triggers_cleanup_of_partially_started_services(lm, mode):
     FAILURES[mode](lm.docker)
-    lm.activate("dual-stack")
+    lm.activate("inference-huihui-fp8-dual")
     (up,) = lm.docker.starts
     cleanup = [c for c in lm.docker.downs if c.seq > up.seq]
     assert cleanup, "state was reset to 'nothing running' but no `down` followed the failed `up`"
@@ -219,11 +219,11 @@ def test_failed_start_with_failed_cleanup_keeps_the_new_profile_recorded(lm):
             return subprocess.CompletedProcess(c.cmd, 1, "", "cannot stop container")
     lm.docker.rules.append(cleanup_down_fails)
 
-    assert lm.activate("dual-stack").status_code == 200
+    assert lm.activate("inference-huihui-fp8-dual").status_code == 200
     (up,) = lm.docker.starts
     assert [c for c in lm.docker.downs if c.seq > up.seq], "cleanup must be attempted"
-    assert lm.state["active_profile"] == "dual-stack"
-    assert lm.state["running_services"] == lm.profiles["dual-stack"]["services"]
+    assert lm.state["active_profile"] == "inference-huihui-fp8-dual"
+    assert lm.state["running_services"] == lm.profiles["inference-huihui-fp8-dual"]["services"]
     assert lm.state["last_error"]
     assert lm.state["switching"] is False
     # ...so the incompatibility gate still sees it as running.
