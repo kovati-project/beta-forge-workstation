@@ -153,7 +153,7 @@ const SERVICE_ROWS = {
 export function services() {
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
-    { status: st, port, image, uptime_seconds: up, compose_file: file, gpus },
+    { status: st, status_detail: null, port, image, uptime_seconds: up, compose_file: file, gpus },
   ]));
 }
 

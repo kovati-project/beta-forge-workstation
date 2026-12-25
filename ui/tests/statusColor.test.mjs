@@ -1,7 +1,7 @@
 // #288: one status → colour mapping for dots, tags, tiles and the top bar.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { statusColor, statusLabel, isErrorStatus } from '../src/utils/statusColor.js';
+import { statusColor, statusDetail, statusLabel, isErrorStatus } from '../src/utils/statusColor.js';
 
 test('statuses map to one colour each; anything unknown is gray', () => {
   assert.equal(statusColor('running'), 'green');
@@ -23,4 +23,19 @@ test('labels: capitalised, underscores spaced, Unknown when missing', () => {
   assert.equal(statusLabel('not_deployed'), 'Not deployed');
   assert.equal(statusLabel(undefined), 'Unknown');
   assert.equal(statusLabel(''), 'Unknown');
+});
+
+// #246: status_detail says why a running service is degraded.
+test('statusDetail is the backend reason for a degraded service only', () => {
+  const why = 'transcription probe failed: HTTP 500';
+  assert.equal(statusDetail({ status: 'degraded', status_detail: why }), why);
+  assert.equal(statusDetail({ status: 'degraded', status_detail: `  ${why}\n` }), why);
+  assert.equal(statusDetail({ status: 'degraded', status_detail: null }), null);
+  assert.equal(statusDetail({ status: 'degraded', status_detail: '   ' }), null);
+  assert.equal(statusDetail({ status: 'degraded' }), null);
+  // a pending start/stop laid over the status: the old reason no longer applies
+  assert.equal(statusDetail({ status: 'starting', status_detail: why }), null);
+  assert.equal(statusDetail({ status: 'running', status_detail: why }), null);
+  assert.equal(statusDetail(undefined), null);
+  assert.equal(statusDetail(null), null);
 });

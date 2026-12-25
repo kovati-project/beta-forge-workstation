@@ -6,6 +6,7 @@ import { RefreshButton } from './RefreshButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useSharedServices } from '../hooks/useSharedServices';
 import { copyText } from '../utils/clipboard';
+import { statusColor, statusDetail } from '../utils/statusColor';
 import './OpenAIEndpointsSection.css';
 
 const OPENAI_ENDPOINTS = [
@@ -63,19 +64,22 @@ export function OpenAIEndpointsSection() {
             {OPENAI_ENDPOINTS.map((endpoint) => {
               const svc = services[endpoint.name];
               const url = getURL(endpoint);
-              const isRunning = svc?.status === 'running';
+              // The real status (#246): "degraded" used to show as "stopped".
+              const status = svc?.status || 'stopped';
+              const detail = statusDetail(svc);
 
               return (
                 <tr key={endpoint.name}>
                   <td className="service-name">{endpoint.name}</td>
                   <td className="url-cell">{url}</td>
                   <td className="status-cell">
-                    <div className="status-indicator">
-                      <DotStatus status={isRunning ? 'running' : 'stopped'} />
-                      <Tag variant={isRunning ? 'green' : 'gray'}>
-                        {isRunning ? 'running' : 'stopped'}
+                    <div className="status-indicator" title={detail || undefined}>
+                      <DotStatus status={status} />
+                      <Tag variant={statusColor(status)}>
+                        {status.replace(/_/g, ' ')}
                       </Tag>
                     </div>
+                    {detail && <div className="endpoint-status-detail">{detail}</div>}
                   </td>
                   <td>
                     <button

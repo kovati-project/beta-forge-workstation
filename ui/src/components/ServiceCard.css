@@ -243,3 +243,14 @@
   opacity: 0.4;
   cursor: default;
 }
+
+/* status_detail from /api/services: why a running service is degraded (#246) */
+.service-status-detail {
+  font-size: var(--fs-xs);
+  color: var(--amber);
+  min-width: 0;
+  max-width: 40%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
