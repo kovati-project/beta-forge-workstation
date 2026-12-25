@@ -29,13 +29,14 @@ export function useLoadouts() {
   const [profiles, setProfiles] = useState(null);
   const [error, setError] = useState(null);
 
-  const refresh = usePoll(async ({ active }) => {
+  const refresh = usePoll(async ({ active, signal }) => {
     try {
-      const response = await fetch('/loadouts');
+      const response = await fetch('/loadouts', { signal });
       if (!active()) return;
       if (response.ok) {
         const data = await response.json().catch(() => null);
         if (!active()) return;
+        signal.throwIfAborted(); // no body in time: not "not a list of loadouts"
         setProfiles(normalizeLoadouts(data));
         setError(null);
       } else {
