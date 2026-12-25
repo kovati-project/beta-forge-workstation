@@ -1,70 +1,26 @@
-import { useState, useEffect } from 'react';
+import { useMemo, useState } from 'react';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
 import { VBar } from './VBar';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { useLogStream } from '../hooks/useTraining';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
+import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';
 import './LiveTrainingView.css';
 
 export function LiveTrainingView({ mode, config, onStop }) {
   const { state } = useApp();
   const { lines, firstSeq, containerRef } = useLogStream(mode === 'text' ? 'axolotl' : 'kohya');
-  const [metrics, setMetrics] = useState({
-    step: 0,
-    totalSteps: config?.lora_config?.epochs || 1,
-    loss: null,      // null until a log line reports one
-    gradNorm: null,
-    eta: '—',
-  });
   const [stopping, setStopping] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
   const { confirm, notify } = useDialogs();
 
-  // Parse metrics from log lines
-  useEffect(() => {
-    if (lines.length === 0) return;
-
-    const lastLine = lines[lines.length - 1] || '';
-    
-    // Parse step: "step 842/3200"
-    const stepMatch = lastLine.match(/step\s+(\d+)\/(\d+)/);
-    if (stepMatch) {
-      setMetrics((prev) => ({
-        ...prev,
-        step: parseInt(stepMatch[1]),
-        totalSteps: parseInt(stepMatch[2]),
-      }));
-    }
-
-    // Parse loss: "loss: 1.5211"
-    const lossMatch = lastLine.match(/loss:\s+([\d.]+)/);
-    if (lossMatch) {
-      setMetrics((prev) => ({
-        ...prev,
-        loss: parseFloat(lossMatch[1]),
-      }));
-    }
-
-    // Parse grad norm: "grad_norm: 0.578"
-    const gradMatch = lastLine.match(/grad_norm:\s+([\d.]+)/);
-    if (gradMatch) {
-      setMetrics((prev) => ({
-        ...prev,
-        gradNorm: parseFloat(gradMatch[1]),
-      }));
-    }
-
-    // Parse ETA: "ETA 2h 14m"
-    const etaMatch = lastLine.match(/ETA\s+(\d+h\s+\d+m)/i);
-    if (etaMatch) {
-      setMetrics((prev) => ({
-        ...prev,
-        eta: etaMatch[1],
-      }));
-    }
-  }, [lines]);
+  // Latest value of each metric across the shown lines, not just the last line;
+  // null until the log reports it (#288).
+  const metrics = useMemo(() => parseTrainingMetrics(lines), [lines]);
+  const epochs = config?.lora_config?.epochs || 1;
+  const epoch = currentEpoch(metrics, epochs);
 
   const handleStop = async () => {
     if (!(await confirm({
@@ -106,10 +62,9 @@ export function LiveTrainingView({ mode, config, onStop }) {
   };
 
   const modelLabel = mode === 'text' ? config?.model || 'Model' : 'Image Model';
-  const epochProgress = Math.min(
-    100,
-    Math.round((metrics.step / metrics.totalSteps) * 100)
-  );
+  const epochProgress = metrics.totalSteps
+    ? Math.min(100, Math.round((metrics.step / metrics.totalSteps) * 100))
+    : 0;
 
   return (
     <div className="live-training-view">
@@ -118,7 +73,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
           Training: {modelLabel} · LoRA rank {config?.lora_config?.rank || '—'}
         </span>
         <span className="training-epoch">
-          epoch {Math.ceil(metrics.step / (metrics.totalSteps / (config?.lora_config?.epochs || 1)))} / {config?.lora_config?.epochs || 1}
+          epoch {epoch ?? '—'} / {epochs}
         </span>
       </div>
 
@@ -129,7 +84,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
             <VBar pct={epochProgress} variant="cyan" />
           </div>
           <span className="progress-text">
-            {metrics.step} / {metrics.totalSteps}
+            {metrics.totalSteps ? `${metrics.step} / ${metrics.totalSteps}` : '—'}
           </span>
         </div>
       </div>
@@ -165,7 +120,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
           <span className="metric-label">LR:</span>
           <span className="metric-value">{config?.lora_config?.lr || '—'}</span>
           <span className="metric-label">ETA:</span>
-          <span className="metric-value">{metrics.eta}</span>
+          <span className="metric-value">{metrics.eta ?? '—'}</span>
         </div>
       </div>
 

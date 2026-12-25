@@ -6,7 +6,7 @@ import './ProgressBar.css';
 
 const STEPS = [
   'Hardware',
-  'Profile',
+  'Loadout',
   'Secrets',
   'Network',
   'Provision',

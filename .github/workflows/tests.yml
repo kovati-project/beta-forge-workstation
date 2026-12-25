@@ -117,7 +117,18 @@ jobs:
           python-version: "3.11"
       # CPU-only torch wheel: the test builds tiny tensors, no GPU (#291). safetensors.torch
       # needs numpy to write files, and the CPU wheel does not pull it in.
-      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch && pip install safetensors numpy
+      # #376: a hashed lock (torch 2.16.0+cpu from the pytorch CPU index, the rest from
+      # PyPI) that must be what .github/requirements/lock.sh generates from fp8-convert.in.
+      - name: dependency lock matches fp8-convert.in
+        run: |
+          pip install --require-hashes -r loadout-manager/requirements-uv.txt
+          .github/requirements/lock.sh fp8-convert
+          git diff --exit-code -- .github/requirements/fp8-convert.txt \
+            || { echo "::error::fp8-convert.txt is out of date: run .github/requirements/lock.sh fp8-convert and commit the result"; exit 1; }
+      - run: >-
+          pip install --require-hashes --only-binary :all:
+          --extra-index-url https://download.pytorch.org/whl/cpu
+          -r .github/requirements/fp8-convert.txt
       - run: bash scripts/tests/test-fp8-convert.sh
 
   psscriptanalyzer:

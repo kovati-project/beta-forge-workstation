@@ -5,7 +5,7 @@
 #   init-secrets.sh       backs up docker/.env, keeps non-generated keys, refuses
 #                         to render into a directory
 #   systemd ExecStop      one `down --profile '*'` per stack, in the generated
-#                         unit and in configs/systemd/ai-workstation.service
+#                         unit and in the template configs/systemd/ai-workstation.service.in
 #   n8n key cleanup       never deletes /data/n8n/config
 #   deploy-phase13.sh     works from any cwd
 #   update-system.sh      activate advice; `down --profile '*'` with errors shown
@@ -65,6 +65,9 @@ sed 's#/dev/tty#/nonexistent/tty#g' "$REAL_ROOT/scripts/init-secrets.sh" > "$REP
 # and drop the root check, in a copy.
 sed -e "s#/etc/systemd/system#$WORK/systemd#g" -e 's#"\$EUID" -ne 0#0 -ne 0#' \
     "$REAL_ROOT/scripts/setup-systemd-service.sh" > "$REPO/scripts/setup-systemd-service.sh"
+# the unit template it renders (#279)
+mkdir -p "$REPO/configs/systemd"
+cp "$REAL_ROOT"/configs/systemd/* "$REPO/configs/systemd/"
 for s in start-all.sh healthcheck.sh backup.sh install-backup-timer.sh; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/$s"
 done
@@ -189,7 +192,8 @@ SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
 # `update-system.sh check` also asks apt: keep it off the host's.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/apt"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/systemctl"
+# systemctl: a no-op that records its arguments in $WORK/systemctl.log.
+printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
 chmod +x "$STUB"/*
 
@@ -464,12 +468,19 @@ unit_tolerates_failure() { ! grep -qv '^ExecStop=-' < <(unit_stop_lines "$1"); }
 unit_no_merge() { ! grep -E -q ' -f .* -f ' < <(unit_stop_lines "$1"); }
 unit_stop_timeout_ok() { local t; t=$(sed -n 's/^TimeoutStopSec=//p' "$1"); [ "${t:-0}" -ge 240 ]; }
 
-check "configs/systemd/ai-workstation.service: one down --profile '*' per stack" unit_ok "$REAL_ROOT/configs/systemd/ai-workstation.service"
-check "configs/systemd/ai-workstation.service: no ExecStop merges projects"      unit_no_merge "$REAL_ROOT/configs/systemd/ai-workstation.service"
-check "configs/systemd/ai-workstation.service: one failure does not skip the rest" unit_tolerates_failure "$REAL_ROOT/configs/systemd/ai-workstation.service"
-check "configs/systemd/ai-workstation.service: TimeoutStopSec fits 12 downs"     unit_stop_timeout_ok "$REAL_ROOT/configs/systemd/ai-workstation.service"
+# The committed unit is a template (#279): placeholders, no one machine's home dir.
+TEMPLATE="$REAL_ROOT/configs/systemd/ai-workstation.service.in"
+check "unit template: one down --profile '*' per stack"     unit_ok "$TEMPLATE"
+check "unit template: no ExecStop merges projects"          unit_no_merge "$TEMPLATE"
+check "unit template: one failure does not skip the rest"   unit_tolerates_failure "$TEMPLATE"
+check "unit template: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$TEMPLATE"
+check "unit template: no hard-coded home directory or user" bash -c '! grep -v "^#" "$0" | grep -Eq "/home/|^User=[a-z]"' "$TEMPLATE"
+check "unit template: paths and user are placeholders"      bash -c 'grep -qx "User=@USER@" "$0" && grep -qx "WorkingDirectory=@PROJECT_DIR@" "$0" && grep -qx "ExecStart=@PROJECT_DIR@/scripts/start-all.sh" "$0"' "$TEMPLATE"
+check "unit template: RequiresMountsFor=/data in [Unit]"    bash -c 'sed -n "/^\[Unit\]/,/^\[/p" "$0" | grep -qx "RequiresMountsFor=/data"' "$TEMPLATE"
+check "no installable copy of the unit is committed"        test ! -e "$REAL_ROOT/configs/systemd/ai-workstation.service"
 
-run_in "$WORK/elsewhere" '' setup-systemd-service.sh
+: > "$WORK/systemctl.log"
+run_in "$WORK/elsewhere" '' setup-systemd-service.sh SUDO_USER=opsuser
 GEN="$WORK/systemd/ai-workstation.service"
 check "setup-systemd-service.sh (stubbed) exits 0"           rc_is 0
 check "generated unit exists"                                test -s "$GEN"
@@ -478,6 +489,20 @@ check "generated unit: no ExecStop merges projects"          unit_no_merge "$GEN
 check "generated unit: one failure does not skip the rest"   unit_tolerates_failure "$GEN"
 check "generated unit: TimeoutStopSec fits 12 downs"         unit_stop_timeout_ok "$GEN"
 check "generated unit: paths point at the project dir"       grep -q "^ExecStop=-docker compose -f $REPO/docker/compose.storage.yml" "$GEN"
+check "generated unit: ExecStart and WorkingDirectory too"   bash -c 'grep -qx "ExecStart=$1/scripts/start-all.sh" "$0" && grep -qx "WorkingDirectory=$1" "$0"' "$GEN" "$REPO"
+check "generated unit: runs as the sudo user"                grep -qx 'User=opsuser' "$GEN"
+check "generated unit: no placeholder left"                  bash -c '! grep -q "@[A-Z_]*@" "$0"' "$GEN"
+check "generated unit: RequiresMountsFor=/data in [Unit]"    bash -c 'sed -n "/^\[Unit\]/,/^\[/p" "$0" | grep -qx "RequiresMountsFor=/data"' "$GEN"
+check "generated unit: same lines as the template, filled in" bash -c 'diff <(grep -v "^#" "$0" | grep . ) <(sed -e "1,/^\[Unit\]/{/^\[Unit\]/!d;}" -e "s|@PROJECT_DIR@|$2|g" -e "s|@USER@|opsuser|g" "$1" | grep -v "^#" | grep .)' "$GEN" "$TEMPLATE" "$REPO"
+check "healthcheck timer is enabled"                         grep -qx 'enable --now ai-workstation-healthcheck.timer' "$WORK/systemctl.log"
+check "healthcheck timer is enabled after daemon-reload"     bash -c 'grep -n . "$0" | grep -E ":(daemon-reload|enable --now ai-workstation-healthcheck.timer)$" | cut -d: -f2- | tr "\n" "," | grep -q "^daemon-reload,enable --now ai-workstation-healthcheck.timer,$"' "$WORK/systemctl.log"
+check "healthcheck service has no [Install] (the timer starts it)" bash -c '! grep -q "^\[Install\]" "$0"' "$WORK/systemd/ai-workstation-healthcheck.service"
+check "the backup time shown is the timer's (03:30, not 2 AM)" bash -c 'grep -q "Backup will run daily at .*03:30" "$0" && ! grep -q "2 AM" "$0"' "$WORK/out"
+cp "$REPO/configs/systemd/ai-workstation.service.in" "$WORK/template.bak"
+printf 'Environment=X=@UNKNOWN@\n' >> "$REPO/configs/systemd/ai-workstation.service.in"
+run_in "$WORK/elsewhere" '' setup-systemd-service.sh SUDO_USER=opsuser
+check "an unfilled placeholder fails the setup"              bash -c '[ "$RC" != 0 ] && grep -q "Unfilled placeholder.*@UNKNOWN@" "$0"' "$WORK/err"
+cp "$WORK/template.bak" "$REPO/configs/systemd/ai-workstation.service.in"
 
 # ══ n8n key cleanup (lib) ═════════════════════════════════════════════════════
 echo "n8n key cleanup"

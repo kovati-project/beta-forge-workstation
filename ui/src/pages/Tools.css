@@ -15,18 +15,18 @@
 }
 
 .tools-title {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   color: var(--text);
 }
 
 .tools-subtitle {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
 }
 
 .tools-error {
-  background-color: rgba(248, 113, 113, 0.1);
+  background-color: var(--red-a10);
   border: 1px solid var(--red);
   border-radius: var(--radius);
   padding: 10px 12px;
@@ -39,13 +39,7 @@
 .error-icon {
   color: var(--red);
   font-weight: 600;
-  font-size: 12px;
-}
-
-.error-message {
-  font-size: 10px;
-  color: var(--text2);
-  flex: 1;
+  font-size: var(--fs-md);
 }
 
 .tools-error button {
@@ -53,7 +47,7 @@
   border: none;
   color: var(--text3);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   padding: 0;
   width: 20px;
   height: 20px;

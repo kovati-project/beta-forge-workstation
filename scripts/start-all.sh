@@ -69,9 +69,23 @@ ensure_webui_admin || log_error "WEBUI_ADMIN_PASSWORD is not set: the first visi
 log_step "Pre-flight: ensuring LANGFUSE_SALT is set..."
 ensure_langfuse_salt || log_error "LANGFUSE_SALT is not set: Langfuse will refuse to start until it is (see above)"
 
-# ── Pre-flight: storage directories ──────────────────────────────────────────
-log_step "Pre-flight: ensuring storage directories exist..."
-bash "$SCRIPT_DIR/setup-storage-phase07.sh" 2>&1 | grep -E "(Creating|✓|Error)" || true
+# ── Pre-flight: storage directories (check only) ─────────────────────────────
+# Creating them, and their owners and modes, is deploy-time work: deploy-phase07.sh
+# runs setup-storage-phase07.sh (#279). It used to run here on every start: a
+# recursive sudo chown/chmod over all of /data/models (slow, marked every file
+# executable, and under systemd sudo failed silently). Now only a cheap check that
+# the bind-mounted directories exist; a missing one is reported and the start goes on.
+STORAGE_ROOT="${STORAGE_ROOT:-/data}"
+missing_dirs=""
+for d in datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files \
+         models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai \
+         outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg; do
+    [ -d "$STORAGE_ROOT/$d" ] || missing_dirs="$missing_dirs $STORAGE_ROOT/$d"
+done
+if [ -n "$missing_dirs" ]; then
+    log_error "Storage directories missing:$missing_dirs"
+    log_error "  Services that mount them may fail or create them as root. Create them with: bash scripts/setup-storage-phase07.sh"
+fi
 
 # ── Pre-flight: n8n encryption key cleanup ───────────────────────────────────
 # N8N_ENCRYPTION_KEY is no longer managed via docker/.env: n8n keeps its key in
@@ -136,9 +150,10 @@ start_service() {
 }
 
 # 1. Storage layer (everything depends on this)
-# --force-recreate langfuse so the :latest→:2 image change takes effect
+# A plain `up -d` (#279): compose recreates a container only when its config or
+# image changed, so a start no longer restarts langfuse every time. No --no-deps:
+# minio and qdrant wait for their init-permissions containers (#68).
 log_step "Starting Storage stack (MinIO, Qdrant, PostgreSQL, Langfuse)..."
-$COMPOSE -f "$BASE/compose.storage.yml" up -d --force-recreate langfuse || true
 $COMPOSE -f "$BASE/compose.storage.yml" up -d || exit 1
 sleep 5
 
@@ -280,11 +295,24 @@ else
         # containers, with the config they were created with, like the Docker
         # restart policy would. A service with no container at all needs the
         # manager to create it, which is a whole-profile activation: that is
-        # left to the operator.
+        # left to the operator. Whisper is the exception (#250, #279): it is an
+        # optional loadout member with no model to reload, so when the active
+        # loadout has it (it is in running_services) and its container is gone,
+        # the manager creates it on its own (POST /api/services/whisper-stt/start,
+        # which it refuses for a loadout without whisper). A loadout without
+        # whisper never gets here with it: it is not in running_services.
         log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is partly running (up:$up_svcs; down:$down_svcs); starting only the stopped containers."
         missing="" started=""
         for svc in $down_svcs; do
-            if ! container_exists "$svc"; then
+            if [ "$svc" = whisper ] && ! container_exists whisper; then
+                log_step "Whisper is in loadout '$LOADOUT_ACTIVE_PROFILE' but has no container; asking the loadout manager to create it."
+                if loadout_start_service whisper-stt; then
+                    started="$started whisper"
+                else
+                    log_error "Could not start whisper through the loadout manager"
+                    missing="$missing whisper"
+                fi
+            elif ! container_exists "$svc"; then
                 missing="$missing $svc"
             elif docker start "$svc" >/dev/null; then
                 started="$started $svc"
@@ -315,11 +343,12 @@ fi
 # 9. Start webui and agentic services
 start_service "Web UI (Open WebUI, SearXNG)" "compose.webui.yml" || exit 1
 log_step "Starting agentic services (n8n, MCP servers)..."
-# --force-recreate on n8n ensures the volume binding change (named→bind) takes effect
+# No --force-recreate (#279): it restarted n8n and the MCP servers on every start,
+# cutting off running workflows; compose recreates them when their config changed.
 # A failure here is reported and makes the final exit non-zero (#188), but the
 # remaining stacks are still started: n8n and the MCP servers are not a
 # prerequisite of the web UI, codegen or voice.
-if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d --force-recreate n8n mcp-filesystem mcp-fetch mcp-browser; then
+if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d n8n mcp-filesystem mcp-fetch mcp-browser; then
     log_error "Agentic services (n8n, MCP servers) failed to start; continuing with the other stacks"
     log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
     AGENTIC_FAILED=1

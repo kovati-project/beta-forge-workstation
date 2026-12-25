@@ -18,6 +18,11 @@
 # built images such as loadout-manager:latest are exempt, and so is anything
 # pinned by digest (@sha256:...).
 #
+# A tag with no digit at all is a name, not a release: a distribution codename
+# (debian:bookworm-slim, ubuntu:noble) or a bare variant (alpine, slim) moves to
+# every new snapshot of that release, so it fails too (#376). Pin a dated or
+# versioned tag instead (debian:bookworm-20261218-slim, golang:1.24.8-bookworm).
+#
 # Pre-release tags (-rc, -alpha, -beta, -pre, -preview, -dev, -nightly,
 # -snapshot, -canary, -edge, -unstable, 1.2rc1) and bare dated build tags
 # (20261129, 2026-11-29, nightly-20261129) fail too: a stateful service should
@@ -99,8 +104,8 @@ list_base_images() {
 mapfile -t BUILT < <(list_images | awk '$1 == 1 { print $2 }' | sort -u)
 mapfile -t IMAGES < <({ list_images | awk '$1 == 0 { print $2 }'; list_base_images; } | sort -u)
 
-# classify_tag <image>: prints "mutable", "prerelease" or "dated", or nothing when
-# the tag is a pin. A digest pin is immutable whatever the tag says.
+# classify_tag <image>: prints "mutable", "codename", "prerelease" or "dated", or
+# nothing when the tag is a pin. A digest pin is immutable whatever the tag says.
 classify_tag() {
     local img=$1 name tag
     [[ "$img" == *@sha256:* ]] && return 0
@@ -112,6 +117,7 @@ classify_tag() {
         latest|main|master|develop|dev|nightly|edge|stable|rolling|canary|unstable|next|head|trunk|latest-*|*-latest)
             echo mutable; return 0 ;;
     esac
+    if [[ ! "$tag" =~ [0-9] ]]; then echo codename; return 0; fi
     local pre='(rc|alpha|beta|pre|preview|dev|nightly|snapshot|canary|edge|unstable)'
     local date='([0-9]{8}|[0-9]{4}[-.][0-9]{2}[-.][0-9]{2})'
     if [[ "$tag" =~ (^|[-_.])${pre}[0-9]*([-_.]|$) ]] || [[ "$tag" =~ [0-9](rc|alpha|beta)[0-9]*([-_.]|$) ]]; then
@@ -139,6 +145,9 @@ for img in "${IMAGES[@]}"; do
         mutable)
             echo "FAIL    $img (mutable tag; pin a released version, see docker/.env.example)"
             fail=1 ;;
+        codename)
+            echo "FAIL    $img (codename tag with no version or date; pin a dated or versioned tag, e.g. bookworm-YYYYMMDD-slim)"
+            fail=1 ;;
         prerelease|dated)
             kind=$(classify_tag "$img")
             repo=$(image_repo "$img")
@@ -163,7 +172,12 @@ for img in "${BUILT[@]}"; do echo "skip    $img (built locally)"; done
 for img in "${IMAGES[@]}"; do
     if [[ "$img" == *'$'* ]]; then echo "FAIL    $img (unresolved variable)"; fail=1; continue; fi
 
-    if out=$(docker manifest inspect "$img" 2>&1 >/dev/null); then
+    # name:tag@sha256:... is pulled by the digest alone. `manifest inspect` on the
+    # full reference fetches by tag and fails once the tag has moved on, though the
+    # pinned digest still pulls, so look up name@digest instead.
+    ref=$img
+    if [[ "$img" == *@sha256:* ]]; then ref="$(image_repo "$img")@${img#*@}"; fi
+    if out=$(docker manifest inspect "$ref" 2>&1 >/dev/null); then
         if [ -n "${KNOWN_BROKEN[$img]:-}" ]; then
             echo "STALE   $img resolves again; remove it from KNOWN_BROKEN (${KNOWN_BROKEN[$img]})"
             fail=1

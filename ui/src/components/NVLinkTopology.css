@@ -14,14 +14,14 @@
 
 .nvlink-unavailable-title {
   color: var(--amber);
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
 }
 
 .nvlink-unavailable-error {
   margin-top: 4px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-base);
   color: var(--text2);
   word-break: break-word;
 }
@@ -32,29 +32,60 @@
   max-width: 680px;
 }
 
-.gpu-box {
+.nvlink-svg .gpu-box {
+  fill: var(--nvl-fill);
+  stroke: var(--nvl-stroke);
   transition: all 0.3s ease;
 }
 
-.gpu-label {
-  font-family: var(--mono);
+/* What a GPU (or a bridge) is doing sets its colour: --nvl-stroke for the
+   outline, bar and bridge, --nvl-fill for the box, --nvl-role for the role word. */
+.nvlink-svg .nvl-tone--idle      { --nvl-stroke: var(--border); --nvl-fill: var(--border-a20); --nvl-role: var(--text2); }
+.nvlink-svg .nvl-tone--inference { --nvl-stroke: var(--cyan);   --nvl-fill: var(--cyan-dim);   --nvl-role: var(--cyan); }
+.nvlink-svg .nvl-tone--training  { --nvl-stroke: var(--amber);  --nvl-fill: var(--amber-dim);  --nvl-role: var(--amber); }
+.nvlink-svg .nvl-tone--image     { --nvl-stroke: var(--purple); --nvl-fill: var(--purple-dim); --nvl-role: var(--purple); }
+
+.nvlink-svg .gpu-vram-bar {
+  fill: var(--nvl-stroke);
 }
 
-.gpu-vram {
+.nvlink-svg .gpu-label {
   font-family: var(--mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  fill: var(--text);
 }
 
-.gpu-util {
+.nvlink-svg .gpu-vram {
   font-family: var(--mono);
+  font-size: var(--fs-xs);
+  fill: var(--text2);
 }
 
-.bridge-label {
+.nvlink-svg .gpu-util {
   font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  fill: var(--text3);
+}
+
+.nvlink-svg .gpu-role {
+  font-size: var(--fs-2xs);
+  fill: var(--nvl-role);
+}
+
+.nvlink-svg .bridge-line {
+  stroke: var(--nvl-stroke);
+}
+
+.nvlink-svg .bridge-label {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
   font-weight: 500;
   letter-spacing: 0.3px;
+  fill: var(--nvl-stroke);
 }
 
-.bridge-active {
+.nvlink-svg .bridge-active {
   animation: bridge-flow 1s linear infinite;
 }
 
@@ -67,6 +98,6 @@
   }
 }
 
-.gpu-box:has(+ .bridge-active) {
+.nvlink-svg .gpu-box:has(+ .bridge-active) {
   animation: borderPulse 1s ease-in-out infinite;
 }

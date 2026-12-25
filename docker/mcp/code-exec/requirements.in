@@ -1,0 +1,3 @@
+# mcp-code-exec's server venv (/opt/mcp). Edit this file, never requirements.txt,
+# then run docker/mcp/lock.sh (#376).
+mcp==1.30.0

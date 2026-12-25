@@ -7,7 +7,7 @@
 .endpoints-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -35,17 +35,23 @@
 }
 
 .endpoints-table tbody tr:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
-.service-name {
+:where(.openai-section) .service-name {
   color: var(--cyan);
   font-weight: 500;
+  /* size and overflow are what rendered: ServiceCard's .service-name used to
+     apply to this cell too (#354) */
+  font-size: var(--fs-base);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .url-cell {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   max-width: 300px;
   white-space: nowrap;
@@ -57,10 +63,15 @@
   padding: 8px;
 }
 
-.status-indicator {
+:where(.openai-section) .status-indicator {
+  /* rendered values: the Admin, External Access and OpenAI endpoint
+     .status-indicator rules all used to apply to all three (#354) */
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  font-weight: bold;
+  font-size: var(--fs-xl);
+  padding: 0.5rem 0;
 }
 
 .copy-btn {
@@ -68,7 +79,7 @@
   border: none;
   color: var(--text3);
   cursor: pointer;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   padding: 2px 6px;
   transition: color 0.15s ease;
 }
@@ -77,9 +88,3 @@
   color: var(--cyan);
 }
 
-.loading {
-  text-align: center;
-  color: var(--text3);
-  padding: 20px;
-  font-size: 10px;
-}

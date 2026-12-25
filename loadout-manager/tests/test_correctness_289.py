@@ -460,6 +460,22 @@ def test_harness_does_not_read_host_compose_or_env(main_module):
     assert os.environ["ENV_FILE"] == str(secrets.ENV_FILE)
 
 
+def test_harness_does_not_touch_host_data_paths(main_module):
+    """Backups, models, checkpoints, the rollback record, the Alertmanager
+    config, the setup flags, the WireGuard key and the storage browser's root
+    all sit in the session's scratch dir, not at /data or /configs on the host
+    (the paths without an env override are redirected after import)."""
+    from api import backup, models, operations, setup, stack, storage
+    scratch = Path(tempfile.gettempdir()).resolve()
+    paths = (backup.BACKUP_ROOT, models.MODELS_ROOT, models.CHECKPOINTS_ROOT,
+             models.VLLM_MODEL_DIR, stack.PREVIOUS_IMAGES_PATH,
+             operations.ALERTMANAGER_CONFIG, storage.DATA_DIR, setup.DATA_DIR,
+             setup.SETUP_COMPLETE_FLAG, setup.LEGACY_SETUP_COMPLETE_FLAG,
+             setup.SETUP_RESET_FLAG, setup.WIREGUARD_DIR, setup.LEGACY_WIREGUARD_DIR)
+    for p in paths:
+        assert scratch in Path(p).resolve().parents, p
+
+
 # ── Counts that were hard-coded ──────────────────────────────────────────────
 
 def test_gpu_metrics_list_the_gpus_nvml_reports(lm):

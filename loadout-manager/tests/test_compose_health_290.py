@@ -118,6 +118,10 @@ def test_label_studio_has_no_default_password():
 # minor-only one (python:3.12-slim). postgres:16.16 is a full version: PostgreSQL
 # numbers releases major.minor.
 FLOATING = re.compile(r":\d+(-[a-z]+)?$|^python:\d+\.\d+(-[a-z]+)?$")
+# A tag with no digit at all: a distribution codename (debian:bookworm-slim,
+# ubuntu:noble) or a bare variant (alpine) moves to every new snapshot (#376).
+# The registry port of host:5000/x is not a tag: only the last path part counts.
+CODENAME = re.compile(r":[^:/@\d]+$")
 
 
 def test_no_major_or_minor_only_tags():
@@ -129,7 +133,7 @@ def test_no_major_or_minor_only_tags():
             image = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", svc.get("image", ""))
             if "build" in svc or "@sha256:" in image:
                 continue
-            if FLOATING.search(image):
+            if FLOATING.search(image) or CODENAME.search(image):
                 floating.append(f"{f.name}:{name}={image}")
     assert floating == []
 
@@ -161,8 +165,9 @@ def test_dockerfile_base_images_are_not_major_or_minor_only():
         for image in _dockerfile_bases(f):
             found[image] = f.relative_to(REPO).as_posix()
     assert found.get("python:3.12.16-slim") == "docker/mcp/fetch/Dockerfile"
+    assert found.get("debian:bookworm-20261218-slim") == "docker/mcp/code-exec/Dockerfile"
     floating = [f"{where}={image}" for image, where in found.items()
-                if "@sha256:" not in image and FLOATING.search(image)]
+                if "@sha256:" not in image and (FLOATING.search(image) or CODENAME.search(image))]
     assert floating == []
 
 
@@ -171,3 +176,11 @@ def test_floating_rule_catches_dockerfile_shapes():
         assert FLOATING.search(image), image
     for image in ("python:3.12.16-slim", "node:24.24.0-alpine", "golang:1.24.8-bookworm"):
         assert not FLOATING.search(image), image
+
+
+def test_codename_rule_catches_codename_only_tags():
+    for image in ("debian:bookworm-slim", "ubuntu:noble", "debian:trixie", "node:alpine"):
+        assert CODENAME.search(image), image
+    for image in ("debian:bookworm-20261218-slim", "golang:1.24.8-bookworm", "ubuntu:24.04",
+                  "node:24.24.0-alpine3.25", "localhost:5000/team/app", "kovati/mcp-code-exec:5"):
+        assert not CODENAME.search(image), image

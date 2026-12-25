@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { DotStatus } from './DotStatus';
 import { ServicesNotice } from './ServicesNotice';
 import { statusColor } from '../utils/statusColor';

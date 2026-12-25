@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
 import { errorDetail } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
@@ -79,7 +79,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   if (error) {
     return (
       <div className="profile-grid-error">
-        <div className="error-message">⚠ Failed to load profiles</div>
+        <div className="error-message">⚠ Failed to load loadouts</div>
       </div>
     );
   }
@@ -100,7 +100,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   if (profiles.length === 0) {
     return (
       <div className="profile-grid-empty">
-        No profiles found — check profiles.yaml
+        No loadouts found — check profiles.yaml
       </div>
     );
   }

@@ -1,4 +1,5 @@
 import { Panel } from '../../Panel';
+import { PRODUCT_NAME } from '../../../utils/productName';
 
 export function HelpTools() {
   const groups = [
@@ -54,7 +55,7 @@ export function HelpTools() {
       <div className="help-section-header">
         <h2 className="help-section-title">Tools</h2>
         <p className="help-section-subtitle">
-          The Tools page is a service catalog for all 50+ Docker containers managed by Kovati OS. You can start, stop, and monitor individual services from here.
+          The Tools page is a service catalog for all 50+ Docker containers managed by {PRODUCT_NAME}. You can start, stop, and monitor individual services from here.
         </p>
       </div>
 

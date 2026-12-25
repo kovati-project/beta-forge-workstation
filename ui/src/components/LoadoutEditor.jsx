@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Btn } from './Btn';
 import { Modal } from './Modal';
 import { createLoadout, getCatalog, updateLoadout } from '../utils/loadoutAPI';
+import { LOADOUT_NAME_HINT, loadoutNameProblem } from '../utils/loadoutName';
 import './LoadoutEditor.css';
 
 // Create or edit a custom loadout. GPU assignments are derived server-side
@@ -26,6 +27,9 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
     const set = new Set(services.flatMap((s) => catalog.services[s]?.gpus || []));
     return [...set].map(Number).sort();
   }, [catalog, services]);
+
+  // An existing loadout's name can't change, so only a new one is checked.
+  const nameProblem = editing ? null : loadoutNameProblem(name);
 
   const toggle = (svc) =>
     setServices((cur) => (cur.includes(svc) ? cur.filter((s) => s !== svc) : [...cur, svc]));
@@ -70,8 +74,17 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       <label className="le-field">
         <span>Name</span>
         <input value={name} disabled={editing} placeholder="pair-b-comfy"
+               aria-invalid={nameProblem ? true : undefined}
+               aria-describedby={editing ? undefined
+                 : `loadout-editor-name-hint${nameProblem ? ' loadout-editor-name-error' : ''}`}
                onChange={(e) => setName(e.target.value.toLowerCase())} />
       </label>
+      {!editing && (
+        <span id="loadout-editor-name-hint" className="le-muted">{LOADOUT_NAME_HINT}</span>
+      )}
+      {nameProblem && (
+        <div id="loadout-editor-name-error" className="le-error" aria-live="polite">{nameProblem}</div>
+      )}
       <label className="le-field">
         <span>Description</span>
         <input value={description} maxLength={200}
@@ -120,7 +133,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
 
       <div className="le-actions">
         <Btn variant="gray" onClick={onClose}>Cancel</Btn>
-        <Btn variant="cyan" onClick={save} disabled={saving || !services.length || !name}>
+        <Btn variant="cyan" onClick={save} disabled={saving || !services.length || !name || Boolean(nameProblem)}>
           {saving ? 'Saving…' : 'Save'}
         </Btn>
       </div>

@@ -8,6 +8,9 @@ on:
       - "docker/compose.caddy.yml"
       - "loadout-manager/tests/caddy_harness.py"
       - "loadout-manager/tests/test_caddy_*.py"
+      - ".github/requirements/caddy.*"
+      - ".github/requirements/lock.sh"
+      - "loadout-manager/requirements-uv.txt"
       - ".github/workflows/caddy.yml"
   pull_request:
     paths:
@@ -15,6 +18,9 @@ on:
       - "docker/compose.caddy.yml"
       - "loadout-manager/tests/caddy_harness.py"
       - "loadout-manager/tests/test_caddy_*.py"
+      - ".github/requirements/caddy.*"
+      - ".github/requirements/lock.sh"
+      - "loadout-manager/requirements-uv.txt"
       - ".github/workflows/caddy.yml"
 
 permissions:
@@ -42,7 +48,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pytest
+      # #376: pytest from a hashed lock; it must be what .github/requirements/lock.sh
+      # generates from caddy.in with the pinned uv.
+      - name: dependency lock matches caddy.in
+        run: |
+          pip install --require-hashes -r loadout-manager/requirements-uv.txt
+          .github/requirements/lock.sh caddy
+          git diff --exit-code -- .github/requirements/caddy.txt \
+            || { echo "::error::caddy.txt is out of date: run .github/requirements/lock.sh caddy and commit the result"; exit 1; }
+      - run: pip install --require-hashes -r .github/requirements/caddy.txt
       # The Caddy binary from the same image the compose file runs. The tests start it
       # on loopback with stand-in upstreams (loadout-manager/tests/caddy_harness.py).
       - name: extract caddy

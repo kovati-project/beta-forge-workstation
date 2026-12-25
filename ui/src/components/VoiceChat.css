@@ -19,7 +19,7 @@
 .voice-header h2 {
   margin: 0;
   color: var(--cyan);
-  font-size: 1.5rem;
+  font-size: var(--fs-3xl);
 }
 
 .voice-status {
@@ -30,7 +30,7 @@
 .status-badge {
   padding: 0.4rem 0.8rem;
   border-radius: 4px;
-  font-size: 0.8rem;
+  font-size: var(--fs-md);
   font-weight: bold;
   background: var(--surface2);
   color: var(--text2);
@@ -38,21 +38,26 @@
 }
 
 .status-badge.ready {
-  background: rgba(0, 217, 255, 0.1);
+  background: var(--cyan-a10);
   color: var(--cyan);
   border-color: var(--cyan);
 }
 
 .status-badge.error {
-  background: rgba(255, 100, 100, 0.1);
+  background: var(--red-a10);
   color: var(--red);
   border-color: var(--red);
 }
 
 .status-badge.unavailable {
-  background: rgba(255, 193, 7, 0.1);
+  background: var(--amber-a10);
   color: var(--amber);
   border-color: var(--amber);
+  /* flex-direction and gap came from the Unavailable component's
+     .unavailable rule, which used to match this state class too (#354) */
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .voice-unavailable {
@@ -60,18 +65,18 @@
   margin-bottom: 1rem;
   border: 1px solid var(--amber);
   border-radius: 4px;
-  background: rgba(255, 193, 7, 0.08);
-  font-size: 0.85rem;
+  background: var(--amber-a08);
+  font-size: var(--fs-lg);
 }
 
 /* Error Message */
 .voice-error {
   padding: 0.75rem;
-  background: rgba(255, 100, 100, 0.1);
+  background: var(--red-a10);
   border: 1px solid var(--red);
   border-radius: 4px;
   color: var(--red);
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
 /* Controls */
@@ -97,7 +102,7 @@
 }
 
 .btn-record:hover:not(:disabled) {
-  background: rgba(0, 217, 255, 0.8);
+  background: var(--cyan-a80);
   transform: translateY(-1px);
 }
 
@@ -118,15 +123,6 @@
   border-radius: 50%;
   background: var(--bg);
   animation: pulse 1s infinite;
-}
-
-@keyframes pulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.5;
-  }
 }
 
 .voice-select {
@@ -161,7 +157,7 @@
 
 .btn-clear:hover:not(:disabled) {
   border-color: var(--cyan);
-  background: rgba(0, 217, 255, 0.05);
+  background: var(--cyan-a04);
 }
 
 .btn-clear:disabled {
@@ -179,7 +175,7 @@
 .voice-transcript label {
   color: var(--text);
   font-weight: bold;
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
 .voice-transcript textarea {
@@ -189,7 +185,7 @@
   border-radius: 4px;
   color: var(--text);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
   resize: vertical;
 }
 
@@ -210,7 +206,7 @@
 .voice-history h3 {
   margin: 0;
   color: var(--cyan);
-  font-size: 1rem;
+  font-size: var(--fs-xl);
 }
 
 .voice-history > div:last-child {
@@ -240,13 +236,6 @@
   background: var(--border2);
 }
 
-.empty {
-  color: var(--text2);
-  font-size: 0.9rem;
-  text-align: center;
-  padding: 2rem;
-}
-
 /* History Items */
 .history-item {
   padding: 0.75rem;
@@ -259,25 +248,25 @@
 }
 
 .history-item.user {
-  background: rgba(0, 217, 255, 0.05);
+  background: var(--cyan-a04);
   border-color: var(--cyan);
 }
 
 .history-item.assistant {
-  background: rgba(100, 100, 100, 0.05);
+  background: var(--white-a04);
   border-color: var(--border);
 }
 
 .history-item .timestamp {
   color: var(--text2);
-  font-size: 0.75rem;
+  font-size: var(--fs-md);
   font-weight: bold;
 }
 
 .history-item p {
   margin: 0;
   color: var(--text);
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
   line-height: 1.4;
   word-break: break-word;
 }
@@ -285,18 +274,18 @@
 .btn-speak {
   align-self: flex-start;
   padding: 0.4rem 0.8rem;
-  background: rgba(0, 217, 255, 0.1);
+  background: var(--cyan-a10);
   border: 1px solid var(--cyan);
   border-radius: 3px;
   color: var(--cyan);
   cursor: pointer;
-  font-size: 0.8rem;
+  font-size: var(--fs-md);
   transition: all 0.2s;
   font-family: 'JetBrains Mono', monospace;
 }
 
 .btn-speak:hover:not(:disabled) {
-  background: rgba(0, 217, 255, 0.2);
+  background: var(--cyan-a20);
   transform: translateY(-1px);
 }
 
@@ -309,7 +298,7 @@
 .voice-loading {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.7);
+  background: var(--black-a70);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -328,15 +317,9 @@
   animation: spin 0.8s linear infinite;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .voice-loading p {
   color: var(--text);
-  font-size: 0.9rem;
+  font-size: var(--fs-lg);
 }
 
 /* Responsive */

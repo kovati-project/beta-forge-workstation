@@ -8,7 +8,7 @@
    adds a thicker accent bar, accent text and an inner glow so the two never
    look alike, and it stays put when the mouse is elsewhere. */
 .sidebar-nav-item:hover:not(.active) {
-  background-color: rgba(255, 255, 255, 0.04);
+  background-color: var(--white-a04);
 }
 
 .sidebar-nav-item.active {
