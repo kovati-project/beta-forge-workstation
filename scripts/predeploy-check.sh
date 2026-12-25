@@ -17,7 +17,9 @@
 # what the deploy must pass (see docs/runbooks/deploy-integration-2026-11.md).
 #
 # Exit status: 0 if no vLLM container would be recreated and nothing is in
-# MISMATCH, 1 otherwise, 2 on usage errors.
+# MISMATCH, 1 otherwise, 2 on usage errors. The vllm-*-init-permissions
+# one-shots (#68) are not vLLM servers: they are listed when they would be
+# recreated (they run again with their service anyway) but do not fail the check.
 #
 # Usage: bash scripts/predeploy-check.sh [--env-file FILE] [--all]
 #   --env-file  env file for interpolation (default docker/.env; must be
@@ -47,6 +49,10 @@ fi
 command -v docker >/dev/null || { echo "docker not found" >&2; exit 2; }
 
 dc() { docker compose --env-file "$ENV_FILE" "$@"; }
+
+# is_vllm_server CONTAINER: a vLLM server, whose recreate drops a loaded model.
+# Not its <svc>-init-permissions one-shot (#68), which only chowns the HF cache.
+is_vllm_server() { [[ "$1" == vllm-* && "$1" != *-init-permissions ]]; }
 
 # (project, service) -> compose file, service -> compose file (fallback), and
 # compose file -> declared project. Service keys repeat across files (both
@@ -86,7 +92,7 @@ while IFS='|' read -r name project service wd hash cstate; do
     fi
     if [[ ! -d "$wd" ]]; then
         printf '%-12s %-22s %-16s %s\n' RECREATE "$name" "$project" "working dir $wd no longer exists"
-        [[ "$name" == vllm-* ]] && bad=1
+        if is_vllm_server "$name"; then bad=1; fi
         continue
     fi
     new="$(dc -p "$project" --project-directory "$wd" -f "$COMPOSE_DIR/$file" \
@@ -95,7 +101,11 @@ while IFS='|' read -r name project service wd hash cstate; do
         [[ $SHOW_ALL == 1 ]] && printf '%-12s %-22s %-16s %s\n' unchanged "$name" "$project" "$file"
     else
         note="$file (--project-directory $wd)"
-        if [[ "$name" == vllm-* ]]; then note="$note  <-- vLLM would restart"; bad=1; fi
+        if is_vllm_server "$name"; then
+            note="$note  <-- vLLM would restart"; bad=1
+        elif [[ "$name" == *-init-permissions ]]; then
+            note="$note  (one-shot; runs again with its service)"
+        fi
         printf '%-12s %-22s %-16s %s\n' RECREATE "$name" "$project" "$note"
     fi
 done < <(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)
