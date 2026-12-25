@@ -168,8 +168,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$url" in
-  */stop)
+  */stop|*/stop\?*)
     echo "curl $method /stop auth=$auth" >> "$STUB_DOCKER_LOG"
+    echo "stop query: ${url##*/stop}" >> "$STUB_DOCKER_LOG"
     [ -n "${STUB_STOP_UNREACH:-}" ] && exit 7
     code=${STUB_STOP_CODE:-200}
     [ -n "$out" ] && echo '{"detail":"stub stop answer"}' > "$out"
@@ -659,11 +660,12 @@ check "driver: nvidia-smi not answering is a warning, not an abort" bash -c '[ "
 check "driver: ...and says the GPUs were not verified"       out_has 'not verifying that the GPUs are free'
 
 # The loadout is recorded before /stop clears it, so start-all.sh restores it (#406).
-ON_4GPU='{"active_profile": "inference-4gpu", "switching": false, "last_switched": 1700000000.25, "running_services": ["vllm-4gpu"], "last_error": null}'
-NOTHING='{"active_profile": null, "switching": false, "last_switched": 1700000000.25, "running_services": [], "last_error": null}'
-marker_is() { [ "$(cat "$RESUME" 2>/dev/null)" = "$(printf '%s\n%s' "$1" "$2")" ]; }
+ON_4GPU='{"active_profile": "inference-4gpu", "switching": false, "last_switched": 1700000000.25, "last_stopped": 1699999000.5, "running_services": ["vllm-4gpu"], "last_error": null}'
+NOTHING='{"active_profile": null, "switching": false, "last_switched": 1700000000.25, "last_stopped": 1699999000.5, "running_services": [], "last_error": null}'
+marker_is() { [ "$(cat "$RESUME" 2>/dev/null)" = "$(printf '%s\n%s\n%s' "$1" "$2" 1699999000.5)" ]; }
 driver_run STUB_STATUS="$ON_4GPU"
 check "driver: records the active loadout"                   marker_is inference-4gpu 1700000000.25
+check "driver: its /stop does not count as the operator's"   log_has 'stop query: .keep_resume=true'
 check "driver: prints it"                                    out_has 'Active loadout: inference-4gpu'
 check "driver: names it again before the reboot"             out_has 'Loadout to be restored: inference-4gpu'
 # aborted runs keep the record: the loadout is already stopped on the second try
@@ -675,6 +677,9 @@ check "driver: ...and still names it"                        out_has 'Loadout to
 printf 'inference-4gpu\n1600000000.0\n' > "$RESUME"
 driver_keep STUB_STATUS="$NOTHING"
 check "driver: a record older than a later activation is dropped" test ! -e "$RESUME"
+printf 'inference-4gpu\n1700000000.25\n1600000000.0\n' > "$RESUME"
+driver_keep STUB_STATUS="$NOTHING"
+check "driver: a record older than a later Stop is dropped"  test ! -e "$RESUME"
 check "driver: ...and not announced"                         bash -c '! grep -q "Loadout to be restored" "$0"' "$WORK/out"
 driver_run STUB_STATUS="$ON_4GPU"
 driver_keep STUB_STATUS='{"active_profile": "idle", "switching": false, "last_switched": 1700000500.0, "last_error": null}'
