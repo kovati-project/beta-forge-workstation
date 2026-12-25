@@ -23,6 +23,10 @@ services:
       # new one, and a single-file bind mount keeps showing the old one, so SIGHUP
       # re-read the old rules.
       - ../configs/prometheus:/etc/prometheus:ro
+      # Hide the old Alertmanager config in that directory: a copy the UI edited holds
+      # webhook tokens. The file has to exist (Docker cannot create a mount point in a
+      # read-only directory): remove this line together with it.
+      - /dev/null:/etc/prometheus/alertmanager.yml:ro
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

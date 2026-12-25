@@ -188,7 +188,11 @@ reload_monitoring() {
         log "Prometheus config changed: reloading (SIGHUP)..."
         # SIGHUP reports nothing back and keeps the old config on an error
         if ! docker exec prometheus promtool check config /etc/prometheus/prometheus.yml; then
-            fail "prometheus: the new config is invalid (see above), so it was not reloaded"
+            if [[ "$(docker inspect --format '{{.State.Status}}' prometheus 2>/dev/null)" == running ]]; then
+                fail "prometheus: the new config is invalid (see above), so it was not reloaded"
+            else
+                fail "prometheus: not running, so its config was not checked or reloaded (docker logs prometheus)"
+            fi
         elif ! docker kill -s HUP prometheus >/dev/null; then
             fail "prometheus: reload failed (docker kill -s HUP prometheus)"
         fi

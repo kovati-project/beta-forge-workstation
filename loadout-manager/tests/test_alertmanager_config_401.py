@@ -142,6 +142,8 @@ def test_prometheus_mounts_its_config_directory():
     volumes = _monitoring()["prometheus"]["volumes"]
     assert "../configs/prometheus:/etc/prometheus:ro" in volumes
     assert not any(v.startswith("../configs/prometheus/") for v in volumes)
+    # the old Alertmanager config in that directory can hold the owner's tokens
+    assert "/dev/null:/etc/prometheus/alertmanager.yml:ro" in volumes and LEGACY.is_file()
 
 
 def _alert_labels():

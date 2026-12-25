@@ -40,6 +40,7 @@ case "$1" in
   inspect)
     name=${!#}
     case " ${STUB_CONTAINERS:-} " in *" $name "*) ;; *) echo; exit 1 ;; esac
+    case "$*" in *State.Status*) echo "${STUB_STATUS:-running}"; exit 0 ;; esac
     cat "$STUB_IDS/$name" 2>/dev/null || echo "id-$name" ;;
   exec) [ -z "${STUB_PROMTOOL_FAIL:-}" ] || { echo "stub: promtool: FAILED" >&2; exit 1; } ;;
   compose)
@@ -139,8 +140,14 @@ run badprom "configs/prometheus/alerts.yml" STUB_PROMTOOL_FAIL=1
 check "exit non-zero"                           [ "$RC" -ne 0 ]
 check "no SIGHUP"                               did_not "HUP"
 check "not recorded as applied, so retried"     not_recorded
+check "says the config is invalid"              grep -q "prometheus: the new config is invalid" "$OUT"
 
-echo "Alertmanager refuses the reload"
+echo "Prometheus is not running, so promtool cannot be run in it"
+run promdown "configs/prometheus/alerts.yml" STUB_PROMTOOL_FAIL=1 STUB_STATUS=restarting
+check "exit non-zero"                           [ "$RC" -ne 0 ]
+check "no SIGHUP"                               did_not "HUP"
+check "says it is not running"                  grep -q "prometheus: not running" "$OUT"
+check "does not call the config invalid"        bash -c '! grep -q "config is invalid" "$0"' "$OUT"
 run badam "configs/alertmanager/alertmanager.yml" STUB_RELOAD_FAIL=1
 check "exit non-zero"                           [ "$RC" -ne 0 ]
 check "says so"                                 grep -q "alertmanager: reload failed" "$OUT"
