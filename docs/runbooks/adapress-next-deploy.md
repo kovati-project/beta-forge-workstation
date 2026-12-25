@@ -278,17 +278,22 @@ api -X POST http://localhost:8800/activate/inference-huihui-fp8-dual; echo
 sleep 30
 until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 15; done
 curl -s http://localhost:8800/status | grep -oE '"(active_profile|last_error)":(null|"[^"]*")'
-# "switching":false only means the containers were started; now wait for the models (30 min at most)
+```
+
+Go on only if the profile is the same and `last_error` is null; otherwise see below. This
+only means the containers were started. Now wait for the models, 30 minutes at most:
+
+```bash
+end=$((SECONDS + 1800))
 for p in 8003 8004 8005 9099; do
-  timeout 1800 bash -c "until curl -sf -o /dev/null localhost:$p/health; do sleep 15; done" \
-    && echo "ok $p" || echo "NOT READY: $p"
+  until curl -sf -m 5 -o /dev/null localhost:$p/health || [ $SECONDS -ge $end ]; do sleep 15; done
+  curl -sf -m 5 -o /dev/null localhost:$p/health && echo "ok $p" || echo "NOT READY: $p"
 done
 docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'
 nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv
 ```
 
-Expect the same profile, `last_error` null, four `ok` lines and only `127.0.0.1:` ports.
-Loading takes minutes: do not activate again while it runs. The window ends when the models
+Expect four `ok` lines and only `127.0.0.1:` ports. Do not activate again while it waits. The window ends when the models
 answer.
 
 - **`NOT READY`:** read `docker ps -a` and `docker logs <container>`. If it is only whisper
@@ -300,7 +305,12 @@ answer.
   ```bash
   docker compose -f docker/compose.inference.yml up -d --no-deps \
     vllm-huihui-coder-fp8 vllm-huihui-fp8 vllm-embed
+  docker restart loadout-manager      # it adopts running containers only when it starts
+  sleep 20; curl -s http://localhost:8800/status | grep -oE '"active_profile":(null|"[^"]*")'
   ```
+
+  Expect `inference-huihui-fp8-dual`; while it is null, `https://ai.local/v1` stays down.
+  Then run the wait block again; 9099 stays `NOT READY`.
 
 ## D. After the window
 
@@ -409,8 +419,10 @@ changing anything if that path is wrong or git refuses, and names each service t
 
   # alert receivers changed since the first run live in /data; the old files read the checkout
   live=/data/loadout-manager/alertmanager
-  sudo cmp -s "$live/alertmanager.yml" "$live/.default.yml" ||
+  if sudo test -f "$live/alertmanager.yml" &&
+     ! sudo cmp -s "$live/alertmanager.yml" "$live/.default.yml"; then
     sudo cp "$live/alertmanager.yml" configs/prometheus/alertmanager.yml
+  fi
 
   failed=0
   sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile
@@ -437,19 +449,24 @@ bash scripts/predeploy-check.sh
 ```
 
 Expect `back on 5ab203c...`. The check then still shows `RECREATE` for `authentik` and
-`authentik-worker` (next point), `openhands` (override file) and, if step 8 ran, the vLLM
-containers, which makes it exit 1; and `alertmanager-init-permissions` as `NOT-IN-REPO`.
+`authentik-worker` (next point), `openhands` (override file) and the vLLM
+containers (with or without step 8), which makes it exit 1; and `alertmanager-init-permissions` as `NOT-IN-REPO`.
 
 - **Authentik stays on the new container on purpose.** It is the same build under another
   image name. The old name now holds an image for another processor type, so going back could
-  end all sign-ins.
+  end all sign-ins. So until the next attempt do not run `start-all.sh`, bring up
+  `compose.auth.yml`, or update or restart Authentik from the Loadout Manager.
 - `configs/prometheus/alertmanager.yml` shows as modified if you had edited the alert
-  receivers. That is expected; keep it until the next attempt has carried it over.
+  receivers. That is expected, and part B's STOP does not apply to it. The next attempt uses
+  the file in `/data/loadout-manager/alertmanager`: copy receiver changes made after the
+  rollback into that one by hand.
 - If step 7 ran, OpenHands' saved settings still name the new address: set the model and
   base URL from the override file under Settings > LLM.
 - If `deploy-ui.sh` cannot build, use the saved image:
   `docker tag loadout-manager:pre-deploy loadout-manager:latest`, then
-  `docker compose -f docker/compose.loadout.yml up -d --no-build loadout-manager`.
+  `docker compose -f docker/compose.loadout.yml up -d --no-build loadout-manager`. If that was
+  the only failure, finish the record by hand:
+  `cp "$NBK/git-head" scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running`.
 - The vLLM ports return to the LAN only when the loadout is activated again (step 8's
   command). Clients moved in step 9 must be moved back too.
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
