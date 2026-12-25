@@ -909,6 +909,32 @@ def test_a_secret_that_frames_cut_in_two_is_blanked(api, tmp_path):
     assert view(STAMP[:9], STAMP[9:] + "  secret: ", "abcdef\n") == f"{STAMP}  secret: ***\n"
 
 
+def test_a_frame_too_short_to_be_read_alone_holds_nothing_the_rules_find(api):
+    """log_redactor leaves a part of under 4 characters to the whole line."""
+    from api import receiver_mask, secrets
+    secrets.ENV_FILE.write_text("A_PASSWORD=ab$cd\n")
+    trace = receiver_mask.scrubber(_one("https://u:a@h/x", basic_auth={"password": "abcd"})).trace
+    redact = secrets.redactor()
+    rng = random.Random(545)
+    for _ in range(20000):
+        part = "".join(rng.choice(["a", "b", "k", "e", "y", "=", ":", "/", "@", "?", '"', "`", "!",
+                                   " ", "-", "$"]) for _ in range(receiver_mask._SHORTEST - 1))
+        assert trace(part, redact).shown() == part, part
+
+
+@pytest.mark.parametrize("doc", [b"a: !!bool fake-9f3a\n", None])
+def test_one_byte_frames_of_a_long_line_are_scrubbed_in_time(api, tmp_path, doc):
+    from api import receiver_mask
+    path = tmp_path / "am.yml"
+    path.write_bytes(doc or yaml.safe_dump(_one(basic_auth={"password": "abc-9f3a"})).encode())
+    view = receiver_mask.log_redactor("alertmanager", str(path))
+    line = f"{STAMP}" + "pw abc-9f3a ok " * 1000 + "\n"
+    start = time.perf_counter()
+    shown = view(*line)
+    assert time.perf_counter() - start < 2.0
+    assert "9f3a" not in shown and ("pw" in shown) == (doc is None)
+
+
 def test_the_stream_hands_every_frame_over_whole(stream, monkeypatch):
     """Frames are only cut after a line end, never put together."""
     from api import services
@@ -959,3 +985,11 @@ def test_frames_show_nothing_that_was_blanked_frame_by_frame(api, tmp_path, cont
         frames = [rng.choice(["", STAMP]) + f if n else f for n, f in enumerate(frames)]
         ours, before = view(*frames), _by_frame(rewrite, frames)
         assert _only_blanks_more(ours, before), (config, frames, ours, before)
+
+
+def test_a_value_quoted_across_frames_is_blanked(api):
+    """As GET /logs blanks it: the second frame's stamp is inside the quotes."""
+    from api import receiver_mask
+    view = receiver_mask.log_redactor("qdrant", "unused")
+    shown = view(f'{STAMP}password="abc ', f'{STAMP}TAILxyz" refused\n')
+    assert "abc" not in shown and "TAILxyz" not in shown and shown.endswith(" refused\n")

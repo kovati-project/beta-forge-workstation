@@ -589,6 +589,9 @@ def _rules_only(text: str, redact: Optional[Callable] = None, end: str = "",
     return redact(line) if redact else line
 
 
+_SHORTEST = 4       # no search and no rule finds anything in fewer characters
+
+
 def _lines_of(frames: tuple):
     """The lines of ``frames``, each as the parts of it that the frames hold:
     (stamp, text, line end)."""
@@ -607,19 +610,27 @@ def _lines_of(frames: tuple):
 
 
 def _read_whole(trace: Callable, parts: list, redact: Callable) -> list:
-    """For each part of a line that frames cut up: 1 at what of it is hidden when
-    the line is read whole."""
-    text = "".join(body for _, body, _ in parts)        # without each frame's stamp
-    stamp = secrets_api.LOG_STAMP.match(text)           # one the frames cut in two
-    skip = stamp.end() if stamp else 0
-    whole = trace(text[skip:], redact, parts[-1][2])
-    shown = {p for p in whole.at if p >= 0 and not whole.hidden[p]}
-    hidden = bytearray(skip) + bytearray(p not in shown for p in range(len(text) - skip))
-    out, at = [], 0
-    for _, body, _ in parts:
-        out.append(hidden[at:at + len(body)])
-        at += len(body)
-    return out
+    """For each part of a line that frames cut up: 1 at what of its text is
+    hidden when the line is read whole. It is read twice: as the frames follow
+    one another (GET /logs redacts that), and without the stamp each has, as the
+    container wrote it, where a secret cut in two is one again."""
+    together = ""
+    texts = []                              # where each part's text is in it
+    for stamp, body, _ in parts:
+        start = len(together) + len(stamp)
+        texts.append(range(start, start + len(body)))
+        together += stamp + body
+    hidden = bytearray(len(together))
+    for at in (range(len(together)), [i for positions in texts for i in positions]):
+        line = "".join(together[i] for i in at)
+        stamp = secrets_api.LOG_STAMP.match(line)       # the line's own
+        skip = stamp.end() if stamp else 0
+        whole = trace(line[skip:], redact, parts[-1][2])
+        shown = {p for p in whole.at if p >= 0 and not whole.hidden[p]}
+        for p in range(len(line) - skip):
+            if p not in shown:
+                hidden[at[skip + p]] = 1
+    return [hidden[positions.start:positions.stop] for positions in texts]
 
 
 def log_redactor(container: Optional[str], config_path: str) -> Callable[..., str]:
@@ -654,7 +665,10 @@ def log_redactor(container: Optional[str], config_path: str) -> Callable[..., st
                 pieces = []
                 for (stamp, body, end), hidden in zip(parts, also):
                     pieces.append(Traced.of("", bytearray()) + stamp)
-                    pieces.append(read(body, redact, end, hidden))
+                    if hidden is not None and len(body) < _SHORTEST:    # a tty sends bytes
+                        pieces.append(Traced.of(body, hidden) + end)
+                    else:
+                        pieces.append(read(body, redact, end, hidden))
                 lines.append(Traced.joined(pieces).shown())     # one "***" for a run
             except Exception as e:      # show nothing rather than unscrubbed text
                 note = f"(not shown: scrubbing it failed with {type(e).__name__})"
