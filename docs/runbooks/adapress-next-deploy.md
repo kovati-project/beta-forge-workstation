@@ -159,10 +159,14 @@ one missed. It stops nothing.
 
 ```bash
 sudo bash scripts/backup.sh 2>&1 | tee "$NBK/backup.log"; echo "exit=${PIPESTATUS[0]}"
+sudo grep '^SKIPPED' "$(sed -n 's/^Manifest: *//p' "$NBK/backup.log")"
 ```
 
-Expect `exit=0`. **STOP** if anything failed, or if `n8n`, `authentik`, `postgres`,
-`loadout-manager`, `openhands-state`, `caddy` or `docker-env` is listed as skipped.
+Expect `exit=0`. The console only counts what was skipped, so the `grep` lists the names from
+the manifest. A database container that is not running still gives `exit=0`, with a warning.
+**STOP** if anything failed, or if `n8n`, `authentik`, `postgres`, `loadout-manager`,
+`openhands-state`, `caddy`, `docker-env`, `qdrant`, `postgres-dump`, `dify-db-dump` or
+`authentik-db-dump` is listed. A `prometheus` line is normal.
 
 Now the settings the new files read, in `docker/.env`. The OpenHands lines replace the
 override file (catch-up 13b); this keeps the coder model through the stable address:
@@ -465,11 +469,14 @@ bases (`qdrant`), so do it while nobody is using them.
 ```bash
 cd /home/kasemo/share/src/beta-workstation
 git rev-parse HEAD; cat scripts/.last-applied-commit     # the same commit twice
-sudo bash scripts/backup.sh; echo "exit=$?"
+sudo bash scripts/backup.sh 2>&1 | tee ~/step14-backup.log; echo "exit=${PIPESTATUS[0]}"
+sudo grep '^SKIPPED' "$(sed -n 's/^Manifest: *//p' ~/step14-backup.log)"
 ```
 
-**STOP** if the two commits differ, unless `exit=0`, or if `postgres-dump`, `dify-db-dump`,
-`authentik-db-dump`, `authentik` or `qdrant` is listed as skipped.
+The `grep` lists what the backup skipped; a database container that is not running still gives
+`exit=0`. **STOP** if the two commits differ, unless `exit=0`, or if `postgres-dump`,
+`dify-db-dump`, `authentik-db-dump`, `authentik` or `qdrant` is listed. A `prometheus` line is
+normal.
 
 **Qdrant snapshots** made so far are inside the old container, not in the volume or the
 backup, and are lost with it. List them (`"result":[]` means none):
@@ -482,17 +489,23 @@ for c in $(curl -sS $q/collections | grep -oE '"name":"[^"]*"' | cut -d'"' -f4);
 done
 ```
 
-Download each one you want to keep, with its name from the list:
+Download each one you want to keep. Put its name from the list in the first lines and repeat
+for the next one; a `curl` line you have no name for just fails with a 404:
 
 ```bash
+full=NAME_OF_A_FULL_SNAPSHOT
+col=COLLECTION_NAME
+snap=NAME_OF_ITS_SNAPSHOT
 mkdir -p ~/qdrant-snapshots; cd ~/qdrant-snapshots
-curl -f -O $q/snapshots/<snapshot>                             # full storage
-curl -f -O $q/collections/<collection>/snapshots/<snapshot>    # one collection
+curl -f -O "$q/snapshots/$full"                     # full storage
+curl -f -O "$q/collections/$col/snapshots/$snap"    # one collection
 cd /home/kasemo/share/src/beta-workstation
 ```
 
 **Recreate**, one block at a time. Go on only after its `ok` line. Otherwise **STOP** and read
-`docker logs <container>`.
+`docker logs <container>`. If `up -d` failed after the `docker stop`,
+`docker start <container>` brings the old container back, as long as it has not been replaced
+yet.
 
 ```bash
 healthy() {
@@ -633,7 +646,9 @@ containers (with or without step 8), which makes it exit 1; and `alertmanager-in
 - With #639 or #643, the check also lists containers the block does not recreate, which keep
   what those changes gave them: `authentik-redis` and `dify-redis`; with #639 also `caddy`,
   `searxng`, `node-exporter`, `caddy-init-permissions`, `minio-init-permissions`,
-  `dify-init-permissions` and `dify-plugin-db-init`; with #643 also `minio`.
+  `dify-init-permissions` and `dify-plugin-db-init`; with #643 also `minio`. After step 14 it
+  also lists `postgres`, `authentik-postgres`, `dify-db` and `qdrant` (with #639 also
+  `qdrant-init-permissions`).
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
 - Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
 - Damaged data: restore that one archive from the step 3 run. Its `MANIFEST.txt` has the
