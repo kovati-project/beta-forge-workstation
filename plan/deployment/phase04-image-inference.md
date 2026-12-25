@@ -9,6 +9,7 @@
 ## Prerequisites
 
 - [ ] Phase 02 complete (driver, CUDA, Docker verified)
+- [ ] The external Docker network `ai-workstation` exists (`compose.studio.yml` needs it; `deploy-all.sh` and `deploy-phase06.sh` create it, `deploy-phase04.sh` does not). On the workstation: `docker network inspect ai-workstation >/dev/null 2>&1 || docker network create ai-workstation`
 - [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 
 Phase 04 can run before, after, or in parallel with Phase 03. They use separate services and do not block each other. However, ComfyUI and vLLM both use GPU0, which is why only a loadout starts ComfyUI.
@@ -41,7 +42,7 @@ Starts Rembg (CPU). ComfyUI takes GPU0, so this script does not start it: it bel
 To activate `image-studio`, stop the active loadout first: the manager refuses (409) a loadout that is incompatible with the active one, such as `inference-4gpu`. In the UI, use Stop All and then Activate, or:
 
 ```bash
-# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
 # 1. Stop the active loadout
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
 # 2. Repeat until "switching": false, "active_profile": null and "last_error": null
@@ -49,10 +50,26 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 # 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/image-studio"
 # 4. Repeat until "switching": false, "active_profile": "image-studio" and "last_error": null
+#    "active_profile" flips once the containers are created; vLLM needs minutes more before it serves.
+#    If "switching" is false and "active_profile" has not changed, read "last_error".
 ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
 
-The loadout also starts `vllm-pair-b`, which serves `/data/models/vllm/current-b`; `deploy-phase03.sh` does not create that link. To go back, run the same steps with `inference-4gpu`.
+#### Before activating: fill the Pair B slot
+
+The loadout also starts `vllm-pair-b`, which serves `/data/models/vllm/current-b`. `deploy-phase03.sh` does not create that link. Without it the activation still reports success, then `vllm-pair-b` restart-loops (`docker logs vllm-pair-b`) and Open WebUI has no chat model, while ComfyUI still works.
+
+The service expects the FP8 copy of the Huihui Coder390 model (served as `huihui-qwen3.8-27b-coder390-abliterated`). To make and assign it:
+
+1. In the UI, open Resources, Models tab, and use "Download by repo id" to download `huihui-ai/Huihui-Qwen3.8-27B-Coder390-EfficientThink-abliterated` under the name `huihui-qwen3.8-27b-coder390-abliterated`.
+2. Convert it on the workstation (CPU only; needs `qwen3.8-27b-fp8` from phase 03 as the reference): `bash scripts/convert-fp8-block.sh huihui-qwen3.8-27b-coder390-abliterated`. See [fp8-block-conversion.md](../../docs/runbooks/fp8-block-conversion.md).
+3. In the same tab, under "Ready for vLLM", choose "Pair B" in "Load to Slot" for `huihui-qwen3.8-27b-coder390-abliterated-fp8` and press Load.
+
+Another model needs `--served-model-name` changed in `docker/compose.inference.yml`.
+
+#### Going back
+
+Run the same steps with `inference-4gpu`. Rembg (`:8190`) also stays down after a stop, and `inference-4gpu` does not start it: `bash scripts/deploy-phase04.sh` on the workstation brings it back.
 
 Monitor ComfyUI startup:
 

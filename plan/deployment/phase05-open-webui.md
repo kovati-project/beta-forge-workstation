@@ -64,7 +64,7 @@ Test (after Phase 09): create a Knowledge Base, upload a PDF, ask a question in 
 Requires ComfyUI running (the `image-studio` loadout) and at least one checkpoint downloaded. Stop the active loadout before activating it: the manager refuses (409) `image-studio` while `inference-4gpu` is active. This needs Phase 06.
 
 ```bash
-# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
 # 1. Stop the active loadout
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
 # 2. Repeat until "switching": false, "active_profile": null and "last_error": null
@@ -72,10 +72,12 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 # 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/image-studio"
 # 4. Repeat until "switching": false, "active_profile": "image-studio" and "last_error": null
+#    "active_profile" flips once the containers are created; vLLM needs minutes more before it serves.
+#    If "switching" is false and "active_profile" has not changed, read "last_error".
 ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
 
-`image-studio` chats through `vllm-pair-b`, not `qwen3.8-27b` ([Phase 04, Step 2](phase04-image-inference.md)). To go back, run the same steps with `inference-4gpu`.
+`image-studio` chats through `vllm-pair-b`, not `qwen3.8-27b` ([Phase 04, Step 2](phase04-image-inference.md)). Fill the Pair B slot first, or Open WebUI has no chat model (same link). To go back, run the same steps with `inference-4gpu`. Rembg (`:8190`) also stays down after a stop, and `inference-4gpu` does not start it: `bash scripts/deploy-phase04.sh` on the workstation brings it back.
 
 In chat:
 ```

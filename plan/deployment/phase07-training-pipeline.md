@@ -93,7 +93,7 @@ Or annotate manually in Label Studio (`https://ai.local/label-studio/`; port 808
 Stop first: the manager refuses (409) a loadout that is incompatible with the active one, and `training-lora-image` is incompatible with `inference-4gpu`. The loadout uses GPU1 and GPU2 and starts `kohya` and `label-studio`.
 
 ```bash
-# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
 # 1. Stop the active loadout
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
 # 2. Repeat until "switching": false, "active_profile": null and "last_error": null
@@ -101,6 +101,8 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 # 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-image"
 # 4. Repeat until "switching": false, "active_profile": "training-lora-image" and "last_error": null
+#    "active_profile" flips once the containers are created; vLLM needs minutes more before it serves.
+#    If "switching" is false and "active_profile" has not changed, read "last_error".
 ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
 
@@ -121,8 +123,10 @@ The LoRA in `/data/models/comfyui/loras/` is immediately usable in ComfyUI.
 
 ### Return to Inference
 
+**Wait until training has finished**: a stop kills a running job. Kohya's container keeps running after a job ends, so check the GUI or `ssh kasemo@10.10.10.2 "docker logs --tail 20 kohya"`.
+
 ```bash
-# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
 # 1. Stop the active loadout
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
 # 2. Repeat until "switching": false, "active_profile": null and "last_error": null
@@ -130,10 +134,14 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 # 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-4gpu"
 # 4. Repeat until "switching": false, "active_profile": "inference-4gpu" and "last_error": null
+#    "active_profile" flips once the containers are created; vLLM needs minutes more before it serves.
+#    If "switching" is false and "active_profile" has not changed, read "last_error".
 ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
 
-Stopping also removes Label Studio and JupyterLab (`compose.training.yml`); run `deploy-phase07.sh` again to bring them back.
+A stop also removes Label Studio and JupyterLab (`compose.training.yml`). Running `deploy-phase07.sh` again with `inference-4gpu` active brings back Label Studio only: JupyterLab stays down while a loadout holds GPU0 (the script prints `jupyterlab: not started: loadout 'inference-4gpu' holds GPU0` and exits 0). `PHASE07_FORCE_JUPYTERLAB=1 bash scripts/deploy-phase07.sh` starts it anyway, sharing GPU0 with vLLM, so a notebook that uses the GPU can run vLLM out of memory.
+
+Rembg (`:8190`) also stays down after a stop, and `inference-4gpu` does not start it: `bash scripts/deploy-phase04.sh` on the workstation brings it back.
 
 ---
 
@@ -185,7 +193,7 @@ Activating `training-lora-text` starts the `axolotl` container, which trains at 
 Stop first, then activate:
 
 ```bash
-# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
 # 1. Stop the active loadout
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
 # 2. Repeat until "switching": false, "active_profile": null and "last_error": null
@@ -193,6 +201,8 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 # 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-text"
 # 4. Repeat until "switching": false, "active_profile": "training-lora-text" and "last_error": null
+#    "active_profile" flips once the containers are created; vLLM needs minutes more before it serves.
+#    If "switching" is false and "active_profile" has not changed, read "last_error".
 ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
 
@@ -207,8 +217,14 @@ Checkpoints saved to `/data/checkpoints/axolotl/my-run-001/`.
 
 ### Return to Inference
 
+**Wait until training has finished**: a stop kills a running job. The `axolotl` container exits when training ends; this shows `exited 0` after a successful run:
+
 ```bash
-# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+ssh kasemo@10.10.10.2 "docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' axolotl"
+```
+
+```bash
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
 # 1. Stop the active loadout
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
 # 2. Repeat until "switching": false, "active_profile": null and "last_error": null
@@ -216,8 +232,12 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 # 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-4gpu"
 # 4. Repeat until "switching": false, "active_profile": "inference-4gpu" and "last_error": null
+#    "active_profile" flips once the containers are created; vLLM needs minutes more before it serves.
+#    If "switching" is false and "active_profile" has not changed, read "last_error".
 ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
+
+Label Studio, JupyterLab and Rembg are down after the stop; [Return to Inference](#return-to-inference) under Image LoRA says how to bring each back.
 
 ---
 
