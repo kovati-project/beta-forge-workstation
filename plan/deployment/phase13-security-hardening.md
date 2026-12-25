@@ -1,5 +1,11 @@
 # Phase 13 — Security Hardening
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `df94175`. Secrets are in `docker/.env` (written by `scripts/init-secrets.sh`), not a `.env` in the repository root, and Caddy is deployed by this phase (`scripts/deploy-phase13.sh`), not deferred. **Step 3 is wrong:** no compose file defines `ai-inference`, `ai-training`, `ai-storage`, `ai-monitoring` or `ai-agents`, and the deploy script creates none of them. The networks in use are `ai-workstation` (external, shared by the stacks, e.g. `docker/compose.inference.yml`), `ai-loadout` (`docker/compose.loadout.yml`), `ai-auth` and the internal `ai-auth-backend` (`docker/compose.auth.yml`), and the internal `dify-internal` and `dify-backend` (`docker/compose.agentic.yml`). **Do not run the UFW commands in Step 9**: they open ports by hand and do not filter Docker-published ports.
+>
+> Use instead: [`scripts/deploy-phase13.sh`](../../scripts/deploy-phase13.sh), [`docs/runbooks/authentik-https.md`](../../docs/runbooks/authentik-https.md) and [`docs/runbooks/ufw-setup.md`](../../docs/runbooks/ufw-setup.md) (`scripts/setup-ufw.sh`).
+>
+> The text below is kept as it was written.
+
 **Services:** Authentik IdP (`:9080`), Authentik Worker, authentik-postgres, authentik-redis  
 **Compose file:** `docker/compose.auth.yml`  
 **Scripts:** `deploy-phase13.sh`, `validate-phase13.sh`, `security-hardening-audit.sh`  

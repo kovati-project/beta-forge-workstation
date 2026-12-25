@@ -87,6 +87,8 @@ jobs:
       - run: bash scripts/tests/test-setup-scripts.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
+      # Phase 08 checks the storage n8n really has; docker and curl are stubs.
+      - run: bash scripts/tests/test-phase08-mounts.sh
       # validate-phase04/05/06/10 pass and fail paths; jupyter_gpu0_free and
       # check_loadout_network. docker and curl are stubs.
       - run: bash scripts/tests/test-validate-phases.sh
@@ -137,6 +139,8 @@ jobs:
       - run: bash scripts/tests/test-env-file.sh
       # #24: Label Studio export -> Alpaca JSONL, on fixture exports.
       - run: bash scripts/tests/test-convert-labelstudio.sh
+      # Docs name only repo files that exist; scripts/README.md lists every script.
+      - run: python3 scripts/tests/test_doc_refs.py
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh

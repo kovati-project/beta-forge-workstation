@@ -30,7 +30,7 @@ yarn-error.log*
 configs/postgres/init.sql
 configs/postgres/.init.sql.*
 # Copies of docker/.env made by init-secrets.sh, reset-secrets.sh and the n8n key cleanup
-.env.bak-*
+.env.bak*
 # Role password hashes saved by init-secrets.sh --sync-db-role-passwords
 docker/postgres-roles.bak-*.sql
 configs/searxng/settings.yml

@@ -116,13 +116,13 @@ Copy the provided config to your local machine, not the workstation.
 
 ```bash
 # On your local machine (laptop/desktop)
-cp configs/open-webui/continue-config.json ~/.continue/config.json
+cp configs/continue/config.yaml ~/.continue/config.yaml
 
 # Install the VS Code extension
 code --install-extension Continue.continue
 ```
 
-The config points directly to `http://10.10.10.2:<port>` — no proxy required.
+The config reaches the models at `https://ai.local/v1` and needs an API key. The comments at the top of the file say how to set it up.
 
 ---
 

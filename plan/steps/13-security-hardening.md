@@ -102,6 +102,8 @@ docker run -d \
 
 ## Step 3 — Network Segmentation
 
+> **Historical - do not run.** Checked 2026-12-25 against `main` at `df94175`: no compose file defines these tier networks. The stacks use `ai-workstation` (external, shared), `ai-loadout`, `ai-auth`, the internal `ai-auth-backend` and Dify's internal `dify-internal` / `dify-backend`; see the `networks:` blocks in `docker/compose.*.yml`.
+
 ```bash
 # Create isolated Docker networks per service tier
 docker network create --driver bridge ai-inference    # inference services

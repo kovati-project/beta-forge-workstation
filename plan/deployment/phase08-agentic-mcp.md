@@ -1,7 +1,7 @@
 # Phase 08 — Agentic Workflows & MCP
 
-**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`), MCP fetch (`:3103`). The four MCP servers are not published on the host: Docker network only, one bearer token per server (`MCP_<SERVER>_TOKEN`, docs/runbooks/mcp-client-access.md)  
-**Optional:** Dify (`https://dify.ai.local` through Caddy; `:3010` is loopback only, #369; profile: `dify`)  
+**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`, off unless `ENABLE_MCP_CODE_EXEC=1`), MCP fetch (`:3103`). The four MCP servers are not published on the host: Docker network only, one bearer token per server (`MCP_<SERVER>_TOKEN`, docs/runbooks/mcp-client-access.md)  
+**Optional:** Dify (`https://dify.ai.local` through Caddy; `:3010` is loopback only, #369; started by naming its services)  
 **Compose file:** `docker/compose.agentic.yml`  
 **Scripts:** `setup-phase08.sh`, `deploy-phase08.sh`, `validate-phase08.sh`
 
@@ -11,44 +11,37 @@
 
 - [ ] Phase 05 deployed — Open WebUI running at `:3000`
 - [ ] Phase 06 deployed — Loadout Manager running at `:8800`
-- [ ] Files on workstation: `scp -r docker scripts configs kasemo@10.10.10.2:~/ai-workstation/`
+- [ ] Phase 07 storage created (`scripts/setup-storage-phase07.sh`): it makes `/data/n8n` owned by uid 1000, which n8n runs as
+- [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 - [ ] ≥5GB free disk space for n8n data volume
+
+**Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
 
 ---
 
 ## Step 1 — Run Setup
 
-Creates `/data/n8n-files/` and prints credential reference information.
+Creates `/data/n8n-credentials/` and `/data/n8n-workflows/`, each with reference notes.
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/setup-phase08.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/setup-phase08.sh"
 ```
 
 ---
 
-## Step 2 — Update n8n Encryption Key
+## Step 2 — n8n Encryption Key
 
-The encryption key protects all stored n8n credentials. **Back this up.** If the container is recreated without the same key, all stored credentials become unreadable.
-
-```bash
-# Generate a key
-openssl rand -hex 16
-
-# Update the compose file on the workstation
-ssh kasemo@10.10.10.2 "nano ~/ai-workstation/docker/compose.agentic.yml"
-# Replace: N8N_ENCRYPTION_KEY=change-this-random-key-32chars-minimum-length
-# with your generated key, then save.
-```
+Nothing to set. n8n creates its own key in `/data/n8n/config` on first start, and `compose.agentic.yml` does not pass one. **Back that file up** (`scripts/backup.sh`): without it the stored credentials cannot be read.
 
 ---
 
 ## Step 3 — Deploy
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase08.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase08.sh"
 ```
 
-Starts n8n and all four MCP servers. Dify is not started (optional — see Step 7). The script waits for n8n to respond before printing service URLs.
+Starts n8n and the filesystem, fetch and browser MCP servers (code-exec only with `ENABLE_MCP_CODE_EXEC=1`; `DISABLED_SERVICES` is honoured). Dify is not started (see "Deploy Dify" below). The script adds missing MCP tokens to `docker/.env`, builds the MCP images and waits for n8n.
 
 ---
 
@@ -62,15 +55,14 @@ n8n requires an owner account on first launch. Create one — this is the admin 
 
 ## Step 5 — Configure n8n AI Integration
 
-In n8n: **Settings → AI**
+n8n reaches the models through the [stable LLM endpoint](../../docs/runbooks/stable-llm-endpoint.md), which follows the active loadout:
 
 | Field | Value |
 |-------|-------|
 | Provider | OpenAI |
-| Base URL | `http://10.10.10.2:11434/v1` |
-| API Key | `EMPTY` |
-
-This wires the n8n AI Agent node to Ollama. Any model pulled in Ollama is available here.
+| Base URL | `http://loadout-manager:8801/v1` |
+| Model | `kovati-chat` |
+| API Key | `LLM_PROXY_API_KEY` from `docker/.env`; any non-empty string if unset |
 
 ---
 
@@ -80,9 +72,9 @@ In n8n: **Settings → Credentials → Add Credential**
 
 | Name | Type | Configuration |
 |------|------|---------------|
-| Ollama | OpenAI API | Base URL: `http://10.10.10.2:11434/v1`, Key: `EMPTY` |
+| Kovati LLM | OpenAI API | As in Step 5 |
 | Loadout Manager | HTTP Header Auth | Base URL: `http://10.10.10.2:8800` |
-| ComfyUI | HTTP Header Auth | Base URL: `http://10.10.10.2:8188` |
+| ComfyUI | HTTP Header Auth | Base URL: `http://comfyui:8188` (only while the `image-studio` loadout is active) |
 | Workstation SSH | SSH | Host: `10.10.10.2`, User: `kasemo`, key-pair auth |
 
 Add GitHub, Slack, or other credentials as needed for your workflows.
@@ -123,25 +115,25 @@ Once registered, select the MCP pipe as a model in chat to give the agent tool a
 ## Step 9 — Validate
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase08.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase08.sh"
 ```
 
-Expected: 11 automated checks pass, 5 manual checks listed.
+Manual checks are listed at the end. Its `n8n data volume mounted` check still looks for a volume named `n8n-data`, while n8n now mounts `/data/n8n`.
 
 ---
 
 ## Deploy Dify (Optional)
 
-Dify is heavier (4 containers: API, web, Postgres, Redis). Only deploy if you need its visual multi-step RAG pipeline builder.
+Dify is heavier than n8n (API, workers, web, plugin daemon, sandbox, Postgres, Redis). Only deploy if you need its visual multi-step RAG pipeline builder.
 
 ```bash
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.agentic.yml \
-  --profile dify up -d"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && docker compose -f docker/compose.agentic.yml up -d \
+  dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-ssrf-proxy dify-db dify-redis"
 ```
 
-Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound to `127.0.0.1` (#369), so `http://10.10.10.2:3010` is refused from other machines. On first launch, create an admin account, then configure a model provider:
+Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound to `127.0.0.1` (#369), so `http://10.10.10.2:3010` is refused from other machines. Create the admin account at once: `https://dify.ai.local/install` asks for `DIFY_INIT_PASSWORD` (`docker/.env`) first. Then configure a model provider:
 - **Settings → Model Providers → OpenAI Compatible**
-- Base URL: `http://10.10.10.2:11434/v1`, API Key: `EMPTY`
+- Base URL: `http://loadout-manager:8801/v1`, model `kovati-chat`, API key as in Step 5
 
 ---
 
@@ -151,7 +143,7 @@ Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound
 |---------|---------|--------------|
 | Health Monitor | Cron (5 min) | Poll Loadout Manager `/status`, alert if GPU temp > 85°C |
 | Training Pipeline | Webhook | Activate training profile → run Axolotl → notify on completion |
-| Content Generation | Webhook | Enhance prompt via Ollama → queue ComfyUI → upscale → save |
+| Content Generation | Webhook | Enhance prompt via `kovati-chat` → queue ComfyUI → upscale → save |
 | RAG Ingestion | File watcher | Watch `/data/documents/inbox/` → chunk → embed → Qdrant upsert |
 | Dataset Curation | File watcher | Quality-score via LLM → auto-tag → move to formatted/ or rejected/ |
 
@@ -164,7 +156,7 @@ Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound
 ssh kasemo@10.10.10.2 "docker ps --filter name=n8n --filter name=mcp"
 
 # Restart n8n (after changing compose env vars)
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.agentic.yml \
+ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.agentic.yml \
   up -d n8n"
 
 # View n8n logs
@@ -176,10 +168,10 @@ ssh kasemo@10.10.10.2 "docker logs -f mcp-filesystem"
 # Test the MCP endpoints. None is published on the host and all need the bearer
 # token (#138, #164); validate-phase08.sh checks 200 with the token and 401
 # without it from inside each container
-ssh kasemo@10.10.10.2 "bash ~/ai-workstation/scripts/validate-phase08.sh"
+ssh kasemo@10.10.10.2 "bash ~/share/src/beta-workstation/scripts/validate-phase08.sh"
 
-# Stop all agentic services
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.agentic.yml down"
+# Stop all agentic services (stop, not down: the stack holds databases)
+ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.agentic.yml stop"
 ```
 
 ---
@@ -188,10 +180,10 @@ ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.agentic
 
 | Symptom | Check |
 |---------|-------|
-| n8n won't start | Check `docker logs n8n`; if encryption key changed on restart, volume may need reset: `docker volume rm n8n-data` (destroys all workflows/credentials) |
-| n8n can't reach Ollama | Verify Ollama is running: `docker ps \| grep ollama`; test `curl http://localhost:11434/v1/models` |
+| n8n won't start | Check `docker logs n8n`. Its data and key are in `/data/n8n`; do not delete it |
+| n8n can't reach the model | Check that a loadout is active (the endpoint answers 503 `no_active_model` otherwise) |
 | MCP server not responding | `docker logs mcp-filesystem` (or whichever); container may still be pulling the node image on first start |
 | Webhook URL wrong in n8n UI | Verify `WEBHOOK_URL=https://ai.local/n8n/` in compose file |
 | MCP filesystem permission denied | `/data` is mounted read-only by default; write access requires adjusting the volume mount |
 | Dify fails to start | Ensure `dify-db` and `dify-redis` start before `dify-api`; check `docker logs dify-api` |
-| n8n credentials lost after restart | `N8N_ENCRYPTION_KEY` changed or missing — must be identical to the key used when credentials were created |
+| n8n credentials unreadable | `/data/n8n/config` was lost or replaced; restore it from a backup |
