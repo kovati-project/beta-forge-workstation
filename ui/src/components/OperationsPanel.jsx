@@ -287,7 +287,7 @@ export function OperationsPanel() {
               >
                 {restarting ? 'Restarting...' : 'Restart'}
               </button>
-              {waitingFor && <p className="restart-progress" role="status">{waitingFor}</p>}
+              <LiveStatus className="restart-progress">{waitingFor}</LiveStatus>
             </div>
             );
           })}

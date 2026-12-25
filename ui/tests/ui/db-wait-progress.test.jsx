@@ -69,7 +69,30 @@ const leaveAndReturn = async (api, route, meanwhile) => {
   await settle(api);
 };
 const BUSY = 'langfuse is busy: a restart is in progress. Try again when it has finished.';
-const statuses = (container) => [...container.querySelectorAll('[role="status"]')].map((el) => el.textContent);
+// The element matching `selector` as it is first inserted, with its text then.
+const onInsert = (selector) => {
+  const seen = {};
+  const observer = new MutationObserver(() => {
+    const region = document.querySelector(selector);
+    if (!region) return;
+    Object.assign(seen, { region, text: region.textContent });
+    observer.disconnect();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return seen;
+};
+// Every change to what `region` holds, as a screen reader would hear of it.
+const watch = (region) => {
+  const changes = [];
+  const observer = new MutationObserver((records) => {
+    changes.push(...records.map(() => region.textContent));
+  });
+  observer.observe(region, { childList: true, characterData: true, subtree: true });
+  return changes;
+};
+// What the status regions say; an empty one is waiting for its line.
+const statuses = (container) => [...container.querySelectorAll('[role="status"]')]
+  .map((el) => el.textContent).filter(Boolean);
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -344,6 +367,52 @@ describe('Operations > Restart that waits for a database', () => {
   });
 });
 
+describe('the progress line of a restart, in its status region', () => {
+  const restart = async () => {
+    const view = await open('/operations', '/api/operations/restart-service');
+    const tab = () => [...view.container.querySelectorAll('button.tab')]
+      .find((b) => b.textContent.startsWith('Services ('));
+    await click(view.api, tab());
+    const card = () => [...view.container.querySelectorAll('.service-card')]
+      .find((c) => !c.querySelector('.btn-restart').disabled);
+    const target = card();
+    const region = target.querySelector('[role="status"]');
+    expect(region.textContent).toBe('');
+    await click(view.api, target.querySelector('.btn-restart'));
+    await answer(view.api, 'Restart');
+    return { ...view, tab, target, region };
+  };
+
+  it('fills the empty region, and changes it only when the line does', async () => {
+    const { container, api, push, region } = await restart();
+    await push((s) => s.line(FIRST));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(FIRST);
+    expect(region.className).toBe('restart-progress');
+    const changes = watch(region);
+    await push((s) => s.line(FIRST));
+    await click(api, container.querySelector('.btn-refresh'));
+    expect(changes).toEqual([]);
+    await push((s) => s.line(SECOND));
+    expect(changes).toEqual([SECOND]);
+    await push((s) => s.result({ status: 200, body: {} }));
+  });
+
+  it('puts a line that is already there into the region after it appears', async () => {
+    const { container, api, push, tab, target } = await restart();
+    await push((s) => s.line(FIRST));
+    const name = target.querySelector('h3').textContent;
+    await click(api, [...container.querySelectorAll('button.tab')].find((b) => b.textContent === 'Health'));
+    const seen = onInsert('.service-card [role="status"]');
+    await click(api, tab());
+    const region = [...container.querySelectorAll('.service-card')]
+      .find((c) => c.querySelector('h3').textContent === name).querySelector('[role="status"]');
+    expect(seen.text).toBe('');
+    await vi.waitFor(() => expect(region.textContent).toBe(FIRST));
+    await push((s) => s.result({ status: 200, body: {} }));
+  });
+});
+
 describe('Settings > Stack rollback that waits for a database', () => {
   const rollback = async () => {
     const view = await open('/settings', '/api/stack/rollback/prometheus');
@@ -432,5 +501,28 @@ describe('Settings > Stack rollback that waits for a database', () => {
       expect.stringMatching(/^Rollback failed: prometheus FAILED \(finished at /),
       expect.stringMatching(/^Rollback failed: grafana FAILED \(finished at /),
     ]);
+  });
+
+  const results = '.stack-section [role="status"][aria-atomic="false"]';
+
+  it('puts an outcome into the region that was already there', async () => {
+    const { container, push } = await rollback();
+    const region = container.querySelector(results);
+    expect(region.textContent).toBe('');
+    await push((s) => s.result(done));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toMatch(/prometheus rolled back to/);
+  });
+
+  it('puts an outcome that arrived while away into the region after it appears', async () => {
+    const { api, push } = await rollback();
+    let seen;
+    await leaveAndReturn(api, '/settings', async () => {
+      await push((s) => s.result(done));
+      seen = onInsert(results);
+    });
+    expect(seen.text).toBe('');
+    await vi.waitFor(() => expect(seen.region.textContent).toMatch(/prometheus rolled back to/));
+    expect(seen.region.isConnected).toBe(true);
   });
 });

@@ -115,6 +115,32 @@ describe('Settings status regions', () => {
   });
 });
 
+describe('Stack management status regions', () => {
+  const update = async (overrides) => {
+    const view = await renderPage('/settings', { overrides });
+    const section = view.container.querySelector('.stack-section');
+    const regions = emptyStatuses(section);
+    expect(regions.map((r) => r.textContent)).toEqual(['', '', '']);
+    await click(view.api, within(section).getByRole('button', { name: 'Update Images' }));
+    await answer(view.api, 'Update Images');
+    return { section, regions };
+  };
+
+  it('the update notice arrives in the region that was already there', async () => {
+    const { regions: [notice] } = await update({});
+    expect(notice.isConnected).toBe(true);
+    expect(notice.textContent).toBe('Update complete.');
+    expect(notice.className).toBe('success-banner');
+  });
+
+  it('a refused update arrives in the region that was already there', async () => {
+    const { regions: [, busy] } = await update({ 'POST /api/stack/update': refuse(SWITCHING) });
+    expect(busy.isConnected).toBe(true);
+    expect(busy.textContent).toBe(`Busy: ${SWITCHING}`);
+    expect(busy.className).toBe('warning-banner');
+  });
+});
+
 describe('Operations status regions', () => {
   const open = async (overrides) => {
     const view = await renderPage('/operations', { overrides });

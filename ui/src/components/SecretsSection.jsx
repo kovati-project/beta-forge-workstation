@@ -144,8 +144,8 @@ export function SecretsSection({ isAppliance }) {
       {error && <div role="alert" className="error-banner">{error}</div>}
       <LiveStatus className="warning-banner">{busy}</LiveStatus>
       {loadError && <div role="alert" className="error-banner">{loadError}</div>}
-      {byHand.length > 0 && (
-        <div role="status" className="secrets-by-hand">
+      <LiveStatus className="secrets-by-hand">
+        {byHand.length > 0 && (<>
           <p>
             The new password already works. {byHand.map((d) => d.container).join(', ')} holds a
             database, so it was not recreated, and Update stack will report &quot;Manual update
@@ -154,8 +154,8 @@ export function SecretsSection({ isAppliance }) {
             for a moment):
           </p>
           {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
-        </div>
-      )}
+        </>)}
+      </LiveStatus>
 
       <table className="secrets-table">
         <thead>
