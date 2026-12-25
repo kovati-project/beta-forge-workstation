@@ -68,6 +68,7 @@ describe('Settings > Configuration', () => {
     });
     await click(api, buttonByText(row(container, 'HF_TOKEN'), 'Save'));
     expect(openDialog('Save HF_TOKEN?').textContent).toMatch(/recreates vllm-4gpu.*a stopped one stays stopped/);
+    expect(openDialog('Save HF_TOKEN?').textContent).not.toMatch(/training job/);
     await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/config/HF_TOKEN', 'PATCH')).toHaveLength(0);
 
@@ -76,6 +77,24 @@ describe('Settings > Configuration', () => {
     const sent = api.callsTo('/api/config/HF_TOKEN', 'PATCH');
     expect(sent).toHaveLength(1);
     expect(sent[0].body).toEqual({ value: 'hf_new' });
+  });
+
+  it('says that a stopped training job keeps the old value', async () => {
+    const entry = { key: 'HUGGINGFACE_TOKEN', category: 'AI Providers', description: 'Token', sensitive: true,
+      value_set: true, current_value: '', affects: ['axolotl', 'unsloth'] };
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'GET /api/config': () => ({ config: [entry] }) },
+    });
+    await click(api, within(row(container, 'HUGGINGFACE_TOKEN')).getByText('Edit'));
+    expect(row(container, 'HUGGINGFACE_TOKEN').textContent)
+      .toMatch(/training job \(axolotl, unsloth\) is not recreated and keeps the old value/);
+    await act(async () => {
+      fireEvent.change(row(container, 'HUGGINGFACE_TOKEN').querySelector('input'), { target: { value: 'hf_new' } });
+    });
+    await click(api, buttonByText(row(container, 'HUGGINGFACE_TOKEN'), 'Save'));
+    expect(openDialog('Save HUGGINGFACE_TOKEN?').textContent)
+      .toMatch(/training job \(axolotl, unsloth\) is not recreated.*keeps the old value/);
+    await confirmIfAsked(api, { yes: false });
   });
 
   it('says a value with `$` is saved as typed', async () => {

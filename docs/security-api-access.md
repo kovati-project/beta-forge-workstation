@@ -561,7 +561,9 @@ body is not echoed back.
 
 A value saved on the Settings page (`PATCH /api/config/<key>`) is taken as typed: compose does
 not expand a `$NAME` or `${NAME}` in it, nor cut it at ` #`. One that holds either is written
-quoted in `docker/.env`. So editing a value that refers to a variable, say
+quoted in `docker/.env`. A value with `$` or ` #` that also holds a `'` or ends in a single
+`\\` needs double quotes with escapes: compose and the loadout manager read it as typed, but the
+host scripts (`scripts/lib/env-file.sh`) keep the escapes. So editing a value that refers to a variable, say
 `http://${WORKSTATION_HOST}:5173`, makes the reference plain text; only a value sent back
 unchanged stays as it was. The loadout manager does not expand references in the variables
 above anyway; for a setting that compose reads and should follow another variable, edit

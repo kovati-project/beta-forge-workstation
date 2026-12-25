@@ -414,18 +414,16 @@ HELD_BACK = "held back"
 async def _still_busy(compose_file: str, service: str, running: str,
                       not_recreated: Set[str]) -> Dict:
     """The held back result for a service that stayed busy. What to do about it
-    says "Redis first" like any other held back one (db_gate.how_to_recreate)."""
+    says "Redis first" like any other held back one (_host_hint)."""
     from . import db_gate  # db_gate imports this module
 
     first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
              if c in not_recreated or await db_gate.has_old_password(c)]
-    first = await db_gate.with_idle(COMPOSE_DIR, compose_file, first)
     logger.warning("%s not recreated, %s still in progress on it", service, running)
     return {"service": service, "status": HELD_BACK,
             "detail": f"not recreated, {running} was still in progress on it after "
                       f"{COMMAND_TIMEOUT}s. Its container may still have the old value; once "
-                      f"that has finished, "
-                      f"{db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, first)}"}
+                      f"that has finished, {await _host_hint(compose_file, service, first)}"}
 
 
 async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
@@ -537,13 +535,11 @@ async def _recreate_if_stopped(compose_file: str, service: str, profile: Optiona
     if first:
         logger.warning("%s (stopped) not recreated, %s still has the old password",
                        service, " and ".join(first))
-        commands = await _stopped_hint(compose_file, service, first)
+        hint = await _host_hint(compose_file, service, first)
         return {"service": service, "status": HELD_BACK,
                 "detail": f"not recreated, because {' and '.join(first)}, which it depends on, "
                           f"still has the old password. It is stopped, and starting it as it is "
-                          f"brings the old value back. Once that is fixed, recreate, on the host "
-                          f"and in this order (what is stopped stays stopped): "
-                          f"{' && '.join(commands)}"}
+                          f"brings the old value back. Once that is fixed, {hint}"}
     rc, out = await _run(_compose(compose_file, profile)
                          + ["up", "--no-start", "--no-deps", "--force-recreate", service],
                          env=active_profile_env())
@@ -558,13 +554,39 @@ async def _recreate_if_stopped(compose_file: str, service: str, profile: Optiona
             "detail": "it was stopped: recreated, not started"}
 
 
-async def _stopped_hint(compose_file: str, service: str, first: List[str]) -> List[str]:
-    """The host commands for a held back stopped ``service``: for the Redis
-    containers ``first``, then for what is given their passwords. Unlike
-    db_gate.how_to_recreate they start nothing that is stopped: `up -d` for what
-    runs, `up --no-start` for what does not. One known to have no container is left
-    out, so that none is created; one that cannot be looked at stays in, with
-    `--no-start` as it may be the stopped one."""
+# actions after which a service is up, whatever it is while they go on
+_BRINGS_UP = ("a start", "a restart", "an automatic restart")
+
+
+async def _state_for_hint(container: str) -> str:
+    """What a command for ``container`` has to go by: 'running', 'stopped', 'absent'
+    or, where that cannot be told, why not. An action of this API still going on
+    counts: what it stops is stopped, and what it brings up may not be yet."""
+    from . import db_gate  # db_gate imports this module
+
+    action = service_locks.current(container)     # before anything is awaited
+    rc, out = await _run(["docker", "container", "inspect", "-f", "{{.State.Running}}", container])
+    if rc != 0 and db_gate._NO_CONTAINER.search(out):
+        state = "absent"
+    elif rc != 0:
+        state = "could not be checked"
+    else:
+        state = "running" if out.strip() == "true" else "stopped"
+    if action == "a stop" and state != "absent":
+        return "stopped"
+    if action in _BRINGS_UP and state != "running":
+        return f"had {action} in progress"
+    return state
+
+
+async def _host_hint(compose_file: str, service: str, first: List[str]) -> str:
+    """What the operator does about a ``service`` that was not recreated, in words
+    that follow "once that is fixed, ": the Redis containers ``first``, then what
+    is given their passwords. Unlike db_gate.how_to_recreate it goes by what each
+    container is now, so that following it starts nothing that is stopped, takes
+    nothing down and creates nothing: `up -d` for what runs, `up --no-start` for
+    what is stopped, nothing for what has no container. Where that cannot be told,
+    both commands are given to choose from."""
     from . import db_gate, stack  # both import this module
 
     redis = [s for f, s in sorted(db_gate.WAIT_ONLY)
@@ -572,17 +594,33 @@ async def _stopped_hint(compose_file: str, service: str, first: List[str]) -> Li
     given = [s for c in first for s in db_gate._password_consumers(COMPOSE_DIR, compose_file, c)]
     if service not in given:        # it only depends on one that has the password
         given.append(service)
-    commands = []
+    steps, named, open_choice = [], {}, False
     for s in [*redis, *given]:
-        rc, out = await _run(["docker", "container", "inspect", "-f", "{{.State.Running}}",
-                              db_gate.container_of(COMPOSE_DIR, compose_file, s)])
-        if rc == 0 and out.strip() == "true":
-            commands.append(stack.recreate_command(compose_file, s))
-        # the Redis and this service have a part in the result: named in any case
-        elif rc == 0 or not db_gate._NO_CONTAINER.search(out) or s == service or s in redis:
-            commands.append(f"docker compose --env-file docker/.env -f docker/{compose_file} "
-                            f"up --no-start --no-deps --force-recreate {s}")
-    return commands
+        container = db_gate.container_of(COMPOSE_DIR, compose_file, s)
+        state = await _state_for_hint(container)
+        if state == "absent":
+            continue
+        up = stack.recreate_command(compose_file, s)
+        no_start = (f"docker compose --env-file docker/.env -f docker/{compose_file} "
+                    f"up --no-start --no-deps --force-recreate {s}")
+        if state == "running":
+            steps.append(up)
+        elif state == "stopped":
+            steps.append(no_start)
+        else:
+            open_choice = True
+            steps.append(f"({container} {state}: run `{up}` for it if it is running, "
+                         f"`{no_start}` if it is stopped, neither if it has no container)")
+        named[s] = container if s in redis else s
+    if not steps:
+        return f"nothing needs to be run: {service} has no container"
+    before = " and ".join(named[s] for s in redis if s in named)
+    after = " and ".join(named[s] for s in given if s in named)
+    what = f"{before} first and only then {after}" if before and after else before or after
+    how = "on the host" + (", in this order" if len(steps) > 1 else "")
+    # one command line only if every step is known: it must not skip over one
+    joined = (", then " if open_choice else " && ").join(steps)
+    return f"recreate {what} {how} (a stopped service stays stopped): {joined}"
 
 
 async def _db_container_state(container: str) -> str:

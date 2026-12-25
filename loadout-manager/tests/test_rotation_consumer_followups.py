@@ -13,6 +13,7 @@ that a live docker accepts them. All values are made up.
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -44,9 +45,9 @@ AUTH_CONTAINERS = {"redis": "authentik-redis", "authentik": "authentik",
 def _containers(api, **states):
     """`docker compose ps` of services whose container is in the given state
     ("running", "restarting", "exited", "created"); the others have none.
-    `docker container inspect` says the same of the Authentik ones."""
+    `docker container inspect` says the same of the Authentik ones and langfuse."""
     states = {name.replace("_", "-"): state for name, state in states.items()}
-    by_container = {c: states.get(s) for s, c in AUTH_CONTAINERS.items()}
+    by_container = {c: states.get(s) for s, c in {**AUTH_CONTAINERS, "langfuse": "langfuse"}.items()}
 
     def rule(argv):
         if argv[:2] == ["docker", "compose"] and "ps" in argv:
@@ -170,16 +171,127 @@ def test_the_hint_of_a_stopped_consumer_recreates_what_runs_and_starts_nothing_e
                                     _up_d("authentik-worker")]
 
 
-def test_a_consumer_that_cannot_be_looked_at_stays_in_the_hint_and_is_not_started(host):
+def _uninspectable(api, *containers):
+    """`docker container inspect` fails for these, for another reason than that
+    there is no such container."""
+    api.exec.rules.insert(0, lambda a: (1, ["Cannot connect to the Docker daemon"])
+                          if a[:3] == ["docker", "container", "inspect"] and a[-1] in containers
+                          else None)
+
+
+def _unchecked(container, service, why="could not be checked"):
+    return (f"({container} {why}: run `{_up_d(service)}` for it if it is running, "
+            f"`{_no_start(service)}` if it is stopped, neither if it has no container)")
+
+
+def test_a_consumer_that_cannot_be_looked_at_stays_in_the_hint_with_both_commands(host):
     """Unlike one that does not exist: the inspect failed for another reason."""
     _containers(host, redis="running", authentik="exited", authentik_worker="running")
-    host.exec.rules.insert(0, lambda a: (1, ["Cannot connect to the Docker daemon"])
-                           if a[:3] == ["docker", "container", "inspect"]
-                           and a[-1] == "authentik-worker" else None)
+    _uninspectable(host, "authentik-worker")
     _fail_redis(host)
     detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
-    assert _commands_of(detail) == [_up_d("redis"), _no_start("authentik"),
-                                    _no_start("authentik-worker")]
+    worker = _unchecked("authentik-worker", "authentik-worker")
+    assert detail.endswith(f"{_up_d('redis')}, then {_no_start('authentik')}, then {worker}")
+    assert " && " not in detail       # no command line that would skip the step
+
+
+def test_the_hint_takes_no_running_redis_down_when_nothing_can_be_inspected(host):
+    _containers(host, redis="running", authentik="exited")
+    _uninspectable(host, "authentik-redis", "authentik", "authentik-worker")
+    _fail_redis(host)
+    detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
+    steps = [_unchecked("authentik-redis", "redis"), _unchecked("authentik", "authentik"),
+             _unchecked("authentik-worker", "authentik-worker")]
+    assert detail.endswith(", then ".join(steps))
+
+
+def test_a_redis_without_a_container_is_not_in_the_hint(host):
+    _containers(host, authentik="exited")
+    host.exec.rules.insert(0, lambda a: (1, ["cannot connect"])
+                           if "ps" in a and a[-1] == "redis" else None)
+    detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
+    assert detail.endswith(f"recreate authentik on the host (a stopped service stays stopped): "
+                           f"{_no_start('authentik')}")
+
+
+# ── the hint for a service that stayed busy ─────────────────────────────────
+
+LANGFUSE = "docker compose --env-file docker/.env -f docker/compose.storage.yml up "
+LANGFUSE_UP = LANGFUSE + "-d --no-deps langfuse"
+LANGFUSE_NO_START = LANGFUSE + "--no-start --no-deps --force-recreate langfuse"
+
+
+def _busy(monkeypatch, api, action, *containers):
+    from api import service_locks
+
+    async def sleep(seconds):
+        pass
+    monkeypatch.setattr(service_locks, "_sleep", sleep)
+    service_locks.claim(action, *containers)
+
+
+def _held_busy(api, key, service, action):
+    s = _by_service(_rotate(api, key))[service]
+    assert s["status"] == "held back"
+    assert f"{action} was still in progress" in s["detail"] and "Operations" not in s["detail"]
+    assert not [c for c in api.exec.calls if "up" in c and c[-1] == service]
+    return s["detail"]
+
+
+@pytest.fixture
+def busy(host, monkeypatch):
+    from api import service_locks
+    monkeypatch.setattr(service_locks, "_claims", {})       # released after the test
+    return lambda action, *containers: _busy(monkeypatch, host, action, *containers)
+
+
+@pytest.mark.parametrize("state", ["exited", "running"])
+def test_a_service_being_stopped_is_not_to_be_started(host, busy, state):
+    """Still running while the stop goes on, it is stopped when that has ended."""
+    _containers(host, langfuse=state)
+    busy("a stop", "langfuse")
+    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", "a stop")
+    assert detail.endswith(f"(a stopped service stays stopped): {LANGFUSE_NO_START}")
+    assert LANGFUSE_UP not in detail
+
+
+@pytest.mark.parametrize("action", ["a stop", "a stack update"])
+def test_a_busy_service_without_a_container_gets_no_command(host, busy, action):
+    _containers(host)
+    busy(action, "langfuse")
+    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", action)
+    assert "docker compose" not in detail
+    assert detail.endswith("nothing needs to be run: langfuse has no container")
+
+
+@pytest.mark.parametrize("state,command", [("running", LANGFUSE_UP), ("exited", LANGFUSE_NO_START)])
+def test_the_hint_of_a_busy_service_goes_by_its_state(host, busy, state, command):
+    _containers(host, langfuse=state)
+    busy("a stack update", "langfuse")
+    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", "a stack update")
+    assert detail.endswith(f"recreate langfuse on the host (a stopped service stays stopped): {command}")
+
+
+@pytest.mark.parametrize("action", ["a start", "a restart", "an automatic restart"])
+@pytest.mark.parametrize("state", ["exited", None])
+def test_a_service_being_brought_up_is_to_be_looked_at_first(host, busy, action, state):
+    """What it is now does not tell what it will be: neither command is picked."""
+    _containers(host, **({"langfuse": state} if state else {}))
+    busy(action, "langfuse")
+    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", action)
+    assert detail.endswith(f"(langfuse had {action} in progress: run `{LANGFUSE_UP}` for it if it is "
+                           f"running, `{LANGFUSE_NO_START}` if it is stopped, neither if it has "
+                           f"no container)")
+
+
+def test_the_hint_of_a_busy_consumer_of_a_stale_redis_starts_nothing_stopped(host, busy):
+    _containers(host, redis="exited", authentik="exited", authentik_worker="running")
+    _redis_keeps(host)
+    busy("a stop", "authentik")
+    detail = _held_busy(host, "AUTHENTIK_PG_PASSWORD", "authentik", "a stop")
+    assert "recreate authentik-redis first and only then authentik and authentik-worker" in detail
+    assert _commands_of(detail) == [_no_start("redis"), _no_start("authentik"),
+                                    _up_d("authentik-worker")]
 
 
 def test_a_stopped_consumer_of_a_redis_with_the_old_password_is_held_back(host):
@@ -296,6 +408,14 @@ def test_saving_a_reference_unchanged_keeps_it_a_reference(api, current):
     r = api.client.patch("/api/config/LOADOUT_ALLOWED_ORIGINS", json={"value": shown})
     assert r.status_code == 200, r.text
     assert api.env_file.read_text() == f"LOADOUT_ALLOWED_ORIGINS={current}\n"
+
+
+def test_the_settings_page_names_the_training_jobs_that_are_not_recreated(lm):
+    from config import BATCH_SERVICES
+    jsx = (Path(__file__).resolve().parents[2] / "ui" / "src" / "components"
+           / "ConfigSection.jsx").read_text(encoding="utf-8")
+    named = re.search(r"const TRAINING_JOBS = \[([^\]]*)\]", jsx).group(1)
+    assert set(re.findall(r"'([^']+)'", named)) == BATCH_SERVICES
 
 
 # ── names the readability check has to see ──────────────────────────────────
