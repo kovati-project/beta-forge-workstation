@@ -47,8 +47,8 @@ def test_no_compose_file_publishes_8801():
 
 def test_the_proxy_settings_are_passed_to_loadout_manager():
     env = _env(_service("compose.loadout.yml", "loadout-manager"))
-    # the key is read from docker/.env per request, not passed in (#429)
-    assert "LLM_PROXY_API_KEY" not in env
+    # the keys are read from docker/.env per request, not passed in (#429, #213)
+    assert "LLM_PROXY_API_KEY" not in env and "LLM_PROXY_LAN_API_KEY" not in env
     assert env["LLM_PROXY_MAX_BODY_BYTES"] == "${LLM_PROXY_MAX_BODY_BYTES:-16777216}"
     assert env["LLM_PROXY_READ_TIMEOUT"] == "${LLM_PROXY_READ_TIMEOUT:-600}"
     assert "LLM_PROXY_PORT" not in env      # the tools' URL names 8801; keep it fixed
@@ -103,7 +103,8 @@ def test_no_tool_is_pinned_to_one_vllm_container_any_more():
 
 def test_env_example_documents_the_settings():
     example = (DOCKER / ".env.example").read_text(encoding="utf-8")
-    for var in ("LLM_PROXY_API_KEY", "LLM_PROXY_MAX_BODY_BYTES", "LLM_PROXY_READ_TIMEOUT"):
+    for var in ("LLM_PROXY_API_KEY", "LLM_PROXY_LAN_API_KEY", "LLM_PROXY_MAX_BODY_BYTES",
+                "LLM_PROXY_READ_TIMEOUT"):
         assert re.search(rf"^# {var}=", example, re.M), var
     assert BASE_URL in example and ALIAS in example
 

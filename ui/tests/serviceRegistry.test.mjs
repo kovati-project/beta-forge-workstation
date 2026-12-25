@@ -47,7 +47,7 @@ test('Caddy URLs do not depend on the page host', () => {
     assert.equal(getServiceUrl('dify'), 'https://dify.ai.local/');
     assert.equal(getServiceUrl('n8n'), 'https://ai.local/n8n/');
     // services Caddy does not serve still use the host the dashboard was opened on
-    assert.equal(getServiceUrl('whisper-stt'), 'http://192.168.1.102:9099');
+    assert.equal(getServiceUrl('axolotl'), 'http://192.168.1.102:6006');
     assert.equal(getServiceUrl('no-such-service'), null);
   } finally {
     delete globalThis.window;
@@ -66,7 +66,10 @@ test('every service in a group that has a link, has a well-formed one', () => {
 
 // Loopback-only since #257 and not served by Caddy: no link (ServiceCard hides "Open").
 test('loopback-only services have no Open link', () => {
-  for (const name of ['rembg', 'piper-tts', 'searxng', 'qdrant', 'postgres']) {
+  for (const name of ['rembg', 'piper-tts', 'searxng', 'qdrant', 'postgres',
+                      // #213: vLLM and whisper ports are loopback only (LAN: https://ai.local/v1)
+                      'vllm-pair-a', 'vllm-pair-b', 'vllm-4gpu', 'vllm-embed', 'vllm-huihui',
+                      'vllm-huihui-coder', 'vllm-huihui-fp8', 'vllm-huihui-coder-fp8', 'whisper-stt']) {
     assert.equal(SERVICE_URLS[name], undefined, name);
     assert.equal(getServiceUrl(name), null, name);
   }

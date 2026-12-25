@@ -61,9 +61,15 @@ LOOPBACK_ONLY = {
     # #329: Caddy (dify.ai.local, Authentik) and dify-web reach it by container name.
     # #369: dify-web too; Caddy sends everything but the API paths to dify-web:3000.
     "compose.agentic.yml": {"dify-api": "5001", "dify-web": "3010"},
+    # #213 (owner decision 2026-12-25): vLLM has no --api-key and whisper no login. LAN
+    # clients use https://ai.local/v1 (Caddy -> loadout-manager :8801, a key or Authentik);
+    # containers use the container name or loadout-manager:8801; host scripts localhost.
+    "compose.inference.yml": {
+        "vllm-pair-a": "8000", "vllm-pair-b": "8001", "vllm-4gpu": "8002", "vllm-embed": "8003",
+        "vllm-huihui-fp8": "8004", "vllm-huihui-coder-fp8": "8005",
+        "vllm-huihui": "8014", "vllm-huihui-coder": "8015", "whisper": "9099",
+    },
 }
-# Deliberately on all interfaces: LAN clients use them directly (docs/security/access-model.md).
-LAN_PORTS = {"8000", "8001", "8002", "8003", "8004", "8005", "8014", "8015", "9099"}
 
 
 def _published(compose):
@@ -81,12 +87,23 @@ def test_services_without_a_login_publish_on_loopback_only(compose):
         assert all(p.startswith("127.0.0.1:") for p in got), f"{compose}: {name} publishes {got}"
 
 
-def test_vllm_and_whisper_ports_stay_on_the_lan():
+def test_every_vllm_and_whisper_port_is_on_loopback():
+    """#213: no inference port is left on the LAN, including one added later."""
     inf = _published("compose.inference.yml")      # whisper lives here since #250
-    seen = {p.split(":")[0] for ports in inf.values() for p in ports}
-    assert "whisper" in inf and "9099:8000" in inf["whisper"]
     assert "whisper" not in _published("compose.voice.yml")
-    assert seen == LAN_PORTS
+    published = {n: p for n, p in inf.items() if p}
+    assert set(published) == set(LOOPBACK_ONLY["compose.inference.yml"])
+    for name, ports in published.items():
+        assert all(p.startswith("127.0.0.1:") and p.endswith(":8000") for p in ports), (name, ports)
+
+
+def test_the_lan_path_to_the_models_is_caddy_not_a_published_proxy_port():
+    """LAN clients reach the models at https://ai.local/v1 (Caddy) since #213; port 8801
+    itself stays unpublished (#290)."""
+    caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
+    assert "reverse_proxy loadout-manager-caddy:8801" in caddyfile
+    for _, _, _, port in _bindings():
+        assert port != "8801"
 
 
 def test_node_exporter_is_a_host_process_on_loopback_and_docker0_only():
@@ -110,9 +127,6 @@ ALL_INTERFACES = {
     # the way in from the LAN: Caddy, and Authentik, which Caddy's forward-auth sends to
     ("compose.caddy.yml", "caddy"): {"80", "443"},
     ("compose.auth.yml", "authentik"): {"9080", "9443"},
-    # LAN clients use these directly (LAN_PORTS above, docs/security/access-model.md)
-    **{("compose.inference.yml", n): {p.split(":")[0] for p in ports}
-       for n, ports in _published("compose.inference.yml").items() if ports},
     # protects itself (SELF_PROTECTED above)
     ("compose.loadout.yml", "loadout-manager"): {"8800"},
     # still on all interfaces, not yet moved behind Caddy (#213, #68); bind them to
@@ -143,11 +157,6 @@ def _bindings():
                     yield path.name, name, None, parts[0]
                 else:                               # container port only: random host port
                     yield path.name, name, None, ""
-
-
-def test_the_inference_allow_list_is_exactly_the_lan_ports():
-    inference = set().union(*(v for (c, _), v in ALL_INTERFACES.items() if c == "compose.inference.yml"))
-    assert inference == LAN_PORTS
 
 
 def test_no_port_is_published_on_all_interfaces_unless_allow_listed():

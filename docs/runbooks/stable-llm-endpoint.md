@@ -1,4 +1,4 @@
-# Stable LLM endpoint (n8n, Dify, OpenHands)
+# Stable LLM endpoint (n8n, Dify, OpenHands, LAN clients)
 
 Owner decision (2026-12-25, #290): n8n, Dify and OpenHands reach the LLMs through
 one stable, OpenAI-compatible address that always forwards to the model of the
@@ -9,7 +9,7 @@ active loadout. A loadout switch then needs no change in those tools.
 | Base URL | `http://loadout-manager:8801/v1` |
 | Model | `kovati-chat` (the active loadout's chat model) |
 | API key | none by default; `LLM_PROXY_API_KEY` from `docker/.env` when set |
-| Reachable from | containers on the `ai-workstation` (and `ai-loadout`) Docker network only |
+| Reachable from | containers on the `ai-workstation` (and `ai-loadout`) Docker network; the LAN only through Caddy at `https://ai.local/v1` with `LLM_PROXY_LAN_API_KEY` ([LAN clients](#lan-clients-continue-copilot-qwen-mcp-bridge-213)) |
 
 Before this, the three tools named one vLLM container (`http://vllm-4gpu:8000/v1`,
 model `qwen3.8-27b`), which exists only in the `inference-4gpu` loadouts.
@@ -43,7 +43,7 @@ running it answers 503. Errors are OpenAI-shaped
 | 404 | `model_not_found` | a model name the active loadout does not serve; the message lists what it does serve |
 | 413 | `request_too_large` | body over `LLM_PROXY_MAX_BODY_BYTES` (default 16 MiB) |
 | 504 | `upstream_timeout` | no byte from vLLM for `LLM_PROXY_READ_TIMEOUT` seconds (default 600) |
-| 401 | `invalid_api_key` | `LLM_PROXY_API_KEY` is set and the request does not carry it |
+| 401 | `invalid_api_key` | `LLM_PROXY_API_KEY` is set and the request does not carry it; through Caddy: no valid `LLM_PROXY_LAN_API_KEY` / `LLM_PROXY_API_KEY`, or neither is set |
 
 A request in flight when a switch starts is cut off when its vLLM server stops. A stream
 that breaks after the answer has started (vLLM stops or stalls) is aborted, so the client
@@ -52,9 +52,9 @@ sees a failed connection, not a complete-looking 200.
 ## Exposure and auth
 
 Port 8801 is in `expose:`, not `ports:`, in `docker/compose.loadout.yml`: it is never
-published on the host, so the LAN cannot reach it (`tests/test_compose_exposure.py`
-and `tests/test_compose_llm_endpoint_290.py` check this). The main API on 8800, which
-is published, has no `/v1` route.
+published on the host, so the LAN cannot reach it directly (`tests/test_compose_exposure.py`
+and `tests/test_compose_llm_endpoint_290.py` check this); the LAN path is Caddy (next
+section). The main API on 8800, which is published, has no `/v1` route.
 
 No key is required by default. Only containers on the Docker networks reach the
 port, and they can reach the vLLM containers directly, which have no key either
@@ -62,6 +62,57 @@ port, and they can reach the vLLM containers directly, which have no key either
 Settings page) and put the same key in each tool (below). The proxy reads the key from
 `docker/.env` on each request, so loadout-manager needs no recreate (#429). The proxy never sends
 the client's `Authorization` header on to vLLM.
+
+## LAN clients (Continue, Copilot, qwen MCP bridge) (#213)
+
+Owner decision 2026-12-25: the vLLM host ports (`:8000-8005`, `:8014`, `:8015`) and
+Whisper's `:9099` are bound to `127.0.0.1`, because vLLM runs without `--api-key`. Desktop
+clients reach the models through Caddy instead:
+
+| | |
+|---|---|
+| Base URL | `https://ai.local/v1` (Caddy, port 443) |
+| API key | `LLM_PROXY_LAN_API_KEY` from the workstation's `docker/.env`, sent as `Authorization: Bearer <key>` (the normal OpenAI "API key" field) |
+| Models | `kovati-chat`, or any model the active loadout serves by its name (`GET /v1/models`), embeddings included |
+
+Caddy (`configs/caddy/Caddyfile.security`, `handle /v1/*` on `ai.local`) sends a request
+that carries a Bearer key straight to this endpoint; the endpoint checks the key. Without
+`LLM_PROXY_LAN_API_KEY` (or `LLM_PROXY_API_KEY`) set, it refuses every LAN request that
+has no Authentik login, so the route is never open without a key. A request without a
+Bearer key goes through Authentik forward auth (a browser). The LAN key is accepted only
+from Caddy, so setting it changes nothing for n8n, Dify and OpenHands.
+
+The endpoint decides "from the LAN" without relying on `LOADOUT_TRUSTED_PROXIES` alone:
+a request that carries Caddy's `X-Kovati-Via` header or any `X-Forwarded-For`, or comes
+from a trusted proxy address, needs a key (or, from a trusted proxy only, an Authentik
+identity). A wrong `LOADOUT_TRUSTED_PROXIES` or a changed `CADDY_LOADOUT_IP` therefore
+locks browser users out but never opens the models. A container that reaches
+`loadout-manager:8801` through a proxy adding `X-Forwarded-For` is treated the same way
+and needs a key (Dify's SSRF proxy deletes that header, `forwarded_for delete`).
+
+Client requirements: `ai.local` resolves to the workstation (hosts entry, as for the
+other Caddy sites) and the client trusts Caddy's internal root CA
+(`docs/runbooks/caddy-subpaths.md`; Node-based clients such as Continue may also need
+`NODE_EXTRA_CA_CERTS=<root.crt>`).
+
+Old direct URL → new setting (the model name stays what the loadout serves):
+
+| Was | Now |
+|---|---|
+| `http://<workstation>:8005/v1` (FP8 coder, `huihui-qwen3.8-27b-coder390-abliterated`) | `https://ai.local/v1`, same model name, key `LLM_PROXY_LAN_API_KEY` |
+| `http://<workstation>:8004/v1` (FP8 general, `huihui-qwen3.8-27b-abliterated`) | `https://ai.local/v1`, same model name, same key |
+| `http://<workstation>:8003/v1` (embeddings, `nomic-embed-text`) | `https://ai.local/v1`, same model name, same key |
+| `http://<workstation>:8002/v1` (`qwen3.8-27b`), `:8000`, `:8001`, `:8014`, `:8015` | `https://ai.local/v1`, same model name, same key |
+| `ws://<workstation>:9099/...` (`scripts/whisper-realtime.py`) | SSH tunnel `ssh -N -L 9099:127.0.0.1:9099 <user>@<workstation>`, then the script's default `ws://127.0.0.1:9099/...` |
+
+All models share one base URL; the `model` field picks the server. Only the active
+loadout's models answer (as before, when the other ports were down); any other name gets
+`404 model_not_found` listing what is served. `configs/continue/config.yaml`,
+`configs/continue/config.json`, `configs/vscode/chatLanguageModels.json` and
+`scripts/test-coding-agent.ps1` use the new URL. Copilot Chat asks for the API key when
+the custom endpoint is added (Manage Models).
+
+On the workstation itself the loopback ports still work (`curl localhost:8002/v1/models`).
 
 ## Configure the tools
 
@@ -113,6 +164,10 @@ docker exec n8n wget -qO- --header 'Content-Type: application/json' \
   http://loadout-manager:8801/v1/chat/completions
 # not on the LAN: from another machine this must fail to connect
 curl -m 5 http://<WORKSTATION_HOST>:8801/v1/models
+curl -m 5 http://<WORKSTATION_HOST>:8002/v1/models      # loopback only since #213
+# the LAN path (from a client that resolves ai.local and trusts Caddy's CA)
+curl -s https://ai.local/v1/models -H "Authorization: Bearer $KOVATI_LLM_API_KEY"   # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://ai.local/v1/models -H "Authorization: Bearer wrong"   # 401
 ```
 
 `docker logs loadout-manager | grep 'LLM endpoint'` shows `LLM endpoint on :8801/v1`

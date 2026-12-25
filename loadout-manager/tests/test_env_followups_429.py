@@ -111,6 +111,7 @@ def test_assistant_same_box_check_reads_docker_env(env_file):
 def test_proxy_key_is_not_passed_into_the_manager():
     env = _manager_environment()
     assert "LLM_PROXY_API_KEY" not in env and "LOADOUT_LLM_PROXY_API_KEY" not in env
+    assert "LLM_PROXY_LAN_API_KEY" not in env       # #213, read the same way
 
 
 def test_proxy_key_follows_docker_env_on_each_request(env_file, main_module, monkeypatch):
@@ -126,6 +127,18 @@ def test_proxy_key_follows_docker_env_on_each_request(env_file, main_module, mon
     # absent from the file: the environment is the fallback
     _write(env_file, "OTHER=1\n")
     assert llm_proxy._api_key() == "stale"
+
+
+def test_lan_key_follows_docker_env_on_each_request(env_file, main_module, monkeypatch):
+    """#213: the key for LAN clients (through Caddy) is read like LLM_PROXY_API_KEY."""
+    llm_proxy = main_module.llm_proxy
+    monkeypatch.setattr(llm_proxy, "_via_caddy", lambda request: True)
+    _write(env_file, "LLM_PROXY_LAN_API_KEY=lan1\n")
+    assert llm_proxy._keys(None) == ["lan1"]
+    _write(env_file, "LLM_PROXY_LAN_API_KEY=lan2\nLLM_PROXY_API_KEY=inner\n")
+    assert llm_proxy._keys(None) == ["lan2", "inner"]
+    _write(env_file, "LLM_PROXY_LAN_API_KEY=\n")
+    assert llm_proxy._keys(None) == []
 
 
 def test_openhands_gets_the_key_the_proxy_checks():
