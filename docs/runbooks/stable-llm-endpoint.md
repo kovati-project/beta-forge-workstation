@@ -22,8 +22,8 @@ that loadout's running vLLM server:
 
 - `model: kovati-chat` goes to the loadout's **primary chat server**: the first vLLM
   service in the profile's `services` list other than `vllm-embed`. The model name is
-  rewritten to the server's real served name. For the two-model loadouts that is
-  `vllm-huihui-coder-fp8` (`inference-huihui-fp8-dual`) and `vllm-pair-a` (`dual-stack`).
+  rewritten to the server's real served name. For the two-model loadout
+  `inference-huihui-fp8-dual` that is `vllm-huihui-coder-fp8`.
 - Any model the active loadout serves can also be named directly (the real name,
   vLLM's own aliases such as `current-model`, or `nomic-embed-text` for embeddings) and
   goes to the server that serves it, unchanged.

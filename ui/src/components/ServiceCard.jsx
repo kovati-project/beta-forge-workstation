@@ -194,7 +194,8 @@ function ServiceCardExpanded({ service, serviceName }) {
         ) : logsError ? (
           <div className="logs-error">{logsError}</div>
         ) : (
-          <div className="logs-empty">No logs available</div>
+          // `logs` is null until the first answer.
+          <div className="logs-empty">{logs ? 'No logs available' : 'Loading logs…'}</div>
         )}
       </div>
     </div>

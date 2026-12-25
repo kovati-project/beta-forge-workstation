@@ -29,7 +29,7 @@ export function ServiceGroup({ group, onToggleService }) {
       >
         <span className="group-arrow">{expanded ? '▾' : '▸'}</span>
         <span className="group-name">{group.name}</span>
-        <span className="group-count">({groupServices.length} services)</span>
+        {state.servicesLoaded && <span className="group-count">({groupServices.length} services)</span>}
       </button>
 
       {expanded && (

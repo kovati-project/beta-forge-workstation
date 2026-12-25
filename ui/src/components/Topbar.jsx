@@ -70,6 +70,10 @@ export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuContr
         {idleCount > 0 && (
           <Tag variant="amber">{idleCount} idle</Tag>
         )}
+        {/* The counts are from the last good /api/services answer. */}
+        {state.servicesError && services.length > 0 && (
+          <Tag variant="amber">service counts out of date</Tag>
+        )}
         <div className="topbar-clock">{clock}</div>
       </div>
     </div>

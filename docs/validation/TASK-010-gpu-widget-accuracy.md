@@ -1,15 +1,45 @@
 # TASK-010 — Validate GPU widget data accuracy
 
-**Issue:** #5
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original
+findings" on is kept as history.
+
+**Issue:** #5. Closed on 2026-09-04.
+
+## Current status (2026-12-25)
+
+Line numbers are main at `eb62b903`.
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| Finding 1: `/status` swallows the NVML failure as `gpus: []` | Fixed | `74e9af20` (branch `fix/gpu-telemetry-honesty`); one shared reader in `eaebad85` (#79) | `read_gpu_telemetry` `loadout-manager/api/gpu.py:63`; `get_gpu_telemetry` `main.py:679`; `/status` adds `gpu_telemetry` at `main.py:1568`; UI "Telemetry unavailable" card `ui/src/components/GpuCard.jsx:18`, `GpuStatusRow.jsx:28`. Test: `test_gpu_telemetry_api.py::test_status_and_metrics_agree_on_unavailable_telemetry` |
+| Finding 2: `/api/metrics/gpu` reports structural zeros | Fixed | `2cb1a550`, then `eaebad85` (#79); GPU count from NVML in `05b711a9` (#289) | `get_gpu_metrics` `api/metrics.py:60`: `available` at :95, `null` metrics in `LOADOUT_GPU_SLOTS` slots at :75. Tests: `test_metrics_gpu_reports_unavailable_with_null_metrics`, `test_unsupported_power_sensor_is_null_not_zero` |
+| "Not fixed here": `api/metrics.py` latched `nvmlInit()` at import | Fixed | `2cb1a550`, `eaebad85` (#79) | NVML is initialised per read, `api/gpu.py:8`, `:73`; `api/metrics.py` reads through `cached_gpu_telemetry` (`_read_gpus`, :30) |
+| Finding 4: `GpuCard` reads four fields the backend never sent | Fixed in code | `74e9af20` | `_annotate_gpus` `main.py:622` sets `nvlink_bridge`, `claimed_by_profile`, `active_service`, `service_type`; read at `GpuCard.jsx:46`, `:59-63`, `:78`. No test asserts these fields yet |
+| Unrelated: Dockerfile did not `COPY config.py` | Fixed | `6fad8c07` (#152) | `loadout-manager/Dockerfile:28` |
+| "Not fixed here": claims come from profile state, not observed processes | **Still open** (by design, no issue) | - | documented in the `_annotate_gpus` docstring, `main.py:630-631` |
+| Finding 3: root cause of the in-container pynvml failure | **Needs a host check** | - | the reason is now in `GET /status` → `gpu_telemetry.error`; no code change was found necessary |
+| The FAIL verdict: widget accuracy against `nvidia-smi` | **Needs a host check** | - | re-run this task's method on the host |
+
+Mocked tests run for this re-check (Windows, no host): `loadout-manager/tests/test_gpu_telemetry_api.py`: 17 passed.
+
+---
+
+## Original findings (history)
+
+Written before the fixes above. File names, line numbers, profile names and counts describe
+the code at that time.
+
 **Result: FAIL** — the Dashboard GPU widgets cannot be accurate, because the backend
 supplies no GPU data at all while real workloads are resident on GPU0 and GPU3.
 
-## Method
+### Method
 
 `nvidia-smi` on the host and the loadout-manager API were sampled back to back
 (~0.2s apart) so the two readings describe the same moment.
 
-## Evidence
+### Evidence
 
 Host truth — `nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,pci.bus_id`:
 
@@ -37,7 +67,7 @@ API — `GET /api/metrics/gpu`:
 
 All four GPUs report identical zeros and `active: false`.
 
-## Findings
+### Findings
 
 1. **`/status` returns `gpus: []`.** `get_gpu_info()` (`loadout-manager/main.py:85-116`)
    wraps its whole pynvml block in `try/except` and returns `[]` on any failure
@@ -62,19 +92,19 @@ All four GPUs report identical zeros and `active: false`.
    `power_w` and `bus_id` (`main.py:103-112`). The bridge badge, claimed-GPU border
    and service tag are therefore permanently inert even once telemetry is restored.
 
-## Not covered
+### Not covered
 
 Root-causing the pynvml failure inside the container needs `docker logs` /
 `docker exec`, which the `nestled` account cannot do (not in the `docker` group).
 Deferred rather than assumed.
 
-## Verdict
+### Verdict
 
 TASK-010 fails. Fix the telemetry path before this validation can be re-run; the
 widget-accuracy question is not answerable while the backend reports nothing.
 Finding 4 is independent and actionable now.
 
-## Resolution
+### Resolution
 
 Branch `fix/gpu-telemetry-honesty`. Verified statically and with pynvml mocked; **not
 verified against the live workstation**, so this doc's FAIL verdict stands until
@@ -86,7 +116,7 @@ TASK-010 is re-run on the host.
 | 2. Fields the backend never emitted | Each GPU now carries `nvlink_bridge` (derived from the `inference-pair-a/b` profiles' `exclusive_gpus`, giving Bridge A = 0+3, Bridge B = 1+2), and `claimed_by_profile`, `active_service`, `service_type` from the active profile's `exclusive_gpus` / `gpu_assignment`. |
 | 3. Container pynvml failure | Nothing in the Dockerfile, `requirements.txt` or `compose.loadout.yml` is evidently wrong (see hypotheses below), so none were changed. The `error` string is now readable via `curl /status`, which removes the need for `docker logs` access to root-cause it. |
 
-### Not fixed here
+#### Not fixed here
 
 - **`/api/metrics/gpu` still returns structural zeros.** It lives in
   `loadout-manager/api/metrics.py`, outside this change's scope. It also calls
@@ -96,7 +126,7 @@ TASK-010 is re-run on the host.
   holding a model the manager does not know about (state lost, or a model started
   outside a profile switch, as in the observation above) shows VRAM but no claim.
 
-### Remaining hypotheses for the container-side failure, most likely first
+#### Remaining hypotheses for the container-side failure, most likely first
 
 Both `/status` (per-call init) and `/api/metrics/gpu` (import-time init) failed
 together, which points at NVML initialisation rather than a per-metric error. The
@@ -121,7 +151,7 @@ new `gpu_telemetry.error` will say which of these it is.
 Unrelated defect noticed: the Dockerfile does not `COPY config.py`, which `api/*`
 imports; the container only works because `compose.loadout.yml` bind-mounts
 `../loadout-manager` over `/app`.
-## Resolution (metrics API)
+### Resolution (metrics API)
 
 Addresses finding 2 and the import-time latch behind finding 3, in
 `loadout-manager/api/metrics.py` only:

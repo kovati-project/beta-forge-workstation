@@ -19,7 +19,7 @@
 # /home/kasemo/share/... and from /srv/src/... resolves relative bind mounts to
 # different paths and recreates the container. Each container is checked with
 # its own project and working directory (its compose labels), which is also
-# what the deploy must pass (see docs/runbooks/deploy-integration-2026-11.md).
+# what the deploy must pass (checkout paths: scripts/README.md, Deployment model).
 #
 # It also logs in to the running databases as each app role with the password in
 # the env file (#475): STALE means the role does not accept it (init.sql only runs

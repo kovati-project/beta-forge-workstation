@@ -74,7 +74,6 @@ An issue with two section labels is listed once.
 - #12, #13, #14 TASK-022 to TASK-024: activate `inference-pair-a`, `inference-pair-b` and `inference-4gpu`: need a loadout switch
 - #15 TASK-025: VRAM conflict gate: needs a loadout switch
 - #17 TASK-027: A switch tears down the previous services: needs a loadout switch
-- #18 TASK-028: `dual-stack`: to be removed (owner decision); its live check moves to `inference-huihui-fp8-dual`
 - #19 TASK-029: `image-studio`: needs a loadout switch
 - #250 Whisper as part of the loadouts (also voice): merged in #261; host check left
 
@@ -106,10 +105,7 @@ before working on one.
   of #243, which was closed without them.
 
 ### Wrong or incomplete
-- **Packed samples in Axolotl.** Both files in `configs/axolotl/` set
-  `sample_packing: true` without flash attention. The reviewer of #611 noted that
-  the pinned Axolotl version warns that packed samples can then attend to each
-  other. Not tested on a GPU.
+
 - **Built-in loadouts that share a GPU without saying so.** `image-studio` overlaps
   `inference-pair-a` (GPUs 0 and 1) and `training-unsloth` (GPU 0), but neither
   side lists the other as incompatible. A switch stops the old loadout first, so
