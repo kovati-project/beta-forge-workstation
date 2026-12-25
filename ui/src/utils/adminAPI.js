@@ -69,6 +69,20 @@ export const adminAPI = {
     return res.json();
   },
 
+  // Admin role (#288): add to / remove from Authentik's superuser group. The
+  // backend refuses to demote the only active admin (409 with the reason).
+  async promoteUser(userId) {
+    const res = await fetch(`/api/admin/users/${userId}/promote`, { method: 'POST' });
+    if (!res.ok) throw new Error(await errorDetail(res, `Promote user: ${res.status}`));
+    return res.json();
+  },
+
+  async demoteUser(userId) {
+    const res = await fetch(`/api/admin/users/${userId}/demote`, { method: 'POST' });
+    if (!res.ok) throw new Error(await errorDetail(res, `Demote user: ${res.status}`));
+    return res.json();
+  },
+
   async listOAuth2Apps() {
     const res = await fetch('/api/admin/oauth2-apps');
     if (!res.ok) throw new Error(await errorDetail(res, `OAuth2 apps: ${res.status}`));

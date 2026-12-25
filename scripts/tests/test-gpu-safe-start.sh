@@ -89,6 +89,9 @@ mkdir -p "$STUB"
 #   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
+#   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
+#   STUB_LOGIN_KILL=1       `docker login` kills the script that ran it (SIGKILL:
+#                           a run cut short, as by a power loss or Ctrl-C; #405)
 #   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
 #   STUB_TOKEN_LOG=file     per compose up/pull: "token:<0|1>|<file>|<verb>", 1 when
 #                           STUB_ENV_FILE had MCP_AUTH_TOKEN at that moment
@@ -96,7 +99,11 @@ cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_DOCKER_LOG"
 case "$1" in
-  info|login) exit 0 ;;
+  info) exit 0 ;;
+  login)
+    [ -n "${STUB_LOGIN_KILL:-}" ] && kill -9 "$PPID"
+    [ -n "${STUB_LOGIN_FAIL:-}" ] && { echo "stub: login failed: unauthorized" >&2; exit 1; }
+    exit 0 ;;
   rm) exit 0 ;;
   start) [ " ${STUB_START_FAIL:-} " = " $2 " ] && exit 1; exit 0 ;;
   ps)
@@ -504,6 +511,36 @@ KEEP_STATE=
 run update.sh STUB_NO_PULL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
 check "no record and no new commits: nothing to do"        no_compose_calls
 check "no record and no new commits: records HEAD"         state_is bbbbbbb2222
+
+# ── #405: a failed ghcr.io login, and a run cut short after `git pull` ───────
+echo "ghcr.io login failure and an aborted first run (#405)"
+ghcr_env() { seed_env; printf 'GHCR_USER=someone\nGHCR_TOKEN=ghp-stub-not-a-real-token\n' >> "$REPO/docker/.env"; }
+ghcr_env
+run start-all.sh STUB_LOGIN_FAIL=1 STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all, login fails: the login was tried"        grep -q '^docker login ghcr.io' "$STUB_DOCKER_LOG"
+check "start-all, login fails: the storage stack starts"   up_names '^compose.storage.yml\|'
+check "start-all, login fails: the web UI starts"          up_names '^compose.webui.yml\|'
+check "start-all, login fails: the loadout is restored"    posted inference-huihui-4gpu
+check "start-all, login fails: exits 0 (a warning only)"   rc_is 0
+check "start-all, login fails: warns about it"             err_has 'ghcr.io login failed'
+run update.sh STUB_LOGIN_FAIL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update, login fails: the changed stack is applied"  up_names '^compose.webui.yml\|'
+check "update, login fails: exits 0 (a warning only)"      rc_is 0
+check "update, login fails: warns about it"                out_has 'ghcr.io login failed'
+check "update, login fails: HEAD is recorded as applied"   state_is bbbbbbb2222
+# First run ever (no state file), cut short right after the pull. The rerun
+# (HEAD already at the pulled commit, so BEFORE == AFTER) must still apply it.
+run update.sh STUB_LOGIN_KILL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "aborted first run: it was cut short before applying" bash -c '[ "$RC" != 0 ] && ! up_names "^compose.webui.yml\|"'
+check "aborted first run: the pre-pull commit is recorded" state_is aaaaaaa1111
+KEEP_STATE=1
+run update.sh STUB_NO_PULL=1 STUB_CHANGED="docker/compose.webui.yml" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "rerun after an aborted run: not 'Already up to date'" bash -c '! grep -q "Already up to date" "$WORK/out"'
+check "rerun after an aborted run: the pulled change is applied" up_names '^compose.webui.yml\|'
+check "rerun after an aborted run: exits 0"                rc_is 0
+check "rerun after an aborted run: HEAD is recorded"       state_is bbbbbbb2222
+KEEP_STATE=
+seed_env
 
 echo "update.sh MCP_AUTH_TOKEN"
 CHANGED_MCP="docker/compose.agentic.yml docker/compose.webui.yml docker/compose.storage.yml docker/compose.voice.yml"

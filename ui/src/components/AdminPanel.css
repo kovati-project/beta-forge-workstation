@@ -246,7 +246,25 @@
 /* User list: groups column, inline edit form (#54) */
 .user-list .table-header,
 .user-list .table-row {
-  grid-template-columns: 1.5fr 2fr 2fr 1fr 1.5fr auto;
+  grid-template-columns: 1.5fr 2fr 0.8fr 2fr 1fr 1.5fr auto;
+}
+
+/* Role (admin / user) and promote / demote, moved from Settings > Auth (#288) */
+.role-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 2px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.2px;
+  background-color: var(--cyan-a10);
+  color: var(--cyan);
+}
+
+.role-badge.admin {
+  background-color: var(--amber-a10);
+  color: var(--amber);
 }
 
 .user-list .table-row {

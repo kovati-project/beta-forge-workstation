@@ -90,7 +90,7 @@ describe('Settings > Configuration', () => {
 describe('Settings > Auth', () => {
   it('links to Authentik where this browser reaches it, not localhost:9080', async () => {
     const { container } = await renderPage('/settings');
-    const links = [...container.querySelectorAll('.auth-section a')].map((a) => a.getAttribute('href'));
+    const links = [...container.querySelectorAll('.auth-status a')].map((a) => a.getAttribute('href'));
     expect(links.length).toBeGreaterThan(0);
     for (const href of links) expect(href).toBe('https://auth.ai.local/');
   });

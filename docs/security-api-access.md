@@ -80,8 +80,10 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * `POST /api/stack/update` and `POST /api/stack/rollback/*`,
 * `POST /api/backup/restore/*` and `DELETE /api/backup/{id}`,
 * `DELETE /api/vectors/collections/{name}` (drops a Qdrant collection and its points),
-* `POST|DELETE /api/auth/users/*` (promote, demote, delete a user; placeholders
-  today, gated before they are wired to Authentik),
+* user management is all under `/api/admin/users` (list, create, edit, delete,
+  and `POST /api/admin/users/{id}/promote|demote`), so the `/api/admin` prefix
+  above covers it. The `/api/auth/users` routes Settings > Auth used were removed
+  in #288 and answer 404; `GET /api/auth/status` stays open (see above),
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
   configs and their keys, activating a config, probing URLs, and chat, whose
   tools edit loadouts without a confirmation step),

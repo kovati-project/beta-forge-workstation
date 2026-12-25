@@ -3,6 +3,7 @@
  */
 
 import { useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { adminAPI } from '../utils/adminAPI';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
@@ -15,6 +16,23 @@ import { PageHeader } from './PageHeader';
 import './AdminPanel.css';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
+
+// Each tab has its own route (/admin/users, ...), so Settings > Auth can link
+// straight to Admin > Users (#288). /admin is the overview.
+const ADMIN_TABS = ['overview', 'users', 'apps', 'policies', 'logs', 'keys'];
+
+// Promote and demote: what to ask before changing a user's admin role (#288,
+// moved from Settings > Auth with the API behind it).
+const ROLE_ACTIONS = {
+  promote: {
+    run: (pk) => adminAPI.promoteUser(pk),
+    ask: (u) => ({ title: `Make ${u.username} an admin?`, message: 'Admins can change every setting and manage users.', confirmLabel: 'Promote' }),
+  },
+  demote: {
+    run: (pk) => adminAPI.demoteUser(pk),
+    ask: (u) => ({ title: `Remove admin rights from ${u.username}?`, message: 'They keep their account as a regular user.', confirmLabel: 'Demote' }),
+  },
+};
 
 // GET /api/admin/status: 'ready', or the 503 detail's authentik value.
 const AUTHENTIK_STATES = {
@@ -51,7 +69,10 @@ function GroupPicker({ groups, groupsReason, selected, onChange }) {
 }
 
 export function AdminPanel() {
-  const [tab, setTab] = useState('overview');
+  const { tab: tabParam } = useParams();
+  const navigate = useNavigate();
+  const tab = ADMIN_TABS.includes(tabParam) ? tabParam : 'overview';
+  const setTab = (id) => navigate(id === 'overview' ? '/admin' : `/admin/${id}`);
   const { confirm } = useDialogs();
   const deleting = useInFlight();
   const [status, setStatus] = useState(null);
@@ -181,6 +202,25 @@ export function AdminPanel() {
         setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
       } catch (err) {
         setError(`Delete failed: ${err.message}`);
+      }
+    });
+  };
+
+  // Promote / demote one user at a time; the backend refuses to demote the last
+  // active admin and says why (409), which is shown in the error banner.
+  const handleRoleChange = async (action, user) => {
+    const key = `role:${user.pk}`;
+    if (deleting.isBusy(key)) return;
+    const { run, ask } = ROLE_ACTIONS[action];
+    if (!(await confirm(ask(user)))) return;
+    await deleting.run(key, async () => {
+      try {
+        await run(user.pk);
+        setError(null);
+        // The role comes from Authentik's superuser groups: read the users back.
+        await reload();
+      } catch (err) {
+        setError(`Could not ${action} ${user.username}: ${err.message}`);
       }
     });
   };
@@ -330,16 +370,22 @@ export function AdminPanel() {
           <div className="table-header">
             <span className="col-username">Username</span>
             <span className="col-email">Email</span>
+            <span className="col-role">Role</span>
             <span className="col-groups">Groups</span>
             <span className="col-created">Created</span>
             <span className="col-last">Last Login</span>
             <span className="col-actions"></span>
           </div>
-          {users.slice(0, 50).map((user) => (
+          {users.map((user) => (
             <div key={user.pk || user.id}>
               <div className="table-row">
                 <span className="col-username">{user.username || 'N/A'}</span>
                 <span className="col-email">{user.email || 'N/A'}</span>
+                <span className="col-role">
+                  <span className={`role-badge ${user.is_superuser ? 'admin' : 'user'}`}>
+                    {user.is_superuser ? 'admin' : 'user'}
+                  </span>
+                </span>
                 <span className="col-groups">
                   {(user.group_names || []).length === 0
                     ? <span className="muted">—</span>
@@ -355,6 +401,27 @@ export function AdminPanel() {
                   >
                     {editUser?.pk === user.pk ? 'Cancel' : 'Edit'}
                   </button>
+                  {user.is_superuser ? (
+                    <button
+                      className="btn-secondary-sm"
+                      onClick={() => handleRoleChange('demote', user)}
+                      disabled={deleting.isBusy(`role:${user.pk}`)}
+                      title="Remove admin rights"
+                      aria-label={`Demote ${user.username}`}
+                    >
+                      {deleting.isBusy(`role:${user.pk}`) ? 'Demoting…' : 'Demote'}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn-secondary-sm"
+                      onClick={() => handleRoleChange('promote', user)}
+                      disabled={deleting.isBusy(`role:${user.pk}`)}
+                      title="Make admin"
+                      aria-label={`Promote ${user.username}`}
+                    >
+                      {deleting.isBusy(`role:${user.pk}`) ? 'Promoting…' : 'Promote'}
+                    </button>
+                  )}
                   <button
                     className="btn-danger-sm"
                     onClick={() => handleDeleteUser(user.pk || user.id, user.username)}

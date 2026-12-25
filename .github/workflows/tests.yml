@@ -72,6 +72,8 @@ jobs:
       # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
       # service on top of the running loadout.
       - run: bash scripts/tests/test-gpu-safe-start.sh
+      # #405: deploy-ui.sh does not restart loadout-manager mid-switch.
+      - run: bash scripts/tests/test-deploy-ui-switch.sh
       # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
       # update-system advice, runbook step 6.
       - run: bash scripts/tests/test-script-defects.sh
