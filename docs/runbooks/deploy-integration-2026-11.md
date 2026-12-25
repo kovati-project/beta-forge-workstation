@@ -1,5 +1,16 @@
 # Runbook: deploy the 2026-11 integration build to Adapress without touching vLLM
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `cc5beb9`. This one-time deploy is finished, and the host has since moved to 0.3.0. Do not run its commands, or `scripts/archive/deploy-integration-2026-11.sh`, again:
+>
+> - step 3 moves the checkout back to the old `integration/2026-11-14` branch, and "Rollback" to an older one;
+> - step 5 removes `alertmanager`, `axolotl` and `invokeai` by name, whichever compose project they are in now;
+> - step 6d removes any `whisper` container, which is now part of the loadouts;
+> - it expects `vllm-4gpu` to be serving. The later runbooks record the Huihui FP8 pair instead.
+>
+> Use instead: [adapress-next-deploy.md](adapress-next-deploy.md), with [adapress-catchup-2026-12.md](adapress-catchup-2026-12.md) for the details it refers to.
+>
+> The text below is kept as it was written.
+
 **Applies to:** `adapress`, run as `kasemo` (sudo where marked)
 **Deploys:** `integration/2026-11-14` after #115, #116, #117 and #110 are merged into it
 **Hard requirement:** `vllm-4gpu` and `vllm-embed` keep running throughout. No step restarts them.
