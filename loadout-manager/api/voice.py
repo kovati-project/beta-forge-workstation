@@ -50,7 +50,9 @@ WHISPER_SERVICE = "whisper"  # compose service name in profiles.yaml
 
 def whisper_unavailable_reason() -> Optional[str]:
     """Why speech-to-text cannot work for a reason that is not a fault, or None
-    when the active loadout includes whisper (whether or not it is up yet).
+    when the active loadout includes whisper (whether or not it is up yet). A
+    host that opted out of whisper (DISABLED_SERVICES) is such a reason, unless
+    the running loadout was started with it.
     Fails open (None) when the loadout state cannot be read, so a manager
     problem shows up as the usual "unreachable" error, not a false 'unavailable'."""
     try:
@@ -61,6 +63,9 @@ def whisper_unavailable_reason() -> Optional[str]:
         return None
     if main.state.get("switching"):
         return None
+    if (main.left_out_now([WHISPER_SERVICE])
+            and WHISPER_SERVICE not in main.state["running_services"]):
+        return "unavailable: this host has opted out of whisper (DISABLED_SERVICES in docker/.env)"
     owners = sorted(n for n, p in profiles.items() if WHISPER_SERVICE in ((p or {}).get("services") or []))
     if active and WHISPER_SERVICE in ((profiles.get(active) or {}).get("services") or []):
         return None
