@@ -187,6 +187,26 @@ again after a minute. If it stays, open the app and look: an update may have cha
 
 ---
 
+### A `docker/.env` Write Did Not Finish
+
+The UI shows a banner, actions answer `409 env_write_pending`, and the host scripts refuse to start
+anything. For the restore or remove steps, run in the repository directory on the host:
+
+```bash
+bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
+```
+
+The command it prints writes `docker/.env` in place, which loadout-manager sees at once. If you
+repair the file yourself, edit it in place too. `sed -i` and many editors instead replace it with a
+new file, and loadout-manager mounts that one file
+(`docker/compose.loadout.yml`): it can then keep reading the old content, or read the new one but no
+longer be able to write it (Secrets, Settings and the setup wizard fail). After such a repair, or
+when unsure, recreate it:
+
+```bash
+docker compose -f docker/compose.loadout.yml up -d --no-build --force-recreate loadout-manager
+```
+
 ## GPU & CUDA Issues
 
 ### GPU Out of Memory (CUDA OOM)
@@ -897,6 +917,37 @@ curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is M
 ---
 
 ## Monitoring & Observability
+
+### Backup alerts: failed, overdue or no data
+
+| Alert | Fires when |
+|---|---|
+| `BackupLastRunFailed` | the last finished run has a `## FAILED` section in its `MANIFEST.txt`, or stopped without completing the manifest |
+| `BackupOverdue` | no run has succeeded for more than 26 hours, or none of the runs on disk ever did |
+| `BackupNoData` | there is no finished run to read under `/data/backups` (never ran, or unreadable) |
+
+The same verdict is on Settings → Backups, and `bash scripts/healthcheck.sh` (no root needed)
+also says whether `ai-workstation-backup.timer` is active. A run in progress does not change
+it: the previous result stands until the run ends, and a run that has written nothing for 6
+hours counts as failed. Any successful run counts, a manual `backup.sh configs` included.
+
+**Diagnosis:**
+```bash
+systemctl list-timers ai-workstation-backup.timer --no-pager   # no line: stopped or not installed
+journalctl -u ai-workstation-backup -n 50 --no-pager           # why the last nightly run failed
+curl -s http://localhost:8800/metrics | grep '^loadout_backup' # what the alerts see
+sudo ls -lt /data/backups | head                               # runs are root-only
+```
+
+**Fixes:**
+
+1. **Timer stopped** (e.g. left stopped after a maintenance window):
+   `sudo systemctl start ai-workstation-backup.timer`. Not installed:
+   `sudo bash scripts/install-backup-timer.sh`.
+2. **A run failed:** its `MANIFEST.txt` lists what failed under `## FAILED`. A run that stopped
+   before making a directory (too little free space, docker not reachable) leaves no
+   manifest; only the journal says why, and `BackupOverdue` is what reports it.
+3. **Clear the alert:** fix the cause, then `sudo systemctl start ai-workstation-backup.service`.
 
 ### Prometheus Not Scraping Targets
 

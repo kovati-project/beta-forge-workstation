@@ -147,9 +147,10 @@ async def stop_process(proc) -> None:
 # cut short, and nothing is applied or started from it, as the scripts themselves
 # do not (env_file_complete). The routes refuse before they change anything;
 # start_process (and main._run_blocking) refuse the command itself, so a new path
-# cannot miss it. Stopping is allowed: it takes no value from the file, and it is
-# what an operator may need to do meanwhile. tests/test_env_pending.py lists the
-# places that launch a process.
+# cannot miss it. Stopping is allowed: it applies nothing, and it is what an
+# operator may need to do meanwhile. A compose `down` still reads the file, so it
+# can fail by itself on one cut inside a quoted value; a Docker SDK stop does not.
+# tests/test_env_pending.py lists the places that launch a process.
 
 # The `docker compose` subcommands that stay: the read-only ones, and the stops.
 # Anything else is refused, a subcommand nobody has thought about yet included.

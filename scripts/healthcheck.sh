@@ -280,6 +280,67 @@ check_first_owners() {
     [ -z "$FIRST_OWNER_OPEN" ] || echo "    fix: $FIRST_OWNER_DOC"
 }
 
+# The nightly backup (#578), without root: the run directories are readable by root only,
+# so the runs come from the loadout manager's /metrics (no key needed; api/backup.py
+# reads their manifests), and the timer from systemctl. A failed or overdue backup and a
+# stopped timer are failures; anything that cannot be told is a warning, never a pass.
+check_backups() {
+    local metrics data ok age success_age load state
+    local timer=ai-workstation-backup.timer overdue_after=$(( 26 * 3600 ))   # as alerts.yml
+    local journal="journalctl -u ai-workstation-backup"
+    echo -e "${BLUE}Backups:${NC}"
+
+    metrics=$(curl -sf --max-time 10 http://localhost:8800/metrics 2>/dev/null)
+    data=$(sed -n 's/^loadout_backup_data_available \([0-9]*\)$/\1/p' <<<"$metrics")
+    ok=$(sed -n 's/^loadout_backup_last_run_success \([0-9]*\)$/\1/p' <<<"$metrics")
+    age=$(sed -n 's/^loadout_backup_last_run_age_seconds \([0-9]*\)$/\1/p' <<<"$metrics")
+    success_age=$(sed -n 's/^loadout_backup_last_success_age_seconds \([0-9]*\)$/\1/p' <<<"$metrics")
+
+    if [ "$data" = 0 ]; then
+        echo -e "  ${YELLOW}⚠${NC} No backup data: no finished backup run could be read, so nothing shows the data is backed up"
+        WARNINGS=$(( WARNINGS + 1 ))
+    elif [ "$data" != 1 ] || [ -z "$ok" ] || [ -z "$age" ]; then
+        echo -e "  ${YELLOW}⚠${NC} Backup result unknown: no backup metrics from the loadout manager (:8800/metrics)"
+        WARNINGS=$(( WARNINGS + 1 ))
+    else
+        if [ "$ok" = 1 ]; then
+            echo -e "  ${GREEN}✓${NC} Last backup succeeded ($(( age / 3600 )) h ago)"
+            HEALTHY=$(( HEALTHY + 1 ))
+        else
+            echo -e "  ${RED}✗${NC} Last backup failed ($(( age / 3600 )) h ago): see its MANIFEST.txt and $journal"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        fi
+        if [ -z "$success_age" ]; then
+            echo -e "  ${RED}✗${NC} Backup overdue: no run has succeeded"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        elif [ "$success_age" -gt "$overdue_after" ]; then
+            echo -e "  ${RED}✗${NC} Backup overdue: last successful run $(( success_age / 3600 )) h ago (limit 26 h)"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        elif [ "$ok" != 1 ]; then
+            echo "    last successful run $(( success_age / 3600 )) h ago"
+        fi
+    fi
+
+    load=$(systemctl show -p LoadState --value "$timer" 2>/dev/null)
+    case "$load" in
+        "")
+            echo -e "  ${YELLOW}⚠${NC} $timer: state unknown (systemctl cannot reach systemd)"
+            WARNINGS=$(( WARNINGS + 1 )) ;;
+        not-found)
+            echo -e "  ${YELLOW}⚠${NC} $timer is not installed: no nightly backup (sudo bash scripts/install-backup-timer.sh)"
+            WARNINGS=$(( WARNINGS + 1 )) ;;
+        *)
+            state=$(systemctl is-active "$timer" 2>/dev/null)
+            if [ "$state" = active ]; then
+                echo -e "  ${GREEN}✓${NC} $timer is active"
+                HEALTHY=$(( HEALTHY + 1 ))
+            else
+                echo -e "  ${RED}✗${NC} $timer is ${state:-not active}: no nightly backup (sudo systemctl start $timer)"
+                UNHEALTHY=$(( UNHEALTHY + 1 ))
+            fi ;;
+    esac
+}
+
 echo -e "${BLUE}=== AI Workstation Health Check ===${NC}"
 echo -e "Time: $(date)"
 echo ""
@@ -550,6 +611,10 @@ if command -v free &>/dev/null; then
     ram_output=$(free -h | awk 'NR==2 {printf "  System RAM: %s used of %s (%.0f%%)\n", $3, $2, ($3/$2)*100}')
     echo "$ram_output"
 fi
+
+# 14. Backups
+echo ""
+check_backups
 
 # Summary
 echo ""
