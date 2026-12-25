@@ -8,6 +8,7 @@ import { FakeEventSource } from './setup.js';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 import { startPoll } from '../../src/utils/poll.js';
+import { usePoll } from '../../src/hooks/usePoll';
 import { appReducer } from '../../src/context/appReducer';
 import { useLogStream } from '../../src/hooks/useTraining.js';
 
@@ -63,6 +64,25 @@ describe('startPoll', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(tick).toHaveBeenCalledTimes(2);
     poller.stop();
+  });
+});
+
+describe('usePoll', () => {
+  it('takes the interval as a function too, as startPoll does, and reads the latest one (#440)', async () => {
+    vi.useFakeTimers();
+    const tick = vi.fn(async () => {});
+    const { rerender, unmount } = renderHook(({ ms }) => usePoll(tick, () => ms), { initialProps: { ms: 1000 } });
+    await advance(999);
+    expect(tick).toHaveBeenCalledTimes(1);          // not a tight loop
+    await advance(1);
+    expect(tick).toHaveBeenCalledTimes(2);
+    rerender({ ms: 5000 });
+    await advance(1000);                            // the wait already scheduled
+    await advance(4999);
+    expect(tick).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(tick).toHaveBeenCalledTimes(4);
+    unmount();
   });
 });
 
