@@ -10,7 +10,7 @@ import { useInFlight } from '../hooks/useInFlight';
 import { useApp } from '../context/useApp';
 import { withService } from '../utils/serviceActions';
 import { usePoll } from '../hooks/usePoll';
-import { errorDetail } from '../utils/apiErrors';
+import { apiError, busyText } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
 import './ModelsTab.css';
 
@@ -246,7 +246,7 @@ function VllmModelsSection({ refreshKey, dl }) {
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
-  const [restartError, setRestartError] = useState(null);
+  const [restartError, setRestartError] = useState(null);  // { text, busy }
   const restartingRef = useRef(false);  // two clicks in one tick both see the old state
   const deletion = useInFlight();
   const [deleteError, setDeleteError] = useState(null);
@@ -318,21 +318,28 @@ function VllmModelsSection({ refreshKey, dl }) {
     try {
       // One hold for both requests, so nothing else starts or stops it in between.
       await withService(svc, async (send) => {
+        let stopped = false;
         // A refused stop/start (409 gate, 5xx) must not look like success: show
         // the backend's detail.
         const call = async (action) => {
           serviceActionStarted(svc, action === 'start' ? 'starting' : 'stopping');
           const res = await send(action);
           if (!res.ok) {
-            throw new Error(`${action} failed: ${await errorDetail(res, `HTTP ${res.status}`)}`);
+            const error = await apiError(res, `HTTP ${res.status}`);
+            error.action = action;
+            throw error;
           }
         };
         try {
           await call('stop');
+          stopped = true;
           await new Promise(r => setTimeout(r, 1000));
           await call('start');
         } catch (e) {
-          setRestartError(`Restart of ${svc} failed: ${e.message}`);
+          const busy = busyText(e, svc);
+          const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
+          const left = stopped ? ` ${svc} was stopped and has not been started again.` : '';
+          setRestartError({ text: busy ? busy + left : `Restart of ${svc} failed: ${why}`, busy: Boolean(busy) });
         } finally {
           await refreshServices();
           serviceActionEnded(svc);
@@ -380,7 +387,11 @@ function VllmModelsSection({ refreshKey, dl }) {
       <>
       {/* Active Slots */}
       <div className="vllm-subsection-label">Active Slots</div>
-      {restartError && <div className="error-message" role="alert">{restartError}</div>}
+      {restartError && (
+        <div className={restartError.busy ? 'busy-message' : 'error-message'} role={restartError.busy ? 'status' : 'alert'}>
+          {restartError.text}
+        </div>
+      )}
       <table className="models-table">
         <thead>
           <tr>
