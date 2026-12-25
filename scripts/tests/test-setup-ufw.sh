@@ -141,7 +141,8 @@ run_script() {
     local out=$1
     shift
     : > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
-    env -u SSH_CONNECTION -u SSH_CLIENT \
+    env -u SSH_CONNECTION -u SSH_CLIENT -u TERM_PROGRAM -u VSCODE_IPC_HOOK_CLI \
+        ${T_TERM_PROGRAM:+"TERM_PROGRAM=$T_TERM_PROGRAM"} \
         ${T_SSH_CONNECTION:+"SSH_CONNECTION=$T_SSH_CONNECTION"} \
         UFW_PROC_DIR="${T_PROC:-$WORK/proc-none}" STUB_SS_PEERS="${STUB_SS_PEERS:-}" STUB_SS_FAIL="${STUB_SS_FAIL:-}" \
         PATH="$STUB:$PATH" \
@@ -366,7 +367,7 @@ check "parseable entries are still classified" has "$WORK/check-unparsed.out" "o
 echo "repo compose drift"
 REAL_DOCKER="$(cd "$HERE/../.." && pwd)/docker"
 : > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
-env -u SSH_CONNECTION -u SSH_CLIENT UFW_PROC_DIR="$WORK/proc-none" PATH="$STUB:$PATH" STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" \
+env -u SSH_CONNECTION -u SSH_CLIENT -u TERM_PROGRAM -u VSCODE_IPC_HOOK_CLI UFW_PROC_DIR="$WORK/proc-none" PATH="$STUB:$PATH" STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" \
     STUB_UID=0 STUB_UFW_STATUS="$GOOD" UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" \
     UFW_COMPOSE_DIR="$REAL_DOCKER" bash "$SCRIPT" --check > "$WORK/real.out" 2>&1
 check "every port published in docker/compose.*.yml is in PORT_TABLE or internal-only" hasnt "$WORK/real.out" "NOT in PORT_TABLE"
@@ -438,12 +439,20 @@ warned() { # warned <description> <peer>...
 quiet() { check "$1: no warning about other connections" hasnt "$WORK/op.out" "other established SSH"; }
 warned "identified inside, one peer outside" "203.0.113.9"
 check "identified inside, one peer outside: says it loses access" has "$WORK/op.out" "cut off or unable to reconnect"
+warning_lines() { grep -n '^WARNING: other established SSH' "$WORK/op.out" | cut -d: -f1; }
+line_of() { grep -n -- "$1" "$WORK/op.out" | head -1 | cut -d: -f1; }
 check "identified inside: the warning comes before any change" test \
-    "$(grep -n 'other established SSH' "$WORK/op.out" | cut -d: -f1)" -lt "$(grep -n '^\[1/6\]' "$WORK/op.out" | cut -d: -f1)"
+    "$(warning_lines | head -1)" -lt "$(line_of '^\[1/6\]')"
+check "identified inside: the warning is repeated after Done." test \
+    "$(warning_lines | tail -1)" -gt "$(line_of '^Done\.')"
+check "the repeated warning says to keep this session open" \
+    grep -q "keep this session open" <(tail -1 "$WORK/op.out")
 peers "$LAN:50000" "203.0.113.9:40000" "[2001:db8::5]:40001" "192.168.1.60:40002"
 STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/op.out" --allow-from "$CIDR"; rc=$?
 check "identified inside, preview run: exits 0" test "$rc" -eq 0
 warned "identified inside, preview run" "203.0.113.9" "2001:db8::5"
+check "preview run: the warning is repeated at the end" test \
+    "$(warning_lines | tail -1)" -gt "$(line_of '^DRY RUN complete')"
 check "preview run: an inside peer is not named" bash -c '! grep "^WARNING: other established SSH" "$0" | grep -Fq 192.168.1.60' "$WORK/op.out"
 peers "$LAN:50000" "[::ffff:192.168.1.60]:40000" "127.0.0.1:40001"
 apply; applied "identified inside, only inside peers"
@@ -556,6 +565,46 @@ unset STUB_SS_FAIL
 
 check "the unknown-services advice lists TCP and UDP" has "$WORK/op.out" "ss -ltnup"
 
+# VS Code Remote (#458): one server for every window, so a terminal carries the
+# SSH_CONNECTION of the login that started it, here one from the LAN
+IPC="VSCODE_IPC_HOOK_CLI=/run/user/1000/vscode-ipc-do-not-print.sock"
+vscode() { # vscode <name> <environment of the terminal's shell...>
+    local name=$1
+    shift
+    local IFS='|'
+    session "$name" sudo "bash|$(from $LAN)|$*" "node|$(from $LAN)" "node|$(from $LAN)" \
+        "sh|$(from $LAN)" "bash|$(from $LAN)" sshd-session sshd
+}
+vscode code TERM_PROGRAM=vscode "$IPC"
+peers "$LAN:50000" "$VPN:50001"
+apply; refused "VS Code terminal, a peer outside" "$VPN"
+check "VS Code: the refusal names the override" grep -q -- "--allow-client-outside-mgmt" <(grep '^ERROR: refusing' "$WORK/op.out")
+check "VS Code: the refusal says why" grep -q "VS Code terminal" <(grep '^ERROR: refusing' "$WORK/op.out")
+check "VS Code: the socket path is not printed" hasnt "$WORK/op.out" "do-not-print"
+apply --allow-client-outside-mgmt; applied "VS Code with --allow-client-outside-mgmt"
+peers "$LAN:50000" "192.168.1.60:50001"
+apply; applied "VS Code terminal, every peer inside"
+peers "$LAN:50000" "$VPN:50001"
+vscode code-term TERM_PROGRAM=vscode
+apply; refused "TERM_PROGRAM=vscode alone" "$VPN"
+vscode code-ipc "$IPC"
+apply; refused "VSCODE_IPC_HOOK_CLI alone" "$VPN"
+session code-sudo-i bash sudo "bash|$IPC" "node|$(from $LAN)" "bash|$(from $LAN)" sshd-session sshd
+apply; refused "VS Code, then sudo -i (the variables further up)" "$VPN"
+session plain sudo "bash|$(from $LAN)" sshd-session sshd
+T_TERM_PROGRAM=vscode apply; refused "sudo that keeps TERM_PROGRAM" "$VPN"
+# a plain login is not affected by a colleague's or a container's connection
+session plain sudo "bash|$(from $LAN)|TERM_PROGRAM=WezTerm" sshd-session sshd
+peers "$LAN:50000" "172.18.0.5:40000" "203.0.113.9:40001"
+apply; applied "plain LAN login, a container and a colleague outside"
+session desk sudo "bash|TERM_PROGRAM=vscode" code code systemd
+nopeers
+apply; applied "VS Code on the host's own desktop, no SSH connection"
+export STUB_SS_FAIL=1
+vscode code TERM_PROGRAM=vscode "$IPC"
+apply; refused "ss fails in a VS Code terminal" "could not check"
+unset STUB_SS_FAIL
+
 # the session's own port is allowed, and nothing else from an environment is shown
 session port sudo "bash|API_TOKEN=do-not-print|$(from $LAN 192.168.1.104 2222)" sshd-session sshd
 apply; applied "SSH on port 2222"
@@ -572,7 +621,7 @@ unset T_PROC STUB_SS_PEERS
 # sshd-session (a copy of bash), and the script's own environment without it
 cp "$(command -v bash)" "$WORK/sshd-session"
 : > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
-env -u SSH_CONNECTION -u SSH_CLIENT -u UFW_PROC_DIR PATH="$STUB:$PATH" \
+env -u SSH_CONNECTION -u SSH_CLIENT -u TERM_PROGRAM -u VSCODE_IPC_HOOK_CLI -u UFW_PROC_DIR PATH="$STUB:$PATH" \
     STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" \
     UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" UFW_COMPOSE_DIR="$FX" \
     "$WORK/sshd-session" -c 'SSH_CONNECTION="203.0.113.5 50000 192.168.1.104 2222" bash -c \
@@ -585,13 +634,24 @@ check "real /proc: the parent session's port is detected" grep -Eq "^SSH port\(s
 cp "$(command -v bash)" "$WORK/screen"
 : > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
 printf '%s\n' "$VPN:50000" > "$WORK/peers.txt"
-env -u SSH_CONNECTION -u SSH_CLIENT -u UFW_PROC_DIR PATH="$STUB:$PATH" STUB_SS_PEERS="$WORK/peers.txt" \
+env -u SSH_CONNECTION -u SSH_CLIENT -u TERM_PROGRAM -u VSCODE_IPC_HOOK_CLI -u UFW_PROC_DIR PATH="$STUB:$PATH" STUB_SS_PEERS="$WORK/peers.txt" \
     STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" \
     UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" UFW_COMPOSE_DIR="$FX" \
     "$WORK/sshd-session" -c 'SSH_CONNECTION="192.168.1.50 50000 192.168.1.104 22" \
         "$0" -c "\"\$0\" \"\$@\"; exit \$?" bash "$@"; exit $?' \
     "$WORK/screen" "$SCRIPT" --allow-from "$CIDR" --apply > "$WORK/op.out" 2>&1; rc=$?
 refused "real /proc, screen under a live sshd" "$VPN"
+
+# and with TERM_PROGRAM=vscode only in a parent shell
+: > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
+env -u SSH_CONNECTION -u SSH_CLIENT -u TERM_PROGRAM -u VSCODE_IPC_HOOK_CLI -u UFW_PROC_DIR \
+    PATH="$STUB:$PATH" STUB_SS_PEERS="$WORK/peers.txt" \
+    STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" \
+    UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" UFW_COMPOSE_DIR="$FX" \
+    "$WORK/sshd-session" -c 'SSH_CONNECTION="192.168.1.50 50000 192.168.1.104 22" TERM_PROGRAM=vscode bash -c \
+        "env -u TERM_PROGRAM -u SSH_CONNECTION bash \"\$0\" \"\$@\"; exit \$?" "$0" "$@"; exit $?' \
+    "$SCRIPT" --allow-from "$CIDR" --apply > "$WORK/op.out" 2>&1; rc=$?
+refused "real /proc, VS Code variable in the parent shell" "$VPN"
 
 echo
 echo "passed: $PASSES  failed: $FAILS"
