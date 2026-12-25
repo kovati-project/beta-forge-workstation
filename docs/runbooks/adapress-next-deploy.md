@@ -191,8 +191,11 @@ bash scripts/predeploy-check.sh
 
 The check exits 1 here, because it also lists the vLLM containers as `RECREATE`: `update.sh`
 leaves those alone, step 8 does them. Expect the other `RECREATE` lines to be services from
-[What restarts](#what-restarts). **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, or a
-database (`postgres`, `authentik-postgres`, `dify-db`, `qdrant`) as `RECREATE`.
+[What restarts](#what-restarts) and their one-shot containers. If `TARGET` has the read-only
+root filesystem change (#639), `postgres`, `authentik-postgres`, `dify-db`, `qdrant` and
+`qdrant-init-permissions` are listed too: expected, `update.sh` does not recreate databases.
+**STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, or, without #639, a database
+(`postgres`, `authentik-postgres`, `dify-db`, `qdrant`) as `RECREATE`.
 For `UNFINISHED WRITE`, follow
 [A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 
@@ -210,10 +213,12 @@ being applied.
 
 - **It finished with errors:** fix what it names and run the same command again. It
   repeats the whole range: the Loadout Manager, n8n and Langfuse restart each time.
-- **It lists a database under "Manual update needed":** no database definition changes in
-  this range. "Does not run the pulled image" only means a newer build of the same tag was
-  pulled; that can wait for another day. "Its definition changed" is unexpected: find out
-  why before you run the printed command.
+- **It lists a database under "Manual update needed":** "Does not run the pulled image"
+  only means a newer build of the same tag was pulled; that can wait for another day. "Its
+  definition changed" is expected only with #639 in `TARGET`, for `postgres`,
+  `authentik-postgres`, `dify-db` and `qdrant`: they keep a writable root until recreated, so
+  leave that for another day too. Otherwise it is unexpected: find out why before you run the
+  printed command.
 
 Check:
 
@@ -414,7 +419,9 @@ sudo bash scripts/backup.sh; echo "exit=$?"
 systemctl list-timers 'ai-workstation-*' --no-pager
 ```
 
-Expect no failures, no `RECREATE` line, and `exit=0` twice.
+Expect no failures, no `RECREATE` line, and `exit=0` twice. With #639, the five from step 3
+(the databases, `qdrant` and `qdrant-init-permissions`) stay `RECREATE` until you recreate
+them.
 
 The health check's last section, just before its `Summary:`, is now `Backups:`. The check (also
 from its 6-hourly unit) fails on a failed or overdue backup or a stopped timer (#583). Expect
@@ -437,6 +444,9 @@ the next nightly run (it starts between 03:30 and about 03:40, step 1), read
 Then:
 
 - Remove the temporary sudo rule: `sudo rm /etc/sudoers.d/90-claude-temp`.
+- With #639: on another day, recreate the databases and `qdrant` after a backup, with the
+  commands `update.sh` printed. Download any Qdrant snapshot you still need first: those made
+  before are inside the old container.
 - The rotation of the three Postgres role passwords is still unproven
   ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
   [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
@@ -453,11 +463,15 @@ Then:
 | Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
 | Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts |
 | Step 4 | `openhands` | settings and history are kept |
+| Step 4, with #639 | `authentik-redis`, `dify-redis` | brief Authentik and Dify interruption; data is kept |
+| Step 4, with #639 | `node-exporter` | short gap in host metrics |
+| Step 4, with #639 | `searxng` | no web search until it is back |
+| Step 4, with #639 | `caddy` | every `ai.local` address away briefly |
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
 | Step 10, only with `ALERT_WEBHOOK_URL` | `loadout-manager` | UI, API and `/v1` away until it is healthy |
 | Step 10, only with catch-up 15b | `mcp-filesystem`, `mcp-browser`, `mcp-fetch`, and `mcp-code-exec` if you run it | restarted, then recreated; clients reconnect |
-| Not touched | the databases, `qdrant`, `minio`, Open WebUI | their definitions do not change in this range |
+| Not touched | the databases, `qdrant`, `minio`, Open WebUI | not recreated; of their definitions only the databases' and `qdrant`'s change, with #639 |
 
 ## Rollback
 
@@ -528,6 +542,9 @@ containers (with or without step 8), which makes it exit 1; and `alertmanager-in
   `cp "$NBK/git-head" scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running`.
 - The vLLM ports return to the LAN only when the loadout is activated again (step 8's
   command). Clients moved in step 9 must be moved back too.
+- With #639, the check also lists `redis`, `caddy`, `searxng`, `node-exporter` and their
+  one-shots as `RECREATE`: the block does not recreate them, so they keep the read-only root,
+  their only change in this range.
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
 - Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
 - Damaged data: restore that one archive from the step 3 run. Its `MANIFEST.txt` has the

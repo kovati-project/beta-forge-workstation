@@ -6,7 +6,8 @@
 #   - it turns healthy and does its job (a write and a read back, a reload, ...);
 #   - it comes back after a restart, when its tmpfs mounts are empty again;
 #   - its log never mentions a read-only file system.
-# The one-shot init containers must exit 0 and have done their work.
+# The one-shot init containers must exit 0 and have done their work. A listed
+# container without a check of its own job ("<container>: ...") fails the run.
 #
 # mcp-filesystem, mcp-fetch, mcp-browser and mcp-code-exec are read-only too and
 # are tested by .github/workflows/mcp-code-exec.yml.
@@ -67,10 +68,15 @@ WORK=$(mktemp -d)
 
 ok()   { echo "PASS  $*"; PASS=$((PASS + 1)); }
 bad()  { echo "FAIL  $*"; FAIL=$((FAIL + 1)); }
+# Containers that had a check of their own job: while IN_JOBS is 1, the name in
+# front of the colon in check's label.
+declare -A HAS_JOB_CHECK=()
+IN_JOBS=0
 # check "<what>" <command...>
 check() {
     local what=$1
     shift
+    [ "$IN_JOBS" = 0 ] || HAS_JOB_CHECK["${what%%:*}"]=1
     if "$@" > "$WORK/check.log" 2>&1; then
         ok "$what"
     else
@@ -213,6 +219,9 @@ for entry in "${ONE_SHOT[@]}"; do
     check "$container: root filesystem is read-only" read_only_root "$container"
 done
 
+# from here to the restart section: what each container is there to do
+IN_JOBS=1
+
 owner_is() {   # <uid> <path...>
     local uid=$1 got
     shift
@@ -228,6 +237,13 @@ dify_volumes_owned() {
     echo "owner: $got"
     [ "$got" = 1001 ]
 }
+qdrant_volume_owned() {
+    local got
+    got=$(docker run --rm --entrypoint stat -v ai-storage_qdrant-data:/q \
+        "$(docker inspect -f '{{.Config.Image}}' qdrant-init-permissions)" -c %u /q)
+    echo "owner: $got"
+    [ "$got" = 1000 ]
+}
 plugin_db_exists() {
     [ "$(docker exec dify-db psql -U dify -d dify -Atc \
         "select 1 from pg_database where datname='dify_plugin'")" = 1 ]
@@ -235,6 +251,7 @@ plugin_db_exists() {
 check "dify-init-permissions: volumes belong to 1001" dify_volumes_owned
 check "dify-plugin-db-init: database dify_plugin exists" plugin_db_exists
 check "minio-init-permissions: /data/minio belongs to 10900" owner_is 10900 /data/minio
+check "qdrant-init-permissions: volume belongs to 1000" qdrant_volume_owned
 check "caddy-init-permissions: state belongs to 10080" owner_is 10080 /data/caddy/certs /var/log/caddy
 check "alertmanager-init-permissions: live config written" \
     sudo test -s /data/loadout-manager/alertmanager/alertmanager.yml
@@ -387,6 +404,12 @@ check "caddy: TLS, redirect, certificates and access log" caddy_serves
 check "caddy: reload" caddy_reload
 # for the CI log: the trust store step Caddy cannot complete as non-root
 docker logs caddy 2>&1 | grep 'install root certificate' | tail -1 | sed 's/^/      /'
+
+IN_JOBS=0
+for entry in "${LONG_RUNNING[@]}" "${ONE_SHOT[@]}"; do
+    read -r file service container <<< "$entry"
+    check "$container: has a check of its own job" test -n "${HAS_JOB_CHECK[$container]:-}"
+done
 
 # ── restart: the tmpfs mounts start empty again ──────────────────────────────
 
