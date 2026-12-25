@@ -10,14 +10,20 @@ export order, that is not cancelled (skipped in the UI) and has textarea text
 wins; the others are ignored. Predictions are not used.
 
 Exits 1, without touching the output file, when no record is produced. The
-output file is replaced in one step, so a failed run leaves it as it was.
+output file is replaced in one step, so a failed run leaves it as it was. That
+needs write access to its directory; a read-only output file is not replaced.
 """
 import argparse
 import json
 import os
+import signal
 import stat
 import sys
 import tempfile
+
+
+class OutputError(Exception):
+    """The output file cannot be written; the message is for the user."""
 
 
 def textarea_text(annotation: dict) -> str:
@@ -34,6 +40,7 @@ def write_jsonl(records: list, output_path: str) -> None:
 
     An existing file keeps its permissions; a symlink keeps pointing at its
     target, which is what gets replaced. A pipe or device is written directly.
+    Raises OutputError for a read-only file or a directory that refuses the write.
     """
     try:
         mode = os.stat(output_path).st_mode
@@ -41,6 +48,10 @@ def write_jsonl(records: list, output_path: str) -> None:
         umask = os.umask(0)
         os.umask(umask)
         mode = stat.S_IFREG | (0o666 & ~umask)
+    else:
+        # os.replace() would get past a read-only file
+        if not os.access(output_path, os.W_OK):
+            raise OutputError(f"{output_path} is not writable; left as it was.")
     if not stat.S_ISREG(mode):
         with open(output_path, "w") as f:
             for r in records:
@@ -48,8 +59,14 @@ def write_jsonl(records: list, output_path: str) -> None:
         return
 
     target = os.path.realpath(output_path)
-    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(target),
-                                    prefix=os.path.basename(target) + ".", suffix=".tmp")
+    directory = os.path.dirname(target)
+    refused = (f"cannot write {output_path}: the output directory {directory} "
+               "needs write access")
+    try:
+        fd, tmp_path = tempfile.mkstemp(dir=directory,
+                                        prefix=os.path.basename(target) + ".", suffix=".tmp")
+    except OSError as e:
+        raise OutputError(f"{refused} ({e.strerror}).") from e
     try:
         with os.fdopen(fd, "w") as f:
             for r in records:
@@ -57,7 +74,10 @@ def write_jsonl(records: list, output_path: str) -> None:
             f.flush()
             os.fchmod(f.fileno(), stat.S_IMODE(mode))
             os.fsync(f.fileno())
-        os.replace(tmp_path, target)
+        try:
+            os.replace(tmp_path, target)
+        except PermissionError as e:
+            raise OutputError(f"{refused} ({e.strerror}).") from e
     except BaseException:
         os.unlink(tmp_path)
         raise
@@ -127,7 +147,11 @@ def convert(input_path: str, output_path: str, default_instruction: str = "") ->
         print(no_records_hint(tasks, skipped), file=sys.stderr)
         return 0
 
-    write_jsonl(records, output_path)
+    try:
+        write_jsonl(records, output_path)
+    except OutputError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 0
 
     print(f"Converted {len(records)} records → {output_path}{summary}")
     return len(records)
@@ -144,6 +168,11 @@ def main() -> int:
                         help="instruction for tasks without data.instruction "
                              '(captioning exports), e.g. "Describe this image."')
     args = parser.parse_args()
+    # Exit through the exception handlers, so the temporary file is removed.
+    # An ignored signal (nohup) stays ignored.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) == signal.SIG_DFL:
+            signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
     return 0 if convert(args.input, args.output, args.default_instruction) else 1
 
 

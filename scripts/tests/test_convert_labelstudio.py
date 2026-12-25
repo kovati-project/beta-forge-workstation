@@ -7,6 +7,7 @@ Standard library only; run via scripts/tests/test-convert-labelstudio.sh.
 import importlib.util
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -136,6 +137,52 @@ with tempfile.TemporaryDirectory() as tmp:
     new.write_text("previous dataset\n")
     run("annotated.json", link)
     check("symlinked output stays a link", link.is_symlink() and len(records(new)) == 2)
+
+    # Root passes every permission check, so there is nothing to refuse
+    if os.geteuid() != 0:
+        out.write_text("previous dataset\n")
+        out.chmod(0o444)
+        for name, path in (("file", out), ("symlink to a read-only file", Path(tmp) / "ro.jsonl")):
+            if path != out:
+                path.symlink_to(out)
+            r = run("annotated.json", path)
+            check(f"read-only {name} is refused",
+                  r.returncode == 1 and "is not writable" in r.stderr
+                  and "Traceback" not in r.stderr and out.read_text() == "previous dataset\n",
+                  r.stdout + r.stderr)
+        out.chmod(0o644)
+
+        locked = Path(tmp) / "locked"
+        locked.mkdir()
+        (locked / "old.jsonl").write_text("previous dataset\n")
+        locked.chmod(0o555)
+        for name in ("old.jsonl", "new.jsonl"):
+            r = run("annotated.json", locked / name)
+            check(f"read-only directory, {name}: clear error",
+                  r.returncode == 1 and "needs write access" in r.stderr
+                  and "Traceback" not in r.stderr and ".tmp" not in r.stderr, r.stderr)
+        check("read-only directory: old file kept",
+              (locked / "old.jsonl").read_text() == "previous dataset\n")
+        locked.chmod(0o755)
+
+    # The signal arrives while the temporary file is being written
+    interrupted = (
+        "import importlib.util, json, os, signal, sys\n"
+        "spec = importlib.util.spec_from_file_location('converter', sys.argv.pop(1))\n"
+        "c = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(c)\n"
+        "signum = int(sys.argv.pop(1))\n"
+        "c.json.dumps = lambda obj: os.kill(os.getpid(), signum) or ''\n"
+        "sys.exit(c.main())\n")
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        out.write_text("previous dataset\n")
+        before = sorted(os.listdir(tmp))
+        r = subprocess.run(
+            [sys.executable, "-c", interrupted, str(SCRIPT), str(int(sig)),
+             str(FIXTURES / "annotated.json"), str(out)], capture_output=True, text=True)
+        check(f"{sig.name} keeps the old file and leaves no temp file",
+              r.returncode == 128 + sig and out.read_text() == "previous dataset\n"
+              and sorted(os.listdir(tmp)) == before, f"{r.returncode} {os.listdir(tmp)} {r.stderr}")
 
     r = run("annotated.json", Path("/dev/null"))
     check("a device is written directly", r.returncode == 0, r.stderr)
