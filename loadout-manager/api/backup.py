@@ -204,7 +204,8 @@ async def _execute(job: Job, repo: str) -> None:
         text = ANSI.sub("", line.decode(errors="replace")).rstrip()
         if text:
             name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
-            job.add(text)
+            # the script's tools can name credentials in their errors (#480)
+            job.add(secrets_api.redact_log(text))
     rc = await proc.wait()
     job.rc = rc
     if rc == 0:

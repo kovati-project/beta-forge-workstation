@@ -33,7 +33,7 @@ async def _get_wireguard_status() -> Dict:
         return {"connected": None, "peers": None,
                 "reason": "wg is not available in this container"}
     if rc != 0:
-        return {"connected": None, "peers": None, "reason": f"wg show failed: {out[-200:]}"}
+        return {"connected": None, "peers": None, "reason": f"wg show failed: {secrets_api.redact(out)[-200:]}"}
     lines = [l.strip() for l in out.splitlines()]
     return {
         "connected": any(l.startswith("latest handshake:") for l in lines),
@@ -171,7 +171,7 @@ async def _caddy_routes(caddy: Dict) -> Dict:
         ["docker", "exec", "caddy", "wget", "-q", "-O", "-", CADDY_SERVERS_URL])
     if rc != 0:
         return nope(f"could not read Caddy's admin API in the caddy container (exit {rc}): "
-                    f"{out[-200:]}")
+                    f"{secrets_api.redact(out)[-200:]}")
     try:
         routes = _routes_from_servers(json.loads(out or "null"))
     except (ValueError, AttributeError, TypeError) as e:

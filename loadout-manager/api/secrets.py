@@ -15,7 +15,7 @@ import os
 import re
 import secrets
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
@@ -27,6 +27,7 @@ except ImportError:
 from . import compose_deps
 from .envfile import (compose_environment, multiline_values, read_env, restore,
                       set_env_values)
+from .filecache import FileCache
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -184,24 +185,56 @@ def _blank_url_passwords(m: re.Match) -> str:
     return "://".join(parts)
 
 
-def redact(text: str) -> str:
-    """``text`` with secret values, `password=...` / `NAME_PASSWORD: ...` and URL
-    passwords blanked."""
+def redactor() -> Callable[[str], str]:
+    """redact() with the secret values read once, for many lines in a row."""
     forms, fragments = set(), set()
     for v in _secret_values():
         # as it is, as compose writes it back (`$$`, quoted, URL-encoded), and
         # without the quote of an unterminated value
         forms.update((v, v.replace("$", "$$"), json.dumps(v)[1:-1], quote(v, safe=""), v.strip("\"'")))
         fragments.update(re.findall(r"\$\{?([A-Za-z_]\w*)", v))
-    for form in sorted(forms, key=len, reverse=True):
-        if len(form) >= 4:
-            text = text.replace(form, "***")
+    ordered = sorted((f for f in forms if len(f) >= 4), key=len, reverse=True)
+    unset = None
     if fragments:
         # an unquoted `$` in a value: compose takes what follows for a variable
         names = "|".join(map(re.escape, sorted(fragments, key=len, reverse=True)))
-        text = re.sub(rf'(The \\?")(?:{names})(\\?" variable)', r"\1***\2", text)
-    text = _URL.sub(_blank_url_passwords, text)
-    return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
+        unset = re.compile(rf'(The \\?")(?:{names})(\\?" variable)')
+
+    def apply(text: str) -> str:
+        for form in ordered:
+            text = text.replace(form, "***")
+        if unset:
+            text = unset.sub(r"\1***\2", text)
+        text = _URL.sub(_blank_url_passwords, text)
+        return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
+
+    return apply
+
+
+def redact(text: str) -> str:
+    """``text`` with secret values, `password=...` / `NAME_PASSWORD: ...` and URL
+    passwords blanked."""
+    return redactor()(text)
+
+
+# ── Output in API responses (#480) ───────────────────────────────────────────
+# Container logs and command output that a route returns go through here.
+_redactor_cache = FileCache()       # a log stream asks once per line
+# What `docker logs --timestamps` puts in front of a line. The container did not
+# print it: the rules for the start of a line must look past it, and a value that
+# happens to be digits must not damage it (the UI matches lines on it).
+_LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d) ")
+
+
+def redact_log(text: str) -> str:
+    """redact() line by line, keeping line endings and docker timestamps."""
+    apply = _redactor_cache.get([ENV_FILE], redactor)
+    lines = []
+    for line in text.splitlines(keepends=True):
+        stamp = _LOG_STAMP.match(line)
+        head = stamp.end() if stamp else 0
+        lines.append(line[:head] + apply(line[head:]))
+    return "".join(lines)
 
 
 def log_tail(output: Optional[str]) -> str:

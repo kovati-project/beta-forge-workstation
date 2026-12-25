@@ -53,6 +53,13 @@ someone adds it to `OPEN_READ_PATHS` in `api/access.py`. The test
 `test_every_route_is_protected_unless_allowlisted` walks the route table to
 enforce this.
 
+The service log routes are open to any signed-in user and to read-only keys.
+They, and the streams that carry command output (stack update, setup, backup),
+blank secret values first (#480): the secret-named values of `docker/.env`,
+`NAME_PASSWORD=...` forms and URL passwords. That is a filter, not a guarantee:
+a credential a service generates itself and prints without such a name gets
+through. `docker logs` on the host is not filtered.
+
 Credentials, either one:
 
 * an API key: `Authorization: Bearer nk_...` or `X-API-Key: nk_...`
@@ -421,6 +428,9 @@ Every error response of the API, whatever its status, has one body:
 * `message` is always there. It is fixed text chosen by the route: it never
   carries a path inside the container or on the host, an exception's text, or an
   upstream service's reply (#364/#367); those go to the loadout-manager log.
+* One exception to the fixed text: when a container exits right after
+  `POST /api/services/{name}/start`, `message` is its last log lines, with
+  secret values blanked (#480).
 * `errors` is there only when there is a list of separate problems: request
   validation (422, FastAPI's `{loc, msg, type}` items; `message` is then
   `"field: problem; ..."`), a custom loadout (`POST/PUT /loadouts`) and the

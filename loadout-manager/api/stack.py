@@ -180,7 +180,8 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
         async for line in proc.stdout:
             text = line.decode("utf-8", errors="ignore").strip()
             if text:
-                yield text
+                # compose can quote docker/.env in an error (#480)
+                yield secrets_api.redact_log(text)
         result["rc"] = await proc.wait()
     finally:
         if proc.returncode is None:
@@ -272,7 +273,7 @@ async def _apply_service(name: str, compose_file: str):
     rc, out = await secrets_api._run(
         secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
     if rc != 0:
-        return ([f"ERROR: {name}: could not check whether it is running: {out[-300:]}"],
+        return ([f"ERROR: {name}: could not check whether it is running: {secrets_api.redact(out)[-300:]}"],
                 f"{name}: could not check whether it is running")
     if not out:
         return [], None  # stopped: left stopped, it starts on the new image
@@ -281,7 +282,7 @@ async def _apply_service(name: str, compose_file: str):
         secrets_api._compose(compose_file) + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc],
         env=secrets_api.active_profile_env())
     if rc != 0:
-        return ([f"ERROR: {name}: up -d failed (exit {rc}): {out[-300:]}"],
+        return ([f"ERROR: {name}: up -d failed (exit {rc}): {secrets_api.redact(out)[-300:]}"],
                 f"{name}: up failed (exit {rc})")
     lines = [f"✓ {name} is up to date"]
     note = await _remember_previous(_key(compose_file, svc), name, before)
@@ -698,7 +699,7 @@ async def rollback_service(service: str) -> Dict:
             raise HTTPException(
                 status_code=409,
                 detail=f"The previous image of {container} ({image_id[:19]}) is no longer on this host "
-                       f"(removed or pruned), so it cannot be restored: {out[-200:]}")
+                       f"(removed or pruned), so it cannot be restored: {secrets_api.redact(out)[-200:]}")
         # What the reference points at now, to put it back if the rollback fails.
         rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
         tag_was = out.strip() if rc == 0 and out.strip().startswith("sha256:") else None
