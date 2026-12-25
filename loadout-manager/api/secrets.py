@@ -25,6 +25,7 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
+from . import service_locks
 from .envfile import (EnvFileError, check_env_values, compose_environment, every_assignment,
                       multiline_values, read_env, read_text, restore, set_env_values)
 from .filecache import FileCache
@@ -341,7 +342,27 @@ def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
 async def _recreate_if_running(compose_file: str, service: str,
                                profile: Optional[str] = None) -> Dict:
     """Recreate a running consumer so it picks up the new value. A stopped one is
-    left stopped; it reads the new value whenever it is next started."""
+    left stopped; it reads the new value whenever it is next started. The new
+    value is already saved, so a service another action is running on is waited
+    for, not refused (api/service_locks.py)."""
+    container = service_locks.container_of(compose_file, service)
+    try:
+        release = await service_locks.claim_when_free(
+            "a recreate after a settings change", container, COMMAND_TIMEOUT, name=service)
+    except HTTPException as e:
+        logger.error("recreate %s: %s", service, e.detail)
+        return {"service": service, "status": "error",
+                "detail": f"not recreated, {service_locks.current(container)} was still in "
+                          f"progress after {COMMAND_TIMEOUT}s; restart it when that has finished"}
+    try:
+        return await _recreate_claimed(compose_file, service, profile)
+    finally:
+        release()
+
+
+async def _recreate_claimed(compose_file: str, service: str,
+                            profile: Optional[str] = None) -> Dict:
+    """_recreate_if_running, with the service claimed."""
     rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
         logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))

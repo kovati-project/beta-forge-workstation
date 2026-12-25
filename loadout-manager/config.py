@@ -93,6 +93,15 @@ LOG_ONLY_SERVICES: Dict[str, str] = {
     "loadout-manager": "it is the Loadout Manager, which serves this page",
 }
 
+# The platform the rest depends on: POST /api/services/<name>/stop refuses them
+# (409). They can still be started, and restarted on the Operations page. The UI
+# offers no toggle for them (ui/src/utils/serviceRegistry.js ALWAYS_ON_SERVICES;
+# tests/test_ui_service_names.py keeps the two equal).
+SYSTEM_SERVICES = frozenset({
+    "authentik", "postgres", "redis", "caddy",   # sign-in, and the way back in
+    "open-webui", "prometheus", "grafana",
+})
+
 # In SERVICE_MAP but not applied by POST /api/stack/update (and so without a
 # rollback): they were listed for status, logs and start/stop, which must not
 # change what an update pulls or recreates. authentik-worker is still updated in

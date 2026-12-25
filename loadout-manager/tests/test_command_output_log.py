@@ -65,11 +65,11 @@ def test_docker_sdk_explanation_is_redacted(env, svc, caplog):
         error.explanation = f"REAL-REASON {PASSWORD}"     # the stub has no constructor for it
         raise error
 
-    container = FakeContainer("postgres", "running")
+    container = FakeContainer("minio", "running")
     container.stop = refuse
     svc.install(container)
     with caplog.at_level(logging.ERROR):
-        env.client.post("/api/services/postgres/stop")
+        env.client.post("/api/services/minio/stop")
     _logged(caplog)
 
 

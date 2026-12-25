@@ -25,10 +25,16 @@ try:
 except ImportError:
     _YAML_AVAILABLE = False
 
+try:
+    from config import SERVICE_MAP, LOG_ONLY_SERVICES
+except ImportError:
+    from ..config import SERVICE_MAP, LOG_ONLY_SERVICES
+
 from . import backup as backup_api
 from . import db_gate
 from . import optional_services  # DISABLED_SERVICES
 from . import runtime
+from . import service_locks
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .assistant_providers import _echo_forms, _url_secrets
 from .envfile import read_env
@@ -164,7 +170,8 @@ class RestartRequest(BaseModel):
 # together with the container, so the new one is never created.
 SELF_SERVICE = "loadout-manager"
 _restart_lock = asyncio.Lock()
-_DETACHED: set = set()   # strong refs so detached restart tasks are not garbage collected
+# config.LOG_ONLY_SERVICES by container name, which is what the catalog has
+_LOG_ONLY_CONTAINERS = {SERVICE_MAP[n]: why for n, why in LOG_ONLY_SERVICES.items()}
 
 
 @router.post("/operations/restart-service")
@@ -186,6 +193,9 @@ async def restart_service(
     * a service the host opted out of (DISABLED_SERVICES).
     * a service with no container on this host (never deployed): nothing to restart.
     * a service whose database or Redis is not running and healthy.
+    * a log-only service (config.LOG_ONLY_SERVICES) that is not running or
+      restarting: restarting one in place is allowed, starting one is not.
+    * a service another action is running on (api/service_locks.py).
 
     404 for a name that is not in the compose files, 502 when compose fails or
     the container is not running afterwards.
@@ -216,6 +226,15 @@ async def restart_service(
             detail=f"{label} is a GPU service, owned by the active loadout; restarting it on its own "
                    f"can contend for VRAM. {hint}")
 
+    # Recreate and verify run as a task of their own (service_locks.run): if the
+    # client goes away mid-request (recreating Caddy drops the very connection the
+    # UI uses) the recreate still finishes instead of being cancelled half way.
+    return await service_locks.run("a restart", entry["container"],
+                                   lambda: _restart(entry), name=label)
+
+
+async def _restart(entry: Dict) -> Dict:
+    label = entry["name"]
     try:
         before = runtime.service_status(entry, await runtime.container_states())
     except runtime.DockerUnavailable as e:
@@ -225,14 +244,12 @@ async def restart_service(
         raise HTTPException(status_code=409,
                             detail=f"{label} has no container on this host (not deployed); "
                                    f"there is nothing to restart")
-
-    # Recreate and verify run as a detached task, awaited through a shield: if the
-    # client goes away mid-request (recreating Caddy drops the very connection the
-    # UI uses) the recreate still finishes instead of being cancelled half way.
-    task = asyncio.ensure_future(_recreate_and_verify(entry, before["status"]))
-    _DETACHED.add(task)
-    task.add_done_callback(_DETACHED.discard)
-    return await asyncio.shield(task)
+    log_only = _LOG_ONLY_CONTAINERS.get(entry["container"])
+    if log_only and before["status"] not in ("running", "restarting"):
+        raise HTTPException(status_code=409,
+                            detail=f"{label} is {before['status']} and is not started from here: "
+                                   f"{log_only}.")
+    return await _recreate_and_verify(entry, before["status"])
 
 
 async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:

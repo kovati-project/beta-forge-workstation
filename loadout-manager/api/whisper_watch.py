@@ -70,6 +70,7 @@ import httpx
 
 from . import access as api_access
 from . import secrets as secrets_api
+from . import service_locks
 from . import services as services_api
 from . import voice
 from .activity import log_event
@@ -427,7 +428,14 @@ async def _restart_to_free_memory() -> None:
     # it is held
     if not lm._claim_maintenance(label):
         return
+    release = None
     try:
+        # held over the last looks too: a stop from the API would be undone
+        running = service_locks.current(voice.WHISPER_SERVICE)
+        if running:
+            _held_back(f"{running} is in progress on it")
+            return
+        release = service_locks.claim("an automatic restart", voice.WHISPER_SERVICE)
         if await _wait_for_start():  # the check can take long enough for one
             return
         listed_now, verdict = await _models()
@@ -459,6 +467,8 @@ async def _restart_to_free_memory() -> None:
     except Exception:
         logger.exception("whisper watch: restart failed")
     finally:
+        if release:
+            release()
         lm._release_maintenance(label)
 
 
