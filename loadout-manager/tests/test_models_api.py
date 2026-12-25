@@ -290,9 +290,18 @@ def test_download_starts_for_a_valid_request(downloads):
     assert status["status"] == "running" and status["local_name"] == "qwen3.8b_v2"
 
 
-def test_download_may_resume_into_an_existing_directory(downloads):
-    (downloads.models.VLLM_MODEL_DIR / "half").mkdir(parents=True)
+def test_download_may_resume_into_a_partial_download(downloads):
+    half = downloads.models.VLLM_MODEL_DIR / "half"
+    half.mkdir(parents=True)
+    (half / downloads.models.DOWNLOADING_MARKER).write_text("Qwen/Qwen3-8B\n")
     assert _download(downloads, local_name="half").status_code == 200
+
+
+def test_download_into_an_existing_directory_needs_overwrite(downloads):
+    """#398: a directory without the marker is a model; replacing it is opt-in."""
+    (downloads.models.VLLM_MODEL_DIR / "half").mkdir(parents=True)
+    assert _download(downloads, local_name="half").status_code == 409
+    assert downloads.started == []
 
 
 @pytest.mark.parametrize("local_name", [
