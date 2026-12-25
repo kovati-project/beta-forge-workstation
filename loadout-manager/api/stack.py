@@ -36,8 +36,9 @@ router = APIRouter()
 
 try:
     docker_client = docker.from_env()
-except Exception:
+except Exception as e:
     docker_client = None
+    logger.warning("Docker client not available: %s", e)
 
 # The image each service ran before its last update that changed it, for rollback:
 # {service: {"image_id", "image_ref", "recorded_at"}}. /data/loadout-manager is the
@@ -109,10 +110,13 @@ def _image_list() -> List[Dict]:
     """Blocking body of GET /stack/images (docker SDK + the previous-image file)."""
     try:
         previous = _load_previous()
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        logger.warning("Listing images without rollback targets, the recorded previous "
+                       "images cannot be read: %s", e)
         previous = {}
     images = []
     seen = set()
+    catalog_error = None    # logged once, not for every container
     for container in docker_client.containers.list(all=True):
         # The reference the container was started with (e.g. v0.23.0), not
         # tags[0], which is arbitrary when one image id carries many tags (#135)
@@ -128,9 +132,9 @@ def _image_list() -> List[Dict]:
 
         try:
             entry = runtime.find_service(container.name)
-        except Exception:
-            entry = None
-        rec = (previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
+        except Exception as e:      # the list is still worth showing without it
+            entry, catalog_error = None, e
+        rec =(previous.get(_key(entry["compose_file"], entry["name"])) if entry else None) or {}
         if entry and (entry["compose_file"], entry["name"]) in REPORT_ONLY.values():
             rec = {}
         images.append({
@@ -139,14 +143,20 @@ def _image_list() -> List[Dict]:
             "digest": image_id,
             "previous_digest": rec.get("image_id"),
         })
+    if catalog_error is not None:
+        logger.warning("Listed images without rollback targets, the compose files cannot be read",
+                       exc_info=catalog_error)
     return images
 
 
 @router.get("/stack/images")
 async def list_stack_images() -> Dict:
-    """List current Docker images and their digests."""
+    """List current Docker images and their digests.
+
+    503 when there is no Docker client, as GET /api/services (until now this
+    answered 200 with no images, which read as "nothing is deployed")."""
     if not docker_client:
-        return {"images": []}
+        raise errors.unavailable(errors.DOCKER_UNAVAILABLE)
     try:
         # One inspect per container: off the event loop (#274).
         return {"images": await asyncio.to_thread(_image_list)}
@@ -706,7 +716,8 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     docker/.env), the response is an error and the tag is put back as it was.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
-    image recorded; 409 while a database or Redis the service depends on is not
+    image recorded; 500 when the compose files or the record of previous images
+    cannot be read; 409 while a database or Redis the service depends on is not
     healthy, or that Redis still has another password than docker/.env, or while
     another action runs on the service, for database containers
     (REPORT_ONLY: an older image on newer data is a downgrade), for GPU/loadout
@@ -722,12 +733,20 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     return await progress.respond(request, lambda report: _rollback(service, report))
 
 
+def _find_service(name: str) -> Optional[Dict]:
+    """runtime.find_service: None when no compose file has ``name``. A lookup that
+    fails is a 500, so that it does not read as "not found"."""
+    try:
+        return runtime.find_service(name)   # a container name wins over a service name
+    except Exception:
+        logger.exception("Looking up %r in the compose files failed", name)
+        raise HTTPException(status_code=500,
+                            detail="Could not read the compose files; see the loadout-manager log")
+
+
 async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
     """Body of POST /stack/rollback/{service}."""
-    try:
-        entry = runtime.find_service(service)   # a container name wins over a service name
-    except Exception:
-        entry = None
+    entry = _find_service(service)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Service {service} not found")
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
@@ -767,10 +786,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
     # a server): (compose service, container)
     companions: List[Tuple[str, str]] = []
     for comp in LOCKSTEP.get(ui_name, []):
-        try:
-            comp_entry = runtime.find_service(comp)
-        except Exception:
-            comp_entry = None
+        comp_entry = _find_service(comp)    # before anything is changed
         companions.append((comp, comp_entry["container"] if comp_entry else comp))
 
     try:

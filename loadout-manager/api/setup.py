@@ -88,13 +88,17 @@ def _parse_nvlink_pairs(topo: str) -> List[List[int]]:
 
 
 def _detect_nvlink_pairs() -> List[List[int]]:
-    """Detect NVLink connected GPU pairs ([] when nvidia-smi is unusable)."""
+    """Detect NVLink connected GPU pairs ([], with a warning in the log, when
+    nvidia-smi is unusable)."""
     try:
         result = subprocess.run(["nvidia-smi", "topo", "-m"],
                                 capture_output=True, text=True, timeout=10)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError) as e:  # ValueError: not text
+        logger.warning("NVLink detection failed, reporting no NVLink: %s", e)
         return []
     if result.returncode != 0:
+        logger.warning("NVLink detection failed, reporting no NVLink: nvidia-smi exit %s: %s",
+                       result.returncode, (result.stderr or result.stdout or "").strip()[:200])
         return []
     return _parse_nvlink_pairs(result.stdout or "")
 
@@ -124,8 +128,8 @@ def _probe_gpus() -> tuple:
     finally:
         try:
             pynvml.nvmlShutdown()
-        except Exception:
-            pass
+        except Exception as e:  # must not replace the probe's result or error
+            logger.warning("nvmlShutdown failed after the hardware probe: %s", e)
 
 
 def _probe_blocking() -> Dict:

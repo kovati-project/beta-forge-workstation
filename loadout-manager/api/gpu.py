@@ -45,7 +45,18 @@ def _log_gpu_telemetry(error: Optional[str], exc: Optional[BaseException] = None
         _gpu_last_error_logged = now
 
 
-def _gpu_unavailable(stage: str, exc: Optional[BaseException] = None,
+_logged_once: set = set()
+
+
+def _warn_once(what: str, exc: BaseException) -> None:
+    """For a failure that does not make the telemetry unavailable: warned about
+    once, as a sensor the driver does not support fails on every poll."""
+    if what not in _logged_once:
+        _logged_once.add(what)
+        logger.warning("%s: %s: %s (further ones are not logged)", what, type(exc).__name__, exc)
+
+
+def _gpu_unavailable(stage: str,exc: Optional[BaseException] = None,
                      message: Optional[str] = None) -> Dict:
     if message is None:
         # /status and /health return this without credentials (#434). NVML's own
@@ -90,12 +101,14 @@ def read_gpu_telemetry() -> Dict:
             temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
             try:
                 power_w = round(pynvml.nvmlDeviceGetPowerUsage(handle) / 1000, 1)
-            except Exception:
+            except Exception as e:
+                _warn_once(f"Power of GPU {i} is unknown", e)
                 power_w = None
             try:
                 _pci = pynvml.nvmlDeviceGetPciInfo(handle)
                 bus_id = _pci.busId.decode() if isinstance(_pci.busId, bytes) else _pci.busId
-            except Exception:
+            except Exception as e:
+                _warn_once(f"PCI bus id of GPU {i} is unknown", e)
                 bus_id = None
             gpus.append({
                 "index": i,
@@ -115,8 +128,8 @@ def read_gpu_telemetry() -> Dict:
     finally:
         try:
             pynvml.nvmlShutdown()
-        except Exception:
-            pass
+        except Exception as e:
+            _warn_once("nvmlShutdown failed", e)
 
     _log_gpu_telemetry(None)
     return {"available": True, "gpus": gpus, "error": None}
