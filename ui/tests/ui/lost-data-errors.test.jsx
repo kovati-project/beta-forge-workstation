@@ -124,6 +124,7 @@ describe('a poll that fails and then works', () => {
   it.each([
     ['an error answer', () => error(500, 'boom'), /Could not refresh the loadouts \(boom\)/],
     ['no answer', () => { throw new TypeError('Failed to fetch'); }, /Could not refresh the loadouts \(Failed to fetch\)/],
+    ['an answer that is not a list', () => [], /Could not refresh the loadouts \(the answer is not a list of loadouts\)/],
   ])('Loadout: with a list on screen, %s keeps it, warns, and leaves an open editor alone', async (_, fail, text) => {
     fakePollTimers();
     let failing = false;
@@ -147,6 +148,46 @@ describe('a poll that fails and then works', () => {
     await nextPoll(api, 60000);
     expect(pageText(container)).not.toMatch(/Could not refresh/);
     expect(container.querySelectorAll('.profile-card')).toHaveLength(cards);
+  });
+
+  it.each([
+    ['another loadout became active', 'inference-pair-a'],
+    ['everything was stopped', null],
+  ])('Loadout: when %s and the list cannot be refreshed, ACTIVE follows /status', async (_, now) => {
+    fakePollTimers();
+    let changed = false;
+    const { container, api } = await renderPage('/loadout', {
+      overrides: {
+        'GET /loadouts': () => (changed ? error(500, 'boom') : d.loadouts()),
+        'GET /status': () => ({ ...d.status(), ...(changed ? { active_profile: now } : {}) }),
+      },
+    });
+    const badges = () => [...container.querySelectorAll('.profile-card.active .profile-name')].map((e) => e.textContent);
+    const before = d.status().active_profile;
+    expect(badges()).toEqual([before]);
+    changed = true;
+    await nextPoll(api, 60000);
+    expect(pageText(container)).toMatch(/Could not refresh the loadouts/);
+    expect(badges()).toEqual(now ? [now] : []);
+    const card = [...container.querySelectorAll('.profile-card')].find((c) => c.querySelector('.profile-name').textContent === before);
+    expect(within(card).queryByRole('button', { name: '✓ Active' })).toBeNull();
+    if (!now) expect(within(card).getByRole('button', { name: 'Activate' }).disabled).toBe(false);
+  });
+
+  it('Loadout: a custom loadout cannot be edited from a list that is out of date', async () => {
+    fakePollTimers();
+    let failing = false;
+    const { container, api } = await renderPage('/loadout', {
+      overrides: { 'GET /loadouts': () => (failing ? error(500, 'boom') : d.loadouts()) },
+    });
+    const edit = () => within(container).getByRole('button', { name: 'Edit' });
+    expect(edit().disabled).toBe(false);
+    failing = true;
+    await nextPoll(api, 60000);
+    expect(edit().disabled).toBe(true);
+    failing = false;
+    await nextPoll(api, 60000);
+    expect(edit().disabled).toBe(false);
   });
 
   it('Loadout: an empty list that cannot be refreshed says so too', async () => {

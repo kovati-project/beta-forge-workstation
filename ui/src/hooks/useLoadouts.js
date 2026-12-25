@@ -8,7 +8,7 @@ import { usePoll } from './usePoll';
 // GPU indices as numbers from `gpus` (the API sends `exclusive_gpus` as strings).
 export function normalizeLoadouts(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return [];
+    throw new Error('the answer is not a list of loadouts');
   }
   return Object.entries(data).map(([name, p]) => ({
     ...p,
@@ -34,7 +34,7 @@ export function useLoadouts() {
       const response = await fetch('/loadouts');
       if (!active()) return;
       if (response.ok) {
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
         if (!active()) return;
         setProfiles(normalizeLoadouts(data));
         setError(null);
