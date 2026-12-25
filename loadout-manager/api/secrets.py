@@ -25,8 +25,8 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
-from .envfile import (compose_environment, multiline_values, read_env, restore,
-                      set_env_values)
+from .envfile import (EnvFileError, check_env_values, compose_environment,
+                      multiline_values, read_env, read_text, restore, set_env_values)
 from .filecache import FileCache
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,8 @@ ROTATION_ROLLED_BACK = ("Secret rotation failed and was rolled back, nothing was
                         "see the loadout-manager log for the reason")
 ROTATION_DB_STOPPED = ("A database container that holds this secret is stopped; start it, "
                        "then rotate again (the loadout-manager log names it)")
+ROTATION_ENV_UNSAFE = ("docker/.env cannot be rewritten safely, so nothing was changed; "
+                       "the loadout-manager log names the line to fix")
 ROTATION_NOT_ROLLED_BACK = ("Secret rotation failed and could NOT be fully rolled back: a database "
                             "password or docker/.env may no longer match. Check the loadout-manager "
                             "log and docs/runbooks/rotate-postgres-passwords.md (Rollback) before "
@@ -376,6 +378,12 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     one does hold a copy, so rotation refuses rather than leave it behind.
     Returns the skipped containers."""
     spec = MANAGED_SECRETS[key]
+    # Before any role changes: a line the writer refuses may also be one the
+    # reader does not take, which would leave no old password to roll back to.
+    try:
+        check_env_values(ENV_FILE, [key])
+    except EnvFileError as e:
+        raise RotationError(str(e), public=ROTATION_ENV_UNSAFE)
     old = env.get(key) or None
     new = secrets.token_urlsafe(32)
     roles, skipped = [], []
@@ -405,7 +413,7 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
         changed.append(role)
     before = None
     try:
-        before = ENV_FILE.read_text() if ENV_FILE.exists() else None
+        before = read_text(ENV_FILE) if ENV_FILE.exists() else None
         set_env_values(ENV_FILE, {key: new})
         # the consumers get what compose reads, not what was meant to be written
         if read_env(ENV_FILE).get(key) != new:
