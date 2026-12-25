@@ -24,6 +24,7 @@ LIB="$R/scripts/lib"
 
 # shellcheck source=../lib/env-file.sh
 source "$REAL/scripts/lib/env-file.sh"
+export -n _ENV_CALLER_HAS   # each script run below notes its own caller's names
 
 echo "env_file_value"
 # description | file content (printf format) | expected value of KEY
@@ -538,12 +539,79 @@ done
 for name in SHLVL _ OLDPWD REPO_ROOT WORKSTATION_HOST; do
     printf 'KEY: ${%s}\n' "$name" > "$E"
     is "env_file_compose: \$$name of the script's own shell is not a value" "unset" \
-        "$(export OLDPWD=/fake REPO_ROOT=/fake WORKSTATION_HOST=fake.lan; composed KEY)"
+        "$(_ENV_CALLER_HAS=" "; export OLDPWD=/fake REPO_ROOT=/fake WORKSTATION_HOST=fake.lan; composed KEY)"
     [[ "$name" != _ ]] || continue
     printf '%s=fake-file\nKEY: ${%s}\n' "$name" "$name" > "$E"
     is "env_file_compose: ...\$$name from the file is" "2:fake-file" \
-        "$(export OLDPWD=/fake REPO_ROOT=/fake WORKSTATION_HOST=fake.lan; composed KEY)"
+        "$(_ENV_CALLER_HAS=" "; export OLDPWD=/fake REPO_ROOT=/fake WORKSTATION_HOST=fake.lan; composed KEY)"
 done
+# What the caller of the script passed in does count, also for a script run by another
+# that has sourced env-file.sh; what only these scripts set does not.
+for name in REPO_ROOT WORKSTATION_HOST OLDPWD; do
+    printf 'LANGFUSE_SALT: ${%s}\n' "$name" > "$E"
+    cp "$E" "$TMP/before"
+    env -u _ENV_CALLER_HAS "$name=$TMP" bash "$R/scripts/init-secrets.sh" --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "ensure: the caller's \$$name is a value" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes || cat "$E")"
+    env -u _ENV_CALLER_HAS "$name=$TMP" LIB="$LIB" R="$R" bash -c 'source "$LIB/env-file.sh"
+        bash "$R/scripts/init-secrets.sh" --ensure-langfuse-salt' > "$TMP/out" 2>&1
+    is "ensure: ...also through a script that runs it (\$$name)" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes || cat "$E")"
+    # an empty one is replaced by the scripts, so it is not the caller's value
+    # (REPO_ROOT apart: each script assigns it itself)
+    [[ "$name" != REPO_ROOT ]] || continue
+    env -u _ENV_CALLER_HAS "$name=" bash "$R/scripts/init-secrets.sh" --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "ensure: no \$$name of the caller: a value is added" "1" "$(grep -Ec '^LANGFUSE_SALT=[0-9a-f]{64}$' "$E")"
+done
+# as the deploy scripts do it: source, then export, then run init-secrets.sh
+for row in 'WORKSTATION_HOST|source "$R/scripts/lib/workstation-host.sh"' \
+           'REPO_ROOT|REPO_ROOT=$R; source "$R/scripts/lib/env-file.sh"; export REPO_ROOT' \
+           'OLDPWD|source "$R/scripts/lib/env-file.sh"; cd /; cd "$R"'; do
+    name=${row%%|*}
+    printf 'LANGFUSE_SALT: ${%s}\n' "$name" > "$E"
+    env -u _ENV_CALLER_HAS -u REPO_ROOT -u WORKSTATION_HOST -u OLDPWD R="$R" \
+        bash -c "${row#*|}"'; bash "$R/scripts/init-secrets.sh" --ensure-langfuse-salt' > "$TMP/out" 2>&1
+    is "ensure: a \$$name a calling script set is not a value" "1" "$(grep -Ec '^LANGFUSE_SALT=[0-9a-f]{64}$' "$E")"
+done
+is "start-all.sh exports REPO_ROOT only after env-file.sh is sourced" "yes" \
+    "$(awk '/^source .*lib\/env-file\.sh/{s=NR} /^export REPO_ROOT/{e=NR} END{print (s && e > s) ? "yes" : "no"}' "$REAL/scripts/start-all.sh")"
+# compose fills PWD in when it has none, so it counts
+printf 'LANGFUSE_SALT: ${PWD}\n' > "$E"
+cp "$E" "$TMP/before"
+ensure --ensure-langfuse-salt
+is "ensure: \$PWD is a value" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes || cat "$E")"
+
+# A write that fails is a failure, also for a caller under `||`, where set -e is off.
+if (( EUID )); then
+    for row in mcp-token.sh:ensure_mcp_token:MCP_AUTH_TOKEN jupyter-token.sh:ensure_jupyter_token:JUPYTER_TOKEN \
+               langfuse-salt.sh:ensure_langfuse_salt:LANGFUSE_SALT webui-admin.sh:ensure_webui_admin:WEBUI_ADMIN_PASSWORD \
+               ::ALERTMANAGER_WEBHOOK_TOKEN; do
+        IFS=: read -r lib fn k <<<"$row"
+        for content in 'A=1\n' "$k=\n"; do
+            # shellcheck disable=SC2059
+            printf "$content" > "$E"
+            cp "$E" "$TMP/before"
+            chmod 444 "$E"
+            if [[ -n "$lib" ]]; then
+                out=$(env REPO_ROOT="$R" bash -c 'set -euo pipefail; source "$1/$2"; rc=0; "$3" || rc=$?; echo rc=$rc' _ "$LIB" "$lib" "$fn" 2>&1)
+            else
+                out=$(rc=0; init --ensure-webhook-token 2>&1 || rc=$?; echo "rc=$rc")
+            fi
+            chmod 644 "$E"
+            is "unwritable docker/.env, $k ($content): returns 1" "rc=1" "$(tail -n 1 <<<"$out")"
+            is "...the file is as it was" "yes" "$(cmp -s "$TMP/before" "$E" && echo yes)"
+            is "...nothing is reported as written" "0" "$(grep -c 'generated and written' <<<"$out")"
+        done
+    done
+    for flag in mcp-token dify-keys; do
+        printf 'A=1\n' > "$E"
+        chmod 444 "$E"
+        rc=0; init "--ensure-$flag" > "$TMP/out" 2>&1 || rc=$?
+        chmod 644 "$E"
+        is "unwritable docker/.env, --ensure-$flag: exits 1" "1 0" "$rc $(grep -c 'generated and written' "$TMP/out")"
+    done
+else
+    echo "  (skipped: root writes a mode 444 file)"
+fi
+
 printf 'A[0]="x" KEY=two\n' > "$E"
 is "env_file_compose: an assignment after a bracketed name" "1:two" "$(composed KEY)"
 printf 'MCP_AUTH_TOKEN=""\nA[0]="\nMCP_AUTH_TOKEN=fake-inside\n"\n' > "$E"
