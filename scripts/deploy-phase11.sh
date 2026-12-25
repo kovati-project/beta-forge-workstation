@@ -162,7 +162,7 @@ else
         echo "ERROR: the overseer doctor reported failures (see above)"
         exit 1
     fi
-    echo "✓ Overseer ready on :3004 (scripts/overseer.py; token: OVERSEER_API_TOKEN in docker/.env)"
+    echo "✓ Overseer ready on :3004 (loopback; from the LAN: https://overseer.ai.local with scripts/overseer.py; token: OVERSEER_API_TOKEN in docker/.env)"
 fi
 
 echo ""

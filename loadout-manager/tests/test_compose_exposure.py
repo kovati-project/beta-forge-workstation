@@ -61,6 +61,9 @@ LOOPBACK_ONLY = {
     # #329: Caddy (dify.ai.local, Authentik) and dify-web reach it by container name.
     # #369: dify-web too; Caddy sends everything but the API paths to dify-web:3000.
     "compose.agentic.yml": {"dify-api": "5001", "dify-web": "3010"},
+    # #291 (owner decision 2026-12-25): the overseer checks its own bearer token, but the
+    # LAN reaches it through Caddy (overseer.ai.local); host scripts use localhost:3004.
+    "compose.codegen.yml": {"openhands-overseer": "3004"},
 }
 # Deliberately on all interfaces: LAN clients use them directly (docs/security/access-model.md).
 LAN_PORTS = {"8000", "8001", "8002", "8003", "8004", "8005", "8014", "8015", "9099"}
@@ -115,9 +118,6 @@ ALL_INTERFACES = {
        for n, ports in _published("compose.inference.yml").items() if ports},
     # protects itself (SELF_PROTECTED above)
     ("compose.loadout.yml", "loadout-manager"): {"8800"},
-    # protects itself: every route but /health needs OVERSEER_API_TOKEN, and it refuses
-    # to start without one; clients on the LAN use it (scripts/overseer.py, setup-ufw.sh)
-    ("compose.codegen.yml", "openhands-overseer"): {"3004"},
     # still on all interfaces, not yet moved behind Caddy (#213, #68); bind them to
     # loopback and take them out of this list when they are
     ("compose.agentic.yml", "n8n"): {"5678"},
@@ -174,3 +174,10 @@ def test_caddy_reaches_dify_web_by_container_name():
     caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
     assert "reverse_proxy dify-web:3000" in caddyfile
     assert ":3010" not in caddyfile
+
+
+def test_caddy_reaches_the_overseer_by_container_name():
+    """#291: with 3004 on loopback, Caddy must use the Docker network, not the host port."""
+    caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
+    assert "reverse_proxy openhands-overseer:8080" in caddyfile
+    assert ":3004" not in caddyfile

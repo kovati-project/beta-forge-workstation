@@ -13,36 +13,67 @@ Reviewing runs yourself (SUPERVISOR=external, the default):
     python scripts/overseer.py decide <id> steer "Run the tests before finishing" --reason "skipped verification"
     python scripts/overseer.py decide <id> done --reason "tests pass" [--notes "..."]
 
-OVERSEER_URL defaults to http://192.168.1.102:3004.
+OVERSEER_URL defaults to https://overseer.ai.local, the Caddy site in front of the
+overseer (its port 3004 is bound to loopback on the workstation, #291). The client needs
+the hosts entry for overseer.ai.local and must trust Caddy's internal CA, like a browser
+on https://*.ai.local: either install root.crt in the system trust store, or point
+OVERSEER_CA_FILE at a copy of it (on the workstation:
+/data/caddy/certs/caddy/pki/authorities/local/root.crt). On the workstation itself,
+OVERSEER_URL=http://localhost:3004 skips Caddy. The bearer token is sent either way.
 """
 
 import argparse
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
 
-URL = os.environ.get("OVERSEER_URL", "http://192.168.1.102:3004").rstrip("/")
+DEFAULT_URL = "https://overseer.ai.local"
+CA_HINT = ("the certificate is from Caddy's internal CA: trust its root.crt "
+           "(/data/caddy/certs/caddy/pki/authorities/local/root.crt on the workstation) "
+           "or set OVERSEER_CA_FILE to a copy of it")
+
+
+def base_url() -> str:
+    return (os.environ.get("OVERSEER_URL") or DEFAULT_URL).rstrip("/")
+
+
+def ssl_context() -> ssl.SSLContext:
+    """Verified TLS, always. OVERSEER_CA_FILE: a PEM file of extra CAs to trust (Caddy's
+    internal root), on top of the system store, which is what a browser uses too."""
+    ctx = ssl.create_default_context()
+    cafile = os.environ.get("OVERSEER_CA_FILE")
+    if cafile:
+        ctx.load_verify_locations(cafile=cafile)
+    return ctx
 
 
 def call(method: str, path: str, body: dict | None = None, timeout: float = 30):
     token = os.environ.get("OVERSEER_TOKEN")
     if not token:
         sys.exit("Set OVERSEER_TOKEN to the OVERSEER_API_TOKEN value in docker/.env")
+    url = base_url()
     req = urllib.request.Request(
-        URL + path, method=method,
+        url + path, method=method,
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        ctx = ssl_context() if url.startswith("https:") else None
+    except (OSError, ssl.SSLError) as e:
+        sys.exit(f"cannot load OVERSEER_CA_FILE: {e}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             return json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
         sys.exit(f"{method} {path}: HTTP {e.code} {e.read().decode(errors='replace')}")
     except urllib.error.URLError as e:
-        sys.exit(f"cannot reach {URL}: {e.reason}")
+        if isinstance(e.reason, ssl.SSLCertVerificationError):
+            sys.exit(f"cannot reach {url}: {e.reason}; {CA_HINT}")
+        sys.exit(f"cannot reach {url}: {e.reason}")
 
 
 def ts(t: float) -> str:

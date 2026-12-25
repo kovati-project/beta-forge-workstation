@@ -54,7 +54,8 @@ SUBDOMAIN_REDIRECTS = {
     "/langfuse": "https://langfuse.ai.local",
 }
 HOST_SITES = ("webui.ai.local", "dify.ai.local", "openhands.ai.local", "langfuse.ai.local",
-              "comfyui.ai.local", "invokeai.ai.local", "kohya.ai.local", "unsloth.ai.local")
+              "comfyui.ai.local", "invokeai.ai.local", "kohya.ai.local", "unsloth.ai.local",
+              "overseer.ai.local")
 
 
 def test_route_table_was_parsed():
@@ -290,6 +291,37 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     # service API bypass, /triggers+/mcp bypass, gated api; /e/ goes to the plugin daemon; web app last
     assert DIFY.count("reverse_proxy dify-api:5001") == 3 and "dify-web:3000" in DIFY
     assert "reverse_proxy dify-plugin-daemon:5002" in DIFY
+
+
+# ── OpenHands overseer: bearer-token API, Bearer requests skip forward auth ────
+
+OVERSEER = _block(CADDYFILE, "overseer.ai.local")
+
+
+def test_overseer_bypass_is_bearer_only_and_everything_else_is_gated():
+    """#291: the overseer's port is loopback only; Caddy is the way in. Its callers are
+    scripts with no Authentik session, so a request with a Bearer header (the overseer
+    checks the token itself) skips forward auth; nothing else does. Real-Caddy behaviour:
+    test_caddy_overseer_routes.py."""
+    matcher = _block(OVERSEER, "\t@overseer_api")
+    assert set(re.findall(r"^\t\t(\w+)", matcher, re.M)) == {"header_regexp", "expression"}   # ANDed
+    assert re.search(r"^\t\theader_regexp Authorization \(\?i\)\^Bearer", matcher, re.M)
+    assert "{http.request.orig_uri}.matches(" in matcher
+    bypass = _block(OVERSEER, "\thandle @overseer_api")
+    assert "authentik_forward_auth" not in bypass
+    assert "reverse_proxy openhands-overseer:8080" in bypass
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+        assert f"request_header -{h}" in bypass
+    assert "import authentik_forward_auth" in _block(OVERSEER, "\thandle")
+    assert not re.search(r"^\timport authentik_forward_auth", OVERSEER, re.M)
+    assert OVERSEER.index("handle @overseer_api") < OVERSEER.index("\thandle {")
+    assert OVERSEER.count("reverse_proxy openhands-overseer:8080") == 2
+
+
+def test_overseer_client_defaults_to_the_caddy_site():
+    client = (REPO / "scripts" / "overseer.py").read_text(encoding="utf-8")
+    assert '"https://overseer.ai.local"' in client
+    assert "overseer.ai.local" in SITE_ADDRESSES
 
 
 # ── n8n: the one root-absolute URL in its page, /rest/sentry.js ───────────────

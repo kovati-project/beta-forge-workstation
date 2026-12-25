@@ -446,7 +446,7 @@ curl -k https://ai.local/webui
    ```bash
    # Add to /etc/hosts on the client (auth.ai.local serves the Authentik login,
    # see docs/runbooks/authentik-https.md)
-   echo "<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local" | sudo tee -a /etc/hosts
+   echo "<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local overseer.ai.local" | sudo tee -a /etc/hosts
 
    # Or configure DNS server if available
    nslookup ai.local <dns-server>

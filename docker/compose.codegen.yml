@@ -90,8 +90,12 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+    # Loopback only (#291 owner decision, 2026-12-25): the LAN reaches the API through
+    # Caddy at https://overseer.ai.local (configs/caddy/Caddyfile.security), which proxies
+    # to openhands-overseer:8080 over ai-workstation. Host scripts (healthcheck.sh,
+    # deploy-phase11.sh, validate-phase11.sh) keep using http://localhost:3004.
     ports:
-      - "3004:8080"
+      - "127.0.0.1:3004:8080"
     volumes:
       - /data/openhands/overseer:/data/overseer
     environment:
