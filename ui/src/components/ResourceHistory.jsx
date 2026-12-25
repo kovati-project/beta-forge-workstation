@@ -26,15 +26,23 @@ const systemLabel = (k) => (k === 'host' ? 'Host' : k);
 
 // Loads one history endpoint for `range` and refreshes it every minute. The result
 // is stored with the range it answers, so a stale answer is never shown for the
-// range now selected and `loading` needs no extra state.
-function useHistory(load, range) {
+// range now selected and `loading` needs no extra state. `asked`: the failure is what
+// picking a range (`picked`) got, and stays so while the refreshes keep failing.
+function useHistory(load, range, picked) {
   const [result, setResult] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
+    let first = true;
     const run = async () => {
+      const byPick = first && picked;
+      first = false;
       const data = await load(range);
-      if (!cancelled) setResult({ range, data });
+      if (cancelled) return;
+      const down = !data || data.available === false;
+      setResult((prev) => ({
+        range, data, asked: down && (byPick || (prev?.range === range && prev.asked)),
+      }));
     };
     run();
     const id = setInterval(run, REFRESH_MS);
@@ -42,9 +50,11 @@ function useHistory(load, range) {
       cancelled = true;
       clearInterval(id);
     };
-  }, [load, range]);
+  }, [load, range, picked]);
 
-  return result && result.range === range ? { loading: false, data: result.data } : { loading: true, data: null };
+  return result && result.range === range
+    ? { loading: false, data: result.data, asked: result.asked }
+    : { loading: true, data: null };
 }
 
 const isDown = (state) => !state.loading && (!state.data || state.data.available === false);
@@ -55,12 +65,22 @@ function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, 
   const down = isDown(state);
   // A failure is news once graphs were shown, or after picking another range.
   const news = useSeen((!loading && !down) || rangeChanged) && !quiet;
-  const notice = down && <Unavailable what={`${heading.toLowerCase()} history`} reason={data?.reason} />;
+  // After a pick it is an alert; found by a refresh, it goes in the status region.
+  const alert = down && state.asked && !quiet;
+  const polled = news && !alert;
+  const notice = down && (
+    <Unavailable
+      key={alert ? 'alert' : 'plain'}
+      role={alert ? 'alert' : undefined}
+      what={`${heading.toLowerCase()} history`}
+      reason={data?.reason}
+    />
+  );
   return (
     <div className="rh-group">
       <div className="rh-group-heading">{heading}</div>
-      <LiveStatus>{news && notice}</LiveStatus>
-      {!news && notice}
+      <LiveStatus>{polled && notice}</LiveStatus>
+      {!polled && notice}
       {loading && <div className="rh-loading">Loading history...</div>}
       {!loading && !down && (
         <div className="rh-grid">
@@ -84,10 +104,10 @@ function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, 
 }
 
 export function ResourceHistory({ range, onRangeChange }) {
-  const gpu = useHistory(getGPUHistory, range);
-  const system = useHistory(getSystemHistory, range);
   const [firstRange] = useState(range);
   const rangeChanged = useSeen(range !== firstRange);
+  const gpu = useHistory(getGPUHistory, range, rangeChanged);
+  const system = useHistory(getSystemHistory, range, rangeChanged);
 
   return (
     <div className="rh">

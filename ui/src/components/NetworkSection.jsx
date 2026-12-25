@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { getNetwork } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
 import { useSeen } from '../hooks/useSeen';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import './NetworkSection.css';
@@ -15,13 +16,25 @@ const NETWORK_POLL_MS = 30000;
 export function NetworkSection({ isAppliance }) {
   const [network, setNetwork] = useState(null);
   const [loading, setLoading] = useState(true);
+  const failed = useDeliveredFailure(); // what a Refresh found
+  const asked = useRef(false); // the next answer is one the user asked for
   const { reload, refreshing } = useRefreshable(async (isCurrent) => {
     const data = await getNetwork();
     if (!isCurrent()) return;
     setNetwork(data);
     setLoading(false);
+    if (!data || data.unavailable) {
+      if (asked.current) failed.deliver('network');
+    } else {
+      failed.forget();
+    }
+    asked.current = false;
   }, { pollMs: NETWORK_POLL_MS });
-  const refresh = <RefreshButton row onClick={reload} refreshing={refreshing} what="network status" />;
+  const reloadAndTell = () => {
+    asked.current = true;
+    return reload();
+  };
+  const refresh = <RefreshButton row onClick={reloadAndTell} refreshing={refreshing} what="network status" />;
 
   const down = !network || Boolean(network.unavailable);
   const seen = useSeen(!loading && !down);
@@ -31,17 +44,24 @@ export function NetworkSection({ isAppliance }) {
   }
 
   const notice = down && (
-    <Unavailable what="network configuration" reason={network?.unavailable || 'no data returned'} />
+    <Unavailable
+      key={failed.key('network')}
+      role={failed.role('network')}
+      what="network configuration"
+      reason={network?.unavailable || 'no data returned'}
+    />
   );
+  // A poll's news goes in the status region; a Refresh's is an alert, outside it.
+  const polled = seen && !failed.role('network');
   // One frame for both states, so the status region is there before a poll fails.
   const frame = (content) => (
     <div className="network-section">
       {refresh}
-      <LiveStatus>{seen && notice}</LiveStatus>
+      <LiveStatus>{polled && notice}</LiveStatus>
       {content}
     </div>
   );
-  if (down) return frame(!seen && notice);
+  if (down) return frame(!polled && notice);
 
   // null means "could not be determined": shown as unknown, never as down.
   const wireGuardText = network.wireguard_connected === null

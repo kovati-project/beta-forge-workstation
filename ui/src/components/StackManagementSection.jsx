@@ -55,7 +55,6 @@ export function StackManagementSection({ isAppliance }) {
     failed.deliver('images');
   };
 
-
   const handleUpdateAll = async () => {
     if (updating) return;
     if (!(await confirm({

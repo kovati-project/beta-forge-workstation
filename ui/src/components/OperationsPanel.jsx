@@ -42,11 +42,7 @@ export function OperationsPanel() {
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   // A section that a Refresh, a run or a selection replaced with "Unavailable".
-  const failed = useDeliveredFailure();
-  const showTab = (id) => {
-    failed.forget();
-    setTab(id);
-  };
+  const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
   const announce = useLiveRegionReady(!loading);
 
@@ -103,7 +99,7 @@ export function OperationsPanel() {
 
   // "Run diagnostics" runs them again, then shows the result.
   const handleRunDiagnostics = async () => {
-    showTab('diagnostics');
+    setTab('diagnostics');
     setActionInProgress('diagnostics');
     const di = await settle(operationsAPI.runDiagnostics());
     if (!mounted.current) return;
@@ -196,6 +192,8 @@ export function OperationsPanel() {
   const handleLogService = async (service) => {
     setLogService(service);
     logServiceRef.current = service;
+    // The reason still shown is the last service's: not an alert under this name.
+    failed.forget();
     try {
       const data = await operationsAPI.getLogs(service);
       // A slower answer for a service picked earlier must not replace this one.
@@ -404,7 +402,7 @@ export function OperationsPanel() {
         <div className="maintenance-card">
           <h3>Documentation</h3>
           <p>Operations runbook and troubleshooting guide.</p>
-          <button className="btn-action" onClick={() => showTab('runbook')}>
+          <button className="btn-action" onClick={() => setTab('runbook')}>
             Open Runbook
           </button>
         </div>
@@ -505,22 +503,22 @@ export function OperationsPanel() {
       </PageHeader>
 
       <div className="ops-tabs">
-        <button className={`tab ${tab === 'health' ? 'active' : ''}`} onClick={() => showTab('health')}>
+        <button className={`tab ${tab === 'health' ? 'active' : ''}`} onClick={() => setTab('health')}>
           Health
         </button>
-        <button className={`tab ${tab === 'services' ? 'active' : ''}`} onClick={() => showTab('services')}>
+        <button className={`tab ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
           Services ({servicesReason ? '?' : `${services.filter(s => s.status === 'running').length}/${services.length}`})
         </button>
-        <button className={`tab ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => showTab('diagnostics')}>
+        <button className={`tab ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')}>
           Diagnostics
         </button>
-        <button className={`tab ${tab === 'runbook' ? 'active' : ''}`} onClick={() => showTab('runbook')}>
+        <button className={`tab ${tab === 'runbook' ? 'active' : ''}`} onClick={() => setTab('runbook')}>
           Runbook
         </button>
-        <button className={`tab ${tab === 'maintenance' ? 'active' : ''}`} onClick={() => showTab('maintenance')}>
+        <button className={`tab ${tab === 'maintenance' ? 'active' : ''}`} onClick={() => setTab('maintenance')}>
           Maintenance
         </button>
-        <button className={`tab ${tab === 'logs' ? 'active' : ''}`} onClick={() => showTab('logs')}>
+        <button className={`tab ${tab === 'logs' ? 'active' : ''}`} onClick={() => setTab('logs')}>
           Logs
         </button>
       </div>

@@ -115,9 +115,71 @@ describe('a section replaced by a Refresh', () => {
     expect(region?.textContent).toBe('');
     state.down = true;
     await click(api, section.querySelector('[aria-label="Refresh network status"]'));
-    await act(() => new Promise((r) => setTimeout(r, 150)));
     expect(region.isConnected).toBe(true);
-    expect(region.textContent).toContain('network configuration');
+    expect(region.textContent).toBe(''); // once: as an alert, not also here
+    expect(alerts(section)).toHaveLength(1);
+  });
+
+  it.each([
+    ['after data was shown', false],
+    ['after a failed first load', true],
+  ])('Network: each failing Refresh is read again, %s', async (_, initial) => {
+    const state = { down: initial };
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'GET /api/network': until(state, '/api/network') },
+    });
+    const section = container.querySelector('.network-section');
+    expect(alerts(section)).toEqual([]);
+    state.down = true;
+    const refresh = () => click(api, section.querySelector('[aria-label="Refresh network status"]'));
+    await refresh();
+    const [first] = alerts(section);
+    expect(first.textContent).toContain('network configuration');
+    await refresh();
+    const [second] = alerts(section);
+    expect(second).not.toBe(first);
+    expect(announced(section)).toEqual([second]);
+  });
+
+  it('Network: a poll finding it uses the status region, also after an alert and a recovery', async () => {
+    fakePollTimers();
+    const state = { down: false };
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'GET /api/network': until(state, '/api/network') },
+    });
+    const section = container.querySelector('.network-section');
+    state.down = true;
+    await click(api, section.querySelector('[aria-label="Refresh network status"]'));
+    expect(alerts(section)).toHaveLength(1);
+    state.down = false;
+    await later(api, 30000);
+    state.down = true;
+    await later(api, 30000);
+    expect(alerts(section)).toEqual([]);
+    expect(announced(section).map((el) => el.getAttribute('role'))).toEqual(['status']);
+  });
+
+  it.each([
+    ['1h', 1], ['6h', 2],
+  ])('Resource history: a failed pick (%s) is an alert, once', async (_, index) => {
+    fakePollTimers();
+    const state = { down: false };
+    const gpu = '/api/metrics/gpu/history';
+    const host = '/api/metrics/system/history';
+    const { container, api } = await renderPage('/monitor', {
+      overrides: { [`GET ${gpu}`]: until(state, gpu), [`GET ${host}`]: until(state, host) },
+    });
+    const history = container.querySelector('.rh');
+    const ranges = history.querySelectorAll('.rh-range-btn');
+    const pick = ranges[index].getAttribute('aria-checked') === 'true' ? ranges[0] : ranges[index];
+    state.down = true;
+    await click(api, pick);
+    const [first] = alerts(history);
+    expect(announced(history)).toEqual([first]);
+    await later(api, 60000); // the refresh does not say it again
+    expect(announced(history)).toEqual([first]);
+    await click(api, [...ranges].find((b) => b !== pick));
+    expect(alerts(history)[0]).not.toBe(first);
   });
 });
 
@@ -136,6 +198,42 @@ describe('after other actions', () => {
     expect(alerts(section)).toHaveLength(1);
   });
 
+  it('Log viewer: the last service\'s failure never shows under the new name', async () => {
+    const { container, api } = await renderPage('/monitor/logs', {
+      overrides: {
+        'GET /api/services/axolotl/logs': () => fail('AXO reason'),
+        'GET /api/services/vllm-embed/logs': () => fail('EMBED reason'),
+      },
+    });
+    const section = container.querySelector('.log-viewer-section');
+    const seen = [];
+    const observer = new MutationObserver(() => seen.push(section.textContent));
+    observer.observe(section, { subtree: true, childList: true, characterData: true, attributes: true });
+    await act(async () => { fireEvent.change(section.querySelector('select'), { target: { value: 'vllm-embed' } }); });
+    await settle(api);
+    observer.disconnect();
+    expect(seen.filter((text) => /vllm-embed logs.*AXO/.test(text))).toEqual([]);
+    expect(alerts(section).map((el) => el.textContent)).toEqual([expect.stringContaining('EMBED')]);
+  });
+
+  it('Admin: Back and Forward do not repeat an alert', async () => {
+    const state = { down: false };
+    const path = '/api/admin/users';
+    const { container, api } = await renderPage('/admin/users', { overrides: { [`GET ${path}`]: until(state, path) } });
+    state.down = true;
+    await click(api, container.querySelector('.admin-header button'));
+    expect(alerts(container)).toHaveLength(1);
+    for (const hash of ['#/admin/logs', '#/admin/users']) {
+      await act(async () => {
+        window.history.pushState(null, '', hash);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await settle(api);
+    }
+    expect(container.querySelector('.unavailable')).not.toBeNull();
+    expect(alerts(container)).toEqual([]);
+  });
+
   it('Models: a list refresh that fails after Load', async () => {
     const state = { down: false };
     const path = '/api/models/vllm/local';
@@ -146,11 +244,19 @@ describe('after other actions', () => {
     const region = section.querySelector('[role="status"]');
     expect(region?.textContent).toBe('');
     state.down = true;
-    await click(api, section.querySelector('.load-row button'));
-    await confirmIfAsked(api);
-    await act(() => new Promise((r) => setTimeout(r, 150)));
-    expect(region.textContent).toContain('vLLM models');
+    const load = async () => {
+      await click(api, section.querySelector('.load-row button'));
+      await confirmIfAsked(api);
+    };
+    await load();
+    const [first] = alerts(section);
+    expect(first.textContent).toContain('vLLM models');
+    expect(region.textContent).toBe('');
     expect(section.querySelector('.models-table')).not.toBeNull();
+    await load();
+    const [second] = alerts(section);
+    expect(second).not.toBe(first);
+    expect(announced(section)).toEqual([second]);
   });
 });
 

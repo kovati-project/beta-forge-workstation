@@ -74,11 +74,8 @@ export function AdminPanel() {
   const navigate = useNavigate();
   const tab = ADMIN_TABS.includes(tabParam) ? tabParam : 'overview';
   // A section that a reload replaced with "Unavailable".
-  const failed = useDeliveredFailure();
-  const setTab = (id) => {
-    failed.forget();
-    navigate(id === 'overview' ? '/admin' : `/admin/${id}`);
-  };
+  const failed = useDeliveredFailure(tab);
+  const setTab = (id) => navigate(id === 'overview' ? '/admin' : `/admin/${id}`);
   const { confirm } = useDialogs();
   const deleting = useInFlight();
   const [status, setStatus] = useState(null);
