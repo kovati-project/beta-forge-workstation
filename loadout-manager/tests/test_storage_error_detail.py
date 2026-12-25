@@ -7,6 +7,7 @@ message.
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,7 +26,9 @@ def data(api, monkeypatch, tmp_path):
     (root / "datasets" / "text").mkdir(parents=True)
     (root / "datasets" / "text" / "a.jsonl").write_text('{"x": 1}\n')
     monkeypatch.setattr(storage, "DATA_DIR", root)
-    monkeypatch.setattr(storage.services_api, "docker_client", None)
+    # an empty host: without a client, DELETE is refused (#440)
+    monkeypatch.setattr(storage.services_api, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda: [])))
     return root
 
 
