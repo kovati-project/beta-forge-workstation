@@ -138,13 +138,6 @@ function ServiceCardExpanded({ service, serviceName }) {
         </div>
       )}
 
-      {service.disabled_reason && (
-        <div className="expanded-row">
-          <span className="expanded-label">Opted out:</span>
-          <span className="expanded-value">{service.disabled_reason}</span>
-        </div>
-      )}
-
       <div className="expanded-logs">
         <div className="expanded-logs-header">
           Recent logs:
@@ -210,6 +203,8 @@ function ServiceCardInner({
   const isBatch = BATCH_SERVICES.has(serviceName);
   // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
   const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
+  const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
@@ -310,6 +305,7 @@ function ServiceCardInner({
               onChange={handleToggle}
               title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : service.disabled_reason || ''}
               aria-label={`${serviceName} running`}
+              aria-describedby={reasonId}
             />
           </>
         )}
@@ -323,6 +319,12 @@ function ServiceCardInner({
           {expanded ? '▾' : '▸'}
         </button>
       </div>
+
+      {service.disabled_reason && (
+        <div className="service-opt-out-reason" id={reasonId}>
+          Opted out: {service.disabled_reason}
+        </div>
+      )}
 
       {expanded && (
         <ServiceCardExpanded service={service} serviceName={serviceName} />
