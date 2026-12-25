@@ -347,6 +347,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Docs
 
+- Review follow-up to #588 and #590: `docs/runbooks/adapress-next-deploy.md` gives the backup timer's real window (03:30 host time plus up to 10 minutes), says what step 10's `loadout-manager` recreate interrupts, and places the health check's `Backups:` section correctly. `docs/validation/TASK-025-026-027-loadout-gating.md` says what the UI disables, when a failed switch is not rolled back, and how much of #75 it covers.
 - `docs/authentik-caddy-debug-handoff.md` re-checked against main: the Caddyfile-copy (#62) and Authentik health-wait (#63) TODOs and the `dcgm-exporter` item are marked done, and stale facts and commands are corrected.
 - Adapress catch-up runbook, step 13: set OpenHands' model with `OPENHANDS_LLM_*` in `docker/.env` and move the values of a local override there (the file is kept as a backup). The override file remains only for checkouts without those settings, such as the runbook's pinned `5ab203c`.
 - The loadout gating validation record (`docs/validation/TASK-025-026-027-loadout-gating.md`) says which of its findings are fixed, still open or need a host check, as re-checked from code.

@@ -18,13 +18,17 @@ the output anywhere). **STOP** means do not go on until it is explained.
 | [A](#a-now-without-waiting-for-the-deploy) | n8n owner, API key, backup timer | nothing |
 | [B](#b-before-the-window) | checks and decisions | nothing |
 | [C](#c-the-window) | backup, update, OpenHands, vLLM | see [What restarts](#what-restarts) |
-| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing planned |
+| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless step 10's optional webhook recreates `loadout-manager` |
 
 ## A. Now, without waiting for the deploy
 
 These work on `5ab203c` and close the most urgent gaps.
 
-1. **Backup timer** (catch-up 19), before 03:30 UTC or that night has no backup:
+1. **Backup timer** (catch-up 19). It runs nightly at 03:30 in the host's time zone plus a
+   random delay of up to 10 minutes (`OnCalendar=*-*-* 03:30:00`, `RandomizedDelaySec=10min`),
+   so it starts between 03:30 and about 03:40. The host check saw the last run at 03:33 UTC, so
+   read these as UTC; `list-timers` shows the next run. Install it before 03:30, so that
+   tonight's run happens on time:
 
    ```bash
    sudo bash scripts/install-backup-timer.sh
@@ -364,8 +368,15 @@ lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect 
 - Optional: `ALERT_WEBHOOK_URL` so that alerts reach you (note #132). Edit `docker/.env` in
   place, so that the running Loadout Manager keeps seeing the file (#582), **and** then always
   recreate it, or the new value is not used and no alert is sent:
-  `docker compose -f docker/compose.loadout.yml up -d loadout-manager`. Then press **Send test**
-  on the Monitor page.
+  `docker compose -f docker/compose.loadout.yml up -d loadout-manager`.
+
+  The recreate interrupts the Loadout Manager until the container is healthy again (see
+  `docker ps`): the UI and API on port 8800 (`https://ai.local/loadout/`) and the LLM address
+  on port 8801 (also behind `https://ai.local/v1`). Meanwhile the page does not load, an open
+  one shows `Backend unreachable`, and model requests through that address (LAN clients, n8n,
+  Dify, OpenHands) fail; a reply still streaming is cut off. The vLLM containers are not
+  restarted. So do it when no loadout switch, OpenHands task or n8n execution is running.
+  Once it is healthy, press **Send test** on the Monitor page.
 - Optional: [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
 
 ### 11. Firewall (catch-up 18)
@@ -402,8 +413,9 @@ systemctl list-timers 'ai-workstation-*' --no-pager
 
 Expect no failures, no `RECREATE` line, and `exit=0` twice.
 
-The health check now ends with a `Backups:` section, and it (also from its 6-hourly unit) fails
-on a failed or overdue backup or a stopped timer (#583). Expect `Last backup succeeded` and
+The health check's last section, just before its `Summary:`, is now `Backups:`. The check (also
+from its 6-hourly unit) fails on a failed or overdue backup or a stopped timer (#583). Expect
+`Last backup succeeded` and
 `ai-workstation-backup.timer is active`. Then check what the alerts see:
 
 ```bash
@@ -416,8 +428,8 @@ Otherwise see
 [Backup alerts](../troubleshooting-runbook.md#backup-alerts-failed-overdue-or-no-data).
 
 A run you start by hand counts as a success too, so this does not prove the nightly one. After
-the next 03:30 UTC, read `journalctl -u ai-workstation-backup -n 50 --no-pager` and run the
-health check again.
+the next nightly run (it starts between 03:30 and about 03:40, step 1), read
+`journalctl -u ai-workstation-backup -n 50 --no-pager` and run the health check again.
 
 Then:
 
@@ -440,6 +452,7 @@ Then:
 | Step 4 | `openhands` | settings and history are kept |
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
+| Step 10, only with `ALERT_WEBHOOK_URL` | `loadout-manager` | UI, API and `/v1` away until it is healthy |
 | Not touched | the databases, `qdrant`, `minio`, Open WebUI | their definitions do not change in this range |
 
 ## Rollback
