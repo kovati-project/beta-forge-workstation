@@ -665,6 +665,14 @@ def test_delete_refuses_when_docker_cannot_be_asked(dl, monkeypatch):
     assert d.exists()
 
 
+def test_delete_refuses_without_a_docker_client(dl, monkeypatch):
+    """The client is None when Docker was unreachable at the manager's start."""
+    d = _model(dl, marker=REPO)
+    monkeypatch.setattr(dl.models.services_api, "docker_client", None)
+    assert _delete(dl).status_code == 503
+    assert (d / "config.json").exists()
+
+
 def test_delete_refuses_the_running_download(dl, idle_docker):
     _start(dl)
     d = dl.vllm / "qwen3"
