@@ -11,8 +11,10 @@ import ast
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -577,6 +579,67 @@ def test_saving_an_unchanged_reference_recreates_nothing(pending):
     assert _commands(pending) == []
 
 
+# ── last_error once the write is finished ────────────────────────────────────
+
+def _finish_write(api):
+    api.env_file.write_text(WHOLE)      # as the restore command leaves it
+    (api.env_file.parent / COPY).unlink()
+
+
+@pytest.mark.parametrize("when, kept", [
+    ("pull", "Not switching to 'inference-pair-b'"),
+    ("down", "'inference-pair-a' was not restarted"),
+])
+def test_last_error_stops_saying_it_once_resolved(host, when, kept):
+    main = host.lm.main
+    main.state.update(active_profile="inference-pair-a", running_services=["vllm-pair-a"])
+    host.docker.rules.append(lambda c: host.fail_write() if c.verb == when else None)
+    assert host.client.post("/activate/inference-pair-b").status_code == 200
+    host.docker.rules.clear()
+    said = host.client.get("/status").json()["last_error"]
+    assert "did not finish" in said                   # still pending: unchanged
+
+    _finish_write(host)
+    after = host.client.get("/status").json()["last_error"]
+    assert "did not finish" not in after and "resolved since" in after
+    assert kept in after and after.endswith("see the loadout-manager log")
+    assert COPY not in after
+    assert main._state_event()["last_error"] == after
+
+
+def test_the_event_stream_supersedes_it_too(host):
+    main = host.lm.main
+    host.docker.rules.append(lambda c: host.fail_write() if c.verb == "pull" else None)
+    assert host.client.post("/activate/inference-pair-b").status_code == 200
+    _finish_write(host)
+    assert "resolved since" in main._state_event()["last_error"]
+
+
+def test_another_last_error_is_left_alone(host):
+    main = host.lm.main
+    main.state["last_error"] = "Stop failed: compose.inference.yml: exit 1"
+    assert host.client.get("/status").json()["last_error"] == main.state["last_error"] == \
+        "Stop failed: compose.inference.yml: exit 1"
+
+
+@pytest.mark.parametrize("newer", ["Stop failed: compose.inference.yml: exit 1", None,
+                                   "same text"])
+def test_a_newer_last_error_is_not_overwritten_by_the_rewording(main_module, monkeypatch, newer):
+    """A switch or stop ends while /status, in its thread, reads docker/.env."""
+    main = main_module
+    old = f"Not restarted, {main._ROLLBACK_PENDING}; see the log"
+    if newer == "same text":
+        newer = "".join(list(old))          # equal, but set again: a new failure
+    main.state["last_error"] = old
+
+    def meanwhile():
+        main.state["last_error"] = newer
+
+    monkeypatch.setattr(main, "_env_write_pending_state", meanwhile)
+    main._supersede_pending_error()
+    assert main.state["last_error"] is newer
+
+
 # ── what stays readable ──────────────────────────────────────────────────────
 
 def test_status_says_why_actions_are_refused(pending):
@@ -614,50 +677,245 @@ def test_the_services_list_and_logs_keep_working(tools, monkeypatch):
 
 # ── a new way of launching something has to be looked at ─────────────────────
 
-# (file, function, call) of everything that can start a process or a container,
-# and why it needs no gate or where it has one.
+# Method names that start a process or a container, whatever they are called on:
+# docker SDK objects, clients, the low-level API, subprocess, asyncio.
+_LAUNCH_ATTRS = frozenset({
+    "start", "restart", "unpause", "run", "create", "create_container", "exec_run", "exec_start",
+    "Popen", "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec",
+    "subprocess_shell",
+})
+# names that are only one of these on the module that has them
+_MODULE_LAUNCHERS = {
+    "subprocess": frozenset({"run", "Popen", "call", "check_call", "check_output", "getoutput",
+                             "getstatusoutput"}),
+    "os": frozenset({"system", "popen", "fork", "forkpty", "posix_spawn", "posix_spawnp"}
+                    | {f"exec{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}
+                    | {f"spawn{s}" for s in ("l", "le", "lp", "lpe", "v", "ve", "vp", "vpe")}),
+    "asyncio": frozenset({"run", "create_subprocess_exec", "create_subprocess_shell"}),
+}
+# take a callable (or a name), so a launcher can be run without being called here
+_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer"})
+# `build` runs containers on these: docker's client.images.build() and client.api.build()
+_BUILDERS = frozenset({"images", "api"})
+# a request posted to the docker API by hand, where the path is written out
+_RAW_POSTS = frozenset({"post", "_post", "_post_json", "request"})
+_RAW_PATHS = re.compile(r"/(containers|exec)/|/build\b")
+
+
+# (file, function, expression): (how often, why it needs no gate or where it has one)
+_GATE = "a gate: asks before it starts anything"
+_REGEX = "a regex match position, starts nothing"
+_LOCKED = "service_locks.run: runs a coroutine under a lock; what that launches is listed or gated"
 LAUNCHES = {
-    ("api/secrets.py", "start_process", "create_subprocess_exec"),      # the gate
-    ("main.py", "_run_blocking", "subprocess.run"),                     # the gate
-    ("api/setup.py", "_compose_output", "create_subprocess_exec"),      # the gate
-    ("api/services.py", "_start", "container.start"),                   # asks first
-    ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"),   # asks first
-    ("api/backup.py", "_execute", "create_subprocess_exec"),            # backup.sh helper
-    ("api/backup.py", "delete_backup", "create_subprocess_exec"),       # rm helper
-    ("api/hostpath.py", "mounted_source", "subprocess.run"),             # docker inspect
-    ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"),          # nvidia-smi
-    ("api/setup.py", "_run_wg", "subprocess.run"),                       # wg
-    ("main.py", "_running_containers", "subprocess.run"),               # docker ps
+    ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
+    ("main.py", "_run_blocking", "subprocess.run"): (1, _GATE),
+    ("api/setup.py", "_compose_output", "asyncio.create_subprocess_exec"): (1, _GATE),
+    ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
+    ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
+        (1, "SDK restart: asks first"),
+    ("api/backup.py", "_execute", "asyncio.create_subprocess_exec"):
+        (1, "backup.sh helper: applies no stack, and matters while something is broken"),
+    ("api/backup.py", "delete_backup", "asyncio.create_subprocess_exec"):
+        (1, "rm helper: applies no stack"),
+    ("api/hostpath.py", "mounted_source", "subprocess.run"): (1, "docker inspect: reads"),
+    ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"): (1, "nvidia-smi: reads"),
+    ("api/setup.py", "_run_wg", "subprocess.run"): (1, "wg: key tool, no container"),
+    ("main.py", "_running_containers", "subprocess.run"): (1, "docker ps: reads"),
+    ("main.py", "", "uvicorn.run"): (1, "serves this API"),
+    ("main.py", "_start_service_probe", "service_probe.start"): (1, "a polling task in this process"),
+    ("main.py", "_start_whisper_watch", "whisper_watch.start"):
+        (1, "a polling task in this process; its restart is listed above"),
+    ("api/models.py", "download_vllm_model", "threading.Thread(target=_run, daemon=True).start"):
+        (1, "a download thread in this process"),
+    ("api/operations.py", "_restart_request", "service_locks.run"): (1, _LOCKED),
+    ("api/services.py", "_gated_start", "service_locks.run"): (1, _LOCKED),
+    ("api/services.py", "stop_service", "service_locks.run"): (1, _LOCKED),
+    ("api/envfile.py", "_references", "m.start"): (1, _REGEX),
+    ("api/receiver_mask.py", "_read_whole", "positions.start"): (1, "a slice bound"),
+    ("api/receiver_mask.py", "apply", "m.start"): (1, _REGEX),
+    ("api/receiver_mask.py", "find", "ends.start"): (1, _REGEX),
+    ("api/receiver_mask.py", "find", "m.start"): (2, _REGEX),
+    ("api/secrets.py", "_blank_url_credentials", "m.start"): (2, _REGEX),
+    ("api/traced.py", "_find", "ends.start"): (1, _REGEX),
+    ("api/traced.py", "sub", "m.start"): (1, _REGEX),
 }
 
+def _launch_sites(source: str):
+    """(function, expression) of every place in ``source`` that names a launcher.
 
-def _launches():
-    found = set()
-    for path in [LM_DIR / "main.py", *sorted((LM_DIR / "api").glob("*.py"))]:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        functions = [n for n in ast.walk(tree)
-                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)):
-                continue
-            owner, attr = node.value.id, node.attr
-            if attr.startswith("create_subprocess"):
-                call = attr
-            elif (owner, attr) in {("subprocess", a) for a in
-                                   ("run", "Popen", "call", "check_call", "check_output")} \
-                    | {("os", "system"), ("os", "popen")}:
-                call = f"{owner}.{attr}"
-            elif attr in ("start", "restart", "unpause") and ("container" in owner or owner == "orphan"):
-                call = f"container.{attr}"
-            else:
-                continue
-            inside = [f for f in functions if f.lineno <= node.lineno <= f.end_lineno]
-            name = max(inside, key=lambda f: f.lineno).name if inside else ""
-            found.add((path.relative_to(LM_DIR).as_posix(), name, call))
+    A reference counts as much as a call, so a callable handed to to_thread,
+    run_in_executor, partial, submit or Thread(target=) is seen. Known gaps:
+
+    - a method whose name is built at run time, unless it is used or handed on
+      where the getattr is;
+    - exec/eval, __import__ and importlib;
+    - a module aliased other than by `import as` or `name = module` (through a
+      container, an attribute, a parameter or tuple unpacking);
+    - a raw docker API request whose path is not written in the call (built
+      earlier, or from parts such as "containers" alone), or sent with a method
+      not in _RAW_POSTS;
+    - `build` on a receiver not named images or api."""
+    tree = ast.parse(source)
+    modules, imported = {}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update({a.asname or a.name: a.name for a in node.names})
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            launchers = _MODULE_LAUNCHERS.get(node.module, frozenset())
+            for a in node.names:
+                if a.name == "*":
+                    imported |= launchers
+                elif a.name in launchers:
+                    imported.add(a.asname or a.name)
+    # `sp = subprocess`, and aliases of such an alias
+    assigned = [(t.id, n.value.id) for n in ast.walk(tree)
+                if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                and isinstance(n.value, ast.Name)
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target])
+                if isinstance(t, ast.Name)]
+    for _ in assigned:
+        modules.update({new: modules[old] for new, old in assigned if old in modules})
+    functions = [n for n in ast.walk(tree)
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+    def last_name(node):
+        return getattr(node, "attr", getattr(node, "id", None))
+
+    def module_of(node):
+        return modules.get(last_name(node), last_name(node))
+
+    def texts(node):
+        return [n.value for a in [*node.args, *(k.value for k in node.keywords)]
+                for n in ast.walk(a) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+    def is_getattr(node):
+        return (isinstance(node, ast.Call) and last_name(node.func) == "getattr"
+                and len(node.args) >= 2)
+
+    found = []
+
+    def add(node):
+        inside = [f for f in functions if f.lineno <= node.lineno <= f.end_lineno]
+        name = max(inside, key=lambda f: f.lineno).name if inside else ""
+        found.append((name, ast.unparse(node)))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            if (node.attr in _LAUNCH_ATTRS
+                    or node.attr in _MODULE_LAUNCHERS.get(module_of(node.value), ())
+                    or (node.attr == "build" and last_name(node.value) in _BUILDERS)):
+                add(node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in imported:
+            add(node)
+        elif isinstance(node, ast.Call):
+            if is_getattr(node):
+                if isinstance(node.args[1], ast.Constant):
+                    owner, wanted = node.args[0], node.args[1].value
+                    if (wanted in _LAUNCH_ATTRS
+                            or wanted in _MODULE_LAUNCHERS.get(module_of(owner), ())
+                            or (wanted == "build" and last_name(owner) in _BUILDERS)):
+                        add(node)
+            elif last_name(node.func) in ("methodcaller", "attrgetter"):
+                if any(isinstance(a, ast.Constant) and a.value in _LAUNCH_ATTRS
+                       for a in node.args):
+                    add(node)
+            if (last_name(node.func) in _RAW_POSTS
+                    and any(_RAW_PATHS.search(t) for t in texts(node))):
+                add(node.func)
+            # a method picked at run time and used on the spot
+            used = [node.func]
+            if last_name(node.func) in _INDIRECT:
+                used += [*node.args, *(k.value for k in node.keywords)]
+            for target in used:
+                if is_getattr(target) and not isinstance(target.args[1], ast.Constant):
+                    add(target)
     return found
 
 
+def _launches():
+    found = Counter()
+    for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
+        for name, expression in _launch_sites(path.read_text(encoding="utf-8")):
+            found[path.relative_to(LM_DIR).as_posix(), name, expression] += 1
+    return dict(found)
+
 def test_every_launch_site_is_listed():
-    """A new one is added here once it goes through secrets.start_process or
-    asks secrets.refuse_if_env_pending() itself, or needs neither."""
-    assert _launches() == LAUNCHES
+    """A new one is added to LAUNCHES once it goes through secrets.start_process
+    or asks secrets.refuse_if_env_pending() itself, or needs neither (say why)."""
+    assert _launches() == {site: count for site, (count, _) in LAUNCHES.items()}
+
+
+@pytest.mark.parametrize("source", [
+    "client.containers.run('x')",
+    "client.containers.create('x')",
+    "client.api.start('x')",
+    "client.api.create_container('x')",
+    "c.start()",
+    "c.unpause()",
+    "_sdk_find(x).restart()",
+    "client.containers.get(x).start()",
+    "found[0].start()",
+    "getattr(container, 'start')()",
+    "getattr(container, action)()",
+    "asyncio.to_thread(getattr(container, action))",
+    "methodcaller('restart')(container)",
+    "from subprocess import run\nrun(['docker'])",
+    "from subprocess import Popen as P\nP(['docker'])",
+    "from subprocess import check_output\ncheck_output(['docker'])",
+    "import subprocess as sp\nsp.check_call(['docker'])",
+    "from os import system\nsystem('docker')",
+    "os.execvp('docker', [])",
+    "from asyncio import create_subprocess_exec as spawn\nspawn('docker')",
+    "asyncio.to_thread(container.start)",
+    "asyncio.to_thread(subprocess.run, ['docker'])",
+    "loop.run_in_executor(None, container.restart)",
+    "loop.run_in_executor(None, partial(client.containers.run, 'x'))",
+    "threading.Thread(target=container.start)",
+    "go = container.start",
+    "loop.subprocess_exec(protocol, 'docker')",
+    "getattr(subprocess, 'check_output')(['docker'])",
+    "getattr(os, 'system')('docker')",
+    "import subprocess as sp\ngetattr(sp, 'call')(['docker'])",
+    "threading.Thread(target=getattr(c, a))",
+    "threading.Timer(1, getattr(c, a))",
+    "pool.submit(getattr(c, a))",
+    "asyncio.to_thread(func=getattr(c, a))",
+    "import subprocess\nsp = subprocess\nsp.run(['docker'])",
+    "import subprocess\nsp = subprocess\nsp.check_output(['docker'])",
+    "import os\no: object = os\np = o\np.system('docker')",
+    "from subprocess import *\nrun(['docker'])",
+    "from subprocess import *\ncheck_output(['docker'])",
+    "from os import *\nsystem('docker')",
+    "client.images.build(path='.')",
+    "client.api.build(path='.')",
+    "getattr(client.images, 'build')(path='.')",
+    "client.api._post(client.api._url('/containers/{0}/start', name))",
+    "http.post(f'http://docker/containers/{name}/restart')",
+    "http.request('POST', '/exec/abc/start')",
+    "client.api._post_json(url=base + '/build')",
+])
+def test_the_launch_matcher_sees(source):
+    assert _launch_sites(source), source
+
+
+@pytest.mark.parametrize("source", [
+    "secrets_api.start_process('docker')",          # the gate itself
+    "container.stop()",
+    "self.run = 1",
+    "getattr(container, 'status', None)",
+    "getattr(pynvml, query, None)",
+    "def run():\n    pass\nrun()",
+    "match.call()",
+    "from subprocess import *\nPIPE",
+    "x = other\nx.check_output()",
+    "builder.build()",
+    "client.post(f'{URL}/v1/audio/speech', json=payload)",
+    "pool.submit(next_line, it)",
+])
+def test_the_launch_matcher_leaves_alone(source):
+    assert _launch_sites(source) == [], source
+
+
+def test_a_second_launch_in_a_listed_function_is_counted():
+    once = "def f():\n    c.start()\n"
+    assert _launch_sites(once + "    c.start()\n") == 2 * _launch_sites(once)

@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
@@ -1082,10 +1083,41 @@ def _remove_legacy_whisper() -> Optional[str]:
 _SEE_LOG = "see the loadout-manager log"
 
 
+# What last_error said about an unfinished docker/.env write, kept so that it can
+# be superseded once the write is no longer pending.
+_pending_said = set()
+_ROLLBACK_PENDING = "as a write of docker/.env did not finish"
+
+
+def _pending_text(e: EnvPendingError) -> str:
+    """``e`` as last_error words it: it names docker/.env copies only."""
+    text = str(e).rstrip(".")
+    _pending_said.add(text)
+    return text
+
+
+def _supersede_pending_error() -> None:
+    """Called before last_error is reported. It outlives the switch that set it,
+    so what it says about an unfinished write is reworded once that is over; what
+    happened to the loadouts stays."""
+    said = state["last_error"]
+    if not said:
+        return
+    now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
+    for text in _pending_said:
+        now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
+    if now == said or _env_write_pending_state() is not None:
+        return
+    # /status runs this in a worker thread: a switch or stop may have set a new
+    # value while docker/.env was read, and that one stays.
+    if state["last_error"] is said:
+        state["last_error"] = now
+
+
 def _error_kind(e: BaseException) -> str:
     """What last_error may say about an exception."""
     if isinstance(e, EnvPendingError):
-        return str(e)       # names docker/.env copies only
+        return _pending_text(e)
     return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
 
 
@@ -1163,7 +1195,7 @@ def _env_write_pending_state() -> Optional[Dict]:
 def _abort_if_env_pending(profile_name: str, profile: Dict) -> None:
     pending = _env_pending_refusal(profile)
     if pending:
-        raise _SwitchAborted(f"Not switching to '{profile_name}': {str(pending).rstrip('.')}")
+        raise _SwitchAborted(f"Not switching to '{profile_name}': {_pending_text(pending)}")
 
 
 async def _set_phase(phase: Optional[str]) -> None:
@@ -1250,7 +1282,7 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
         return (f"'{outgoing}' was running before but is no longer defined, so it was "
                 f"not restarted; nothing is running now")
     if _env_pending_refusal(outgoing_profile):
-        return (f"'{outgoing}' was not restarted, as a write of docker/.env did not finish; "
+        return (f"'{outgoing}' was not restarted, {_ROLLBACK_PENDING}; "
                 f"nothing is running now")
     await _set_phase("rolling_back")
     logger.info(f"Rolling back to profile: {outgoing}")
@@ -1424,6 +1456,7 @@ _ws_clients = set()
 
 
 def _state_event(running: Optional[set] = None) -> Dict:
+    _supersede_pending_error()
     return {
         "type": "state",
         "active_profile": state["active_profile"],
@@ -1517,6 +1550,7 @@ def get_status():
     # while they answer must not leave the reply half before and half after it.
     running = _running_for_skipped()
     telemetry = get_gpu_telemetry(cached=True)
+    _supersede_pending_error()
     now = dict(state)
     return {
         "active_profile": now["active_profile"],
@@ -1758,6 +1792,7 @@ class _AssistantOps:
     def status(self) -> Dict:
         running = _running_for_skipped()
         telemetry = get_gpu_telemetry(cached=True)
+        _supersede_pending_error()
         now = dict(state)                              # as in get_status()
         return {
             "active_loadout": now["active_profile"],
@@ -2073,6 +2108,23 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # The nightly backup (#578), from the runs' manifests (api/backup.py).
+    backups = backup_api.health()
+    metric("loadout_backup_data_available",
+           "1 if a finished backup run could be read under BACKUP_ROOT, 0 if there is "
+           "none or they cannot be read.",
+           [({}, 1 if backups["data_available"] else 0)])
+    metric("loadout_backup_last_run_success",
+           "1 if the last finished backup run succeeded, 0 if it failed or died "
+           "(no series without backup data).",
+           [({}, 0 if backups["failed"] else 1)] if backups["data_available"] else [])
+    for name, key, help_ in (
+            ("loadout_backup_last_run_age_seconds", "last_run_age_seconds",
+             "Seconds since the last finished backup run ended."),
+            ("loadout_backup_last_success_age_seconds", "last_success_age_seconds",
+             "Seconds since the last successful backup run ended (no series when none has).")):
+        metric(name, help_, [] if backups[key] is None else [({}, backups[key])])
 
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]

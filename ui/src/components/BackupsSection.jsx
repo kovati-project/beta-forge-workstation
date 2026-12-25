@@ -5,13 +5,14 @@ import {
   updateBackupSchedule,
   deleteBackup,
 } from '../utils/settingsAPI';
-import { backupState } from '../utils/backupStatus';
+import { backupProblems, backupState } from '../utils/backupStatus';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './BackupsSection.css';
 
@@ -127,9 +128,18 @@ export function BackupsSection({ isAppliance }) {
     );
   }
 
+  const problems = backupProblems(config.health);
+
   return (
     <div className="backups-section">
       {error && <div className="error-banner" role="alert">{error}</div>}
+
+      {/* a state found on reading, not the answer to a click: polite, not an alert */}
+      <LiveStatus className="backup-problems">
+        {problems.length > 0 && problems.map((p) => (
+          <p key={p.key}><strong>{p.title}.</strong> {p.text}</p>
+        ))}
+      </LiveStatus>
 
       <div className="config-display">
         <div className="config-row">
