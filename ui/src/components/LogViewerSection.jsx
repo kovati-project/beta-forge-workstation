@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useSharedServices } from '../hooks/useSharedServices';
 import { getInitialLogs } from '../utils/monitorAPI';
 import { downloadServiceLogs } from '../utils/logDownload';
 import {
@@ -7,7 +8,10 @@ import {
 import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
 
-const SERVICES = [
+const DEFAULT_SERVICE = 'axolotl';
+
+// Offered until GET /api/services has answered, and when it cannot.
+const FALLBACK_SERVICES = [
   'axolotl',
   'vllm-4gpu',
   'vllm-embed',
@@ -20,6 +24,17 @@ const SERVICES = [
   'whisper-stt',
   'piper-tts',
 ];
+
+// The names the log endpoints accept are the ones GET /api/services reports (both
+// use the backend's SERVICE_MAP); `image` is null when a service has no container,
+// so there is no log to fetch. The default and the selected name are always offered:
+// they show as unavailable without a container, and axolotl, a batch job that often
+// has none, can still be chosen again after looking at another service.
+function logServiceOptions(services, selected) {
+  const found = Object.keys(services).filter((name) => services[name].image);
+  const names = found.length > 0 ? found : FALLBACK_SERVICES;
+  return [...new Set([...names, DEFAULT_SERVICE, selected])].sort();
+}
 
 const STATUS_TEXT = {
   connecting: 'connecting...',
@@ -38,7 +53,7 @@ const getLogLevel = (line) => {
 };
 
 export function LogViewerSection() {
-  const [serviceName, setServiceName] = useState('axolotl');
+  const [serviceName, setServiceName] = useState(DEFAULT_SERVICE);
   const [logLines, setLogLines] = useState([]);
   const [loadError, setLoadError] = useState(null);
   const [logLevel, setLogLevel] = useState('ALL');
@@ -48,6 +63,9 @@ export function LogViewerSection() {
   const [status, setStatus] = useState('connecting');
   const [downloading, setDownloading] = useState(() => new Set()); // services being saved
   const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
+
+  const { services } = useSharedServices(); // the app's /api/services poll
+  const serviceOptions = logServiceOptions(services, serviceName);
 
   const logContainerRef = useRef(null);
 
@@ -169,7 +187,7 @@ export function LogViewerSection() {
           className="service-select"
           aria-label="Service"
         >
-          {SERVICES.map((svc) => (
+          {serviceOptions.map((svc) => (
             <option key={svc} value={svc}>
               {svc}
             </option>

@@ -41,5 +41,23 @@ run
 check "nothing missing: exit 0"      '[ "$rc" = 0 ]'
 check "nothing missing: says none"   'grep -qx "  none" <<<"$out"'
 
+# `export KEY=`, indentation and spaces around `=` assign a key, as for the reader in
+# lib/env-file.sh (follow-up to #499). A commented line does not; values stay unprinted.
+printf 'export ZED=fake-v1\n  MCP_A = fake-v2\n\texport   MCPB=fake-v3\n OPTIONAL_KEY=fake-v4\r\n' \
+    > "$TMP/repo/docker/.env"
+run
+check "export/indented: exit 0"            '[ "$rc" = 0 ]'
+check "export/indented: nothing is missing" 'grep -qx "  none" <<<"$out"'
+check "export/indented: no value printed"   '! grep -q "fake-v" <<<"$out"'
+printf 'ZED=1\nMCP_A=1\n# export MCPB=fake-v5\nexportOPTIONAL_KEY=fake-v6\n' > "$TMP/repo/docker/.env"
+run
+check "commented export is still missing"  'grep -qx "  MCPB" <<<"$out"'
+check "exportKEY is another key"           'grep -qx "  OPTIONAL_KEY" <<<"$out"'
+
+# A value that is not valid UTF-8 does not end up in the key's name under a UTF-8 locale.
+printf 'ZED=fake\xff\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+LC_CTYPE=C.UTF-8 run
+check "non-UTF-8 value: nothing is missing" 'grep -qx "  none" <<<"$out"'
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
