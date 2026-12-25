@@ -57,6 +57,15 @@ const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
   await settle(api);
 };
+// Leave the page (another route) and come back to it.
+const leaveAndReturn = async (api, route, meanwhile) => {
+  await act(async () => { window.location.hash = '#/help'; });
+  await settle(api);
+  if (meanwhile) await meanwhile();
+  await act(async () => { window.location.hash = `#${route}`; });
+  await settle(api);
+};
+const BUSY = 'langfuse is busy: a restart is in progress. Try again when it has finished.';
 const statuses = (container) => [...container.querySelectorAll('[role="status"]')].map((el) => el.textContent);
 
 afterEach(() => { vi.useRealTimers(); });
@@ -238,6 +247,53 @@ describe('Operations > Restart that waits for a database', () => {
     expect(container.querySelector('.error-banner').textContent).toBe(`langfuse was not recreated, ${HELD}`);
     expect(statuses(cards(container)[0])).toEqual([]);
   });
+
+  const servicesTab = async (api, container) => click(api,
+    [...container.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Services (')));
+  const done = { status: 200, body: { service: 'langfuse', current_status: 'running' } };
+
+  it('is still busy, with the latest line, after leaving and coming back', async () => {
+    const { container, api, sent, push } = await restart();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/operations', () => push((s) => s.line(SECOND)));
+    await servicesTab(api, container);
+    const [langfuse, caddy] = cards(container);
+    expect(statuses(langfuse)).toEqual([SECOND]);
+    expect(langfuse.querySelector('.btn-restart').disabled).toBe(true);
+    expect(langfuse.querySelector('.btn-restart').textContent).toBe('Restarting...');
+    expect(caddy.querySelector('.btn-restart').disabled).toBe(false);
+    await push((s) => s.result(done));
+    expect(pageText(container)).toContain('langfuse restarted (running).');
+    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(false);
+    expect(statuses(cards(container)[0])).toEqual([]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('shows once the outcome that arrived while the page was left', async () => {
+    const { container, api, push } = await restart();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/operations', () => push((s) => s.result(done)));
+    expect(pageText(container)).toContain('langfuse restarted (running).');
+    await servicesTab(api, container);
+    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(false);
+    await leaveAndReturn(api, '/operations');
+    expect(pageText(container)).not.toContain('langfuse restarted');
+  });
+
+  it('shows the failure that arrived while the page was left', async () => {
+    const { container, api, push } = await restart();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/operations',
+      () => push((s) => s.result({ status: 409, detail: { message: `langfuse was not recreated, ${HELD}` } })));
+    expect(container.querySelector('.error-banner').textContent).toBe(`langfuse was not recreated, ${HELD}`);
+  });
+
+  it('calls a busy refusal "already in progress", not an error', async () => {
+    const { container, push } = await restart();
+    await push((s) => s.result({ status: 409, detail: { message: BUSY } }));
+    expect(container.querySelector('.error-banner')).toBeNull();
+    expect(container.querySelector('.notice-banner.warn').textContent).toBe(`Already in progress: ${BUSY}`);
+  });
 });
 
 describe('Settings > Stack rollback that waits for a database', () => {
@@ -271,5 +327,44 @@ describe('Settings > Stack rollback that waits for a database', () => {
     await push((s) => s.result({ status: 409, detail: { message: `prometheus was not rolled back, ${HELD}` } }));
     expect(waitRow(container)).toBeNull();
     expect(pageText(container)).toContain(`Rollback failed: prometheus was not rolled back, ${HELD}`);
+  });
+
+  const button = (container) => container.querySelector('button[aria-label="Roll back prometheus"]');
+  const done = { status: 200, body: {
+    service: 'prometheus', image: 'prom/prometheus:v3.14.0', image_id: 'sha256:cccccccccccc3333', verified: true,
+  } };
+
+  it('is still busy, with the latest line, after leaving and coming back', async () => {
+    const { container, api, sent, push } = await rollback();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/settings', () => push((s) => s.line(SECOND)));
+    expect(waitRow(container).textContent).toBe(SECOND);
+    expect(button(container).disabled).toBe(true);
+    expect(button(container).textContent).toBe('Rolling back…');
+    await push((s) => s.result(done));
+    expect(waitRow(container)).toBeNull();
+    expect(button(container).disabled).toBe(false);
+    expect(pageText(container)).toMatch(/prometheus rolled back to/);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('shows once the outcome that arrived while the page was left', async () => {
+    const { container, api, push } = await rollback();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/settings', () => push((s) => s.result(done)));
+    expect(pageText(container)).toMatch(/prometheus rolled back to/);
+    expect(button(container).disabled).toBe(false);
+    await leaveAndReturn(api, '/settings');
+    expect(pageText(container)).not.toMatch(/prometheus rolled back to/);
+  });
+
+  it.each([
+    'prometheus is busy: a stack rollback of prometheus is in progress. Try again when it has finished.',
+    'A stack update or rollback is already running; try again when it finishes',
+  ])('calls "%s" already in progress, not a failure', async (message) => {
+    const { container, push } = await rollback();
+    await push((s) => s.result({ status: 409, detail: { message } }));
+    expect(container.querySelector('.stack-section .error-banner')).toBeNull();
+    expect(container.querySelector('.stack-section .warning-banner').textContent).toBe(`Already in progress: ${message}`);
   });
 });

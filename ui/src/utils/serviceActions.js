@@ -72,3 +72,45 @@ export async function withService(name, fn) {
     inFlight.delete(name);
   }
 }
+
+// Operations restart and Stack rollback can wait minutes too, and their page can
+// be left meanwhile: what is running (with its latest line) and the outcomes no
+// page has shown yet are kept here. `scope` names the page's kind of action.
+// The snapshot is replaced, never changed, so a component can subscribe to it.
+let pageActions = { running: new Map(), finished: [] };
+
+function setPageActions(next) {
+  pageActions = { ...pageActions, ...next };
+  listeners.forEach((listener) => listener());
+}
+
+const actionKey = (scope, name) => `${scope}:${name}`;
+
+export const pageActionsSnapshot = () => pageActions;
+export const isPageActionRunning = (snapshot, scope, name) => snapshot.running.has(actionKey(scope, name));
+export const pageActionProgress = (snapshot, scope, name) => snapshot.running.get(actionKey(scope, name)) || null;
+
+// Runs `run(onProgress)` and keeps what it resolves to (or throws) until
+// takeOutcomes() hands it to a page. Does nothing when it is already running.
+export async function runPageAction(scope, name, run) {
+  const key = actionKey(scope, name);
+  if (pageActions.running.has(key)) return;
+  const setLine = (line) => setPageActions({ running: new Map(pageActions.running).set(key, line) });
+  setLine('');
+  let outcome;
+  try {
+    outcome = { scope, name, value: await run(setLine) };
+  } catch (error) {
+    outcome = { scope, name, error };
+  }
+  const running = new Map(pageActions.running);
+  running.delete(key);
+  setPageActions({ running, finished: [...pageActions.finished, outcome] });
+}
+
+// The outcomes of `scope` not shown yet, oldest first; each is handed out once.
+export function takeOutcomes(scope) {
+  const taken = pageActions.finished.filter((o) => o.scope === scope);
+  if (taken.length) setPageActions({ finished: pageActions.finished.filter((o) => o.scope !== scope) });
+  return taken;
+}
