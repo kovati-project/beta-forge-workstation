@@ -87,6 +87,10 @@ jobs:
       - run: bash scripts/tests/test-setup-scripts.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
+      # validate-phase04/05/06/10 pass and fail paths; jupyter_gpu0_free and
+      # check_loadout_network. docker and curl are stubs.
+      - run: bash scripts/tests/test-validate-phases.sh
+      - run: bash scripts/tests/test-lib-gpu0-network.sh
       # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
       - run: bash scripts/tests/test-phase-leftovers.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
