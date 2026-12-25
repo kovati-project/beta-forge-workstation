@@ -26,13 +26,12 @@
   min-width: 300px;
 }
 
-/* Stack the rows on smaller screens */
+/* Stack the rows on smaller screens. nowrap: a wrapping column takes its width
+   from its content, which pushed the service grid off a phone screen. */
 @media (max-width: 1280px) {
-  .dashboard-row-2 {
-    flex-direction: column;
-  }
-
+  .dashboard-row-2,
   .dashboard-row-3 {
     flex-direction: column;
+    flex-wrap: nowrap;
   }
 }
