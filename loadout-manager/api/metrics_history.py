@@ -136,7 +136,7 @@ def _series_key(metric: Dict[str, str], group: Optional[str]) -> Optional[str]:
     if not isinstance(value, str) or not value:
         return None
     if group == "gpu":
-        return value if _GPU_INDEX.match(value) else None
+        return value if _GPU_INDEX.fullmatch(value) else None
     return value[:64]
 
 
