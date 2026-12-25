@@ -210,9 +210,10 @@ def test_restart_uses_the_compose_file_of_the_container_that_was_named(dk):
     dk.host.add("postgres", "running")
     dk.client.post("/api/operations/restart-service", json={"service": "authentik-postgres"})
     dk.client.post("/api/operations/restart-service", json={"service": "postgres"})
-    auth, storage = _up(dk)
-    assert auth[auth.index("-f") + 1].endswith("compose.auth.yml")
-    assert storage[storage.index("-f") + 1].endswith("compose.storage.yml")
+    # both hold a database, so both are restarted as they are, never recreated
+    assert [c for c in dk.exec.calls if c[:2] == ["docker", "restart"]] == [
+        ["docker", "restart", "authentik-postgres"], ["docker", "restart", "postgres"]]
+    assert _up(dk) == []
 
 
 def test_services_list_marks_gpu_services(dk):
