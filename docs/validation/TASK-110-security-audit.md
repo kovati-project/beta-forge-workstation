@@ -12,10 +12,10 @@ findings" on is kept as history.
 | Item | Status | Fixed by | Code on main |
 |------|--------|----------|--------------|
 | 20 containers may run as root | Partly fixed; **still open** for the rest (#68) | #97, #358 (#68); vLLM and InvokeAI in draft PR #372, not merged | per service in TASK-111 |
-| No `cap_drop: ALL` | Fixed, except the services with a documented reason | #97, #358 | `cap_drop` in every `docker/compose.*.yml`; exceptions say why (#43), e.g. `docker/compose.monitoring.yml` 111-112 |
-| No `no-new-privileges` | Fixed, same exceptions | #97, #358 | `no-new-privileges:true` in every `docker/compose.*.yml` |
+| No `cap_drop: ALL` | Partly fixed; **still open** (#68) | #97, #358; vLLM and InvokeAI in draft PR #372, not merged | Set on every other service. **Neither**: the 8 vLLM services in `docker/compose.inference.yml` (`vllm-pair-a`, `vllm-pair-b`, `vllm-4gpu`, `vllm-embed`, `vllm-huihui`, `vllm-huihui-fp8`, `vllm-huihui-coder`, `vllm-huihui-coder-fp8`; no comment says why). **`no-new-privileges` but no `cap_drop`**: whisper, ComfyUI, InvokeAI, Kohya, Axolotl, Unsloth, Label Studio, JupyterLab (`TODO(#68)`) and Piper ("not yet (#68)"). **Neither, with a documented reason**: loadout-manager, OpenHands, dify-sandbox, dcgm-exporter, cAdvisor |
+| No `no-new-privileges` | Partly fixed; **still open** (#68) | #97, #358; draft PR #372 for vLLM | missing on the 8 vLLM services and on the five with a documented reason (see the `cap_drop` row) |
 | No read-only root filesystem | **Still open** (no issue) | - | 5 services: `docker/compose.agentic.yml` (4), `docker/compose.voice.yml` (1); the audit wants more than 5 |
-| Five of six networks missing | Audit check fixed; per-tier segmentation **still open** (#68) | #596 (check), #358 (internal `ai-auth-backend`) | audit checks the four networks compose defines and warns about the shared `ai-workstation` (`scripts/security-hardening-audit.sh` 215); `scripts/tests/test-phase13-networks.sh` |
+| Five of six networks missing | Audit check fixed; per-tier segmentation **still open** (#68) | #596 (check), #358 (internal `ai-auth-backend`) | audit checks the four networks compose defines and warns about the shared `ai-workstation` (`scripts/security-hardening-audit.sh` 304 at `03746f0f`); `scripts/tests/test-phase13-networks.sh` |
 | Secrets: no Docker secrets, `.env` missing, not gitignored | Fixed in the audit; `docker/.env` on the host **needs a host check** | #344 (#291) | see TASK-081 |
 | UFW off, SSH password auth | **Needs a host check** | `8c417c4d`, #453 | see TASK-071; applying UFW is #75 |
 | Manual checklist (BMC, rotation, forward-auth, audit logging) | **Needs a host check** | - | human tasks; rotation in #75, forward-auth in #50 |

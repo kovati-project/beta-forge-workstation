@@ -11,16 +11,17 @@ findings" on is kept as history.
 
 | Item | Status | Fixed by | Code on main |
 |------|--------|----------|--------------|
-| `.env` missing on the deployed host | **Needs a host check** | audit check corrected in #344 (#291) | the audit looked for `.env` in the repo root; secrets live in `docker/.env`, which it now checks, with mode 600 (`scripts/security-hardening-audit.sh` 226-236). `scripts/init-secrets.sh` writes it |
-| `.env not in .gitignore` warning | Fixed | #344 (#291) | `.gitignore` 2 lists `docker/.env`; the audit checks it with `git check-ignore` (238-244) |
-| "No Docker secrets found" | Fixed (check removed) | #344 (#291) | plain compose, not Swarm; secrets are in `docker/.env` (audit 223-224) |
+| `.env` missing on the deployed host | **Needs a host check** | audit check corrected in #344 (#291) | the audit looked for `.env` in the repo root; secrets live in `docker/.env`, which it now checks, with mode 600 (`scripts/security-hardening-audit.sh` 315-325 at `03746f0f`). `scripts/init-secrets.sh` writes it |
+| `.env not in .gitignore` warning | Fixed | #344 (#291) | `.gitignore` 2 lists `docker/.env`; the audit checks it with `git check-ignore` (327-333) |
+| "No Docker secrets found" | Fixed (check removed) | #344 (#291) | plain compose, not Swarm; secrets are in `docker/.env` (audit 312-313) |
 | `f486145` and `39990e4` not on the host (#44) | **Needs a host check** | - | both are on main; #44 is closed. Whether the host checkout has them is a host question |
 | Live credentials per service not enumerated | **Needs a host check** | - | needs `docker exec` or reading secrets; rotating the leaked passwords is in #75 |
 
 Grafana, the one default probed, has no default in compose any more:
 `GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD:-}` and the container refuses to start when it
-is empty (`docker/compose.monitoring.yml` 72, 89). The hardcoded-secret grep (audit 64-70)
-still passes; open PR #605 narrows it to compose and config files.
+is empty (`docker/compose.monitoring.yml` 72, 89). The hardcoded-secret check (audit 64-158 at `03746f0f`) always failed, even on a clean
+checkout, until #605 (merged 2026-12-25) narrowed it to compose and config files and made it
+fail only on real hits or unreadable files.
 
 ---
 

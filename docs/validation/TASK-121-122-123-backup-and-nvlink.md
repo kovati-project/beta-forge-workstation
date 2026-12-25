@@ -7,7 +7,7 @@ on is kept as history.
 
 ## Current status (2026-12-25)
 
-`backup.sh` hardening was commit `4739f34b` (merged to main without a PR as `e98b0144`, 2026-11-14), then #89.
+`backup.sh` hardening was commit `4739f34b` (merged to main without a PR as `e98b0144`, 2026-10-11), then #89.
 
 | Item | Status | Fixed by | Code on main |
 |------|--------|----------|--------------|
@@ -26,7 +26,7 @@ on is kept as history.
 | `verify-drivers.sh` checks [5] and [6], silent `topo -m` exit | Fixed | #89 | `configs/drivers/verify-drivers.sh` 101, 119, 147; `scripts/tests/test-verify-drivers.sh` (19 passed for this re-check). `nvlink -s` format confirmed on the host (#46) |
 | The NVLink script exists only as a heredoc | **Still open** (no issue) | - | `scripts/deploy-phase02.sh` 282 copies `configs/drivers/validate-nvlink.py` if present, which is not in the repo; else the heredoc (284). Suggested on #46 |
 | `plan/steps/02-host-baseline.md` still says `>100 GB/s` | **Still open** (no issue) | - | line 270 (the 100 GB/s is the bidirectional figure) |
-| TASK-123 findings 1, 2, 4, 5: routes, fabricated history, broken stop, unsafe restore | Fixed (restore removed) | #73 (`fb3175ec`) | `POST /api/backup/restore/{id}` answers 501 and points to the MANIFEST steps (`loadout-manager/api/backup.py` 383-388); history is read from the run directories (`_runs` 142) |
+| TASK-123 findings 1, 2, 4, 5: routes, fabricated history, broken stop, unsafe restore | Fixed (restore removed) | #73 (`fb3175ec`) | `POST /api/backup/restore/{id}` answers 501 and points to the MANIFEST steps (`loadout-manager/api/backup.py` 392-397 at `03746f0f`); history is read from the run directories (`_runs` 142) |
 | Finding 3: backup ran inside the container | Fixed | #73 | runs `scripts/backup.sh` in a helper container with host paths (`backup.py` 226-230) |
 | Finding 6: two incompatible backup formats | Fixed | #73, #167 | one format (`backup.sh`); the MANIFEST restore steps round-trip a volume in `scripts/tests/test-backup-restore-cycle.sh` (CI job `backup-restore-cycle`) |
 | Finding 7: destructive endpoints unauthenticated on the LAN | **Still open** (by decision) for backup run and delete | #108 (opt-in auth), #73 (no restore) | CSRF and explicit CORS origins are always on (`loadout-manager/main.py` 79); `LOADOUT_REQUIRE_AUTH` still defaults to off (`docs/security-api-access.md` 19) and 8800 is published (`docker/compose.loadout.yml` 16) |

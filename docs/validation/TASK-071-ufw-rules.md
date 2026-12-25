@@ -17,7 +17,7 @@ findings" on is kept as history.
 | Loadout-manager API 8800 reachable without a login | **Still open**: owner decision, `LOADOUT_REQUIRE_AUTH` still defaults to `false` | - | `docker/compose.loadout.yml` 16 publishes `8800:8800`; `docs/security-api-access.md` 17-30 |
 | Other ports published on all interfaces (Open WebUI 3000, MinIO 9000/9001 and the rest) | **Needs a host check** | - | apps with their own login, e.g. `docker/compose.webui.yml` 19, `docker/compose.storage.yml` 28-29; UFW with `--docker-user` is what scopes them. The #33 comment lists the ports still open on the host checkout |
 | Caddy's TLS listener broken (#50) | Fixed in code; **needs a host check** | `a5a82630` | see TASK-114 |
-| SSH password authentication enabled | **Needs a host check** | - | an sshd setting the repo does not manage; `scripts/security-hardening-audit.sh` 261 and `scripts/validate-phase13.sh` 230 report it |
+| SSH password authentication enabled | **Needs a host check** | - | an sshd setting the repo does not manage; `scripts/security-hardening-audit.sh` 350 (at `03746f0f`) and `scripts/validate-phase13.sh` 230 report it |
 
 `scripts/tests/test-setup-ufw.sh` run for this re-check on Windows: 275 passed, 1 failed
 ("unreadable after.rules is reported"; the test makes a file unreadable, which Git Bash
