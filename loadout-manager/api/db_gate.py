@@ -14,6 +14,7 @@ stopped services stopped), so a stopped one counts as unhealthy at once.
 import asyncio
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -84,13 +85,14 @@ def dependencies(compose_dir: Path, compose_file: str, service: str) -> List[str
 
 
 def _seconds(name: str, default: int, minimum: int, maximum: int) -> int:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
+    """db_wait_seconds of databases.sh: one to four ASCII digits, with ASCII blanks
+    around them or not. Unset or blank is the default; so is anything else, with a
+    warning. Both sides check the cases in scripts/tests/db-wait-settings.cases."""
+    raw = os.environ.get(name, "")
+    if re.fullmatch(r"\s*", raw, re.ASCII):
         return default
-    try:
-        value = int(raw)
-    except ValueError:
-        value = None
+    number = re.fullmatch(r"\s*([0-9]{1,4})\s*", raw, re.ASCII)
+    value = int(number.group(1)) if number else None
     if value is None or not minimum <= value <= maximum:
         # the name only: the value may be anything, a mispasted secret included
         logger.warning("%s is not a whole number from %d to %d; using %d",

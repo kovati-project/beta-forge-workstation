@@ -348,6 +348,36 @@ def test_the_scripts_take_the_same_range_of_wait_settings():
             f"{db_gate.MAX_STABLE_INTERVAL})") in text
 
 
+def _setting_cases():
+    """scripts/tests/db-wait-settings.cases, which the shell suite checks too."""
+    path = DOCKER.parent / "scripts" / "tests" / "db-wait-settings.cases"
+    for number, line in enumerate(path.read_text(encoding="ascii").split("\n"), 1):
+        if not line or line.startswith("#"):
+            continue
+        setting, field, used, warns = line.split("|")
+        raw = field.replace("{nines}", "9" * 400).replace("{zeros}", "0" * 5000)
+        value = raw.encode("ascii").decode("unicode_escape").encode("latin-1")
+        yield pytest.param(setting, value.decode("utf-8", "surrogateescape"), int(used),
+                           warns == "yes", id=f"line{number}-{setting}")
+
+
+@pytest.mark.parametrize("setting,value,used,warns", _setting_cases())
+def test_a_wait_setting_is_read_as_the_scripts_read_it(api, monkeypatch, caplog,
+                                                       setting, value, used, warns):
+    from api import db_gate
+    name, default, low, high = {
+        "timeout": ("DB_WAIT_TIMEOUT", db_gate.DEFAULT_WAIT_TIMEOUT, 0, db_gate.MAX_WAIT_TIMEOUT),
+        "interval": ("DB_STABLE_INTERVAL", db_gate.DEFAULT_STABLE_INTERVAL, 1,
+                     db_gate.MAX_STABLE_INTERVAL),
+    }[setting]
+    monkeypatch.setenv(name, value)
+    with caplog.at_level(logging.WARNING, logger=db_gate.logger.name):
+        assert db_gate._seconds(name, default, low, high) == used
+    said = [r.getMessage() for r in caplog.records if r.name == db_gate.logger.name]
+    assert said == ([f"{name} is not a whole number from {low} to {high}; using {default}"]
+                    if warns else [])
+
+
 def _fake_sleep(monkeypatch):
     from api import db_gate
     slept = []

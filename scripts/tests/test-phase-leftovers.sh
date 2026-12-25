@@ -352,6 +352,7 @@ case "$1" in
       *" config "*) printf 'services:\n  %s:\n    image: stub/%s:new\n' "$last" "$last" ;;
     esac ;;
   volume) [[ -n "${STUB_HAVE:-}" ]] || exit 1 ;;
+  exec) [[ -z "${STUB_PG_DOWN:-}" ]] || exit 1 ;;
   image) echo sha:new ;;
   inspect)
     case "$*" in
@@ -467,6 +468,16 @@ db deploy-phase09.sh STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4
 check "phase09, first init, unhealthy postgres: fails"      rc_is 1
 check "...langfuse is not started"                          not_started storage langfuse
 check "...init.sql is mode 600 again"                       init_mode
+
+for v in 3601 99999999999999999999; do
+    db deploy-phase09.sh PHASE09_PG_TIMEOUT=$v STUB_PG_DOWN=1
+    check "phase09, PHASE09_PG_TIMEOUT=$v: cut to 3600"    says 'PHASE09_PG_TIMEOUT is over 3600; using 3600.'
+    check "...for the first-init wait too"                  says 'PostgreSQL not ready after 3600s'
+    check "...with no word about DB_WAIT_TIMEOUT"           lacks 'DB_WAIT_TIMEOUT is not'
+done
+db deploy-phase09.sh PHASE09_PG_TIMEOUT=soon
+check "phase09, PHASE09_PG_TIMEOUT that is no number: 180"  says 'PHASE09_PG_TIMEOUT is not a whole number from 0 to 3600; using 180.'
+check "...and the phase goes on"                            rc_is 0
 
 db deploy-phase13.sh
 check "phase13, fresh install: exits 0"                     rc_is 0
@@ -633,6 +644,40 @@ waits 5 '' 'starting true false t1'
 check "...nor an odd limit with 2 second pauses"            slept '2 2 1'
 waits 12 '' 'none true false t1' 'none true false t2' 'none true false t3' 'none true false t3'
 check "the short last pause does not pass a new start"      rc_is 1
+
+same_as() { [[ "$OUT" == "$1" ]]; }
+# the values the API is checked against too (test_db_gate.py), whatever the locale
+# cases <locale>: db_wait_seconds on every line; prints the lines that differ
+cases() {
+    LC_ALL=$1 bash -c 'set -euo pipefail; source "$0"
+        nines=$(printf "9%.0s" {1..400}) zeros=$(printf "0%.0s" {1..5000}) number=0 ran=0
+        while IFS= read -r line; do
+            number=$((number + 1))
+            [[ -n "$line" && "$line" != "#"* ]] || continue
+            IFS="|" read -r setting field used warns <<< "$line"
+            field=${field//"{nines}"/$nines}
+            printf -v raw "%b" "${field//"{zeros}"/$zeros}"
+            case $setting in
+                timeout)  args="DB_WAIT_TIMEOUT 180 0 3600"; want="DB_WAIT_TIMEOUT is not a whole number from 0 to 3600; using 180." ;;
+                interval) args="DB_STABLE_INTERVAL 5 1 300"; want="DB_STABLE_INTERVAL is not a whole number from 1 to 300; using 5." ;;
+            esac
+            [[ "$warns" == yes ]] || want=""
+            export "${args%% *}=$raw"
+            got=$(db_wait_seconds $args 2>"$2") || got="exit $?"
+            [[ "$got" == "$used" && "$(<"$2")" == "$want" ]] || echo "line $number: $got $(<"$2")"
+            ran=$((ran + 1))
+        done < "$1"
+        [ "$ran" -gt 40 ] || echo "only $ran cases ran"' \
+        "$ROOT/scripts/lib/databases.sh" "$ROOT/scripts/tests/db-wait-settings.cases" "$WORK/case.err" 2>&1
+}
+for loc in C C.UTF-8 en_US.UTF-8; do
+    if [[ "$loc" == en_US.UTF-8 ]] && ! grep -qix 'en_US\.utf-\?8' <<< "$(locale -a)"; then
+        echo "  skip wait settings in $loc: the locale is not installed"
+        continue
+    fi
+    OUT=$(cases "$loc")
+    check "wait settings read as the API reads them ($loc)"  same_as ''
+done
 
 # several are waited for together: one timeout for the group, not one each
 mkdir -p "$WORK/groupbin"

@@ -49,14 +49,17 @@ container_of() { # <compose file> <service>
     esac
 }
 
-# db_wait_seconds <variable> <default> <min> <max>: the variable if it is a whole
-# number in that range; else the default, with a warning when it is set. The warning
-# names only the variable: the value may be anything, a mispasted secret included.
+# db_wait_seconds <variable> <default> <min> <max>: the variable if it is one to four
+# ASCII digits (with ASCII blanks around them or not) in that range; else the default,
+# with a warning unless it is unset or blank. The warning names only the variable: the
+# value may be anything, a mispasted secret included. _seconds in
+# loadout-manager/api/db_gate.py has the same rule, and both are checked against
+# scripts/tests/db-wait-settings.cases.
 db_wait_seconds() {
-    local raw="${!1:-}"
-    # at most four digits after any zeros, so that the arithmetic cannot overflow
-    if [[ "$raw" =~ ^[[:space:]]*0*([0-9]{1,4})[[:space:]]*$ ]]; then
-        local value=$((10#${BASH_REMATCH[1]}))
+    local LC_ALL=C   # elsewhere [0-9] and [[:space:]] match more than ASCII
+    local raw="${!1:-}" value
+    if [[ "$raw" =~ ^[[:space:]]*([0-9]{1,4})[[:space:]]*$ ]]; then
+        value=$((10#${BASH_REMATCH[1]}))
         if [ "$value" -ge "$3" ] && [ "$value" -le "$4" ]; then
             echo "$value"
             return 0
