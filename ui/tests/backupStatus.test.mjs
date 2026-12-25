@@ -93,3 +93,21 @@ test('backup health: overdue with no successful run at all', () => {
   const p = backupProblems(health({ overdue: true, last_success_age_seconds: null }));
   assert.equal(p[0].text, 'No backup run has succeeded.');
 });
+
+test('backup health: minutes under an hour, never "0 hours ago"', () => {
+  const text = (age) => backupProblems(health({ failed: true, last_run_age_seconds: age }))[0].text;
+  assert.match(text(0), /, less than a minute ago,/);
+  assert.match(text(60), /, 1 minute ago,/);
+  assert.match(text(HOUR - 1), /, 59 minutes ago,/);
+  assert.match(text(HOUR), /, 1 hour ago,/);
+});
+
+test('backup health: an age just over the limit does not read as the limit', () => {
+  const [p] = backupProblems(health({ overdue: true, last_success_age_seconds: 26 * HOUR + 1 }));
+  assert.equal(p.text, 'The last successful run was 27 hours ago; the limit is 26 hours.');
+});
+
+test('an unreadable run is its own state, never a success', () => {
+  assert.equal(backupState({ status: 'unreadable' }).kind, 'unreadable');
+  assert.equal(backupResultNotice({ status: 'unreadable' }).tone, 'warn');
+});

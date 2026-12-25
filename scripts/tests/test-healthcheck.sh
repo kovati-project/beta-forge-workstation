@@ -324,7 +324,14 @@ backup_hc STUB_METRICS="$(metrics 1 1 93600 93600)"
 check "26 h since success: not overdue, exit 0" test "$rc" -eq 0
 backup_hc STUB_METRICS="$(metrics 1 1 93601 93601)"
 check "over 26 h since success: exit non-zero" failed
-check "overdue: says so" said "Backup overdue: last successful run 26 h ago"
+check "overdue: rounds up past the limit" said "Backup overdue: last successful run 27 h ago (limit 26 h)"
+check "overdue: the result line agrees" said "Last backup succeeded (27 h ago)"
+
+backup_hc STUB_METRICS="$(metrics 1 1 1500 1500)"
+check "under an hour: minutes" said "Last backup succeeded (25 min ago)"
+backup_hc STUB_METRICS="$(metrics 1 0 59 3599)"
+check "under a minute: says so" said "Last backup failed (under 1 min ago)"
+check "under an hour: minutes for the last success" said "last successful run 59 min ago"
 
 backup_hc STUB_METRICS="$(metrics 1 0 3600)"
 check "never succeeded: exit non-zero" failed

@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- Follow-up to #578 (#583): `BackupNoData` also fires when loadout-manager is scraped but has no backup metrics. One backup run that cannot be read no longer hides the others: it is counted (`health.unreadable_runs`), listed as `unreadable`, and no longer makes the Backups page fail. "Last backup" and the history are ordered by when the runs ran, not by their names. Ages under an hour are given in minutes, and an overdue age no longer reads the same as the limit. The Backups help text describes what the page does.
+
 ### Security
 
 - Follow-up to #582: rewording a resolved `last_error` can no longer overwrite the error of a switch or stop that ended meanwhile. Only `last_error` is reworded: past schedule entries (`GET /schedule`) keep the original "did not finish" wording as the record of that run. The banner says Stop All and `idle` can fail if `docker/.env` was cut off, however it was cut. The test that lists launch sites sees more `getattr` forms, module aliases, star imports, image builds and some raw docker API posts.
