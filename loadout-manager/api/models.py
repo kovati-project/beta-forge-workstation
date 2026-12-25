@@ -582,6 +582,9 @@ def _finish(status: str, error: Optional[str] = None) -> None:
     with _download_lock:
         _download_state["status"] = status
         _download_state["current_file"] = None
+        if status == "done":
+            # Also when every file was empty (bytes_total 0, no percent so far).
+            _download_state["percent"] = 100.0
         if error is not None:
             _download_state["error"] = error
 

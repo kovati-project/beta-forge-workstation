@@ -204,6 +204,40 @@ def test_checking_a_finished_file_can_be_cancelled(tmp_path):
         hf_download.fetch_file(http, "o/m", _remote()[1], tmp_path, Now(), lambda n: None)
 
 
+EMPTY_BLOB_ID = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"   # git hash-object /dev/null
+
+
+@pytest.mark.parametrize("rf", [
+    {"blob_id": EMPTY_BLOB_ID},                          # non-LFS
+    {"sha256": hashlib.sha256(b"").hexdigest()},         # LFS
+], ids=["blob", "lfs"])
+def test_empty_file_is_created_verified_and_then_skipped(tmp_path, rf):
+    """A zero-byte repo file used to fail the whole download: nothing created
+    the partial file, so the check after it raised FileNotFoundError."""
+    rf = hf_download.RemoteFile("pkg/__init__.py", 0, rf.get("sha256"), rf.get("blob_id"))
+    server, seen = Server({"pkg/__init__.py": b""}), []
+    with _http(server) as http:
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), seen.append)
+    target = tmp_path / "pkg" / "__init__.py"
+    assert target.is_file() and target.read_bytes() == b""
+    assert not (tmp_path / "pkg" / "__init__.py.incomplete").exists()
+    assert all("range" not in r.headers for r in server.requests)
+    assert seen[-1] == 0
+
+    server.requests.clear()
+    with _http(server) as http:
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), seen.append)
+    assert server.requests == []                 # second run: skipped
+
+
+def test_empty_file_with_a_wrong_blob_id_is_refused(tmp_path):
+    rf = hf_download.RemoteFile("__init__.py", 0, None, "0" * 40)
+    with _http(Server({"__init__.py": b""})) as http, \
+            pytest.raises(hf_download.DownloadError, match="checksum"):
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), lambda n: None)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_token_goes_to_the_hub_but_not_to_a_redirect_target(tmp_path):
     seen = {}
 
@@ -340,6 +374,16 @@ def test_status_reports_bytes_and_files_while_running_and_when_done(dl):
     assert (model / "model.safetensors").read_bytes() == WEIGHTS
     assert not (model / dl.models.DOWNLOADING_MARKER).exists()
     assert "downloaded Qwen/Qwen3-8B as qwen3" in dl.activity.activity_log[0]["detail"]
+
+
+def test_repo_of_only_empty_files_finishes_at_100_percent(dl, monkeypatch):
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: [
+        hf_download.RemoteFile("__init__.py", 0, None, EMPTY_BLOB_ID)])
+    _start(dl)()
+    s = _status(dl)
+    assert s["status"] == "done", s
+    assert s["bytes_total"] == 0 and s["percent"] == 100.0 and s["files_done"] == 1
+    assert (dl.vllm / "qwen3" / "__init__.py").read_bytes() == b""
 
 
 def test_cancel_stops_the_download_and_removes_the_directory_it_created(dl):

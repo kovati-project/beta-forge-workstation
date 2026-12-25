@@ -204,6 +204,9 @@ def _download(http: httpx.Client, repo_id: str, rf: RemoteFile, part: Path,
     offset = part.stat().st_size if part.is_file() else 0
     on_progress(offset)
     if rf.size is not None and offset >= rf.size:
+        # Nothing left to fetch. An empty repo file (an empty __init__.py)
+        # still needs its partial file, for _verify and the rename.
+        part.touch()
         return offset > 0
     headers = {"Range": f"bytes={offset}-"} if offset else {}
     with http.stream("GET", file_url(repo_id, rf.path), headers=headers) as r:
