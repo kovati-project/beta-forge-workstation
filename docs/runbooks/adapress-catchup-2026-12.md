@@ -803,6 +803,17 @@ bash scripts/deploy-phase11.sh   # writes model and base URL into OpenHands' sav
 OpenHands' saved settings win over the environment for the model and base URL, and
 `deploy-phase11.sh` overwrites them, including a choice made on its Settings page.
 
+- If the script cannot read `GET /api/settings` after its wait, it skips the sync
+  without a message. If the `settings.json` check below shows old values, run
+  `bash scripts/deploy-phase11.sh` again.
+- With `openhands` in `DISABLED_SERVICES`, the script does not start OpenHands and
+  skips the sync entirely.
+
+`[SECRETS]` When `LLM_PROXY_API_KEY` is set, also enter that key once in OpenHands
+under **Settings > LLM > API key**. `deploy-phase11.sh` syncs only the model and base
+URL and keeps the stored key, so without this, agent tasks get `401` although the
+`curl` check below passes (it uses the container's environment).
+
 **Verify:**
 
 ```bash
@@ -829,7 +840,7 @@ cat docker/openhands.local-override.yml
 ```
 
 Check the values point at the coder model. Add
-`      - LLM_NATIVE_TOOL_CALLING=true` if it is not listed: `main` does not set it
+`      - LLM_NATIVE_TOOL_CALLING=true` if it is not listed: `5ab203c` does not set it
 ([#383](https://github.com/kovati-project/beta-forge-workstation/issues/383)).
 
 ```bash
