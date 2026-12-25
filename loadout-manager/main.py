@@ -1987,9 +1987,9 @@ async def discover_assistant_backends():
     return {"servers": await assistant_api.discover_local()}
 
 
-async def _test_assistant(name: Optional[str], body: Optional[Dict]):
-    """Try a saved config, with any fields in `body` laid over it (an edited form
-    that is not saved yet). Nothing is saved.
+async def _test_assistant(build):
+    """Try the config ``build(services)`` returns: a form as saving or creating
+    it would store it. Nothing is saved.
 
     A stored key is only ever sent to the endpoint it was saved for: the same
     rule as saving, so a changed URL, region, provider or Bedrock auth is tried
@@ -1997,8 +1997,7 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
     to the stored key would hand it to whatever host was typed."""
     services = sorted(_loadout_catalog())
     try:
-        cfg = await asyncio.to_thread(
-            assistant_api.build_candidate, body or {}, services, name)
+        cfg = await asyncio.to_thread(build, services)
     except assistant_api.UnknownConfig as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
@@ -2016,12 +2015,24 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
 @app.post("/api/assistant/test")
 async def test_assistant_backend(body: Optional[Dict] = None):
     """Test the active config, or the active config with body's fields applied."""
-    return await _test_assistant(None, body)
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services))
+
+
+@app.post("/api/assistant/configs/test")
+async def test_new_assistant_config(body: Optional[Dict] = None):
+    """Test what POST /api/assistant/configs with this body would store, before
+    the config exists. No saved key is used; `name` and `activate` are ignored."""
+    fields = {k: v for k, v in (body or {}).items() if k not in ("name", "activate")}
+    return await _test_assistant(
+        lambda services: assistant_api.new_config(fields, services))
 
 
 @app.post("/api/assistant/configs/{name}/test")
 async def test_assistant_config(name: str, body: Optional[Dict] = None):
-    return await _test_assistant(name, body)
+    """Test what PUT /api/assistant/configs/{name} with this body would store."""
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services, name))
 
 
 @app.post("/api/assistant/chat")

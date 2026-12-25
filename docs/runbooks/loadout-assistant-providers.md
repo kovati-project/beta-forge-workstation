@@ -36,14 +36,19 @@ before, so later edits are lost).
   was saved for: changing the provider, base URL, Bedrock region or Bedrock
   authentication removes it, so a key is never sent somewhere you did not enter
   it for.
-* Test saves nothing, and tries the form as it is filled in. For
-  OpenAI-compatible and Anthropic it lists the models. For Bedrock it sends one
-  short message to the configured model (there is no cheap probe on the runtime
-  endpoint), which uses a few tokens.
+* Test saves nothing. It tries what **Create** or **Save** would store: a new
+  config uses only the key typed in the form, never another config's, and a saved
+  one with the key field empty uses its own stored key, unless its endpoint was
+  changed or **Clear the stored key** is ticked. For OpenAI-compatible and
+  Anthropic it lists the models. For Bedrock it sends one short message to the
+  configured model (there is no cheap probe on the runtime endpoint), which uses a
+  few tokens.
 * API: `GET /api/assistant/config` (active, plus `configs`),
   `POST /api/assistant/configs`, `PUT|DELETE /api/assistant/configs/{name}`,
-  `POST /api/assistant/configs/{name}/activate` and `/test`. Writes are admin
-  when `LOADOUT_REQUIRE_AUTH=true`. `PUT /api/assistant/config` and
+  `POST /api/assistant/configs/{name}/activate` and `/test`, and
+  `POST /api/assistant/configs/test` (try a config before creating it; the body
+  of `POST /api/assistant/configs`, `name` and `activate` ignored). Writes are
+  admin when `LOADOUT_REQUIRE_AUTH=true`. `PUT /api/assistant/config` and
   `POST /api/assistant/test` act on the active config as before.
 
 ## Anthropic
@@ -83,12 +88,13 @@ applies), and it is not sent the hosted-provider data notice or error stripping.
   Then recreate the container with `bash scripts/deploy-ui.sh --docker-only`. The
   deploy scripts use only this compose file, so put the change in the file in the
   repository, not in an override file. That is a local change in the checkout:
-  `git pull` refuses to overwrite it when the file changes upstream. An instance role is the third source in
-  the standard chain. The chain can ask the EC2 instance-metadata service; on a
-  host that has none, `AWS_EC2_METADATA_DISABLED=true` turns that off (also under
-  `environment:`). Requests are signed with SigV4 by `boto3`, which is imported
-  only when this mode is used. The credentials need `bedrock:InvokeModel` on the
-  model.
+  `git pull` refuses to overwrite it when the file changes upstream, and
+  `docs/runbooks/adapress-next-deploy.md` stops on modified tracked files.
+  An instance role is another source in the standard chain. The chain can ask the
+  EC2 instance-metadata service; on a host that has none,
+  `AWS_EC2_METADATA_DISABLED=true` turns that off (also under `environment:`).
+  Requests are signed with SigV4 by `boto3`, which is imported only when this mode
+  is used. The credentials need `bedrock:InvokeModel` on the model.
 
 No CI test calls AWS in either mode: the unit tests use mocked HTTP.
 

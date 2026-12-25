@@ -26,6 +26,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .envfile import read_env
+from .log_limit import warn_env_unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,8 @@ def _auth_token(name: str) -> Tuple[str, str]:
     own = MCP_SERVERS[name]["token_env"]
     try:
         env = read_env(ENV_FILE)
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         env = {}
     for source in (env, os.environ):
         for var in (own, SHARED_TOKEN_ENV):

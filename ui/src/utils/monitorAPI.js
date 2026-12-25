@@ -1,13 +1,15 @@
 // Monitor API utilities
 import { errorDetail, unavailableFrom } from './apiErrors.js';
 
-export async function getGPUMetrics() {
+// `signal` in the polled helpers below is the poll's (utils/poll.js). An AbortError
+// is the poller going away, not a failure to log; a timeout is one.
+export async function getGPUMetrics({ signal } = {}) {
   try {
-    const response = await fetch('/api/metrics/gpu');
+    const response = await fetch('/api/metrics/gpu', { signal });
     if (response.ok) return await response.json();
     return {};
   } catch (error) {
-    console.error('Failed to fetch GPU metrics:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch GPU metrics:', error);
     return {};
   }
 }
@@ -26,16 +28,17 @@ export async function getSystemMetrics() {
 // {available: true, containers: [...]}, or {available: false, reason} when the
 // request failed or the API could not query Prometheus (503, #289). A container's cpu_percent,
 // restarts and oom_killed are null when their source did not answer.
-export async function getContainerMetrics() {
+export async function getContainerMetrics({ signal } = {}) {
   try {
-    const response = await fetch('/api/metrics/containers');
+    const response = await fetch('/api/metrics/containers', { signal });
     if (response.ok) return await response.json();
     const down = await unavailableFrom(response);
     if (down) return down;
     return { available: false, reason: `Container metrics request failed (HTTP ${response.status})` };
   } catch (error) {
-    console.error('Failed to fetch container metrics:', error);
-    return { available: false, reason: 'Could not reach /api/metrics/containers' };
+    if (error?.name !== 'AbortError') console.error('Failed to fetch container metrics:', error);
+    const reason = error?.name === 'TimeoutError' ? error.message : 'Could not reach /api/metrics/containers';
+    return { available: false, reason };
   }
 }
 

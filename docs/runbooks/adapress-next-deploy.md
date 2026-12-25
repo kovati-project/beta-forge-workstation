@@ -154,6 +154,51 @@ Undo: `git reset --keep "$(cat "$NBK/git-head")"`.
 
 ### 3. Backup and preview `[DATA]` `[SECRETS]`
 
+**Label Studio stays off** ([#24](https://github.com/kovati-project/beta-forge-workstation/issues/24)):
+Kasem decided not to run it on this host. Do this first, because the backup below and
+`update.sh` in step 4 read it. Look at what `docker/.env` has now:
+
+```bash
+grep -nE '^[[:space:]]*(export[[:space:]]+)?DISABLED_SERVICES[[:space:]]*=' docker/.env
+```
+
+- **No line:** add this exact line:
+
+  ```bash
+  [ -z "$(tail -c1 docker/.env)" ] || echo >> docker/.env
+  echo 'DISABLED_SERVICES=label-studio' >> docker/.env
+  ```
+
+- **A line with values already**, for example `DISABLED_SERVICES=openhands`: do not add a
+  second line, because only the last one counts. Add `label-studio` to the last line with
+  a comma: `DISABLED_SERVICES=openhands,label-studio`. Inside quotes, it goes inside them
+  (`DISABLED_SERVICES="openhands label-studio"`); a `# comment` after the value stays where
+  it is. Edit the file in place with an editor such as `nano docker/.env`, and do not use
+  `sed -i`, because it replaces the file and the Loadout Manager would go on reading the
+  old one (#582).
+
+Check: this prints `off`, and no line starting with `unknown:`:
+
+```bash
+bash -c 'source scripts/lib/optional-services.sh
+  service_disabled label-studio && echo off
+  u=$(unknown_disabled_services); [ -z "$u" ] || echo "unknown: $u"'
+```
+
+From then on `start-all.sh`, `update.sh`, `deploy-phase07.sh` and loadout switches do not
+start Label Studio. The health check and `validate-phase07.sh` show it as disabled, and the
+UI shows it as opted out. The backup still archives its two old volumes, which stay until
+Kasem decides about them (#45), but nothing about them can fail the run. The Caddy route
+stays: `https://ai.local/label-studio/` still asks for the Authentik login, then answers
+`502`, because there is no container behind it. No alert watches that route.
+
+Opting out stops nothing. If `docker ps -a --filter name=label-studio` shows a `label-studio`
+container that is running, `update.sh` still updates it: stop it with
+`docker stop label-studio` (its data stays in the volume). To turn Label Studio back on
+later, remove `label-studio` from the line (delete the line if it was the only name), then
+follow the corrected steps in #24 (`LABEL_STUDIO_PASSWORD`, the old volumes, then
+`docker compose -f docker/compose.training.yml up -d --no-deps label-studio`).
+
 The new `backup.sh` handles Label Studio's stale volumes and covers the volumes the old
 one missed. It stops nothing.
 
