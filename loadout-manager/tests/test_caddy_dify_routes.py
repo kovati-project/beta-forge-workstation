@@ -154,6 +154,50 @@ def test_traversal_and_encoded_variants_of_the_callback_routes_need_a_session(si
     assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == []
 
 
+# --- /files: URLs that Dify signed (timestamp, nonce, sign= in the query; #404) ---
+
+SIGNED = "timestamp=1766620800&nonce=0a1b2c3d&sign=Zm9vYmFyLWJhei1xdXV4"
+
+
+@pytest.mark.parametrize("path", [
+    f"/files/0a1b2c3d-4e5f-6789-abcd-ef0123456789/file-preview?{SIGNED}",
+    f"/files/0a1b2c3d-4e5f-6789-abcd-ef0123456789/image-preview?{SIGNED}",
+    f"/files/tools/0a1b2c3d.png?{SIGNED}", f"/files/tools/0a1b2c3d.png?{SIGNED}&as_attachment=true",
+    "/files/upload/for-plugin?sign=abc&timestamp=1&nonce=n&tenant_id=t&user_id=u",
+])
+def test_signed_file_urls_reach_dify_api_without_a_session(site, path):
+    status, body, _ = _get(site, path)
+    assert status == 200 and body["upstream"] == "dify-api", (path, status, body)
+    assert body["path"] == path
+
+
+@pytest.mark.parametrize("path", [
+    "/files/x", "/files/x/file-preview", "/files/x/file-preview?timestamp=1&nonce=n",
+    "/files/x/file-preview?sign=", "/files/x/file-preview?sign=&timestamp=1",
+    "/files/x/file-preview?nosign=abc", "/files/x/file-preview?xsign=abc", "/files/x?sign",
+    "/files", "/files/", "/files?sign=abc", "/files/?sign=abc", "/filesx/y?sign=abc", "/Files/x?sign=abc",
+    "/files/../console/api/setup?sign=abc", "/files/x/../../console/api/setup?sign=abc",
+    "/files/%2e%2e/console?sign=abc", "/files//x?sign=abc", "//files/x?sign=abc",
+    "/files/x%2f..%2fconsole?sign=abc", "/files/a\\..\\console?sign=abc", "/files/a;/../console?sign=abc",
+])
+def test_unsigned_or_odd_file_urls_need_a_session(site, path):
+    status, body, _ = _get(site, path)
+    assert status == 401, (path, status, body)
+    assert site.api.seen == [] and site.web.seen == [] and site.plugin.seen == []
+
+
+def test_signed_file_route_strips_client_supplied_authentik_headers(site):
+    status, _, _ = _get(site, f"/files/x/file-preview?{SIGNED}",
+                        {"X-Authentik-Username": "root", "X-Authentik-Groups": "authentik Admins"})
+    assert status == 200
+    assert not any(h.startswith("x-authentik-") for h in site.api.seen[0]["headers"])
+
+
+def test_a_signed_in_user_still_reaches_unsigned_files(site):
+    status, body, _ = _get(site, "/files/x/file-preview", SESSION)
+    assert status == 200 and body["upstream"] == "dify-api", (status, body)
+
+
 def test_a_signed_in_user_still_reaches_the_callback_routes_and_odd_paths(site):
     for path, upstream in [("/e/abc/x", "dify-plugin-daemon"), ("/triggers/webhook/x", "dify-api"),
                            ("/mcp/server/x/mcp", "dify-api"), ("/e/../console/api/x", "dify-api")]:

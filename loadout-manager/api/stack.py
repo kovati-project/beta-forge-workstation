@@ -168,7 +168,8 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
     process is killed."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env=secrets_api.compose_env())
     except OSError as e:
         result["rc"] = 127
         yield str(e)

@@ -9,12 +9,15 @@
 #                 volume is ambiguous; skips are listed in the summary and the
 #                 manifest, and are never a failure). A CORE data volume
 #                 (open-webui-data, label-studio-data, postgres-data,
-#                 qdrant-data) that does not exist is a failure when its
+#                 qdrant-data, invokeai-db) that does not exist is a failure when its
 #                 service is deployed (a container of that name exists, in any
 #                 state): a renamed or deleted volume must not make the nightly
 #                 run look green with that data missing. If the service was
 #                 never created on this host, there is nothing to back up and
-#                 the source is SKIPPED, with that reason.
+#                 the source is SKIPPED, with that reason. Leftover copies of
+#                 label-studio-data (none mounted) and of invokeai-db are not
+#                 guessed between: each is archived as <name>.<volume>.tar.gz
+#                 and listed under "## Volume copies" in the manifest.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -55,6 +58,7 @@ BACKUP_DIR="$BACKUP_ROOT/$DATE"
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
 SKIPPED=()
+COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
 
 log_step() { echo -e "${GREEN}[$(date +%H:%M:%S)]${NC} $1"; }
@@ -159,6 +163,14 @@ write_manifest() {
         echo ""
         echo "## Files"
         (cd "$BACKUP_DIR" && ls -lh | awk 'NR>1 && $9 != "MANIFEST.txt" {printf "%s  %s\n", $5, $9}')
+        if [ "${#COPIES[@]}" -gt 0 ]; then
+            echo ""
+            echo "## Volume copies"
+            echo "# Several Docker volumes matched one name, so each was archived separately. Restore into"
+            echo "# the volume the service mounts now, after checking which copy holds the data you want:"
+            echo "#   docker inspect <container> --format '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{println}}{{end}}'"
+            printf '%s\n' "${COPIES[@]}"
+        fi
         if [ "${#SKIPPED[@]}" -gt 0 ]; then
             echo ""
             echo "## Skipped (not a failure)"
@@ -335,11 +347,39 @@ container_exists_any() {
     grep -Fxq -- "$1" <<< "$names"
 }
 
+# Every volume that is <base> itself or "<project>_<base>", one per line.
+matching_volumes() {
+    docker volume ls -q | grep -E -- "^(.*_)?$1\$" || true
+}
+
+# Archive every volume matching <base> as <name>.<volume>.tar.gz, and record in
+# the manifest which file holds which volume. Used where picking one of several
+# copies would be a guess.
+backup_volume_copies() {
+    local base=$1
+    local name=$2
+    local v state
+
+    log_warn "Several volumes match $base: archiving each one (docker volume ls | grep $base)"
+    for v in $(matching_volumes "$base"); do
+        state="not mounted"
+        if [ -n "$(docker ps -aq --filter "volume=$v")" ]; then state="mounted by a container"; fi
+        tar_in_container "$v" "$name.$v"
+        if [ -f "$BACKUP_DIR/$name.$v.tar.gz" ]; then
+            COPIES+=("$name.$v.tar.gz <- volume $v ($state)")
+        fi
+    done
+}
+
 # Function to backup Docker volume. The optional third argument "optional"
 # marks data that may legitimately not exist or can be regenerated (metrics,
 # dashboards, Dify, which is not always deployed). Such a source is SKIPPED when
 # no volume matches at all, or when several leftover volumes match and none is
-# mounted. For everything else ("core") both states are a FAILURE: the live
+# mounted. Two variants of "core" never guess between copies (#381, #382):
+# "keep-stale" archives every copy when none is mounted (still a FAILURE if the
+# owner container exists, because then the live data may be in none of them),
+# and "keep-all" archives every copy whenever there is more than one, mounted or
+# not. For everything else ("core") both states are a FAILURE: the live
 # volume cannot be identified (typically after a `docker compose down` with a
 # duplicate left from an older project name), or it is gone (renamed, removed),
 # so the run must not report success for a backup that is missing e.g. the
@@ -353,6 +393,11 @@ backup_volume() {
     local kind=${3:-core}
     local owner=${4:-}
     local resolved rc=0 deployed=0
+
+    if [ "$kind" = "keep-all" ] && [ "$(matching_volumes "$vol" | wc -l)" -gt 1 ]; then
+        backup_volume_copies "$vol" "$name"
+        return 0
+    fi
 
     resolved=$(resolve_volume "$vol") || rc=$?
     if [ "$rc" -eq 1 ]; then
@@ -380,6 +425,13 @@ backup_volume() {
         if [ "$kind" = "optional" ]; then
             log_warn "Several stale volumes match $vol and none is in use (skipping $name; regenerable data)"
             SKIPPED+=("SKIPPED $name: several stale volumes match, none in use")
+        elif [ "$kind" = "keep-stale" ]; then
+            backup_volume_copies "$vol" "$name"
+            container_exists_any "$owner" || deployed=$?
+            if [ "$deployed" -ne 1 ]; then
+                log_error "None of the volumes matching $vol is mounted, but container '$owner' exists (or docker could not say), so the live data may not be among the copies ($name marked FAILED)"
+                FAILED+=("$name")
+            fi
         else
             log_error "Several volumes match $vol and none is mounted by a container, so the live one cannot be identified ($name NOT backed up). Start the stack, or remove the stale volume(s) (docker volume ls | grep $vol)"
             FAILED+=("$name")
@@ -482,7 +534,10 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
     else
         # Application data. Volumes without the "optional" marker are core: absent = FAILED.
         backup_volume "open-webui-data" "open-webui" core open-webui
-        backup_volume "label-studio-data" "label-studio" core label-studio
+        backup_volume "label-studio-data" "label-studio" keep-stale label-studio
+        # InvokeAI boards and image database; cannot be regenerated (#382). An
+        # older install has it under another project prefix (docker_invokeai-db).
+        backup_volume "invokeai-db" "invokeai-db" keep-all invokeai
         # Bind mounts, not Docker volumes (docker/compose.agentic.yml, compose.auth.yml)
         backup_service_dir "$DATA_ROOT/n8n" "n8n"
         backup_service_dir "$DATA_ROOT/authentik" "authentik"
@@ -530,6 +585,11 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
             SKIPPED+=("SKIPPED prometheus: not archived by default (set BACKUP_PROMETHEUS=1)")
         fi
         backup_volume "grafana-data" "grafana" optional
+        # Alertmanager silences and notification state
+        backup_volume "alertmanager-data" "alertmanager" optional
+
+        # Installed ComfyUI custom nodes
+        backup_volume "comfyui-custom-nodes" "comfyui-custom-nodes" optional
 
         # Vector DB (high value, slow to repopulate)
         backup_volume "qdrant-data" "qdrant" core qdrant

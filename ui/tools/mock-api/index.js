@@ -118,6 +118,7 @@ const ROUTES = [
   ['POST', '/api/models/vllm/download', () => ({ status: 'started' })],
   ['GET', '/api/models/vllm/download/status', () => ({}), () => ({})],
   ['POST', '/api/models/vllm/download/cancel', () => reply(409, { detail: 'No download is in progress' })],
+  ['DELETE', '/api/models/vllm/incomplete/:name', (r) => ({ status: 'deleted', name: r.params.name })],
   ['POST', '/api/models/local/register', (r) => ({ name: r.body?.name, status: 'registered' })],
   ['POST', '/api/models/load-lora', () => reply(501, { detail: 'Loading a LoRA is not implemented' })],
   ['GET', '/api/storage/summary', () => d.storageSummary(),

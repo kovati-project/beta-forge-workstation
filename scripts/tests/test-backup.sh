@@ -396,7 +396,7 @@ new_env
 stamp
 STUB_PS_FAIL=1 STUB_CONTAINERS="" STUB_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_postgres-data" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
-check "manifest FAILED lists qdrant" [ "$(manifest_failed)" = "qdrant" ]
+check "manifest FAILED lists qdrant and invokeai-db" [ "$(manifest_failed)" = $'invokeai-db\nqdrant' ]
 check "the error says docker could not say" grep -q "docker could not say whether 'qdrant' is deployed" <<<"$OUT"
 
 echo "backup.sh: optional volumes absent, core present -> exit 0"
@@ -542,6 +542,91 @@ STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-webui_op
 STUB_VOLUMES_IN_USE="docker_label-studio-data ai-training_label-studio-data" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists label-studio" [ "$(manifest_failed)" = "label-studio" ]
+
+echo "backup.sh: several stale label-studio volumes, service never deployed -> every copy archived, run succeeds (#381)"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_CONTAINERS="open-webui postgres qdrant" \
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data" \
+STUB_VOLUMES_IN_USE="ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data" \
+STUB_DOCKER_LOG="$WORK/docker-run$N.log" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+for v in docker_label-studio-data ai-training_label-studio-data; do
+    check "archives $v" [ -f "$RUN/label-studio.$v.tar.gz" ]
+    check "its archive is made from $v" grep -q -- "-v $v:/source:ro .* label-studio\.$v\.tar\.gz" "$WORK/docker-run$N.log"
+    check "manifest records which volume $v's archive holds" \
+        grep -qx "label-studio.$v.tar.gz <- volume $v (not mounted)" "$RUN/MANIFEST.txt"
+done
+check "does not pick one as label-studio.tar.gz" [ ! -e "$RUN/label-studio.tar.gz" ]
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: stale label-studio volumes while a label-studio container mounts none of them -> copies kept, still FAILED"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data" \
+STUB_VOLUMES_IN_USE="ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists label-studio" [ "$(manifest_failed)" = "label-studio" ]
+check "both copies are archived anyway" \
+    bash -c '[ -f "$1/label-studio.docker_label-studio-data.tar.gz" ] && [ -f "$1/label-studio.ai-training_label-studio-data.tar.gz" ]' _ "$RUN"
+check "retention is skipped" [ -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: one stale label-studio copy fails to archive -> that copy FAILED, the other kept"
+new_env
+stamp
+STUB_VOLUMES="docker_label-studio-data ai-training_label-studio-data ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data" \
+STUB_FAIL_SOURCES="docker_label-studio-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED names the copy" [ "$(manifest_failed)" = "label-studio.docker_label-studio-data" ]
+check "the other copy is archived" [ -f "$RUN/label-studio.ai-training_label-studio-data.tar.gz" ]
+check "no manifest mapping for the failed copy" \
+    bash -c '! grep -q "^label-studio.docker_label-studio-data.tar.gz <- " "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: invokeai-db, comfyui-custom-nodes and alertmanager-data are archived (#382)"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES ai-studio_invokeai-db ai-studio_comfyui-custom-nodes ai-monitoring_alertmanager-data" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+for n in invokeai-db comfyui-custom-nodes alertmanager; do
+    check "archives $n" [ -f "$RUN/$n.tar.gz" ]
+done
+
+echo "backup.sh: invokeai-db, comfyui-custom-nodes and alertmanager-data absent, InvokeAI never deployed -> SKIPPED"
+new_env
+stamp
+STUB_CONTAINERS="$CORE_CONTAINERS" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "invokeai-db is SKIPPED as not deployed" \
+    grep -q "^SKIPPED invokeai-db: volume not found and container invokeai never created" "$RUN/MANIFEST.txt"
+for n in comfyui-custom-nodes alertmanager; do
+    check "manifest SKIPPED line for $n" grep -qx "SKIPPED $n: volume not found" "$RUN/MANIFEST.txt"
+done
+
+echo "backup.sh: InvokeAI is deployed but its database volume is gone -> FAILED"
+new_env
+stamp
+STUB_CONTAINERS="$CORE_CONTAINERS invokeai" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists invokeai-db" [ "$(manifest_failed)" = "invokeai-db" ]
+
+echo "backup.sh: several invokeai-db copies are all archived, mounted or not"
+for in_use in "" "ai-studio_invokeai-db"; do
+    new_env
+    stamp
+    STUB_CONTAINERS="invokeai" \
+    STUB_VOLUMES="$ALL_VOLUMES docker_invokeai-db ai-studio_invokeai-db invokeai-db" \
+    STUB_VOLUMES_IN_USE="$ALL_VOLUMES $in_use" run_backup volumes
+    check "exits 0 (mounted: ${in_use:-none})" [ "$RC" -eq 0 ]
+    for v in docker_invokeai-db ai-studio_invokeai-db invokeai-db; do
+        check "archives $v (mounted: ${in_use:-none})" [ -f "$RUN/invokeai-db.$v.tar.gz" ]
+    done
+done
+check "manifest says which copy is mounted" \
+    grep -qx "invokeai-db.ai-studio_invokeai-db.tar.gz <- volume ai-studio_invokeai-db (mounted by a container)" "$RUN/MANIFEST.txt"
 
 echo "backup.sh: new sources are backed up when present, SKIPPED when absent"
 new_env
