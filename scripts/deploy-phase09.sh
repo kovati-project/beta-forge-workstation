@@ -113,11 +113,13 @@ done
 PG_INIT="configs/postgres/init.sql"
 PG_FIRST_INIT=0
 # How long to wait for PostgreSQL, the database wait below included (DB_WAIT_TIMEOUT),
-# so in its range: a larger number is cut to the maximum.
+# so in its range: a larger number is cut to the maximum. Leading zeros count as digits
+# here as in db_wait_seconds: a zero-padded value of more than four is not a number,
+# however large or small.
 pg_timeout() {
     local LC_ALL=C
-    if [[ "${PHASE09_PG_TIMEOUT:-}" =~ ^[[:space:]]*0*([1-9][0-9]*)[[:space:]]*$ ]] \
-        && { [ "${#BASH_REMATCH[1]}" -gt 4 ] || [ "${BASH_REMATCH[1]}" -gt 3600 ]; }; then
+    if [[ "${PHASE09_PG_TIMEOUT:-}" =~ ^[[:space:]]*([0-9]{1,4}|[1-9][0-9]{4,})[[:space:]]*$ ]] \
+        && { [ "${#BASH_REMATCH[1]}" -gt 4 ] || [ $((10#${BASH_REMATCH[1]})) -gt 3600 ]; }; then
         echo "PHASE09_PG_TIMEOUT is over 3600; using 3600." >&2
         echo 3600
     else

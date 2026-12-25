@@ -451,11 +451,12 @@ async def test_recreate_holds_the_service_while_it_waits_for_the_database(api, m
     waiting, release = asyncio.Event(), asyncio.Event()
     held = []
 
-    async def slow(container, report=None):
-        held.append(service_locks.current("langfuse"))
-        waiting.set()
-        await release.wait()
-        return True
+    async def slow(containers, report=None):
+        if containers:
+            held.append(service_locks.current("langfuse"))
+            waiting.set()
+            await release.wait()
+        return [True] * len(containers)
     monkeypatch.setattr(db_gate, "wait_healthy", slow)
     api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
     task = asyncio.ensure_future(
