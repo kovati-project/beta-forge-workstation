@@ -1020,3 +1020,205 @@ def test_a_load_that_fails_soon_after_an_unload_is_noticed_at_once(watch):
     watch.run(30)
     assert watch.metric() == DEGRADED
     assert watch.probe.clock["t"] - 1000 < watch.probe.voice.PROBE_TTL_SECONDS
+
+
+# -- restart edge cases (#481) -------------------------------------------------
+
+def test_a_request_during_the_last_memory_query_stops_the_restart(watch, monkeypatch):
+    """Nothing listed: /api/ps shows a new request, so it is asked after the
+    memory query, not before it."""
+    watch.run(600)
+    watch.server.leak = int(LEAKED)
+    watch.run(90)                              # held, not yet long enough
+    real = watch.module._held_gb
+    reads = []
+
+    async def held():
+        result = await real()
+        reads.append(result)
+        if len(reads) == 2:                    # the restart's own query
+            watch.server.listed = True
+        return result
+    monkeypatch.setattr(watch.module, "_held_gb", held)
+    watch.later(30)
+    assert len(reads) == 2
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+
+
+def test_nothing_slow_comes_between_the_last_check_and_the_restart(watch, monkeypatch):
+    """A failed model stays listed, so /api/ps cannot show a client's next load:
+    the memory is read before the last check, not with a docker exec after it."""
+    real = watch.module._still_failing
+    at_check, at_restart = [], []
+
+    async def then():
+        result = await real()
+        at_check.append(len(watch.queries()))
+        return result
+    monkeypatch.setattr(watch.module, "_still_failing", then)
+    watch.container.during_restart = lambda: at_restart.append(len(watch.queries()))
+    _broken(watch)
+    watch.run(150)
+    assert watch.container.restarts == 1 and at_check == at_restart
+
+
+@pytest.fixture
+def no_events():
+    """The activity feed is per process: start with an empty one."""
+    from api import activity
+    activity.activity_log.clear()
+
+
+def _restart_lines(watch, caplog):
+    events = watch.lm.client.get("/api/activity").json()["events"]
+    return (_lines(caplog, "Restarting whisper"),
+            [e["detail"] for e in events if "whisper restarted" in e["detail"]])
+
+
+def test_a_restart_of_a_model_that_had_worked_says_so(watch, caplog, no_events):
+    """A loaded model that starts to answer errors looks like a failed load
+    once its proof has expired."""
+    _in_use(watch)
+    watch.run()
+    assert watch.metric() == HEALTHY
+    watch.server.infer = httpx.Response(500, text="CUDA out of memory")
+    watch.run(watch.probe.voice.PROBE_TTL_SECONDS)
+    assert watch.metric() == DEGRADED
+    assert "worked earlier" in watch.probe.voice.fault("load")
+    with caplog.at_level(logging.WARNING):
+        watch.run(150)
+    assert watch.container.restarts == 1
+    (line,), (event,) = _restart_lines(watch, caplog)
+    assert "worked earlier" in line and "out of memory" in line and "is lost" in line
+    assert "worked earlier" in event and "failed model load" not in event
+    (held,) = set(_lines(caplog, "GiB of GPU memory"))
+    assert "no model loaded" not in held
+
+
+def test_a_restart_after_a_failed_load_says_that(watch, caplog, no_events):
+    _fails_after_working(watch)                # worked, unloaded, then failed
+    with caplog.at_level(logging.WARNING):
+        watch.run(210)
+    assert watch.container.restarts == 1
+    (line,), (event,) = _restart_lines(watch, caplog)
+    assert "failed model load" in line and "failed model load" in event
+    assert "worked earlier" not in caplog.text
+
+
+def _vllm_is(vllm, status, health):
+    vllm.status = status
+    vllm.attrs = {"State": {"Health": {"Status": health}} if health else {}}
+
+
+def _leak_while_vllm_loads(watch, monkeypatch, status="running", health="starting"):
+    """A failed load has left memory; then another service starts."""
+    vllm = _with_vllm(watch, monkeypatch, "healthy")
+    _broken(watch)
+    watch.run(60)
+    _vllm_is(vllm, status, health)
+    return vllm
+
+
+@pytest.mark.parametrize("status,health", [("running", "starting"), ("restarting", None)])
+def test_the_restart_waits_while_another_service_starts(watch, monkeypatch, caplog,
+                                                        status, health):
+    """Memory freed now can abort a vLLM that is measuring what is free."""
+    vllm = _leak_while_vllm_loads(watch, monkeypatch, status, health)
+    with caplog.at_level(logging.WARNING):
+        watch.run(600)
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+    assert len(watch.probe.posts()) == 1       # nor is a load asked for meanwhile
+    (line,) = _not_restarted(caplog)
+    assert "another service of the loadout is starting" in line
+    _vllm_is(vllm, "running", "healthy")
+    watch.later(30)
+    assert watch.container.restarts == 1
+
+
+@pytest.mark.parametrize("states", [
+    [("running", "starting")], [("restarting", None)],
+    [("running", "starting"), ("restarting", None)],   # a crash loop
+], ids=["starting", "restarting", "crash loop"])
+def test_the_wait_for_another_service_is_limited(watch, monkeypatch, states):
+    """The leak can be why vLLM cannot start."""
+    wait = watch.module.START_WAIT_SECONDS
+    vllm = _leak_while_vllm_loads(watch, monkeypatch, *states[0])
+    for i in range(int(wait // 30)):
+        _vllm_is(vllm, *states[i % len(states)])
+        watch.later(30)
+    assert watch.container.restarts == 0
+    watch.run(150)
+    assert watch.container.restarts == 1
+
+
+@pytest.mark.parametrize("status,health", [("running", "unhealthy"), ("exited", None),
+                                           ("running", None)])
+def test_a_service_that_is_not_starting_does_not_hold_the_restart(watch, monkeypatch,
+                                                                  status, health):
+    _leak_while_vllm_loads(watch, monkeypatch, status, health)
+    watch.run(120)
+    assert watch.container.restarts == 1
+
+
+def test_a_service_that_starts_during_the_last_check_holds_the_restart(watch, monkeypatch):
+    vllm = _with_vllm(watch, monkeypatch, "healthy")
+    real = watch.module._still_failing
+
+    async def then():
+        result = await real()
+        _vllm_is(vllm, "running", "starting")
+        return result
+    monkeypatch.setattr(watch.module, "_still_failing", then)
+    _broken(watch)
+    watch.run(150)
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+    assert "a whisper restart" not in watch.lm.main._maintenance
+
+
+def test_a_later_start_of_another_service_gets_the_whole_wait(watch, monkeypatch):
+    wait = watch.module.START_WAIT_SECONDS
+    vllm = _leak_while_vllm_loads(watch, monkeypatch)
+    watch.run(wait - 60)
+    watch.server.others = ["Systran/faster-whisper-small"]   # something else holds it
+    _vllm_is(vllm, "running", "healthy")                     # while vLLM gets up
+    watch.later(30)
+    watch.server.others = []
+    _vllm_is(vllm, "running", "starting")                    # and starts again
+    watch.later(30)
+    watch.run(wait - 60)
+    assert watch.container.restarts == 0
+    watch.run(150)
+    assert watch.container.restarts == 1
+
+
+def test_a_leak_that_went_away_does_not_shorten_the_next_wait(watch, monkeypatch):
+    """The memory is released with no restart and no successful transcription;
+    much later a new leak meets a new start of the other service."""
+    wait = watch.module.START_WAIT_SECONDS
+    vllm = _leak_while_vllm_loads(watch, monkeypatch)
+    watch.run(120)                                          # the restart is held
+    assert watch.module._seen["waiting_since"] is not None
+    watch.memory["out"] = [CONTEXT_ONLY]
+    _vllm_is(vllm, "running", "healthy")
+    watch.later(30)
+    watch.run(wait)
+    watch.memory["out"] = None                              # held again
+    _vllm_is(vllm, "running", "starting")
+    watch.later(30)
+    watch.run(150)
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+    watch.run(wait)
+    assert watch.container.restarts == 1
+
+
+def test_an_unreadable_memory_query_does_not_extend_the_wait(watch, monkeypatch):
+    """It says nothing about the memory, so the wait goes on from where it was."""
+    wait = watch.module.START_WAIT_SECONDS
+    _leak_while_vllm_loads(watch, monkeypatch)
+    watch.run(wait - 60)
+    watch.memory.update(rc=1)
+    watch.later(30)
+    watch.memory.update(rc=0)
+    watch.later(30)
+    watch.run(150)
+    assert watch.container.restarts == 1
