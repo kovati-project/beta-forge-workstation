@@ -72,6 +72,7 @@ Phase 14 — Operations Runbook      (systemd auto-start + backup + healthcheck)
 
 **Ordering notes:**
 
+- Commands run over `ssh` assume passwordless sudo on the workstation, as phase 02 requires.
 - Phase 05 requires Phase 03 (`vllm-4gpu` and `vllm-embed` serving).
 - Phases 07, 08 and 09 exit unless the Loadout Manager (Phase 06) is running.
 - Phase 09 Postgres is separate from Phase 13 Authentik Postgres — both can run simultaneously.
@@ -81,7 +82,7 @@ Phase 14 — Operations Runbook      (systemd auto-start + backup + healthcheck)
 
 ## GPU Use per Loadout
 
-Loadouts are defined in [`loadout-manager/profiles.yaml`](../../loadout-manager/profiles.yaml); switch them in the UI or with `POST :8800/activate/<name>` (with an API key when `LOADOUT_REQUIRE_AUTH` is on).
+Loadouts are defined in [`loadout-manager/profiles.yaml`](../../loadout-manager/profiles.yaml); switch them in the UI or through the API on `:8800` (with an API key when `LOADOUT_REQUIRE_AUTH` is on). The manager refuses (409) a loadout that is incompatible with the active one, so stop first: `POST /stop`, wait until `GET /status` shows `"switching": false`, `"active_profile": null` and `"last_error": null`, then `POST /activate/<name>`. Loadout Manager, when it starts, can adopt a vLLM server started by `deploy-phase03.sh` as the active loadout, so this applies to it too. A stop removes every container of the inference, training and studio compose files, including Label Studio, JupyterLab and Rembg.
 
 | Loadout | GPUs | Services |
 | ------- | ---- | -------- |

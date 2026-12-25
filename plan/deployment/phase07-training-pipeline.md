@@ -80,18 +80,28 @@ Tag images using Kohya's WD14 auto-tagger:
 1. Open `https://kohya.ai.local` (after starting Kohya, see below; port 7860 is loopback only)
 2. Tools → WD14 Captioning → point at `/dataset/raw` (the container mounts `/data/datasets/images` as `/dataset`)
 3. Review and correct tags
-4. Move tagged images to `/data/datasets/images/tagged/`
+4. Move the images and their caption files into a `<repeats>_<name>` subfolder of `tagged`, for example `/data/datasets/images/tagged/10_mystyle/`. Kohya's folder mode trains only from such subfolders: images placed directly in `tagged/` are not used. The number sets the repeats (here each image is used 10 times per epoch).
+
+```bash
+ssh kasemo@10.10.10.2 "mkdir -p /data/datasets/images/tagged/10_mystyle && mv /data/datasets/images/raw/* /data/datasets/images/tagged/10_mystyle/"
+```
 
 Or annotate manually in Label Studio (`https://ai.local/label-studio/`; port 8081 alone does not serve a working UI).
 
 ### Activate the Loadout (Starts Kohya)
 
-```bash
-# GPU1+2 for Kohya; the loadout starts kohya and label-studio
-ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-image"
+Stop first: the manager refuses (409) a loadout that is incompatible with the active one, and `training-lora-image` is incompatible with `inference-4gpu`. The loadout uses GPU1 and GPU2 and starts `kohya` and `label-studio`.
 
-# Wait for switching to complete
-ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | python3 -m json.tool"
+```bash
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# 1. Stop the active loadout
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
+# 2. Repeat until "switching": false, "active_profile": null and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
+# 3. Activate
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-image"
+# 4. Repeat until "switching": false, "active_profile": "training-lora-image" and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
 
 ### Configure and Train
@@ -101,7 +111,7 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | python3 -m json.to
 | Setting | Value in the container | On the host |
 |---------|------------------------|-------------|
 | Base model | `/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors` | `/data/models/comfyui/checkpoints/...` |
-| Training images | `/dataset/tagged` | `/data/datasets/images/tagged` |
+| Training images (the parent folder, not `10_mystyle`) | `/dataset/tagged` | `/data/datasets/images/tagged` |
 | LoRA output | `/output/loras` | `/data/models/comfyui/loras` |
 | Logs | `/output/checkpoints/logs` | `/data/checkpoints/kohya/logs` |
 
@@ -112,8 +122,18 @@ The LoRA in `/data/models/comfyui/loras/` is immediately usable in ComfyUI.
 ### Return to Inference
 
 ```bash
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# 1. Stop the active loadout
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
+# 2. Repeat until "switching": false, "active_profile": null and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
+# 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-4gpu"
+# 4. Repeat until "switching": false, "active_profile": "inference-4gpu" and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
+
+Stopping also removes Label Studio and JupyterLab (`compose.training.yml`); run `deploy-phase07.sh` again to bring them back.
 
 ---
 
@@ -135,7 +155,7 @@ python3 scripts/convert_labelstudio_to_alpaca.py export.json \
 
 ### Download the Base Model
 
-The default `configs/axolotl/qlora_4gpu.yml` has `base_model: /workspace/models/qwen2.5-14b`, which is `/data/models/vllm/qwen2.5-14b` on the host. No script downloads it. The config does not name the exact repository; `Qwen/Qwen2.5-14B-Instruct` matches its model class (Qwen2):
+The default `configs/axolotl/qlora_4gpu.yml` has `base_model: /workspace/models/qwen2.5-14b`, which is `/data/models/vllm/qwen2.5-14b` on the host. No script downloads it, and the config does not name a Hugging Face repository. `Qwen/Qwen2.5-14B-Instruct` below is our suggestion (a Qwen2 model, which the config expects), not something the config names:
 
 ```bash
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && source scripts/lib/hf-hub.sh && ensure_hf_hub && \
@@ -162,11 +182,23 @@ Update:
 
 Activating `training-lora-text` starts the `axolotl` container, which trains at once with the file in `configs/axolotl/` named by `AXOLOTL_CONFIG` (default `qlora_4gpu.yml`). Set `AXOLOTL_CONFIG=my_run.yml` in `docker/.env` (or in the UI settings) first.
 
-```bash
-# All 4 GPUs for Axolotl
-ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-text"
+Stop first, then activate:
 
-# Monitor
+```bash
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# 1. Stop the active loadout
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
+# 2. Repeat until "switching": false, "active_profile": null and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
+# 3. Activate
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-text"
+# 4. Repeat until "switching": false, "active_profile": "training-lora-text" and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
+```
+
+Then monitor:
+
+```bash
 ssh kasemo@10.10.10.2 "docker logs -f axolotl"
 ssh kasemo@10.10.10.2 "nvidia-smi dmon -s u -d 2"
 ```
@@ -176,7 +208,15 @@ Checkpoints saved to `/data/checkpoints/axolotl/my-run-001/`.
 ### Return to Inference
 
 ```bash
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# 1. Stop the active loadout
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
+# 2. Repeat until "switching": false, "active_profile": null and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
+# 3. Activate
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-4gpu"
+# 4. Repeat until "switching": false, "active_profile": "inference-4gpu" and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
 ```
 
 ---

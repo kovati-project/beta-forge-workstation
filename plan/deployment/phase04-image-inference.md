@@ -36,7 +36,23 @@ Creates:
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase04.sh"
 ```
 
-Starts Rembg (CPU). ComfyUI takes GPU0, so this script does not start it: it belongs to the `image-studio` loadout (pick it in the UI, or `curl -X POST http://localhost:8800/activate/image-studio` on the workstation, once Phase 06 is deployed). While ComfyUI is running, the script also installs ComfyUI Manager inside it, so run it again after the first activation. InvokeAI is not started (it's behind the `studio` profile).
+Starts Rembg (CPU). ComfyUI takes GPU0, so this script does not start it: it belongs to the `image-studio` loadout (once Phase 06 is deployed; see below). While ComfyUI is running, the script also installs ComfyUI Manager inside it, so run it again after the first activation. InvokeAI is not started (it's behind the `studio` profile).
+
+To activate `image-studio`, stop the active loadout first: the manager refuses (409) a loadout that is incompatible with the active one, such as `inference-4gpu`. In the UI, use Stop All and then Activate, or:
+
+```bash
+# (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl)
+# 1. Stop the active loadout
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
+# 2. Repeat until "switching": false, "active_profile": null and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
+# 3. Activate
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/image-studio"
+# 4. Repeat until "switching": false, "active_profile": "image-studio" and "last_error": null
+ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, phase, active_profile, last_error}'"
+```
+
+The loadout also starts `vllm-pair-b`, which serves `/data/models/vllm/current-b`; `deploy-phase03.sh` does not create that link. To go back, run the same steps with `inference-4gpu`.
 
 Monitor ComfyUI startup:
 
@@ -127,13 +143,10 @@ Then confirm in the browser (`https://comfyui.ai.local`):
 ## Quick Reference
 
 ```bash
-# Start/stop ComfyUI
-ssh kasemo@10.10.10.2 "curl -X POST http://localhost:8800/activate/image-studio"
-ssh kasemo@10.10.10.2 "docker stop comfyui"
+# Start/stop ComfyUI: switch loadouts as in Step 2
 
-# Start InvokeAI (stop ComfyUI first — both use GPU0)
-ssh kasemo@10.10.10.2 "docker stop comfyui && \
-  docker compose -f ~/share/src/beta-workstation/docker/compose.studio.yml --profile studio up -d invokeai"
+# Start InvokeAI (it uses GPU0: stop the active loadout first, as in Step 2)
+ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.studio.yml --profile studio up -d invokeai"
 
 # Check recent outputs
 ssh kasemo@10.10.10.2 "ls -lt /data/outputs/comfyui/ | head -10"

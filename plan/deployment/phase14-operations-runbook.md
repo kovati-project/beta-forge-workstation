@@ -9,6 +9,8 @@
 
 ## Prerequisites
 
+The `ssh ... sudo` commands here assume passwordless sudo, as [phase 02](phase02-host-baseline.md) does (`deploy-phase02.sh` requires it). If your sudo asks for a password, add `-t` to `ssh`.
+
 - [ ] All previous phases deployed (03–13)
 - [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 
@@ -35,7 +37,7 @@ The service unit is rendered from `configs/systemd/ai-workstation.service.in`: t
 **ExecStop** shuts down all compose stacks:
 ```
 compose.webui.yml, compose.agentic.yml, compose.codegen.yml,
-compose.voice.yml, compose.training.yml, compose.inference.yml,
+compose.voice.yml, compose.training.yml, compose.studio.yml, compose.inference.yml,
 compose.loadout.yml, compose.caddy.yml, compose.auth.yml, compose.monitoring.yml, compose.storage.yml
 ```
 
@@ -110,7 +112,7 @@ ssh kasemo@10.10.10.2 "journalctl -u ai-workstation-healthcheck.service --since 
 
 Run a manual backup to verify it works before the timer fires:
 ```bash
-ssh kasemo@10.10.10.2 -t "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh"
 ```
 
 `sudo` is needed: `/data/backups` and some volumes are root-only.
@@ -171,10 +173,10 @@ ssh kasemo@10.10.10.2 "journalctl -u ai-workstation -b --no-pager"
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/healthcheck.sh"
 
 # Run backup now
-ssh kasemo@10.10.10.2 -t "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh"
 
 # Run backup for just configs (fast)
-ssh kasemo@10.10.10.2 -t "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh configs"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && sudo bash scripts/backup.sh configs"
 
 # Timer status
 ssh kasemo@10.10.10.2 "systemctl list-timers --all | grep ai-workstation"
