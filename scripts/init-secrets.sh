@@ -409,11 +409,17 @@ env_fill() { # KEY VALUE
 }
 
 # Add LINE as a new last line of docker/.env, ending an unterminated one first. The whole
-# new content is built from a checked read and written by env_file_write.
+# new content is built from a checked read and written by env_file_write. If that last line
+# is only the word `export`, it is dropped: compose reads nothing from it at the very end
+# of the file, but rejects the file once a line break follows.
 env_append() { # LINE
-    local LC_ALL=C content
+    local LC_ALL=C content last
     content="$(cat "$ENV_FILE" && printf x)" || { err "could not read $ENV_FILE - not written"; return 1; }
     content="${content%x}"
+    if [[ "$content" == *export ]]; then
+        last=${content##*$'\n'}
+        [[ ! "$last" =~ ^($'\xEF\xBB\xBF')?($_ENV_SPACE)*export$ ]] || content=${content:0:${#content}-${#last}}
+    fi
     [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
     env_file_write "$ENV_FILE" "$content$1"$'\n'
 }

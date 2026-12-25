@@ -930,10 +930,49 @@ tests:
               job: loadout-manager
             exp_annotations:
               summary: "No backup data to read"
-              description: "loadout-manager found no finished backup run under /data/backups, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh) or check the loadout-manager log."
+              description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
       - eval_time: 20m
         alertname: BackupOverdue
         exp_alerts: []
       - eval_time: 20m
         alertname: BackupLastRunFailed
+        exp_alerts: []
+
+  # loadout-manager is scraped but has no loadout_backup_* series (an older build,
+  # or a renamed metric).
+  - name: backup_absent_series_is_not_a_pass
+    interval: 1m
+    input_series:
+      - series: 'up{component="gpu-orchestrator", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BackupNoData
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BackupNoData
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: backup
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No backup data to read"
+              description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
+
+  # Down is ServiceDown's to report; a scraped build with the series is judged by them.
+  - name: backup_absent_series_quiet_when_down_or_present
+    interval: 1m
+    input_series:
+      - series: 'up{component="gpu-orchestrator", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x20 1+0x20'
+      - series: 'loadout_backup_data_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '_x21 1+0x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: BackupNoData
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: BackupNoData
         exp_alerts: []
