@@ -120,4 +120,43 @@ describe('a poll that fails and then works', () => {
     expect(pageText(container)).not.toMatch(/Failed to load loadouts/);
     expect(container.querySelectorAll('.profile-card').length).toBeGreaterThan(0);
   });
+
+  it.each([
+    ['an error answer', () => error(500, 'boom'), /Could not refresh the loadouts \(boom\)/],
+    ['no answer', () => { throw new TypeError('Failed to fetch'); }, /Could not refresh the loadouts \(Failed to fetch\)/],
+  ])('Loadout: with a list on screen, %s keeps it, warns, and leaves an open editor alone', async (_, fail, text) => {
+    fakePollTimers();
+    let failing = false;
+    const { container, api } = await renderPage('/loadout', {
+      overrides: { 'GET /loadouts': () => (failing ? fail() : d.loadouts()) },
+    });
+    const cards = container.querySelectorAll('.profile-card').length;
+    expect(cards).toBeGreaterThan(0);
+    expect(pageText(container)).not.toMatch(/Could not refresh/);
+    await click(api, within(container).getByRole('button', { name: '+ New loadout' }));
+    const name = document.querySelector('.modal input, [role="dialog"] input');
+    await act(async () => { fireEvent.change(name, { target: { value: 'half-typed' } }); });
+
+    failing = true;
+    await nextPoll(api, 60000);
+    expect(container.querySelectorAll('.profile-card')).toHaveLength(cards);
+    expect(container.querySelector('[role="status"].warning-banner').textContent).toMatch(text);
+    expect(name.isConnected && name.value).toBe('half-typed');
+
+    failing = false;
+    await nextPoll(api, 60000);
+    expect(pageText(container)).not.toMatch(/Could not refresh/);
+    expect(container.querySelectorAll('.profile-card')).toHaveLength(cards);
+  });
+
+  it('Loadout: an empty list that cannot be refreshed says so too', async () => {
+    fakePollTimers();
+    let failing = false;
+    const { container, api } = await renderPage('/loadout', {
+      overrides: { 'GET /loadouts': () => (failing ? error(500, 'boom') : {}) },
+    });
+    failing = true;
+    await nextPoll(api, 60000);
+    expect(pageText(container)).toMatch(/Could not refresh the loadouts \(boom\).*No loadouts found/);
+  });
 });

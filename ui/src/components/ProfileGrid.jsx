@@ -5,6 +5,7 @@ import { apiError, busyText } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
+import { LiveStatus } from './LiveStatus';
 import { deleteLoadout, getCatalog } from '../utils/loadoutAPI';
 import './ProfileGrid.css';
 
@@ -81,7 +82,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     }
   };
 
-  if (error) {
+  if (error && !profiles) {
     return (
       <div className="profile-grid-error">
         <div className="error-message">⚠ Failed to load loadouts</div>
@@ -102,11 +103,21 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     );
   }
 
+  // A later poll that fails leaves the last list (and an open editor) in place.
+  const stale = (
+    <LiveStatus className="warning-banner">
+      {error && `⚠ Could not refresh the loadouts (${error}). This is the last list received; it is fetched again every minute.`}
+    </LiveStatus>
+  );
+
   if (profiles.length === 0) {
     return (
+      <>
+      {stale}
       <div className="profile-grid-empty">
         No loadouts found — check profiles.yaml
       </div>
+      </>
     );
   }
 
@@ -114,6 +125,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
 
   return (
     <>
+    {stale}
     <div className="profile-grid-toolbar">
       <Btn variant="gray" size="sm" onClick={() => setEditing({})}>+ New loadout</Btn>
     </div>

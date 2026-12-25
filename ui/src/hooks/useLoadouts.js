@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
+import { errorDetail } from '../utils/apiErrors';
 import { usePoll } from './usePoll';
 
 // GET /loadouts returns a dict keyed by profile name (no `profiles` wrapper).
@@ -19,7 +20,8 @@ export function normalizeLoadouts(data) {
 // The profile list only changes when someone writes it (the editor and the
 // assistant call `refresh` after a save) or when the active profile changes
 // (each entry carries `active`), so it is fetched on those, plus a slow 60 s
-// poll for edits made elsewhere — not every 3 s (#287).
+// poll for edits made elsewhere — not every 3 s (#287). A failed fetch keeps the
+// last list and sets `error` to why; the next good one clears it.
 export const LOADOUTS_POLL_MS = 60000;
 
 export function useLoadouts() {
@@ -37,10 +39,11 @@ export function useLoadouts() {
         setProfiles(normalizeLoadouts(data));
         setError(null);
       } else {
-        setError('Failed to load profiles');
+        const detail = await errorDetail(response, `HTTP ${response.status}`);
+        if (active()) setError(detail);
       }
-    } catch {
-      if (active()) setError('Failed to load profiles');
+    } catch (e) {
+      if (active()) setError(e.message || 'no answer');
     }
   }, LOADOUTS_POLL_MS);
 
