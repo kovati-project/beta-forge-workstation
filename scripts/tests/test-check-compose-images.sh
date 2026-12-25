@@ -86,6 +86,27 @@ check "a stale allowlist entry fails the check" bash -c '[ "$1" -eq 1 ] && grep 
 run_raw unsloth/unsloth:latest
 check "unsloth:latest is still a mutable-tag failure" flagged unsloth/unsloth:latest
 
+echo "Dockerfile base images (#290)"
+# run_df <Dockerfile text>: the allowlisted compose image plus one Dockerfile
+run_df() {
+    local d="$WORK/c$((++N))"
+    mkdir -p "$d/sub"
+    printf 'services:\n  s1:\n    image: unsloth/unsloth:v0.1.924-beta\n' > "$d/compose.t.yml"
+    printf '%s\n' "$1" > "$d/sub/Dockerfile"
+    RC=0
+    OUT=$(COMPOSE_DIR="$d" bash "$SCRIPT" --tags-only 2>&1) || RC=$?
+}
+run_df 'FROM python:latest'
+check "a floating base image fails" bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    python:latest (mutable" <<<"$2"' _ "$RC" "$OUT"
+run_df 'FROM --platform=linux/amd64 node'
+check "an untagged base image after --platform fails" flagged node
+run_df $'ARG GO_VERSION=1.24.8\nARG BASE=alpine\nFROM golang:${GO_VERSION}-bookworm AS build\nFROM build AS again\nFROM ${BASE}:${ALPINE_VERSION:-3.22.2}\nFROM scratch'
+check "ARG defaults are substituted, stages and scratch skipped (exit 0)" [ "$RC" -eq 0 ]
+run_df $'ARG TAG=nightly\nFROM x/y:${TAG}'
+check "a floating tag set by an ARG default fails" flagged x/y:nightly
+run_df $'FROM a/b:1.0.0 AS build\nFROM build'
+check "a stage name is not treated as an untagged image" [ "$RC" -eq 0 ]
+
 echo "the repository's own compose files"
 RC=0
 OUT=$(bash "$SCRIPT" --tags-only 2>&1) || RC=$?
