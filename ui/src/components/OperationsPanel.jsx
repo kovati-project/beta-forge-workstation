@@ -7,6 +7,7 @@ import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
+import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
@@ -39,6 +40,8 @@ export function OperationsPanel() {
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  // the status regions come with the loaded page
+  const announce = useLiveRegionReady(!loading);
 
   // Answers that arrive after unmount are dropped; so is a log answer for a
   // service that is no longer the one selected (#287).
@@ -284,7 +287,7 @@ export function OperationsPanel() {
               >
                 {restarting ? 'Restarting...' : 'Restart'}
               </button>
-              {waitingFor && <p className="restart-progress" role="status">{waitingFor}</p>}
+              <LiveStatus className="restart-progress">{waitingFor}</LiveStatus>
             </div>
             );
           })}
@@ -477,12 +480,13 @@ export function OperationsPanel() {
         <LiveStatus className={noticeClass}>{notice?.tone === 'fail' ? null : noticeBody}</LiveStatus>
         {notice?.tone === 'fail' && <div className={noticeClass} role="alert">{noticeBody}</div>}
         {/* Restart outcomes: the failures first, each an alert. The region for the
-            others is not atomic, so only the one just added is read. */}
+            others is not atomic, so only the one just added is read. An outcome that
+            is there when the page opens goes in after the region (`announce`). */}
         {restartResults.filter((r) => r.tone === 'fail').map(({ id, text }) => (
           <div key={id} className="error-banner" role="alert">{text}</div>
         ))}
         <div role="status" aria-atomic="false">
-          {restartResults.filter((r) => r.tone !== 'fail').map(({ id, tone, text }) => (
+          {announce && restartResults.filter((r) => r.tone !== 'fail').map(({ id, tone, text }) => (
             <div key={id} className={`notice-banner${tone === 'ok' ? '' : ` ${tone}`}`}>{text}</div>
           ))}
         </div>
