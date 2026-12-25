@@ -446,7 +446,18 @@ check "db: authentik-redis is still applied"              up_names '^compose.aut
 for c in postgres qdrant dify-db authentik-postgres; do
     check "db: $c behind is reported"                     out_has "Manual update needed: $c: it does not run"
 done
-check "db: the report gives the backup and the command"   out_has 'backup.sh volumes ; then: docker stop -t 60 authentik-postgres && docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres'
+# prints_step <container> <compose file> <up arguments>: a line ends in exactly this step
+prints_step() {
+    local line want="Back up first: bash scripts/backup.sh volumes ; then: docker stop -t 60 $1 && docker compose --env-file docker/.env -f docker/$2 up -d $3"
+    while IFS= read -r line; do
+        [[ "$line" != *"$want" ]] || return 0
+    done < "$WORK/out"
+    return 1
+}
+check "db: postgres: backup, stop, recreate"              prints_step postgres compose.storage.yml '--no-deps postgres'
+check "db: qdrant: backup, stop, recreate"                prints_step qdrant compose.storage.yml qdrant
+check "db: dify-db: backup, stop, recreate"               prints_step dify-db compose.agentic.yml '--no-deps dify-db'
+check "db: authentik-postgres: backup, stop, recreate"    prints_step authentik-postgres compose.auth.yml '--no-deps postgres'
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
 check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
@@ -459,8 +470,6 @@ for c in postgres qdrant; do
 done
 check "db: changed definition is in the final summary"    bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "qdrant: its definition changed.*-f docker/compose.storage.yml up -d qdrant"' "$WORK/out"
 check "db: postgres keeps --no-deps in its command"       out_has 'compose.storage.yml up -d --no-deps postgres'
-check "db: each command stops its own container first"    out_has 'docker stop -t 60 qdrant && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant'
-check "db: ...postgres too"                               bash -c 'grep -q "docker stop -t 60 postgres && " "$0"' "$WORK/out"
 check "db: qdrant's command has no --no-deps (#68: its init must run)" bash -c '! grep -q "up -d --no-deps qdrant" "$0"' "$WORK/out"
 check "db: changed definition: still not recreated"       no_db_recreated
 
