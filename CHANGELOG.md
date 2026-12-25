@@ -109,6 +109,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
+- Tools page: a start or stop no longer drops keyboard focus to the top of the page. While the request runs the switch stays focusable (`aria-disabled`, `aria-busy`) and ignores input, and after a confirmed Stop focus is back on it, also for an opted-out service that cannot be started again. A loadout-managed switch is now described by its reason, shown as text on the card instead of a hover tooltip.
 - Tools page on a phone: the service name no longer shrinks to a letter or disappears; the port, status and buttons wrap under it.
 - UI: on screens 768 px wide or narrower the sidebar collapsed into a strip that showed only Help (some of the other pages at 768 px). It is now a drawer behind a menu button in the top bar, with every page, the Monitor alert count (also on the button), keyboard focus handling, and close on Escape, backdrop click or navigation. Wider screens are unchanged.
 - UI: follow-up to the navigation drawer. Narrowing the window while a sidebar link had focus, or widening it while the menu button did, dropped focus to the page body; it now moves to the menu button or the current page's link. Ctrl, Cmd, Shift or Alt-clicking a link in the drawer (to open it elsewhere) no longer closes the drawer.
