@@ -148,9 +148,12 @@ the `invariant` security analyzer. It publishes its port on `0.0.0.0` and `::`, 
 setting changes that, so `compose.codegen.yml` mounts
 `configs/openhands/security-options.py` over the analyzer list. The UI still lists
 "invariant", but a conversation started with it selected fails and no container is
-started. The analyzer could not work here before either: OpenHands looks for it on
-`localhost`, inside its own container. A container left from an earlier attempt is not
-removed by this: `docker rm -f openhands-invariant-server`.
+started. The UI shows only "Failed to create agent session: RuntimeError"; the reason is
+in `docker logs openhands`. To fix it, under Settings turn on confirmation mode if it is
+off, choose "LLM" or "None" as the security analyzer, and save. The analyzer could not
+work here before either: OpenHands looks for it on `localhost`, inside its own
+container. A container left from an earlier attempt is not removed by this:
+`docker rm -f openhands-invariant-server`.
 
 ## Docker bypasses UFW
 
