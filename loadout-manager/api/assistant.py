@@ -911,7 +911,7 @@ async def _run_tool(name: str, args: Dict, ops, refusal: Optional[str]) -> Dict:
     if name == "list_loadouts":
         return {"loadouts": ops.list_loadouts()}
     if name == "get_status":
-        return ops.status()
+        return await asyncio.to_thread(ops.status)     # may ask docker
     if name in ("create_loadout", "update_loadout"):
         lname = args.get("name")
         spec = {k: v for k, v in args.items() if k != "name"}

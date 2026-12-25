@@ -24,6 +24,8 @@ REPO = Path(__file__).resolve().parents[2]
 PROFILE = "training-lora-image"          # kohya + label-studio
 REASON = ("label-studio is listed in DISABLED_SERVICES in docker/.env, "
           "so this host does not start it")
+STALE = ("label-studio was skipped at the last switch; it's no longer opted out — "
+         "start it or re-activate the loadout")
 
 
 def opt_out(h, *services):
@@ -339,6 +341,116 @@ def test_reconcile_prefers_the_loadout_that_needs_no_opt_out(lm):
     assert lm.state["active_profile"] == "inference-4gpu-large"
 
 
+def test_reconcile_counts_a_listed_service_that_is_running_anyway(lm):
+    opt_out(lm, "vllm-embed")
+    _ps(lm, ["vllm-4gpu", "vllm-embed", "whisper"])
+
+    lm.main.reconcile_state()
+
+    assert lm.state["active_profile"] == "inference-4gpu"
+    assert lm.state["running_services"] == ["vllm-4gpu", "vllm-embed", "whisper"]
+    assert lm.state["skipped_services"] == []
+
+
+def test_reconcile_with_an_unreadable_env_takes_nothing_as_opted_out(lm, monkeypatch):
+    unreadable(monkeypatch)
+    _ps(lm, ["kohya"])                   # label-studio is not up
+
+    lm.main.reconcile_state()
+
+    assert lm.state["active_profile"] is None
+    assert lm.state["skipped_services"] == []
+
+
+# ── the report follows the list and what runs now ─────────────────────────────
+
+def reported(h):
+    return h.client.get("/status").json()["skipped_services"]
+
+
+def pushed(h):
+    """What a client connecting to /ws now is told."""
+    with h.client.websocket_connect("/ws") as ws:
+        return ws.receive_json()["skipped_services"]
+
+
+def test_a_service_taken_off_the_list_is_not_reported_as_listed(lm):
+    opt_out(lm, "label-studio")
+    lm.activate(PROFILE)
+
+    opt_out(lm)
+
+    stale = [{"service": "label-studio", "reason": STALE}]
+    assert reported(lm) == stale
+    assert pushed(lm) == stale
+    assert lm.main._AssistantOps().status()["skipped_services"] == ["label-studio"]
+    assert expected_metric(lm) == ["kohya", "label-studio"]      # until it is started
+
+    opt_out(lm, "label-studio")          # listed again
+    assert reported(lm) == [{"service": "label-studio", "reason": REASON}]
+
+
+@pytest.mark.parametrize("listed", [(), ("label-studio",)])
+def test_a_started_service_is_no_longer_reported_as_skipped(lm, listed):
+    opt_out(lm, "label-studio")
+    lm.activate(PROFILE)
+    opt_out(lm, *listed)
+
+    running = ["kohya", "label-studio"]
+    _ps(lm, running)                     # started by hand
+
+    assert reported(lm) == []
+    assert pushed(lm) == []
+    assert lm.main._AssistantOps().status()["skipped_services"] == []
+
+    running.remove("label-studio")       # and stopped again
+    lm.docker.rules.clear()
+    _ps(lm, running)
+    assert [e["service"] for e in reported(lm)] == ["label-studio"]
+
+
+@pytest.mark.anyio
+async def test_the_pushed_state_asks_docker_off_the_event_loop(lm):
+    lm.make_active(PROFILE)
+    lm.state["skipped_services"] = [{"service": "label-studio", "reason": REASON}]
+    _ps(lm, ["kohya", "label-studio"])
+
+    await lm.main.broadcast_state()
+
+    assert lm.ws.events[-1]["skipped_services"] == []
+    asked = [c for c in lm.docker.calls if c.cmd[:2] == ["docker", "ps"]]
+    assert asked and not any(c.on_loop for c in asked)
+
+
+@pytest.mark.parametrize("outcome", [
+    subprocess.CompletedProcess([], 1, "label-studio\n", "daemon down"),
+    subprocess.TimeoutExpired("docker ps", 5)])
+def test_the_report_is_kept_when_docker_cannot_say(lm, outcome):
+    opt_out(lm, "label-studio")
+    lm.activate(PROFILE)
+    lm.docker.rules.append(lambda c: outcome if c.cmd[:2] == ["docker", "ps"] else None)
+
+    assert reported(lm) == [{"service": "label-studio", "reason": REASON}]
+
+
+def test_the_report_is_as_recorded_while_the_env_cannot_be_read(lm, monkeypatch):
+    opt_out(lm, "label-studio")
+    lm.activate(PROFILE)
+
+    unreadable(monkeypatch)
+
+    assert reported(lm) == [{"service": "label-studio", "reason": REASON}]
+
+
+def test_status_asks_docker_nothing_when_nothing_was_left_out(lm):
+    lm.activate(PROFILE)
+    before = len(lm.docker.calls)
+
+    assert reported(lm) == []
+
+    assert [c for c in lm.docker.calls[before:] if c.cmd[:3] == ["docker", "ps", "--format"]] == []
+
+
 # ── invariants ───────────────────────────────────────────────────────────────
 
 def test_the_optional_list_is_the_scripts_list():
@@ -348,12 +460,18 @@ def test_the_optional_list_is_the_scripts_list():
     assert OPTIONAL_SERVICES == set(listed.split())
 
 
-def test_no_loadout_service_depends_on_an_optional_one():
-    """`up` starts dependencies, so leaving a service out would not be enough."""
+def test_no_loadout_service_depends_on_one_that_could_be_listed(lm):
+    """`up` starts dependencies, so leaving a listed service out would not be
+    enough. Any loadout service can be listed, and a custom loadout can take any
+    service of the managed files."""
     from api.optional_services import OPTIONAL_SERVICES
-    for name in ("compose.inference.yml", "compose.training.yml", "compose.studio.yml"):
-        services = yaml.safe_load((REPO / "docker" / name).read_text())["services"]
-        for svc, spec in services.items():
-            needs = set(spec.get("depends_on") or []) | {
-                link.split(":")[0] for link in spec.get("links") or []}
-            assert not needs & OPTIONAL_SERVICES, (name, svc)
+    specs = {}
+    for name in lm.main.MANAGED_COMPOSE_FILES:
+        specs.update(yaml.safe_load((REPO / "docker" / name).read_text())["services"])
+    in_loadouts = {s for p in lm.profiles.values() for s in p.get("services") or []}
+    assert in_loadouts and in_loadouts <= set(specs)
+    listable = set(specs) | OPTIONAL_SERVICES
+    for svc, spec in specs.items():
+        needs = set(spec.get("depends_on") or []) | {
+            link.split(":")[0] for link in spec.get("links") or []}
+        assert not needs & listable, (svc, needs)

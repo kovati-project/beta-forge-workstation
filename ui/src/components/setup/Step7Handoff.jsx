@@ -83,7 +83,7 @@ function LoadoutHandoff({ profile }) {
       ) : (
         <p className="detail">Reading the stack status…</p>
       )}
-      {!statusError && skipped.map((s) => <p className="detail" key={s.service}>Not started: {s.reason}</p>)}
+      {!statusError && skipped.map((s) => <p className="detail" key={s.service}>{s.reason}</p>)}
       {canStart && (
         <button className="btn-secondary" onClick={startProfile} disabled={starting || status?.switching}>
           {starting ? 'Starting…' : `Start ${profile}`}

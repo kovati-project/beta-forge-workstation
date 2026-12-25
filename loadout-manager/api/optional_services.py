@@ -120,6 +120,12 @@ def disabled_services_or_none(env_file: Path) -> Optional[FrozenSet[str]]:
         return None
 
 
+def no_longer_opted_out_reason(service: str) -> str:
+    """For a service a loadout was started without that is no longer listed."""
+    return (f"{service} was skipped at the last switch; it's no longer opted out — "
+            f"start it or re-activate the loadout")
+
+
 def unverifiable_reason(loadout: str, services: Iterable[str],
                         disabled: Optional[FrozenSet[str]]) -> Optional[str]:
     """Why ``loadout`` must not be started at all, or None. Only when docker/.env
