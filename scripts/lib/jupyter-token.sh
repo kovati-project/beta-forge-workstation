@@ -15,9 +15,12 @@
 # shellcheck source=env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
 ensure_jupyter_token() {
-    local root="${REPO_ROOT:?ensure_jupyter_token needs REPO_ROOT}"
-    if bash "$root/scripts/init-secrets.sh" --ensure-jupyter-token; then
-        return 0
+    local root="${REPO_ROOT:?ensure_jupyter_token needs REPO_ROOT}" rc=0
+    bash "$root/scripts/init-secrets.sh" --ensure-jupyter-token || rc=$?
+    (( rc )) || return 0
+    if (( rc == 4 )); then
+        env_file_unclosed_hint "$root/docker/.env" JUPYTER_TOKEN
+        return 4
     fi
     {
         echo "ERROR: JUPYTER_TOKEN is missing from $root/docker/.env and could not be added."
