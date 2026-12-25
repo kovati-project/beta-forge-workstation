@@ -65,7 +65,6 @@ An issue with two section labels is listed once.
 ### section:settings
 - #34 TASK-080: Open WebUI admin settings: stated checks pass; a look at the admin pages left
 - #35 TASK-081: Default credentials changed: first-user accounts of n8n, Open WebUI and Langfuse left to confirm
-- #580 Record when each secret was last rotated: draft #615
 
 ### section:training
 - #22 TASK-040: Kohya_ss UI and GPU assignment: the config fix is merged (#611); needs a loadout switch
