@@ -9,6 +9,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
@@ -72,6 +73,8 @@ export function AdminPanel() {
   const { tab: tabParam } = useParams();
   const navigate = useNavigate();
   const tab = ADMIN_TABS.includes(tabParam) ? tabParam : 'overview';
+  // A section that a reload replaced with "Unavailable".
+  const failed = useDeliveredFailure(tab);
   const setTab = (id) => navigate(id === 'overview' ? '/admin' : `/admin/${id}`);
   const { confirm } = useDialogs();
   const deleting = useInFlight();
@@ -141,6 +144,12 @@ export function AdminPanel() {
     setKeysReason(reasonOf(ke));
     setLoading(false);
   });
+
+  // Refresh, and the reload after a role change.
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver(tab);
+  };
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
@@ -218,7 +227,7 @@ export function AdminPanel() {
         await run(user.pk);
         setError(null);
         // The role comes from Authentik's superuser groups: read the users back.
-        await reload();
+        await reloadAndTell();
       } catch (err) {
         setError(`Could not ${action} ${user.username}: ${err.message}`);
       }
@@ -326,7 +335,7 @@ export function AdminPanel() {
         </button>
       </div>
 
-      {usersReason && <Unavailable what="Authentik users" reason={usersReason} />}
+      {usersReason && <Unavailable key={failed.key('users')} role={failed.role('users')} what="Authentik users" reason={usersReason} />}
 
       {showCreateUser && (
         <form className="create-form" onSubmit={handleCreateUser}>
@@ -506,7 +515,7 @@ export function AdminPanel() {
       </form>
 
       {keysReason ? (
-        <Unavailable what="API keys" reason={keysReason} />
+        <Unavailable key={failed.key('keys')} role={failed.role('keys')} what="API keys" reason={keysReason} />
       ) : apiKeys.length === 0 ? (
         <p className="empty">No API keys configured.</p>
       ) : (
@@ -550,7 +559,7 @@ export function AdminPanel() {
       <h2>OAuth2 Applications</h2>
       
       {appsReason ? (
-        <Unavailable what="OAuth2 applications" reason={appsReason} />
+        <Unavailable key={failed.key('apps')} role={failed.role('apps')} what="OAuth2 applications" reason={appsReason} />
       ) : apps.length === 0 ? (
         <p className="empty">No OAuth2 providers are configured in Authentik.</p>
       ) : (
@@ -599,7 +608,7 @@ export function AdminPanel() {
       <h2>Security Policies</h2>
 
       {policiesReason ? (
-        <Unavailable what="security policies" reason={policiesReason} />
+        <Unavailable key={failed.key('policies')} role={failed.role('policies')} what="security policies" reason={policiesReason} />
       ) : policies && (
         <>
           <p className="muted">Enforced by loadout-manager: {policies.source}</p>
@@ -624,7 +633,7 @@ export function AdminPanel() {
       <h2>Authentication Logs</h2>
       
       {logsReason ? (
-        <Unavailable what="authentication logs" reason={logsReason} />
+        <Unavailable key={failed.key('logs')} role={failed.role('logs')} what="authentication logs" reason={logsReason} />
       ) : logs.length === 0 ? (
         <p className="empty">Authentik has no authentication events yet.</p>
       ) : (
@@ -665,7 +674,7 @@ export function AdminPanel() {
   return (
     <div className="admin-container">
       <PageHeader title="Admin & Security" className="admin-header">
-        <RefreshButton onClick={reload} refreshing={refreshing} what="admin data" />
+        <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="admin data" />
         {error && <div role="alert" className="error-banner">{error}</div>}
       </PageHeader>
 

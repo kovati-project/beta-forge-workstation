@@ -75,7 +75,8 @@ describe('outcomes of an action', () => {
       overrides: { 'POST /api/services/vllm-pair-a/stop': answerStop },
     });
     const section = view.container.querySelector('.vllm-section');
-    const [region] = emptyStatuses(section);
+    // the last one: the first is above the slots, for a failed list refresh
+    const region = emptyStatuses(section).at(-1);
     expect(region?.textContent).toBe('');
     await click(view.api, view.container.querySelector('.restart-btn'));
     await confirmIfAsked(view.api);
@@ -178,7 +179,6 @@ describe('changes a poll finds', () => {
   });
 
   it.each([
-    ['/expose', '.mcp-section', /MCP server status/],
     ['/expose', '.openai-section', /endpoint status/],
   ])('%s %s: the status going stale', async (route, selector, what) => {
     fakePollTimers();

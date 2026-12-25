@@ -14,6 +14,7 @@ import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
 import { LiveStatus } from './LiveStatus';
 import './OperationsPanel.css';
@@ -40,6 +41,8 @@ export function OperationsPanel() {
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  // A section that a Refresh, a run or a selection replaced with "Unavailable".
+  const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
   const announce = useLiveRegionReady(!loading);
 
@@ -86,8 +89,13 @@ export function OperationsPanel() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    const service = logServiceRef.current;
     try {
       await loadAll();
+      // Another service picked meanwhile: the reason shown is not this Refresh's,
+      // and that pick delivers its own.
+      const overtaken = tab === 'logs' && logServiceRef.current !== service;
+      if (mounted.current && !overtaken) failed.deliver(tab);
     } finally {
       if (mounted.current) setRefreshing(false);
     }
@@ -101,6 +109,7 @@ export function OperationsPanel() {
     if (!mounted.current) return;
     setDiagnostics(di.value ?? null);
     setDiagnosticsReason(di.reason ?? null);
+    failed.deliver('diagnostics');
     setActionInProgress(null);
   };
 
@@ -165,6 +174,7 @@ export function OperationsPanel() {
       if (!mounted.current) return;
       setServices(serviceData.services || []);
       setServicesReason(serviceData.available === false ? serviceData.reason : null);
+      if (serviceData.available === false) failed.deliver('services');
     } catch {
       // keep the list we have
     }
@@ -186,23 +196,27 @@ export function OperationsPanel() {
   const handleLogService = async (service) => {
     setLogService(service);
     logServiceRef.current = service;
+    // The reason still shown is the last service's: not an alert under this name.
+    failed.forget();
     try {
       const data = await operationsAPI.getLogs(service);
       // A slower answer for a service picked earlier must not replace this one.
       if (!mounted.current || logServiceRef.current !== service) return;
       setLogs(data.logs || []);
       setLogsReason(data.available === false ? data.reason : null);
+      failed.deliver('logs');
     } catch (err) {
       if (!mounted.current || logServiceRef.current !== service) return;
       setLogs([]);
       setLogsReason(err.message);
+      failed.deliver('logs');
     }
   };
 
   const renderHealth = () => (
     <div className="ops-section">
       <h2>System Health</h2>
-      {healthReason && <Unavailable what="system health" reason={healthReason} />}
+      {healthReason && <Unavailable key={failed.key('health')} role={failed.role('health')} what="system health" reason={healthReason} />}
       
       {health && (
         <div className="health-grid">
@@ -264,7 +278,7 @@ export function OperationsPanel() {
       <h2>Services Status</h2>
 
       {servicesReason ? (
-        <Unavailable what="service status" reason={servicesReason} />
+        <Unavailable key={failed.key('services')} role={failed.role('services')} what="service status" reason={servicesReason} />
       ) : (
         <div className="services-grid">
           {services.map((svc) => {
@@ -299,7 +313,7 @@ export function OperationsPanel() {
   const renderDiagnostics = () => (
     <div className="ops-section">
       <h2>System Diagnostics</h2>
-      {diagnosticsReason && <Unavailable what="diagnostics" reason={diagnosticsReason} />}
+      {diagnosticsReason && <Unavailable key={failed.key('diagnostics')} role={failed.role('diagnostics')} what="diagnostics" reason={diagnosticsReason} />}
       
       {diagnostics && (
         <>
@@ -328,7 +342,7 @@ export function OperationsPanel() {
   const renderRunbook = () => (
     <div className="ops-section">
       <h2>Operations Runbook</h2>
-      {runbookReason && <Unavailable what="runbook" reason={runbookReason} />}
+      {runbookReason && <Unavailable key={failed.key('runbook')} role={failed.role('runbook')} what="runbook" reason={runbookReason} />}
       
       <div className="runbook-sections">
         {runbook.map((section, idx) => (
@@ -415,7 +429,7 @@ export function OperationsPanel() {
       </label>
 
       {logsReason ? (
-        <Unavailable what={`logs of ${logService}`} reason={logsReason} />
+        <Unavailable key={failed.key('logs')} role={failed.role('logs')} what={`logs of ${logService}`} reason={logsReason} />
       ) : logs.length === 0 ? (
         <p className="empty">{logService} has written no log lines.</p>
       ) : (
