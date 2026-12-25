@@ -17,6 +17,7 @@ import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
 import { LiveStatus } from './LiveStatus';
+import { TabList, TabPanel } from './TabList';
 import './OperationsPanel.css';
 
 const LOG_ROWS = 50; // log lines the Logs tab asks for and lists (operationsAPI.getLogs limit)
@@ -517,35 +518,31 @@ export function OperationsPanel() {
         </div>
       </PageHeader>
 
-      <div className="ops-tabs">
-        <button className={`tab ${tab === 'health' ? 'active' : ''}`} onClick={() => setTab('health')}>
-          Health
-        </button>
-        <button className={`tab ${tab === 'services' ? 'active' : ''}`} onClick={() => setTab('services')}>
-          Services ({servicesReason ? '?' : `${services.filter(s => s.status === 'running').length}/${services.length}`})
-        </button>
-        <button className={`tab ${tab === 'diagnostics' ? 'active' : ''}`} onClick={() => setTab('diagnostics')}>
-          Diagnostics
-        </button>
-        <button className={`tab ${tab === 'runbook' ? 'active' : ''}`} onClick={() => setTab('runbook')}>
-          Runbook
-        </button>
-        <button className={`tab ${tab === 'maintenance' ? 'active' : ''}`} onClick={() => setTab('maintenance')}>
-          Maintenance
-        </button>
-        <button className={`tab ${tab === 'logs' ? 'active' : ''}`} onClick={() => setTab('logs')}>
-          Logs
-        </button>
-      </div>
+      <TabList
+        idBase="ops"
+        label="Operations sections"
+        className="ops-tabs"
+        tabClassName="tab"
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'health', label: 'Health' },
+          { id: 'services', label: `Services (${servicesReason ? '?' : `${services.filter(s => s.status === 'running').length}/${services.length}`})` },
+          { id: 'diagnostics', label: 'Diagnostics' },
+          { id: 'runbook', label: 'Runbook' },
+          { id: 'maintenance', label: 'Maintenance' },
+          { id: 'logs', label: 'Logs' },
+        ]}
+      />
 
-      <div className="ops-content">
+      <TabPanel idBase="ops" id={tab} className="ops-content">
         {tab === 'health' && renderHealth()}
         {tab === 'services' && renderServices()}
         {tab === 'diagnostics' && renderDiagnostics()}
         {tab === 'runbook' && renderRunbook()}
         {tab === 'maintenance' && renderMaintenance()}
         {tab === 'logs' && renderLogs()}
-      </div>
+      </TabPanel>
     </div>
   );
 }

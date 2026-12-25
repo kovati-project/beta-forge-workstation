@@ -31,7 +31,7 @@ describe('Operations', () => {
   const open = async (overrides) => {
     const view = await renderPage('/operations', { overrides });
     const page = view.container.querySelector('.ops-container');
-    const tab = (name) => click(view.api, within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+    const tab = (name) => click(view.api, within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
     return { ...view, page, tab };
   };
 
@@ -198,7 +198,7 @@ describe('Operations', () => {
   ])('a Refresh on another tab leaves the alert to the pending pick, answered in order %j', async (order, said) => {
     const { page, b, pick, refresh, answer, raised } = await heldLogs();
     const open = (name) => act(async () => {
-      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
     });
     await pick(b);
     await open('Health');
