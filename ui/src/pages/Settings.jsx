@@ -35,7 +35,7 @@ export function Settings() {
           </Panel>
 
           <Panel title="Auth">
-            <AuthSection isAppliance={isAppliance} />
+            <AuthSection />
           </Panel>
         </div>
       </div>

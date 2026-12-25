@@ -40,12 +40,8 @@ export function HelpSettings() {
 
       <Panel title="Auth">
         <div className="help-body">
-          <p>Authentication provider configuration:</p>
-          <ul>
-            <li><strong>Authentik URL</strong> — the base URL for the Authentik identity provider. Must be reachable from the browser for login flows to work.</li>
-            <li><strong>OAuth2 client registration</strong> — register new client applications here or in the Authentik console.</li>
-            <li><strong>MFA enforcement</strong> — toggle multi-factor authentication requirement for all users (also configurable in Admin → Security Policies).</li>
-          </ul>
+          <p>Whether the Authentik sign-in service is running, the port it is published on, and an <strong>Open ↗</strong> link to it from this browser.</p>
+          <p>Users and admin roles are not managed here: the panel links to <strong>Admin → Users</strong>, the one place to create, edit, promote, demote and delete users.</p>
         </div>
       </Panel>
 

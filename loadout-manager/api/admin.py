@@ -19,10 +19,21 @@ from .envfile import read_env
 
 router = APIRouter(tags=["admin"])
 
+# Bound at import: tests replace this module's ``httpx`` with a stub that only
+# has AsyncClient, and an ``except httpx.HTTPError`` would then fail itself.
+_HTTPError = httpx.HTTPError
+
 AUTHENTIK_URL = os.getenv("AUTHENTIK_URL", "http://host.docker.internal:9080")
 AUTHENTIK_TOKEN = os.getenv("AUTHENTIK_TOKEN", "")
 # `reason` of the {"available": false} answers when there is no token.
 _NO_TOKEN = "AUTHENTIK_TOKEN is not configured (set it under Settings)"
+
+# The superuser group promote adds users to. Authentik's built-in admin group is
+# "authentik Admins"; set AUTHENTIK_ADMIN_GROUP if yours is named differently. If
+# the name matches no superuser group and there is exactly one superuser group,
+# that one is used. "Admin" means membership of an Authentik superuser group
+# (is_superuser), which is how Authentik itself grants admin rights.
+ADMIN_GROUP = os.getenv("AUTHENTIK_ADMIN_GROUP", "authentik Admins")
 
 
 def _token() -> str:
@@ -225,22 +236,18 @@ async def list_groups():
 
 @router.get("/admin/users")
 async def list_users():
-    """List users via Authentik API, each with its group names."""
+    """List every Authentik user (all pages), each with its group names."""
     if not _token():
         return _unavailable(_NO_TOKEN, users=[], count=0)
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(
-                f"{AUTHENTIK_URL}/api/v3/core/users/",
-                headers=_auth_headers(),
-                params={"include_groups": "true"},
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                users = await _annotate_users(client, data.get("results", []))
-                return {"users": users, "count": data.get("pagination", {}).get("count", 0)}
-            raise HTTPException(status_code=502, detail=f"Authentik returned {resp.status_code}")
+            try:
+                users = await _fetch_paged(client, "/api/v3/core/users/", {"include_groups": "true"})
+            except AuthentikError as e:
+                raise HTTPException(status_code=502, detail=str(e))
+            users = await _annotate_users(client, users)
+            return {"users": users, "count": len(users)}
     except HTTPException:
         raise
     except Exception as e:
@@ -355,9 +362,12 @@ async def update_user(user_id: int, payload: UserUpdate):
 
 @router.delete("/admin/users/{user_id}")
 async def delete_user(user_id: int):
-    """Delete a user from Authentik."""
+    """Delete a user from Authentik. Refused (409) for the only active admin."""
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
+            user = await _get_user(client, user_id)
+            if user.get("is_superuser"):
+                await _guard_last_admin(client, user_id, await _superuser_groups(client), "deleting them")
             resp = await client.delete(
                 f"{AUTHENTIK_URL}/api/v3/core/users/{user_id}/",
                 headers=_auth_headers(),
@@ -370,6 +380,115 @@ async def delete_user(user_id: int):
     except Exception as e:
         logger.exception("Authentik delete user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not delete the user; see the loadout-manager log")
+
+
+# ── Admin role: promote / demote (Authentik superuser-group membership) ─────
+#
+# Moved here from api/auth.py (#288): Admin > Users is the only user-management
+# screen, and the /api/auth/users routes are gone.
+
+async def _superuser_groups(client: httpx.AsyncClient) -> List[Dict]:
+    return [g for g in await _fetch_groups(client) if g.get("is_superuser")]
+
+
+async def _active_admin_pks(client: httpx.AsyncClient, groups: List[Dict]) -> set:
+    """pks of the active users who are members of any of the superuser ``groups``."""
+    pks = set()
+    for g in groups:
+        resp = await client.get(f"{AUTHENTIK_URL}/api/v3/core/groups/{g['pk']}/",
+                                headers=_auth_headers(), params={"include_users": "true"})
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"Authentik group lookup failed: {resp.status_code}")
+        pks.update(u["pk"] for u in resp.json().get("users_obj") or [] if u.get("is_active", True))
+    return pks
+
+
+def _admin_target(groups: List[Dict]) -> Dict:
+    named = [g for g in groups if g.get("name") == ADMIN_GROUP]
+    if named:
+        return named[0]
+    if len(groups) == 1:
+        return groups[0]
+    if not groups:
+        detail = "Authentik has no superuser group, so there is no admin role to promote into"
+    else:
+        detail = (f"No Authentik superuser group is named {ADMIN_GROUP!r} and {len(groups)} "
+                  "superuser groups exist; set AUTHENTIK_ADMIN_GROUP to the one users "
+                  "should be promoted into")
+    raise HTTPException(status_code=409, detail=detail)
+
+
+def _current_groups(user: Dict) -> List[str]:
+    return [str(pk) for pk in user.get("groups") or []]
+
+
+async def _guard_last_admin(client: httpx.AsyncClient, pk: int, groups: List[Dict], action: str) -> None:
+    """Refuse to remove the only active admin: nobody would be left to undo it."""
+    if not (await _active_admin_pks(client, groups) - {pk}):
+        raise HTTPException(status_code=409, detail=f"User {pk} is the only active admin; "
+                                                    f"{action} would leave Authentik without one")
+
+
+def _unreachable(e: Exception) -> HTTPException:
+    # The exception text names the internal Authentik URL; it goes to the log only.
+    logger.error("Authentik is unreachable: %s", e or type(e).__name__, exc_info=e)
+    return HTTPException(status_code=502, detail="Authentik is unreachable; see the loadout-manager log")
+
+
+@router.post("/admin/users/{user_id}/promote")
+async def promote_user(user_id: int) -> Dict:
+    """Make the user an admin by adding them to the Authentik superuser group."""
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            user = await _get_user(client, user_id)
+            if user.get("is_superuser"):
+                return {"status": "unchanged", "user_id": user_id, "role": "admin",
+                        "detail": "already an admin"}
+            target = _admin_target(await _superuser_groups(client))
+            current = _current_groups(user)
+            await _set_user_groups(client, user_id, current, current + [str(target["pk"])])
+            if not (await _get_user(client, user_id)).get("is_superuser"):
+                raise HTTPException(status_code=502, detail=f"Added user {user_id} to {target['name']!r} "
+                                                            "but Authentik does not report them as an admin")
+            return {"status": "promoted", "user_id": user_id, "role": "admin", "group": target["name"]}
+    except HTTPException:
+        raise
+    except _HTTPError as e:
+        raise _unreachable(e)
+    except Exception:
+        logger.exception("Authentik promote user %s failed", user_id)
+        raise HTTPException(status_code=500, detail="Could not promote the user; see the loadout-manager log")
+
+
+@router.post("/admin/users/{user_id}/demote")
+async def demote_user(user_id: int) -> Dict:
+    """Remove the user from every Authentik superuser group (refused for the last admin)."""
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            user = await _get_user(client, user_id)
+            groups = await _superuser_groups(client)
+            su_pks = {str(g["pk"]) for g in groups}
+            current = _current_groups(user)
+            if not [g for g in current if g in su_pks]:
+                if user.get("is_superuser"):
+                    raise HTTPException(status_code=409, detail=(
+                        f"User {user_id} is an admin through a parent group, not a direct membership; "
+                        "change it in Authentik"))
+                return {"status": "unchanged", "user_id": user_id, "role": "user",
+                        "detail": "not an admin"}
+            await _guard_last_admin(client, user_id, groups, "demoting them")
+            await _set_user_groups(client, user_id, current, [g for g in current if g not in su_pks])
+            if (await _get_user(client, user_id)).get("is_superuser"):
+                raise HTTPException(status_code=502, detail=f"Removed user {user_id} from the superuser "
+                                                            "group(s) but Authentik still reports them as an admin")
+            return {"status": "demoted", "user_id": user_id, "role": "user"}
+    except HTTPException:
+        raise
+    except _HTTPError as e:
+        raise _unreachable(e)
+    except Exception:
+        logger.exception("Authentik demote user %s failed", user_id)
+        raise HTTPException(status_code=500, detail="Could not demote the user; see the loadout-manager log")
 
 # ── Read-only Authentik views: real data, or {"available": false, "reason": ...} ──
 #

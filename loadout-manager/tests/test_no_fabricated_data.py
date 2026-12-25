@@ -5,7 +5,8 @@ made-up data presented as live (#124, FR-09).
   GET  /api/operations/{services,logs,diagnostics,runbook}
   GET  /api/network
   GET  /api/backup/config
-  GET  /api/auth/users, POST /api/auth/users/{id}/{promote,demote}, DELETE /api/auth/users/{id}
+  GET  /api/admin/users, POST /api/admin/users/{id}/{promote,demote}, DELETE /api/admin/users/{id}
+       (Admin > Users; the /api/auth/users routes were removed in #288)
   GET  /api/admin/{oauth2-apps,security-policies,auth-logs}
   POST /api/training/{start,stop,export}, GET /api/training/status
   POST /api/models/load-lora
@@ -604,8 +605,8 @@ class FakeAuthentik:
 
 @pytest.fixture
 def ak(api, monkeypatch):
-    """The api/* harness plus a FakeAuthentik wired into api.admin and api.auth."""
-    from api import admin, auth
+    """The api/* harness plus a FakeAuthentik wired into api.admin."""
+    from api import admin
     fake = FakeAuthentik()
     fake.providers = []
     real = httpx.AsyncClient
@@ -613,8 +614,8 @@ def ak(api, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real(*a, transport=transport, **kw))
     monkeypatch.setattr(admin, "AUTHENTIK_URL", "http://authentik.test")
     monkeypatch.setattr(admin, "AUTHENTIK_TOKEN", "test-token")
-    monkeypatch.setattr(auth, "ADMIN_GROUP", "authentik Admins")
-    api.fake, api.admin, api.auth = fake, admin, auth
+    monkeypatch.setattr(admin, "ADMIN_GROUP", "authentik Admins")
+    api.fake, api.admin = fake, admin
     return api
 
 
@@ -623,46 +624,47 @@ def _no_token(ak, monkeypatch):
     monkeypatch.setenv("ENV_FILE", str(ak.tmp / "no-such.env"))
 
 
-# ── GET /api/auth/users ──────────────────────────────────────────────────────
+# ── GET /api/admin/users ─────────────────────────────────────────────────────
 
 def test_users_are_authentiks_not_a_fake_admin(ak):
     ak.fake.add_user("alice", [ADMINS, DEVS])
-    ak.fake.add_user("bob")
-    body = ak.client.get("/api/auth/users").json()
-    assert body["available"] is True and body["count"] == 2
+    bob = ak.fake.add_user("bob")
+    body = ak.client.get("/api/admin/users").json()
+    assert body["count"] == 2
     users = {u["username"]: u for u in body["users"]}
-    assert users["alice"]["role"] == "admin" and users["alice"]["groups"] == ["Developer", "authentik Admins"]
-    assert users["bob"]["role"] == "user"
-    assert users["bob"]["id"] == str(next(pk for pk, u in ak.fake.users.items() if u["username"] == "bob"))
+    assert users["alice"]["is_superuser"] is True
+    assert users["alice"]["group_names"] == ["Developer", "authentik Admins"]
+    assert users["bob"]["is_superuser"] is False and users["bob"]["pk"] == bob
     assert users["alice"]["last_login"] == "2026-11-27T09:00:00Z"
     assert "admin@example.com" not in json.dumps(body)
 
 
 def test_users_follow_pagination(ak):
+    # Settings > Auth's list read every page; Admin > Users does too now (#288).
     for i in range(5):
         ak.fake.add_user(f"u{i}")
     ak.fake.page_size = 2
-    body = ak.client.get("/api/auth/users").json()
-    assert len(body["users"]) == 5
+    body = ak.client.get("/api/admin/users").json()
+    assert len(body["users"]) == 5 and body["count"] == 5
 
 
 def test_users_unavailable_without_a_token(ak, monkeypatch):
     _no_token(ak, monkeypatch)
-    body = ak.client.get("/api/auth/users").json()
-    assert body == {"available": False, "reason": body["reason"], "users": []}
+    body = ak.client.get("/api/admin/users").json()
+    assert body == {"available": False, "reason": body["reason"], "users": [], "count": 0}
     assert "AUTHENTIK_TOKEN" in body["reason"] and ak.fake.calls == []
 
 
-def test_users_unavailable_when_authentik_errors(ak):
+def test_users_report_an_authentik_error(ak):
     ak.fake.fail[("GET", "/api/v3/core/users/")] = 500
-    body = ak.client.get("/api/auth/users").json()
-    assert body["available"] is False and "500" in body["reason"] and body["users"] == []
+    r = ak.client.get("/api/admin/users")
+    assert r.status_code == 502 and "500" in r.json()["detail"]
 
 
-def test_users_unavailable_when_authentik_is_unreachable(ak, monkeypatch):
+def test_users_report_authentik_unreachable(ak, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: _Refusing())
-    body = ak.client.get("/api/auth/users").json()
-    assert body["available"] is False and "unreachable" in body["reason"]
+    r = ak.client.get("/api/admin/users")
+    assert r.status_code == 500 and "User listing failed" in r.json()["detail"]
 
 
 class _Refusing:
@@ -680,52 +682,52 @@ class _Refusing:
     post = delete = get
 
 
-# ── promote / demote / delete ────────────────────────────────────────────────
+# ── promote / demote / delete (Admin > Users, #288) ────────────────────────────────────────────────
 
 def test_promote_adds_the_user_to_the_superuser_group_and_verifies(ak):
     pk = ak.fake.add_user("bob", [DEVS])
-    r = ak.client.post(f"/api/auth/users/{pk}/promote")
+    r = ak.client.post(f"/api/admin/users/{pk}/promote")
     assert r.status_code == 200, r.text
-    assert r.json() == {"status": "promoted", "user_id": str(pk), "role": "admin", "group": "authentik Admins"}
+    assert r.json() == {"status": "promoted", "user_id": pk, "role": "admin", "group": "authentik Admins"}
     assert sorted(ak.fake.users[pk]["groups"]) == sorted([DEVS, ADMINS])       # kept their other group
     assert ("POST", f"/api/v3/core/groups/{ADMINS}/add_user/") in ak.fake.calls
 
 
 def test_promote_of_an_admin_changes_nothing(ak):
     pk = ak.fake.add_user("alice", [ADMINS])
-    body = ak.client.post(f"/api/auth/users/{pk}/promote").json()
+    body = ak.client.post(f"/api/admin/users/{pk}/promote").json()
     assert body["status"] == "unchanged" and ak.fake.writes() == []
 
 
 def test_promote_fails_loudly_if_authentik_did_not_apply_it(ak):
     pk = ak.fake.add_user("bob")
     ak.fake.ignore_membership = True
-    r = ak.client.post(f"/api/auth/users/{pk}/promote")
+    r = ak.client.post(f"/api/admin/users/{pk}/promote")
     assert r.status_code == 502 and "does not report them as an admin" in r.json()["detail"]
 
 
 def test_promote_with_several_superuser_groups_needs_a_choice(ak):
     ak.fake.groups[OPS] = {"pk": OPS, "name": "Ops", "is_superuser": True, "parent_name": None}
-    ak.auth.ADMIN_GROUP = "Nonexistent"
+    ak.admin.ADMIN_GROUP = "Nonexistent"
     pk = ak.fake.add_user("bob")
-    r = ak.client.post(f"/api/auth/users/{pk}/promote")
+    r = ak.client.post(f"/api/admin/users/{pk}/promote")
     assert r.status_code == 409 and "AUTHENTIK_ADMIN_GROUP" in r.json()["detail"]
     assert ak.fake.writes() == []
-    ak.auth.ADMIN_GROUP = "Ops"                                                # a configured name resolves it
-    assert ak.client.post(f"/api/auth/users/{pk}/promote").json()["group"] == "Ops"
+    ak.admin.ADMIN_GROUP = "Ops"                                                # a configured name resolves it
+    assert ak.client.post(f"/api/admin/users/{pk}/promote").json()["group"] == "Ops"
 
 
 def test_promote_without_any_superuser_group_is_409(ak):
     ak.fake.groups[ADMINS]["is_superuser"] = False
     pk = ak.fake.add_user("bob")
-    r = ak.client.post(f"/api/auth/users/{pk}/promote")
+    r = ak.client.post(f"/api/admin/users/{pk}/promote")
     assert r.status_code == 409 and "no superuser group" in r.json()["detail"]
 
 
 def test_demote_removes_superuser_membership_and_verifies(ak):
     ak.fake.add_user("root", [ADMINS])
     pk = ak.fake.add_user("alice", [ADMINS, DEVS])
-    r = ak.client.post(f"/api/auth/users/{pk}/demote")
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "demoted" and r.json()["role"] == "user"
     assert ak.fake.users[pk]["groups"] == [DEVS]
@@ -733,7 +735,7 @@ def test_demote_removes_superuser_membership_and_verifies(ak):
 
 def test_demote_refuses_the_last_admin(ak):
     pk = ak.fake.add_user("alice", [ADMINS])
-    r = ak.client.post(f"/api/auth/users/{pk}/demote")
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
     assert r.status_code == 409 and "only active admin" in r.json()["detail"]
     assert ak.fake.users[pk]["groups"] == [ADMINS] and ak.fake.writes() == []
 
@@ -741,12 +743,12 @@ def test_demote_refuses_the_last_admin(ak):
 def test_an_inactive_admin_does_not_count_as_another_admin(ak):
     ak.fake.add_user("ghost", [ADMINS], active=False)
     pk = ak.fake.add_user("alice", [ADMINS])
-    assert ak.client.post(f"/api/auth/users/{pk}/demote").status_code == 409
+    assert ak.client.post(f"/api/admin/users/{pk}/demote").status_code == 409
 
 
 def test_demote_of_a_non_admin_changes_nothing(ak):
     pk = ak.fake.add_user("bob", [DEVS])
-    body = ak.client.post(f"/api/auth/users/{pk}/demote").json()
+    body = ak.client.post(f"/api/admin/users/{pk}/demote").json()
     assert body["status"] == "unchanged" and ak.fake.writes() == []
 
 
@@ -754,42 +756,66 @@ def test_demote_fails_loudly_if_authentik_did_not_apply_it(ak):
     ak.fake.add_user("root", [ADMINS])
     pk = ak.fake.add_user("alice", [ADMINS])
     ak.fake.ignore_membership = True
-    r = ak.client.post(f"/api/auth/users/{pk}/demote")
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
     assert r.status_code == 502 and "still reports them as an admin" in r.json()["detail"]
 
 
 def test_delete_removes_the_user_from_authentik(ak):
     pk = ak.fake.add_user("bob", [DEVS])
-    r = ak.client.delete(f"/api/auth/users/{pk}")
-    assert r.status_code == 200 and r.json() == {"status": "deleted", "user_id": str(pk)}
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+    assert r.status_code == 200 and r.json() == {"status": "deleted", "user_id": pk}
     assert pk not in ak.fake.users
 
 
 def test_delete_refuses_the_last_admin_but_not_one_of_several(ak):
     last = ak.fake.add_user("alice", [ADMINS])
-    assert ak.client.delete(f"/api/auth/users/{last}").status_code == 409
+    assert ak.client.delete(f"/api/admin/users/{last}").status_code == 409
     assert last in ak.fake.users
     ak.fake.add_user("root", [ADMINS])
-    assert ak.client.delete(f"/api/auth/users/{last}").status_code == 200
+    assert ak.client.delete(f"/api/admin/users/{last}").status_code == 200
 
 
 def test_delete_reports_authentik_failure(ak):
     pk = ak.fake.add_user("bob")
     ak.fake.fail[("DELETE", f"/api/v3/core/users/{pk}/")] = 500
-    assert ak.client.delete(f"/api/auth/users/{pk}").status_code == 502
+    assert ak.client.delete(f"/api/admin/users/{pk}").status_code == 502
 
 
 @pytest.mark.parametrize("method,suffix", [("post", "/promote"), ("post", "/demote"), ("delete", "")])
-def test_unknown_user_is_404_and_bad_id_is_400(ak, method, suffix):
-    assert getattr(ak.client, method)(f"/api/auth/users/999{suffix}").status_code == 404
-    assert getattr(ak.client, method)(f"/api/auth/users/abc{suffix}").status_code == 400
+def test_unknown_user_is_404_and_bad_id_is_422(ak, method, suffix):
+    assert getattr(ak.client, method)(f"/api/admin/users/999{suffix}").status_code == 404
+    assert getattr(ak.client, method)(f"/api/admin/users/abc{suffix}").status_code == 422
+    assert ak.fake.writes() == []
 
 
 @pytest.mark.parametrize("method,suffix", [("post", "/promote"), ("post", "/demote"), ("delete", "")])
 def test_user_actions_without_a_token_are_503_not_success(ak, monkeypatch, method, suffix):
     _no_token(ak, monkeypatch)
-    r = getattr(ak.client, method)(f"/api/auth/users/10{suffix}")
+    r = getattr(ak.client, method)(f"/api/admin/users/10{suffix}")
     assert r.status_code == 503 and ak.fake.calls == []
+
+
+# ── #288: Settings > Auth's user API is gone; only /api/auth/status stays ────
+
+@pytest.mark.parametrize("method,path", [
+    ("get", "/api/auth/users"),
+    ("post", "/api/auth/users/10/promote"),
+    ("post", "/api/auth/users/10/demote"),
+    ("delete", "/api/auth/users/10"),
+])
+def test_removed_auth_user_routes_are_gone_and_touch_nothing(ak, method, path):
+    # No handler is left. When the built UI is present (static/), its GET-only
+    # mount at / still matches the path, so a POST or DELETE is 405 there.
+    pk = ak.fake.add_user("bob", [DEVS])
+    assert pk == 10
+    r = getattr(ak.client, method)(path)
+    assert r.status_code in ((404,) if method == "get" else (404, 405)), r.text
+    assert ak.fake.calls == [] and pk in ak.fake.users
+
+
+def test_auth_status_route_stays(ak):
+    r = ak.client.get("/api/auth/status")
+    assert r.status_code == 200 and set(r.json()) == {"running", "port"}
 
 
 # ── GET /api/admin/oauth2-apps ───────────────────────────────────────────────
@@ -842,7 +868,7 @@ def test_security_policies_report_the_live_configuration(ak, monkeypatch):
     assert body["policies"]["trusted_proxies"] == [f"{access.DEFAULT_CADDY_IP}/32"]
     # default-deny: the report lists what is OPEN, not what is protected
     open_routes = body["policies"]["open_without_credentials"]
-    assert "/status" in open_routes and "/api/auth/users" not in open_routes
+    assert "/status" in open_routes and "/api/admin/users" not in open_routes
     assert "/api/secrets" not in open_routes and "/api/secrets" in body["policies"]["admin_only_prefixes"]
     # With enforcement on, the HTTP route itself needs credentials: call the handler.
     import asyncio
@@ -911,9 +937,9 @@ def test_auth_logs_unavailable_when_authentik_errors(ak):
 
 def test_real_user_and_log_reads_need_credentials_when_enforcement_is_on():
     from api import access
-    assert access.is_protected("GET", "/api/auth/users")
+    assert access.is_protected("GET", "/api/admin/users")
     assert access.is_protected("GET", "/api/operations/logs")
-    assert access.is_protected("POST", "/api/auth/users/3/promote")
+    assert access.is_protected("POST", "/api/admin/users/3/promote")
     assert not access.is_protected("GET", "/api/auth/status")
     # Default-deny (FR-02): only the dashboard's polled reads are open; the rest of
     # /api/operations needs credentials too.
