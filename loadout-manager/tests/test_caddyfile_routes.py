@@ -441,7 +441,7 @@ SITE_ADDRESSES = set(re.findall(r"^([a-z0-9.]+\.local)(?:, [a-z.]+)? \{", CADDYF
 
 def test_registry_was_parsed():
     assert REGISTRY_URLS["axolotl"] == "http://{host}:6006"
-    assert {"grafana", "n8n", "dify", "open-webui", "authentik"} <= set(REGISTRY_URLS)
+    assert {"grafana", "n8n", "dify-web", "open-webui", "authentik"} <= set(REGISTRY_URLS)
     assert {"ai.local", "webui.ai.local", "dify.ai.local", "auth.ai.local"} <= SITE_ADDRESSES
 
 
@@ -463,7 +463,7 @@ def test_dashboard_links_to_caddy_apps_use_a_host_and_path_caddy_serves():
 
 @pytest.mark.parametrize("name", [
     "grafana", "prometheus", "n8n", "jupyterlab", "minio", "minio-console", "label-studio",
-    "open-webui", "dify", "openhands", "langfuse", "authentik",
+    "open-webui", "dify-web", "openhands", "langfuse", "authentik",
     "comfyui", "invokeai", "kohya", "unsloth",
 ])
 def test_dashboard_links_for_apps_behind_caddy_are_not_direct_ports(name):
