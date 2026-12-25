@@ -59,7 +59,8 @@ _ENV_SPACE=$_ENV_GAP$'|\xe1\x9a\x80|\xe2\x80[\x80\x81\x82\x83\x84\x85\x86\x87\x8
 # variable name, or, to list every assignment, a parenthesised regex for one: it is then
 # the fourth group. It holds `|`, so it cannot go inside a `s|...|`.
 env_file_key_pattern() {
-    printf '^(%s)*(export[[:space:]]+(%s)*)?%s(%s)*=' "$_ENV_SPACE" "$_ENV_GAP" "$1" "$_ENV_GAP"
+    # compose takes a \v right after `export` as part of the name
+    printf '^(%s)*(export[ \t\f\r]+(%s)*)?%s(%s)*=' "$_ENV_SPACE" "$_ENV_GAP" "$1" "$_ENV_GAP"
 }
 
 # _env_file_line LINE: follows the assignments of an env file over one line. Call it for
@@ -509,16 +510,19 @@ env_file_write() {
 # a caller about to write must not take it for one.
 env_file_value() {
     local LC_ALL=C   # bytes: a stray lead byte must not take the next character along
-    local skip value
+    local skip value="" line
     [[ -f "$1" && -r "$1" ]] || return 0
-    # Each match starts with a "=": else an empty last line would be lost with the
-    # trailing newlines of $(...), and the assignment before it would win.
+    # The last assignment. Each match starts with a "=": else an empty last line would be
+    # lost with the trailing newlines of $(...). Line by line, as ${value##*$'\n'} takes
+    # quadratic time on a long value.
     skip=$(env_file_sed_skip "$1" "$2") \
-        && value=$(LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1") || {
+        && value=$(set -o pipefail
+                   LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1" \
+                       | { while IFS= read -r line || [[ -n "$line" ]]; do value=$line; done
+                           printf '%s' "$value"; }) || {
         printf '[!] %s: could not read %s from it (sed failed)\n' "$1" "$2" >&2
         return 2
     }
-    value=${value##*$'\n'}   # the last assignment
     value=${value#=}
     _env_file_parse "$value"
 }
@@ -526,7 +530,7 @@ env_file_value() {
 # _env_file_parse TEXT: prints the value of an assignment from what follows its `=`. The
 # caller sets LC_ALL=C.
 _env_file_parse() {
-    local value=$1 quote tail
+    local value=$1 quote tail end
     value=${value%$'\r'}
     [[ ! "$value" =~ ^($_ENV_GAP)+ ]] || value=${value:${#BASH_REMATCH[0]}}
     case "$value" in
@@ -537,10 +541,13 @@ _env_file_parse() {
         *)
             value=${value%% #*}
             # on the last bytes only: over a whole value the regex is tried from every
-            # position, which takes quadratic time on a long run of spaces
-            while tail=${value:${#value}>64?${#value}-64:0}; [[ "$tail" =~ ($_ENV_SPACE)+$ ]]; do
-                value=${value:0:${#value}-${#BASH_REMATCH[0]}}
-            done ;;
+            # position, which takes quadratic time on a long run of spaces. The value is
+            # cut once, at the end: a copy of it per step is quadratic too.
+            end=${#value}
+            while tail=${value:end>64?end-64:0:end>64?64:end}; [[ "$tail" =~ ($_ENV_SPACE)+$ ]]; do
+                end=$((end - ${#BASH_REMATCH[0]}))
+            done
+            value=${value:0:end} ;;
     esac
     printf '%s' "$value"
 }

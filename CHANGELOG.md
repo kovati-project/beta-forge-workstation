@@ -13,6 +13,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Fixed
 
 - Follow-up to #578 (#583): `BackupNoData` also fires when loadout-manager is scraped but has no backup metrics. One backup run that cannot be read no longer hides the others: it is counted (`health.unreadable_runs`), listed as `unreadable`, and no longer makes the Backups page fail. "Last backup" and the history are ordered by when the runs ran, not by their names. Ages under an hour are given in minutes, and an overdue age no longer reads the same as the limit. The Backups help text describes what the page does.
+- Follow-up to #559: `scripts/lib/env-file.sh` took seconds to read a very long value from `docker/.env` (2.4 s for 100 KB, now 0.1 s; a long run of wide spaces at the end 8 times faster). A vertical tab directly after `export` is read as part of the name, as compose does, also by loadout-manager's copy of the reader. No realistic file is affected.
 
 ### Security
 

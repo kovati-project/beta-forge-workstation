@@ -143,7 +143,7 @@ def _key_pattern(key: str) -> "re.Pattern[str]":
 
 def _byte_key_pattern(key: str) -> "re.Pattern[str]":
     """_key_pattern for bytes read as latin-1 (shell_value)."""
-    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\n\v\f\r]{_BYTE_GAP}*)?)"
+    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\f\r]{_BYTE_GAP}*)?)"
                       rf"{re.escape(key)}{_BYTE_GAP}*=")
 
 

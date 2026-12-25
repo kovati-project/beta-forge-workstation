@@ -120,6 +120,20 @@ is "a long run of mixed whitespace at the end is trimmed" "v" "$(env_file_value 
 printf 'KEY=a%20000s\n' "" > "$TMP/env"
 is "20000 spaces at the end are trimmed in under 5 s" "a" \
     "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
+# Long values: each of these took 2 to 25 s when the reader copied the value per step.
+{ printf 'KEY=first\nKEY='; head -c 100000 /dev/zero | tr '\0' a; printf '\nB=x\n'; } > "$TMP/env"
+is "a 100000 character value is read in under 2 s" "100000" \
+    "$(timeout 2 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env" | wc -c)"
+{ printf 'KEY=v'; for _ in {1..20000}; do printf '\xe3\x80\x80'; done; echo; } > "$TMP/env"
+is "20000 wide spaces at the end are trimmed in under 5 s" "v" \
+    "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
+printf 'KEY=1\nKEY=\n' > "$TMP/env"
+is "an empty last assignment wins" "" "$(env_file_value "$TMP/env" KEY)"
+# compose reads `export<VT>KEY` as the name; after another space the VT is only space
+printf 'KEY=1\nexport\vKEY=2\n' > "$TMP/env"
+is "a vertical tab right after export is part of the name" "1" "$(env_file_value "$TMP/env" KEY)"
+printf 'KEY=1\nexport \vKEY=2\n' > "$TMP/env"
+is "...but not after a space" "2" "$(env_file_value "$TMP/env" KEY)"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \
