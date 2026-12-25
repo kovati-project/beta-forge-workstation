@@ -144,17 +144,45 @@ Document each exception explicitly in compose comments.
 ## Step 5 — BMC Hardening (M12SWA-TF IPMI)
 
 ```bash
-# Access BMC web UI at its management IP
-# Supermicro default: admin / admin  ← change immediately
+# Access BMC web UI at its management IP and change the password immediately.
+# Supermicro factory user: ADMIN (upper case, case-sensitive). Boards from about
+# 2020 on, including the M12SWA-TF, ship with a unique password on a label on the
+# board or chassis; older ones use ADMIN. Check the board label and manual.
 
-# Via ipmitool from jumpbox:
-ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user set password 1 <new-password>
+# Via ipmitool from jumpbox. -a prompts for the login password, so it does not
+# end up in shell history or the process list.
+# 1. Look up the admin account's user id. It is often 2 (id 1 is often the
+#    anonymous/NULL user), but do not assume: read it from the list.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user list 1
+#    Set the new password. Without a password argument ipmitool prompts for it.
+#    Use 16 characters or fewer: some IPMI tools and BMCs do not accept more.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user set password <user-id>
 
-# Disable IPMI cipher suite 0 (no-auth vulnerability)
-ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
-  raw 0x06 0x40 0x01 0x01 0x00
+# 2. Disable IPMI cipher suite 0 (no-auth vulnerability).
+#    Read the current settings. "RMCP+ Cipher Suites" lists suite ids, and the
+#    Nth character of "Cipher Suite Priv Max" belongs to the Nth id in that list,
+#    not to suite number N (X = disabled). The channel is often 1; check your
+#    board's manual.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a lan print <channel>
+#    Many BMCs (Supermicro included) do not list suite 0 at all: then there is
+#    nothing to change. If 0 is listed, put X at its position only.
+#
+#    Before changing anything, note the current string, and keep the suite your
+#    own client connects with enabled or you lose IPMI-over-LAN access. To test
+#    that your client can use suite 17 (HMAC-SHA256 with AES-128-CBC):
+ipmitool -I lanplus -C 17 -H <bmc-ip> -U ADMIN -a lan print <channel>
+#    Recovery if locked out: run "sudo ipmitool lan set <channel> cipher_privs
+#    <old-string>" on the workstation itself (in-band), or use the BMC web UI.
+#
+#    The new string must be exactly 15 characters. Start from the current value
+#    and copy the other characters, including the trailing ones, unchanged.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a lan set <channel> cipher_privs <privlist>
+#    Verify. BMC vendors differ: if the string did not change, check your
+#    board's manual.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a lan print <channel>
 
-# Enable only specific cipher suites (17 = AES-128-CBC with HMAC-SHA256)
+# 3. To enable only the suites you need, set the others to X the same way, with
+#    the same precautions.
 # Disable unused BMC services in web UI:
 #   - Disable Telnet
 #   - Disable IKVM if not needed
