@@ -83,6 +83,8 @@ mkdir -p "$STUB"
 #   STUB_RUNNING="a b"      containers that are running (`docker ps`)
 #   STUB_RUNNING_HASH / STUB_WANT_HASH  compose config-hash label of the running
 #                           container / `config --hash` answer (default both h1)
+#   STUB_NO_LABEL=1         containers carry no compose config-hash label
+#   STUB_LATEST_IMAGE=      (set but empty) the pulled image cannot be inspected
 #   STUB_KOHYA_IMAGE=ref    image reported for the kohya container
 #   STUB_QDRANT_REF=ref     image reference the qdrant container was created with
 #                           (default: the one `config <service>` answers)
@@ -114,6 +116,7 @@ case "$1" in
     allargs="$*"; shift; name=""
     while [ $# -gt 0 ]; do case "$1" in --format) shift 2 ;; *) name=$1; shift ;; esac; done
     case " ${STUB_CONTAINERS:-} ${STUB_RUNNING:-} authentik " in *" $name "*) ;; *) echo "Error: No such object: $name" >&2; exit 1 ;; esac
+    [ -n "${STUB_NO_LABEL:-}" ] && [[ "$allargs" == *config-hash* ]] && exit 0
     case "$allargs" in
       *'{{.Image}}'*) echo sha256:old ;;
       *State.Health*) echo healthy ;;
@@ -162,7 +165,7 @@ case "$1" in
     elif [ "$verb" = config ]; then
       awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{gsub(/[: ]/,"");print}' "$file"
     fi ;;
-  image) echo "${STUB_LATEST_IMAGE:-sha256:old}" ;;
+  image) echo "${STUB_LATEST_IMAGE-sha256:old}" ;;
   *) exit 0 ;;
 esac
 EOF
@@ -396,6 +399,16 @@ run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTI
 check "db: a changed image reference is warned about"     out_has 'qdrant: its definition changed and it does not run the pulled image img-qdrant. The image reference changed from qdrant/qdrant:v1.0.0 to img-qdrant; read its upgrade notes first'
 check "db: the warning is in the final summary too"       bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "changed from qdrant/qdrant:v1.0.0"' "$WORK/out"
 check "db: only the changed one carries the warning"      bash -c '! grep "image reference changed" "$0" | grep -qv qdrant' "$WORK/out"
+
+# #379: when a side of the comparison is missing, say so; never report it as current.
+for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
+    run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE" "$unknown"
+    check "db: $unknown: says it could not be checked, for both" \
+        bash -c '[ "$(grep -Ec "(postgres|qdrant) was not recreated \(database\), and whether it is current could not be checked" "$0")" = 2 ]' "$WORK/out"
+    check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker compose --env-file docker/.env -f docker/compose.storage.yml up -d'
+    check "db: $unknown: claims no change"                 bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
+    check "db: $unknown: exits 0"                          rc_is 0
+done
 
 # only the shared postgres exists: Authentik's is not mistaken for it
 run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="postgres" STUB_STATUS_JSON="$NONE"
@@ -707,6 +720,12 @@ check "whisper: not in the loadout: the manager is not asked" bash -c '! svc_pos
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="" STUB_RUNNING=""
 check "whisper: after a down (nothing left): the loadout is activated" posted inference-4gpu
 check "whisper: after a down: no separate whisper start"   bash -c '! svc_posted whisper-stt && ! positional up | grep -q whisper'
+
+# #407: the health check is the one next to the script, whatever the cwd.
+printf '#!/usr/bin/env bash\necho stub-healthcheck-ran\n' > "$REPO/scripts/healthcheck.sh"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "healthcheck: runs the script next to start-all.sh"  grep -q '^stub-healthcheck-ran$' "$WORK/out"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/healthcheck.sh"
 
 # #279: storage setup (sudo chown/chmod -R over /data/models) is deploy-time only.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""

@@ -320,7 +320,7 @@ To move the workstation to a new address:
 
 ```bash
 # on the workstation
-sed -i 's/^WORKSTATION_HOST=.*/WORKSTATION_HOST=192.168.1.102/' docker/.env   # or add the line
+sed -i 's/^WORKSTATION_HOST=.*/WORKSTATION_HOST=<new-address>/' docker/.env   # or add the line
 bash scripts/init-secrets.sh --render-searxng          # re-renders base_url, keeps the key
 docker compose -f docker/compose.agentic.yml up -d     # n8n, Dify
 docker compose -f docker/compose.monitoring.yml up -d  # Grafana
@@ -338,7 +338,7 @@ IP change is then a one-line edit there:
 
 ```text
 # Windows: C:\Windows\System32\drivers\etc\hosts   Linux/macOS: /etc/hosts
-192.168.1.102  kovati.lan
+<WORKSTATION_IP>  kovati.lan
 ```
 
 If you set `WORKSTATION_HOST=kovati.lan` on the workstation too, give the

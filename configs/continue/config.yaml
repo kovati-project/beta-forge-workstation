@@ -2,7 +2,7 @@
 # Same models as config.json, which older Continue releases read instead.
 # kovati.lan must resolve to the workstation on this client: add a hosts entry
 # (C:\Windows\System32\drivers\etc\hosts or /etc/hosts), e.g.
-#   192.168.1.102  kovati.lan
+#   192.168.1.104  kovati.lan
 # so an IP change is one hosts edit, not an edit of every apiBase (#51).
 #
 # Everything is served by vLLM on the workstation (docker/compose.inference.yml):
