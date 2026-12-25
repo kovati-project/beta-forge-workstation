@@ -10,6 +10,10 @@ import { GpuCard } from '../../src/components/GpuCard';
 import { Hotspots } from '../../src/components/Hotspots';
 import { MonitorTiles } from '../../src/components/MonitorTiles';
 import { LoadoutEditor } from '../../src/components/LoadoutEditor';
+import { TextLoRA2BaseModel } from '../../src/components/TextLoRA2BaseModel';
+import { TextLoRA4GPU } from '../../src/components/TextLoRA4GPU';
+import { HelpLoadout } from '../../src/components/help/sections/HelpLoadout';
+import { HelpDashboard } from '../../src/components/help/sections/HelpDashboard';
 
 // "10.5 / 24 GB", "10.5/24GB": a VRAM reading (24 GiB cards) still labelled GB.
 // RAM and container memory are not GPU telemetry and are not checked here.
@@ -81,5 +85,25 @@ describe('VRAM labels say GiB', () => {
     const view = await mount(<LoadoutEditor onClose={() => {}} onSaved={() => {}} />);
     const dialog = within(view.container.ownerDocument.body);
     expect(dialog.getByLabelText('VRAM required (GiB)')).toBeTruthy();
+  });
+
+  it('in the text LoRA training steps', () => {
+    const noop = () => {};
+    const gpuStep = render(<TextLoRA4GPU onNext={noop} onBack={noop} />);
+    expect(pageText(gpuStep.container)).toMatch(/FSDP · \d+ GiB VRAM/);
+    gpuStep.unmount();
+    const model = render(<TextLoRA2BaseModel onNext={noop} onBack={noop} />);
+    const text = pageText(model.container);
+    expect(text).toMatch(/~\d+ GiB for QLoRA/);
+    expect(text).toMatch(/96 GiB via training-lora-text/);
+    expect(text).not.toMatch(/\d GB\b/);
+  });
+
+  it('in the Loadout and Dashboard help', () => {
+    const loadout = pageText(render(<HelpLoadout />).container);
+    expect(loadout).toMatch(/96 GiB total NVLink VRAM/);
+    expect(loadout).toMatch(/48 GiB unified memory/);
+    expect(loadout).not.toMatch(/\d GB\b/);
+    expect(pageText(render(<HelpDashboard />).container)).toMatch(/24 GiB per A5500/);
   });
 });

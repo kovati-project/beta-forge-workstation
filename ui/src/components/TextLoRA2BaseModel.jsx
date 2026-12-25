@@ -8,7 +8,7 @@ export function TextLoRA2BaseModel({ onNext, onBack, initialValue }) {
 
   const selectedModel = BASE_MODELS_TEXT.find((m) => m.id === selected);
   const vramRequired = VRAM_ESTIMATES[selected] || 0;
-  const vramAvailable = 96; // 4× A5500, 24GB each
+  const vramAvailable = 96; // 4× A5500, 24 GiB each
   const isAvailable = vramRequired <= vramAvailable;
 
   return (
@@ -33,14 +33,14 @@ export function TextLoRA2BaseModel({ onNext, onBack, initialValue }) {
         <div className="info-row">
           <span className="info-label">VRAM estimate:</span>
           <span className="info-value">
-            ~{vramRequired} GB for QLoRA (4-bit base)
+            ~{vramRequired} GiB for QLoRA (4-bit base)
           </span>
         </div>
 
         <div className={`info-row ${isAvailable ? 'available' : 'unavailable'}`}>
           <span className="info-label">Available:</span>
           <span className="info-value">
-            {vramAvailable} GB via training-lora-text profile{' '}
+            {vramAvailable} GiB via training-lora-text profile{' '}
             <span className="status-icon">{isAvailable ? '✓' : '✗'}</span>
           </span>
         </div>

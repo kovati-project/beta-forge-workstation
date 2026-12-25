@@ -117,6 +117,16 @@ def test_capacity_boundary_while_a_profile_runs(lm, name, gpu):
     assert f"GPU(s) [{gpu}]" in reason
 
 
+def test_the_driver_reserve_default_is_half_a_gib(lm, monkeypatch):
+    """The fixtures above pin the reserve, so this is what notices its default
+    (LOADOUT_VRAM_RESERVE_GB_PER_GPU unset) moving: every non-vLLM boundary
+    above assumes 0.5 GiB."""
+    monkeypatch.delenv("LOADOUT_VRAM_RESERVE_GB_PER_GPU", raising=False)
+    assert lm.main._vram_reserve_per_gpu() == RESERVE
+    monkeypatch.setenv("LOADOUT_VRAM_RESERVE_GB_PER_GPU", "not a number")
+    assert lm.main._vram_reserve_per_gpu() == RESERVE
+
+
 # ── the messages say GiB ─────────────────────────────────────────────────────
 
 def test_free_memory_refusal_says_gib(lm):
