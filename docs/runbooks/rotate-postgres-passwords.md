@@ -20,7 +20,9 @@ reported as `not_deployed`; a stopped one blocks the rotation until it is starte
 A running consumer whose database or Redis does not get healthy within
 `DB_WAIT_TIMEOUT` seconds is not recreated: the response lists it as `held back` with
 the reason and the command to run once that is fixed. Until then it runs with the old
-value. A consumer of a Redis that could not be recreated, or that still has another
+value. The commands go by what each container is at that moment: none starts a stopped
+service or creates one that has no container, and where that cannot be told (or the
+container is paused) both are given to choose from. A consumer of a Redis that could not be recreated, or that still has another
 password than `docker/.env` (also from an earlier rotation), is held back too: recreate
 the Redis first, then the consumer, as the response says. Update stack, rollback,
 Operations > Restart and starting a service from Tools refuse it the same way. A stopped consumer (e.g. an

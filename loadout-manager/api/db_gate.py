@@ -19,11 +19,12 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import AbstractSet, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import AbstractSet, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 import yaml
 
 from . import secrets as secrets_api  # _run, ENV_FILE
+from . import service_locks
 from .envfile import compose_value, escape_line, reference_line
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,15 @@ _STATE_FORMAT = ("{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}
 
 # what `docker inspect` says of a container that does not exist
 _NO_CONTAINER = re.compile(r"no such (object|container)", re.IGNORECASE)
+
+# What how_to_recreate goes by for each status of a container. A restart loop
+# counts as running; a status not listed (`removing`) is one that cannot be told.
+_STATUS_FORMAT = "{{.State.Status}}"
+_HINT_STATES = {"running": "running", "restarting": "running", "exited": "stopped",
+                "created": "stopped", "dead": "stopped", "paused": "is paused"}
+_UNCHECKED = "could not be checked"
+# actions after which a service is up, whatever it is while they go on
+_BRINGS_UP = ("a start", "a restart", "an automatic restart")
 
 _sleep = asyncio.sleep
 
@@ -224,27 +234,54 @@ def _password_consumers(compose_dir: Path, compose_file: str, redis: str) -> Lis
             and reference.search(str(definition))]
 
 
+def _redis_services(compose_dir: Path, compose_file: str, first: List[str]) -> List[str]:
+    """The compose services of the Redis containers ``first``."""
+    return [s for f, s in sorted(WAIT_ONLY)
+            if f == compose_file and container_of(compose_dir, f, s) in first]
+
+
+async def _state_for_hint(container: str, own: bool) -> str:
+    """What a command for ``container`` has to go by: "running", "stopped",
+    "absent" or, where neither command is right for sure, why not. An action of
+    this API still going on counts, as what it stops is stopped and what it brings
+    up may not be yet. ``own``: the claim on it is the caller's, for the action
+    that is being held back, so it does not count. secrets._state_for_hint is the
+    same for its own hints."""
+    action = None if own else service_locks.current(container)   # before anything is awaited
+    rc, out = await secrets_api._run(
+        ["docker", "container", "inspect", "-f", _STATUS_FORMAT, container])
+    if rc == 0:
+        state = _HINT_STATES.get(out.strip(), _UNCHECKED)
+    else:
+        # A failed inspect that is not "no such container" (timeout, daemon
+        # error) tells nothing: the service stays in the hint.
+        state = "absent" if _NO_CONTAINER.search(out) else _UNCHECKED
+    if action == "a stop" and state != "absent":
+        return "stopped"
+    if action in _BRINGS_UP and state != "running":
+        return f"had {action} in progress"
+    return state
+
+
 class RedisFirst(List[str]):
-    """The Redis containers to recreate before a service. ``idle``: the services given
-    their passwords that are known to have no running container, which
-    how_to_recreate leaves out."""
-    idle: AbstractSet[str] = frozenset()
+    """The Redis containers to recreate before a service. ``states``: what each
+    compose service how_to_recreate may name is now (_state_for_hint)."""
+    states: Mapping[str, str] = {}
 
 
-async def with_idle(compose_dir: Path, compose_file: str, first: List[str]) -> RedisFirst:
-    """``first`` as a RedisFirst, with ``idle`` looked up."""
+async def with_states(compose_dir: Path, compose_file: str, service: str,
+                      first: List[str]) -> RedisFirst:
+    """``first`` as a RedisFirst, with the states looked up for a held back
+    ``service``. The caller holds the claim on it (service_locks.py)."""
     result = RedisFirst(first)
-    idle = set()
-    for redis in first:
-        for service in _password_consumers(compose_dir, compose_file, redis):
-            rc, out = await secrets_api._run(
-                ["docker", "inspect", "--format", _STATE_FORMAT,
-                 container_of(compose_dir, compose_file, service)])
-            # A failed inspect that is not "no such container" (timeout, daemon
-            # error) tells nothing: the service stays in the hint.
-            if (_NO_CONTAINER.search(out) if rc != 0 else out.split()[1:2] == ["false"]):
-                idle.add(service)
-    result.idle = idle
+    names = [*_redis_services(compose_dir, compose_file, first),
+             *(s for redis in first
+               for s in _password_consumers(compose_dir, compose_file, redis)),
+             service]
+    result.states = {
+        name: await _state_for_hint(container_of(compose_dir, compose_file, name),
+                                    own=name == service)
+        for name in dict.fromkeys(names)}
     return result
 
 
@@ -299,42 +336,84 @@ async def held_back(compose_dir: Path, compose_file: str, service: str,
         reasons.append(why_held(blocked))
     if not reasons:
         return None
-    return Held(", and ".join(reasons), await with_idle(compose_dir, compose_file, first), blocked)
+    return Held(", and ".join(reasons),
+                await with_states(compose_dir, compose_file, service, first), blocked)
 
 
 def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: List[str],
                     then: Optional[str] = None) -> str:
-    """What the operator does about a held back ``service``; ``first`` are the Redis
-    containers that must be recreated before it (else it would get a password
-    its Redis does not have). Every other service given such a password is named
-    too, as it still has the old one; those without a running container are not
-    (RedisFirst.idle). ``then`` is what to do after those, when that is not to
-    recreate the service itself."""
+    """What the operator does about a held back ``service``, in words that follow
+    "once that is fixed, "; ``first`` are the Redis containers that must be
+    recreated before it (else it would get a password its Redis does not have).
+    Every other service given such a password is named too, as it still has the
+    old one. ``then`` is what to do after those, when that is not to recreate the
+    service itself.
+
+    It goes by what each container was when ``first`` was looked at
+    (RedisFirst.states), so that following it starts nothing that is stopped and
+    creates nothing: `up -d` for what runs, `up --no-start` for what is stopped,
+    nothing for what has no container. Where that cannot be told, or the
+    container is paused, both commands are given to choose from. Each command is
+    in backticks, so that none is copied with the text after it."""
     from . import stack  # stack imports this module
 
-    before = [s for f, s in sorted(WAIT_ONLY)
-              if f == compose_file and container_of(compose_dir, f, s) in first]
-    if not before:
-        return (f"recreate it (Operations > Restart, or on the host: "
-                f"{stack.recreate_command(compose_file, service)})")
-    idle = getattr(first, "idle", frozenset())
-    after = [s for redis in first for s in _password_consumers(compose_dir, compose_file, redis)
-             if s == service or s not in idle]
+    redis = _redis_services(compose_dir, compose_file, first)
+    given = [s for c in first for s in _password_consumers(compose_dir, compose_file, c)]
     if then:
-        after = [s for s in after if s != service]
-    elif service not in after:      # it only depends on one that has the password
-        after.append(service)
-    order = [*before, *after]
-    commands = " && ".join(stack.recreate_command(compose_file, s) for s in order)
-    named = " and ".join([", ".join(after[:-1]), after[-1]] if len(after) > 1 else after)
+        given = [s for s in given if s != service]
+    elif service not in given:      # it only depends on one that has the password
+        given.append(service)
+    states = getattr(first, "states", {})
+    steps, named, open_choice = [], {}, False   # steps: (text, is it a bare command)
+    for s in [*redis, *given]:
+        container = container_of(compose_dir, compose_file, s)
+        state = states.get(s, _UNCHECKED)
+        if state == "absent":
+            continue
+        up = stack.recreate_command(compose_file, s)
+        no_start = (f"docker compose --env-file docker/.env -f docker/{compose_file} "
+                    f"up --no-start --no-deps --force-recreate {s}")
+        if state == "running":
+            steps.append((up, True))
+        elif state == "stopped":
+            steps.append((no_start, True))
+        else:
+            open_choice = True
+            if state == "is paused":
+                choice = (f"run `{up}` to have it running again, or `{no_start}` to leave "
+                          f"it stopped")
+            else:
+                choice = (f"run `{up}` for it if it is running, `{no_start}` if it is "
+                          f"stopped, neither if it has no container")
+            steps.append((f"({container} {state}: {choice})", False))
+        named[s] = container if s in redis else s
+
+    if not steps:
+        if then:
+            return f"nothing needs to be recreated: {then}"
+        return f"nothing needs to be run: {service} has no container"
+    before = " and ".join(named[s] for s in redis if s in named)
+    after = [named[s] for s in given if s in named]
+    after = " and ".join([", ".join(after[:-1]), after[-1]] if len(after) > 1 else after)
     if not then:
-        steps = f"first and only then {named}"
-    elif after:
-        steps = f"first, then {named}, and only then {then}"
+        what = f"{before} first and only then {after}" if before and after else before or after
+    elif before and after:
+        what = f"{before} first, then {after}, and only then {then}"
     else:
-        steps = f"first and only then {then}"
-    return (f"recreate {' and '.join(first)} {steps} (Operations > "
-            f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
+        what = f"{before or after} first and only then {then}"
+    how = "on the host" + (", in this order" if len(steps) > 1 else "")
+    if then:            # ``then`` itself is not done on the host
+        what += ";"
+    aside = "a stopped service stays stopped"
+    down = [named[s] for s in redis if states.get(s) == "stopped"]
+    if then and down:       # else ``then`` is refused: its Redis does not run
+        aside += f"; start {' and '.join(down)} before you {then}"
+    # one command line only if every step is known: it must not skip over one
+    if open_choice:
+        commands = ", then ".join(f"`{text}`" if bare else text for text, bare in steps)
+    else:
+        commands = f"`{' && '.join(text for text, _ in steps)}`"
+    return f"recreate {what} {how} ({aside}): {commands}"
 
 
 def why_held(containers: List[str]) -> str:

@@ -1022,6 +1022,18 @@ is "no docker/.env, two copies: restored mode 600" "1 600 0" \
     "$rc $(stat -c %a "$E" 2>/dev/null) $(compgen -G "$E.bak-write-*" | wc -l)"
 rm -f "$E".bak-* "$E"
 
+# a checkout path with a space: the listed path has to work after `chosen=` too
+spaced="$TMP/check out/docker"; mkdir -p "$spaced"
+printf 'A=fake-a\nB=fake-b\n' > "$spaced/.env.bak-write-zzz111"; touch -d '2 hours ago' "$spaced/.env.bak-write-zzz111"
+printf 'A=fake-a\nC=fake-c\n' > "$spaced/.env.bak-write-aaa222"
+printf 'A=fake' > "$spaced/.env"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$spaced/.env" > "$TMP/out" 2>&1 || rc=$?
+pasted=$(sed -nE 's/^      (.*)  [0-9]+ bytes, written .*/\1/p' "$TMP/out" | head -n 1)
+pick=$(grep -E '^      test -s "\$chosen" ' "$TMP/out")
+( unset chosen; eval "chosen=$pasted"; eval "$pick" ) > /dev/null 2>&1
+is "space in the path: the listed path, pasted after chosen=, restores that copy" "1 yes 0 2" \
+    "$rc $(cmp -s "$spaced/.env.bak-kept-zzz111" "$spaced/.env" && echo yes) $(compgen -G "$spaced/.env.bak-write-*" | wc -l) $(compgen -G "$spaced/.env.bak-kept-*" | wc -l)"
+
 # one copy, and docker/.env is not what a failed write leaves of it
 printf 'A=fake-a\nB=fake-b\n' > "$E.bak-write-abc123"; printf 'A=fake-a\nC=fake-c\n' > "$E"
 rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?

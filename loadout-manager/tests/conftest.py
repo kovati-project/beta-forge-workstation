@@ -601,6 +601,9 @@ class FakeExec:
         # the fake host's databases and Redis are healthy unless a rule says otherwise
         if argv[:2] == ["docker", "inspect"] and "State.Health" in argv[-2]:
             return self._keep(argv, FakeProc(0, ["healthy true false 2026-01-01T00:00:00Z"]))
+        # and every container asked for its status runs (db_gate.how_to_recreate)
+        if argv[:3] == ["docker", "container", "inspect"] and "State.Status" in argv[-2]:
+            return self._keep(argv, FakeProc(0, ["running"]))
         return self._keep(argv, FakeProc(0, []))
 
     def _keep(self, argv, proc):

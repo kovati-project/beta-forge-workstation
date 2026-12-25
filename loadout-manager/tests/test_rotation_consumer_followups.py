@@ -33,7 +33,8 @@ LIB = Path(__file__).resolve().parents[2] / "scripts" / "lib" / "env-file.sh"
 def host(api, monkeypatch):
     monkeypatch.setenv("DB_WAIT_TIMEOUT", "0")
     monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
-    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"] and "Running" in a[-2],
+                lines=["true"])
     api.env_file.write_text(ENV)
     return api
 
@@ -57,6 +58,8 @@ def _containers(api, **states):
             state = by_container[argv[-1]]
             if state is None:
                 return 1, ["Error: No such container"]
+            if "State.Status" in argv[-2]:
+                return 0, [state]
             return 0, ["true" if state in ("running", "restarting") else "false"]
     api.exec.rules.insert(0, rule)      # before the fixture's "every container runs"
 
