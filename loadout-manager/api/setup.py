@@ -573,7 +573,7 @@ async def _check_stack(cf: str) -> List[tuple]:
 async def validate_stack():
     """Check that the platform is actually up (SSE stream).
 
-    Every generated secret must be set in docker/.env, and every default
+    Every generated secret must be set in docker/.env (OPTIONAL_SECRETS aside), and every default
     service of the core stacks must be running (and healthy, where it has a
     healthcheck). Lines: "Checking ...", "✓ <name>" or "✗ <name>: <why>",
     "Progress: passed/total", then "✓ Validation complete" or a "✗" summary.
