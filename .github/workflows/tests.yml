@@ -94,6 +94,9 @@ jobs:
       # deploy-phase11.sh syncs the running container's model and base URL into
       # OpenHands (#383); docker, curl and sudo are stubs.
       - run: bash scripts/tests/test-deploy-phase11-settings.sh
+      # #217: the security audit fails on OpenHands sandboxes (stopped ones too)
+      # that publish on every address; docker is a stub.
+      - run: bash scripts/tests/test-audit-openhands-ports.sh
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
       # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh

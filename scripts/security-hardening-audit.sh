@@ -7,6 +7,7 @@ set -e
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
+source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value: docker/.env values
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
 cd "$REPO_ROOT"
 
@@ -89,6 +90,57 @@ if [ "$NO_NEW" -gt 5 ]; then
 else
     check_warn "Only $NO_NEW services have no-new-privileges"
 fi
+
+# 8. OpenHands sandbox port bindings (#217). A container keeps the bind it was created
+# with, so ones from before the fix still publish on every address, and `docker ps`
+# shows no ports for a stopped one: read HostConfig.PortBindings. Read-only.
+check_openhands_sandbox_ports() {
+    local bind_ip names name json ip count=0 unread=0 other=0
+    local bad=()
+    bind_ip=$(env_file_value docker/.env OPENHANDS_SANDBOX_BIND_IP)
+    bind_ip=${bind_ip:-172.17.0.1}
+
+    if ! names=$(docker ps -a --format '{{.Names}}' 2>/dev/null); then
+        check_warn "OpenHands sandbox ports not checked: cannot query docker"
+        return 0
+    fi
+
+    while IFS= read -r name; do
+        case "$name" in
+            openhands-runtime-*|openhands-invariant-server) ;;
+            *) continue ;;
+        esac
+        count=$(( count + 1 ))
+        if ! json=$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$name" 2>/dev/null); then
+            check_warn "OpenHands sandbox ports: cannot inspect $name"
+            unread=$(( unread + 1 ))
+            continue
+        fi
+        while IFS= read -r ip; do
+            case "$ip" in
+                ""|0.0.0.0|::) bad+=("$name (HostIp '$ip')"); break ;;
+                "$bind_ip"|127.*|::1) ;;
+                *)
+                    check_warn "OpenHands sandbox ports: $name is bound to $ip, not $bind_ip"
+                    other=$(( other + 1 ))
+                    break ;;
+            esac
+        done < <(grep -o '"HostIp":"[^"]*"' <<<"$json" | sed 's/^"HostIp":"//; s/"$//')
+    done <<<"$names"
+
+    if [ "${#bad[@]}" -gt 0 ]; then
+        check_fail "${#bad[@]} OpenHands sandbox container(s) publish ports on every address (#217)"
+        printf '    %s\n' "${bad[@]}"
+        echo "    Remove them by hand (docs/security/access-model.md, \"OpenHands sandbox ports\"):"
+        echo "      docker rm -f <name>"
+        echo "    This ends a running session and loses anything installed inside the sandbox."
+    elif [ "$count" -eq 0 ]; then
+        check_pass "No OpenHands sandbox containers"
+    elif [ "$unread" -eq 0 ] && [ "$other" -eq 0 ]; then
+        check_pass "OpenHands sandbox ports bound to $bind_ip or loopback ($count container(s))"
+    fi
+}
+check_openhands_sandbox_ports
 
 echo ""
 echo "Docker Security Checks: $PASSED passed, $FAILED failed"
