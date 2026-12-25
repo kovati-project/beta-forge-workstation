@@ -3,6 +3,8 @@
 Which lines are assignments follows scripts/lib/env-file.sh, the reader of the
 host scripts: a UTF-8 BOM at the start of the file is not part of the first
 name, and a line inside a quoted value over several lines is not an assignment.
+The values are compose's (read_env), except where the API has to agree with the
+host scripts rather than compose (shell_value).
 """
 
 import os
@@ -47,6 +49,7 @@ _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 _AFTER_QUOTE = re.compile(
     rf"{_WS}*(?:#.*|(?:export{_WS}+)?[\w.\[\]-]+{_WS}*(?:[=:].*)?)?")
 _EXPORT = re.compile(rf"^export{_WS}+")
+_SPACE = " \t\n\r\f\v"    # [[:space:]] in the C locale, as env-file.sh has it
 # What compose accepts where a statement starts: nothing, a comment, or a name
 # (any whitespace in it but a space) alone or followed by `=` or `:`. It rejects
 # the file for anything else (checked with `docker compose config`, v5.8.1).
@@ -61,6 +64,12 @@ _REFERENCE_QUOTED = re.compile(r"\\.|\$\$|(\$)(?=[A-Za-z_{])", re.S)
 _REFERENCE_PLAIN = re.compile(r"\$\$|(\$)(?=[A-Za-z_{])")
 # a `${` compose can read: a name, then `}` or an operator with a `}` further on
 _BRACED = re.compile(r"\$\{[A-Za-z_]\w*(?:\}|:?[-?+](?=[^\n]*\}))", re.ASCII)
+
+
+def _key_pattern(key: str) -> "re.Pattern[str]":
+    """env_file_key_pattern in env-file.sh: the start of a line that assigns
+    ``key``, up to and including the ``=``; group 1 is what precedes the key."""
+    return re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
 
 
 class _Entry(NamedTuple):
@@ -228,6 +237,38 @@ def read_env(path: Path) -> Dict[str, str]:
     return env
 
 
+def shell_value(path: Path, key: str) -> str:
+    """The value of ``key`` as the host scripts read it: what env_file_value in
+    env-file.sh prints. Not compose's (read_env): a quoted value ends at the
+    first quote of its kind, and no escape or ``$$`` is resolved. "" for a
+    missing key or a path that is not a file; raises OSError for a file that
+    cannot be read. Bytes that are not UTF-8 do not stop the read.
+
+    The shell works on bytes, so this does too (latin-1: a character each) until
+    the value is done. NULs go as they do there: bash's `read`, which follows the
+    quoted values, drops them, sed matches the key on the line as it is, and
+    `$(...)` drops them from the value."""
+    if not path.is_file():
+        return ""
+    assigns = _key_pattern(key)
+    value = ""
+    bom = _BOM.encode().decode("latin-1")
+    lines = path.read_bytes().decode("latin-1").split("\n")
+    scanned = [line.replace("\0", "") for line in lines]
+    lines[0], scanned[0] = lines[0].removeprefix(bom), scanned[0].removeprefix(bom)
+    for entry in _entries(scanned).entries:
+        m = assigns.match(lines[entry.first])
+        if m:
+            value = lines[entry.first][m.end():]
+    value = value.replace("\0", "").removesuffix("\r").lstrip(_SPACE)
+    quote = value[:1]
+    if quote in _QUOTED and quote in value[1:]:
+        value = value[1:value.index(quote, 1)]
+    else:
+        value = value.split(" #", 1)[0].rstrip(_SPACE)
+    return value.encode("latin-1").decode("utf-8", errors="replace")
+
+
 def _pair(line: str) -> Optional[Tuple[str, str]]:
     """(key, value) of a line that reads as ``KEY=value``, else None."""
     line = line.strip()
@@ -349,7 +390,7 @@ def _updated(content: str, values: Dict[str, str]) -> str:
                 f"{key}: the new value has a `${{` that compose cannot read, so it would reject "
                 f"docker/.env. Write `$$` for a literal `$`. Nothing was written.")
         # indentation and `export ` are kept: compose reads those lines too
-        assigns = re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
+        assigns = _key_pattern(key)
         entries = _entries(lines).entries
         targets = [(entry, m) for entry in entries
                    if entry.names[:1] == (key,) and (m := assigns.match(lines[entry.first]))]

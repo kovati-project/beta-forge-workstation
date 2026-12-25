@@ -54,6 +54,9 @@ table=(
     'last assignment wins|KEY=one\nKEY=two\n|two'
     'a later export line wins|KEY=one\nexport KEY=two\n|two'
     'a later empty line wins|KEY=one\nKEY=\n|'
+    'so does one without a final newline|KEY=one\nKEY=|'
+    'and an empty export line without one|KEY=one\nexport KEY =|'
+    'a value starting with = keeps it|KEY==abc|=abc'
     'commented line ignored|KEY=abc\n# KEY=no\n  #KEY=no\n|abc'
     'longer key is another key|KEY_2=no\nMYKEY=no\nKEY=abc\n|abc'
     'missing key|OTHER=1\n|'
@@ -127,6 +130,7 @@ is "quoted list, commas, comment, CRLF" "langfuse openhands" \
 is "a comment is not a name"       "" "$(disabled 'DISABLED_SERVICES= # langfuse\n')"
 is "an exported variable wins"     "openhands" "$(disabled 'DISABLED_SERVICES=langfuse\n' DISABLED_SERVICES=openhands)"
 is "an exported empty one wins"    "" "$(disabled 'DISABLED_SERVICES=langfuse\n' DISABLED_SERVICES=)"
+is "an empty last line without a newline wins" "" "$(disabled 'DISABLED_SERVICES=langfuse\nDISABLED_SERVICES=')"
 
 echo "WORKSTATION_HOST (workstation-host.sh)"
 host() { # <file content> [VAR=value...]

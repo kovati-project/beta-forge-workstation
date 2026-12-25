@@ -48,3 +48,9 @@ def test_every_tools_page_group_name_is_a_backend_service_name(lm):
     assert names
     unknown = [n for n in names if n not in SERVICE_MAP]
     assert unknown == [], f"not in SERVICE_MAP: {unknown}"
+
+
+def test_the_api_refuses_to_stop_exactly_the_always_on_services(lm):
+    """What has no toggle is what POST /api/services/{name}/stop refuses."""
+    from config import SYSTEM_SERVICES
+    assert set(_set_literal("ALWAYS_ON_SERVICES")) == set(SYSTEM_SERVICES)

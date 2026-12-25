@@ -324,8 +324,13 @@ env_file_assigns() {
 # `set -e`).
 env_file_value() {
     local LC_ALL=C   # bytes: a stray lead byte must not take the next character along
+    local value
     [[ -f "$1" && -r "$1" ]] || return 0
-    _env_file_parse "$(LC_ALL=C sed -nE "$(env_file_sed_skip "$1" "$2")s/$(env_file_key_pattern "$2")//p" "$1" | tail -n 1)"
+    # Each match starts with a "=": else an empty last line without a newline would be
+    # no line at all for tail, and the assignment before it would win.
+    value=$(LC_ALL=C sed -nE "$(env_file_sed_skip "$1" "$2")s/$(env_file_key_pattern "$2")/=/p" "$1" | tail -n 1)
+    value=${value#=}
+    _env_file_parse "$value"
 }
 
 # _env_file_parse TEXT: prints the value of an assignment from what follows its `=`. The

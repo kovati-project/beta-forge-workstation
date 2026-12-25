@@ -22,6 +22,7 @@ except ImportError:
                           SERVICE_PROFILES, NOT_STACK_UPDATED)
 
 from . import db_gate
+from . import service_locks
 from . import optional_services  # DISABLED_SERVICES
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
@@ -265,8 +266,23 @@ async def _apply_service(name: str, compose_file: str,
                          report: Optional[Callable[[str], None]] = None):
     """Recreate one service if its image changed (only if it is running, and only
     once the databases and Redis it depends on are healthy: db_gate, which gives
-    ``report`` its progress lines while it waits).
+    ``report`` its progress lines while it waits). One that another action is
+    running on is left alone and reported: the claim is held from the "is it
+    running" check to the end, so a stop cannot slip in and be undone by `up`.
     Returns (stream lines, error text or None)."""
+    container = SERVICE_MAP.get(name, name)
+    running = service_locks.current(container)
+    if running:
+        return ([f"ERROR: {name}: not applied, {running} is in progress on it. "
+                 f"Run the update again when it has finished."],
+                f"{name}: held back, busy")
+    with service_locks.held("a stack update", container):
+        return await _apply_claimed(name, compose_file, report)
+
+
+async def _apply_claimed(name: str, compose_file: str,
+                         report: Optional[Callable[[str], None]] = None):
+    """_apply_service, with the service claimed."""
     svc = _compose_service(name)
     rc, out = await secrets_api._run(
         secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
@@ -578,12 +594,14 @@ async def update_all_services():
 
 
 @contextlib.asynccontextmanager
-async def _rollback_hold(label: str):
+async def _rollback_hold(label: str, containers: List[str]):
     """The update/rollback lock, then the hold that keeps profile switches out
-    (409 while one runs)."""
+    (409 while one runs), then the services it recreates (409 while one is busy):
+    the order in api/service_locks.py."""
     async with _stack_lock:
         with secrets_api.outside_switch(label):
-            yield
+            with service_locks.held("a rollback", *containers):
+                yield
 
 
 def _release_stack_lock(also=None) -> None:
@@ -636,8 +654,9 @@ async def rollback_service(service: str) -> Dict:
 
     404 unknown service, or not updated by /api/stack/update, or no previous
     image recorded; 409 while a database or Redis the service depends on is not
-    healthy, for database containers (REPORT_ONLY: an older image on
-    newer data is a downgrade), for GPU/loadout services (the loadout owns them), for
+    healthy or while another action runs on the service, for database containers
+    (REPORT_ONLY: an older image on newer data is a downgrade), for GPU/loadout
+    services (the loadout owns them), for
     references pinned by digest, when the recorded image is no longer on this
     host (pruned), when the named container belongs to a different compose
     project or service than resolved, and while an update is running; 502 when
@@ -712,7 +731,8 @@ async def rollback_service(service: str) -> Dict:
     if _stack_lock.locked():
         raise HTTPException(status_code=409,
                             detail="A stack update or rollback is already running; try again when it finishes")
-    async with _rollback_hold(f"a stack rollback of {container}"):
+    async with _rollback_hold(f"a stack rollback of {container}",
+                              [container] + [c for _, c in companions]):
         # first, so a refusal leaves the tag and the containers as they are
         blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc)
         if blocked:

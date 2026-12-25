@@ -305,12 +305,12 @@ def test_service_start_exception_is_fixed(svc, caplog):
 
 
 def test_service_stop_exception_is_fixed(svc, caplog):
-    c = FakeContainer("postgres", "running")
+    c = FakeContainer("minio", "running")
     c.stop = _boom
     svc.install(c)
     with caplog.at_level(logging.ERROR, logger="api.services"):
-        r = svc.api.client.post("/api/services/postgres/stop")
-    _check(r, 500, "Could not stop postgres", caplog)
+        r = svc.api.client.post("/api/services/minio/stop")
+    _check(r, 500, "Could not stop minio", caplog)
 
 
 def test_service_logs_exception_is_fixed(svc, caplog):

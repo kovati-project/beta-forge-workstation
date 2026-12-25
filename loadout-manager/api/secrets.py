@@ -25,6 +25,7 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
+from . import service_locks
 from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
                       every_assignment, multiline_values, read_env, read_text, reference_line,
                       restore, set_env_values)
@@ -427,11 +428,31 @@ def _how_to_recreate(compose_file: str, service: str, first: List[str]) -> str:
             f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
 
 
+async def _still_busy(compose_file: str, service: str, running: str,
+                      not_recreated: Set[str]) -> Dict:
+    """The held back result for a service that stayed busy. What to do about it
+    says "Redis first" like any other held back one (_how_to_recreate)."""
+    from . import db_gate  # db_gate imports this module
+
+    first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
+             if c in not_recreated or await _has_old_password(c)]
+    logger.warning("%s not recreated, %s still in progress on it", service, running)
+    return {"service": service, "status": HELD_BACK,
+            "detail": f"not recreated, {running} was still in progress on it after "
+                      f"{COMMAND_TIMEOUT}s. If it is running it still has the old value; once "
+                      f"that has finished, {_how_to_recreate(compose_file, service, first)}"}
+
+
 async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
     """Recreate the running ones of ``consumers`` ((compose file, service, compose
     profile)) so they pick up a new value, one result each. What depends on a
     database or Redis that is not healthy, or that could not be recreated here, is
-    held back: it keeps running with the old value and the result says so."""
+    held back: it keeps running with the old value and the result says so.
+
+    The new value is already saved, so a service another action is running on is
+    waited for, not refused (api/service_locks.py), and held back only if it stays
+    busy. The claim covers the "is it running" check, the database wait and the
+    `up`, so a stop cannot slip in between and be undone."""
     from . import db_gate  # db_gate imports this module
 
     unhealthy, not_recreated, results = set(), set(), []
@@ -439,10 +460,21 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
     # rotating everything lists Authentik (its database password) before its Redis.
     for compose_file, service, profile in sorted(
             consumers, key=lambda c: c[:2] not in db_gate.WAIT_ONLY):
-        result = await _recreate_if_running(compose_file, service, profile,
-                                            unhealthy, not_recreated)
-        if result["status"] == "error":
-            not_recreated.add(db_gate.container_of(COMPOSE_DIR, compose_file, service))
+        container = db_gate.container_of(COMPOSE_DIR, compose_file, service)
+        try:
+            release = await service_locks.claim_when_free(
+                "a recreate after a settings change", container, COMMAND_TIMEOUT, name=service)
+        except HTTPException:
+            running = service_locks.current(container)   # before anything is awaited
+            result = await _still_busy(compose_file, service, running, not_recreated)
+        else:
+            try:
+                result = await _recreate_if_running(compose_file, service, profile,
+                                                    unhealthy, not_recreated)
+            finally:
+                release()
+        if result["status"] in ("error", HELD_BACK):
+            not_recreated.add(container)
         results.append(result)
     return results
 
