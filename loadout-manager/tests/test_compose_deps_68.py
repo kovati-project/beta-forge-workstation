@@ -18,7 +18,11 @@ deps_flag, init_dependencies = _mod.deps_flag, _mod.init_dependencies
 
 @pytest.mark.parametrize("compose_file,service", [
     ("compose.caddy.yml", "caddy"), ("compose.storage.yml", "minio"),
-    ("compose.storage.yml", "qdrant")])
+    ("compose.storage.yml", "qdrant"),
+    # GPU services (#68): a start from the UI runs their init too
+    ("compose.inference.yml", "vllm-4gpu"), ("compose.inference.yml", "vllm-embed"),
+    ("compose.inference.yml", "vllm-pair-a"), ("compose.inference.yml", "vllm-huihui-fp8"),
+    ("compose.studio.yml", "invokeai")])
 def test_services_that_only_wait_for_an_init_drop_no_deps(compose_file, service):
     assert deps_flag(DOCKER, compose_file, service) == []
     assert init_dependencies(DOCKER, compose_file, service) == [f"{service}-init-permissions"]
@@ -31,6 +35,8 @@ def test_services_that_only_wait_for_an_init_drop_no_deps(compose_file, service)
     ("compose.monitoring.yml", "grafana"),
     ("compose.storage.yml", "postgres"),          # no dependencies at all
     ("compose.storage.yml", "no-such-service"),
+    ("compose.inference.yml", "whisper"),         # root, no init
+    ("compose.studio.yml", "comfyui"),
     ("compose.missing.yml", "caddy")])            # unreadable file: the old behaviour
 def test_everything_else_keeps_no_deps(compose_file, service):
     assert deps_flag(DOCKER, compose_file, service) == ["--no-deps"]

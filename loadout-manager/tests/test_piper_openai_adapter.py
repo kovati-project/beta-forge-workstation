@@ -279,7 +279,8 @@ def test_open_webui_connections_cover_every_vllm_chat_server():
     assert len(urls) == len(keys) and len(set(urls)) == len(urls)
 
     services = _compose("compose.inference.yml")["services"]
-    chat = {n for n in services if n.startswith("vllm-") and n != "vllm-embed"}
+    chat = {n for n in services if n.startswith("vllm-") and n != "vllm-embed"
+            and not n.endswith("-init-permissions")}       # #68 one-shots
     assert {"vllm-huihui-fp8", "vllm-huihui-coder-fp8"} <= chat
     assert set(urls) == {f"http://{n}:8000/v1" for n in chat}
     assert "vllm-embed" not in webui["OPENAI_API_BASE_URLS"]

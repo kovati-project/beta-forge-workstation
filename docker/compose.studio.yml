@@ -11,7 +11,23 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Still root as PID 1 (#43, #68): ai-dock's init.sh creates the workspace user
+    # (useradd/groupadd, /etc/sudoers), chowns its home and runtime dirs, and
+    # supervisord then runs ComfyUI as that user (`user=` in comfyui.conf), so the
+    # app itself is not root. Every capability is dropped except what that start-up
+    # uses: CHOWN, DAC_OVERRIDE and FOWNER (chown/chmod of files it does not own),
+    # SETUID and SETGID (supervisord switching to the user) and KILL (stopping the
+    # user's processes, `fuser -k`). Not verified on the host yet: if ComfyUI does
+    # not come up, `docker logs comfyui` names the refused operation.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
     ports:
       - "127.0.0.1:8188:8188"
     volumes:
@@ -54,9 +70,20 @@ services:
     image: ghcr.io/invoke-ai/invokeai:${INVOKEAI_TAG:-v7.0.1-cuda@sha256:ac03022a5e72a8d0d8ac642d3bde7b59dd2829305c29f6fa42456c91e71baef4}
     container_name: invokeai
     restart: unless-stopped
+    # Non-root from the start (#43, #68). The image's entrypoint
+    # (docker-entrypoint.sh) ran as root only to `usermod` the ubuntu user to 1000,
+    # chown INVOKEAI_ROOT to it and `gosu` to it, so the app already ran as 1000.
+    # Now the container starts as 1000 and runs invokeai-web directly: no capability
+    # is needed, and invokeai-init-permissions below does the chown. The two
+    # variables that entrypoint exported are set here. The image keeps its Python
+    # under /root/.local (made 0711 for this) and /invokeai belongs to 1000.
+    user: "1000:1000"
+    entrypoint: ["invokeai-web"]
+    working_dir: /invokeai
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
@@ -66,6 +93,11 @@ services:
     environment:
       - NVIDIA_VISIBLE_DEVICES=0
       - INVOKEAI_ROOT=/invokeai
+      - HF_HOME=/invokeai/.cache/huggingface
+      - MPLCONFIGDIR=/invokeai/.matplotlib
+    depends_on:
+      invokeai-init-permissions:
+        condition: service_completed_successfully
     deploy:
       resources:
         reservations:
@@ -73,6 +105,43 @@ services:
             - driver: nvidia
               device_ids: ['0']
               capabilities: [gpu]
+    profiles:
+      - studio
+
+
+  # One-shot (#68): hands InvokeAI's writable mounts to 1000 before it starts, which
+  # the image's entrypoint did on every start before. Same pattern as
+  # minio-init-permissions (compose.storage.yml); same compose profile as invokeai,
+  # so naming invokeai (a loadout, api/compose_deps.py) runs it and a bare `up -d`
+  # does not. Only chowns when something there has another owner.
+  invokeai-init-permissions:
+    image: postgres:16.16-alpine
+    container_name: invokeai-init-permissions
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        for d in /invokeai-models /invokeai-outputs /invokeai-databases; do
+          if find "$$d" \( ! -user 1000 -o ! -group 1000 \) | head -n 1 | grep -q .; then
+            echo "invokeai-init-permissions: chown -R 1000:1000 $$d"
+            chown -R 1000:1000 "$$d"
+          fi
+        done
+    volumes:
+      - /data/models/invokeai:/invokeai-models
+      - /data/outputs/invokeai:/invokeai-outputs
+      - invokeai-db:/invokeai-databases
     profiles:
       - studio
 

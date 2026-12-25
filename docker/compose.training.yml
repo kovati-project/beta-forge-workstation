@@ -14,7 +14,10 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Already non-root (#43): the image's USER is 1000 and its venv is /venv, so
+    # it needs no capability (#68). The mounts are written as 1000, as before.
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:7860:7860"
     volumes:
@@ -48,7 +51,16 @@ services:
     restart: no
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Still root (#43, #68): the image has no other user and its Python is conda
+    # under /root/miniconda3 (PATH); running it as another user would need a
+    # rebuilt image or a verified /root mode. All capabilities
+    # but DAC_OVERRIDE are dropped: /data/checkpoints and /data/datasets belong to
+    # the host user (deploy-phase02 chowns /data) and training writes there. torchrun
+    # and NCCL need none (ipc: host; the NVIDIA runtime injects the GPUs).
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
     command: >
       torchrun --nproc_per_node 4
       -m axolotl.cli.train
@@ -90,7 +102,15 @@ services:
     restart: no
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Still root (#43, #68): the image's USER is root and supervisord runs Studio,
+    # JupyterLab (--allow-root) and the password helper as root, with no user to
+    # switch to. All capabilities but DAC_OVERRIDE are dropped: /data/unsloth and
+    # /data/checkpoints belong to the host user (deploy-phase02 chowns /data). sshd,
+    # which would need more, only starts with PUBLIC_KEY / SSH_KEY, set nowhere here.
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
     ports:
       - "127.0.0.1:8501:8000"   # Unsloth Studio (host port unchanged from before #95)
       - "127.0.0.1:8889:8888"   # JupyterLab
@@ -124,7 +144,10 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Already non-root (#43): the image runs as 1001 (HOME /label-studio), so it
+    # needs no capability (#68). label-studio-data has been 1001's since its first start.
+    cap_drop:
+      - ALL
     ports:
       - "8081:8080"
     volumes:
@@ -177,7 +200,9 @@ services:
     # inside notebooks is ever enabled, since sudo needs setuid.
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # No capability needed (#68): the server runs as jovyan (1000), the image's USER.
+    cap_drop:
+      - ALL
     ports:
       - "8888:8888"
     volumes:
