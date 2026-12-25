@@ -9,12 +9,14 @@ consumers that are running (`docker compose restart` does not re-read .env).
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import re
 import secrets
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
 
@@ -23,7 +25,8 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
-from .envfile import compose_environment, read_env, restore, set_env_values
+from .envfile import (compose_environment, multiline_values, read_env, restore,
+                      set_env_values)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -96,6 +99,112 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
     return proc.returncode, (out or b"").decode(errors="replace").strip()
 
 
+# ── Command output in the log ────────────────────────────────────────────────
+# Compose puts the error after its progress lines, so the end is what says why.
+# Its output can also quote values from docker/.env (a parse error quotes the
+# line, a `$` in a password shows up as a variable "not set"), and the log can
+# be read in the UI: every log line with command output goes through here.
+LOG_CHARS = 4000
+
+_SECRET_WORDS = "PASSWORD|PASSWD|SECRET|TOKEN|KEY|SALT|WEBHOOK_URL"
+_SECRET_NAME = re.compile(_SECRET_WORDS)
+_NOT_SECRET_NAME = re.compile(r"(_FILE|_TOKENS)$")        # a path, a token count
+_NOT_A_SECRET = {"true", "false", "none", "null"}         # blanking them hides the error
+
+# This runs on the event loop over whole command outputs, so every pattern must
+# be linear in the text (#454): a name is only tried where it starts, not again
+# from each of its letters, and a URL only at its `://`.
+_NAME = (r"(?<![\w-])"
+         r"(?![\w-]*?[_-](?:FILE|TOKENS)(?![\w-]))"       # as _NOT_SECRET_NAME
+         # an env variable has the word anywhere; else it ends the name (apiKey)
+         rf"(?:(?-i:(?=[A-Z0-9_-]*?(?:{_SECRET_WORDS}))[A-Z0-9_-]+)|[\w-]*(?:{_SECRET_WORDS}))"
+         r"(?![\w-])")
+# NAME=value, and NAME: "value" (YAML, JSON)
+_NAMED_VALUE = re.compile(
+    rf"""(?P<head>{_NAME}(?:=|["']?[ \t]*:[ \t]*(?=["'])))"""
+    r"""(?P<value>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|["']?[^\s"',}]+)""", re.IGNORECASE)
+# NAME: value without quotes, only where that is the whole line (an echoed YAML
+# line). In a sentence, what follows the colon is the error message:
+# `...environment.POSTGRES_PASSWORD: required variable ... is missing`.
+_YAML_VALUE = re.compile(
+    rf"""^(?P<head>[ \t]*(?:-[ \t]+)?["']?{_NAME}["']?[ \t]*:[ \t]+)"""
+    r"""(?P<value>[^\s"']\S*)(?=[ \t\r]*$)""", re.IGNORECASE | re.MULTILINE)
+_URL = re.compile(r"""://[^\s"']*""")
+_PORT = re.compile(r"\d{1,5}(?=[/?#,;)\]]|$)")
+
+
+def _secret_values() -> List[str]:
+    """The secret-named values of docker/.env and of this process, which may
+    still hold one the file no longer has. A value over several lines is also
+    returned line by line: output quotes one line of it."""
+    try:
+        in_file = list(read_env(ENV_FILE).items()) + multiline_values(ENV_FILE)
+    except (OSError, UnicodeError):
+        in_file = []
+    values = []
+    for key, value in in_file + list(os.environ.items()):
+        if (len(value) >= 4 and value.lower() not in _NOT_A_SECRET
+                and _SECRET_NAME.search(key) and not _NOT_SECRET_NAME.search(key)):
+            values.append(value)
+            if "\n" in value:
+                values.extend(line.strip() for line in value.splitlines())
+    return values
+
+
+def _blank_value(m: re.Match) -> str:
+    """The match with its value blanked, inside the quotes if it has them."""
+    value = m["value"]
+    quote = value[0] if value[0] in "\"'" else ""
+    end = quote if len(value) > 1 and value.endswith(quote) else ""
+    if len(value) == len(quote) + len(end):
+        return m.group()                                  # `""`: nothing to hide
+    return f"{m['head']}{quote}***{end}"
+
+
+def _blank_url_passwords(m: re.Match) -> str:
+    """`://user:password@` blanked, up to the LAST `@`: a password that was not
+    percent-encoded may hold `/` or `@`. `://host:8080/...@...` is a port."""
+    parts = m.group().split("://")
+    for i in range(1, len(parts)):
+        user, colon, rest = parts[i].partition(":")
+        at = rest.rfind("@")
+        if colon and at > 0 and not any(c in user for c in "/@[?#") and not _PORT.match(rest):
+            parts[i] = f"{user}:***{rest[at:]}"
+    return "://".join(parts)
+
+
+def redact(text: str) -> str:
+    """``text`` with secret values, `password=...` / `NAME_PASSWORD: ...` and URL
+    passwords blanked."""
+    forms, fragments = set(), set()
+    for v in _secret_values():
+        # as it is, as compose writes it back (`$$`, quoted, URL-encoded), and
+        # without the quote of an unterminated value
+        forms.update((v, v.replace("$", "$$"), json.dumps(v)[1:-1], quote(v, safe=""), v.strip("\"'")))
+        fragments.update(re.findall(r"\$\{?([A-Za-z_]\w*)", v))
+    for form in sorted(forms, key=len, reverse=True):
+        if len(form) >= 4:
+            text = text.replace(form, "***")
+    if fragments:
+        # an unquoted `$` in a value: compose takes what follows for a variable
+        names = "|".join(map(re.escape, sorted(fragments, key=len, reverse=True)))
+        text = re.sub(rf'(The \\?")(?:{names})(\\?" variable)', r"\1***\2", text)
+    text = _URL.sub(_blank_url_passwords, text)
+    return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
+
+
+def log_tail(output: Optional[str]) -> str:
+    """The last LOG_CHARS of a command's output, redacted, for a log line."""
+    text = redact((output or "").strip())       # before cutting: no half a secret
+    if len(text) <= LOG_CHARS:
+        return text
+    tail = text[-LOG_CHARS:]
+    cut = tail.find("\n")
+    if 0 <= cut < LOG_CHARS // 2:
+        tail = tail[cut + 1:]                   # start on a whole line
+    return "[...] " + tail
+
+
 _PASSWORD_LITERAL = re.compile(r"(PASSWORD\s+)'.*", re.IGNORECASE)
 _PSQL_CONTEXT = re.compile(r"^(LINE \d+:|\s*\^\s*$)")
 
@@ -157,7 +266,7 @@ async def _recreate_if_running(compose_file: str, service: str,
     left stopped; it reads the new value whenever it is next started."""
     rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
-        logger.error("compose ps %s failed (exit %s): %s", service, rc, out[-500:])
+        logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
         return {"service": service, "status": "error",
                 "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
@@ -166,12 +275,12 @@ async def _recreate_if_running(compose_file: str, service: str,
                          + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())
     if rc == 124:
-        logger.error("recreate %s: %s", service, out[-500:])
+        logger.error("recreate %s: %s", service, log_tail(out))
         return {"service": service, "status": "error",
                 "detail": f"docker compose up timed out after {COMMAND_TIMEOUT}s; the recreate "
                           f"may still complete (check the service before retrying)"}
     if rc != 0:
-        logger.error("recreate %s failed: %s", service, out[-500:])
+        logger.error("recreate %s failed: %s", service, log_tail(out))
         return {"service": service, "status": "error",
                 "detail": f"docker compose up failed (exit {rc}); see the loadout-manager log"}
     return {"service": service, "status": "recreated"}
@@ -210,7 +319,7 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     for role in roles:
         rc, out = await _set_role_password(*role, new)
         if rc != 0:
-            logger.error("ALTER ROLE %s in %s failed: %s", role[3], role[0], out[-300:])
+            logger.error("ALTER ROLE %s in %s failed: %s", role[3], role[0], log_tail(out))
             msg = f"ALTER ROLE {role[3]} in {role[0]} failed (see the loadout-manager log)"
             public = ROTATION_ROLLED_BACK
             for done in changed:
@@ -246,6 +355,19 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
                 public = ROTATION_NOT_ROLLED_BACK
         raise RotationError(msg, public=public)
     return skipped
+
+
+def _recreate_by_hand(keys: List[str], not_deployed: List[str]) -> List[Dict]:
+    """Database containers whose superuser password is one of `keys`: compose hands
+    it to them as POSTGRES_PASSWORD, so their definition changed with it. Rotation
+    never recreates a database (#233), so "Update stack" reports them until the
+    operator does (#379)."""
+    from . import stack  # stack imports this module
+
+    superusers = {container for k in keys
+                  for container, admin, _db, role in MANAGED_SECRETS[k]["db_roles"] if admin == role}
+    return [{"container": c, "command": stack.recreate_command(f, s)}
+            for c, (f, s) in stack.REPORT_ONLY.items() if c in superusers and c not in not_deployed]
 
 
 def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
@@ -374,6 +496,7 @@ async def rotate_secret(key: str) -> Dict:
         "affects": [s["service"] for s in services],
         "services": services,
         "not_deployed": not_deployed,
+        "recreate_by_hand": _recreate_by_hand([key], not_deployed),
     }
 
 
@@ -413,4 +536,5 @@ async def rotate_all_secrets() -> Dict:
         "affects": [s["service"] for s in services],
         "services": services,
         "not_deployed": not_deployed,
+        "recreate_by_hand": _recreate_by_hand(rotated, not_deployed),
     }

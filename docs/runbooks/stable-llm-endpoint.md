@@ -58,8 +58,9 @@ is published, has no `/v1` route.
 
 No key is required by default. Only containers on the Docker networks reach the
 port, and they can reach the vLLM containers directly, which have no key either
-(FR-08). To require one anyway, set `LLM_PROXY_API_KEY` in `docker/.env`, recreate
-loadout-manager, and put the same key in each tool (below). The proxy never sends
+(FR-08). To require one anyway, set `LLM_PROXY_API_KEY` in `docker/.env` (or on the
+Settings page) and put the same key in each tool (below). The proxy reads the key from
+`docker/.env` on each request, so loadout-manager needs no recreate (#429). The proxy never sends
 the client's `Authorization` header on to vLLM.
 
 ## Configure the tools

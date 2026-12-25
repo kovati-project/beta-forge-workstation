@@ -561,31 +561,31 @@ def test_unparseable_current_config_is_500_and_untouched(am):
 
 def test_the_shipped_alertmanager_config_passes_validation():
     from api.operations import _validate_alertmanager_config
-    cfg = yaml.safe_load((REPO / "configs/prometheus/alertmanager.yml").read_text())
+    cfg = yaml.safe_load((REPO / "configs/alertmanager/alertmanager.yml").read_text())
     assert _validate_alertmanager_config(cfg) == []
 
 
 def test_alertmanager_config_is_mounted_where_the_api_reads_it():
-    """/configs was not mounted, so GET/PATCH alert-routing 404'd live."""
+    """/configs was not mounted, so GET/PATCH alert-routing 404'd live. Since #401
+    the live file is under /data/loadout-manager, outside the git tree."""
     from api import operations
     loadout = yaml.safe_load((DOCKER / "compose.loadout.yml").read_text())
     vols = loadout["services"]["loadout-manager"]["volumes"]
-    mount = "../configs/prometheus:/configs/prometheus"
-    assert mount in vols                                     # read-write, that one directory
-    assert not any(isinstance(v, str) and v.startswith("../configs") and v != mount for v in vols)
+    assert "/data/loadout-manager:/data/loadout-manager" in vols       # read-write
+    # nothing in the checkout is writable for the API any more
+    assert not any(isinstance(v, str) and v.startswith("../configs") for v in vols)
     # The default, not the running value: conftest points ALERTMANAGER_CONFIG
     # at the session's scratch dir so tests never read the host's (#289).
     src = Path(operations.__file__).read_text(encoding="utf-8")
-    default = re.search(r'ALERTMANAGER_CONFIG = os\.getenv\(\s*"ALERTMANAGER_CONFIG",\s*"([^"]+)"', src)
-    assert default and default.group(1).startswith("/configs/prometheus/")
-    assert (REPO / "configs/prometheus/alertmanager.yml").is_file()
+    default = re.search(r'ALERTMANAGER_CONFIG = os\.getenv\(\s*"ALERTMANAGER_CONFIG",\s*(?:#[^\n]*\n\s*)?"([^"]+)"', src)
+    assert default and default.group(1) == "/data/loadout-manager/alertmanager/alertmanager.yml"
 
 
 def test_alertmanager_sees_the_renamed_file():
     """A rename replaces the inode; a single-file bind mount would keep the old one."""
     monitoring = yaml.safe_load((DOCKER / "compose.monitoring.yml").read_text())
     am = monitoring["services"]["alertmanager"]
-    assert "../configs/prometheus:/etc/alertmanager:ro" in am["volumes"]
+    assert "/data/loadout-manager/alertmanager:/etc/alertmanager:ro" in am["volumes"]
     assert not any(isinstance(v, str) and v.endswith("alertmanager.yml") for v in am["volumes"])
     # command is a flag list, or (since the webhook token is written to a file
     # before alertmanager starts, #161) one shell script holding the flags

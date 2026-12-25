@@ -3,6 +3,7 @@
 # Validate Phase 07: Training Pipeline
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -33,8 +34,15 @@ check "Notebooks directory exists" "[[ -d /data/notebooks ]]"
 
 # Services
 echo ""
-check "Label Studio container running" "container_running label-studio"
-check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
+# Opted out and not there: nothing to check (as healthcheck.sh).
+LABEL_STUDIO_SKIP=0
+if service_disabled label-studio && ! container_running label-studio; then
+    LABEL_STUDIO_SKIP=1
+    echo "-  Label Studio is in DISABLED_SERVICES; not checked"
+else
+    check "Label Studio container running" "container_running label-studio"
+    check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
+fi
 check "JupyterLab container running" "container_running jupyterlab"
 check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
 
@@ -43,7 +51,7 @@ echo ""
 check "compose.training.yml is valid" "docker compose -f docker/compose.training.yml config > /dev/null"
 check "Kohya service defined" "output_has 'kohya' docker compose -f docker/compose.training.yml config"
 check "Axolotl service defined" "output_has 'axolotl' docker compose -f docker/compose.training.yml config"
-check "Label Studio volume mounted" "output_has 'label-studio-data' docker inspect label-studio"
+(( LABEL_STUDIO_SKIP )) || check "Label Studio volume mounted" "output_has 'label-studio-data' docker inspect label-studio"
 
 # Configs
 echo ""
@@ -59,7 +67,7 @@ warn "JupyterLab has GPU 0 assigned — verify: docker inspect jupyterlab | grep
 
 # Manual checks
 echo ""
-warn "Label Studio login works with admin@local.dev / changeme"
+warn "Label Studio login works with admin@local.dev and LABEL_STUDIO_PASSWORD from docker/.env"
 warn "Can access uploaded dataset files from Label Studio UI"
 warn "JupyterLab token accessible in docker logs jupyterlab"
 warn "PyTorch and CUDA available in JupyterLab container"

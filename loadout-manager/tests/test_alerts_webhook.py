@@ -4,7 +4,7 @@ POST /api/alerts/webhook — the Alertmanager webhook_configs target (issue #64)
 Payloads are Alertmanager's webhook format, version 4. Checks that firing and
 resolved notifications land in the alert history (GET /api/alerts/history),
 the activity feed, and the active-alerts fallback, and that the receivers in
-configs/prometheus/alertmanager.yml actually point at this endpoint.
+configs/alertmanager/alertmanager.yml actually point at this endpoint.
 
 Not proven here: that a real Alertmanager container reaches loadout-manager over
 the ai-workstation network (host check; see the PR).
@@ -168,7 +168,7 @@ def test_webhook_needs_no_forward_auth_in_appliance_mode(alerts, monkeypatch):
 
 
 def test_every_receiver_posts_to_the_webhook_with_send_resolved():
-    cfg = yaml.safe_load((REPO / "configs/prometheus/alertmanager.yml").read_text())
+    cfg = yaml.safe_load((REPO / "configs/alertmanager/alertmanager.yml").read_text())
     receivers = {r["name"]: r for r in cfg["receivers"]}
     routed = {cfg["route"]["receiver"]} | {r["receiver"] for r in cfg["route"]["routes"]}
     assert routed <= receivers.keys()
@@ -290,7 +290,7 @@ def test_startup_warns_while_the_webhook_is_open(alerts, monkeypatch, tmp_path, 
 def test_alertmanager_sends_the_token_from_the_file_compose_writes():
     """alertmanager.yml reads the secret from a file; the compose entrypoint writes
     the env var to that same file before starting Alertmanager."""
-    cfg = yaml.safe_load((REPO / "configs/prometheus/alertmanager.yml").read_text())
+    cfg = yaml.safe_load((REPO / "configs/alertmanager/alertmanager.yml").read_text())
     paths = set()
     for rcv in cfg["receivers"]:
         for hook in rcv.get("webhook_configs", []):

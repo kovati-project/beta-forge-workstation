@@ -236,7 +236,7 @@ async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
         async with _restart_lock:
             rc, out = await secrets_api._run(argv)
     if rc != 0:
-        logger.error("Recreating %s failed (exit %s): %s", label, rc, out[-500:])
+        logger.error("Recreating %s failed (exit %s): %s", label, rc, secrets_api.log_tail(out))
         raise HTTPException(status_code=502,
                             detail=f"Recreating {label} failed (exit {rc}); see the loadout-manager log")
     try:
@@ -474,7 +474,8 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
 
 ALERTMANAGER_CONFIG = os.getenv(
     "ALERTMANAGER_CONFIG",
-    "/configs/prometheus/alertmanager.yml",
+    # the live file, outside the git tree (#401); configs/alertmanager/init.sh creates it
+    "/data/loadout-manager/alertmanager/alertmanager.yml",
 )
 ALERTMANAGER_URL = os.getenv("ALERTMANAGER_URL", "http://alertmanager:9093")
 

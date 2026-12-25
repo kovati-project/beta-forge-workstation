@@ -296,7 +296,7 @@ async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
     on, in no fixed order (qdrant's init container runs postgres)."""
     rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", svc])
     if rc != 0:
-        logger.warning("compose config %s failed (exit %s): %s", svc, rc, out[-300:])
+        logger.warning("compose config %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(out))
         return None
     # Compose's own YAML layout, read by line: warnings are merged into the output, so
     # it does not parse as YAML.
@@ -318,7 +318,7 @@ async def _definition_changed(container: str, compose_file: str, svc: str) -> Op
     cannot be read."""
     rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", "--hash", svc])
     if rc != 0:
-        logger.warning("compose config --hash %s failed (exit %s): %s", svc, rc, out[-300:])
+        logger.warning("compose config --hash %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(out))
         return None
     # "<service> <hash>"; warnings are merged into the output
     want = next((parts[1] for parts in (line.split() for line in out.splitlines())
@@ -332,13 +332,50 @@ async def _definition_changed(container: str, compose_file: str, svc: str) -> Op
     return have != want
 
 
+def recreate_command(compose_file: str, svc: str) -> str:
+    """What the operator runs on the host, in the repository directory, to recreate
+    a database. Without --no-deps for one that waits for an init container (qdrant, #68)."""
+    up_args = " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc])
+    return f"docker compose --env-file docker/.env -f docker/{compose_file} {up_args}"
+
+
+async def _container_absent(container: str) -> bool:
+    """True only when docker lists its containers and this one is not among them."""
+    rc, out = await secrets_api._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    return rc == 0 and container not in out.split()
+
+
+async def _compose_version_note(container: str) -> str:
+    """A sentence for a "definition changed" line when the container was created by
+    another Compose version than the one hashing the definition here, else "".
+    The image installs its own compose plugin, and two versions can hash the same
+    file differently (#379)."""
+    rc, made = await secrets_api._run(
+        ["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.version"}}',
+         container])
+    rc_here, here = await secrets_api._run(["docker", "compose", "version", "--short"])
+    made, here = made.strip().lstrip("v"), here.strip().lstrip("v")
+    if rc != 0 or rc_here != 0 or not all(v[:1].isdigit() and " " not in v for v in (made, here)):
+        return ""
+    if made == here:
+        return ""
+    return (f" It was created by Docker Compose {made} and is checked here with {here}; if the "
+            f"notice stays after a recreate, the version difference is the cause.")
+
+
 async def _report_only_note(container: str, compose_file: str, svc: str) -> Optional[str]:
     """A line for the stream when a report-only container is behind: it does not run
-    the image the compose file resolves to now, or its definition changed. None when
-    it is current or not present."""
+    the image the compose file resolves to now, or its definition changed, or docker
+    cannot tell. None when it is current or not present."""
+    command = recreate_command(compose_file, svc)
     running = await _running_image(container)
     if running is None:
-        return None
+        if await _container_absent(container):
+            return None
+        logger.warning("could not inspect the database container %s", container)
+        return (f"Note: {container} holds a database, so it was not recreated, and docker could not "
+                f"inspect it, so whether it is current is unknown. If it needs applying, after a "
+                f"backup (bash scripts/backup.sh volumes): {command}")
     image_id, running_ref = running
     image_ref = await _configured_image(compose_file, svc) or running_ref
     rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
@@ -346,9 +383,6 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     image_known = rc == 0 and latest.startswith("sha256:")
     image_changed = image_known and latest != image_id
     definition_changed = await _definition_changed(container, compose_file, svc)
-    # Without --no-deps for a database that waits for an init container (qdrant, #68)
-    up_args = " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc])
-    command = f"docker compose --env-file docker/.env -f docker/{compose_file} {up_args}"
     reasons = []
     if definition_changed:
         reasons.append("its definition changed (ports, environment, volumes or other settings)")
@@ -364,6 +398,8 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     if image_ref != running_ref:
         changed = (f" The image reference changed from {running_ref}; read its upgrade notes first, "
                    f"a new major version can need more than a recreate.")
+    if definition_changed:
+        changed += await _compose_version_note(container)
     return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated: "
             f"{' and '.join(reasons)}.{changed} On the host, in the repository directory, back up "
             f"first: bash scripts/backup.sh volumes ; then recreate it (its clients lose the "
@@ -672,13 +708,14 @@ async def rollback_service(service: str) -> Dict:
                 return ""
             rc_, out_ = await secrets_api._run(["docker", "tag", tag_was, image_ref])
             if rc_ != 0:
-                logger.error("docker tag %s (restore) failed (exit %s): %s", image_ref, rc_, out_[-200:])
+                logger.error("docker tag %s (restore) failed (exit %s): %s", image_ref, rc_,
+                             secrets_api.log_tail(out_))
             return (f" {image_ref} was pointed back at the image it had before."
                     if rc_ == 0 else f" Could not point {image_ref} back (exit {rc_}).")
 
         rc, out = await secrets_api._run(["docker", "tag", image_id, image_ref])
         if rc != 0:
-            logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, out[-300:])
+            logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, secrets_api.log_tail(out))
             raise HTTPException(status_code=502,
                                 detail=f"docker tag {image_ref} failed (exit {rc}); see the loadout-manager log")
         # A companion that is not running stays stopped (it starts on the re-tagged image).
@@ -694,7 +731,8 @@ async def rollback_service(service: str) -> Dict:
             + [c for c, _ in follow],
             env=secrets_api.active_profile_env())
         if rc != 0:
-            logger.error("rollback recreate of %s failed (exit %s): %s", container, rc, out[-300:])
+            logger.error("rollback recreate of %s failed (exit %s): %s", container, rc,
+                         secrets_api.log_tail(out))
             raise HTTPException(
                 status_code=502,
                 detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}); "

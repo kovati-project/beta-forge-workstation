@@ -19,8 +19,14 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ../configs/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
-      - ../configs/prometheus/alerts.yml:/etc/prometheus/alerts.yml
+      # The directory, not the single files (#401): `git pull` replaces a file by a
+      # new one, and a single-file bind mount keeps showing the old one, so SIGHUP
+      # re-read the old rules.
+      - ../configs/prometheus:/etc/prometheus:ro
+      # Hide the old Alertmanager config in that directory: a copy the UI edited holds
+      # webhook tokens. The file has to exist (Docker cannot create a mount point in a
+      # read-only directory): remove this line together with it.
+      - /dev/null:/etc/prometheus/alertmanager.yml:ro
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
@@ -28,7 +34,8 @@ services:
       - '--storage.tsdb.retention.time=90d'
       # No --web.enable-lifecycle (#290): it lets any client that reaches the API
       # (every container on ai-workstation, anyone through Caddy) POST /-/quit.
-      # Reload the config with `docker kill -s HUP prometheus` instead.
+      # Reload the config with `docker kill -s HUP prometheus` instead
+      # (scripts/update.sh does it when the config changed).
       # Served behind Caddy at https://ai.local/prometheus/ with the prefix stripped:
       # the external URL makes Prometheus write the prefix into its redirects and
       # links; route-prefix=/ keeps /-/healthy, /metrics and the API at the root for
@@ -195,6 +202,31 @@ services:
       retries: 3
 
   # ── AlertManager: alert routing and notification ──────────────────────────
+  # One-shot (#401): creates Alertmanager's live config outside the git tree from
+  # configs/alertmanager/alertmanager.yml (or from a changed
+  # configs/prometheus/alertmanager.yml, the old location) and hands it to group
+  # nobody, which Alertmanager runs as. See configs/alertmanager/init.sh. The
+  # -init-permissions name is what makes update.sh and the loadout-manager bring
+  # alertmanager up without --no-deps, so that this runs first.
+  alertmanager-init-permissions:
+    image: prom/alertmanager:${ALERTMANAGER_TAG:-v0.35.1}
+    container_name: alertmanager-init-permissions
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint: ["/bin/sh", "/defaults/init.sh"]
+    volumes:
+      - ../configs/alertmanager:/defaults:ro
+      - ../configs/prometheus:/legacy:ro
+      - /data/loadout-manager/alertmanager:/live
+
   alertmanager:
     image: prom/alertmanager:${ALERTMANAGER_TAG:-v0.35.1}
     container_name: alertmanager
@@ -206,15 +238,17 @@ services:
     ports:
       - "127.0.0.1:9093:9093"
     volumes:
-      # The directory, read-only, not the single file: loadout-manager replaces
-      # alertmanager.yml by rename (PATCH /api/operations/alert-routing), and a
-      # single-file bind mount keeps showing the old inode after a rename.
-      # --config.file below still names the file; prometheus.yml and alerts.yml
-      # in the same directory are visible but unused here.
-      - ../configs/prometheus:/etc/alertmanager:ro
+      # The live config, outside the git tree (#401): loadout-manager rewrites it
+      # (PATCH /api/operations/alert-routing). The directory, read-only, not the
+      # single file: the API replaces the file by rename, and a single-file bind
+      # mount keeps showing the old inode.
+      - /data/loadout-manager/alertmanager:/etc/alertmanager:ro
       - alertmanager-data:/alertmanager
+    depends_on:
+      alertmanager-init-permissions:
+        condition: service_completed_successfully
     environment:
-      # Bearer secret for the loadout-manager webhook (configs/prometheus/alertmanager.yml
+      # Bearer secret for the loadout-manager webhook (configs/alertmanager/alertmanager.yml
       # http_config). Alertmanager cannot read env vars from its config, so the
       # entrypoint below copies it into the file the config points at. Empty =
       # webhook auth not set up yet (loadout-manager then accepts unauthenticated posts).
