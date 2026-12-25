@@ -249,9 +249,7 @@ async def _state_for_hint(container: str, own: bool) -> str:
     "absent" or, where neither command is right for sure, why not. An action of
     this API still going on counts, as what it stops is stopped and what it brings
     up or replaces may not be back yet. ``own``: the claim on it is the caller's,
-    for the action that is being held back, so it does not count.
-    secrets._state_for_hint does this for its own hints, but does not yet count the
-    actions that replace a container."""
+    for the action that is being held back, so it does not count."""
     action = None if own else service_locks.current(container)   # before anything is awaited
     rc, out = await secrets_api._run(
         ["docker", "container", "inspect", "-f", _STATUS_FORMAT, container])
@@ -275,10 +273,11 @@ class RedisFirst(List[str]):
 
 
 async def with_states(compose_dir: Path, compose_file: str, service: str,
-                      first: List[str]) -> RedisFirst:
+                      first: List[str], claimed: bool = True) -> RedisFirst:
     """``first`` as a RedisFirst, with the states looked up for a held back
-    ``service``. The caller holds the claim on it (service_locks.py), and with it
-    on what it claimed in the same go (a lockstep companion)."""
+    ``service``. ``claimed``: the caller holds the claim on it (service_locks.py),
+    and with it on what it claimed in the same go (a lockstep companion), for the
+    action that is being held back. False when another action holds the service."""
     result = RedisFirst(first)
     names = [*_redis_services(compose_dir, compose_file, first),
              *(s for redis in first
@@ -288,7 +287,7 @@ async def with_states(compose_dir: Path, compose_file: str, service: str,
     states = {}
     for name in dict.fromkeys(names):
         container = container_of(compose_dir, compose_file, name)
-        own = container == held or service_locks.same_claim(held, container)
+        own = claimed and (container == held or service_locks.same_claim(held, container))
         states[name] = await _state_for_hint(container, own)
     result.states = states
     return result
@@ -359,13 +358,13 @@ def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: L
     service itself.
 
     It goes by what each container was when ``first`` was looked at
-    (RedisFirst.states), so that following it starts nothing that is stopped and
-    creates nothing: `up -d` for what runs, `up --no-start` for what is stopped,
+    (RedisFirst.states), so that the `up` commands start nothing that is stopped
+    and create nothing: `up -d` for what runs, `up --no-start` for what is stopped,
     nothing for what has no container. Where that cannot be told, or the
     container is paused, both commands are given to choose from. A Redis that the
-    commands may leave not running is said to need starting: held_back gives no
-    reason of its own for that. Each command is in backticks, so that none is
-    copied with the text after it."""
+    commands may leave not running (``service`` itself too) is said to need
+    starting: held_back gives no reason of its own for that. Each command is in
+    backticks, so that none is copied with the text after it."""
     from . import stack  # stack imports this module
 
     redis = _redis_services(compose_dir, compose_file, first)
@@ -421,16 +420,26 @@ def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: L
     else:
         commands = f"`{' && '.join(text for text, _ in steps)}`"
     # After the commands: a Redis started before them is taken down by `--no-start`.
-    refused = f"you cannot {then}" if then else "this is refused again"
-    down = " and ".join(named[s] for s in redis if states.get(s) == "stopped")
-    unsure = " and ".join(named[s] for s in redis
-                          if s in named and states.get(s) not in ("running", "stopped"))
+    refused = f"you cannot {then}" if then else "a start or restart of them is refused"
+    needed = list(redis)
+    if (compose_file, service) in WAIT_ONLY and service not in needed:
+        needed.append(service)
+    down = [s for s in needed if s in named and states.get(s) == "stopped"]
+    unsure = [s for s in needed if s in named and states.get(s) not in ("running", "stopped")]
     if down:
-        commands += f"; after that, start {down}: until it runs, its consumers cannot work and {refused}"
+        start = (f"docker compose --env-file docker/.env -f docker/{compose_file} "
+                 f"start {' '.join(down)}")
+        commands += (f"; after that, start {_containers(compose_dir, compose_file, down)} "
+                     f"(`{start}`): until it runs, its consumers cannot work and {refused}")
     if unsure:
-        commands += (f"; {unsure} has to be running: while it is stopped, its consumers cannot "
-                     f"work and {refused}")
+        commands += (f"; {_containers(compose_dir, compose_file, unsure)} has to be running: "
+                     f"while it is stopped, its consumers cannot work and {refused}")
     return f"recreate {what} {how} (a stopped service stays stopped): {commands}"
+
+
+def _containers(compose_dir: Path, compose_file: str, services: List[str]) -> str:
+    """The containers of ``services``, as a hint names them."""
+    return " and ".join(container_of(compose_dir, compose_file, s) for s in services)
 
 
 def why_held(containers: List[str]) -> str:

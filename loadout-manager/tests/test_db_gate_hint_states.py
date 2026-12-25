@@ -7,8 +7,8 @@ docker and docker compose are FakeExec: these prove which commands are named, no
 that a live docker does with them what the hint says. All values are made up.
 """
 
+import ast
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -84,12 +84,16 @@ WHAT = "recreate authentik-redis first and only then authentik and authentik-wor
 HOW = "on the host, in this order (a stopped service stays stopped)"
 
 
-def _start_redis(refused="this is refused again"):
-    return (f"; after that, start authentik-redis: until it runs, its consumers cannot work "
-            f"and {refused}")
+REFUSED = "a start or restart of them is refused"
+START_REDIS = "docker compose --env-file docker/.env -f docker/compose.auth.yml start redis"
 
 
-def _redis_needed(refused="this is refused again"):
+def _start_redis(refused=REFUSED):
+    return (f"; after that, start authentik-redis (`{START_REDIS}`): until it runs, its consumers "
+            f"cannot work and {refused}")
+
+
+def _redis_needed(refused=REFUSED):
     return (f"; authentik-redis has to be running: while it is stopped, its consumers cannot "
             f"work and {refused}")
 
@@ -209,12 +213,78 @@ def test_a_container_that_runs_is_applied_whatever_is_in_progress(
     assert _hint(_refused(restarting, caplog)).endswith(f"&& {_up('authentik-worker')}`")
 
 
+_CLAIMING = {"claim", "claim_when_free", "held", "run"}
+
+
+def _claim_names(source):
+    """The names ``source`` claims containers under (service_locks.py). Fails on a
+    claim whose name cannot be read from the source, and on a claiming function
+    that is passed on without being called."""
+    tree = ast.parse(source)
+    modules, functions, constants = set(), set(), {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == "service_locks":
+                    modules.add(a.asname or a.name)
+                elif (node.module or "").endswith("service_locks") and a.name in _CLAIMING:
+                    functions.add(a.asname or a.name)
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            constants.update({t.id: node.value.value for t in node.targets
+                              if isinstance(t, ast.Name)})
+
+    def claiming(node):
+        if isinstance(node, ast.Name):
+            return node.id in functions
+        return (isinstance(node, ast.Attribute) and node.attr in _CLAIMING
+                and isinstance(node.value, ast.Name) and node.value.id in modules)
+
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and claiming(n.func)]
+    called = {id(n.func) for n in calls}
+    for node in ast.walk(tree):
+        assert not claiming(node) or id(node) in called, f"line {node.lineno}: passed on"
+    names = set()
+    for call in calls:
+        action = call.args[0] if call.args else next(
+            k.value for k in call.keywords if k.arg == "action")
+        if isinstance(action, ast.Name) and action.id in constants:
+            names.add(constants[action.id])
+        else:
+            assert isinstance(action, ast.Constant), f"line {call.lineno}: name not readable"
+            names.add(action.value)
+    return names
+
+
+@pytest.mark.parametrize("source", [
+    "from . import service_locks\nservice_locks.claim('a purge', 'x')",
+    "from . import service_locks as locks\nlocks.held('a purge', 'x')",
+    "from .service_locks import claim\nclaim('a purge', 'x')",
+    "from .service_locks import claim_when_free as wait\nwait(action='a purge', container='x')",
+    "from . import service_locks\nPURGE = 'a purge'\ndef f():\n    service_locks.run(PURGE, 'x', w)",
+], ids=["single quotes", "module alias", "bare import", "keyword", "constant"])
+def test_the_claim_names_are_read_however_they_are_written(source):
+    assert _claim_names(source) == {"a purge"}
+
+
+@pytest.mark.parametrize("source", [
+    "from . import service_locks\ndef f(action):\n    service_locks.claim(action, 'x')",
+    "from . import service_locks\nservice_locks.claim(f'a {x}', 'x')",
+    "from . import service_locks\nclaim = functools.partial(service_locks.claim, 'a purge')",
+], ids=["a variable", "an f-string", "passed on"])
+def test_a_claim_name_that_cannot_be_read_fails(source):
+    with pytest.raises(AssertionError):
+        _claim_names(source)
+
+
 def test_every_name_a_container_is_claimed_under_is_known(lm):
     """A new action has to be sorted into what db_gate takes it to do."""
     from api import db_gate
-    api_dir = Path(db_gate.__file__).parent
-    claim = re.compile(r'(?:service_locks\.(?:claim|claim_when_free|held|run)|_claim)\(\s*"([^"]+)"')
-    names = {n for p in api_dir.glob("*.py") for n in claim.findall(p.read_text(encoding="utf-8"))}
+    root = Path(db_gate.__file__).parents[1]
+    files = [*root.glob("*.py"), *root.glob("api/*.py")]
+    names = set()
+    for path in files:
+        if path.name != "service_locks.py":      # it passes on the name it is given
+            names |= _claim_names(path.read_text(encoding="utf-8"))
     assert names == {"a stop", *db_gate._UNSETTLED}
 
 

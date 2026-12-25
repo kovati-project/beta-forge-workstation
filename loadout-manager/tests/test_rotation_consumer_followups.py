@@ -74,8 +74,15 @@ def _no_start(service):
 
 
 def _commands_of(detail):
-    """The host commands a held back result ends with, in order."""
-    return detail[detail.index("docker compose"):].split(" && ")
+    """The `up` commands of a held back result, in order."""
+    return [c for block in re.findall(r"`([^`]+)`", detail)
+            for c in block.split(" && ") if " up " in c]
+
+
+START_REDIS = "docker compose --env-file docker/.env -f docker/compose.auth.yml start redis"
+REFUSED = "its consumers cannot work and a start or restart of them is refused"
+START_NOTE = f"; after that, start authentik-redis (`{START_REDIS}`): until it runs, {REFUSED}"
+NEEDED_NOTE = f"; authentik-redis has to be running: while it is stopped, {REFUSED}"
 
 
 def _redis_keeps(api, password="ak-redis-older"):
@@ -187,6 +194,10 @@ def _unchecked(container, service, why="could not be checked"):
             f"`{_no_start(service)}` if it is stopped, neither if it has no container)")
 
 
+def _in_progress(container, service, action):
+    return _unchecked(container, service, f"had {action} in progress")
+
+
 def test_a_consumer_that_cannot_be_looked_at_stays_in_the_hint_with_both_commands(host):
     """Unlike one that does not exist: the inspect failed for another reason."""
     _containers(host, redis="running", authentik="exited", authentik_worker="running")
@@ -194,7 +205,7 @@ def test_a_consumer_that_cannot_be_looked_at_stays_in_the_hint_with_both_command
     _fail_redis(host)
     detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
     worker = _unchecked("authentik-worker", "authentik-worker")
-    assert detail.endswith(f"{_up_d('redis')}, then {_no_start('authentik')}, then {worker}")
+    assert detail.endswith(f"`{_up_d('redis')}`, then `{_no_start('authentik')}`, then {worker}")
     assert " && " not in detail       # no command line that would skip the step
 
 
@@ -205,7 +216,7 @@ def test_the_hint_takes_no_running_redis_down_when_nothing_can_be_inspected(host
     detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
     steps = [_unchecked("authentik-redis", "redis"), _unchecked("authentik", "authentik"),
              _unchecked("authentik-worker", "authentik-worker")]
-    assert detail.endswith(", then ".join(steps))
+    assert detail.endswith(", then ".join(steps) + NEEDED_NOTE)
 
 
 def test_a_redis_without_a_container_is_not_in_the_hint(host):
@@ -214,7 +225,7 @@ def test_a_redis_without_a_container_is_not_in_the_hint(host):
                            if "ps" in a and a[-1] == "redis" else None)
     detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
     assert detail.endswith(f"recreate authentik on the host (a stopped service stays stopped): "
-                           f"{_no_start('authentik')}")
+                           f"`{_no_start('authentik')}`")
 
 
 # ── the hint for a service that stayed busy ─────────────────────────────────
@@ -254,37 +265,112 @@ def test_a_service_being_stopped_is_not_to_be_started(host, busy, state):
     _containers(host, langfuse=state)
     busy("a stop", "langfuse")
     detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", "a stop")
-    assert detail.endswith(f"(a stopped service stays stopped): {LANGFUSE_NO_START}")
+    assert detail.endswith(f"(a stopped service stays stopped): `{LANGFUSE_NO_START}`")
     assert LANGFUSE_UP not in detail
 
 
-@pytest.mark.parametrize("action", ["a stop", "a stack update"])
-def test_a_busy_service_without_a_container_gets_no_command(host, busy, action):
+def test_a_busy_service_without_a_container_gets_no_command(host, busy):
     _containers(host)
-    busy(action, "langfuse")
-    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", action)
+    busy("a stop", "langfuse")
+    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", "a stop")
     assert "docker compose" not in detail
     assert detail.endswith("nothing needs to be run: langfuse has no container")
 
 
-@pytest.mark.parametrize("state,command", [("running", LANGFUSE_UP), ("exited", LANGFUSE_NO_START)])
-def test_the_hint_of_a_busy_service_goes_by_its_state(host, busy, state, command):
-    _containers(host, langfuse=state)
-    busy("a stack update", "langfuse")
-    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", "a stack update")
-    assert detail.endswith(f"recreate langfuse on the host (a stopped service stays stopped): {command}")
+# actions that may leave a container up, or replace it, under a claim
+UNSETTLED = ["a start", "a restart", "an automatic restart", "a stack update", "a rollback",
+             "a recreate after a settings change"]
 
 
-@pytest.mark.parametrize("action", ["a start", "a restart", "an automatic restart"])
-@pytest.mark.parametrize("state", ["exited", None])
-def test_a_service_being_brought_up_is_to_be_looked_at_first(host, busy, action, state):
-    """What it is now does not tell what it will be: neither command is picked."""
+@pytest.mark.parametrize("action", UNSETTLED)
+def test_a_busy_service_that_runs_is_applied(host, busy, action):
+    _containers(host, langfuse="running")
+    busy(action, "langfuse")
+    detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", action)
+    assert detail.endswith(f"recreate langfuse on the host (a stopped service stays stopped): "
+                           f"`{LANGFUSE_UP}`")
+
+
+@pytest.mark.parametrize("action", UNSETTLED)
+@pytest.mark.parametrize("state", ["exited", "created", "paused", None])
+def test_a_busy_service_not_seen_running_is_to_be_looked_at_first(host, busy, action, state):
+    """It may be up, or be there again, when the action has ended: neither command
+    is picked, and it is not left out."""
     _containers(host, **({"langfuse": state} if state else {}))
     busy(action, "langfuse")
     detail = _held_busy(host, "LANGFUSE_NEXTAUTH_SECRET", "langfuse", action)
     assert detail.endswith(f"(langfuse had {action} in progress: run `{LANGFUSE_UP}` for it if it is "
                            f"running, `{LANGFUSE_NO_START}` if it is stopped, neither if it has "
                            f"no container)")
+
+
+@pytest.mark.parametrize("action", ["a stack update", "a rollback"])
+def test_what_the_other_action_holds_with_a_busy_service_is_in_progress_too(host, busy, action):
+    """The claim on the worker is the one on the server, and neither is ours."""
+    _containers(host, redis="running", authentik="exited", authentik_worker="exited")
+    _redis_keeps(host)
+    busy(action, "authentik", "authentik-worker")
+    detail = _held_busy(host, "AUTHENTIK_PG_PASSWORD", "authentik", action)
+    assert detail.endswith(
+        f"`{_up_d('redis')}`, then {_in_progress('authentik', 'authentik', action)}, then "
+        f"{_in_progress('authentik-worker', 'authentik-worker', action)}")
+
+
+@pytest.mark.parametrize("action", UNSETTLED)
+@pytest.mark.parametrize("state", ["exited", "created", None])
+def test_the_hint_of_a_stopped_consumer_does_not_decide_about_a_busy_one(host, busy, action, state):
+    _containers(host, redis="running", authentik="exited",
+                **({"authentik_worker": state} if state else {}))
+    _redis_keeps(host)
+    busy(action, "authentik-worker")
+    detail = _by_service(_rotate(host, "AUTHENTIK_PG_PASSWORD"))["authentik"]["detail"]
+    assert detail.endswith(
+        f"`{_up_d('redis')}`, then `{_no_start('authentik')}`, then "
+        f"{_in_progress('authentik-worker', 'authentik-worker', action)}")
+
+
+@pytest.mark.parametrize("state,note", [
+    ("running", ""), ("exited", START_NOTE), ("created", START_NOTE), ("paused", NEEDED_NOTE),
+])
+def test_the_hint_of_a_stopped_consumer_says_to_start_its_redis(host, state, note):
+    """held back for the password only, nothing else says the Redis is down."""
+    _containers(host, redis=state, authentik="exited")
+    _redis_keeps(host)
+    detail = _by_service(_rotate(host, "AUTHENTIK_PG_PASSWORD"))["authentik"]["detail"]
+    command = {"running": _up_d("redis"), "paused": None}.get(state, _no_start("redis"))
+    if command:
+        assert detail.endswith(f"`{command} && {_no_start('authentik')}`{note}")
+    else:
+        assert "(authentik-redis is paused: run `" in detail
+        assert detail.endswith(f"then `{_no_start('authentik')}`{note}")
+
+
+@pytest.mark.parametrize("state,note", [("running", ""), ("exited", START_NOTE),
+                                        ("paused", NEEDED_NOTE)])
+def test_the_hint_of_a_busy_consumer_says_to_start_its_redis(host, busy, state, note):
+    _containers(host, redis=state, authentik="running", authentik_worker="running")
+    _redis_keeps(host)
+    busy("a restart", "authentik")
+    detail = _held_busy(host, "AUTHENTIK_PG_PASSWORD", "authentik", "a restart")
+    assert detail.endswith(f"`{note}") if note else detail.endswith(f"{_up_d('authentik-worker')}`")
+    assert (START_NOTE in detail, NEEDED_NOTE in detail) == (note == START_NOTE, note == NEEDED_NOTE)
+
+
+def test_the_hint_of_a_busy_redis_that_is_stopped_says_to_start_it(host, busy):
+    _containers(host, redis="exited")
+    busy("a stop", "authentik-redis")
+    detail = _held_busy(host, "AUTHENTIK_REDIS_PASSWORD", "redis", "a stop")
+    assert detail.endswith(f"recreate redis on the host (a stopped service stays stopped): "
+                           f"`{_no_start('redis')}`{START_NOTE}")
+
+
+def test_a_paused_consumer_of_a_busy_service_is_not_set_going(host, busy):
+    _containers(host, redis="running", authentik="running", authentik_worker="paused")
+    _redis_keeps(host)
+    busy("a stop", "authentik")
+    detail = _held_busy(host, "AUTHENTIK_PG_PASSWORD", "authentik", "a stop")
+    assert "(authentik-worker is paused: run `" in detail
+    assert f"&& {_up_d('authentik-worker')}" not in detail
 
 
 def test_the_hint_of_a_busy_consumer_of_a_stale_redis_starts_nothing_stopped(host, busy):
@@ -308,6 +394,7 @@ def test_a_stopped_consumer_of_a_redis_with_the_old_password_is_held_back(host):
         assert s["status"] == "held back"
         assert _commands_of(s["detail"]) == [_no_start("redis"), _no_start("authentik"),
                                              _no_start("authentik-worker")]
+        assert s["detail"].endswith(START_NOTE)
 
 
 @pytest.mark.parametrize("rc,says", [(1, "exit 1"), (124, "timed out")])
