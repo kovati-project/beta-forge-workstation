@@ -26,14 +26,14 @@ env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 # Verify Phase 03 (vLLM) and Phase 05 (Open WebUI) for context
 echo "Checking dependencies..."
 
-if ! curl -sf http://localhost:8002/v1/models > /dev/null 2>&1; then
-    echo "WARNING: vllm-4gpu not running (optional, but recommended for voice agent)"
+if ! curl -sf --max-time 10 http://localhost:8002/v1/models > /dev/null 2>&1; then
+    echo "WARNING: vllm-4gpu not answering on :8002 (optional, but recommended for voice agent)"
 else
     echo "✓ vllm-4gpu running"
 fi
 
-if ! curl -sf http://localhost:3000 > /dev/null 2>&1; then
-    echo "WARNING: Open WebUI not running (needed for voice integration)"
+if ! curl -sf --max-time 10 http://localhost:3000 > /dev/null 2>&1; then
+    echo "WARNING: Open WebUI not answering on :3000 (needed for voice integration)"
 else
     echo "✓ Open WebUI running"
 fi
@@ -98,10 +98,10 @@ wait_for_url http://localhost:5000/health "$PIPER_TIMEOUT" 2 && PIPER_UP=1
 echo ""
 echo "Verifying services..."
 # Whisper is not this phase's to start, so its absence is not a failure.
-if curl -sf http://localhost:9099/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9099/health > /dev/null 2>&1; then
     echo "✓ Whisper STT responding on :9099 (the active loadout includes it)"
 else
-    echo "⊘ Whisper STT not running: it only runs in loadouts that include it (inference-4gpu, huihui, ...)"
+    echo "⊘ Whisper STT not answering on :9099: it only runs in loadouts that include it (inference-4gpu, huihui, ...)"
 fi
 
 if [ "$PIPER_UP" -eq 1 ]; then

@@ -40,12 +40,12 @@ echo ""
 COMFYUI=0
 container_running comfyui && COMFYUI=1
 if (( COMFYUI )); then
-    check "ComfyUI API responding"     "curl -sf http://localhost:8188/system_stats"
+    check "ComfyUI API responding"     "curl -sf --max-time 10 http://localhost:8188/system_stats"
 else
     warn "ComfyUI is not running (activate the image-studio loadout, then run this again)"
 fi
 check "Rembg container running"        "container_running rembg"
-check "Rembg API responding"           "curl -sf -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
+check "Rembg API responding"           "curl -sf --max-time 10 -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
 check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/upscale_models/"
 
 # Models

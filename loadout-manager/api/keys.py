@@ -120,15 +120,49 @@ def _read_store_file(path: str):
 
 
 class _StoreUnreadable(Exception):
-    """The key file is there and its keys cannot be had from it."""
+    """The key file is there and its keys cannot all be had from it.
+
+    ``bad_entry``: it was read, but not every entry can be used; ``usable`` are
+    those that can. Otherwise nothing in it can be had and ``usable`` is empty."""
+
+    def __init__(self, reason: str, usable: Optional[Dict] = None):
+        super().__init__(reason)
+        self.bad_entry = usable is not None
+        self.usable = usable or {}
+
+
+def _is_text(value) -> bool:
+    """A string that an answer can carry (no lone surrogate)."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _is_entry(name: str, meta) -> bool:
+    """Can every use of the store handle this entry? Only a hand edit or damage
+    makes one that cannot: the API writes no other kind."""
+    if not _is_text(name) or not isinstance(meta, dict):
+        return False
+    # compare_digest takes ASCII only, and prefix is joined to a string
+    if "hash" in meta and not (isinstance(meta["hash"], str) and meta["hash"].isascii()):
+        return False
+    if "prefix" in meta and not _is_text(meta["prefix"]):
+        return False
+    return all(meta.get(field) is None or _is_text(meta[field])
+               for field in ("created", "last_used", "scope", "key"))
 
 
 def _open_store() -> Dict:
     """Read the store, upgrading legacy entries. The caller holds _STORE_LOCK.
 
     {} for a missing or empty file (a fresh install). _StoreUnreadable for one
-    that cannot be opened or does not hold a JSON object: saving over that would
-    destroy keys that may still be recoverable."""
+    that cannot be opened or does not hold a JSON object, as saving over that
+    would destroy keys that may still be recoverable, and for one with an entry
+    that cannot be used. Nothing is written to such a file."""
     path = KEYS_FILE
     try:
         # Parsed again only when the file changes: every API-key request reads
@@ -136,7 +170,9 @@ def _open_store() -> Dict:
         store = copy.deepcopy(_store_cache.get([path], lambda: _read_store_file(path)))
     except FileNotFoundError:
         return {}
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+    # ValueError: not JSON, not text, or a number of more digits than Python reads.
+    # RecursionError: nested too deeply to read or copy.
+    except (ValueError, RecursionError, OSError) as e:
         if os.path.isfile(path) and os.path.getsize(path) == 0:
             return {}
         raise _StoreUnreadable(type(e).__name__)
@@ -144,10 +180,14 @@ def _open_store() -> Dict:
         raise _StoreUnreadable("not a JSON object")
     # Upgrade entries written by old versions: a stored raw key, or a retired
     # scope label (kept as former_scope, so the operator's intent is not lost).
+    usable, bad = {}, []
+    for number, (name, meta) in enumerate(store.items(), 1):
+        if _is_entry(name, meta):
+            usable[name] = meta
+        else:
+            bad.append(number)      # by position: a name is file content
     upgraded = False
-    for meta in store.values():
-        if not isinstance(meta, dict):
-            continue
+    for meta in usable.values():
         if "key" in meta:
             raw = meta.pop("key") or ""
             meta.setdefault("hash", _hash(raw))
@@ -157,6 +197,9 @@ def _open_store() -> Dict:
             meta["former_scope"] = meta["scope"]
             meta["scope"] = ACCESS_READ_ONLY
             upgraded = True
+    if bad:
+        raise _StoreUnreadable("entry number " + ", ".join(map(str, bad[:10]))
+                               + (", ..." if len(bad) > 10 else ""), usable)
     if upgraded:
         try:
             _save_keys(store)
@@ -166,18 +209,24 @@ def _open_store() -> Dict:
 
 
 def _warn_unreadable(error: _StoreUnreadable) -> None:
-    warn_occasionally(logger, "The API key file %s cannot be read (%s): no API key is accepted "
-                      "until it is repaired", KEYS_FILE, str(error))
+    if error.bad_entry:
+        warn_occasionally(logger, "The API key file %s holds an entry that cannot be used (%s): "
+                          "that key is not accepted, the others still are, and the file is not "
+                          "changed until it is repaired", KEYS_FILE, str(error))
+    else:
+        warn_occasionally(logger, "The API key file %s cannot be read (%s): no API key is "
+                          "accepted until it is repaired", KEYS_FILE, str(error))
 
 
 def _load_keys() -> Dict:
-    """_open_store for checking a presented key: an unreadable file holds none
-    (logged). The caller holds _STORE_LOCK."""
+    """The keys a presented one is checked against: those that can be had from
+    the file (the trouble is logged). Not to be saved: it may not be all of the
+    file. The caller holds _STORE_LOCK."""
     try:
         return _open_store()
     except _StoreUnreadable as e:
         _warn_unreadable(e)
-        return {}
+        return e.usable
 
 
 def _readable_keys() -> Dict:
@@ -187,7 +236,8 @@ def _readable_keys() -> Dict:
         return _open_store()
     except _StoreUnreadable as e:
         _warn_unreadable(e)
-        raise unavailable("The API key file cannot be read, so it is left as it is; "
+        what = ("has an entry that cannot be used" if e.bad_entry else "cannot be read")
+        raise unavailable(f"The API key file {what}, so it is left as it is; "
                           "see the loadout-manager log")
 
 
@@ -223,10 +273,14 @@ def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, st
         return None
     digest = _hash(presented)
     with _STORE_LOCK:
-        store = _load_keys()
+        try:
+            store, whole = _open_store(), True
+        except _StoreUnreadable as e:
+            _warn_unreadable(e)
+            store, whole = e.usable, False      # saving these would drop the rest
         for name, meta in store.items():
             if hmac.compare_digest(meta.get("hash", ""), digest):
-                if touch:
+                if touch and whole:
                     now = time.monotonic()
                     slot = (KEYS_FILE, digest)
                     last = _LAST_TOUCH.get(slot)
@@ -253,8 +307,8 @@ def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
 async def list_api_keys() -> Dict:
     """List all API keys (metadata only; the key itself is never returned).
 
-    503 when the key file cannot be read, as for creating, touching and deleting
-    a key (bootstrap answers 409)."""
+    503 when the key file cannot be read or holds an entry that cannot be used,
+    as for creating, touching and deleting a key (bootstrap answers 409)."""
     with _STORE_LOCK:       # reading can write: legacy entries are upgraded
         store = _readable_keys()
     keys = [
@@ -307,9 +361,13 @@ def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = Fal
         if only_if_empty:
             try:
                 store = _open_store()
-            except _StoreUnreadable:
+            except _StoreUnreadable as e:
                 # Writing over it would destroy keys that may still be recoverable,
                 # and would let bootstrap replace an existing credential store.
+                if e.usable:
+                    _warn_unreadable(e)
+                    raise HTTPException(status_code=409, detail="API keys already exist; "
+                                        "bootstrap is only available while there are none")
                 logger.warning("Bootstrap refused: %s exists but holds no readable keys", KEYS_FILE)
                 raise HTTPException(
                     status_code=409, detail="The API key file exists but holds no readable keys; "
