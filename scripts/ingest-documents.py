@@ -2,20 +2,40 @@
 """
 Ingest documents into Qdrant via vLLM embeddings (vllm-embed, nomic-embed-text).
 Supports: PDF, Markdown, TXT, HTML, code files
+
+Usage:
+  ingest-documents.py                                   the /data/documents/ directories
+  ingest-documents.py FILE [FILE...] [--collection NAME]  these files (default: documents)
+
+Needs requests and qdrant-client, plus pypdf for PDF files (see INSTALL_HINT).
+Point IDs come from the file's path and the chunk number, so a re-run replaces a
+file's chunks instead of adding copies of them.
+
+Exit: 0 ok, 1 a service or package is missing or a named FILE was not ingested,
+      2 usage
 """
+import argparse
 import sys
 import hashlib
 import uuid
 from pathlib import Path
 from typing import List
 
+# A venv, not pip into the system Python: PEP 668 hosts refuse that (#291).
+VENV = "~/.local/share/beta-forge/ingest-venv"
+INSTALL_HINT = f"""  python3 -m venv {VENV}
+  {VENV}/bin/pip install requests qdrant-client pypdf
+  {VENV}/bin/python scripts/ingest-documents.py"""
+
 try:
     import requests
     from qdrant_client import QdrantClient
-    from qdrant_client.models import PointStruct
+    from qdrant_client.models import (
+        FieldCondition, Filter, FilterSelector, MatchValue, PointStruct, Range,
+    )
 except ImportError:
     print("ERROR: Required packages not installed. Install with:")
-    print("  pip install requests qdrant-client")
+    print(INSTALL_HINT)
     sys.exit(1)
 
 # Configuration
@@ -50,53 +70,83 @@ def chunk_text(text: str) -> List[str]:
             chunks.append(chunk)
     return chunks
 
-def ingest_file(filepath: Path, collection: str) -> int:
-    """Ingest a single file into Qdrant."""
-    client = QdrantClient(url=QDRANT_URL)
-    
-    # Read file with error handling
+class IngestError(Exception):
+    """A file that could not be ingested (completely)."""
+
+def read_text(filepath: Path) -> str:
+    """Text of a file; PDFs are extracted with pypdf (optional dependency)."""
+    if filepath.suffix.lower() != ".pdf":
+        return filepath.read_text(encoding="utf-8", errors="ignore")
     try:
-        text = filepath.read_text(encoding="utf-8", errors="ignore")
+        from pypdf import PdfReader
+    except ImportError:
+        raise IngestError(f"pypdf is needed for PDF files. Install it with:\n{INSTALL_HINT}")
+    return "\n".join(page.extract_text() or "" for page in PdfReader(filepath).pages)
+
+def point_id(source: str, chunk_index: int) -> str:
+    """Same file and chunk number, same ID: a re-run overwrites the point."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{source}#{chunk_index}"))
+
+def ingest_file(filepath: Path, collection: str) -> int:
+    """Ingest one file into Qdrant; returns the number of chunks (0: no text)."""
+    client = QdrantClient(url=QDRANT_URL)
+    # Absolute, so the IDs do not depend on the directory the script is run from.
+    source = str(filepath.resolve())
+
+    try:
+        text = read_text(filepath)
+    except IngestError:
+        raise
     except Exception as e:
-        print(f"  ERROR reading {filepath}: {e}")
-        return 0
-    
+        raise IngestError(f"reading {filepath}: {e}")
+
     if not text.strip():
-        print(f"  SKIP empty file: {filepath}")
+        print(f"  SKIP no text in: {filepath}")
         return 0
-    
+
     chunks = chunk_text(text)
     points = []
-    
+
     for i, chunk in enumerate(chunks):
         embedding = get_embedding(chunk)
         if embedding is None:
             continue
-        
+
         doc_hash = hashlib.md5(chunk.encode()).hexdigest()
         points.append(PointStruct(
-            id=str(uuid.uuid4()),
+            id=point_id(source, i),
             vector=embedding,
             payload={
                 "text": chunk,
-                "source": str(filepath),
+                "source": source,
                 "filename": filepath.name,
                 "chunk_index": i,
                 "total_chunks": len(chunks),
                 "hash": doc_hash
             }
         ))
-    
+
     if points:
         try:
             client.upsert(collection_name=collection, points=points)
-            print(f"  ✓ {filepath.name}: {len(chunks)} chunks")
-            return len(chunks)
+            # The file may have shrunk: drop its chunks past the new end.
+            client.delete(
+                collection_name=collection,
+                points_selector=FilterSelector(filter=Filter(must=[
+                    FieldCondition(key="source", match=MatchValue(value=source)),
+                    FieldCondition(key="chunk_index", range=Range(gte=len(chunks))),
+                ])),
+            )
         except Exception as e:
-            print(f"  ERROR upserting to Qdrant: {e}")
-            return 0
-    
-    return 0
+            raise IngestError(f"writing to Qdrant: {e}")
+
+    if len(points) < len(chunks):
+        raise IngestError(
+            f"{filepath}: only {len(points)} of {len(chunks)} chunks embedded; run again"
+        )
+
+    print(f"  ✓ {filepath.name}: {len(chunks)} chunks")
+    return len(chunks)
 
 def ingest_directory(directory: str, collection: str, extensions: List[str]) -> int:
     """Ingest all matching files from directory."""
@@ -113,8 +163,10 @@ def ingest_directory(directory: str, collection: str, extensions: List[str]) -> 
     
     for ext in extensions:
         for filepath in sorted(dir_path.rglob(f"*{ext}")):
-            chunk_count = ingest_file(filepath, collection)
-            total += chunk_count
+            try:
+                total += ingest_file(filepath, collection)
+            except IngestError as e:
+                print(f"  ERROR {e}")
     
     if total > 0:
         print(f"\n✓ Total: {total} chunks ingested into '{collection}'")
@@ -123,8 +175,42 @@ def ingest_directory(directory: str, collection: str, extensions: List[str]) -> 
     
     return total
 
-def main():
+def ingest_files(files: List[str], collection: str) -> int:
+    """Ingest the named files; returns the exit status."""
+    total = 0
+    failed = 0
+    print(f"Collection: {collection}\n")
+    for name in files:
+        filepath = Path(name)
+        try:
+            if not filepath.is_file():
+                raise IngestError(f"not a file: {name}")
+            count = ingest_file(filepath, collection)
+        except IngestError as e:
+            print(f"  ERROR {e}")
+            count = 0
+        total += count
+        failed += count == 0
+
+    print(f"\nTotal: {total} chunks ingested into '{collection}'")
+    if failed:
+        print(f"ERROR: {failed} of {len(files)} file(s) not ingested")
+    return 1 if failed else 0
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description="Chunk and embed documents into Qdrant.")
+    ap.add_argument("files", nargs="*", metavar="FILE",
+                    help="files to ingest; none: the /data/documents/ directories")
+    ap.add_argument("--collection",
+                    help="collection for the FILEs (default: documents)")
+    args = ap.parse_args(argv)
+    if args.collection and not args.files:
+        ap.error("--collection needs at least one FILE")
+    return args
+
+def main(argv=None):
     """Main entry point."""
+    args = parse_args(argv)
     print("=== Document Ingestion to Qdrant ===\n")
     
     # Verify the embedding server is available
@@ -149,6 +235,9 @@ def main():
     
     print("✓ Embedding server available")
     print("✓ Qdrant available\n")
+    
+    if args.files:
+        sys.exit(ingest_files(args.files, args.collection or "documents"))
     
     # Example ingestion patterns (customize as needed)
     ingest_patterns = [

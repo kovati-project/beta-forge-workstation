@@ -110,11 +110,16 @@ Once logged in:
 Place documents in `/data/documents/{research,code,security}` on the workstation, then run:
 
 ```bash
-ssh kasemo@10.10.10.2 "pip3 install -q qdrant-client requests"
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && python3 scripts/ingest-documents.py"
+ssh kasemo@10.10.10.2 "python3 -m venv ~/.local/share/beta-forge/ingest-venv && ~/.local/share/beta-forge/ingest-venv/bin/pip install -q requests qdrant-client pypdf"
+ssh kasemo@10.10.10.2 "cd ~/ai-workstation && ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py"
 ```
 
-The script chunks and embeds every `.pdf`, `.md`, `.txt`, and `.html` file it finds into Qdrant via `nomic-embed-text`. Re-running is safe (upsert, not insert).
+The script chunks and embeds the files in those three directories into the collection of the same name via `nomic-embed-text` (vLLM `vllm-embed`, :8003): `.pdf`, `.md`, `.txt`, `.html` in `research`, source files and `.md` in `code`, `.md` and `.txt` in `security`. PDF text is extracted with `pypdf`; scanned PDFs without a text layer are skipped. Re-running is safe: point IDs come from the file path and chunk number, so a file's chunks are replaced, not duplicated. Chunks of a file that was since deleted or renamed stay in the collection.
+
+To ingest single files, into the `documents` collection unless `--collection` says otherwise:
+```bash
+ssh kasemo@10.10.10.2 "cd ~/ai-workstation && ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py /data/documents/inbox/notes.md --collection documents"
+```
 
 Verify a collection has vectors:
 ```bash
@@ -205,8 +210,8 @@ curl -X DELETE http://localhost:6333/collections/documents
 # Re-run to recreate collections
 python3 scripts/setup-qdrant.py
 
-# Re-ingest all documents
-python3 scripts/ingest-documents.py
+# Re-ingest all documents (venv from Step 7)
+~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py
 ```
 
 ---
@@ -216,9 +221,9 @@ python3 scripts/ingest-documents.py
 | Symptom | Check |
 |---------|-------|
 | MinIO bucket creation fails | `mc alias set` may not be configured — re-run `deploy-phase09.sh` |
-| Qdrant ingestion hangs | Ollama not running or `nomic-embed-text` not pulled: `docker exec ollama ollama list` |
+| Qdrant ingestion fails or hangs | Embedding server not up: `curl -s localhost:8003/v1/models` (`vllm-embed`, `docker/compose.inference.yml`) |
 | Postgres `init.sql` not run | Volume already exists with old state — `docker volume rm postgres-data` then restart (destroys all data) |
 | Langfuse login fails | Postgres not yet initialised — `docker logs postgres` to confirm init.sql ran |
-| Open WebUI RAG returns no results | Collections empty — run `ingest-documents.py` and confirm `points_count > 0` |
+| Open WebUI RAG returns no results | Collections empty — run `ingest-documents.py` (venv from Step 7) and confirm `points_count > 0` |
 | Qdrant dimension mismatch error | Embedding model changed — delete and recreate collections (see note above) |
 | MinIO console inaccessible | Container still starting — `docker logs minio`; first start can take 10–15s |
