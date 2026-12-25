@@ -479,7 +479,7 @@ def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
 
 # ── Authentik: the worker follows the server ─────────────────────────────────
 
-AK_REF = "ghcr.io/goauthentik/server:2025.2.4"
+AK_REF = "beryju/authentik:2025.2.4"
 
 
 def _auth_ups(api):
@@ -592,9 +592,14 @@ def _db_fake(api, latest=NEW, configured=None, want_hash="h1", have_hash="h1"):
     for container, (_f, svc, ref) in DATABASES.items():
         api.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"] and a[-1] == c,
                     lines=[f"{OLD} {ref}"])
-        api.exec.on(lambda a, f=_f, s=svc: "--images" in a and a[-1] == s
+        api.exec.on(lambda a, f=_f, s=svc: a[-2:] == ["config", s]
                     and a[a.index("-f") + 1].endswith(f),
-                    lines=['time="x" level=warning msg="unset"', (configured or {}).get(container, ref)])
+                    lines=['time="x" level=warning msg="unset"', "name: x", "services:",
+                           # compose prints the services it depends on too, before or after
+                           "  a-init-permissions:", "    image: img-of-init",
+                           f"  {svc}:", f"    image: {(configured or {}).get(container, ref)}",
+                           "  z-init-permissions:", "    image: img-of-init",
+                           "networks:", "  default:", "    name: x"])
         api.exec.on(lambda a, r=ref: a[:3] == ["docker", "image", "inspect"] and a[-1] == r, lines=[latest])
 
 

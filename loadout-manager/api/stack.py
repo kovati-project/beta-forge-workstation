@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import tempfile
 from datetime import datetime
 from typing import AsyncIterator, Dict, List, Optional, Tuple
@@ -286,14 +287,24 @@ async def _apply_service(name: str, compose_file: str):
 
 
 async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
-    """The image reference the compose file asks for now, None if compose cannot say."""
-    rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", "--images", svc])
+    """The image reference the compose file asks for now, None if compose cannot say.
+    Not `config --images <svc>`: it also prints the images of the services svc depends
+    on, in no fixed order (qdrant's init container runs postgres)."""
+    rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", svc])
     if rc != 0:
-        logger.warning("compose config --images %s failed (exit %s): %s", svc, rc, out[-300:])
+        logger.warning("compose config %s failed (exit %s): %s", svc, rc, out[-300:])
         return None
-    # warnings are merged into the output; an image reference has no spaces
-    refs = [line.strip() for line in out.splitlines() if line.strip() and " " not in line.strip()]
-    return refs[-1] if refs else None
+    # Compose's own YAML layout, read by line: warnings are merged into the output, so
+    # it does not parse as YAML.
+    in_services = in_svc = False
+    for line in out.splitlines():
+        if line == "services:":
+            in_services = True
+        elif in_services and re.match(r"  \S", line):
+            in_svc = line == f"  {svc}:"
+        elif in_svc and line.startswith("    image: "):
+            return line.split(": ", 1)[1].strip().strip("\"'") or None
+    return None
 
 
 async def _definition_changed(container: str, compose_file: str, svc: str) -> Optional[bool]:
