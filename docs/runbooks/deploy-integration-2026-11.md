@@ -93,7 +93,10 @@ Expect:
 - At the bottom, the `.env` keys that exist in `.env.example` but not in your `.env`.
   Each one is documented in `docker/.env.example`, and all except `AUTHENTIK_TOKEN` have
   working defaults. `AUTHENTIK_TOKEN` is only needed to assign roles from the Admin
-  panel. Add any you want now. Never paste values into chat or tickets.
+  panel. Add any you want now, except `MCP_ACCEPT_LEGACY_TOKEN`: leave it out until every
+  MCP client (Open WebUI tool servers, external clients) uses its per-server token, or
+  setting it to `0` cuts them off when the MCP servers are recreated (#215).
+  Never paste values into chat or tickets.
 
 ## 5. Remove the stray `docker`-project containers
 
