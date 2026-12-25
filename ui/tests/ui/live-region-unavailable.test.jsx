@@ -81,7 +81,8 @@ describe('Operations', () => {
     held = true;
     const answer = async (index) => {
       await act(async () => { gates[index]({ available: false, reason: `reason ${index}`, logs: [] }); });
-      await settle(api);
+      // answered in order: the requests after this one are still held
+      await settle(api, { held: gates.length - 1 - index });
     };
     // the mock waits for a promise an override returns
     await act(async () => { fireEvent.click(button(page, 'Refresh')); });
@@ -91,6 +92,121 @@ describe('Operations', () => {
     expect(alerts(page)).toEqual([]);
     await answer(1);
     expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('reason 1')]);
+  });
+
+  // Logs whose answers are held: `gates[n](said)` answers the nth request held,
+  // with a reason it cannot be read, or with a whole answer.
+  const heldLogs = async () => {
+    const gates = [];
+    const state = { held: false };
+    const down = (reason) => ({ available: false, reason, logs: [] });
+    const view = await open({
+      // the first service is already unreadable when the tab opens
+      'GET /api/operations/logs': () => (state.held
+        ? new Promise((resolve) => {
+          gates.push((said) => resolve(typeof said === 'string' ? down(said) : said));
+        })
+        : down('old reason')),
+    });
+    await view.tab('Logs');
+    state.held = true;
+    const select = view.page.querySelector('select');
+    const [a, b] = [...select.options].map((o) => o.value);
+    const pick = (value) => act(async () => { fireEvent.change(select, { target: { value } }); });
+    const refresh = () => act(async () => { fireEvent.click(button(view.page, 'Refresh')); });
+    // Every alert element that appeared, and what it first said.
+    const raised = new Map();
+    let answered = 0;
+    const answer = async (index, said) => {
+      await act(async () => { gates[index](said); });
+      answered += 1;
+      await settle(view.api, { held: gates.length - answered });
+      alerts(view.page).forEach((el) => { if (!raised.has(el)) raised.set(el, el.textContent); });
+    };
+    return { ...view, a, b, pick, refresh, answer, raised };
+  };
+
+  it('a Refresh overtaken by a pick does not alert the old reason under the new service', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await pick(b);
+    // the Refresh answers first; the pick is still in flight
+    await answer(0, 'refresh reason');
+    expect(alerts(page)).toEqual([]);
+    await answer(1, 'picked reason');
+    expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('picked reason')]);
+  });
+
+  it('a Refresh answering while a pick is pending does not show under the new service', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await pick(b);
+    await answer(0, 'refresh reason');
+    expect(page.textContent).not.toContain('refresh reason');
+  });
+
+  it('nor do the log lines such a Refresh brings', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await pick(b);
+    await answer(0, { logs: [{ timestamp: null, level: 'INFO', message: 'old service line' }] });
+    expect(page.textContent).not.toContain('old service line');
+  });
+
+  // 0: the Refresh, 1: the pick of another service, 2: picking the first one again
+  it.each([
+    [[0, 1, 2]], [[0, 2, 1]], [[1, 0, 2]], [[1, 2, 0]], [[2, 0, 1]], [[2, 1, 0]],
+  ])('Refresh, then away and back: only the last pick alerts, answered in order %j', async (order) => {
+    const { page, a, b, pick, refresh, answer, raised } = await heldLogs();
+    await refresh();
+    await pick(b);
+    await pick(a);
+    const reasons = ['refresh reason', 'away reason', 'back reason'];
+    for (const [step, index] of order.entries()) {
+      await answer(index, reasons[index]);
+      expect(alerts(page)).toHaveLength(order.slice(0, step + 1).includes(2) ? 1 : 0);
+    }
+    expect([...raised.values()]).toEqual([expect.stringContaining('back reason')]);
+    expect(page.querySelector('.unavailable').textContent).toContain('back reason');
+  });
+
+  it.each([
+    [[0, 1]], [[1, 0]],
+  ])('a Refresh while a pick is pending alerts once, answered in order %j', async (order) => {
+    const { page, b, pick, refresh, answer, raised } = await heldLogs();
+    await pick(b);
+    await refresh();
+    const reasons = ['picked reason', 'refresh reason'];
+    for (const index of order) await answer(index, reasons[index]);
+    expect([...raised.values()]).toEqual([expect.stringContaining('refresh reason')]);
+    expect(alerts(page)).toHaveLength(1);
+    expect(page.querySelector('.unavailable').textContent).toContain('refresh reason');
+  });
+
+  it('a pick drops the alert already raised while its answer is pending', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await answer(0, 'refresh reason');
+    expect(alerts(page)).toHaveLength(1);
+    await pick(b);
+    expect(alerts(page)).toEqual([]);
+  });
+
+  // 0: the pick, 1: a Refresh clicked on the Health tab while it is pending
+  it.each([
+    [[0, 1], 'picked reason'], [[1, 0], 'refresh reason'],
+  ])('a Refresh on another tab leaves the alert to the pending pick, answered in order %j', async (order, said) => {
+    const { page, b, pick, refresh, answer, raised } = await heldLogs();
+    const open = (name) => act(async () => {
+      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+    });
+    await pick(b);
+    await open('Health');
+    await refresh();
+    await open('Logs');
+    const reasons = ['picked reason', 'refresh reason'];
+    for (const index of order) await answer(index, reasons[index]);
+    expect([...raised.values()]).toEqual([expect.stringContaining(said)]);
   });
 
   it('the logs of a picked service that cannot be read', async () => {
@@ -224,6 +340,66 @@ describe('a section replaced by a Refresh', () => {
     expect(announced(history)).toEqual([first]);
     await click(api, [...ranges].find((b) => b !== pick));
     expect(alerts(history)[0]).not.toBe(first);
+  });
+
+  // Host history fails on a pick; `state` then changes what the polls find.
+  const pickedRange = async (state) => {
+    fakePollTimers();
+    const gpu = '/api/metrics/gpu/history';
+    const host = '/api/metrics/system/history';
+    const gpuState = { down: false };
+    const { container, api } = await renderPage('/monitor', {
+      overrides: {
+        [`GET ${gpu}`]: until(gpuState, gpu),
+        [`GET ${host}`]: until(state, host, () => ({ available: false, reason: state.reason })),
+      },
+    });
+    const history = container.querySelector('.rh');
+    const ranges = [...history.querySelectorAll('.rh-range-btn')];
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    const roles = () => announced(history).map((el) => el.getAttribute('role'));
+    return { api, history, gpuState, a, b, roles };
+  };
+
+  it('Resource history: a poll losing and finding the GPU history does not alert the host again', async () => {
+    const state = { down: false, reason: 'host reason' };
+    const { api, history, gpuState, a, b, roles } = await pickedRange(state);
+    state.down = true;
+    await click(api, a);
+    expect(roles()).toEqual(['alert']);
+    gpuState.down = true;
+    await later(api, 60000);
+    expect(roles()).toEqual(['status']); // the GPU group says it
+    gpuState.down = false;
+    await later(api, 60000);
+    expect(alerts(history)).toEqual([]);
+    expect(history.textContent).toContain('host reason');
+    await click(api, b); // the user asking again is an alert again
+    expect(alerts(history)).toHaveLength(1);
+  });
+
+  it('Resource history: a poll finding the GPU history back does not raise the host alert', async () => {
+    const state = { down: false, reason: 'host reason' };
+    const { api, history, gpuState, a, roles } = await pickedRange(state);
+    state.down = true;
+    gpuState.down = true;
+    await click(api, a);
+    expect(alerts(history).map((el) => el.textContent)).toEqual([expect.stringContaining('gpu history')]);
+    gpuState.down = false;
+    await later(api, 60000);
+    expect(roles()).toEqual(['status']);
+  });
+
+  it('Resource history: a poll with another reason is not an alert', async () => {
+    const state = { down: false, reason: 'first reason' };
+    const { api, a, roles, history } = await pickedRange(state);
+    state.down = true;
+    await click(api, a);
+    expect(roles()).toEqual(['alert']);
+    state.reason = 'second reason';
+    await later(api, 60000);
+    expect(roles()).toEqual(['status']);
+    expect(announced(history)[0].textContent).toContain('second reason');
   });
 
   it('Resource history: going back to a failed range waits for its new answer', async () => {

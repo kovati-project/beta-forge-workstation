@@ -227,14 +227,16 @@ def _password_consumers(compose_dir: Path, compose_file: str, redis: str) -> Lis
 class RedisFirst(List[str]):
     """The Redis containers to recreate before a service. ``idle``: the services given
     their passwords that are known to have no running container, which
-    how_to_recreate leaves out."""
+    how_to_recreate leaves out. ``unchecked``: those `docker inspect` could not tell
+    about, which it names with a note."""
     idle: AbstractSet[str] = frozenset()
+    unchecked: AbstractSet[str] = frozenset()
 
 
 async def with_idle(compose_dir: Path, compose_file: str, first: List[str]) -> RedisFirst:
-    """``first`` as a RedisFirst, with ``idle`` looked up."""
+    """``first`` as a RedisFirst, with ``idle`` and ``unchecked`` looked up."""
     result = RedisFirst(first)
-    idle = set()
+    idle, unchecked = set(), set()
     for redis in first:
         for service in _password_consumers(compose_dir, compose_file, redis):
             rc, out = await secrets_api._run(
@@ -244,7 +246,9 @@ async def with_idle(compose_dir: Path, compose_file: str, first: List[str]) -> R
             # error) tells nothing: the service stays in the hint.
             if (_NO_CONTAINER.search(out) if rc != 0 else out.split()[1:2] == ["false"]):
                 idle.add(service)
-    result.idle = idle
+            elif rc != 0:
+                unchecked.add(service)
+    result.idle, result.unchecked = idle, unchecked
     return result
 
 
@@ -333,8 +337,16 @@ def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: L
         steps = f"first, then {named}, and only then {then}"
     else:
         steps = f"first and only then {then}"
-    return (f"recreate {' and '.join(first)} {steps} (Operations > "
+    hint = (f"recreate {' and '.join(first)} {steps} (Operations > "
             f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
+    # its `up -d` would start a service the user may have stopped
+    unchecked = [s for s in after
+                 if s != service and s in getattr(first, "unchecked", frozenset())]
+    if unchecked:
+        it = "it" if len(unchecked) == 1 else "any"
+        hint += (f" ({', '.join(unchecked)} could not be checked; leave {it} out if you "
+                 f"stopped it)")
+    return hint
 
 
 def why_held(containers: List[str]) -> str:

@@ -50,6 +50,16 @@ export function OperationsPanel() {
   // service that is no longer the one selected (#287).
   const mounted = useRef(true);
   const logServiceRef = useRef(logService);
+  // Log requests are numbered: an older answer never replaces a newer one. Only
+  // the newest pick, or Refresh clicked on the Logs tab, may raise the logs alert.
+  const logRequested = useRef(0);
+  const logShown = useRef(0);
+  const logAlerter = useRef(0);
+  const takeLogAnswer = useCallback((request, service) => {
+    if (logServiceRef.current !== service || request < logShown.current) return false;
+    logShown.current = request;
+    return true;
+  }, []);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -57,8 +67,10 @@ export function OperationsPanel() {
 
   // Load (or reload, with the Refresh button) every section. Each section loads
   // on its own: one endpoint failing leaves the others showing.
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (alertsLogs = false) => {
     const service = logServiceRef.current;
+    const request = ++logRequested.current;
+    if (alertsLogs) logAlerter.current = request;
     const [he, sv, di, rb, lg] = await Promise.all([
       settle(operationsAPI.getHealth()),
       settle(operationsAPI.getServices()),
@@ -76,12 +88,13 @@ export function OperationsPanel() {
     setDiagnosticsReason(di.reason ?? null);
     setRunbook(rb.value?.runbook || []);
     setRunbookReason(rb.reason ?? null);
-    if (logServiceRef.current === service) {
+    if (takeLogAnswer(request, service)) {
       setLogs(lg.value?.logs || []);
       setLogsReason(reasonOf(lg));
     }
     setLoading(false);
-  }, []);
+    return request;
+  }, [takeLogAnswer]);
 
   useEffect(() => {
     loadAll();
@@ -89,12 +102,11 @@ export function OperationsPanel() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    const service = logServiceRef.current;
     try {
-      await loadAll();
+      const request = await loadAll(tab === 'logs');
       // Another service picked meanwhile: the reason shown is not this Refresh's,
       // and that pick delivers its own.
-      const overtaken = tab === 'logs' && logServiceRef.current !== service;
+      const overtaken = tab === 'logs' && logAlerter.current !== request;
       if (mounted.current && !overtaken) failed.deliver(tab);
     } finally {
       if (mounted.current) setRefreshing(false);
@@ -198,19 +210,18 @@ export function OperationsPanel() {
     logServiceRef.current = service;
     // The reason still shown is the last service's: not an alert under this name.
     failed.forget();
-    try {
-      const data = await operationsAPI.getLogs(service);
-      // A slower answer for a service picked earlier must not replace this one.
-      if (!mounted.current || logServiceRef.current !== service) return;
-      setLogs(data.logs || []);
-      setLogsReason(data.available === false ? data.reason : null);
-      failed.deliver('logs');
-    } catch (err) {
-      if (!mounted.current || logServiceRef.current !== service) return;
-      setLogs([]);
-      setLogsReason(err.message);
-      failed.deliver('logs');
+    const request = ++logRequested.current;
+    logAlerter.current = request;
+    const answer = await settle(operationsAPI.getLogs(service));
+    // A slower answer for a service picked earlier must not replace this one.
+    if (!mounted.current || logServiceRef.current !== service) return;
+    if (takeLogAnswer(request, service)) {
+      setLogs(answer.value?.logs || []);
+      setLogsReason(reasonOf(answer));
     }
+    // Also when a Refresh from another tab has answered already: it alerts no
+    // logs. One clicked on the Logs tab while this was pending delivers instead.
+    if (logAlerter.current === request) failed.deliver('logs');
   };
 
   const renderHealth = () => (

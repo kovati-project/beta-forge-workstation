@@ -28,6 +28,7 @@ from . import optional_services  # DISABLED_SERVICES
 from . import progress
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
+from .envfile import EnvPendingError
 from .db_gate import REPORT_ONLY  # the database containers, never recreated (#233)
 
 logger = logging.getLogger(__name__)
@@ -180,9 +181,9 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
     process is stopped. Close it (aclosing) so that happens before the stack
     lock is released: a pull still running moves image tags."""
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await secrets_api.start_process(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env=secrets_api.compose_env(), start_new_session=True)
+            env=secrets_api.compose_env())
     except OSError as e:
         logger.error("cannot run %s: %s", " ".join(argv), e)
         result["rc"] = 127
@@ -540,6 +541,7 @@ async def update_all_services():
         raise HTTPException(status_code=503, detail="Docker not available")
     if _stack_lock.locked():
         raise errors.busy("A stack update or rollback is already running; try again when it finishes")
+    secrets_api.refuse_if_env_pending()     # nothing pulled either, as in update.sh
 
     async def update_events():
         errors: List[str] = []
@@ -600,6 +602,11 @@ async def update_all_services():
                     note = await _report_only_note(container, compose_file, svc)
                     if note:
                         yield _sse(note)
+        except EnvPendingError as e:
+            # a host write failed while this ran: nothing further is pulled or applied
+            logger.error("stack update stopped: %s", e)
+            errors.append("docker/.env has an unfinished write")
+            yield _sse(f"ERROR: {e}")
         except Exception:
             logger.exception("stack update failed")
             errors.append("the update stopped unexpectedly")
@@ -724,6 +731,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Service {service} not found")
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
+    secrets_api.refuse_if_env_pending()
     if (compose_file, svc) in REPORT_ONLY.values():
         raise HTTPException(
             status_code=409,
@@ -842,6 +850,8 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             return (f" {image_ref} was pointed back at the image it had before."
                     if rc_ == 0 else f" Could not point {image_ref} back (exit {rc_}).")
 
+        # before the tag moves; asked again as the database wait can take minutes
+        secrets_api.refuse_if_env_pending()
         rc, out = await secrets_api._run(["docker", "tag", image_id, image_ref])
         if rc != 0:
             logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, secrets_api.log_tail(out))
@@ -854,11 +864,15 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", c_svc])
             if rc == 0 and out:
                 follow.append((c_svc, c_container))
-        rc, out = await secrets_api._run(
-            secrets_api._compose(compose_file)
-            + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), "--force-recreate", svc]
-            + [c for c, _ in follow],
-            env=secrets_api.active_profile_env())
+        try:
+            rc, out = await secrets_api._run(
+                secrets_api._compose(compose_file)
+                + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), "--force-recreate", svc]
+                + [c for c, _ in follow],
+                env=secrets_api.active_profile_env())
+        except EnvPendingError:
+            await restore_tag()     # a host write failed since the check above
+            raise
         if rc != 0:
             logger.error("rollback recreate of %s failed (exit %s): %s", container, rc,
                          secrets_api.log_tail(out))

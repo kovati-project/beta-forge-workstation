@@ -10,6 +10,7 @@ for the compose plugin it runs as a child; nothing talks to Docker.
 import asyncio
 import os
 import shlex
+import signal
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.anyio
 
 # /proc says whether a process is still there
 linux = pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="needs Linux /proc")
+PF_EXITING = 0x4    # linux/sched.h
 
 
 async def until(predicate, what="condition"):
@@ -66,11 +68,15 @@ class Child:
         return self.pid_file.exists() and self.pid_file.read_text().strip() != ""
 
     def alive(self) -> bool:
+        """Can it still run? Not a zombie, nor already on its way out: an
+        exiting process closes its pipes before it turns into one, so under load
+        it can be seen in between by the caller that read those pipes to the end."""
         try:
             stat = Path(f"/proc/{int(self.pid_file.read_text())}/stat").read_text()
         except (FileNotFoundError, ProcessLookupError):
             return False
-        return stat.rsplit(")", 1)[1].split()[0] != "Z"      # a zombie has exited
+        fields = stat.rsplit(")", 1)[1].split()     # from field 3, the state
+        return fields[0] not in ("Z", "X") and not int(fields[6]) & PF_EXITING
 
 
 @pytest.fixture
@@ -86,14 +92,19 @@ def child(tmp_path):
         c.gate.touch()      # nothing is left looping, also after a failure
 
 
-def runs(monkeypatch, api, child, match):
-    """The commands ``match`` picks run ``child``; all others stay faked."""
+def runs(monkeypatch, api, child, match, started_first=False):
+    """The commands ``match`` picks run ``child``; all others stay faked.
+    ``started_first``: hand the process to the caller only once its plugin is
+    up, so a short command timeout cannot run out before that."""
     fake, real = api.exec, api.exec._real
 
     async def create(*argv, **kwargs):
         if match(argv):
             fake.calls.append([str(a) for a in argv])
-            return await real("/bin/sh", "-c", child.script, **kwargs)
+            proc = await real("/bin/sh", "-c", child.script, **kwargs)
+            if started_first:
+                await until(child.started, "the plugin")
+            return proc
         return await fake(*argv, **kwargs)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
 
@@ -141,21 +152,76 @@ async def test_a_second_cancel_does_not_return_before_the_command_is_gone(
     runs(monkeypatch, api, c, lambda a: "up" in a)
     task = asyncio.ensure_future(_through_run(api))
     await until(c.started, "the command")
+    signals, second, gone_at_return = [], [], []
+    signal_group = api.secrets._signal_group
+
+    def cancel_again_while_it_stops(proc, sig):
+        signal_group(proc, sig)
+        signals.append(sig)
+        if sig == signal.SIGTERM:
+            # runs next on the loop: stop_process is waiting out STOP_GRACE then
+            asyncio.get_running_loop().call_soon(lambda: second.append(task.cancel()))
+        else:
+            # read next, for the wait after SIGKILL: not one a busy machine can miss
+            monkeypatch.setattr(api.secrets, "STOP_GRACE", 30)
+    monkeypatch.setattr(api.secrets, "_signal_group", cancel_again_while_it_stops)
+    task.add_done_callback(lambda _: gone_at_return.append(not c.alive()))
     task.cancel()
-    await asyncio.sleep(0.05)
-    task.cancel()
-    await asyncio.sleep(0.05)
-    assert not task.done() and c.alive()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not c.alive()
+    assert second == [True]                 # it reached a task that was still waiting
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert gone_at_return == [True]
+
+
+def _through_stack_update(api):
+    async def read():
+        async for _ in api.stack._stream_cmd(["docker", "compose", "pull"], {}):
+            pass
+    return read()
+
+
+def _through_setup(api):
+    from api.jobs import Job
+    return api.setup._provision(Job())
+
+
+@linux
+@pytest.mark.parametrize("pipe_connected", [False, True], ids=["before-the-pipe", "after-the-pipe"])
+@pytest.mark.parametrize("call", [_through_run, _through_services, _through_stack_update,
+                                  _through_setup],
+                         ids=["secrets", "services", "stack", "setup"])
+async def test_a_cancel_while_the_command_is_starting_takes_its_plugin_with_it(
+        stack, child, monkeypatch, call, pipe_connected):
+    """The shell can have started its plugin before create_subprocess_exec has
+    returned, and asyncio, cancelled there, kills the shell alone."""
+    monkeypatch.setattr(stack.setup, "_stack_files", lambda: ["compose.core.yml"])
+    c = child()
+    runs(monkeypatch, stack, c, lambda a: "up" in a or "pull" in a)
+    loop = asyncio.get_running_loop()
+    connect = loop.connect_read_pipe
+
+    async def cancelled_meanwhile(*args, **kwargs):
+        if pipe_connected:
+            pipe = await connect(*args, **kwargs)
+        await until(c.started, "the plugin")
+        task.cancel()
+        if not pipe_connected:
+            pipe = await connect(*args, **kwargs)
+        return pipe
+    monkeypatch.setattr(loop, "connect_read_pipe", cancelled_meanwhile)
+    task = asyncio.ensure_future(call(stack))
+    done, _ = await asyncio.wait([task], timeout=10)
+    assert done, "the cancelled command was left to run"
+    assert task.cancelled()
+    assert not c.alive() and not c.done.exists()
 
 
 @linux
 async def test_a_timed_out_command_takes_its_plugin_with_it(api, child, monkeypatch):
     monkeypatch.setattr(api.secrets, "COMMAND_TIMEOUT", 0.5)
     c = child()
-    runs(monkeypatch, api, c, lambda a: "up" in a)
+    runs(monkeypatch, api, c, lambda a: "up" in a, started_first=True)
     rc, out = await _through_run(api)
     assert rc == 124 and "may still complete" in out
     assert c.started() and not c.alive()
@@ -168,7 +234,7 @@ async def test_a_timed_out_setup_pull_takes_its_plugin_with_it(api, child, monke
     monkeypatch.setattr(setup, "PULL_TIMEOUT_S", 0.5)
     monkeypatch.setattr(setup, "_stack_files", lambda: ["compose.core.yml"])
     c = child()
-    runs(monkeypatch, api, c, lambda a: "pull" in a)
+    runs(monkeypatch, api, c, lambda a: "pull" in a, started_first=True)
     job = Job()
     await asyncio.wait_for(setup._provision(job), 30)
     assert job.status == "fail" and c.started() and not c.alive()
@@ -327,5 +393,29 @@ async def test_leaving_during_a_pull_stops_it_before_the_lock_is_released(
     await until(c.started, "the pull")
     leave.set()
     await asyncio.wait_for(request, 5)
+    await until(lambda: not stack.stack._stack_lock.locked(), "the release")
+    assert not c.alive() and not c.done.exists()
+
+
+@linux
+async def test_leaving_while_a_pull_is_starting_stops_it_before_the_lock_is_released(
+        stack, child, monkeypatch, lm):
+    """The same, before the pull's process has been handed back. The response's
+    anyio cancel scope cancels again at every await, unlike task.cancel()."""
+    c = child()
+    runs(monkeypatch, stack, c, lambda a: "pull" in a)
+    loop = asyncio.get_running_loop()
+    connect, leave = loop.connect_read_pipe, asyncio.Event()
+
+    async def left_meanwhile(*args, **kwargs):
+        pipe = await connect(*args, **kwargs)
+        await until(c.started, "the pull")
+        leave.set()
+        await asyncio.sleep(0.1)        # the disconnect is acted on before this ends
+        return pipe
+    monkeypatch.setattr(loop, "connect_read_pipe", left_meanwhile)
+    request = asyncio.ensure_future(post_update(lm.main.app, leave, []))
+    done, _ = await asyncio.wait([request], timeout=10)
+    assert done, "the request did not end"
     await until(lambda: not stack.stack._stack_lock.locked(), "the release")
     assert not c.alive() and not c.done.exists()

@@ -10,6 +10,7 @@ host scripts rather than compose (shell_value).
 import glob
 import os
 import re
+import time
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -19,11 +20,32 @@ _QUOTED = {'"': re.compile(r'"((?:\\.|[^"\\])*)"', re.S),
            "'": re.compile(r"'((?:\\.|[^'\\])*)'", re.S)}
 
 
+# Go's unicode.IsSpace, which compose trims an unquoted value's end with; str.strip()
+# also takes \x1c-\x1f, which compose keeps.
+_GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+             "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+# what compose skips after the separator (and allows inside a name, the space excepted)
+_GAP_CHARS = "\t\v\f\r \x85\xa0"
+
+
+# _GO_SPACE as shell_value sees it: the bytes of each, read as latin-1
+_BYTE_SPACES = tuple(c.encode().decode("latin-1") for c in _GO_SPACE)
+
+
+def _byte_rstrip(value: str) -> str:
+    """``value`` without the _BYTE_SPACES at its end. A regex for that is tried from
+    every position, which takes quadratic time on a long run of spaces."""
+    end = len(value)
+    while size := next((len(s) for s in _BYTE_SPACES if value.endswith(s, 0, end)), 0):
+        end -= size
+    return value[:end]
+
+
 def _value(raw: str) -> str:
     """The value compose takes from the text after ``=``: matching quotes
     removed, ``$$`` and (in double quotes) backslash escapes resolved, and a
     `` #`` comment dropped from an unquoted value. ``${VAR}`` is left as written."""
-    raw = raw.strip()
+    raw = raw.lstrip(_GAP_CHARS)
     quote = raw[:1]
     if quote in _QUOTED:
         m = _QUOTED[quote].match(raw)
@@ -34,33 +56,51 @@ def _value(raw: str) -> str:
         return re.sub(r"\\(.)|\$\$",
                       lambda e: "$" if e.group(1) is None else _ESCAPES.get(e.group(1), e.group(0)),
                       m.group(1))
-    comment = raw.find(" #", 1)  # a leading '#' is part of the value
-    if comment > 0:
-        raw = raw[:comment].rstrip()
-    return raw.replace("$$", "$")
+    comment = raw.find(" #")     # a leading '#' is part of the value
+    if comment >= 0:
+        raw = raw[:comment]
+    return raw.rstrip(_GO_SPACE).replace("$$", "$")
 
 
 _BOM = "\ufeff"
 _WS = r"[ \t\r\f\v]"
-# the start of an assignment, up to its value. `KEY: value` is one to compose too, and
-# so are dotted, dashed and bracketed names.
-_ASSIGN = re.compile(rf"{_WS}*(?:export{_WS}+)?([A-Za-z0-9_.\[\]-]+){_WS}*[=:]{_WS}*")
+_GAP = f"[{_GAP_CHARS}]"
+_LEAD = f"[{_GO_SPACE.replace(chr(10), '')}]"      # before a statement
+# A name as compose takes it: letters and numbers of any script, `_.-[]`, and inside
+# it any whitespace it skips but a space (checked with `docker compose config`, v5.8.1).
+_NAME_CHAR = r"[\w.\[\]-]"
+_NAME = rf"{_NAME_CHAR}+(?:[\t\v\f\r\x85\xa0]+{_NAME_CHAR}+)*"
+
+
+def _assign_pattern(lead: str, name: str, gap: str) -> "re.Pattern[str]":
+    """The start of an assignment, up to its value; group 1 is the name. `KEY: value`
+    is one to compose too. `export` is followed by no \\v or non-ASCII space. The
+    leading whitespace is never given back to the name (bytes: a name takes any)."""
+    return re.compile(rf"{lead}*(?!{lead})(?:export[ \t\f\r]{gap}*)?({name}){gap}*[=:]{gap}*")
+
+
+_ASSIGN = _assign_pattern(_LEAD, _NAME, _GAP)
+# The same as env-file.sh has them (_ENV_GAP, _ENV_SPACE and the name of
+# _env_file_line), for bytes read as latin-1 (shell_value).
+_BYTE_GAP = r"(?:[ \t\n\v\f\r]|\xc2[\x85\xa0])"
+_BYTE_SPACE = (rf"(?:{_BYTE_GAP}|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]"
+               r"|\xe2\x81\x9f|\xe3\x80\x80)")
+_BYTE_NAME_CHAR = r"(?:[A-Za-z0-9_.\[\]-]|[\x80-\xc1\xc3-\xff]|\xc2[\x80-\x84\x86-\x9f\xa1-\xff])"
+_ASSIGN_BYTES = _assign_pattern(
+    _BYTE_SPACE, rf"{_BYTE_NAME_CHAR}+(?:(?:[\t\v\f\r]|\xc2[\x85\xa0])+{_BYTE_NAME_CHAR}+)*",
+    _BYTE_GAP)
 # the rest of a quoted value: up to the first quote no backslash escapes
 _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 # what compose accepts after a closing quote: nothing, a comment or the next
 # statement (NAME, NAME=..., NAME: ...). It rejects the file for anything else.
 _AFTER_QUOTE = re.compile(
-    rf"{_WS}*(?:#.*|(?:export{_WS}+)?[\w.\[\]-]+{_WS}*(?:[=:].*)?)?")
-_EXPORT = re.compile(rf"^export{_WS}+")
-_SPACE = " \t\n\r\f\v"    # [[:space:]] in the C locale, as env-file.sh has it
+    rf"{_LEAD}*(?:#.*|(?:export{_WS}{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
+_EXPORT = re.compile(rf"^export{_WS}{_GAP}*")
 # What compose accepts where a statement starts: nothing, a comment, or a name
-# (any whitespace in it but a space) alone or followed by `=` or `:`. It rejects
-# the file for anything else (checked with `docker compose config`, v5.8.1).
+# alone or followed by `=` or `:`. It rejects the file for anything else.
 _STATEMENT = re.compile(
-    r"\s*(?:#.*|(?:export\s+)?[\w.\[\]-]+(?:[^\S ]+[\w.\[\]-]+)*\s*(?:[=:].*)?)?")
+    rf"{_LEAD}*(?:#.*|(?:export{_WS}{_GAP}*)?{_NAME}{_GAP}*(?:[=:].*)?)?")
 _BARE_EXPORT = re.compile(r"\s*export\s+")          # "key cannot be empty"
-# a name _ASSIGN does not follow (compose takes `é`, or a tab inside), its value quoted
-_OTHER_OPENING = re.compile(r"""\s*(?:export\s+)?[\w.\[\]-]+\s*[=:]\s*(["'])""")
 # What compose substitutes in a value: `$NAME` and `${...}`. `$$` is a literal
 # `$`, and between double quotes so is `\$`.
 _REFERENCE_QUOTED = re.compile(r"\\.|\$\$|(\$)(?=[A-Za-z_{])", re.S)
@@ -98,7 +138,13 @@ def literal(value: str) -> str:
 def _key_pattern(key: str) -> "re.Pattern[str]":
     """env_file_key_pattern in env-file.sh: the start of a line that assigns
     ``key``, up to and including the ``=``; group 1 is what precedes the key."""
-    return re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
+    return re.compile(rf"^({_LEAD}*(?:export{_WS}{_GAP}*)?){re.escape(key)}{_GAP}*=")
+
+
+def _byte_key_pattern(key: str) -> "re.Pattern[str]":
+    """_key_pattern for bytes read as latin-1 (shell_value)."""
+    return re.compile(rf"^({_BYTE_SPACE}*(?:export[ \t\n\v\f\r]{_BYTE_GAP}*)?)"
+                      rf"{re.escape(key)}{_BYTE_GAP}*=")
 
 
 class _Entry(NamedTuple):
@@ -116,7 +162,7 @@ class _Parsed(NamedTuple):
     junk: Optional[Tuple[str, int, int]]
 
 
-def _entries(lines: List[str]) -> _Parsed:
+def _entries(lines: List[str], pattern: "re.Pattern[str]" = _ASSIGN) -> _Parsed:
     """The lines grouped as compose reads them (_env_file_line in env-file.sh).
     A quote that is never closed hides nothing."""
     entries: List[_Entry] = []
@@ -125,7 +171,7 @@ def _entries(lines: List[str]) -> _Parsed:
     while i < len(lines):
         names, end, rest = [], i, lines[i]
         while True:
-            assign = _ASSIGN.match(rest)
+            assign = pattern.match(rest)
             if not assign:
                 break
             names.append(assign.group(1))
@@ -178,10 +224,6 @@ def _check_readable(lines: List[str], entries: List[_Entry]) -> None:
     reject the file. The message never quotes the line: it may be a pasted secret."""
     for entry in entries:
         line, at = lines[entry.first], entry.first + 1
-        if not entry.names:
-            opening = _OTHER_OPENING.match(line)
-            if opening and not _CLOSING[opening.group(1)].match(line, opening.end()):
-                return      # its value runs on: the lines below cannot be told apart
         ending = "\n" if entry.first < len(lines) - 1 else ""
         if not _STATEMENT.fullmatch(line) or _BARE_EXPORT.fullmatch(line + ending):
             raise EnvFileError(
@@ -302,43 +344,66 @@ def shell_value(path: Path, key: str) -> str:
     `$(...)` drops them from the value."""
     if not path.is_file():
         return ""
-    assigns = _key_pattern(key)
+    assigns = _byte_key_pattern(key)
     value = ""
     bom = _BOM.encode().decode("latin-1")
     lines = path.read_bytes().decode("latin-1").split("\n")
     scanned = [line.replace("\0", "") for line in lines]
     lines[0], scanned[0] = lines[0].removeprefix(bom), scanned[0].removeprefix(bom)
-    for entry in _entries(scanned).entries:
+    for entry in _entries(scanned, _ASSIGN_BYTES).entries:
         m = assigns.match(lines[entry.first])
         if m:
             value = lines[entry.first][m.end():]
-    value = value.replace("\0", "").removesuffix("\r").lstrip(_SPACE)
+    value = value.replace("\0", "").removesuffix("\r")
+    value = re.sub(rf"^{_BYTE_GAP}+", "", value)
     quote = value[:1]
     if quote in _QUOTED and quote in value[1:]:
         value = value[1:value.index(quote, 1)]
     else:
-        value = value.split(" #", 1)[0].rstrip(_SPACE)
+        value = _byte_rstrip(value.split(" #", 1)[0])
     return value.encode("latin-1").decode("utf-8", errors="replace")
 
 
 def _pair(line: str) -> Optional[Tuple[str, str]]:
     """(key, value) of a line that reads as ``KEY=value``, else None."""
-    line = line.strip()
+    line = line.strip(_GO_SPACE)
     if not line or line.startswith("#") or "=" not in line:
         return None
     key, value = line.split("=", 1)
-    return _EXPORT.sub("", key.strip()), _value(value)
+    return _EXPORT.sub("", key.strip(_GO_SPACE)), _value(value)
 
 
 def every_assignment(path: Path) -> List[Tuple[str, str]]:
     """(key, value) of every line that reads as ``KEY=value``, superseded ones
     and those inside a quoted value included: more than compose takes, so for
     redaction only. A forgotten closing quote swallows the lines below it, and
-    compose quotes them when it rejects the file."""
+    compose quotes them when it rejects the file. Each value comes in every form
+    output may quote it in (_redaction_pairs)."""
     if not path.exists():
         return []
-    lines = read_text(path).removeprefix(_BOM).splitlines()
-    return [pair for pair in map(_pair, lines) if pair]
+    text = read_text(path).removeprefix(_BOM)
+    lines = dict.fromkeys(text.splitlines() + text.split("\n"))
+    return list(dict.fromkeys(pair for line in lines for pair in _redaction_pairs(line)))
+
+
+def _redaction_pairs(line: str) -> Iterator[Tuple[str, str]]:
+    """(key, value) of a line in every form to redact: as compose resolves it, as
+    written, and both without the Unicode spaces (and \\x1c-\\x1f) at their ends,
+    which compose may keep and output may not."""
+    pair = _pair(line)
+    if not pair:
+        return
+    raw = line.strip(_GO_SPACE).split("=", 1)[1].strip(" \t\r")
+    yield from _forms(pair[0], (pair[1], raw, _value(raw.strip())))
+
+
+def _forms(key: str, values: Iterable[str]) -> Iterator[Tuple[str, str]]:
+    """``values`` of ``key`` and each without the whitespace at its ends; none that
+    is only whitespace."""
+    for value in values:
+        for form in (value, value.strip()):
+            if form.strip():
+                yield key, form
 
 
 _OPENING = re.compile(r"""[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*(["'])""")
@@ -346,7 +411,9 @@ _OPENING = re.compile(r"""[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*
 
 def multiline_values(path: Path) -> List[Tuple[str, str]]:
     """(key, value) of the quoted values that run over several lines, which
-    compose allows and read_env() does not follow. For redaction (#454)."""
+    compose allows and read_env() does not follow. For redaction (#454): a value
+    compose resolves to other text than the file has (an escape, `$$`) is returned
+    both ways, as its error messages quote the file."""
     if not path.exists():
         return []
     lines = read_text(path).removeprefix(_BOM).splitlines()
@@ -368,7 +435,9 @@ def multiline_values(path: Path) -> List[Tuple[str, str]]:
             after = lines[j][closing.end():].strip()
             if not after or after.startswith("#"):      # else compose refuses the file
                 body.append(closing.group())
-                found.append((key, _value(quote + "\n".join(body))))
+                raw = "\n".join(body)[:-1]
+                value = _value(f"{quote}{raw}{quote}")
+                found.extend(dict.fromkeys(_forms(key, (value, raw))))
                 i = j + 1
             break
     return found
@@ -410,33 +479,90 @@ class EnvValueError(EnvFileError):
     """The same, because of the new value rather than the file."""
 
 
+class PendingCopy(NamedTuple):
+    """One docker/.env.bak-write-* of an unfinished write. No contents."""
+    name: str                   # as "docker/<file name>"
+    size: Optional[int]         # None: gone, or not to be had
+    modified: Optional[str]     # local time, as env-file.sh prints it
+    same_as_env: bool           # it holds what docker/.env holds now
+
+
+# What the operator runs on the host, in the repository directory. It prints the
+# commands that restore a copy or drop it (env_file_complete in env-file.sh, which
+# also cautions when restoring could lose a later change): not repeated here, so
+# that the two cannot differ.
+PENDING_COMMAND = "bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'"
+
+
+def _same_content(copy: Path, path: Path) -> bool:
+    """`cmp -s copy path`: false also when either cannot be read."""
+    try:
+        return path.is_file() and copy.read_bytes() == path.read_bytes()
+    except OSError:
+        return False
+
+
+def pending_copies(path: Path) -> List[PendingCopy]:
+    """env_file_pending in env-file.sh, which keeps a ``path.bak-write-*`` when
+    writing docker/.env failed: [] unless a copy differs from ``path`` (which may
+    then be cut short or gone), else every copy, oldest first, the equal ones
+    too. Read-only: in the container the copies are under the read-only /compose
+    mount. tests/test_env_pending.py holds the two to the same answers."""
+    found = []
+    for copy in sorted(path.parent.glob(glob.escape(path.name) + ".bak-write-*")):
+        if not copy.is_file():
+            continue
+        same = _same_content(copy, path)
+        try:
+            info = copy.stat()
+        except OSError:
+            if not copy.exists():
+                continue        # the write finished while we looked
+            info = None
+        found.append((info.st_mtime_ns if info else 0, copy.name, info, same))
+    if all(same for *_, same in found):
+        return []               # none, or left over / restored by hand
+    return [PendingCopy(
+                # a name that is no UTF-8 must not make a response fail to encode
+                name="docker/" + name.encode("utf-8", "replace").decode("utf-8"),
+                size=info.st_size if info else None,
+                modified=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
+                if info else None,
+                same_as_env=same)
+            for _, name, info, same in sorted(found, key=lambda f: f[:2])]
+
+
+def pending_message(copies: List[PendingCopy]) -> str:
+    """What a refusal says. File names, sizes and times only, so it may go into
+    a response; never a content."""
+    listed = "; ".join(
+        f"{c.name} ({'?' if c.size is None else c.size} bytes, written {c.modified or '?'}"
+        f"{', same content as docker/.env now' if c.same_as_env else ''})" for c in copies)
+    choose = (" There are several copies: do not restore one without comparing them."
+              if len(copies) > 1 else "")
+    return (f"A write of docker/.env did not finish, so it may be cut short or empty. Nothing "
+            f"is written to it, applied or started until this is resolved on the host. "
+            f"{'Copies' if len(copies) > 1 else 'Copy'} kept, oldest first: {listed}. "
+            f"To fix, run in the repository directory on the host: {PENDING_COMMAND} "
+            f"- it prints how to restore or remove the copy.{choose}")
+
+
 class EnvPendingError(EnvFileError):
     """The same, because a write by a host script did not finish. The message
     names files only, so it may go into a response."""
 
+    def __init__(self, copies: List[PendingCopy]):
+        super().__init__(pending_message(copies))
+        self.copies = copies
 
-def _refuse_pending(path: Path) -> None:
-    """EnvPendingError while a ``path.bak-write-*`` differs from ``path``
-    (env_file_pending in env-file.sh, which keeps such a copy when writing
-    docker/.env failed): the file may be cut short, and what is written now
-    would be lost when the copy is restored. Read-only: in the container the
-    copies are under the read-only /compose mount."""
-    pending = []
-    for copy in sorted(path.parent.glob(glob.escape(path.name) + ".bak-write-*")):
-        if not copy.is_file():
-            continue
-        try:
-            if path.is_file() and copy.read_bytes() == path.read_bytes():
-                continue        # finished: left over, or restored by hand
-        except OSError:
-            if not copy.exists():
-                continue        # the write finished while we looked
-        pending.append(f"docker/{copy.name}")
-    if pending:
-        raise EnvPendingError(
-            f"A write of docker/.env did not finish, so it may be cut short; nothing was "
-            f"written. Resolve it on the host first (bash scripts/healthcheck.sh says how). "
-            f"Copies kept: {', '.join(pending)}")
+
+def refuse_pending(path: Path) -> None:
+    """EnvPendingError while a write of ``path`` is unfinished (pending_copies):
+    what is written now would be lost when the copy is restored, and what is
+    applied or started now would get a cut-short file."""
+    copies = pending_copies(path)
+    if copies:
+        raise EnvPendingError(copies)
 
 
 def _updated(content: str, values: Dict[str, str]) -> str:
@@ -513,7 +639,7 @@ def check_env_values(path: Path, keys: Iterable[str]) -> None:
     old values back: raise EnvFileError if set_env_values would refuse to set
     ``keys``, or if the file assigns one in a way read_env() does not return
     in full. Writes nothing."""
-    _refuse_pending(path)
+    refuse_pending(path)
     keys = list(keys)
     content = read_text(path) if path.exists() else ""
     _updated(content, {key: "x" for key in keys})
@@ -541,7 +667,7 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
     docker/.env is a single-file bind mount, and a rename would replace the
     inode and detach it from the host file.
     """
-    _refuse_pending(path)
+    refuse_pending(path)
     existed = path.exists()
     original = read_text(path) if existed else ""
     content = _updated(original, values)

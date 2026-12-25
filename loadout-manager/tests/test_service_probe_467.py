@@ -98,7 +98,16 @@ def _status(svc, name):
 
 
 @pytest.fixture
-def listing(watch, svc):
+def listing(watch, svc, monkeypatch):
+    # The list also covers whisper-stt, whose probe (#246) does run from the
+    # request and is cached in api/voice.py for CHECK_TTL_SECONDS. It is not
+    # under test here (test_whisper_health_probe.py has it). Left in place it
+    # reached this file's MockTransport whenever that cache was cold or old, so
+    # watch.calls depended on which tests had run before.
+    async def whisper_ok():
+        return True, ""
+
+    monkeypatch.setattr(watch.mod.voice, "probe_whisper", whisper_ok)
     svc.watch = watch
     return lambda name: _status(svc, name)
 
@@ -278,8 +287,8 @@ def test_nothing_is_probed_during_maintenance_and_verdicts_stand(watch):
 
 
 def test_services_list_never_probes(watch, listing):
-    listing("vllm-4gpu")
-    listing("piper-tts")
+    assert listing("vllm-4gpu")["status"] == "running"
+    assert listing("piper-tts")["status"] == "running"
     assert watch.calls == []
 
 

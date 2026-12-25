@@ -662,15 +662,16 @@ def test_users_unavailable_without_a_token(ak, monkeypatch):
 
 
 def test_users_report_an_authentik_error(ak):
+    # 503, not 502: a read that Authentik cannot answer is "unavailable" (#414, #60).
     ak.fake.fail[("GET", "/api/v3/core/users/")] = 500
     r = ak.client.get("/api/admin/users")
-    assert r.status_code == 502 and "500" in r.json()["detail"]["message"]
+    assert r.status_code == 503 and "500" in r.json()["detail"]["message"]
 
 
 def test_users_report_authentik_unreachable(ak, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: _Refusing())
     r = ak.client.get("/api/admin/users")
-    assert r.status_code == 500 and "User listing failed" in r.json()["detail"]["message"]
+    assert r.status_code == 503 and r.json()["detail"]["message"] == "Authentik is unreachable"
 
 
 class _Refusing:

@@ -117,12 +117,11 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         cmd += ["--profile", profile]
     cmd += ["-f", str(_COMPOSE_DIR / compose_file), subcommand, *args]
     logger.info("compose cmd: %s", " ".join(cmd))
-    proc = await asyncio.create_subprocess_exec(
+    proc = await secrets_api.start_process(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env=secrets_api.compose_env(_active_profile_env() if subcommand == "up" else None),
-        start_new_session=True,
     )
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)
@@ -476,6 +475,7 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
+    secrets_api.refuse_if_env_pending()     # before the opt-out list is read from it
     optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
@@ -534,6 +534,9 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
                                 detail=f"Cannot start {name}, {held.why}. {todo}")
 
     if container:
+        # a Docker SDK start, so no command is refused for it; asked again here
+        # as the database wait above can take minutes
+        secrets_api.refuse_if_env_pending()
         try:
             await asyncio.to_thread(container.start)
             # Batch jobs exit immediately by design — skip liveness check
@@ -630,11 +633,11 @@ async def _stop(name: str) -> Dict:
 MAX_LOG_LINES = 20000
 
 
-def _redact_logs_of(name: str, text: str) -> str:
-    """A service's container log as a response may hold it (secrets blanked).
-    Blocking."""
+def _redact_logs_of(name: str, *frames: str) -> str:
+    """A service's container log as a response may hold it (secrets blanked):
+    the text, or the frames of a stream. Blocking."""
     return receiver_mask.log_redactor(SERVICE_MAP.get(name),
-                                      operations_api.ALERTMANAGER_CONFIG)(text)
+                                      operations_api.ALERTMANAGER_CONFIG)(*frames)
 
 
 def _log_lines(text: str) -> list:
@@ -684,6 +687,11 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     return {"logs": _log_lines(logs)}
 
 
+# A stream holds an unfinished line back until its newline or carriage return
+# (progress bars), so that a secret cut in two by the chunking is still found. A
+# longer one is sent in pieces.
+MAX_HELD_LOG_BYTES = 64 * 1024
+
 # Each open log stream parks one worker thread in a blocking Docker read for as
 # long as it is open, even on an idle container. On the default executor (about
 # 32 threads, shared by every asyncio.to_thread in the app) a few browser tabs
@@ -731,6 +739,9 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
     unboundedly). On client disconnect or cancellation the docker stream is
     closed, which unblocks and ends the worker thread. At most MAX_LOG_STREAMS
     streams are open at once; more get 429.
+
+    Only whole lines are redacted and sent (see MAX_HELD_LOG_BYTES): Docker need
+    not end a chunk where a line ends. A carriage return ends one here too.
     """
     from fastapi.responses import StreamingResponse
 
@@ -756,15 +767,52 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         pending = None
         job = None            # the concurrent future of the thread call in flight
 
+        held: list = []       # the unfinished line, as the frames that hold it
+        size = 0              # their bytes
+        failed = []           # the read error to raise once ``held`` is sent
+        after_cr = False      # the last piece sent ended in "\r"
+
         def next_line(it):
-            """The next chunk's lines, redacted and split as for GET /logs (the UI
+            """The next whole lines, redacted and split as for GET /logs (the UI
             compares the two); blocking, so it runs in the pool."""
-            chunk = next(it, _end)
-            if chunk is _end:
-                return _end
-            # no strip(): "<timestamp> " (an empty line) must keep its space, or
-            # the timestamp is not recognised and can be redacted (#480)
-            return _log_lines(_redact_logs_of(name, chunk.decode('utf-8', errors='ignore')))
+            nonlocal after_cr, size
+            if failed:
+                raise failed[0]
+            while True:
+                try:
+                    chunk = next(it, _end)
+                except Exception as e:
+                    if not held:
+                        raise
+                    failed.append(e)        # first what is held, then the error
+                    chunk = _end
+                if chunk is _end:
+                    if not held:
+                        return _end
+                    ready, rest = held[:], b""      # the last line has no newline
+                    break
+                if after_cr and chunk:
+                    after_cr = False
+                    chunk = chunk.removeprefix(b"\n")   # of a "\r\n": that line is sent
+                end = max(chunk.rfind(b"\n"), chunk.rfind(b"\r"))
+                if end >= 0:
+                    ready, rest = held + [chunk[:end + 1]], chunk[end + 1:]
+                    break
+                if chunk:
+                    held.append(chunk)
+                    size += len(chunk)
+                if size > MAX_HELD_LOG_BYTES:
+                    ready, rest = held[:], b""
+                    break
+            held[:] = [rest] if rest else []
+            size = len(rest)
+            after_cr = ready[-1].endswith(b"\r") and not rest
+            # Each frame is decoded and handed over on its own: the redaction
+            # reads it as a line's end too. No strip(): "<timestamp> " (an empty
+            # line) must keep its space, or the timestamp is not recognised and
+            # can be redacted (#480)
+            frames = [frame.decode('utf-8', errors='ignore') for frame in ready]
+            return _log_lines(_redact_logs_of(name, *frames))
 
         try:
             job = _log_stream_pool.submit(
