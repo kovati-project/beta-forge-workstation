@@ -45,6 +45,7 @@ export function HelpAdmin() {
           <p>This is the only user-management screen; Settings → Auth links here.</p>
           <h3 style={{marginTop: 12}}>Deleting a user</h3>
           <p>Click the delete button (trash icon) next to the user's row. A confirmation dialog prevents accidental deletions. Deleted accounts lose access to all services immediately.</p>
+          <p>Accounts marked <strong>service account</strong> are used by apps, not people. They cannot be deleted here, because that can break an app's sign-in; delete them in Authentik if you are sure. The same applies to an account marked <strong>unknown type</strong>.</p>
           <div className="help-warn" style={{marginTop: 8}}>
             <strong>Note:</strong> Deleting a user does not delete their data (datasets, checkpoints, etc.) stored in MinIO. Remove those separately from Resources → Storage if needed.
           </div>

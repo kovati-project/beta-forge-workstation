@@ -58,8 +58,23 @@ describe('VRAM labels say GiB', () => {
       expect(text, route).toMatch(/GiB/);
       expect(text, route).not.toMatch(VRAM_GB);
       if (route === '/monitor') expect(text).toMatch(/VRAM usedGiBGPU 0[\d.]+ GiB/);
+      // Sidebar GPU total and, on the Loadout page, each card's VRAM check.
+      expect(text, route).toMatch(/4 GPUs · \d+ GiB/);
+      expect(text, route).not.toMatch(/GPUs · \d+ GB\b/);
+      if (route === '/loadout') {
+        expect(text).toMatch(/~\d+ GiB · \d+ GiB avail/);
+        expect(text).not.toMatch(/\d GB avail/);
+      }
       unmount();
     }
+  });
+
+  it('on the Dashboard VRAM Used tile', async () => {
+    const { container, unmount } = await renderPage('/dashboard');
+    const tile = [...container.querySelectorAll('*')].find((el) => el.children.length === 0 && el.textContent === 'VRAM Used');
+    expect(tile, 'VRAM Used tile').toBeTruthy();
+    expect(pageText(tile.parentElement)).toMatch(/\d+ GiB/);
+    unmount();
   });
 
   it('for the requirement in the loadout editor', async () => {

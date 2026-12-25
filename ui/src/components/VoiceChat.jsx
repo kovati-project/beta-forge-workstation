@@ -134,6 +134,8 @@ export function VoiceChat() {
 
   // Speech-to-text runs only in loadouts that include whisper (#250); not an error.
   const stt = sttState(status);
+  // Without an answer neither service is known to be offline.
+  const unread = status ? null : problem ? 'Unknown' : 'Checking…';
 
   return (
     <div className="voice-chat-container">
@@ -141,13 +143,13 @@ export function VoiceChat() {
         <h2>Voice Chat</h2>
         <div className="voice-status">
           <span
-            className={`status-badge ${stt.state === 'ready' ? 'ready' : stt.state === 'unavailable' ? 'unavailable' : 'error'}`}
+            className={`status-badge ${unread ? '' : stt.state === 'ready' ? 'ready' : stt.state === 'unavailable' ? 'unavailable' : 'error'}`}
             title={stt.reason || undefined}
           >
-            STT: {stt.label}
+            STT: {unread || stt.label}
           </span>
-          <span className={`status-badge ${status?.piper === 'ready' ? 'ready' : 'error'}`}>
-            TTS: {status?.piper === 'ready' ? 'Ready' : 'Offline'}
+          <span className={`status-badge ${unread ? '' : status.piper === 'ready' ? 'ready' : 'error'}`}>
+            TTS: {unread || (status.piper === 'ready' ? 'Ready' : 'Offline')}
           </span>
         </div>
       </div>

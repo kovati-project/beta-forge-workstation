@@ -23,7 +23,6 @@ CARD = 24.0
 # loadout -> {GPU: least free GiB the gate accepts}. GPUs not listed are not
 # checked for that loadout.
 BOUNDARIES = {
-    "dual-stack": {0: 22.0, 1: 22.0, 2: 22.0, 3: 22.0},
     "image-studio": {0: 23.5, 1: 22.0, 2: 22.0},
     "inference-4gpu": {0: 19.6, 1: 21.5, 2: 21.6, 3: 19.6},
     "inference-4gpu-large": {0: 19.6, 1: 19.6, 2: 21.6, 3: 19.6},

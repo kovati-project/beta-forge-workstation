@@ -555,8 +555,8 @@ export const adminStatusNoToken = () => ({
 });
 export const adminUsers = () => ({
   users: [
-    { pk: 1, username: 'kasem', name: 'Kasem', email: 'kasem@example.org', is_active: true, is_superuser: true, last_login: '2026-11-29T08:00:00Z', group_names: ['authentik Admins'] },
-    { pk: 2, username: 'guest', name: 'Guest', email: 'guest@example.org', is_active: true, is_superuser: false, last_login: null, group_names: [] },
+    { pk: 1, username: 'kasem', name: 'Kasem', email: 'kasem@example.org', type: 'internal', is_active: true, is_superuser: true, last_login: '2026-11-29T08:00:00Z', group_names: ['authentik Admins'] },
+    { pk: 2, username: 'guest', name: 'Guest', email: 'guest@example.org', type: 'internal', is_active: true, is_superuser: false, last_login: null, group_names: [] },
   ],
   count: 2,
 });

@@ -1,6 +1,8 @@
 # Phase 15 — Linux Distro Product Specification
 [← Operations Runbook](14-operations-runbook.md) | [↑ Project Plan](../PROJECT_PLAN.md)
 
+> **Historical.** Checked 2026-12-25 against `main` at `79c861c`. A product proposal written before the stack was built: the architecture below (Ollama, Weaviate, a systemd loadout manager) does not describe this repository. For what exists, see the [root README](../../README.md).
+
 ---
 
 ## Executive Summary

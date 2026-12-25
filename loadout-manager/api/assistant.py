@@ -563,9 +563,15 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
 
 def build_candidate(update: Any, valid_services: List[str], name: Optional[str] = None,
                     path: Optional[Path] = None) -> Dict:
-    """The named (default: active) config with `update` applied, unsaved: what a
-    Test button on an edited form should try. Same validation as saving."""
+    """What save_config would store for the named (default: active) config,
+    unsaved: what Test tries for an edited form."""
     return {"name": name or "", **_merge(load_config(path, name), update, valid_services)}
+
+
+def new_config(update: Any, valid_services: List[str]) -> Dict:
+    """What create_config would store for `update`, unsaved: what Test tries for
+    a new form. No saved config is read, so no stored key is used."""
+    return _merge(default_config("openai"), update, valid_services)
 
 
 def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = None,
@@ -589,7 +595,7 @@ def create_config(name: Any, update: Dict, valid_services: List[str],
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         raise ValueError("name must be 1-40 characters: lowercase letters, digits, '.', '_' "
                          "or '-', starting with a letter or digit")
-    merged = _merge(default_config("openai"), update, valid_services)
+    merged = new_config(update, valid_services)
     with _store_lock:
         store = load_store(path)
         if name in store["configs"]:

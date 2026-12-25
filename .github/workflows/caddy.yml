@@ -104,7 +104,7 @@ jobs:
         run: |
           set -eux
           docker compose -f docker/compose.caddy.yml up -d
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' caddy)" = healthy ] && break
             sleep 2
           done

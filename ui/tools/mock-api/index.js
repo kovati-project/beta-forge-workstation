@@ -82,6 +82,7 @@ const ROUTES = [
   ['DELETE', '/api/assistant/configs/:name', (r) => assistant.remove(r.store, r.params.name)],
   ['POST', '/api/assistant/configs/:name/activate', (r) => assistant.activate(r.store, r.params.name)],
   ['POST', '/api/assistant/configs/:name/test', (r) => assistant.test(r.store, r.params.name, r.body)],
+  ['POST', '/api/assistant/configs/test', (r) => assistant.testNew(r.store, r.body)],
   ['GET', '/api/assistant/discover', () => d.assistantDiscover(), () => ({ servers: [] })],
   ['POST', '/api/assistant/test', (r) => assistant.test(r.store, null, r.body)],
   ['POST', '/api/assistant/chat', () => d.assistantChat()],
