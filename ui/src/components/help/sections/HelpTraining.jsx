@@ -17,26 +17,26 @@ export function HelpTraining() {
               <thead>
                 <tr>
                   <th>Mode</th>
+                  <th>Required Loadout</th>
                   <th>Engine</th>
                   <th>Input</th>
                   <th>Output</th>
-                  <th>Required Loadout</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td><strong>Text LoRA</strong></td>
+                  <td><span className="help-code">training-lora-text</span></td>
                   <td>Axolotl (FSDP)</td>
                   <td>JSONL instruction dataset</td>
                   <td>LoRA adapter weights</td>
-                  <td><span className="help-code">training-lora-text</span></td>
                 </tr>
                 <tr>
                   <td><strong>Image LoRA</strong></td>
+                  <td><span className="help-code">training-lora-image</span></td>
                   <td>Kohya SS</td>
                   <td>Image folder + captions</td>
                   <td>LoRA adapter weights</td>
-                  <td><span className="help-code">training-lora-image</span></td>
                 </tr>
               </tbody>
             </table>

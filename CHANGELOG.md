@@ -98,7 +98,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Fixed
 
-- UI, Training help: on a narrow screen the mode table broke loadout names in two ("training-lora-/image"). The names now stay whole and the table scrolls sideways.
+- UI, Training help: on a narrow screen the mode table broke loadout names in two ("training-lora-/image"). The names now stay whole, the Required Loadout column comes right after Mode so it shows without scrolling, and the table scrolls sideways.
 - UI, log viewer: a failed download's alert came back after switching to another service and back, and a slow download left the button disabled and saying "Downloading…" for the newly selected service. Both now belong to the service being saved. The Monitor help page said the service dropdown lists only running services (it is a fixed list) and called the grep filter a search box.
 - The next steps printed by `deploy-phase09.sh` and `validate-phase09.sh` ran `ingest-documents.py` with the system `python3`, which lacks its packages; they now show the venv setup and its interpreter (#26).
 - The NVIDIA driver detection no longer passes the continuation line of a two-line `dpkg-query` warning on as an installed package (it matched nothing later, so no choice changed) (#500).
