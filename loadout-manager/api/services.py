@@ -25,6 +25,7 @@ except ImportError:
                           BATCH_SERVICES, SECRETS_REQUIRED)
 
 from .compose_deps import deps_flag  # noqa: E402
+from . import authentik_upgrade  # noqa: E402  (#290)
 
 router = APIRouter()
 
@@ -419,6 +420,8 @@ async def start_service(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
+    # #290: never start the Authentik server or worker during an unfinished upgrade step
+    authentik_upgrade.refuse_if_in_progress(_ENV_FILE, COMPOSE_FILES.get(name), _compose_service(name))
     gate = _gpu_gate(name, "starting")
     try:
         return await _start(name)

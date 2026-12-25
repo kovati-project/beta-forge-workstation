@@ -7,8 +7,9 @@
 # While it is set, docker/.env's AUTHENTIK_TAG is the last release that came up,
 # but the database may already be partly migrated to the next one: recreating
 # Authentik from docker/.env would run an older Authentik against it. update.sh,
-# start-all.sh and loadout-manager's Update stack (api/stack.py, same key) refuse
-# to (re)create authentik and authentik-worker while it is set.
+# start-all.sh, deploy-phase13.sh and the loadout-manager (api/authentik_upgrade.py,
+# same key: Update stack, rollback, service start, restart, secret rotation) refuse
+# to (re)create or start authentik and authentik-worker while it is set.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/authentik-upgrade.sh"
 #        v=$(authentik_upgrade_marker "$REPO_ROOT/docker/.env")   # empty: not set

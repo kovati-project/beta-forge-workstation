@@ -24,6 +24,7 @@ except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
 from .envfile import read_env, set_env_values
+from . import authentik_upgrade  # #290: unfinished upgrade-authentik.sh step
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -344,6 +345,10 @@ async def rotate_secret(key: str) -> Dict:
     if spec["rotate"] is not None:
         raise HTTPException(status_code=409, detail=f"{key} cannot be rotated: {spec['rotate']}")
     _require_env_file()
+    # #290: rotating it would recreate the Authentik server or worker during an
+    # unfinished upgrade step; refuse before anything is changed
+    for f, s in _consumers([key]):
+        authentik_upgrade.refuse_if_in_progress(ENV_FILE, f, s)
     _claim_rotation()
     try:
         try:
@@ -378,6 +383,10 @@ async def rotate_all_secrets() -> Dict:
                 continue
             if spec["rotate"] is not None:
                 skipped.append({"key": key, "reason": spec["rotate"]})
+                continue
+            ak_release = authentik_upgrade.marker(ENV_FILE)
+            if ak_release and any(authentik_upgrade.is_authentik(f, s) for f, s in _consumers([key])):
+                skipped.append({"key": key, "reason": authentik_upgrade.help_text(ak_release)})
                 continue
             try:
                 for container in await _rotate_value(key, env):

@@ -26,6 +26,7 @@ except ImportError:
 from . import backup as backup_api
 from . import runtime
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
+from . import authentik_upgrade  # #290: unfinished upgrade-authentik.sh step
 from .envfile import read_env
 from .gpu import read_gpu_telemetry
 
@@ -185,6 +186,8 @@ async def restart_service(
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{name!r} is not a service in the compose files")
     label = entry["name"]
+    # #290: never recreate the Authentik server or worker during an unfinished upgrade step
+    authentik_upgrade.refuse_if_in_progress(secrets_api.ENV_FILE, entry["compose_file"], label)
     if label == SELF_SERVICE or entry["container"] == SELF_SERVICE:
         raise HTTPException(
             status_code=409,
