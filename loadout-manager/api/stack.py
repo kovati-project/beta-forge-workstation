@@ -180,9 +180,9 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
     process is stopped. Close it (aclosing) so that happens before the stack
     lock is released: a pull still running moves image tags."""
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await secrets_api.start_process(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env=secrets_api.compose_env(), start_new_session=True)
+            env=secrets_api.compose_env())
     except OSError as e:
         logger.error("cannot run %s: %s", " ".join(argv), e)
         result["rc"] = 127
