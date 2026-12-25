@@ -58,6 +58,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .activity import log_event
+from .url_mask import request_logged_as
 
 logger = logging.getLogger(__name__)
 
@@ -147,8 +148,11 @@ def webhook_config() -> Optional[Dict[str, Any]]:
     url = _secret("ALERT_WEBHOOK_URL")
     if not url:
         return None
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(url)
+    except ValueError:          # its text can quote the netloc
+        parts = None
+    if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
         raise ConfigError("ALERT_WEBHOOK_URL is not an http(s):// URL")
     token = _secret("ALERT_WEBHOOK_BEARER_TOKEN")
     user = _env("ALERT_WEBHOOK_BASIC_USER")
@@ -166,7 +170,9 @@ def webhook_config() -> Optional[Dict[str, Any]]:
         # Credentials are still sent (the operator may be on a private network);
         # the status endpoint shows the scheme so it is visible.
         logger.warning("Alert webhook sends %s credentials over plain http", auth)
-    return {"url": url, "host": parts.hostname, "scheme": parts.scheme,
+    # For the log: the path or query of a webhook URL is often its token.
+    shown = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}/***"
+    return {"url": url, "shown": shown, "host": parts.hostname, "scheme": parts.scheme,
             "token": token, "user": user, "password": password, "auth": auth, "format": fmt}
 
 
@@ -319,8 +325,9 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
     elif cfg["auth"] == "basic":
         raw = base64.b64encode(f"{cfg['user']}:{cfg['password']}".encode("utf-8")).decode()
         headers["Authorization"] = f"Basic {raw}"
-    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False) as client:
-        resp = await client.post(cfg["url"], headers=headers, **kwargs)
+    with request_logged_as(cfg["shown"]):
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False) as client:
+            resp = await client.post(cfg["url"], headers=headers, **kwargs)
     if resp.status_code >= 500 or resp.status_code in (408, 429):
         raise _Retryable(f"HTTP {resp.status_code}")
     if not 200 <= resp.status_code < 300:

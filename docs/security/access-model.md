@@ -140,6 +140,12 @@ docker ps -aq --filter name=openhands-runtime- |
   xargs -r docker inspect --format '{{.Name}} {{json .HostConfig.PortBindings}}'
 ```
 
+`bash scripts/security-hardening-audit.sh` makes the same check, stopped containers
+included: it fails on a sandbox or analyzer container bound to every address, and
+removes nothing. Remove one it names with `docker rm -f <name>`; that ends a running
+session and loses anything installed inside the sandbox (`/workspace` and the
+conversation history are kept).
+
 From another machine, `curl -m 5 http://<workstation-ip>:<port>/` must be refused or
 time out, and the conversation must reach "ready" and run a command.
 
