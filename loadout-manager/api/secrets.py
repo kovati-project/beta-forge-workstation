@@ -115,24 +115,50 @@ async def _terminate(proc) -> None:
     logger.warning("A command did not exit after SIGKILL")
 
 
-async def stop_process(proc) -> None:
-    """Stop a child process started with start_new_session=True: SIGTERM, then
-    SIGKILL, and return once it has exited. For a caller that goes on to give up
-    a claim or lock on what the command changes, so a cancellation that arrives
-    meanwhile is raised only after the child is gone."""
-    stopping = asyncio.ensure_future(_terminate(proc))
+async def _wait_out(task: asyncio.Future) -> Optional[asyncio.CancelledError]:
+    """Wait for ``task`` to end, however often the caller is cancelled meanwhile.
+    Returns the cancellation that arrived, for the caller to raise."""
     cancelled = None
     # shielded from anyio's cancel scopes (a streamed response), which would
     # otherwise cancel every pass of the loop
     with anyio.CancelScope(shield=True):
-        while not stopping.done():
+        while not task.done():
             try:
-                await asyncio.wait([stopping])
+                await asyncio.wait([task])
             except asyncio.CancelledError as e:
                 cancelled = e
+    return cancelled
+
+
+async def stop_process(proc) -> None:
+    """Stop a child process started with start_process: SIGTERM, then SIGKILL,
+    and return once it has exited. For a caller that goes on to give up a claim
+    or lock on what the command changes, so a cancellation that arrives
+    meanwhile is raised only after the child is gone."""
+    stopping = asyncio.ensure_future(_terminate(proc))
+    cancelled = await _wait_out(stopping)
     stopping.result()
     if cancelled is not None:
         raise cancelled
+
+
+async def start_process(*argv: str, **kwargs):
+    """asyncio.create_subprocess_exec in a session of its own, for a command the
+    caller stops with stop_process.
+
+    The child runs before create_subprocess_exec returns (it still has its pipes
+    to connect), and can have started the compose plugin by then. Cancelled
+    there, asyncio kills the child alone and leaves the plugin running, and the
+    caller has no process to stop. So the start is finished first, and a
+    cancellation that arrived meanwhile is raised once all of it is stopped."""
+    starting = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(*argv, start_new_session=True, **kwargs))
+    cancelled = await _wait_out(starting)
+    if cancelled is None:
+        return starting.result()
+    if not starting.cancelled() and starting.exception() is None:
+        await stop_process(starting.result())
+    raise cancelled
 
 
 async def _run(argv: List[str], stdin: Optional[str] = None,
@@ -144,13 +170,12 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
     if env is None and argv[:2] == ["docker", "compose"]:
         env = compose_env()
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await start_process(
             *argv,
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env=env,
-            start_new_session=True,
         )
     except OSError as e:
         return 127, str(e)
