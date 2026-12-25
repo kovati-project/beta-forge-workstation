@@ -107,6 +107,42 @@ check "a floating tag set by an ARG default fails" flagged x/y:nightly
 run_df $'FROM a/b:1.0.0 AS build\nFROM build'
 check "a stage name is not treated as an untagged image" [ "$RC" -eq 0 ]
 
+echo "registry lookup of digest-pinned images (stub docker)"
+# The stub knows one digest. Like a registry after the tag was republished,
+# name:tag@digest fails verification (the tag now points elsewhere), while
+# name@digest still resolves. Plain tags resolve.
+GOOD=sha256:8e7dd5f9f526227c4601bce89aa40a66bf20783806841aeae1c826c067ea5526
+BAD=sha256:0000000000000000000000000000000000000000000000000000000000000000
+mkdir -p "$WORK/stubbin"
+cat > "$WORK/stubbin/docker" <<STUB
+#!/usr/bin/env bash
+[ "\$1 \$2" = "manifest inspect" ] || exit 0
+name=\${3%@*}
+case "\$3" in
+    *@sha256:*) [[ "\${name##*/}" == *:* ]] && { echo "manifest verification failed for digest \${3#*@}" >&2; exit 1; } ;;
+esac
+case "\$3" in
+    *@$GOOD)      echo '{}'; exit 0 ;;
+    *@sha256:*)   echo "manifest unknown" >&2; exit 1 ;;
+    *)            echo '{}'; exit 0 ;;
+esac
+STUB
+chmod +x "$WORK/stubbin/docker"
+run_registry() {
+    local d="$WORK/c$((++N))" i=0 img
+    mkdir -p "$d"
+    { echo "services:"; for img in "$@" unsloth/unsloth:v0.1.924-beta; do i=$((i + 1)); printf '  s%d:\n    image: %s\n' "$i" "$img"; done; } > "$d/compose.t.yml"
+    RC=0
+    OUT=$(PATH="$WORK/stubbin:$PATH" COMPOSE_DIR="$d" bash "$SCRIPT" 2>&1) || RC=$?
+}
+run_registry "ubuntu/squid:7.2-26.04@$GOOD" "localhost:5000/team/app:1.2.3@$GOOD" caddy:2.11.9-alpine
+check "a moved tag with a still-valid digest resolves (exit 0)" [ "$RC" -eq 0 ]
+check "and is reported ok" grep -q "^ok      ubuntu/squid:7.2-26.04@$GOOD" <<<"$OUT"
+check "a registry with a port keeps it in the lookup" grep -q "^ok      localhost:5000/team/app:1.2.3@$GOOD" <<<"$OUT"
+run_registry "ubuntu/squid:7.2-26.04@$BAD"
+check "a digest the registry does not have fails (exit 1)" \
+    bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    ubuntu/squid:7.2-26.04@$2: manifest unknown" <<<"$3"' _ "$RC" "$BAD" "$OUT"
+
 echo "the repository's own compose files"
 RC=0
 OUT=$(bash "$SCRIPT" --tags-only 2>&1) || RC=$?
