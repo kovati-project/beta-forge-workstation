@@ -61,7 +61,7 @@ export function HelpMonitor() {
           <ol className="help-steps">
             <li className="help-step">
               <span className="help-step-number">1</span>
-              <div className="help-step-body">Select a service from the dropdown. It lists the services the Loadout Manager manages that have a container, running or stopped. <span className="help-code">axolotl</span>, the default, is always listed and shows as unavailable if it has no container. Apps the Loadout Manager does not manage (for example Dify and OpenHands) are not listed. If the service list cannot be read, a short built-in list is offered instead.</div>
+              <div className="help-step-body">Select a service from the dropdown. It lists the services the Loadout Manager manages that have a container, running or stopped. <span className="help-code">axolotl</span>, the default, is always listed and shows as unavailable if it has no container. Services the Tools page cannot start or stop are listed too, and Dify has one entry per container (for example <span className="help-code">dify-api</span> and <span className="help-code">dify-worker</span>). If the service list cannot be read, a short built-in list is offered instead.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>

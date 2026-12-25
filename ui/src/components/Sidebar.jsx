@@ -1,11 +1,25 @@
+import { useEffect, useRef } from 'react';
 import { useApp } from '../context/useApp';
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { useVersion } from '../hooks/useVersion';
 import { NavItem } from './NavItem';
 import { DotStatus } from './DotStatus';
 import { PRODUCT_NAME } from '../utils/productName';
+import { focusables, trapTab } from '../utils/focus';
 
-export function Sidebar() {
+// `drawerOpen` is only ever true on a narrow screen, where this is an overlay.
+export function Sidebar({ id, drawerOpen = false, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (drawerOpen) focusables(ref.current)[0]?.focus();
+  }, [drawerOpen]);
+
+  const onKeyDown = (e) => {
+    if (!drawerOpen) return;
+    if (e.key === 'Escape') onClose();
+    else trapTab(e, ref.current);
+  };
+
   const { state } = useApp();
   const { metrics } = useSystemMetrics();
   const { version, info } = useVersion();
@@ -33,7 +47,26 @@ export function Sidebar() {
   const isAppliance = state.systemMode === 'appliance';
 
   return (
-    <div className="sidebar">
+    <div
+      ref={ref}
+      id={id}
+      className={`sidebar ${drawerOpen ? 'open' : ''}`}
+      role={drawerOpen ? 'dialog' : undefined}
+      aria-modal={drawerOpen ? 'true' : undefined}
+      aria-label={drawerOpen ? 'Navigation' : undefined}
+      tabIndex={drawerOpen ? -1 : undefined}
+      onKeyDown={onKeyDown}
+      // The link to the page already shown changes no route but still closes it.
+      // Not on a click that opens a new tab or window: this page stays as it is.
+      // (defaultPrevented says nothing here: the router's Link sets it on a plain click.)
+      onClick={(e) => {
+        const plain = e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
+        if (drawerOpen && plain && e.target.closest('a')) onClose();
+      }}
+    >
+      <button type="button" className="sidebar-close" aria-label="Close navigation menu" onClick={onClose}>
+        ✕
+      </button>
       <div className="sidebar-logo">
         <div className="sidebar-logomark">◆</div>
         <div className="sidebar-product-name">{productName}</div>

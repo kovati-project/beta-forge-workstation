@@ -27,6 +27,7 @@ except ImportError:
 
 from . import backup as backup_api
 from . import db_gate
+from . import optional_services  # DISABLED_SERVICES
 from . import runtime
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
@@ -180,6 +181,7 @@ async def restart_service(
     * GPU services (profiles.yaml ``gpu_assignment`` or compose ``device_ids``):
       the loadout decides what holds the GPUs; activate a loadout instead.
     * loadout-manager itself (it cannot recreate its own container).
+    * a service the host opted out of (DISABLED_SERVICES).
     * a service with no container on this host (never deployed): nothing to restart.
     * a service whose database or Redis is not running and healthy.
 
@@ -199,6 +201,8 @@ async def restart_service(
             detail=f"{SELF_SERVICE} cannot recreate itself from the API (the container would be "
                    f"removed with the request). On the host: docker compose -f "
                    f"docker/{entry['compose_file']} up -d --force-recreate {label}")
+    # a recreate creates and starts it
+    optional_services.refuse_if_opted_out(secrets_api.ENV_FILE, label)
     if runtime.is_gpu_service(entry):
         names = {entry["name"], entry["container"]}
         loadouts = [n for n, p in runtime.load_profiles().items()

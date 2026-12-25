@@ -34,6 +34,17 @@ def test_the_sign_in_path_is_always_on(lm):
 
 def test_batch_services_are_backend_service_names(lm):
     from config import SERVICE_MAP
-    # unsloth has no SERVICE_MAP entry yet; it is listed so it never gets a toggle.
-    unknown = [n for n in _set_literal("BATCH_SERVICES") if n not in SERVICE_MAP and n != "unsloth"]
+    unknown = [n for n in _set_literal("BATCH_SERVICES") if n not in SERVICE_MAP]
     assert unknown == []
+
+
+def test_every_tools_page_group_name_is_a_backend_service_name(lm):
+    """A name the backend does not report renders no card (dify, openhands ... did not)."""
+    from config import SERVICE_MAP
+    src = REGISTRY.read_text(encoding="utf-8")
+    block = src.split("export const SERVICE_GROUPS = [", 1)[1].split("\n];", 1)[0]
+    names = [n for items in re.findall(r"services: \[(.*?)\]", block, re.S)
+             for n in re.findall(r"'([^']+)'", items)]
+    assert names
+    unknown = [n for n in names if n not in SERVICE_MAP]
+    assert unknown == [], f"not in SERVICE_MAP: {unknown}"
