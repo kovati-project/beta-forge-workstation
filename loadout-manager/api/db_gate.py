@@ -12,13 +12,22 @@ stopped services stopped), so a stopped one counts as unhealthy at once.
 """
 
 import asyncio
+import logging
 import os
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import yaml
 
 from . import secrets as secrets_api  # _run
+
+logger = logging.getLogger(__name__)
+
+# The defaults of databases.sh; compose.loadout.yml repeats them.
+DEFAULT_WAIT_TIMEOUT = 180
+DEFAULT_STABLE_INTERVAL = 5
+# seconds of waiting between two "still waiting" progress lines
+PROGRESS_INTERVAL = 15
 
 # Containers that hold a database with data on disk: {container: (compose file,
 # compose service)}. They are never recreated (#233, owner decision): the stack
@@ -70,21 +79,30 @@ def dependencies(compose_dir: Path, compose_file: str, service: str) -> List[str
 
 
 def _seconds(name: str, default: int, minimum: int) -> int:
-    try:
-        value = int(os.environ.get(name, ""))
-    except ValueError:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
         return default
-    return value if value >= minimum else default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is None or value < minimum:
+        # the name only: the value may be anything, a mispasted secret included
+        logger.warning("%s is not a whole number of at least %d; using %d", name, minimum, default)
+        return default
+    return value
 
 
-async def wait_healthy(container: str) -> bool:
+async def wait_healthy(container: str, report: Optional[Callable[[str], None]] = None) -> bool:
     """wait_db_healthy of databases.sh. A container without a healthcheck has to be
     running, not restarting and have the same start time at two checks
     DB_STABLE_INTERVAL seconds apart. Gives up after DB_WAIT_TIMEOUT seconds; at
-    once for one that is absent, unreadable or not running."""
-    limit = _seconds("DB_WAIT_TIMEOUT", 180, 0)
-    gap = _seconds("DB_STABLE_INTERVAL", 5, 1)
-    waited, seen = 0, None
+    once for one that is absent, unreadable or not running. ``report`` gets a
+    progress line before the first pause and then every PROGRESS_INTERVAL seconds
+    of waiting; nothing when no pause is needed."""
+    limit = _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0)
+    gap = _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL, 1)
+    waited, seen, next_line = 0, None, 0
     while True:
         rc, out = await secrets_api._run(["docker", "inspect", "--format", _STATE_FORMAT, container])
         fields = out.split()
@@ -107,15 +125,20 @@ async def wait_healthy(container: str) -> bool:
                 seen = None
         if waited >= limit:
             return False
+        if report is not None and waited >= next_line:
+            report(f"Still waiting for {container} to be healthy ({waited} s of up to {limit} s)…"
+                   if waited else f"Waiting for {container} to be healthy (up to {limit} s)…")
+            next_line = waited + PROGRESS_INTERVAL
         await _sleep(pause)
         waited += pause
 
 
-async def unhealthy_dependencies(compose_dir: Path, compose_file: str, service: str) -> List[str]:
+async def unhealthy_dependencies(compose_dir: Path, compose_file: str, service: str,
+                                 report: Optional[Callable[[str], None]] = None) -> List[str]:
     """The databases and Redis ``service`` depends on that did not get healthy:
-    while there are any, it must not be applied."""
+    while there are any, it must not be applied. ``report``: see wait_healthy."""
     containers = dependencies(compose_dir, compose_file, service)
-    healthy = await asyncio.gather(*(wait_healthy(c) for c in containers))
+    healthy = await asyncio.gather(*(wait_healthy(c, report) for c in containers))
     return [c for c, ok in zip(containers, healthy) if not ok]
 
 
