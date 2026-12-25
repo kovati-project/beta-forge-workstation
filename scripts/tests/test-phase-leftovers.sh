@@ -361,11 +361,13 @@ db() { # db <script> [VAR=value ...]
 }
 # ups <stack>: the arguments of every `compose ... up` on it
 ups() { sed -n "s/^docker compose -f .*compose\.$1\.yml up //p" "$LOG"; }
-has_up() { ups "$1" | grep -qxF -- "$2"; }
+has_up() { grep -qxF -- "$2" < <(ups "$1"); }
 # no `up` may be able to recreate an existing database: none names one without
 # --no-recreate, and none is without a service list
 no_db_recreate() {
-    ! { ups storage; ups auth; } | grep -v -- --no-recreate | grep -Eq -- ' (postgres|qdrant)( |$)|^-d$'
+    local may
+    may=$({ ups storage; ups auth; } | grep -v -- --no-recreate)
+    ! grep -Eq -- ' (postgres|qdrant)( |$)|^-d$' <<<"$may"
 }
 init_mode() { [[ "$(stat -c %a "$REPO/configs/postgres/init.sql")" == 600 ]]; }
 
