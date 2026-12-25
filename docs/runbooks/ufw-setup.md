@@ -72,7 +72,12 @@ above it (up to the SSH server, through `sudo -i` and `su` too).
 - **A plain SSH session** (`ssh`, then `sudo bash scripts/setup-ufw.sh`): `--apply`
   is refused when your address is outside every CIDR. When it is inside, other
   established SSH connections from outside are named in a warning (preview and
-  `--apply`) but do not stop the run.
+  `--apply`, at the top and again at the end) but do not stop the run.
+- **A VS Code terminal** (Remote-SSH; forks such as Cursor are expected to behave
+  the same): one server serves every window, so a terminal can carry the address of an earlier login. It is
+  treated like tmux: `--apply` is refused while **any** established SSH connection is
+  outside the CIDRs, and goes ahead when all are inside. Recognised by
+  `VSCODE_IPC_HOOK_CLI` or `TERM_PROGRAM=vscode` in the environment.
 - **tmux, screen, dtach, abduco, zellij**, `ssh localhost`, or a console: the address
   a shell carries there can be from an earlier login, so the script looks at every
   established SSH connection instead and refuses when **any** of them is outside,
@@ -80,8 +85,10 @@ above it (up to the SSH server, through `sudo -i` and `su` too).
   shell's own `SSH_CONNECTION` is an outside address.
 - **mosh**: refused when the session was started from outside the CIDRs; otherwise
   judged like tmux.
-- **`ss` missing or failing**: refused in an SSH, tmux, screen or mosh session; a
-  plain console only gets a warning.
+- **`ss` missing or failing**: a plain SSH session from inside gets a warning and
+  goes ahead (your own address is known). Where the connections would have decided
+  (tmux, screen, mosh, VS Code, `ssh localhost`, a leftover `SSH_CONNECTION`) it is
+  refused. A plain console gets a warning.
 
 A container that connects to the host over SSH (Docker subnets, `172.16.0.0/12`)
 counts as an outside connection, although the Docker-subnet rule would let it in.
@@ -169,11 +176,13 @@ If locked out of SSH: use the console/BMC, then `sudo ufw disable`.
 
 - IPv4 only. Docker does not publish IPv6 by default and the DOCKER-USER block does
   not touch `ip6tables`. An SSH client on IPv6 counts as outside the CIDRs.
-- **VS Code Remote and other IDE servers:** a terminal there may carry the address
-  of the login that started the server, not yours. If that login was inside the
-  CIDRs and you are outside, `--apply` is **not** refused; it only warns, naming your
-  connection among the others. `--apply` does not pause, so read the preview run
-  first, or apply from a plain `ssh` session.
+- **Other IDE servers** that several logins share (JetBrains Gateway, for example)
+  are not recognised: a terminal there may carry an older login's address, and
+  `--apply` then only warns, naming your connection among the others. `--apply` does
+  not pause, so read the preview run first, or apply from a plain `ssh` session.
+- **An IDE opened in a browser** (code-server, VS Code tunnels) has no SSH connection
+  of its own, so the guard cannot see where your browser is. Apply over `ssh` or from
+  the console.
 - The lockout guard can also be wrong about where you are with mosh from inside tmux
   or screen or after it has moved to another network, and with a way in that is not a
   direct SSH connection (a VPN's own SSH server, a tunnel that ends on this host).

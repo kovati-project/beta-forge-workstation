@@ -188,6 +188,8 @@ OP_SELF=0       # 1: that session comes from this host (loopback or its own addr
 OP_LIVE=0       # 1: an SSH server process is an ancestor of this one
 OP_MUX=0        # 1: so is a terminal multiplexer (below that SSH server, if any)
 OP_MOSH=0       # 1: so is mosh-server
+OP_IDE=0        # 1: a VS Code terminal, whose server several logins can share
+OUTSIDE_WARNING=""  # warn_outside_peers: repeated at the end of the run
 UFW_RAW=""
 NOTICES=()
 
@@ -243,8 +245,9 @@ Options:
                            are connected from is not inside any management CIDR
                            (new SSH sessions from there WILL be blocked). When
                            the script cannot tell which SSH connection is yours
-                           (tmux, screen, ...) it refuses if ANY established SSH
-                           peer is outside; this flag overrides that too.
+                           (tmux, screen, a VS Code terminal, ...) it refuses if
+                           ANY established SSH peer is outside; this flag
+                           overrides that too.
 
 Exit codes: 0 ok, 1 refused/failed (--check: findings), 2 usage error,
             3 --check could not read some state (unverified).
@@ -546,10 +549,16 @@ take_ssh_env() {   # SSH_CONNECTION value, SSH_CLIENT value
 # anywhere, and what their shells inherited can be from an earlier login on
 # another network. Reaching sshd does not rule that out: a screen server stays a
 # child of the frontend that started it until that frontend detaches or exits.
+# The same goes for a VS Code Remote terminal (OP_IDE): one server serves every
+# window, and a terminal inherits the SSH_CONNECTION of the login that started
+# the server. It is recognised by what the server puts in a terminal's
+# environment, not by process names (they are "node", "sh", ...); forks built on
+# the same server code (Cursor, code-server) are expected to do the same.
 # `who -m` is no help here: sudo's own pty is not in utmp.
 find_operator() {
     local pid=$PPID depth=0 comm entry conn client key value
     take_ssh_env "${SSH_CONNECTION:-}" "${SSH_CLIENT:-}"
+    if [[ ${TERM_PROGRAM:-} == vscode || -n ${VSCODE_IPC_HOOK_CLI+x} ]]; then OP_IDE=1; fi
     while [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 && depth < 64 )); do
         comm=""
         { read -r comm <"$UFW_PROC_DIR/$pid/comm"; } 2>/dev/null || true
@@ -564,6 +573,7 @@ find_operator() {
                 case $entry in
                     SSH_CONNECTION=*) conn=${entry#*=} ;;
                     SSH_CLIENT=*)     client=${entry#*=} ;;
+                    TERM_PROGRAM=vscode|VSCODE_IPC_HOOK_CLI=*) OP_IDE=1 ;;
                 esac
             done <"$UFW_PROC_DIR/$pid/environ"
         } 2>/dev/null || true
@@ -632,8 +642,9 @@ detect_ssh_ports() {
     (( ${#SSH_PORTS[@]} )) || add_ssh_port 22
 }
 
-# Remote peers of established connections to the SSH port(s), used when we cannot
-# tell which connection is "us". Loopback is left out: ufw never filters it.
+# Remote peers of established connections to the SSH port(s): they decide when we
+# cannot tell which connection is "us", and are named in a warning when we can.
+# Loopback is left out: ufw never filters it.
 # Status 1: ss is missing or failed, so "no peers" would mean nothing.
 ssh_established_peers() {
     local p peer out all=""
@@ -652,9 +663,9 @@ ssh_established_peers() {
 in_mgmt() { is_ip4 "$1" && ip_in_any_mgmt "$1"; }
 
 # For an identified client inside the CIDRs: never refuses, but names the other
-# connections that will lose access. In a program several logins share (VS Code
-# Remote and other IDE servers) the address we read can be an older login's, and
-# one of these is then you.
+# connections that will lose access. In a program several logins share that we do
+# not recognise (VS Code is handled like tmux) the address we read can be an older
+# login's, and one of these is then you.
 warn_outside_peers() {
     local peers peer outside=""
     if ! peers=$(ssh_established_peers); then
@@ -665,7 +676,8 @@ warn_outside_peers() {
         [[ -z $peer ]] || in_mgmt "$peer" || outside+=" $peer"
     done <<<"$peers"
     [[ -n $outside ]] || return 0
-    NOTICES+=("other established SSH connection(s) from outside every management CIDR:$outside - each will be cut off or unable to reconnect. One of them can be YOU if this terminal belongs to a program that several logins share (VS Code Remote): the address above is then an older login's. If so, keep this session open and re-run with that network in --allow-from too.")
+    OUTSIDE_WARNING="other established SSH connection(s) from outside every management CIDR:$outside - each will be cut off or unable to reconnect. One of them can be YOU if this terminal belongs to a program that several logins share (an IDE server): the address above is then an older login's. If so, keep this session open and re-run with that network in --allow-from too."
+    NOTICES+=("$OUTSIDE_WARNING")
 }
 
 # Set CLIENT_OUTSIDE (--apply then refuses) when new SSH sessions from where you
@@ -684,7 +696,7 @@ ssh_session_checks() {
     fi
 
     # A plain SSH session with a remote address: that is you, only it can refuse.
-    if (( OP_LIVE && ! OP_SELF && ! OP_MUX && ! OP_MOSH )) && [[ -n $OP_IP ]]; then
+    if (( OP_LIVE && ! OP_SELF && ! OP_MUX && ! OP_MOSH && ! OP_IDE )) && [[ -n $OP_IP ]]; then
         say "SSH session : you appear to be connected over SSH from $OP_IP"
         if in_mgmt "$OP_IP"; then
             say "               $OP_IP is inside a management CIDR - OK"
@@ -703,8 +715,8 @@ ssh_session_checks() {
 
     if ! peers=$(ssh_established_peers); then
         say "SSH session : could not check the established SSH connections (ss missing or failed)"
-        if (( OP_LIVE || OP_MUX || OP_MOSH )) || { (( ! OP_SELF )) && [[ -n $OP_IP ]]; }; then
-            NOTICES+=("the check of established SSH connections could not run (ss missing or failed), and this looks like a remote, tmux/screen or mosh session.")
+        if (( OP_LIVE || OP_MUX || OP_MOSH || OP_IDE )) || { (( ! OP_SELF )) && [[ -n $OP_IP ]]; }; then
+            NOTICES+=("the check of established SSH connections could not run (ss missing or failed), and this looks like a remote, tmux/screen, mosh or VS Code session.")
             CLIENT_OUTSIDE=1
             REFUSE_WHY="could not check which SSH connections are established (see warning above). Repair ss or run this from the console"
         else
@@ -713,7 +725,9 @@ ssh_session_checks() {
         return 0
     fi
     if [[ -n $peers ]]; then
-        say "SSH session : cannot tell which SSH connection is yours; established SSH peers on this host:"
+        local why="cannot tell which SSH connection is yours"
+        if (( OP_IDE )); then why+=" (VS Code terminal: its server can be shared between logins)"; fi
+        say "SSH session : $why; established SSH peers on this host:"
         while IFS= read -r peer; do
             if in_mgmt "$peer"; then
                 say "               $peer  (inside management CIDR)"
@@ -725,7 +739,7 @@ ssh_session_checks() {
         if [[ -n $outside ]]; then
             NOTICES+=("established SSH peer(s) outside the management CIDRs:$outside - if one of them is you, new sessions from there will be blocked.")
             CLIENT_OUTSIDE=1
-            REFUSE_WHY="cannot tell which SSH connection is yours, and these established SSH peers are outside every management CIDR:$outside (see warning above). Add their network with --allow-from"
+            REFUSE_WHY="$why, and these established SSH peers are outside every management CIDR:$outside (see warning above). Add their network with --allow-from"
         elif (( ! OP_SELF )) && [[ -n $OP_IP ]] && ! in_mgmt "$OP_IP"; then
             NOTICES+=("ignoring SSH_CONNECTION=$OP_IP (outside the management CIDRs): no established SSH connection comes from there, so it is taken to be from an earlier login.")
         fi
@@ -963,8 +977,8 @@ cmd_status() {
     detect_ssh_ports
     say "ssh port(s) detected: ${SSH_PORTS[*]}"
     if [[ -n $OP_IP ]]; then
-        if (( OP_LIVE && ! OP_MUX && ! OP_MOSH )); then say "this session's client: $OP_IP"
-        else say "SSH_CONNECTION of this shell: $OP_IP (may not be where you are now: tmux, screen, mosh, ...)"; fi
+        if (( OP_LIVE && ! OP_MUX && ! OP_MOSH && ! OP_IDE )); then say "this session's client: $OP_IP"
+        else say "SSH_CONNECTION of this shell: $OP_IP (may not be where you are now: tmux, screen, mosh, VS Code, ...)"; fi
     fi
 
     say ""
@@ -1392,6 +1406,11 @@ EOF
         say ""
         say "DRY RUN complete - nothing was changed."
         say "Review the list above, keep a second SSH session open, then re-run with --apply (as root)."
+    fi
+    # again, last: the first copy is far up by now
+    if [[ -n $OUTSIDE_WARNING ]]; then
+        warn "$OUTSIDE_WARNING"
+        warn "keep this session open until you have seen a new SSH login work."
     fi
 }
 
