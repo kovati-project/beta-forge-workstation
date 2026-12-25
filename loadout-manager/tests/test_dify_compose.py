@@ -1,8 +1,12 @@
 """Dify in compose.agentic.yml (#244): the pieces Dify 1.x needs are there, and an
 upgrade without the new keys in docker/.env cannot break the file."""
 import re
+import shutil
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
@@ -196,12 +200,65 @@ def test_dify_waits_for_healthy_db_and_redis():
     assert svcs["dify-plugin-db-init"]["depends_on"]["dify-db"]["condition"] == "service_healthy"
 
 
+# ── healthchecks and start order of the rest (#290) ─────────────────────────
+
+def test_the_probes_of_sandbox_plugin_daemon_and_web():
+    svcs = _services()
+    env = _env(svcs["dify-sandbox"])
+    assert svcs["dify-sandbox"]["healthcheck"]["test"] == [
+        "CMD", "curl", "-f", "--noproxy", "*", f"http://127.0.0.1:{env['SANDBOX_PORT']}/health"]
+    env = _env(svcs["dify-plugin-daemon"])
+    # the daemon logs every probe request unless this is off (default true)
+    assert env["HEALTH_API_LOG_ENABLED"] == "false"
+    assert svcs["dify-plugin-daemon"]["healthcheck"]["test"] == [
+        "CMD", "curl", "-f", f"http://127.0.0.1:{env['SERVER_PORT']}/health/check"]
+    # Alpine: no curl in dify-web
+    assert svcs["dify-web"]["healthcheck"]["test"] == ["CMD", "nc", "-z", "127.0.0.1", "3000"]
+    assert svcs["dify-web"]["ports"][0].endswith(":3000")
+
+
+def test_the_probes_do_not_count_the_first_start_as_failure():
+    svcs = _services()
+    for name, seconds in (("dify-sandbox", 60), ("dify-plugin-daemon", 300), ("dify-web", 60)):
+        assert int(svcs[name]["healthcheck"]["start_period"].rstrip("s")) >= seconds, name
+
+
+@pytest.mark.parametrize("name,waits_for", [("dify-web", "dify-api"),
+                                            ("dify-sandbox", "dify-ssrf-proxy")])
+def test_web_and_sandbox_wait_for_a_healthy_dependency(name, waits_for):
+    svcs = _services()
+    assert svcs[name]["depends_on"][waits_for]["condition"] == "service_healthy"
+    assert svcs[waits_for]["healthcheck"]["test"]
+
+
+def test_sandbox_probe_does_not_go_through_the_ssrf_proxy():
+    """The container's HTTP(S)_PROXY is the SSRF proxy, which refuses loopback: a probe
+    through it would always fail. Runs the real command against a local server."""
+    if not shutil.which("curl"):
+        pytest.skip("needs curl")
+
+    class Ok(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == "/health" else 404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Ok)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        argv = _services()["dify-sandbox"]["healthcheck"]["test"][1:]
+        argv = [a.replace(":8194/", f":{server.server_port}/") for a in argv]
+        dead = "http://127.0.0.1:9"
+        env = {"PATH": "/usr/bin:/bin", "HTTP_PROXY": dead, "http_proxy": dead, "ALL_PROXY": dead}
+        assert subprocess.run(argv, env=env, capture_output=True, timeout=30).returncode == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # ── first-admin setup and exposure (#329) ───────────────────────────────────
-
-import shutil  # noqa: E402
-
-import pytest  # noqa: E402
-
 
 def test_dify_api_asks_for_the_init_password_before_the_first_admin():
     svcs = _services()
@@ -288,7 +345,7 @@ def test_dify_sends_its_outbound_requests_through_the_proxy():
         assert env["SSRF_PROXY_HTTP_URL"] == PROXY_URL, name
         assert env["SSRF_PROXY_HTTPS_URL"] == PROXY_URL, name
         assert "SSRF_PROXY_ALL_URL" not in env, name
-    for name in ("dify-api", "dify-worker", "dify-sandbox"):
+    for name in ("dify-api", "dify-worker"):
         assert svcs[name]["depends_on"]["dify-ssrf-proxy"]["condition"] == "service_started", name
 
 

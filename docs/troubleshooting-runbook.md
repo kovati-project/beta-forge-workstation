@@ -188,8 +188,9 @@ curl -s http://localhost:9099/api/ps
 A wrong `WHISPER_MODEL` in `docker/.env` or a full GPU needs fixing first; then
 `docker restart whisper`. loadout-manager restarts whisper by itself only to free
 memory held with no model loaded (at most hourly, three times a day, never during
-a loadout switch); `LOADOUT_WHISPER_AUTORESTART=false` in `docker/.env` turns
-that off. If it reports degraded although transcriptions work, the second command
+a loadout switch, a secret rotation or maintenance); when it holds back, its log
+says why (`degraded but not restarted: ...`). `LOADOUT_WHISPER_AUTORESTART=false`
+in `docker/.env` turns the restart off. If it reports degraded although transcriptions work, the second command
 shows what an idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.
 
 ### NVLink Issues
