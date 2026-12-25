@@ -23,6 +23,8 @@ router = APIRouter(tags=["admin"])
 # Bound at import: tests replace this module's ``httpx`` with a stub that only
 # has AsyncClient, and an ``except httpx.HTTPError`` would then fail itself.
 _HTTPError = httpx.HTTPError
+# Errors raised before a request reached Authentik: it cannot have acted on it.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout)
 
 AUTHENTIK_URL = os.getenv("AUTHENTIK_URL", "http://host.docker.internal:9080")
 AUTHENTIK_TOKEN = os.getenv("AUTHENTIK_TOKEN", "")
@@ -139,9 +141,13 @@ async def _fetch_groups(client: httpx.AsyncClient) -> List[Dict]:
     return await _fetch_paged(client, "/api/v3/core/groups/", {"include_users": "false", "ordering": "name"})
 
 
-async def _resolve_groups(client: httpx.AsyncClient, refs: List[str]) -> List[str]:
-    """Map group names or pks to pks. Unknown references are a 400."""
+async def _resolve_groups(client: httpx.AsyncClient, refs: List[str],
+                          names_by_pk: Optional[Dict[str, str]] = None) -> List[str]:
+    """Map group names or pks to pks. Unknown references are a 400. If
+    ``names_by_pk`` is given, it is filled with every group's pk -> name."""
     groups = await _fetch_groups(client)
+    if names_by_pk is not None:
+        names_by_pk.update({str(g["pk"]): g["name"] for g in groups})
     by_pk = {str(g["pk"]): str(g["pk"]) for g in groups}
     by_name = {g["name"]: str(g["pk"]) for g in groups}
     pks: List[str] = []
@@ -350,27 +356,42 @@ async def _discard_new_user(client: httpx.AsyncClient, pk: int, failure: HTTPExc
 async def create_user(payload: UserCreate):
     """Create a new user in Authentik, optionally in some groups.
 
-    All or nothing: if the password or a group cannot be set, the new user is
-    deleted again so the same username can be retried.
+    If Authentik answers that the password or a group cannot be set, the new
+    user is deleted again so the same username can be retried. One case cannot
+    be undone: when the create request itself gets no answer (a timeout),
+    Authentik may have made the user without a password; the error says to
+    check for it in Authentik.
     """
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             # Resolve groups first so an unknown name fails before anything is created.
-            group_pks = await _resolve_groups(client, payload.groups) if payload.groups else []
+            group_names: Dict[str, str] = {}
+            group_pks = await _resolve_groups(client, payload.groups, group_names) if payload.groups else []
 
             # UserRequest of Authentik 2025.2: username and name are required.
-            resp = await client.post(
-                f"{AUTHENTIK_URL}/api/v3/core/users/",
-                headers=_auth_headers(),
-                json={
-                    "username": payload.username,
-                    "email": payload.email,
-                    "name": payload.name or payload.username,
-                    "is_active": True,
-                    "groups": [],
-                    "attributes": {},
-                },
-            )
+            try:
+                resp = await client.post(
+                    f"{AUTHENTIK_URL}/api/v3/core/users/",
+                    headers=_auth_headers(),
+                    json={
+                        "username": payload.username,
+                        "email": payload.email,
+                        "name": payload.name or payload.username,
+                        "is_active": True,
+                        "groups": [],
+                        "attributes": {},
+                    },
+                )
+            except _NOT_SENT as e:
+                raise _unreachable(e)    # never reached Authentik: nothing was created
+            except _HTTPError as e:
+                # Sent, but no answer (a timeout, a dropped connection): Authentik may
+                # have made the user. No pk, so nothing to roll back.
+                _unreachable(e)          # logs the real error
+                raise HTTPException(status_code=502, detail=(
+                    f"Authentik did not answer the create request; user {payload.username!r} may "
+                    "have been created anyway without a password. Check Directory > Users in "
+                    "Authentik (set a password or delete it) before trying again"))
             if resp.status_code == 400:
                 raise _rejected(resp, "the new user")
             if resp.status_code not in (200, 201):
@@ -384,8 +405,15 @@ async def create_user(payload: UserCreate):
 
             if not group_pks:
                 return _with_group_names(created)
-            user = await _get_user(client, created["pk"])
-            return (await _annotate_users(client, [user]))[0]
+            # The user is complete now. If only re-reading it fails, answer from
+            # what was sent rather than report a finished create as failed.
+            try:
+                user = await _get_user(client, created["pk"])
+                return (await _annotate_users(client, [user]))[0]
+            except (AuthentikError, _HTTPError) as e:
+                logger.warning("User %s created, but reading it back failed: %s",
+                               created["pk"], e or type(e).__name__)
+                return _with_group_names({**created, "groups": group_pks, "groups_obj": None}, group_names)
     except HTTPException:
         raise
     except AuthentikError as e:

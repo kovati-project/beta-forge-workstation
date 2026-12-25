@@ -680,3 +680,55 @@ def test_authentik_unreachable(ak, monkeypatch, caplog, method, path, body, stat
     assert r.json() == {"detail": {"message": "Authentik is unreachable"}
                         if status == 503 else {"message": "Authentik is unreachable; see the loadout-manager log"}}
     assert SECRET not in r.text and SECRET in caplog.text
+
+
+def _wrap_handler(ak, wrapper):
+    """Route admin.py's requests through ``wrapper(request, handler)``."""
+    handler = ak.fake.handler
+    transport = httpx.MockTransport(lambda request: wrapper(request, handler))
+    real = httpx.AsyncClient
+    ak.admin.httpx = SimpleNamespace(AsyncClient=lambda *a, **k: real(*a, transport=transport, **k))
+
+
+@pytest.mark.parametrize("failure", ["http500", "timeout"])
+def test_create_reports_success_when_only_the_read_back_fails(ak, failure):
+    """Review of #573: the user exists with its password and groups; a failed
+    final GET must not turn that into a 502 (a retry would say "username taken")."""
+    def wrapper(request, handler):
+        if request.method == "GET" and re.fullmatch(r"/api/v3/core/users/\d+/", request.url.path):
+            if failure == "timeout":
+                raise httpx.ReadTimeout("read timed out", request=request)
+            return httpx.Response(500)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post("/api/admin/users", json={
+        "username": "late", "email": "late@x.test", "password": "pw-long-enough",
+        "groups": ["Developer", USER_PK]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["username"] == "late"
+    assert body["group_names"] == ["Developer", "User"]
+    assert sorted(body["groups"]) == sorted([DEV_PK, USER_PK])
+    assert sorted(ak.fake.users[body["pk"]]["groups"]) == sorted([DEV_PK, USER_PK])
+    assert not [c for c in ak.fake.calls if c[0] == "DELETE"]
+
+
+def test_create_request_timeout_says_the_user_may_exist(ak, caplog):
+    """Review of #573: Authentik made the user but the answer never came. There
+    is no pk to roll back, so the message tells the admin to check Authentik."""
+    def wrapper(request, handler):
+        if request.method == "POST" and request.url.path == "/api/v3/core/users/":
+            handler(request)                    # Authentik creates the user...
+            raise httpx.ReadTimeout("read timed out", request=request)   # ...the answer is lost
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.post("/api/admin/users", json={
+            "username": "ghost", "email": "g@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502
+    msg = r.json()["detail"]["message"]
+    assert "'ghost' may have been created anyway without a password" in msg
+    assert "Check Directory > Users in Authentik" in msg
+    assert "authentik.test" not in r.text and "read timed out" in caplog.text
+    assert [u["username"] for u in ak.fake.users.values()] == ["ghost"]
+    assert not [c for c in ak.fake.calls if "set_password" in c[1]]
