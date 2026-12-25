@@ -118,6 +118,54 @@ def test_a_host_name_is_checked_on_every_address_it_resolves_to(guard, monkeypat
         s.close()
 
 
+def test_a_name_is_connected_to_on_the_address_that_was_checked(guard, server, monkeypatch):
+    # The name is resolved once, by the guard, and the connection goes to that
+    # answer. Passing the name on would resolve it a second time, which may give
+    # another address (and here, gives none: .invalid never resolves).
+    srv, _ = server
+    port = srv.server_address[1]
+    lookups = []
+
+    def getaddrinfo(host, *args, **kwargs):
+        lookups.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    with monkeypatch.context() as m:
+        m.setattr(egress_guard, "is_blocked", lambda host: host != "127.0.0.1")
+        m.setattr(socket, "getaddrinfo", getaddrinfo)
+        with socket.socket() as s:
+            s.connect(("public.invalid", port))
+            assert s.getpeername() == ("127.0.0.1", port)
+        with socket.socket() as s:
+            assert s.connect_ex(("public.invalid", port)) == 0
+    assert lookups == ["public.invalid"] * 2
+
+
+@pytest.mark.parametrize("answer, error", [
+    (socket.gaierror(socket.EAI_AGAIN, "temporary failure in name resolution"), socket.gaierror),
+    ([], PermissionError),
+], ids=["lookup-fails", "no-addresses"])
+def test_a_name_that_cannot_be_checked_is_never_connected_to(guard, monkeypatch, answer, error):
+    def getaddrinfo(*args, **kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    connected = []
+    with monkeypatch.context() as m:
+        m.setattr(socket, "getaddrinfo", getaddrinfo)
+        m.setattr(egress_guard, "_connect", lambda *a: connected.append(a))
+        m.setattr(egress_guard, "_connect_ex", lambda *a: connected.append(a))
+        with socket.socket() as s:
+            with pytest.raises(error):
+                s.connect(("unknown.example", 80))
+            try:
+                assert s.connect_ex(("unknown.example", 80)) == errno.EACCES
+            except socket.gaierror:
+                assert error is socket.gaierror      # as socket.connect_ex itself does
+    assert connected == []
+
+
 def test_without_the_guard_the_same_server_is_reachable(server):
     # The control for the test above: the refusal comes from the guard.
     srv, _ = server
