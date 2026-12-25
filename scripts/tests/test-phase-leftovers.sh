@@ -387,6 +387,7 @@ init_mode() { [[ "$(stat -c %a "$REPO/configs/postgres/init.sql")" == 600 ]]; }
 
 db deploy-phase09.sh
 check "phase09, fresh install: exits 0"                     rc_is 0
+check "phase09, prints the ingest venv interpreter (#26)" says 'ingest-venv/bin/python scripts/ingest-documents.py'
 check "...postgres and qdrant are created, with their deps" has_up storage '-d --no-recreate qdrant postgres'
 check "...minio runs after its init"                        has_up storage '-d minio'
 check "...langfuse is started"                              has_up storage '-d --no-deps langfuse'
