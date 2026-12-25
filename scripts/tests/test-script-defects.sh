@@ -15,6 +15,9 @@
 #   update-system.sh      check: a failing `pull --dry-run` is shown and exits
 #                         non-zero (#181); every stack is dry-run, profiles on,
 #                         and one failing stack does not stop the rest (#188)
+#   update-system.sh      driver: keeps the open / proprietary kernel module
+#                         flavour, --open / --proprietary / --dry-run, refuses
+#                         proprietary on a Blackwell GPU
 #   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
 #
@@ -201,7 +204,12 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/ap
 # systemctl: a no-op that records its arguments in $WORK/systemctl.log.
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+# dpkg-query (update-system.sh driver): STUB_DPKG = "<status> <package>" lines,
+# separated by ";" (default: nothing installed).
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_DPKG:-}" | tr ";" "\\n"\n' > "$STUB/dpkg-query"
 chmod +x "$STUB"/*
+# No loaded module and no GPUs unless a test says so: never the host's.
+export NVIDIA_PROC_VERSION="$WORK/no-proc-version" NVIDIA_PCI_DIR="$WORK/no-pci"
 
 export STUB_DOCKER_LOG="$WORK/docker.log"
 RC=0
@@ -717,6 +725,122 @@ check "latest: no driver package listed: says so"            out_has 'Already on
 check "latest: ...and touches nothing"                       bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
 latest_run "$(apt_line nvidia-driver-570 570)"
 check "latest: a branch below 580 is still refused"          bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo|compose .* down" "$STUB_DOCKER_LOG"'
+
+# ══ update-system.sh driver: open / proprietary kernel modules ════════════════
+echo "update-system.sh driver: module flavour"
+pci() { # pci <machine> <address> <vendor> <device> <class>: one sysfs PCI function
+    local d="$WORK/pci/$1/$2"
+    mkdir -p "$d"
+    echo "$3" > "$d/vendor"; echo "$4" > "$d/device"; echo "$5" > "$d/class"
+}
+# RTX 4090 + A5500: both run either flavour. The 0x2c05 entries are not NVIDIA
+# GPUs (another vendor; an NVIDIA audio function) and must not count.
+pci older 0000:41:00.0 0x10de 0x2684 0x030000
+pci older 0000:42:00.0 0x10de 0x2233 0x030200
+pci older 0000:43:00.0 0x1002 0x2c05 0x030000
+pci older 0000:43:00.1 0x10de 0x2c05 0x040300
+# RTX 4090 + RTX 5070 Ti (Blackwell)
+pci blackwell 0000:41:00.0 0x10de 0x2684 0x030000
+pci blackwell 0000:81:00.0 0x10de 0x2c05 0x030000
+OLDER="NVIDIA_PCI_DIR=$WORK/pci/older"
+BLACKWELL="NVIDIA_PCI_DIR=$WORK/pci/blackwell"
+echo "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  580.95.05  Release Build" > "$WORK/proc-open"
+echo "NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.95.05  Tue Sep 23 2025" > "$WORK/proc-closed"
+PROC_OPEN="NVIDIA_PROC_VERSION=$WORK/proc-open"
+PROC_CLOSED="NVIDIA_PROC_VERSION=$WORK/proc-closed"
+HAS_OPEN="STUB_DPKG=ii  nvidia-driver-580-open"
+HAS_CLOSED="STUB_DPKG=ii  nvidia-driver-580"
+installs() { grep -Eq "^sudo apt install -y $1\$" "$STUB_DOCKER_LOG"; }
+# nothing stopped, installed or rebooted
+untouched() { ! grep -Eq '^sudo|compose .* down|/stop' "$STUB_DOCKER_LOG"; }
+refused() { [ "$RC" != 0 ] && untouched; }
+
+driver_run "$OLDER" "$HAS_OPEN"
+check "flavour: an open driver stays open"                   installs nvidia-driver-590-open
+check "flavour: says what is installed"                      out_has 'Installed driver flavour: open \(installed: nvidia-driver-580-open\)'
+check "flavour: names the package before asking"             out_has 'will install nvidia-driver-590-open,'
+check "flavour: no switch warning when keeping it"           bash -c '! grep -q SWITCHING "$0"' "$WORK/out"
+driver_run "$OLDER" "$HAS_CLOSED"
+check "flavour: a proprietary driver stays proprietary"      installs nvidia-driver-590
+# A real host after a switch to open: held metapackage, removed-but-configured
+# proprietary packages, an old kernel's proprietary modules still installed.
+driver_run "$BLACKWELL" "STUB_DPKG=rc  nvidia-driver-580;rc  nvidia-dkms-580;ii  linux-modules-nvidia-580-7.0.0-43-generic;hi  nvidia-driver-580-open;un  nvidia-driver-590"
+check "flavour: rc / un / linux-modules leftovers are ignored" installs nvidia-driver-590-open
+driver_run "$OLDER" "STUB_DPKG=ii  nvidia-driver-580-server-open"
+check "flavour: -server-open stays -server-open"             installs nvidia-driver-590-server-open
+driver_run "$OLDER" "STUB_DPKG=ii  nvidia-headless-no-dkms-580-server-open;ii  nvidia-utils-580-server"
+check "flavour: a headless install is detected"              installs nvidia-driver-590-server-open
+driver_run "$OLDER" "STUB_DPKG=ii  nvidia-open;ii  nvidia-kernel-open-dkms"
+check "flavour: nvidia-open (NVIDIA repo) is open"           installs nvidia-driver-590-open
+driver_run "$OLDER" "$PROC_OPEN"
+check "flavour: no packages: the loaded open module counts"  installs nvidia-driver-590-open
+driver_run "$OLDER" "$PROC_CLOSED"
+check "flavour: no packages: the loaded closed module counts" installs nvidia-driver-590
+driver_run "$OLDER" "$HAS_OPEN" "$PROC_CLOSED"
+check "flavour: packages win over the loaded module"         installs nvidia-driver-590-open
+check "flavour: ...and the difference is said"               out_has 'loaded module is proprietary but the installed packages are open'
+
+BOTH="STUB_DPKG=ii  nvidia-driver-580;ii  nvidia-driver-590-open"
+driver_run "$OLDER" "$BOTH"
+check "flavour: both installed, none loaded: refuses"        refused
+check "flavour: ...and asks for an option"                   err_has 'pass --open or --proprietary'
+driver_run "$OLDER" "$BOTH" "$PROC_CLOSED"
+check "flavour: both installed: the loaded module decides"   installs nvidia-driver-590
+driver_run "$OLDER" "$BOTH" --open
+check "flavour: both installed: --open decides"              installs nvidia-driver-590-open
+
+driver_run "$OLDER" "$HAS_CLOSED" --open
+check "--open: switches a proprietary driver"                installs nvidia-driver-590-open
+check "--open: warns about the switch"                       out_has 'SWITCHING kernel modules from proprietary to open'
+driver_run "$OLDER" "$HAS_OPEN" --proprietary
+check "--proprietary: switches on older GPUs"                installs nvidia-driver-590
+check "--proprietary: warns about the switch"                out_has 'SWITCHING kernel modules from open to proprietary'
+driver_run "$OLDER" "$HAS_OPEN" --open --proprietary
+check "--open with --proprietary is rejected"                refused
+
+driver_run "$BLACKWELL" "$HAS_OPEN" --proprietary
+check "blackwell: --proprietary is refused before anything"  refused
+check "blackwell: ...names the GPU"                          err_has '0000:81:00.0 \[10de:2c05\]'
+check "blackwell: ...and not the 4090"                       bash -c '! grep -q "10de:2684" "$0"' "$WORK/err"
+driver_run "$BLACKWELL" "$HAS_OPEN" --proprietary --force
+check "blackwell: --force does not override the refusal"     refused
+driver_run "$BLACKWELL" "$HAS_CLOSED"
+check "blackwell: a kept proprietary driver is refused too"  refused
+check "blackwell: ...pointing at --open"                     err_has 'Re-run with --open'
+driver_run "$BLACKWELL" "$HAS_CLOSED" --open
+check "blackwell: --open fixes it"                           installs nvidia-driver-590-open
+driver_run "$BLACKWELL"
+check "blackwell: nothing installed: chooses open"           installs nvidia-driver-590-open
+driver_run "$OLDER"
+check "older GPUs, nothing installed: proprietary as before" installs nvidia-driver-590
+check "older GPUs: no missing-GPU warning"                   bash -c '! grep -q "NO NVIDIA GPU FOUND" "$0"' "$WORK/out"
+driver_run "$HAS_CLOSED"
+check "no GPU visible: proprietary is installed"             installs nvidia-driver-590
+check "no GPU visible: ...with a loud warning"               out_has 'NO NVIDIA GPU FOUND'
+
+run_in "$REPO" '' update-system.sh driver 590 --dry-run "$BLACKWELL" "$HAS_OPEN"
+check "dry run: exits 0"                                     rc_is 0
+check "dry run: shows the exact package"                     out_has 'Package that would be installed: nvidia-driver-590-open$'
+check "dry run: does not ask"                                bash -c '! grep -q "Continue?" "$0"' "$WORK/out"
+check "dry run: touches nothing"                             untouched
+check "dry run: makes no backup"                             bash -c '! grep -q "Creating backup" "$0"' "$WORK/out"
+run_in "$REPO" '' update-system.sh driver 590 --dry-run "$BLACKWELL" "$HAS_CLOSED"
+check "dry run: shows the refusal too"                       refused
+
+run_in "$REPO" '' update-system.sh driver latest --dry-run "$OLDER" "$HAS_OPEN" "STUB_APT_LIST=$(apt_line nvidia-driver-590 590)"
+check "latest: keeps open even if apt lists the plain name"  out_has 'Package that would be installed: nvidia-driver-590-open$'
+latest_flavour() { run_in "$REPO" 'yes\n' update-system.sh driver latest "$OLDER" "$@"; }
+latest_flavour "$HAS_CLOSED" "STUB_APT_LIST=$(apt_line nvidia-driver-590 590)" --open
+check "latest --open: the listed branch, open"               installs nvidia-driver-590-open
+latest_flavour "$HAS_CLOSED" --open
+check "latest --open, nothing newer: same branch, open"      installs nvidia-driver-580-open
+latest_flavour "$HAS_OPEN" --open
+check "latest --open on open, nothing newer: nothing to do"  bash -c '[ "$RC" = 0 ] && ! grep -Eq "^sudo" "$STUB_DOCKER_LOG"'
+latest_flavour --open
+check "latest --open, branch unknown: asks for a version"    err_has 'give it: driver <VERSION> --open'
+check "latest --open, branch unknown: touches nothing"       refused
+run_in "$REPO" 'yes\n' update-system.sh driver latest "$BLACKWELL" "$HAS_CLOSED"
+check "latest, nothing newer, closed on Blackwell: says so"  out_has 'run driver latest --open'
 
 # ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
 echo "setup-minio-buckets.sh / sync-checkpoints.sh"
