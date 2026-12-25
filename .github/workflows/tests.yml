@@ -120,6 +120,8 @@ jobs:
       - run: bash scripts/tests/test-lib-gpu0-network.sh
       # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
       - run: bash scripts/tests/test-phase-leftovers.sh
+      # Phase 02 never chowns existing service data under /data; sudo is a stub.
+      - run: bash scripts/tests/test-phase02-storage.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
       # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.

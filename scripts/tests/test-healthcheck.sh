@@ -330,6 +330,27 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
 rc=$?
 check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
 
+# Label Studio opted out (#24): "disabled", not "not running", and no failure or
+# warning, also when the active loadout lists it.
+warn_line() { grep -o '[0-9]* warning(s)' "$WORK/out" || echo "0 warning(s)"; }
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+base_warn=$(warn_line)
+check "label-studio not running, not disabled: says not running" said "Label Studio (not running)"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled: exit 0" test "$rc" -eq 0
+check "label-studio disabled: says disabled" said "Label Studio (disabled)"
+check "label-studio disabled: not probed" not_probed "localhost:8081"
+check "label-studio disabled: no extra warning" test "$(warn_line)" = "$base_warn"
+LS_JSON='{"active_profile":"training-lora-image","switching":false,"running_services":["kohya","label-studio"],"last_error":null}'
+run_hc STUB_RUNNING="$ALWAYS_ON kohya" STUB_STATUS_JSON="$LS_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled, in the active loadout: exit 0" test "$rc" -eq 0
+check "label-studio disabled, in the active loadout: says disabled" said "label-studio (disabled)"
+run_hc STUB_RUNNING="$HUIHUI_RUN label-studio" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled but running and down: exit non-zero" test "$rc" -ne 0
+
 # 14. Apps without an owner, and a Loadout API without a key (#579): warnings
 echo "owner accounts and API access"
 APPS="$HUIHUI_RUN n8n open-webui dify-api dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy loadout-manager"

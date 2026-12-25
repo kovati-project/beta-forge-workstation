@@ -14,12 +14,14 @@ def client(tmp_path):
     (tmp_path / "assets").mkdir()
     (tmp_path / "index.html").write_text("<html><body>ui</body></html>")
     (tmp_path / "assets" / "index-abc123.js").write_text("export {};")
+    (tmp_path / "plain.js").write_text("export {};")    # no hash in its name
     return TestClient(Starlette(routes=[Mount("/", UIFiles(directory=str(tmp_path), html=True))]))
 
 
 @pytest.mark.parametrize("path,cache", [
     ("/", "no-cache"),
     ("/index.html", "no-cache"),
+    ("/plain.js", "no-cache"),
     ("/assets/index-abc123.js", IMMUTABLE),
 ])
 def test_cache_headers_also_on_304(client, path, cache):

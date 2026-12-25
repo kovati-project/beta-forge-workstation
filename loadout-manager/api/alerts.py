@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from . import access
 from . import notify
 from .activity import log_event
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -239,8 +240,12 @@ async def _fetch_alertmanager() -> Optional[List[Dict]]:
                     }
                     for a in r.json()
                 ]
+            reason = f"HTTP {r.status_code}"
     except Exception as e:
-        logger.debug("Alertmanager not reachable: %s", e)
+        reason = type(e).__name__
+    # The history answered instead may be empty, which looks like "all clear".
+    warn_occasionally(logger, "Alertmanager gave no alerts (%s); showing those the webhook "
+                      "recorded", reason)
     return None
 
 
