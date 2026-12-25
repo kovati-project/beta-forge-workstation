@@ -10,7 +10,7 @@
 # Step 2 keeps the installed NVIDIA kernel module flavour (open or proprietary);
 # with no driver it installs proprietary, or open when a GPU needs it (Blackwell
 # and newer). DRIVER_FLAVOUR=open|proprietary overrides, DRIVER_VERSION=<n> picks
-# the branch.
+# the branch; without it, an installed branch newer than 595 is kept.
 #
 # Steps:
 #   1. Base OS hardening + packages (including nodejs, npm)
@@ -24,7 +24,7 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 POST_REBOOT=false
 
 for arg in "$@"; do
@@ -71,11 +71,12 @@ if ! $POST_REBOOT; then
 # Decided before anything is changed, so a refusal leaves the host as it was.
 # 595 is what the reference workstation runs; the floor is 580 because the pinned
 # vLLM image is built on CUDA 13.0 (see configs/drivers/install-nvidia.sh).
+REQUESTED_VERSION="${DRIVER_VERSION:-}"   # empty: the default, never a downgrade
 DRIVER_VERSION="${DRIVER_VERSION:-595}"
 if [[ ! "$DRIVER_VERSION" =~ ^[0-9]+$ ]] || (( DRIVER_VERSION < 580 )); then
   fail "DRIVER_VERSION must be a driver branch number >= 580 (got '${DRIVER_VERSION}'); vLLM needs CUDA 13.0"
 fi
-nvidia_resolve_install "$DRIVER_VERSION"
+nvidia_resolve_install "$DRIVER_VERSION" "$REQUESTED_VERSION"
 
 # ── Step 1: Base OS packages ──────────────────────────────────────────────────
 step "Step 1/8 — Base OS hardening & packages"

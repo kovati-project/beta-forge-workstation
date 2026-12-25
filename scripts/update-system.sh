@@ -17,7 +17,7 @@ log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 COMMAND="${1:-help}"
 
 # Paths come from the repo root, not the caller's cwd (#169).
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 # shellcheck source=lib/nvidia-driver.sh
@@ -176,7 +176,7 @@ cmd_driver() {
 
     echo -e "${BLUE}=== NVIDIA Driver Update ===${NC}"
 
-    nvidia_detect_installed
+    nvidia_detect_installed || return 1
     nvidia_scan_gpus
     log_step "Installed driver flavour: ${NV_FLAVOUR:-none found}${NV_SOURCE:+ ($NV_SOURCE)}"
 

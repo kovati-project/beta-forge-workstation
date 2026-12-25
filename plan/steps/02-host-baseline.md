@@ -52,7 +52,8 @@ bash configs/drivers/install-nvidia.sh
 Do not `apt install nvidia-driver-<n>` by hand: that package has the proprietary
 kernel modules, replaces an installed `-open` driver, and does not work with
 Blackwell and newer GPUs. The script keeps the installed flavour and picks open
-where the GPUs need it (`DRIVER_FLAVOUR=open|proprietary` overrides).
+where the GPUs need it (`DRIVER_FLAVOUR=open|proprietary` overrides). It does not
+downgrade a newer installed branch unless `DRIVER_VERSION` asks for it.
 
 After reboot:
 

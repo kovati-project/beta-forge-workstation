@@ -27,28 +27,43 @@ NVIDIA_PCI_DIR="${NVIDIA_PCI_DIR:-/sys/bus/pci/devices}"
 #   NV_LOADED   flavour of the loaded module, or ""
 #   NV_BRANCH   highest installed branch of that flavour, or ""
 #   NV_SERVER   "-server" if that package is a server build, else ""
+#   NV_INSTALLED_BRANCH  highest installed branch of either flavour, from the
+#               package names or versions, else the loaded module's, or ""
+# Returns 1, having said why, when dpkg-query fails: "cannot tell" is not
+# "nothing installed".
 # The nvidia-driver-* (or nvidia-open) metapackages decide; a headless install
 # has only dkms/headless packages; then the loaded module, which also breaks a
 # tie. linux-modules-nvidia-* counts only when there is nothing else and one of
 # them is -open: old kernels' modules of the other flavour stay installed after
 # a change, so with both it is "mixed".
 nvidia_detect_installed() {
-    local installed names="" tier name line
+    local listing installed names="" tier name line version rc=0
     local open_re='-open(-dkms)?$|^nvidia-open(-[0-9]+)?$'
     NV_FLAVOUR="" NV_SOURCE="" NV_LOADED="" NV_BRANCH="" NV_SERVER=""
+    NV_INSTALLED_BRANCH=""
+    local loaded_branch=""
 
     if line=$(grep -m1 '^NVRM version:' "$NVIDIA_PROC_VERSION" 2>/dev/null); then
         case "$line" in
             *"Open Kernel Module"*) NV_LOADED=open ;;
             *"Kernel Module"*) NV_LOADED=proprietary ;;
         esac
+        [[ "$line" =~ [[:space:]]([0-9]{3,})\.[0-9] ]] && loaded_branch=${BASH_REMATCH[1]}
     fi
 
     # Second status letter: every state with files on disk, so a half-done install
     # (a failed DKMS build leaves iF / iU) still counts. Not "n" (not installed)
     # or "c" (only config files left).
-    installed=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'nvidia-*' 'linux-modules-nvidia-*' 2>/dev/null \
-        | awk '$1 ~ /^.[iUFHWt]/ {print $2}') || true   # exit 1: a pattern matched nothing
+    # Exit 1 means a pattern matched nothing. Its messages are kept for the error
+    # below; they do not look like a status line to awk.
+    listing=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' 'nvidia-*' 'linux-modules-nvidia-*' 2>&1) || rc=$?
+    if [ "$rc" -gt 1 ]; then
+        log_error "dpkg-query failed (exit $rc): cannot tell which NVIDIA driver is installed. Nothing was changed."
+        tail -n 5 <<< "$listing" | sed 's/^/    /' >&2
+        return 1
+    fi
+    listing=$(awk '$1 ~ /^.[iUFHWt]/ {print $2, $3}' <<< "$listing")
+    installed=$(awk '{print $1}' <<< "$listing")
     for tier in \
         '^nvidia-(driver-[0-9]+(-server)?(-open)?|open(-[0-9]+)?)$' \
         '^nvidia-((headless(-no-dkms)?|dkms)-[0-9]+(-server)?(-open)?|kernel(-open)?-dkms)$'; do
@@ -64,6 +79,20 @@ nvidia_detect_installed() {
             names=""
         fi
     fi
+
+    # nvidia-open and nvidia-kernel-*dkms carry the branch only in their version.
+    for name in $names; do
+        if [[ "$name" =~ -([0-9]+)(-server)?(-open)?$ ]] \
+            && (( BASH_REMATCH[1] > ${NV_INSTALLED_BRANCH:-0} )); then
+            NV_INSTALLED_BRANCH=${BASH_REMATCH[1]}
+        fi
+        version=$(awk -v n="$name" '$1 == n {print $2; exit}' <<< "$listing")
+        if [[ "$version" =~ ^([0-9]+:)?([0-9]{3,})\. ]] \
+            && (( BASH_REMATCH[2] > ${NV_INSTALLED_BRANCH:-0} )); then
+            NV_INSTALLED_BRANCH=${BASH_REMATCH[2]}
+        fi
+    done
+    NV_INSTALLED_BRANCH=${NV_INSTALLED_BRANCH:-$loaded_branch}
 
     if [ -z "$names" ]; then
         NV_FLAVOUR=$NV_LOADED
@@ -172,19 +201,25 @@ nvidia_choose_package() {
 }
 
 # For the install scripts: which packages to install for <branch>, keeping what
-# is there. DRIVER_FLAVOUR=open|proprietary overrides the flavour. Sets
-# NV_PACKAGE and NV_UTILS_PACKAGE; returns 1 when nothing must be installed.
+# is there. <explicit> is non-empty when the user asked for <branch>; otherwise
+# it is the script's default, and a newer installed branch is kept instead.
+# DRIVER_FLAVOUR=open|proprietary overrides the flavour. Sets NV_PACKAGE and
+# NV_UTILS_PACKAGE; returns 1 when nothing must be installed.
 nvidia_resolve_install() {
-    local version=$1 want=${DRIVER_FLAVOUR:-}
+    local version=$1 explicit=${2:-} want=${DRIVER_FLAVOUR:-}
     case "$want" in
         ""|open|proprietary) ;;
         *)
             log_error "DRIVER_FLAVOUR must be open or proprietary (got '$want')"
             return 1 ;;
     esac
-    nvidia_detect_installed
+    nvidia_detect_installed || return 1
     nvidia_scan_gpus
     echo "Installed driver flavour: ${NV_FLAVOUR:-none found}${NV_SOURCE:+ ($NV_SOURCE)}"
+    if [ -z "$explicit" ] && (( ${NV_INSTALLED_BRANCH:-0} > version )); then
+        log_warn "Keeping the installed driver branch $NV_INSTALLED_BRANCH, newer than the default $version (DRIVER_VERSION=$version would downgrade)"
+        version=$NV_INSTALLED_BRANCH
+    fi
     nvidia_choose_package "$version" "$want" || return 1
     # The utils package has no -open variant, only a -server one.
     NV_UTILS_PACKAGE="nvidia-utils-$version$NV_TARGET_SERVER"

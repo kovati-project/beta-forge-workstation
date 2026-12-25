@@ -153,6 +153,19 @@
   color: var(--text);
 }
 
+.collection-row--static {
+  cursor: default;
+}
+
+.collection-row--static:hover {
+  background: none;
+  border-left-color: transparent;
+}
+
+.collection-row--static:hover td {
+  color: var(--text2);
+}
+
 .col-arrow {
   width: 20px;
   text-align: right;

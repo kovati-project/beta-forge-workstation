@@ -62,22 +62,27 @@ function CollectionTable({ type, columns, rows, onSelect }) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((row) => (
-          <tr
-            key={row.name}
-            className="collection-row"
-            onClick={() => onSelect(type, row.name)}
-          >
-            {columns.map((c) => (
-              <td key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</td>
-            ))}
-            <td className="col-arrow">
-              {/* The row is clickable with a mouse; this is the keyboard and
-                  screen-reader way in (#286). The row handles the click. */}
-              <button type="button" className="row-open" aria-label={`Open ${row.name}`}>›</button>
-            </td>
-          </tr>
-        ))}
+        {rows.map((row) => {
+          // A directory the API will not list (backups) keeps its size row, with
+          // nothing to open.
+          const open = row.browsable !== false;
+          return (
+            <tr
+              key={row.name}
+              className={open ? 'collection-row' : 'collection-row collection-row--static'}
+              onClick={open ? () => onSelect(type, row.name) : undefined}
+            >
+              {columns.map((c) => (
+                <td key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</td>
+              ))}
+              <td className="col-arrow">
+                {/* The row is clickable with a mouse; this is the keyboard and
+                    screen-reader way in (#286). The row handles the click. */}
+                {open && <button type="button" className="row-open" aria-label={`Open ${row.name}`}>›</button>}
+              </td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
