@@ -1,4 +1,4 @@
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { usePoll } from './usePoll';
 
 export const ALERTS_POLL_MS = 30000;

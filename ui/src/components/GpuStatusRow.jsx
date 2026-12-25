@@ -1,4 +1,4 @@
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { GpuCard } from './GpuCard';
 import { Unavailable } from './Unavailable';
 import './GpuStatusRow.css';

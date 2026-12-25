@@ -1,4 +1,4 @@
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { Panel } from '../components/Panel';
 import { SecretsSection } from '../components/SecretsSection';
 import { NetworkSection } from '../components/NetworkSection';

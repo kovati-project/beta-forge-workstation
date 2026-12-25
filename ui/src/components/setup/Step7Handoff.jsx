@@ -100,7 +100,7 @@ export default function Step7Handoff({ profile }) {
   return (
     <div className="setup-step handoff">
       <div className="completion-banner">
-        <h1>✓ Setup is complete.</h1>
+        <h2>✓ Setup is complete.</h2>
       </div>
 
       <div className="handoff-content">

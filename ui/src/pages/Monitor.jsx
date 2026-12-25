@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { Panel } from '../components/Panel';
 import { AlertSummary } from '../components/AlertSummary';
 import { ActiveAlertsList } from '../components/ActiveAlertsList';

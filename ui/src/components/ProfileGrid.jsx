@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
 import { errorDetail } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';

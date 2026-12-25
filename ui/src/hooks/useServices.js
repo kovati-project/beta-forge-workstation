@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { errorDetail } from '../utils/apiErrors';
 import { usePoll } from './usePoll';
 
