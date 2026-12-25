@@ -70,7 +70,7 @@ def test_langfuse_healthcheck_can_pass_in_its_image():
     kind, probe = _services("compose.storage.yml")["langfuse"]["healthcheck"]["test"]
     assert kind == "CMD-SHELL"  # a shell has to expand $HOSTNAME
     assert probe.startswith("wget ")
-    assert "http://$$HOSTNAME:3000/api/public/health" in probe
+    assert "http://$$HOSTNAME:3000/api/public/health?failIfDatabaseUnavailable=true" in probe
 
 
 def test_authentik_redis_healthcheck_authenticates():

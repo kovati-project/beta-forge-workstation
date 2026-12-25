@@ -167,8 +167,9 @@ services:
         condition: service_healthy
     # The image has BusyBox wget but no curl. Next.js binds to $HOSTNAME (the container ID),
     # not to loopback, so localhost is refused. $$: expanded in the container, not by compose.
+    # Without the parameter the endpoint answers 200 even when Postgres is down.
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -T 5 -O /dev/null \"http://$$HOSTNAME:3000/api/public/health\""]
+      test: ["CMD-SHELL", "wget -q -T 5 -O /dev/null \"http://$$HOSTNAME:3000/api/public/health?failIfDatabaseUnavailable=true\""]
       interval: 30s
       timeout: 10s
       retries: 3
