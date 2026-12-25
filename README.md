@@ -241,9 +241,9 @@ steps, roles and CSRF rules.
 ## Backup and recovery
 
 ```bash
-bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
-bash scripts/backup.sh configs     # configs only (fast)
-BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
+sudo bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
+sudo bash scripts/backup.sh configs     # configs only (fast)
+sudo BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
 ```
 
 Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
@@ -337,14 +337,17 @@ docker compose -f docker/compose.loadout.yml up -d     # loadout manager
 `up -d` recreates only the containers whose configuration changed. Do not use
 `docker compose restart`; it does not re-read `docker/.env`.
 
-Client machines (the Continue.dev configs in `configs/continue/` and
-`configs/open-webui/continue-config.json`, and `scripts/test-coding-agent.ps1`)
-address the workstation as `kovati.lan`. Add one hosts entry per client, and an
-IP change is then a one-line edit there:
+Client machines use two names for the workstation. The Continue.dev configs in
+`configs/continue/` and `scripts/test-coding-agent.ps1` reach the models at
+`https://ai.local/v1`, with an API key
+([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script's
+`-Server` (its OpenHands check) defaults to the client's `WORKSTATION_HOST`
+environment variable, else `kovati.lan`.
+Add one hosts entry per client, and an IP change is then a one-line edit there:
 
 ```text
 # Windows: C:\Windows\System32\drivers\etc\hosts   Linux/macOS: /etc/hosts
-<WORKSTATION_IP>  kovati.lan
+<WORKSTATION_IP>  ai.local kovati.lan
 ```
 
 If you set `WORKSTATION_HOST=kovati.lan` on the workstation too, give the
@@ -361,7 +364,7 @@ Quick triage:
 ```bash
 bash scripts/healthcheck.sh        # identify failing services
 docker logs <container>            # check error output
-docker compose -f docker/compose.<stack>.yml config  # validate compose config
+docker compose -f docker/compose.<stack>.yml config --quiet  # validate compose config (without --quiet it prints every secret)
 ```
 
 Common fixes:
@@ -369,7 +372,7 @@ Common fixes:
 | Symptom | Fix |
 |---|---|
 | Docker not running | `sudo systemctl start docker` |
-| Port already in use | `docker ps -a` then `docker rm <id>` |
+| Port already in use | `sudo ss -ltnp \| grep :<port>` shows what holds it; `docker stop <name>` if it is a container you don't need |
 | GPU not visible | `nvidia-smi` — if fails, reboot and check driver |
 | Secrets missing | `bash scripts/init-secrets.sh` |
 | `/data/` missing | `sudo bash scripts/setup-storage.sh` |

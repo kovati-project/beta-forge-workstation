@@ -81,7 +81,7 @@ fi
 
 # 8. All services defined in compose
 for service in minio qdrant postgres langfuse; do
-    if docker compose -f docker/compose.storage.yml config | grep -q "^    $service:"; then
+    if docker compose -f docker/compose.storage.yml config --services 2>/dev/null | grep -qx "$service"; then
         check_pass "Service defined: $service"
     else
         check_fail "Service not defined: $service"

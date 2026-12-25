@@ -595,7 +595,7 @@ tests:
               gpu: "0"
             exp_annotations:
               summary: "GPU 0 VRAM nearly full"
-              description: "GPU 0 has only 512MiB free VRAM"
+              description: "GPU 0 has only 512 MiB free VRAM"
 
   # ── Row remapping (#402) ──────────────────────────────────────────────────
   - name: gpu_row_remap_failure_fires
@@ -728,7 +728,7 @@ tests:
               component: prometheus
             exp_annotations:
               summary: "Prometheus scrape failures"
-              description: "Prometheus is rejecting scraped samples at 1 per second"
+              description: "Prometheus is rejecting scraped samples at 1.00 per second"
 
   - name: high_scrape_fail_quiet_without_rejections
     interval: 1m
@@ -974,5 +974,397 @@ tests:
         alertname: BackupNoData
         exp_alerts: []
       - eval_time: 40m
+        alertname: BackupNoData
+        exp_alerts: []
+
+  # ── Limits and waiting times ──────────────────────────────────────────────
+  # A value just past the limit fires, one just inside it does not, and nothing
+  # fires before the rule's `for` has elapsed.
+
+  # gpu 1 sits exactly on the limit.
+  - name: gpu_high_temperature_limit_and_wait
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="0"}'
+        values: '84+0x10'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="1"}'
+        values: '83+0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GPUHighTemperature
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: GPUHighTemperature
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "gpu"
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU 0 high temperature"
+              description: "GPU 0 temperature 84°C exceeds 83°C threshold for 2 minutes"
+
+  - name: gpu_critical_temperature_limit_and_wait
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="0"}'
+        values: '89 89 91+0x10'
+      - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="1"}'
+        values: '90+0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GPUCriticalTemperature
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GPUCriticalTemperature
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "gpu"
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU 0 CRITICAL temperature"
+              description: "GPU 0 temperature 91°C — throttling or shutdown imminent"
+
+  - name: gpu_vram_critical_limit_and_wait
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_FB_FREE{gpu="0"}'
+        values: '5000 5000 1000+0x10'
+      - series: 'DCGM_FI_DEV_FB_FREE{gpu="1"}'
+        values: '1024+0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GPUVRAMCritical
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GPUVRAMCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "gpu"
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU 0 VRAM nearly full"
+              description: "GPU 0 has only 1000 MiB free VRAM"
+
+  # The rate exists from the second sample (1m), so `for: 5m` ends at 6m.
+  - name: gpu_thermal_throttling_wait
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_THERMAL_VIOLATION{gpu="0"}'
+        values: '0+1000000x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GPUThermalThrottling
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: GPUThermalThrottling
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "gpu"
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU 0 thermally throttled"
+              description: "GPU 0 has been clock-throttled by temperature for 5 minutes"
+
+  - name: cpu_high_temperature_limit_and_wait
+    interval: 1m
+    input_series:
+      - series: 'node_hwmon_temp_celsius{chip="cpu0", sensor="temp1"}'
+        values: '86+0x10'
+      - series: 'node_hwmon_temp_celsius{chip="cpu0", sensor="temp2"}'
+        values: '85+0x10'
+      - series: 'node_hwmon_chip_names{chip="cpu0", chip_name="k10temp"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CPUHighTemperature
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CPUHighTemperature
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "system"
+              chip: "cpu0"
+              chip_name: "k10temp"
+              sensor: "temp1"
+            exp_annotations:
+              summary: "CPU temperature high"
+              description: "CPU sensor temp1 (k10temp) temperature 86°C exceeds 85°C for 5 minutes"
+
+  # Load 3 on 2 CPUs. Each CPU has a series per mode; only the idle ones are counted.
+  - name: system_high_load_counts_each_cpu_once_and_waits
+    interval: 1m
+    input_series:
+      - series: 'node_load5{instance="node-exporter:9100", job="node-metrics"}'
+        values: '3+0x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="0", mode="idle"}'
+        values: '0+30x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="0", mode="user"}'
+        values: '0+30x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="1", mode="idle"}'
+        values: '0+30x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="1", mode="user"}'
+        values: '0+30x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SystemHighLoad
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SystemHighLoad
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "system"
+              instance: "node-exporter:9100"
+              job: "node-metrics"
+            exp_annotations:
+              summary: "System load very high"
+              description: "5-minute load average 3 exceeds the CPU count"
+
+  - name: system_memory_low_limit
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{instance="a"}'
+        values: '9+0x10'
+      - series: 'node_memory_MemTotal_bytes{instance="a"}'
+        values: '100+0x10'
+      - series: 'node_memory_MemAvailable_bytes{instance="b"}'
+        values: '11+0x10'
+      - series: 'node_memory_MemTotal_bytes{instance="b"}'
+        values: '100+0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SystemMemoryLow
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SystemMemoryLow
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "system"
+              instance: "a"
+            exp_annotations:
+              summary: "System memory low"
+              description: "Available memory 9% — consider stopping tasks"
+
+  # /data is 89% full, and a full tmpfs does not count.
+  - name: filesystem_critical_limit_type_and_wait
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '100+0x10'
+      - series: 'node_filesystem_free_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '9+0x10'
+      - series: 'node_filesystem_size_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
+        values: '100+0x10'
+      - series: 'node_filesystem_free_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
+        values: '11+0x10'
+      - series: 'node_filesystem_size_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+        values: '100+0x10'
+      - series: 'node_filesystem_free_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FilesystemCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: FilesystemCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "system"
+              device: "/dev/sda1"
+              fstype: "ext4"
+              mountpoint: "/"
+            exp_annotations:
+              summary: "Filesystem /dev/sda1 nearly full"
+              description: "Filesystem / is 91% full"
+
+  - name: network_interface_down_wait
+    interval: 1m
+    input_series:
+      - series: 'node_network_up{device="eno1"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NetworkInterfaceDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: NetworkInterfaceDown
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "network"
+              device: "eno1"
+            exp_annotations:
+              summary: "Network interface eno1 down"
+              description: "Interface eno1 is not operational"
+
+  - name: service_down_wait
+    interval: 1m
+    input_series:
+      - series: 'up{job="open-webui", instance="open-webui:8080"}'
+        values: '1 1 0+0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "service"
+              job: "open-webui"
+              instance: "open-webui:8080"
+            exp_annotations:
+              summary: "Service open-webui unavailable"
+              description: "Service open-webui (open-webui:8080) is not responding to scrape"
+
+  # 0.12 rejected samples a second. The 5m rate passes 0.1 at 5m, then `for: 5m` has to elapse.
+  - name: high_scrape_fail_limit_and_wait
+    interval: 1m
+    input_series:
+      - series: 'prometheus_target_scrapes_exceeded_sample_limit_total{job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_exceeded_body_size_limit_total{job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_order_total{job="prometheus"}'
+        values: '0+7.2x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_bounds_total{job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_duplicate_timestamp_total{job="prometheus"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HighScrapeFail
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HighScrapeFail
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "prometheus"
+            exp_annotations:
+              summary: "Prometheus scrape failures"
+              description: "Prometheus is rejecting scraped samples at 0.12 per second"
+
+  # 0.08 a second stays under the limit.
+  - name: high_scrape_fail_quiet_below_limit
+    interval: 1m
+    input_series:
+      - series: 'prometheus_target_scrapes_exceeded_sample_limit_total{job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_exceeded_body_size_limit_total{job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_order_total{job="prometheus"}'
+        values: '0+4.8x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_bounds_total{job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_duplicate_timestamp_total{job="prometheus"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighScrapeFail
+        exp_alerts: []
+
+  # 90% of the requests wait up to 10 s and the rest up to 15 s: p95 is 12.5 s.
+  - name: vllm_high_latency_limit_and_wait
+    interval: 1m
+    input_series:
+      - series: 'vllm:request_queue_time_seconds_bucket{le="10.0", job="vllm-pair-a", instance="host:8000", model_name="m"}'
+        values: '0+90x12'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="15.0", job="vllm-pair-a", instance="host:8000", model_name="m"}'
+        values: '0+100x12'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="+Inf", job="vllm-pair-a", instance="host:8000", model_name="m"}'
+        values: '0+100x12'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: vLLMHighLatency
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: vLLMHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "inference"
+              job: "vllm-pair-a"
+              instance: "host:8000"
+              model_name: "m"
+            exp_annotations:
+              summary: "vLLM requests queueing"
+              description: "vLLM p95 queue time 12.5s on vllm-pair-a (host:8000, model m): the server is saturated"
+
+  - name: vllm_kv_cache_limit
+    interval: 1m
+    input_series:
+      - series: 'vllm:kv_cache_usage_perc{job="a", instance="a:8000", model_name="m"}'
+        values: '0.96+0x15'
+      - series: 'vllm:kv_cache_usage_perc{job="b", instance="b:8000", model_name="m"}'
+        values: '0.94+0x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: vLLMKVCacheHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: vLLMKVCacheHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              component: "inference"
+              job: "a"
+              instance: "a:8000"
+              model_name: "m"
+            exp_annotations:
+              summary: "vLLM KV cache nearly full"
+              description: "vLLM KV cache 96% used on a (a:8000, model m) for 10 minutes"
+
+  - name: gpu_pressure_limit_and_wait
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_UTIL{gpu="0"}'
+        values: '96+0x25'
+      - series: 'DCGM_FI_DEV_GPU_UTIL{gpu="1"}'
+        values: '94+0x25'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: GPUPressure
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GPUPressure
+        exp_alerts:
+          - exp_labels:
+              severity: "info"
+              component: "training"
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU sustained high utilization"
+              description: "GPU 0 sustained > 95% average utilization for 30+ min (normal for training)"
+
+  # An expected service without profile_gated is ServiceDown's to report.
+  - name: profile_service_down_only_for_gated_targets
+    interval: 1m
+    input_series:
+      - series: 'loadout_service_expected{profile="p", service="s"}'
+        values: '1+0x15'
+      - series: 'up{job="s", instance="s:80", service="s"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ProfileServiceDown
+        exp_alerts: []
+
+  # Only loadout-manager is expected to export the backup series.
+  - name: backup_no_data_ignores_other_targets
+    interval: 1m
+    input_series:
+      - series: 'up{instance="node-exporter:9100", job="node-metrics"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 18m
         alertname: BackupNoData
         exp_alerts: []
