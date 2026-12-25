@@ -5,7 +5,10 @@ import { act, fireEvent } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockApi } from '../../tools/mock-api/index.js';
 import { CONNECTION_LOST, fetchWithProgress } from '../../src/utils/progress.js';
-import { SERVICE_ACTION_TIMEOUT_MS, serviceProgress, withService } from '../../src/utils/serviceActions.js';
+import {
+  SERVICE_ACTION_TIMEOUT_MS, isPageActionRunning, pageActionsSnapshot, runPageAction, serviceProgress,
+  takeOutcomes, withService,
+} from '../../src/utils/serviceActions.js';
 import { pageText, renderPage, settle } from './helpers.jsx';
 import { answer } from './dialogHelpers.jsx';
 
@@ -175,6 +178,30 @@ describe('a start that is still reporting', () => {
   });
 });
 
+describe('a restart or rollback that stops answering', () => {
+  it('is given up on only after the lines stop, and is busy no more', async () => {
+    vi.useFakeTimers();
+    let stream;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      stream = openStream(init.signal);
+      return stream.response;
+    }));
+    const done = runPageAction('idle', 'x', (onProgress, signal) => fetchWithProgress('/x', { signal }, onProgress));
+    const busy = () => isPageActionRunning(pageActionsSnapshot(), 'idle', 'x');
+    for (let i = 0; i < 3; i += 1) {
+      await vi.advanceTimersByTimeAsync(SERVICE_ACTION_TIMEOUT_MS - 1000);
+      stream.line(SECOND);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(busy()).toBe(true);
+    await vi.advanceTimersByTimeAsync(SERVICE_ACTION_TIMEOUT_MS + 1000);
+    await done;
+    expect(busy()).toBe(false);
+    expect(takeOutcomes('idle')[0].error.message).toMatch(/^no answer after 11 minutes/);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('fetchWithProgress', () => {
   it('passes a plain answer through, with its status', async () => {
     const plain = new Response('{"detail": {"message": "no"}}', { status: 409, headers: { 'Content-Type': 'application/json' } });
@@ -285,7 +312,28 @@ describe('Operations > Restart that waits for a database', () => {
     await push((s) => s.line(FIRST));
     await leaveAndReturn(api, '/operations',
       () => push((s) => s.result({ status: 409, detail: { message: `langfuse was not recreated, ${HELD}` } })));
-    expect(container.querySelector('.error-banner').textContent).toBe(`langfuse was not recreated, ${HELD}`);
+    expect(container.querySelector('.error-banner').textContent)
+      .toMatch(new RegExp(`^langfuse was not recreated, .* \\(finished at .+\\)$`));
+  });
+
+  it('shows every restart outcome that arrived while the page was left', async () => {
+    await runPageAction('restart', 'langfuse', async () => { throw new Error('langfuse FAILED'); });
+    await runPageAction('restart', 'grafana', async () => { throw new Error('connection lost'); });
+    await runPageAction('restart', 'postgres', async () => ({
+      service: 'postgres', current_status: 'running', note: 'Not recreated.' }));
+    const { container } = await renderPage('/operations');
+    const banners = [...container.querySelectorAll('.error-banner, .notice-banner')].map((el) => el.textContent);
+    expect(banners).toEqual([
+      expect.stringMatching(/^langfuse FAILED \(finished at .+\)$/),
+      expect.stringMatching(/^grafana: connection lost \(finished at /),
+      expect.stringMatching(/^postgres restarted \(running\)\. Not recreated\. \(finished at /),
+    ]);
+  });
+
+  it('takes the code of a 409 for "busy", whatever its text', async () => {
+    const { container, push } = await restart();
+    await push((s) => s.result({ status: 409, detail: { message: 'langfuse: wait your turn', code: 'busy' } }));
+    expect(container.querySelector('.notice-banner.warn').textContent).toBe('Already in progress: langfuse: wait your turn');
   });
 
   it('calls a busy refusal "already in progress", not an error', async () => {
@@ -365,6 +413,24 @@ describe('Settings > Stack rollback that waits for a database', () => {
     const { container, push } = await rollback();
     await push((s) => s.result({ status: 409, detail: { message } }));
     expect(container.querySelector('.stack-section .error-banner')).toBeNull();
-    expect(container.querySelector('.stack-section .warning-banner').textContent).toBe(`Already in progress: ${message}`);
+    const named = message.includes('prometheus') ? message : `prometheus: ${message}`;
+    expect(container.querySelector('.stack-section .warning-banner').textContent).toBe(`Already in progress: ${named}`);
+  });
+
+  it('takes the code of a 409 for "busy", whatever its text', async () => {
+    const { container, push } = await rollback();
+    await push((s) => s.result({ status: 409, detail: { message: 'prometheus: wait your turn', code: 'busy' } }));
+    expect(container.querySelector('.stack-section .warning-banner').textContent)
+      .toBe('Already in progress: prometheus: wait your turn');
+  });
+
+  it('shows every rollback outcome that arrived while the page was left', async () => {
+    await runPageAction('rollback', 'prometheus', async () => { throw new Error('prometheus FAILED'); });
+    await runPageAction('rollback', 'grafana', async () => { throw new Error('grafana FAILED'); });
+    const { container } = await renderPage('/settings');
+    expect([...container.querySelectorAll('.stack-section .error-banner')].map((el) => el.textContent)).toEqual([
+      expect.stringMatching(/^Rollback failed: prometheus FAILED \(finished at /),
+      expect.stringMatching(/^Rollback failed: grafana FAILED \(finished at /),
+    ]);
   });
 });

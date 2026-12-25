@@ -5,7 +5,7 @@ import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
-import { usePageActions } from '../hooks/usePageActions';
+import { lateNote, namingService, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { isBusyRefusal } from '../utils/apiErrors';
 import './StackManagementSection.css';
@@ -23,7 +23,8 @@ export function StackManagementSection({ isAppliance }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const { confirm } = useDialogs();
-  const [alreadyRunning, setAlreadyRunning] = useState(null);
+  // One banner per rollback outcome: several can arrive together.
+  const [rollbackResults, setRollbackResults] = useState([]);
 
   // Databases the update pulled a new image for but never recreates (#233).
   const manualLines = updateLines
@@ -52,7 +53,7 @@ export function StackManagementSection({ isAppliance }) {
     setUpdateLines(['Starting update process...']);
     setError(null);
     setNotice(null);
-    setAlreadyRunning(null);
+    setRollbackResults([]);
 
     try {
       const response = await updateAllServices();
@@ -80,15 +81,21 @@ export function StackManagementSection({ isAppliance }) {
 
   // A rollback is kept outside the page (utils/serviceActions.js), so it is still
   // busy, and its outcome still shown, after leaving and coming back.
-  const rollbacks = usePageActions('rollback', async ({ value: result, error: failure }) => {
+  const rollbacks = usePageActions('rollback', async (outcome, late) => {
+    const { id, name, value: result, error: failure } = outcome;
+    let tone = 'success';
+    let text;
     if (!failure) {
-      setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
-      await reload();
-    } else if (isBusyRefusal(failure.message)) {
-      setAlreadyRunning(`Already in progress: ${failure.message}`);
+      text = `${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
+    } else if (isBusyRefusal(failure)) {
+      tone = 'warning';
+      text = `Already in progress: ${namingService(name, failure.message)}`;
     } else {
-      setError(`Rollback failed: ${failure.message}`);
+      tone = 'error';
+      text = `Rollback failed: ${namingService(name, failure.message)}`;
     }
+    setRollbackResults((prev) => [...prev, { id, tone, text: text + lateNote(outcome, late) }]);
+    if (!failure) await reload();
   });
   const rollingBack = (serviceName) => isPageActionRunning(rollbacks, 'rollback', serviceName);
 
@@ -103,8 +110,9 @@ export function StackManagementSection({ isAppliance }) {
 
     setError(null);
     setNotice(null);
-    setAlreadyRunning(null);
-    await runPageAction('rollback', serviceName, (onProgress) => rollbackService(serviceName, onProgress));
+    setRollbackResults([]);
+    await runPageAction('rollback', serviceName,
+      (onProgress, signal) => rollbackService(serviceName, onProgress, signal));
   };
 
   if (loading) {
@@ -128,7 +136,9 @@ export function StackManagementSection({ isAppliance }) {
     <div className="stack-section">
       {error && <div className="error-banner" role="alert">{error}</div>}
       {notice && <div className="success-banner" role="status">{notice}</div>}
-      {alreadyRunning && <div className="warning-banner" role="status">{alreadyRunning}</div>}
+      {rollbackResults.map(({ id, tone, text }) => (
+        <div key={id} className={`${tone}-banner`} role={tone === 'error' ? 'alert' : 'status'}>{text}</div>
+      ))}
       {manualLines.length > 0 && (
         <div className="warning-banner" role="alert">
           <strong>Databases not recreated, manual update needed</strong>
