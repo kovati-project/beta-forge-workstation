@@ -208,6 +208,8 @@ def test_the_probes_of_sandbox_plugin_daemon_and_web():
     assert svcs["dify-sandbox"]["healthcheck"]["test"] == [
         "CMD", "curl", "-f", "--noproxy", "*", f"http://127.0.0.1:{env['SANDBOX_PORT']}/health"]
     env = _env(svcs["dify-plugin-daemon"])
+    # the daemon logs every probe request unless this is off (default true)
+    assert env["HEALTH_API_LOG_ENABLED"] == "false"
     assert svcs["dify-plugin-daemon"]["healthcheck"]["test"] == [
         "CMD", "curl", "-f", f"http://127.0.0.1:{env['SERVER_PORT']}/health/check"]
     # Alpine: no curl in dify-web

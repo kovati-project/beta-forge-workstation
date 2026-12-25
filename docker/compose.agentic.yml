@@ -337,6 +337,8 @@ services:
       - PLUGIN_STORAGE_TYPE=local
       - PLUGIN_STORAGE_LOCAL_ROOT=/app/storage
       - FORCE_VERIFYING_SIGNATURE=true
+      # Default true: the healthcheck below would write a request line every 30 s.
+      - HEALTH_API_LOG_ENABLED=false
     networks:
       - default
       - dify-backend
@@ -350,7 +352,7 @@ services:
     volumes:
       - dify-plugin-storage:/app/storage
     healthcheck:
-      # The daemon's own probe route (no key, not logged; 0.6.15). Dify's compose has
+      # The daemon's own probe route (no key; 0.6.15). Dify's compose has
       # none; the image installs curl.
       test: ["CMD", "curl", "-f", "http://127.0.0.1:5002/health/check"]
       interval: 30s
