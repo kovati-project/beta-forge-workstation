@@ -1690,8 +1690,9 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
         raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
-    shown = {"provider": cfg["provider"], "endpoint": assistant_api.describe_endpoint(cfg),
-             "base_url": cfg.get("base_url")}
+    public = assistant_api.public_config(cfg)           # URL credentials masked
+    shown = {"provider": cfg["provider"], "endpoint": public["endpoint"],
+             "base_url": public.get("base_url")}
     try:
         models = await assistant_api.probe(cfg)
         return {"ok": True, **shown, "models": models}
