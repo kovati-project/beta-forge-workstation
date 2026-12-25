@@ -18,7 +18,9 @@
  * (egress-proxy.mjs, #272) on 127.0.0.1:<port> before the child, and appends
  * `--proxy-server http://127.0.0.1:<port> --proxy-bypass <-loopback>` to the
  * child's command line, after the compose options, so they cannot turn the
- * filter off.
+ * filter off. It also appends `--config egress-browser.json`, which stops
+ * WebRTC from sending UDP around the proxy. Playwright MCP takes one config
+ * file, so it refuses to start if it is given another.
  *
  * Fails closed: exits at startup if the token is unset or shorter than 16
  * characters, and exits when Playwright does (the restart policy brings both
@@ -39,6 +41,8 @@ import { createEgressProxy } from './egress-proxy.mjs';
 const MIN_TOKEN_LENGTH = 16;
 const MAX_REPORTED_CLIENTS = 32;
 const BODY = '{"error":"unauthorized"}';
+// Chromium arguments the egress filter depends on (WebRTC), as a Playwright MCP config.
+const EGRESS_BROWSER_CONFIG = fileURLToPath(new URL('./egress-browser.json', import.meta.url));
 const WS = /^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g;
 
 function die(message) {
@@ -189,6 +193,11 @@ async function main() {
   // can be overridden from compose.
   const forced = ['--host', '127.0.0.1', '--port', String(opts.upstreamPort)];
   if (opts.egressPort !== null) {
+    // The forced --config below would silently replace another one, or be replaced by it.
+    if (args.some((a) => a === '--config' || a.startsWith('--config=')) || process.env.PLAYWRIGHT_MCP_CONFIG) {
+      die('--config and PLAYWRIGHT_MCP_CONFIG cannot be used with --egress-port: ' +
+          `add the settings to ${EGRESS_BROWSER_CONFIG} instead`);
+    }
     const egress = createEgressProxy();
     await new Promise((resolve, reject) => {
       egress.once('error', reject);
@@ -198,7 +207,8 @@ async function main() {
     // `<-loopback>` is the whole bypass list: loopback goes through the filter
     // too (Playwright adds it anyway; explicit here so a compose
     // `--proxy-bypass` cannot route anything around the filter).
-    forced.push('--proxy-server', `http://127.0.0.1:${opts.egressPort}`, '--proxy-bypass', '<-loopback>');
+    forced.push('--proxy-server', `http://127.0.0.1:${opts.egressPort}`, '--proxy-bypass', '<-loopback>',
+                '--config', EGRESS_BROWSER_CONFIG);
   }
   const child = spawn(cmd, [...args, ...forced], { stdio: 'inherit', env: process.env });
   child.on('error', (err) => die(`cannot start ${cmd}: ${err.message}`));

@@ -693,12 +693,12 @@ services:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
     # tag suffix means a host that still has an older image builds the new
     # one on `up` instead of silently running it: -auth for #138, -auth2 for
-    # per-server tokens (#215), -egress for the egress guard (#272), -locked
-    # for the hash-locked venvs (#376).
+    # per-server tokens (#215), -egress/-egress2 for the egress guard (#272),
+    # -locked for the hash-locked venvs (#376).
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress-locked
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress2-locked
     container_name: mcp-fetch
     restart: unless-stopped
     # Not published (#138): fetch makes requests from inside the Docker
@@ -731,10 +731,11 @@ services:
     # 127.0.0.1:3102 inside this container, so Playwright is not reachable on
     # the Docker network at all (#164). It also refuses to start without the token.
     # The same entry point runs the egress filter (#272) on 127.0.0.1:3104 and
-    # appends --proxy-server/--proxy-bypass after these options, so Chromium
-    # only reaches public addresses; the -egress tag makes an older image rebuild.
+    # appends --proxy-server/--proxy-bypass/--config after these options, so
+    # Chromium only reaches public addresses, WebRTC included (do not add --config
+    # here: it refuses to start); the -egress2 tag makes an older image rebuild.
     build: ./mcp/browser
-    image: kovati/mcp-browser:v0.0.83-auth2-egress
+    image: kovati/mcp-browser:v0.0.83-auth2-egress2
     container_name: mcp-browser
     restart: unless-stopped
     # Not published (#164): it makes requests from inside the Docker network,

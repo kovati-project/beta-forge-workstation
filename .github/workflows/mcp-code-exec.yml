@@ -128,7 +128,7 @@ jobs:
         run: |
           docker run --rm --network ai-workstation -e T="$MCP_AUTH_TOKEN" \
             -v "$PWD/docker/mcp/browser/tests/network_probe.js:/probe.js:ro" \
-            --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress /probe.js
+            --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress2 /probe.js
 
       - name: mcp-fetch image starts with the token and refuses without it
         run: |
@@ -197,7 +197,7 @@ jobs:
             MCP_ACCEPT_LEGACY_TOKEN=$legacy $COMPOSE up -d mcp-filesystem mcp-browser mcp-code-exec mcp-fetch
             docker run --rm -i --network ai-workstation -e LEGACY=$legacy -e MCP_AUTH_TOKEN \
               -e MCP_FILESYSTEM_TOKEN -e MCP_BROWSER_TOKEN -e MCP_CODE_EXEC_TOKEN -e MCP_FETCH_TOKEN \
-              --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress - < docker/mcp/browser/tests/token_probe.js
+              --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress2 - < docker/mcp/browser/tests/token_probe.js
           done
 
       - name: logs

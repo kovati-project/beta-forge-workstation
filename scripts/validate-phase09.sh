@@ -4,7 +4,6 @@
 # Checks: MinIO, Qdrant, PostgreSQL, Langfuse, buckets, collections
 
 set -e
-source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
 echo "=== Phase 09 Validation ==="
 echo ""
@@ -125,8 +124,8 @@ echo "    - curl http://localhost:6333/collections | jq"
 echo "    - Should list: documents, code, research, security"
 echo ""
 echo "[ ] Langfuse accessible:"
-echo "    - Open https://langfuse.ai.local in browser (port 3002 is loopback only)"
-echo "    - Should show the login page (sign-up is closed by default)"
+echo "    - Open https://langfuse.ai.local in browser"
+echo "    - Should show the sign-in page (sign-up is off by default, #474)"
 echo ""
 echo "[ ] Document ingestion working:"
 echo "    - python3 scripts/setup-qdrant.py (initialize collections)"

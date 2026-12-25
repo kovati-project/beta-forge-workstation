@@ -441,7 +441,8 @@ async def _provision(job: Job) -> None:
             job.add(f"✓ {cf}")
         else:
             failed.append(cf)
-            job.add(f"✗ {cf}: {tail[:200] or f'exit {rc}'}")
+            # redacted before the cut: no half a secret (#480)
+            job.add(f"✗ {cf}: {secrets_api.redact(tail)[:200] or f'exit {rc}'}")
         job.add(f"Progress: {i + 1}/{len(files)}")
     if failed:
         job.finish("fail", f"✗ {len(failed)} of {len(files)} stacks failed to pull: "
@@ -521,13 +522,13 @@ async def _check_stack(cf: str) -> List[tuple]:
     try:
         rc, out, err = await _compose_output(cf, ["config", "--services"])
         if rc != 0:
-            return [(cf, False, f"compose config failed: {err.strip()[:200]}")]
+            return [(cf, False, f"compose config failed: {secrets_api.redact(err.strip())[:200]}")]
         expected = [s for s in out.split() if s]
         if not expected:
             return [(cf, False, "no services found")]
         rc, out, err = await _compose_output(cf, ["ps", "-a", "--format", "json"])
         if rc != 0:
-            return [(cf, False, f"compose ps failed: {err.strip()[:200]}")]
+            return [(cf, False, f"compose ps failed: {secrets_api.redact(err.strip())[:200]}")]
         running = _parse_ps(out)
     except Exception as e:
         logger.exception("Checking %s failed", cf)

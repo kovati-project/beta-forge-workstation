@@ -16,11 +16,13 @@ at connect time, on the resolved address, also covers redirects to private
 hosts and DNS rebinding (a name that resolved to a public address for one
 request and to a private one for the next).
 
-Refused: private (RFC1918, unique local), loopback, link-local (and cloud
-metadata), CGNAT, multicast, reserved and documentation ranges, and the IPv6
-forms that carry an IPv4 address (NAT64, 6to4, Teredo; an IPv4-mapped address
-is judged as the IPv4 address it carries). Container names
-resolve to the Docker networks' private addresses, so they are refused too.
+Refused: private (RFC1918, unique local, site-local), loopback, link-local
+(and cloud metadata), CGNAT, multicast, reserved and documentation ranges,
+every IPv6 address outside global unicast (2000::/3), and the IPv6 forms that
+carry an IPv4 address (NAT64, 6to4, Teredo; an IPv4-mapped address is judged
+as the IPv4 address it carries). Container names resolve to the Docker
+networks' private addresses, so they are refused too. The same policy as the
+browser's (../browser/egress-proxy.mjs).
 Unix sockets and other families are not affected. Stdlib only.
 """
 
@@ -28,7 +30,12 @@ import errno
 import ipaddress
 import socket
 
-_EMBEDS_IPV4 = [ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16")]
+# ipaddress calls much of the unassigned and deprecated IPv6 space "global" (fec0::1,
+# ::a00:1), so IPv6 is allowed from 2000::/3 only.
+_GLOBAL_UNICAST6 = ipaddress.ip_network("2000::/3")
+# Refused although ipaddress may call them global: Teredo and 6to4 (they carry an
+# IPv4 address), IETF protocol assignments and the old 6to4 relay.
+_ALSO_BLOCKED = [ipaddress.ip_network(n) for n in ("192.0.0.0/24", "192.88.99.0/24", "2001::/32", "2002::/16")]
 _INET = (socket.AF_INET, socket.AF_INET6)
 
 
@@ -41,9 +48,9 @@ def is_blocked(host: str) -> bool:
     if ip.version == 6:
         if ip.ipv4_mapped is not None:
             return is_blocked(str(ip.ipv4_mapped))
-        if any(ip in net for net in _EMBEDS_IPV4):
+        if ip not in _GLOBAL_UNICAST6:
             return True
-    return not ip.is_global or ip.is_multicast
+    return not ip.is_global or ip.is_multicast or any(ip in net for net in _ALSO_BLOCKED)
 
 
 def _refusal(host) -> PermissionError:

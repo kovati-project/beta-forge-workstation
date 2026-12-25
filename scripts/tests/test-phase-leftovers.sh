@@ -7,7 +7,8 @@
 #                 not for "22" anywhere in the output, and says when it cannot
 #   validate      containers are matched by their exact name
 #   phase 07      validate does not require a JupyterLab that deploy does not
-#                 start; a pre-/jupyter container is named at once
+#                 start; a pre-/jupyter container is named at once, by deploy
+#                 and validate, with the command that recreates it
 #   wait-helpers  a hanging probe counts towards the limit
 #
 # The scripts run in a throwaway repo against stub `docker`, `curl`, `sudo`, `ip`
@@ -139,6 +140,11 @@ check "deploy: two MCP servers opted out: exits 0"          rc_is 0
 check "deploy: they are not started"                        log_lacks 'compose .* up .*mcp-(fetch|browser)'
 check "deploy: the others are"                              log_has 'up -d --build n8n mcp-filesystem$'
 check "deploy: the summary leaves them out"                 lacks 'MCP fetch '
+check "deploy: ...and leaves out mcp-code-exec, not started"  lacks 'MCP code-exec'
+run deploy-phase08.sh ENABLE_MCP_CODE_EXEC=1 STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec"
+check "deploy: ENABLE_MCP_CODE_EXEC=1: exits 0"             rc_is 0
+check "deploy: ...starts mcp-code-exec"                     log_has 'up -d --build .*mcp-code-exec$'
+check "deploy: ...and lists it in the summary"              says 'MCP code-exec    → mcp-code-exec:3102/mcp'
 run deploy-phase08.sh STUB_PS="n8n mcp-filesystem"
 check "deploy: nothing opted out: a missing server fails"   rc_is 1
 run validate-phase08.sh DISABLED_SERVICES="mcp-fetch,mcp-browser" STUB_PS="n8n mcp-filesystem"
@@ -297,6 +303,14 @@ run validate-phase07.sh STUB_PS="label-studio jupyterlab" STUB_DOWN=8888
 check "validate: no usable token and not answering: not checked" says "JupyterLab not checked: JUPYTER_TOKEN is empty"
 run validate-phase07.sh STUB_PS="label-studio jupyterlab"
 check "validate: answering all the same: checked"  says '✓ JupyterLab HTTP responding'
+
+env_token tok-not-a-real-secret
+run validate-phase07.sh STUB_PS="label-studio jupyterlab" STUB_404=8888
+check "validate: a pre-/jupyter container fails"   says '✗ JupyterLab HTTP responding'
+check "validate: ...says to recreate it"           says 'docker compose -f docker/compose.training.yml up -d --force-recreate jupyterlab'
+check "validate: ...and does not recreate it itself" log_lacks 'compose .* up .*jupyterlab'
+run validate-phase07.sh STUB_PS="label-studio jupyterlab" STUB_DOWN=8888
+check "validate: not answering at all: no recreate hint" lacks 'force-recreate'
 
 env_token tok-not-a-real-secret
 run deploy-phase07.sh STUB_PS=jupyterlab STUB_404=8888

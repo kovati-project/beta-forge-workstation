@@ -89,6 +89,8 @@ jobs:
       - run: bash scripts/tests/test-phase-leftovers.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
+      # #26: ingest-documents.py; standard library only, Qdrant and embeddings are stubs.
+      - run: python3 scripts/tests/test_ingest_documents.py
       # deploy-phase11.sh syncs the running container's model and base URL into
       # OpenHands (#383); docker, curl and sudo are stubs.
       - run: bash scripts/tests/test-deploy-phase11-settings.sh
@@ -119,6 +121,8 @@ jobs:
       - run: bash scripts/tests/test-predeploy-env-keys.sh
       # #475: stale Postgres role passwords are reported, and synced only on request.
       - run: bash scripts/tests/test-db-role-passwords.sh
+      # #24: Label Studio export -> Alpaca JSONL, on fixture exports.
+      - run: bash scripts/tests/test-convert-labelstudio.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

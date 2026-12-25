@@ -9,12 +9,13 @@
 # Egress (#272): the same process runs egress-proxy.mjs on 127.0.0.1:3104 and
 # points Chromium at it (--egress-port), so the browser can only reach public
 # addresses: no container on the Docker networks, no LAN, no loopback, no
-# link-local/metadata. Code the browser runs in Playwright's own Node process
+# link-local/metadata. egress-browser.json, also forced on Playwright MCP, keeps
+# WebRTC from sending UDP around that proxy. Code run in Playwright's Node process
 # would not go through that filter, so browser_run_code_unsafe is removed from
 # Playwright MCP at build time (disable-tools.cjs; the build fails if it cannot).
 FROM mcr.microsoft.com/playwright/mcp:v0.0.83
 
-COPY auth-proxy.mjs egress-proxy.mjs /opt/mcp-auth/
+COPY auth-proxy.mjs egress-proxy.mjs egress-browser.json /opt/mcp-auth/
 COPY disable-tools.cjs /tmp/disable-tools.cjs
 
 USER root

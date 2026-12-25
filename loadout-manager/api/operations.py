@@ -436,6 +436,7 @@ def _parse_logs(raw: bytes) -> List[Dict]:
             continue
         m = _LOG_TS.match(line)
         timestamp, message = (m.group(1), m.group(2)) if m else (None, line)
+        message = secrets_api.redact_log(message)       # secret values blanked (#480)
         entries.append({"timestamp": timestamp, "level": _log_level(message), "message": message})
     entries.reverse()
     return entries

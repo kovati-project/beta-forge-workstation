@@ -145,14 +145,18 @@ sudo bash scripts/setup-systemd-service.sh
 | ------ | ------- |
 | `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). Run by `deploy-phase09.sh` |
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
-| `ingest-documents.py` | Chunk and embed documents from `/data/documents/` into Qdrant |
+| `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks |
 | `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |
-| `convert_labelstudio_to_alpaca.py` | Convert Label Studio exports to Alpaca fine-tuning format |
+| `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); exits 1 if no record is produced |
 
 ```bash
-pip3 install -q qdrant-client requests
 python3 scripts/setup-qdrant.py          # initialise Qdrant collections
-python3 scripts/ingest-documents.py      # ingest docs from /data/documents/
+
+# ingest-documents.py needs packages; a venv, because PEP 668 hosts refuse pip into the system Python
+python3 -m venv ~/.local/share/beta-forge/ingest-venv
+~/.local/share/beta-forge/ingest-venv/bin/pip install requests qdrant-client pypdf   # pypdf: PDF files only
+~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py                # ingest /data/documents/
+~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py notes.md report.pdf --collection documents
 
 pip3 install -q pyaudio websockets
 python3 scripts/whisper-realtime.py      # live speech transcription

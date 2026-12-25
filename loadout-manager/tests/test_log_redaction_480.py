@@ -1,0 +1,218 @@
+"""
+#480: container logs and command output in API responses have secret values
+blanked, like the same output in the manager's own log.
+"""
+
+import pytest
+
+from test_logs_and_storage_summary import (  # noqa: F401
+    _no_leaked_stream_slots, _wait_streams_drained)
+from test_service_gates_and_storage_delete import FakeContainer, svc  # noqa: F401
+from test_stack_rollback import (  # noqa: F401
+    _is, _labels, _record, _rollback, stack as rollback_api)
+
+PASSWORD = "pw-Zq81-unmistakable"        # in docker/.env
+URL_PASSWORD = "url-Hn42-unlisted"       # only the patterns can know these two
+YAML_PASSWORD = "yaml-Kd17-unlisted"
+SECRETS = (PASSWORD, URL_PASSWORD, YAML_PASSWORD)
+
+LINES = [
+    f"auth failed for admin with {PASSWORD}",
+    f"cannot connect to postgresql://app:{URL_PASSWORD}@postgres:5432/app",
+    f"  DB_PASSWORD: {YAML_PASSWORD}",
+    "FATAL: REAL-REASON",
+]
+STAMPS = [f"2026-12-25T10:00:0{i}.123456789Z " for i in range(len(LINES))]
+PLAIN = "".join(line + "\n" for line in LINES)
+STAMPED = "".join(stamp + line + "\n" for stamp, line in zip(STAMPS, LINES))
+
+
+@pytest.fixture
+def env(api):
+    api.env_file.write_text(f"POSTGRES_ADMIN_PASSWORD={PASSWORD}\n")
+    return api
+
+
+def _clean(text):
+    assert "REAL-REASON" in text, "the reason must survive"
+    for secret in SECRETS:
+        assert secret not in text
+    assert "***" in text
+
+
+class LeakyContainer(FakeContainer):
+    """Prints secrets; exits at once when started."""
+
+    def __init__(self, name="postgres", status="exited"):
+        super().__init__(name, status)
+
+    def start(self):
+        self.status = "exited"
+
+    def logs(self, tail=200, timestamps=False, stream=False, **kw):
+        text = STAMPED if timestamps else PLAIN
+        if stream:
+            return iter(line.encode() for line in text.splitlines(keepends=True))
+        return text.encode()
+
+
+@pytest.fixture
+def leaky(env, monkeypatch):
+    from api import services
+    container = LeakyContainer()
+    monkeypatch.setattr(services, "_get_container", lambda name: container)
+    return env
+
+
+# ── the routes that return container logs ────────────────────────────────────
+
+def test_failed_start_returns_redacted_logs(env, svc):
+    svc.install(LeakyContainer())
+    r = env.client.post("/api/services/postgres/start")
+    assert r.status_code == 500, r.text
+    _clean(r.json()["detail"]["message"])
+
+
+def test_logs(leaky):
+    r = leaky.client.get("/api/services/postgres/logs")
+    assert r.status_code == 200
+    _clean(r.text)
+    lines = r.json()["logs"]
+    assert [line[:len(STAMPS[0])] for line in lines] == STAMPS
+    # the whole-line rule works behind docker's timestamp
+    assert lines[2] == STAMPS[2] + "  DB_PASSWORD: ***"
+
+
+def test_logs_download(leaky):
+    r = leaky.client.get("/api/services/postgres/logs", params={"download": 1})
+    assert r.status_code == 200
+    _clean(r.text)
+    assert r.text.endswith(STAMPS[3] + LINES[3] + "\n")
+
+
+def test_stream_sends_the_same_lines_as_the_logs_route(leaky):
+    """The UI drops the replayed overlap by comparing the two."""
+    plain = leaky.client.get("/api/services/postgres/logs").json()["logs"]
+    with leaky.client.stream("GET", "/api/services/postgres/logs/stream") as r:
+        body = "".join(r.iter_text())
+    _wait_streams_drained()
+    _clean(body)
+    assert [e[len("data: "):] for e in body.split("\n\n") if e] == [l.strip() for l in plain]
+
+
+def test_stream_error_does_not_carry_docker_text(env, monkeypatch, caplog):
+    from api import services
+
+    class Broken(FakeContainer):
+        def logs(self, **kw):
+            raise OSError(f"/var/lib/docker/containers/abc: {PASSWORD}")
+
+    monkeypatch.setattr(services, "_get_container", lambda name: Broken("postgres"))
+    with env.client.stream("GET", "/api/services/postgres/logs/stream") as r:
+        body = "".join(r.iter_text())
+    _wait_streams_drained()
+    assert body.startswith("data: Error: could not read the logs of postgres")
+    assert "/var/lib/docker" not in body and PASSWORD not in body
+
+
+def test_operations_logs(env, monkeypatch):
+    from api import operations
+
+    async def logs(container, tail):
+        return STAMPED.encode()
+
+    monkeypatch.setattr(operations.runtime, "container_logs", logs)
+    r = env.client.get("/api/operations/logs", params={"service": "postgres"})
+    assert r.status_code == 200, r.text
+    _clean(r.text)
+
+
+# ── the routes that return command output ────────────────────────────────────
+
+@pytest.mark.anyio
+async def test_stack_update_output(env):
+    from api import stack
+    env.exec.on(lambda a: "pull" in a, rc=1, lines=LINES)
+    result = {}
+    lines = [l async for l in stack._stream_cmd(["docker", "compose", "pull"], result)]
+    _clean("\n".join(lines))
+
+
+@pytest.mark.parametrize("failing", ["ps", "up"])
+@pytest.mark.anyio
+async def test_stack_apply_failure_lines(env, failing):
+    from api import stack
+    env.exec.on(lambda a: failing in a, rc=1, lines=LINES)
+    env.exec.on(lambda a: "ps" in a, rc=0, lines=["abc123"])
+    messages, error = await stack._apply_service("postgres", "compose.storage.yml")
+    assert error
+    _clean("\n".join(messages))
+
+
+def test_rollback_refusal_with_docker_output(rollback_api):
+    rollback_api.env_file.write_text(f"POSTGRES_ADMIN_PASSWORD={PASSWORD}\n")
+    _record(rollback_api)
+    _labels(rollback_api)
+    rollback_api.exec.on(_is("image", "inspect"), rc=1, lines=LINES)
+    r = _rollback(rollback_api)
+    assert r.status_code == 409, r.text
+    message = r.json()["detail"]["message"]
+    assert "REAL-REASON" in message
+    assert not any(secret in message for secret in SECRETS)
+
+
+def test_provision_output(env):
+    # the job keeps the last line of a failed pull, cut to 200 characters; the
+    # secret straddles the cut, which must therefore come after the redaction
+    last = "REAL-REASON " + "x" * 180 + f" {PASSWORD}"
+    env.exec.on(lambda a: "pull" in a, rc=1, lines=[last])
+    stream = env.client.post("/api/setup/provision").text
+    job = env.client.get("/api/setup/provision/job").text
+    for text in (stream, job):
+        assert "REAL-REASON" in text and PASSWORD[:6] not in text
+
+
+@pytest.mark.parametrize("failing", ["config", "ps"])
+@pytest.mark.anyio
+async def test_setup_validate_output(env, monkeypatch, failing):
+    async def compose(cf, args):
+        if args[0] == failing:
+            return 1, "", PLAIN
+        return 0, "postgres\n", ""
+
+    monkeypatch.setattr(env.setup, "_compose_output", compose)
+    [(_, ok, detail)] = await env.setup._check_stack("compose.storage.yml")
+    assert not ok and failing in detail
+    assert not any(secret in detail for secret in SECRETS)
+
+
+def test_backup_output(env):
+    env.exec.on(lambda a: a[:2] == ["docker", "run"], rc=1, lines=LINES)
+    stream = env.client.post("/api/backup/run").text
+    _clean(stream)
+    _clean(env.client.get("/api/backup/job").text)
+
+
+@pytest.mark.anyio
+async def test_network_failure_reasons(env):
+    from api import network
+    env.exec.on(lambda a: "wg" in a or "wget" in a, rc=1, lines=LINES)
+    _clean((await network._get_wireguard_status())["reason"])
+    routes = await network._caddy_routes({"running": True, "status": "running", "reason": None})
+    _clean(routes["reason"])
+
+
+# ── the helper ───────────────────────────────────────────────────────────────
+
+def test_a_numeric_secret_does_not_damage_timestamps(env):
+    env.env_file.write_text("SMTP_PASSWORD=2026\n")
+    out = env.secrets.redact_log(f"{STAMPS[0]}year 2026\r\n")
+    assert out == f"{STAMPS[0]}year ***\r\n"
+
+
+def test_a_changed_env_file_is_picked_up(env, monkeypatch):
+    from api import filecache
+    monkeypatch.setattr(filecache, "RACY_SECONDS", 0)      # cache at once
+    assert env.secrets.redact_log(f"is {PASSWORD}") == "is ***"
+    env.env_file.write_text("POSTGRES_ADMIN_PASSWORD=rotated-Pm55-longer-than-before\n")
+    assert env.secrets.redact_log("is rotated-Pm55-longer-than-before") == "is ***"
