@@ -14,15 +14,15 @@ sudo tee /data/n8n-credentials/README.md <<EOF
 
 Store credential templates here. n8n UI at :5678 to add credentials:
 
-1. **vLLM Qwen3.8-27B (OpenAI Compatible)**
+1. **Kovati LLM (OpenAI Compatible)**, the active loadout's chat model (#290)
    - Type: OpenAI API
-   - Base URL: http://vllm-4gpu:8000/v1   (model: qwen3.8-27b)
-   - API Key: EMPTY
+   - Base URL: http://loadout-manager:8801/v1   (model: kovati-chat)
+   - API Key: LLM_PROXY_API_KEY from docker/.env, or any non-empty string if unset
 
-1b. **vLLM embeddings (OpenAI Compatible)**
+1b. **Embeddings (OpenAI Compatible)**
    - Type: OpenAI API
-   - Base URL: http://vllm-embed:8000/v1  (model: nomic-embed-text)
-   - API Key: EMPTY
+   - Base URL: http://loadout-manager:8801/v1   (model: nomic-embed-text)
+   - API Key: as above
 
 2. **Loadout Manager**
    - Type: HTTP Header Auth

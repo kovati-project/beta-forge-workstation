@@ -786,6 +786,10 @@ Expect: services up or healthy, and JSON, not an HTTP 500. Then create the admin
 **OpenAI-API-compatible** plugin and add your model with base URL
 `http://vllm-huihui-coder-fp8:8000/v1` or `http://vllm-huihui-fp8:8000/v1`
 (the model name is in `curl -s localhost:8005/v1/models` / `:8004`).
+The checkout this runbook uses has no stable LLM address yet. After a later
+update that includes #410, re-point this provider to `http://loadout-manager:8801/v1`,
+model `kovati-chat`, which follows the active loadout
+([stable-llm-endpoint.md](stable-llm-endpoint.md), CHANGELOG upgrade notes for #290).
 
 **Langfuse.**
 

@@ -52,7 +52,8 @@ LAN client -> workstation:<published port> -> service     (no gate)
   `unsloth.ai.local`, Prometheus under `ai.local/prometheus/`); the rest are used by other
   containers (container name, unaffected) or by host scripts on `localhost`. Unsloth's
   JupyterLab `:8889` has no Caddy route: reach it with an SSH tunnel. The MCP servers are
-  not published at all (#163, #173). A loopback or single-address bind shows up as `ok` in
+  not published at all (#163, #173), nor is loadout-manager's stable LLM address `:8801`
+  (#290, `expose:` only; n8n, Dify and OpenHands reach it by container name). A loopback or single-address bind shows up as `ok` in
   `--check`. A `0.0.0.0` port is reachable from anything that can route to the host,
   unless a firewall rule stops it. With UFW off, nothing does.
   Still on `0.0.0.0` on purpose, because LAN clients use them directly: vLLM
