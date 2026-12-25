@@ -50,21 +50,21 @@ export function HelpTraining() {
           <li className="help-step">
             <span className="help-step-number">1</span>
             <div className="help-step-body">
-              <strong>Dataset</strong>
+              <strong className="help-step-title">Dataset</strong>
               Select an existing dataset from <span className="help-code">/data/datasets/</span> or upload a new file. Supported formats: JSONL (instruction-tuning format), CSV. The file must be accessible in the Resources → Datasets browser before it appears here.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong>Base Model</strong>
+              <strong className="help-step-title">Base Model</strong>
               Choose the pretrained model to fine-tune. Models must already be downloaded into MinIO. Common choices: Mistral 7B, Qwen 2.5, Llama 3 8B, etc.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
-              <strong>LoRA Config</strong>
+              <strong className="help-step-title">LoRA Config</strong>
               Set training hyperparameters:
               <ul style={{marginTop: 6}}>
                 <li><strong>LoRA Rank (r)</strong> — controls adapter capacity. 8–32 for most tasks; 64+ for complex fine-tuning.</li>
@@ -78,14 +78,14 @@ export function HelpTraining() {
           <li className="help-step">
             <span className="help-step-number">4</span>
             <div className="help-step-body">
-              <strong>GPU Assignment</strong>
+              <strong className="help-step-title">GPU Assignment</strong>
               Select the loadout to use. Use <span className="help-code">training-lora-text</span> (all 4 GPUs) for maximum throughput. Ensure this loadout is active before launching.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">5</span>
             <div className="help-step-body">
-              <strong>Launch</strong>
+              <strong className="help-step-title">Launch</strong>
               Review the configuration summary and click Launch. The training job starts and the Live Training View opens automatically.
             </div>
           </li>
