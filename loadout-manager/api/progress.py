@@ -25,6 +25,7 @@ from fastapi.responses import StreamingResponse
 
 from . import db_gate
 from . import errors
+from .envfile import EnvPendingError
 
 logger = logging.getLogger(__name__)
 
@@ -60,14 +61,17 @@ def _finished(task: "asyncio.Task") -> None:
         return
     # read here too: nothing else does when the client has gone away
     error = task.exception()
-    if error is not None and not isinstance(error, HTTPException):
+    if error is not None and not isinstance(error, (HTTPException, EnvPendingError)):
         # the type only: the text can quote compose or docker/.env (service_locks.py)
         logger.error("A streamed action failed: %s", type(error).__name__)
 
 
 def _outcome(task: "asyncio.Task") -> Dict:
     try:
-        return {"status": 200, "body": task.result()}
+        try:
+            return {"status": 200, "body": task.result()}
+        except EnvPendingError as e:
+            raise errors.env_write_pending(e)
     except HTTPException as e:
         return {"status": e.status_code, "detail": errors.normalize_detail(e.detail, e.status_code)}
     except Exception:

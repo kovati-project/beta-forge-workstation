@@ -1,0 +1,475 @@
+# Adapress: next deploy (`5ab203c` to current `main`)
+
+Takes the host `adapress` from `5ab203c` (0.3.0) to current `main`, and finishes steps 15
+to 20 of the [catch-up runbook](adapress-catchup-2026-12.md) ("catch-up" below) in the
+same go. It replaces the order of those steps and of the Unreleased upgrade notes in
+`CHANGELOG.md`; both still hold the details.
+
+Written against `main` at `595652e` and the read-only host check of 2026-12-25 16:30 UTC
+([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75)). **None of it
+has been run on the host.** Run it by hand as `kasemo`, from the checkout, without `sudo`
+unless shown. Read this page on GitHub: the checkout does not have it until step 2.
+
+Flags: `[DATA]` changes service data, `[SECRETS]` handles keys or passwords (do not paste
+the output anywhere). **STOP** means do not go on until it is explained.
+
+| Part | What | Interrupts |
+|---|---|---|
+| [A](#a-now-without-waiting-for-the-deploy) | n8n owner, API key, backup timer | nothing |
+| [B](#b-before-the-window) | checks and decisions | nothing |
+| [C](#c-the-window) | backup, update, OpenHands, vLLM | see [What restarts](#what-restarts) |
+| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing planned |
+
+## A. Now, without waiting for the deploy
+
+These work on `5ab203c` and close the most urgent gaps.
+
+1. **Backup timer** (catch-up 19), before 03:30 UTC or that night has no backup:
+
+   ```bash
+   sudo bash scripts/install-backup-timer.sh
+   systemctl list-timers ai-workstation-backup.timer --no-pager
+   ```
+
+   On `5ab203c` the run still reports `label-studio` as failed; the update fixes that.
+
+2. **n8n owner** (catch-up 15) `[SECRETS]`: open `https://ai.local/n8n/`, create the owner
+   account, check that your workflows are there. Then
+   `curl -s http://localhost:5678/rest/settings | grep -o '"showSetupOnFirstLoad":[a-z]*'`
+   prints `false`.
+
+3. **API authentication** `[SECRETS]`: do [catch-up step 17](adapress-catchup-2026-12.md#17-turn-on-api-authentication-secrets)
+   as written. Expect `401` without the key and `200` with it.
+
+4. **Langfuse and Dify accounts**, only if you use them. Create the first Langfuse account
+   now at `https://langfuse.ai.local`: the update closes sign-up. (Later it needs
+   [an extra step](caddy-subpaths.md#langfuse-accounts).) Dify's admin is created at
+   `https://dify.ai.local/install`, before or after.
+
+## B. Before the window
+
+**Decide:**
+
+- When vLLM may restart (step 8). Until then the models keep serving on the old, LAN-wide
+  ports.
+- Which LAN clients use a vLLM or whisper port, n8n webhooks or Langfuse directly. After
+  the deploy those ports answer on the host only (step 9). An outside system that calls an
+  n8n webhook has **no replacement route**: do not deploy until that is settled.
+
+**Check from your own machine:** `https://ai.local/n8n/`, `https://ai.local/loadout/` and
+`https://langfuse.ai.local` load and let you sign in. From step 4 on they are the only way in.
+
+**Check on the host:**
+
+```bash
+cd /home/kasemo/share/src/beta-workstation
+git status -sb                                   # main, no modified tracked files
+git rev-parse --short HEAD; cat scripts/.last-applied-commit     # both 5ab203c
+curl -s localhost:8800/status | grep -oE '"(switching|active_profile|last_error)":[^,}]*'
+df -h / /data
+for k in GF_ADMIN_PASSWORD LOADOUT_API_KEY; do
+  grep -q "^$k=." docker/.env && echo "ok $k" || echo "STOP: $k is empty or missing"
+done
+docker compose -f docker/compose.inference.yml --profile '*' config --images | sort -u |
+  while read -r i; do docker image inspect "$i" >/dev/null 2>&1 || echo "not here: $i"; done
+grep -nE '^LANGFUSE_URL=' docker/.env                            # expect nothing
+grep -E '^LOADOUT_.*( #|["'\''])' docker/.env | cut -d= -f1      # expect nothing
+grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect nothing
+```
+
+**STOP** on:
+
+- modified tracked files, another commit, or a loadout switch in progress;
+- a `STOP:` line. Set `GF_ADMIN_PASSWORD` by hand; never re-run `init-secrets.sh` in full,
+  it replaces every secret;
+- `not here: <image>` for vLLM or whisper: `docker pull` it now, or step 8 fails;
+- a `LANGFUSE_URL=http://<host>:3002` line: remove it;
+- a `LOADOUT_*` name: its quotes or trailing comment were read as part of the value and
+  now are not, so check that the value is what you want;
+- `ALERT_WEBHOOK_URL`: an `@` may have to be `%40`, and n8n is reached as
+  `http://n8n:5678/webhook/...` (Unreleased notes, "Saved URLs with an `@`" and #474).
+
+**Choose the commit.** Pin it, so that a merge during the window changes nothing:
+
+```bash
+git fetch origin
+git log --oneline -5 origin/main
+git diff 595652e origin/main -- CHANGELOG.md docker configs scripts \
+  loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml
+```
+
+Take a commit whose CI is green. The diff shows what was merged after this page was
+written: read any new upgrade note in it, and add its step before you start.
+
+## C. The window
+
+Let running OpenHands tasks and n8n executions finish. Keep one shell for steps 1 to 8,
+and a second SSH session open. Do not use the Loadout Manager between steps 2 and 4: the
+old one would work with the new files.
+
+```bash
+cd /home/kasemo/share/src/beta-workstation
+export TARGET='<commit>'                     # the full commit chosen in B
+export NBK=/data/backups/pre-deploy-$(date +%Y%m%d)
+# Loadout Manager API with the key from docker/.env, which stays out of the process list
+api() { printf 'header = "Authorization: Bearer %s"\n' \
+  "$(grep '^LOADOUT_API_KEY=' docker/.env | tail -1 | cut -d= -f2-)" | curl -sS -K - "$@"; }
+```
+
+### 1. Record the old state `[SECRETS]`
+
+```bash
+sudo install -d -m 700 -o "$USER" -g "$(id -gn)" "$NBK"
+git rev-parse HEAD > "$NBK/git-head"
+docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' > "$NBK/containers.txt"
+sudo cp /data/caddy/Caddyfile "$NBK/Caddyfile.live"
+install -m 600 docker/.env "$NBK/docker.env"
+cp docker/openhands.local-override.yml "$NBK/"
+docker tag loadout-manager:latest loadout-manager:pre-deploy
+ls -l "$NBK"; echo "$NBK"
+```
+
+Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
+
+**Do not prune images** until you are sure you will not roll back.
+
+### 2. Move the code
+
+```bash
+git fetch origin && git merge --ff-only "$TARGET"
+git rev-parse HEAD; cat scripts/.last-applied-commit
+```
+
+Expect: `$TARGET`, and still `5ab203c`. Nothing has been applied yet.
+
+This is done by hand on purpose. The `update.sh` in `5ab203c` cannot be pinned and lacks
+later fixes. After this merge step 4 runs the new one, which applies everything since the
+recorded `5ab203c`.
+
+Undo: `git reset --keep "$(cat "$NBK/git-head")"`.
+
+### 3. Backup and preview `[DATA]` `[SECRETS]`
+
+The new `backup.sh` handles Label Studio's stale volumes and covers the volumes the old
+one missed. It stops nothing.
+
+```bash
+sudo bash scripts/backup.sh 2>&1 | tee "$NBK/backup.log"; echo "exit=${PIPESTATUS[0]}"
+```
+
+Expect `exit=0`. **STOP** if anything failed, or if `n8n`, `authentik`, `postgres`,
+`loadout-manager`, `openhands-state`, `caddy` or `docker-env` is listed as skipped.
+
+Now the settings the new files read, in `docker/.env`. The OpenHands lines replace the
+override file (catch-up 13b); this keeps the coder model through the stable address:
+
+```bash
+grep 'LLM_' docker/openhands.local-override.yml | grep -v API_KEY     # what you use now
+grep -nE '^(LLM_PROXY_LAN_API_KEY|OPENHANDS_LLM_)' docker/.env | cut -d= -f1   # expect nothing; skip a line below that exists
+
+addenv() { [ -z "$(tail -c1 docker/.env)" ] || echo >> docker/.env; printf '%s=%s\n' "$1" "$2" >> docker/.env; }
+addenv LLM_PROXY_LAN_API_KEY "$(openssl rand -hex 32)"
+addenv OPENHANDS_LLM_MODEL openai/huihui-qwen3.8-27b-coder390-abliterated
+addenv OPENHANDS_LLM_NATIVE_TOOL_CALLING true
+```
+
+If your override sets token limits, carry them over too
+([table in 13a](adapress-catchup-2026-12.md#13a-settings-in-dockerenv)). Leave
+`OPENHANDS_LLM_BASE_URL` unset.
+
+Build ahead and preview:
+
+```bash
+docker compose -f docker/compose.agentic.yml --profile code-exec build \
+  mcp-filesystem mcp-fetch mcp-browser mcp-code-exec
+bash scripts/predeploy-check.sh
+```
+
+The check exits 1 here, because it also lists the vLLM containers as `RECREATE`: `update.sh`
+leaves those alone, step 8 does them. Expect the other `RECREATE` lines to be services from
+[What restarts](#what-restarts). **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, or a
+database (`postgres`, `authentik-postgres`, `dify-db`, `qdrant`) as `RECREATE`.
+
+### 4. Update `[DATA]`
+
+```bash
+bash scripts/update.sh --to "$TARGET" 2>&1 | tee "$NBK/update.log"; echo "exit=${PIPESTATUS[0]}"
+cat scripts/.last-applied-commit
+```
+
+Expect `exit=0`, `Update complete`, and `$TARGET` recorded. Two warnings are
+expected: that GPU services were not restarted, and near the start `The last run did not
+finish cleanly; retrying everything since 5ab203c`. The second shows that the whole range is
+being applied.
+
+- **It finished with errors:** fix what it names and run the same command again. It
+  repeats the whole range: the Loadout Manager, n8n and Langfuse restart each time.
+- **It lists a database under "Manual update needed":** no database definition changes in
+  this range. "Does not run the pulled image" only means a newer build of the same tag was
+  pulled; that can wait for another day. "Its definition changed" is unexpected: find out
+  why before you run the printed command.
+
+Check:
+
+```bash
+api http://localhost:8800/api/version; echo
+docker ps --format '{{.Names}} {{.Status}}' | grep -iE 'unhealthy|restarting|starting'
+docker port n8n; docker port langfuse                       # 127.0.0.1 only
+docker logs loadout-manager 2>&1 | grep 'LLM endpoint'      # on :8801/v1
+docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati-chat | head -1
+docker logs alertmanager-init-permissions
+```
+
+Dify can stay `starting` for up to five minutes. Langfuse should now be healthy. **STOP** if
+the Loadout Manager does not answer or a container keeps restarting.
+
+### 5. Systemd units
+
+Before any reboot: the installed unit still removes the database containers when it stops.
+
+```bash
+sudo bash scripts/setup-systemd-service.sh
+systemctl is-enabled ai-workstation.service                 # disabled: leave it so
+systemctl list-timers 'ai-workstation-*' --no-pager         # backup and healthcheck
+```
+
+Ignore its "Next steps" about enabling and starting `ai-workstation`; see catch-up 19 for why.
+
+### 6. Caddy
+
+Use `cp`. `install` or `mv` replaces the file, and the running container would keep
+reading the old one.
+
+```bash
+sudo diff /data/caddy/Caddyfile configs/caddy/Caddyfile.security    # any local edits to keep?
+docker run --rm -v "$PWD/configs/caddy/Caddyfile.security:/etc/caddy/Caddyfile:ro" \
+  caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile
+docker exec caddy cat /etc/caddy/Caddyfile | cmp - configs/caddy/Caddyfile.security && echo same
+docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+r="--resolve ai.local:443:127.0.0.1"
+curl -sk $r -o /dev/null -w '%{http_code}\n' https://ai.local/.health
+curl -sk $r -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer wrong' https://ai.local/v1/models
+```
+
+Expect `Valid configuration`, `same`, `200`, then `401`.
+
+### 7. OpenHands `[SECRETS]`
+
+```bash
+bash scripts/deploy-phase11.sh      # writes the model and address into its saved settings
+docker exec openhands printenv LLM_BASE_URL LLM_MODEL LLM_NATIVE_TOOL_CALLING
+sudo grep -oE '"llm_(model|base_url)": *"[^"]*"' /data/openhands/state/settings.json
+docker port openhands
+```
+
+Expect `http://loadout-manager:8801/v1`, the coder model and `true`, the same model and
+address in the saved settings, and `127.0.0.1:3003` only. The script's warnings about
+`vllm-4gpu` do not apply to this loadout. From now on use only `compose.codegen.yml`,
+never the override as well.
+
+### 8. vLLM and whisper (catch-up 16)
+
+The models are down while they reload. This moves their ports to loopback and starts
+whisper on GPU 2.
+
+```bash
+api -X POST http://localhost:8800/activate/inference-huihui-fp8-dual; echo
+sleep 30
+until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 15; done
+curl -s http://localhost:8800/status | grep -oE '"(active_profile|last_error)":(null|"[^"]*")'
+```
+
+Go on only if the profile is the same and `last_error` is null; otherwise see below. This
+only means the containers were started. Now wait for the models, 30 minutes at most:
+
+```bash
+end=$((SECONDS + 1800))
+for p in 8003 8004 8005 9099; do
+  until curl -sf -m 5 -o /dev/null localhost:$p/health || [ $SECONDS -ge $end ]; do sleep 15; done
+  curl -sf -m 5 -o /dev/null localhost:$p/health && echo "ok $p" || echo "NOT READY: $p"
+done
+docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'
+nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv
+```
+
+Expect four `ok` lines and only `127.0.0.1:` ports. Do not activate again while it waits. The window ends when the models
+answer.
+
+- **`NOT READY`:** read `docker ps -a` and `docker logs <container>`. If it is only whisper
+  (9099), the models still serve: go on, and note it on
+  [#445](https://github.com/kovati-project/beta-forge-workstation/issues/445).
+- **`last_error` is set and nothing runs:** a container that could not start (whisper
+  included) stops the whole loadout. To get the models back without whisper:
+
+  ```bash
+  docker compose -f docker/compose.inference.yml up -d --no-deps \
+    vllm-huihui-coder-fp8 vllm-huihui-fp8 vllm-embed
+  docker restart loadout-manager      # it adopts running containers only when it starts
+  sleep 20; curl -s http://localhost:8800/status | grep -oE '"active_profile":(null|"[^"]*")'
+  ```
+
+  Expect `inference-huihui-fp8-dual`; while it is null, `https://ai.local/v1` stays down.
+  Then run the wait block again; 9099 stays `NOT READY`.
+
+## D. After the window
+
+### 9. Clients `[SECRETS]`
+
+- **LAN clients** (Continue, Copilot Chat, the qwen MCP bridge): base URL
+  `https://ai.local/v1`, API key = `LLM_PROXY_LAN_API_KEY`, same model name. They need the
+  `ai.local` hosts entry and Caddy's root CA. Details: Unreleased note #213, step 4.
+- **n8n credentials and Dify models** that name a `vllm-*` container or a host port:
+  `http://loadout-manager:8801/v1`, model `kovati-chat` (note #290, step 4).
+- **Open WebUI:** Admin Settings > Connections lists the models you expect.
+
+Check from another machine: `curl https://ai.local/v1/models -H "Authorization: Bearer <key>"`
+lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect for 8004,
+8005, 9099, 5678, 3002 and 8801.
+
+### 10. Accounts and monitoring (catch-up 15) `[SECRETS]`
+
+- Grafana at `https://ai.local/grafana/`: the password is not `admin`. If it is, use the
+  reset command in note #404.
+- Langfuse: list the accounts ([command](caddy-subpaths.md#langfuse-accounts)) and remove
+  any you do not know.
+- OpenHands: run one small task. Then check for containers from before the sandbox fix
+  (#217): `docker ps -a --format '{{.Names}} {{.Ports}}' | grep openhands-` shows no
+  `0.0.0.0` or `[::]`. Remove an old `openhands-invariant-server`, and old sandboxes you no
+  longer need.
+- Settings > assistant: press Test, if you use a saved provider URL (note "Saved URLs with
+  an `@`").
+- `http://localhost:9091/rules` on the host lists `GPURowRemapFailure`; the Monitor page
+  shows the alert receivers you expect (note #401).
+- Whisper memory: note #403, only if whisper runs.
+- Optional: `ALERT_WEBHOOK_URL` so that alerts reach you (note #132), and
+  [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
+
+### 11. Firewall (catch-up 18)
+
+Last, because fewer ports are open by now. Read the
+[lockout guard](ufw-setup.md#the-lockout-guard) first, work from a plain SSH session, and
+keep a second one open.
+
+```bash
+sudo ss -ltnup | grep -vE '127\.0\.0\.|docker-proxy'      # add ufw rules for what you need, e.g. SMB
+bash scripts/setup-ufw.sh --allow-from <LAN CIDR> --docker-user                  # dry run
+sudo bash scripts/setup-ufw.sh --allow-from <LAN CIDR> --docker-user --apply
+sudo ufw status verbose
+```
+
+Check from another machine that a **new** SSH session opens and `https://ai.local/` loads,
+and on the host that `http://localhost:9091/targets` shows the same as before this step.
+`vllm-pair-a`, `vllm-pair-b`, `vllm-4gpu`, `vllm-huihui` and `vllm-huihui-coder` are always
+down with this loadout; that is not the firewall.
+
+### 12. Optional: GPU persistence, InvokeAI
+
+[Catch-up 19](adapress-catchup-2026-12.md#19-timers-boot-optional-extras). Both timers are
+already set by step 5.
+
+### 13. Verify and close (catch-up 20)
+
+```bash
+LOADOUT_API_KEY=$(grep '^LOADOUT_API_KEY=' docker/.env | tail -1 | cut -d= -f2-) bash scripts/healthcheck.sh
+bash scripts/predeploy-check.sh; echo "exit=$?"
+sudo bash scripts/backup.sh; echo "exit=$?"
+systemctl list-timers 'ai-workstation-*' --no-pager
+```
+
+Expect no failures, no `RECREATE` line, and `exit=0` twice. Then:
+
+- Remove the temporary sudo rule: `sudo rm /etc/sudoers.d/90-claude-temp`.
+- The rotation of the three Postgres role passwords is still unproven
+  ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
+  [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
+- After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both hold secrets.
+
+## What restarts
+
+| When | Services | Effect |
+|---|---|---|
+| Step 4 | `loadout-manager` | UI and API away briefly; models keep serving |
+| Step 4 | `n8n`, `langfuse` | short outage; ports become loopback |
+| Step 4 | Dify (at least the web, sandbox and plugin containers) | short outage, up to 5 minutes until healthy |
+| Step 4 | the MCP servers | clients reconnect |
+| Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
+| Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts |
+| Step 4 | `openhands` | settings and history are kept |
+| Step 6 | `caddy` | reload only |
+| Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
+| Not touched | the databases, `qdrant`, `minio`, Open WebUI | their definitions do not change in this range |
+
+## Rollback
+
+No database version changes in this range, so going back needs no data restore. Prefer
+fixing the one broken service; `docker logs <name>` usually says why. **Leave `docker/.env`
+as it is**: the old files ignore the new lines, and the old copy may lack your API key.
+
+Full return to `5ab203c`. Set `NBK` to the path from step 1 first. The block stops before
+changing anything if that path is wrong or git refuses, and names each service that fails:
+
+```bash
+(
+  set -euo pipefail
+  : "${NBK:?set it to the path from step 1}"
+  old=$(cat "$NBK/git-head"); test -s "$NBK/containers.txt"; test -s "$NBK/Caddyfile.live"
+  git reset --keep "$old"
+  test "$(git rev-parse HEAD)" = "$old"
+
+  # alert receivers changed since the first run live in /data; the old files read the checkout
+  live=/data/loadout-manager/alertmanager
+  if sudo test -f "$live/alertmanager.yml" &&
+     ! sudo cmp -s "$live/alertmanager.yml" "$live/.default.yml"; then
+    sudo cp "$live/alertmanager.yml" configs/prometheus/alertmanager.yml
+  fi
+
+  failed=0
+  sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile
+  docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile || failed=1
+  bash scripts/deploy-ui.sh || failed=1
+
+  # back <compose file> <service>...: only services that existed before, from local images
+  back() { local f=$1 s; shift; for s in "$@"; do
+    grep -q "^$s " "$NBK/containers.txt" || continue
+    docker compose --env-file docker/.env -f "docker/$f" up -d --no-deps --no-build --pull never "$s" ||
+      { echo "FAILED: $s"; failed=1; }
+  done; }
+  back compose.storage.yml langfuse
+  back compose.monitoring.yml prometheus alertmanager grafana
+  back compose.agentic.yml n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec \
+    dify-plugin-daemon dify-sandbox dify-api dify-worker dify-beat dify-web
+  docker compose -f docker/compose.codegen.yml -f docker/openhands.local-override.yml up -d openhands || failed=1
+
+  [ "$failed" = 0 ] || { echo "Fix what failed above, then run this block again"; exit 1; }
+  echo "$old" > scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running
+  echo "back on $old"
+)
+bash scripts/predeploy-check.sh
+```
+
+Expect `back on 5ab203c...`. The check then still shows `RECREATE` for `authentik` and
+`authentik-worker` (next point), `openhands` (override file) and the vLLM
+containers (with or without step 8), which makes it exit 1; and `alertmanager-init-permissions` as `NOT-IN-REPO`.
+
+- **Authentik stays on the new container on purpose.** It is the same build under another
+  image name. The old name now holds an image for another processor type, so going back could
+  end all sign-ins. So until the next attempt do not run `start-all.sh`, bring up
+  `compose.auth.yml`, or update or restart Authentik from the Loadout Manager.
+- `configs/prometheus/alertmanager.yml` shows as modified if you had edited the alert
+  receivers. That is expected, and part B's STOP does not apply to it. The next attempt uses
+  the file in `/data/loadout-manager/alertmanager`: copy receiver changes made after the
+  rollback into that one by hand.
+- If step 7 ran, OpenHands' saved settings still name the new address: set the model and
+  base URL from the override file under Settings > LLM.
+- If `deploy-ui.sh` cannot build, use the saved image:
+  `docker tag loadout-manager:pre-deploy loadout-manager:latest`, then
+  `docker compose -f docker/compose.loadout.yml up -d --no-build loadout-manager`. If that was
+  the only failure, finish the record by hand:
+  `cp "$NBK/git-head" scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running`.
+- The vLLM ports return to the LAN only when the loadout is activated again (step 8's
+  command). Clients moved in step 9 must be moved back too.
+- Keep the new systemd units, the API key and the firewall. They work with the old code.
+- Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
+- Damaged data: restore that one archive from the step 3 run. Its `MANIFEST.txt` has the
+  commands.

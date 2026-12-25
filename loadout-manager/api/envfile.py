@@ -10,6 +10,7 @@ host scripts rather than compose (shell_value).
 import glob
 import os
 import re
+import time
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -478,33 +479,90 @@ class EnvValueError(EnvFileError):
     """The same, because of the new value rather than the file."""
 
 
+class PendingCopy(NamedTuple):
+    """One docker/.env.bak-write-* of an unfinished write. No contents."""
+    name: str                   # as "docker/<file name>"
+    size: Optional[int]         # None: gone, or not to be had
+    modified: Optional[str]     # local time, as env-file.sh prints it
+    same_as_env: bool           # it holds what docker/.env holds now
+
+
+# What the operator runs on the host, in the repository directory. It prints the
+# commands that restore a copy or drop it (env_file_complete in env-file.sh, which
+# also cautions when restoring could lose a later change): not repeated here, so
+# that the two cannot differ.
+PENDING_COMMAND = "bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'"
+
+
+def _same_content(copy: Path, path: Path) -> bool:
+    """`cmp -s copy path`: false also when either cannot be read."""
+    try:
+        return path.is_file() and copy.read_bytes() == path.read_bytes()
+    except OSError:
+        return False
+
+
+def pending_copies(path: Path) -> List[PendingCopy]:
+    """env_file_pending in env-file.sh, which keeps a ``path.bak-write-*`` when
+    writing docker/.env failed: [] unless a copy differs from ``path`` (which may
+    then be cut short or gone), else every copy, oldest first, the equal ones
+    too. Read-only: in the container the copies are under the read-only /compose
+    mount. tests/test_env_pending.py holds the two to the same answers."""
+    found = []
+    for copy in sorted(path.parent.glob(glob.escape(path.name) + ".bak-write-*")):
+        if not copy.is_file():
+            continue
+        same = _same_content(copy, path)
+        try:
+            info = copy.stat()
+        except OSError:
+            if not copy.exists():
+                continue        # the write finished while we looked
+            info = None
+        found.append((info.st_mtime_ns if info else 0, copy.name, info, same))
+    if all(same for *_, same in found):
+        return []               # none, or left over / restored by hand
+    return [PendingCopy(
+                # a name that is no UTF-8 must not make a response fail to encode
+                name="docker/" + name.encode("utf-8", "replace").decode("utf-8"),
+                size=info.st_size if info else None,
+                modified=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
+                if info else None,
+                same_as_env=same)
+            for _, name, info, same in sorted(found, key=lambda f: f[:2])]
+
+
+def pending_message(copies: List[PendingCopy]) -> str:
+    """What a refusal says. File names, sizes and times only, so it may go into
+    a response; never a content."""
+    listed = "; ".join(
+        f"{c.name} ({'?' if c.size is None else c.size} bytes, written {c.modified or '?'}"
+        f"{', same content as docker/.env now' if c.same_as_env else ''})" for c in copies)
+    choose = (" There are several copies: do not restore one without comparing them."
+              if len(copies) > 1 else "")
+    return (f"A write of docker/.env did not finish, so it may be cut short or empty. Nothing "
+            f"is written to it, applied or started until this is resolved on the host. "
+            f"{'Copies' if len(copies) > 1 else 'Copy'} kept, oldest first: {listed}. "
+            f"To fix, run in the repository directory on the host: {PENDING_COMMAND} "
+            f"- it prints how to restore or remove the copy.{choose}")
+
+
 class EnvPendingError(EnvFileError):
     """The same, because a write by a host script did not finish. The message
     names files only, so it may go into a response."""
 
+    def __init__(self, copies: List[PendingCopy]):
+        super().__init__(pending_message(copies))
+        self.copies = copies
 
-def _refuse_pending(path: Path) -> None:
-    """EnvPendingError while a ``path.bak-write-*`` differs from ``path``
-    (env_file_pending in env-file.sh, which keeps such a copy when writing
-    docker/.env failed): the file may be cut short, and what is written now
-    would be lost when the copy is restored. Read-only: in the container the
-    copies are under the read-only /compose mount."""
-    pending = []
-    for copy in sorted(path.parent.glob(glob.escape(path.name) + ".bak-write-*")):
-        if not copy.is_file():
-            continue
-        try:
-            if path.is_file() and copy.read_bytes() == path.read_bytes():
-                continue        # finished: left over, or restored by hand
-        except OSError:
-            if not copy.exists():
-                continue        # the write finished while we looked
-        pending.append(f"docker/{copy.name}")
-    if pending:
-        raise EnvPendingError(
-            f"A write of docker/.env did not finish, so it may be cut short; nothing was "
-            f"written. Resolve it on the host first (bash scripts/healthcheck.sh says how). "
-            f"Copies kept: {', '.join(pending)}")
+
+def refuse_pending(path: Path) -> None:
+    """EnvPendingError while a write of ``path`` is unfinished (pending_copies):
+    what is written now would be lost when the copy is restored, and what is
+    applied or started now would get a cut-short file."""
+    copies = pending_copies(path)
+    if copies:
+        raise EnvPendingError(copies)
 
 
 def _updated(content: str, values: Dict[str, str]) -> str:
@@ -585,7 +643,7 @@ def check_env_values(path: Path, keys: Iterable[str]) -> None:
     old values back: raise EnvFileError if set_env_values would refuse to set
     ``keys``, or if the file assigns one in a way read_env() does not return
     in full. Writes nothing."""
-    _refuse_pending(path)
+    refuse_pending(path)
     keys = list(keys)
     content = read_text(path) if path.exists() else ""
     _updated(content, {key: "x" for key in keys})
@@ -613,7 +671,7 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
     docker/.env is a single-file bind mount, and a rename would replace the
     inode and detach it from the host file.
     """
-    _refuse_pending(path)
+    refuse_pending(path)
     existed = path.exists()
     original = read_text(path) if existed else ""
     content = _updated(original, values)
