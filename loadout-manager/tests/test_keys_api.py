@@ -117,10 +117,11 @@ def test_plaintext_store_from_old_version_is_upgraded(lm, keys):
     assert keys.verify_api_key(old_key) == "legacy"
 
 
-def test_corrupt_store_reads_as_empty(lm, keys):
+def test_corrupt_store_is_not_listed_as_empty(lm, keys):
     keys.path.parent.mkdir(parents=True)
     keys.path.write_text("{not json")
-    assert lm.client.get("/api/keys").json() == {"keys": [], "count": 0}
+    assert lm.client.get("/api/keys").status_code == 503
+    assert keys.key_count() == 0            # no key of it is accepted
 
 
 # ── concurrent read-modify-write ─────────────────────────────────────────────
