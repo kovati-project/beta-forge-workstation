@@ -218,15 +218,15 @@ def _warn_unreadable(error: _StoreUnreadable) -> None:
                           "accepted until it is repaired", KEYS_FILE, str(error))
 
 
-def _load_keys() -> Dict:
-    """The keys a presented one is checked against: those that can be had from
-    the file (the trouble is logged). Not to be saved: it may not be all of the
-    file. The caller holds _STORE_LOCK."""
+def _load_keys() -> Optional[Dict]:
+    """For key_count: the keys that can be had from the file (the trouble is
+    logged), or None when it is there and none can. Not to be saved: it may not
+    be all of the file. The caller holds _STORE_LOCK."""
     try:
         return _open_store()
     except _StoreUnreadable as e:
         _warn_unreadable(e)
-        return e.usable
+        return e.usable or None
 
 
 def _readable_keys() -> Dict:
@@ -387,9 +387,12 @@ def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = Fal
             "access": access_for_scope(scope)}
 
 
-def key_count() -> int:
+def key_count() -> Optional[int]:
+    """How many keys are accepted. None, not 0, when the file is there and no key
+    can be had from it: POST /keys/bootstrap does not replace such a file."""
     with _STORE_LOCK:       # reading can write: legacy entries are upgraded
-        return len(_load_keys())
+        store = _load_keys()
+    return None if store is None else len(store)
 
 
 @router.post("/keys/generate")

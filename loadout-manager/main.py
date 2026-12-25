@@ -311,13 +311,16 @@ _PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_s
 
 
 # The state file is there and has not been read: save_state keeps a copy of it
-# before replacing it, and scheduler_loop tries to read it again.
+# before replacing it, and scheduler_loop tries to read it again. Once a save has
+# been tried, working or not, memory is the newer record and it is not read again.
 _state_unread = False
+_state_save_tried = False
 
 
 def save_state() -> None:
     """Persist state to disk. Never fatal — a failed write must not break a switch."""
-    global _state_unread
+    global _state_unread, _state_save_tried
+    _state_save_tried = True
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         if _state_unread:
@@ -374,9 +377,9 @@ def load_state() -> None:
 
 
 def _retry_state_read() -> None:
-    """Read a state file again that could not be read, while nothing has been
-    saved since and no switch is under way."""
-    if _state_unread and not (state["switching"] or state["rotating"]):
+    """Read a state file again that could not be read, while no save has been
+    tried since and no switch is under way."""
+    if _state_unread and not (_state_save_tried or state["switching"] or state["rotating"]):
         load_state()
 
 
