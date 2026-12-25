@@ -1,0 +1,2 @@
+# loadout-manager keeps a copy of docker/.env here while it writes it (compose.loadout.yml).
+# The copies hold secrets and are gitignored (.env.bak*). Keep this directory.

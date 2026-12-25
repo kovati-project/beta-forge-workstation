@@ -90,8 +90,25 @@ def _oldest_is_last_by_name(d: Path):
     _write(d / ".env.bak-write-aaa222", CUT, 1_700_000_100)
 
 
+def _api_copies(**copies):
+    """Copies in env-pending/, where the loadout manager keeps its own."""
+    def build(d: Path):
+        _write(d / ".env", CUT)
+        (d / "env-pending").mkdir()
+        for suffix, (content, mtime) in copies.items():
+            where = d if suffix.startswith("host") else d / "env-pending"
+            _write(where / f".env.bak-write-{suffix}", content, mtime)
+    return build
+
+
 CASES = {
     "nothing": (_case(CUT), []),
+    "a loadout-manager copy": (_api_copies(api1=(WHOLE, 1_700_000_000)),
+                               ["env-pending/.env.bak-write-api1"]),
+    "an equal loadout-manager copy": (_api_copies(api1=(CUT, 1_700_000_000)), []),
+    "copies in both places, oldest first": (
+        _api_copies(api1=(WHOLE, 1_700_000_000), host1=(CUT, 1_700_000_100)),
+        ["env-pending/.env.bak-write-api1", ".env.bak-write-host1"]),
     "differs": (_case(CUT, write_abc123=WHOLE), [COPY]),
     "equal": (_case(CUT, write_abc123=CUT), []),
     "two equal": (_case(CUT, write_a=CUT, write_b=CUT), []),
@@ -119,7 +136,7 @@ CASES = {
 def _shell_pending(env: Path):
     """env_file_pending: the copies it lists, oldest first ([] when not pending)."""
     script = ('source "$1"; rc=0; env_file_pending "$2" || rc=$?; '
-              '(( rc )) || printf "%s\\n" "${ENV_FILE_PENDING[@]##*/}"; exit $rc')
+              '(( rc )) || printf "%s\\n" "${ENV_FILE_PENDING[@]#"${2%/*}/"}"; exit $rc')
     run = subprocess.run(["bash", "-c", script, "_", str(LIB), str(env)],
                          capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
     names = run.stdout.split()

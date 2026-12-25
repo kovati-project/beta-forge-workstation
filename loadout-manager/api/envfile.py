@@ -7,13 +7,19 @@ The values are compose's (read_env), except where the API has to agree with the
 host scripts rather than compose (shell_value).
 """
 
+import contextlib
+import errno
 import glob
+import logging
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
+
+logger = logging.getLogger(__name__)
 
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
 _QUOTED = {'"': re.compile(r'"((?:\\.|[^"\\])*)"', re.S),
@@ -481,7 +487,7 @@ class EnvValueError(EnvFileError):
 
 class PendingCopy(NamedTuple):
     """One docker/.env.bak-write-* of an unfinished write. No contents."""
-    name: str                   # as "docker/<file name>"
+    name: str                   # as "docker/<file name>", or "docker/env-pending/<file name>"
     size: Optional[int]         # None: gone, or not to be had
     modified: Optional[str]     # local time, as env-file.sh prints it
     same_as_env: bool           # it holds what docker/.env holds now
@@ -493,6 +499,17 @@ class PendingCopy(NamedTuple):
 # that the two cannot differ.
 PENDING_COMMAND = "bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'"
 
+# The directory beside docker/.env for the loadout manager's copy of a write in
+# progress: in the container docker/ is read-only, so compose.loadout.yml mounts
+# this one read-write. env-file.sh looks there too (_env_file_pending_dir).
+PENDING_DIR = "env-pending"
+
+
+def _copies(path: Path) -> Iterator[Path]:
+    """The ``path.bak-write-*`` files, those beside ``path`` first."""
+    for directory in (path.parent, path.parent / PENDING_DIR):
+        yield from sorted(directory.glob(glob.escape(path.name) + ".bak-write-*"))
+
 
 def _same_content(copy: Path, path: Path) -> bool:
     """`cmp -s copy path`: false also when either cannot be read."""
@@ -503,13 +520,14 @@ def _same_content(copy: Path, path: Path) -> bool:
 
 
 def pending_copies(path: Path) -> List[PendingCopy]:
-    """env_file_pending in env-file.sh, which keeps a ``path.bak-write-*`` when
-    writing docker/.env failed: [] unless a copy differs from ``path`` (which may
-    then be cut short or gone), else every copy, oldest first, the equal ones
-    too. Read-only: in the container the copies are under the read-only /compose
-    mount. tests/test_env_pending.py holds the two to the same answers."""
+    """env_file_pending in env-file.sh. A ``path.bak-write-*`` is there while
+    docker/.env is written (env_file_write, set_env_values) and stays when the
+    write failed or its process died: [] unless a copy differs from ``path``
+    (which may then be cut short or gone), else every copy, oldest first, the
+    equal ones too. Changes nothing. tests/test_env_pending.py holds the two to
+    the same answers."""
     found = []
-    for copy in sorted(path.parent.glob(glob.escape(path.name) + ".bak-write-*")):
+    for place, copy in enumerate(_copies(path)):
         if not copy.is_file():
             continue
         same = _same_content(copy, path)
@@ -519,7 +537,8 @@ def pending_copies(path: Path) -> List[PendingCopy]:
             if not copy.exists():
                 continue        # the write finished while we looked
             info = None
-        found.append((info.st_mtime_ns if info else 0, copy.name, info, same))
+        name = copy.relative_to(path.parent).as_posix()
+        found.append((info.st_mtime_ns if info else 0, place, name, info, same))
     if all(same for *_, same in found):
         return []               # none, or left over / restored by hand
     return [PendingCopy(
@@ -529,7 +548,7 @@ def pending_copies(path: Path) -> List[PendingCopy]:
                 modified=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
                 if info else None,
                 same_as_env=same)
-            for _, name, info, same in sorted(found, key=lambda f: f[:2])]
+            for _, _, name, info, same in sorted(found, key=lambda f: f[:2])]
 
 
 def pending_message(copies: List[PendingCopy]) -> str:
@@ -548,8 +567,8 @@ def pending_message(copies: List[PendingCopy]) -> str:
 
 
 class EnvPendingError(EnvFileError):
-    """The same, because a write by a host script did not finish. The message
-    names files only, so it may go into a response."""
+    """The same, because an earlier write did not finish. The message names files
+    only, so it may go into a response."""
 
     def __init__(self, copies: List[PendingCopy]):
         super().__init__(pending_message(copies))
@@ -658,6 +677,101 @@ def check_env_values(path: Path, keys: Iterable[str]) -> None:
                 f"or runs over several lines). Put it on one line as KEY=value.")
 
 
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def _overwrite(path: Path, data: bytes) -> None:
+    """``data`` as the content of the existing ``path``, through the same inode, so
+    mode, owner and a single-file bind mount stay. Not emptied first."""
+    fd = os.open(path, os.O_WRONLY | getattr(os, "O_BINARY", 0))
+    try:
+        _write_all(fd, data)
+        os.ftruncate(fd, len(data))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sync_directory(directory: Path) -> None:
+    """Best effort: put a new or removed name in ``directory`` on disk."""
+    with contextlib.suppress(OSError):      # Windows cannot open a directory
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _new_file(directory: Path, name: str, data: bytes) -> Path:
+    """A mode 600 ``<name>.bak-new-*`` in ``directory`` that holds ``data``, on
+    disk. Removed again when it cannot be written."""
+    fd, new = tempfile.mkstemp(prefix=f"{name}.bak-new-", dir=directory)
+    try:
+        try:
+            _write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(new)
+        raise
+    return Path(new)
+
+
+def _rename(new: Path, target: Path) -> None:
+    try:
+        os.replace(new, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            new.unlink()
+        raise
+    _sync_directory(target.parent)
+
+
+# a directory that takes no new file, as opposed to a full or failing disk
+_NO_NEW_FILE = (errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOENT, errno.ENOTDIR)
+
+
+def _keep_copy(path: Path, data: bytes) -> Optional[Path]:
+    """A ``path.bak-write-*`` holding ``data``, the content about to be written to
+    ``path``, as env_file_write in env-file.sh keeps one: in PENDING_DIR if that
+    takes a file, else beside ``path``. It gets that name only once complete. It
+    has the owner of ``path``, so that the operator can restore from it. None if
+    neither directory takes a file; OSError for a full or failing disk."""
+    owner = path.stat()
+    for directory in (path.parent / PENDING_DIR, path.parent):
+        try:
+            new = _new_file(directory, path.name, data)
+        except OSError as e:
+            if e.errno in _NO_NEW_FILE:
+                continue
+            raise
+        if hasattr(os, "chown"):
+            with contextlib.suppress(OSError):      # not root: it is ours already
+                os.chown(new, owner.st_uid, owner.st_gid)
+        copy = new.with_name(new.name.replace(".bak-new-", ".bak-write-"))
+        _rename(new, copy)
+        return copy
+    logger.warning("Writing %s without keeping a copy of it: no directory takes one, so a write "
+                   "cut off now would go unnoticed. compose.loadout.yml mounts docker/%s for it; "
+                   "recreate loadout-manager if it was created before that.", path, PENDING_DIR)
+    return None
+
+
+def _drop_copy(copy: Optional[Path]) -> None:
+    """Remove a copy that is no longer needed. One left equals docker/.env, so it
+    does not count as pending, and the next write removes it."""
+    if copy is None:
+        return
+    with contextlib.suppress(OSError):
+        copy.unlink()
+        _sync_directory(copy.parent)
+
+
 def set_env_values(path: Path, values: Dict[str, str]) -> None:
     """Replace or append ``values`` in one pass; every other line (comments,
     ordering, unrelated keys, line endings, a BOM) is kept byte-for-byte. A key
@@ -665,38 +779,56 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
     one, so changing only the first would change nothing (#408). A value over
     several lines is replaced as a whole. Raises EnvFileError, having written
     nothing, where rewriting would damage the file or have no effect, and while
-    a write by a host script is unfinished (EnvPendingError).
+    an earlier write is unfinished (EnvPendingError).
 
-    Writes in place rather than via temp-file + rename: in the container
-    docker/.env is a single-file bind mount, and a rename would replace the
-    inode and detach it from the host file.
+    An existing file is written in place, not via temp file + rename: in the
+    container docker/.env is a single-file bind mount, and a rename would replace
+    the inode and detach it from the host file. So a reader can catch a write
+    half done; as in env_file_write (env-file.sh), a copy of the new content is
+    kept until it is complete, which pending_copies and the host scripts report
+    if the process dies. A file that is not there yet is renamed into place.
     """
     refuse_pending(path)
     existed = path.exists()
     original = read_text(path) if existed else ""
-    content = _updated(original, values)
+    data = _updated(original, values).encode("utf-8")
+    if not existed:
+        target = Path(os.path.realpath(path))       # through a dangling link
+        _rename(_new_file(target.parent, path.name, data), target)
+        return
+    # Left by a write stopped after it had finished (none differs, or refuse_pending
+    # would have raised): once the file changes they would read as unfinished.
+    for leftover in list(_copies(path)):
+        if _same_content(leftover, path):
+            _drop_copy(leftover)
+    copy = _keep_copy(path, data)
     try:
-        with open(path, "r+" if existed else "w", encoding="utf-8", newline="") as f:
-            f.seek(0)
-            f.write(content)
-            f.truncate()
+        _overwrite(path, data)
     except Exception:
         # A write that fails part-way (disk full) can leave the file damaged.
         # Put the original content back, best effort, before reporting failure.
-        if existed:
-            restore(path, original)
+        # The copy stays if that does not work either.
+        with contextlib.suppress(Exception):
+            before = original.encode("utf-8")
+            if path.read_bytes() != before:
+                _overwrite(path, before)
+            _drop_copy(copy)
         raise
+    _drop_copy(copy)
 
 
 def restore(path: Path, content: str) -> bool:
     """Put ``content`` (as read_text returns it) back into an existing file, in
-    place. True when the file now holds it. Never raises."""
+    place, keeping a copy of it meanwhile (set_env_values). True when the file
+    now holds it. Never raises."""
     try:
-        if read_text(path) != content:
-            with open(path, "r+", encoding="utf-8", newline="") as f:
-                f.seek(0)
-                f.write(content)
-                f.truncate()
+        data = content.encode("utf-8")
+        if path.read_bytes() != data:
+            copy = None
+            with contextlib.suppress(OSError):      # disk full: restoring comes first
+                copy = _keep_copy(path, data)
+            _overwrite(path, data)
+            _drop_copy(copy)
     except Exception:
         pass
     try:

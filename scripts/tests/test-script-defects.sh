@@ -320,6 +320,14 @@ seed_secret_files
 cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
 run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
 check "answering n keeps a pending copy as it is"            test -f "$REPO/docker/.env.bak-write-abc123"
+rm "$REPO/docker/.env.bak-write-abc123"
+
+# loadout-manager keeps its copy one directory down
+seed_secret_files
+mkdir -p "$REPO/docker/env-pending"
+printf 'GHCR_TOKEN=ghp_older\n' > "$REPO/docker/env-pending/.env.bak-write-api789"
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "a loadout-manager copy: renamed too, into docker/"    bash -c '! compgen -G "$0/docker/env-pending/.env.bak-write-*" && compgen -G "$0/docker/.env.bak-*-write-api789"' "$REPO"
 
 seed_secret_files
 run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
