@@ -222,7 +222,8 @@ class Overseer:
                     await self.stop_leftovers()
                 return
             except Exception as e:  # noqa: BLE001
-                log.error("a conversation of an ended task is still running; next attempt in %ss: %r", delay, e)
+                log.error("conversation of an ended task still running (%s); next attempt in %ss: %r",
+                          ", ".join(self.store.get_meta(UNSTOPPED_KEY) or []), delay, e)
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 

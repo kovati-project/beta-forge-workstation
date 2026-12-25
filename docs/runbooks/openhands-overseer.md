@@ -187,8 +187,9 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   settings cannot be restored after an escalation, the overseer keeps retrying. No new
   conversation starts meanwhile: a waiting task retries as above and then fails with
   the reason. `/health` lists it under `problems`, and `healthcheck.sh` warns.
-  If OpenHands keeps refusing to stop one conversation, delete it: open it by the ID
-  shown in `problems` in the OpenHands UI, save what you need from it, and delete it
+  If OpenHands keeps refusing to stop one conversation, delete it: find its ID with
+  `docker logs openhands-overseer 2>&1 | grep 'still running' | tail -1` (`/health` needs no
+  token, so it does not show the ID), open it in the OpenHands UI, save what you need from it, and delete it
   there. The overseer takes "no such conversation" as stopped at its next try. Files in
   `/workspace` stay.
 - Logs: `docker logs -f openhands-overseer`.

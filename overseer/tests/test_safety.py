@@ -36,6 +36,23 @@ async def end(ov, tid):
 
 # ── an old run that cannot be stopped ───────────────────────────────────────
 
+async def test_a_deleted_conversation_counts_as_stopped_and_its_id_is_logged(harness, caplog):
+    ov, oh, _, _ = harness([])
+    codes = [500, 404]
+
+    async def stop(cid):
+        r = httpx.Response(codes.pop(0), request=httpx.Request("POST", "http://oh.test/stop"))
+        raise httpx.HTTPStatusError("refused", request=r.request, response=r)
+
+    oh.stop = stop
+    ov.remember_unstopped("conv-stuck")
+    assert ov.problems() and "conv-stuck" not in str(ov.problems())
+    ov.stop_leftovers_later()
+    await asyncio.wait_for(ov._cleanup, timeout=5)
+    assert not codes and not ov.problems()
+    assert any("conv-stuck" in r.getMessage() and "still running" in r.getMessage() for r in caplog.records)
+
+
 async def test_the_next_task_waits_until_the_old_conversation_is_stopped(harness):
     ov, oh, _, _ = harness([decision("done"), decision("done")], scripts=[[WORK, FINISH], [WORK, FINISH]])
     stop, calls = oh.stop, []
