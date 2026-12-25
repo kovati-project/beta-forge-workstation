@@ -1617,6 +1617,16 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
 cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 check "phase03: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
+rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+
+sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
+touch "$REPO/docker/compose.studio.yml"
+mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
+ph deploy-phase04.sh
+check "phase04: exits 0"                                     rc_is 0
+check "phase04: sets up hf-hub before any huggingface-cli"   bash -c '[ "$(grep -m1 -E "ensure_hf_hub|huggingface-cli (download|login)" "$0" | grep -c ensure_hf_hub)" = 1 ]' "$WORK/out"
+hint4=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
+check "phase04: prints the same venv command as phase 03"    test "$hint4" = "$hint"
 rm -f "$REPO/docker/.env"
 
 # ══ runbook ═══════════════════════════════════════════════════════════════════

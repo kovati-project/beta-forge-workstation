@@ -120,6 +120,20 @@ is "a long run of mixed whitespace at the end is trimmed" "v" "$(env_file_value 
 printf 'KEY=a%20000s\n' "" > "$TMP/env"
 is "20000 spaces at the end are trimmed in under 5 s" "a" \
     "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
+# Long values: the reader copied the whole value once per step, so these took far longer.
+{ printf 'KEY=first\nKEY='; head -c 100000 /dev/zero | tr '\0' a; printf '\nB=x\n'; } > "$TMP/env"
+is "a 100000 character value is read in under 2 s" "100000" \
+    "$(timeout 2 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env" | wc -c)"
+{ printf 'KEY=v'; head -c 60000 /dev/zero | sed 's/\x00/\xe3\x80\x80/g'; echo; } > "$TMP/env"
+is "60000 wide spaces at the end are trimmed in under 5 s" "v" \
+    "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
+printf 'KEY=1\nKEY=\n' > "$TMP/env"
+is "an empty last assignment wins" "" "$(env_file_value "$TMP/env" KEY)"
+# compose reads `export<VT>KEY` as the name; after another space the VT is only space
+printf 'KEY=1\nexport\vKEY=2\n' > "$TMP/env"
+is "a vertical tab right after export is part of the name" "1" "$(env_file_value "$TMP/env" KEY)"
+printf 'KEY=1\nexport \vKEY=2\n' > "$TMP/env"
+is "...but not after a space" "2" "$(env_file_value "$TMP/env" KEY)"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \
@@ -1054,6 +1068,18 @@ rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > 
 is "no docker/.env, two copies: restored mode 600" "1 600 0" \
     "$rc $(stat -c %a "$E" 2>/dev/null) $(compgen -G "$E.bak-write-*" | wc -l)"
 rm -f "$E".bak-* "$E"
+
+# a checkout path with a space: the listed path has to work after `chosen=` too
+spaced="$TMP/check out/docker"; mkdir -p "$spaced"
+printf 'A=fake-a\nB=fake-b\n' > "$spaced/.env.bak-write-zzz111"; touch -d '2 hours ago' "$spaced/.env.bak-write-zzz111"
+printf 'A=fake-a\nC=fake-c\n' > "$spaced/.env.bak-write-aaa222"
+printf 'A=fake' > "$spaced/.env"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$spaced/.env" > "$TMP/out" 2>&1 || rc=$?
+pasted=$(sed -nE 's/^      (.*)  [0-9]+ bytes, written .*/\1/p' "$TMP/out" | head -n 1)
+pick=$(grep -E '^      test -s "\$chosen" ' "$TMP/out")
+( unset chosen; eval "chosen=$pasted"; eval "$pick" ) > /dev/null 2>&1
+is "space in the path: the listed path, pasted after chosen=, restores that copy" "1 yes 0 2" \
+    "$rc $(cmp -s "$spaced/.env.bak-kept-zzz111" "$spaced/.env" && echo yes) $(compgen -G "$spaced/.env.bak-write-*" | wc -l) $(compgen -G "$spaced/.env.bak-kept-*" | wc -l)"
 
 # one copy, and docker/.env is not what a failed write leaves of it
 printf 'A=fake-a\nB=fake-b\n' > "$E.bak-write-abc123"; printf 'A=fake-a\nC=fake-c\n' > "$E"

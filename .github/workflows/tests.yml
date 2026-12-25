@@ -87,6 +87,8 @@ jobs:
       - run: bash scripts/tests/test-setup-scripts.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
+      # Phase 08 checks the storage n8n really has; docker and curl are stubs.
+      - run: bash scripts/tests/test-phase08-mounts.sh
       # validate-phase04/05/06/10 pass and fail paths; jupyter_gpu0_free and
       # check_loadout_network. docker and curl are stubs.
       - run: bash scripts/tests/test-validate-phases.sh
