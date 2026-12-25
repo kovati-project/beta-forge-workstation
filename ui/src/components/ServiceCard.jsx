@@ -96,6 +96,7 @@ function ServiceCardExpanded({ service, serviceName }) {
 
     return () => {
       cancelled = true;
+      setStreaming(false);
       if (sourceRef.current) {
         sourceRef.current.close();
         sourceRef.current = null;

@@ -58,7 +58,10 @@ describe('Tools > service card logs', () => {
     expect(logs()).not.toMatch(/Failed to load logs/);
   });
 
-  it('a service without a container is no failure, and its logs appear once it has one', async () => {
+  it.each([
+    ['its logs', ['2026-11-29T11:00:00Z loading weights'], /loading weights/],
+    ['an empty log', [], /No logs available/],
+  ])('a service without a container is no failure, and shows %s once it has one', async (_, lines, shown) => {
     fakePollTimers();
     let created = false;
     const services = () => {
@@ -70,7 +73,7 @@ describe('Tools > service card logs', () => {
       overrides: {
         'GET /api/services': services,
         'GET /api/services/vllm-4gpu/logs': () => (created
-          ? { logs: ['2026-11-29T11:00:00Z loading weights'] }
+          ? { logs: lines }
           : error(404, 'Container for vllm-4gpu not found')),
       },
     });
@@ -81,7 +84,7 @@ describe('Tools > service card logs', () => {
 
     created = true;
     await nextPoll(api, 30000);
-    expect(logs()).toMatch(/loading weights/);
+    expect(logs()).toMatch(shown);
     expect(logs()).not.toMatch(/No logs yet/);
   });
 });

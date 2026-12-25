@@ -364,7 +364,7 @@ Quick triage:
 ```bash
 bash scripts/healthcheck.sh        # identify failing services
 docker logs <container>            # check error output
-docker compose -f docker/compose.<stack>.yml config  # validate compose config
+docker compose -f docker/compose.<stack>.yml config --quiet  # validate compose config (without --quiet it prints every secret)
 ```
 
 Common fixes:
@@ -372,7 +372,7 @@ Common fixes:
 | Symptom | Fix |
 |---|---|
 | Docker not running | `sudo systemctl start docker` |
-| Port already in use | `docker ps -a` then `docker rm <id>` |
+| Port already in use | `sudo ss -ltnp \| grep :<port>` shows what holds it; `docker stop <name>` if it is a container you don't need |
 | GPU not visible | `nvidia-smi` — if fails, reboot and check driver |
 | Secrets missing | `bash scripts/init-secrets.sh` |
 | `/data/` missing | `sudo bash scripts/setup-storage.sh` |
