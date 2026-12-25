@@ -39,7 +39,8 @@ table=(
     'equals inside|KEY=a=b==\n|a=b=='
     'hash inside a word|KEY=a#b\n|a#b'
     'inline comment|KEY=abc # note\n|abc'
-    'inline comment after a tab|KEY=abc\t# note\n|abc'
+    $'a tab before # is not a comment|KEY=abc\\t#d\\n|abc\t#d'
+    'a space after the tab is|KEY=abc\t # note\n|abc'
     'double quotes|KEY="abc"\n|abc'
     'single quotes|KEY='\''abc'\''\n|abc'
     'quoted spaces kept|KEY=" a b "\n| a b '
@@ -68,6 +69,9 @@ for row in "${table[@]}"; do
     is "$name" "$want" "$(env_file_value "$TMP/env" KEY)"
 done
 is "missing file" "rc=0 []" "$(set -e; v=$(env_file_value "$TMP/nope" KEY); echo "rc=$? [$v]")"
+mkdir "$TMP/dir"
+is "a directory: nothing, no error, set -e goes on" "rc=0" \
+    "$(set -euo pipefail; env_file_value "$TMP/dir" KEY 2>&1; echo "rc=$?")"
 is "missing key under set -euo pipefail" "rc=0 []" \
     "$(set -euo pipefail; printf 'A=1\n' > "$TMP/env"; v=$(env_file_value "$TMP/env" KEY); echo "rc=$? [$v]")"
 
