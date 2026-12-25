@@ -62,16 +62,16 @@ export function HelpSettings() {
 
       <Panel title="Backups">
         <div className="help-body">
-          <p>Backups of volumes, service data, databases and configs. Model weights are not included.</p>
+          <p>Backups are made by <span className="help-code">scripts/backup.sh</span>: named volumes, service data, database dumps and configs, but not model weights. On the host, a systemd timer runs it nightly once <span className="help-code">scripts/install-backup-timer.sh</span> has installed it. This page shows:</p>
           <ul>
-            <li><strong>Run Backup Now</strong> — starts a full backup and shows its output. There is one kind of backup.</li>
-            <li><strong>History</strong> — the last 10 runs with date, size and result. A run can be deleted here.</li>
-            <li><strong>Restore</strong> — by hand on the host, not from this page. Each run has a <span className="help-code">MANIFEST.txt</span> with the commands.</li>
-            <li><strong>Retention</strong> — runs older than 30 days are deleted after a backup that succeeds. This cannot be changed here.</li>
-            <li><strong>Schedule</strong> — a timer on the host, installed with <span className="help-code">sudo bash scripts/install-backup-timer.sh</span>. When this page cannot read it, it shows the command to check it.</li>
+            <li><strong>Warnings</strong> — at the top of the section: the last finished run failed, no run has succeeded for more than 26 hours, or there is no finished run that can be read (no data is not a pass)</li>
+            <li><strong>Last backup, schedule and destination</strong> — the schedule and timer state are shown where they can be read, and are not editable here</li>
+            <li><strong>Run Backup Now</strong> — starts a full backup (not offered in appliance mode). It carries on if you leave the page</li>
+            <li><strong>History</strong> — the last 10 runs with size, status and anything skipped; a run can be deleted, and a failed one retried</li>
           </ul>
+          <p>There is no restore button: each run&apos;s <span className="help-code">MANIFEST.txt</span> has the manual restore steps. Retention is not a setting: a run that succeeds removes runs older than 30 days.</p>
           <div className="help-tip">
-            <strong>Best practice:</strong> Take a manual backup before any major change (loadout switch, system update, new user setup).
+            <strong>Best practice:</strong> Run a backup before a major change (loadout switch, system update, new user setup), and check that it succeeded.
           </div>
         </div>
       </Panel>

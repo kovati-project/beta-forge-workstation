@@ -507,6 +507,7 @@ export const backupConfig = () => ({
 export const backupHealth = (over = {}) => ({
   data_available: true, last_run_status: 'success', last_run_age_seconds: 7200,
   last_success_age_seconds: 7200, failed: false, overdue: false, overdue_after_seconds: 93600,
+  unreadable_runs: 0,
   ...over,
 });
 

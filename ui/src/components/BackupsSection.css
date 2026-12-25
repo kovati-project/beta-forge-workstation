@@ -274,7 +274,8 @@
   color: var(--amber);
 }
 
-.history-table .status-fail {
+.history-table .status-fail,
+.history-table .status-unreadable {
   color: var(--red);
 }
 

@@ -611,6 +611,10 @@ def _updated(content: str, values: Dict[str, str]) -> str:
                             f"quoted value that starts on line {entry.first + 1}, where "
                             f"compose does not read it. Check the quotes; nothing was written.")
         if not targets:
+            # only `export`, unterminated: nothing to compose at the very end of the
+            # file, but it rejects the file once a line break follows
+            if _BARE_EXPORT.fullmatch(lines[-1] + "\n"):
+                lines[-1] = ""
             body = "\n".join(lines)
             if body and not body.endswith("\n"):
                 body += "\n" if body.endswith("\r") else eol
