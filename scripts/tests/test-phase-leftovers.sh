@@ -432,6 +432,10 @@ check "...langfuse is not started"                          log_lacks 'compose .
 rm "$WORK/dbbin/mcp-fetch"
 env_token tok-not-a-real-secret
 
+# what depends on an unhealthy database is not started; the rest is
+started() { grep -Eq -- "(^| )$2( |\$)" < <(ups "$1"); }
+not_started() { ! started "$1" "$2"; }
+
 for d in postgres qdrant; do
     db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY="$d" DB_WAIT_TIMEOUT=4
     check "phase09, unhealthy $d: fails"                    rc_is 1
@@ -439,7 +443,20 @@ for d in postgres qdrant; do
     check "...without claiming the containers started"      lacks 'Containers started'
     check "...or going on to the service checks"            lacks 'Setup Complete'
     check "...without recreating it"                        no_db_recreate
+    check "...minio, which needs no database, is started"   started storage minio
+    if [[ "$d" == postgres ]]; then
+        check "...langfuse, which needs it, is not"         not_started storage langfuse
+        check "...and the message says so"                  says 'Not started, because they depend on postgres: langfuse.'
+    else
+        check "...langfuse, which does not need it, is"     started storage langfuse
+        check "...and nothing is reported as held back"     lacks 'Not started, because'
+    fi
 done
+
+db deploy-phase09.sh STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4
+check "phase09, first init, unhealthy postgres: fails"      rc_is 1
+check "...langfuse is not started"                          not_started storage langfuse
+check "...init.sql is mode 600 again"                       init_mode
 
 db deploy-phase13.sh
 check "phase13, fresh install: exits 0"                     rc_is 0
@@ -457,6 +474,52 @@ db deploy-phase13.sh STUB_HAVE=authentik-postgres STUB_UNHEALTHY=authentik-postg
 check "phase13, unhealthy database: fails"                  rc_is 1
 check "...and names it"                                     says 'authentik-postgres is not healthy'
 check "...without recreating it"                            no_db_recreate
+check "...authentik is not started"                         not_started auth authentik
+check "...nor its worker"                                   not_started auth authentik-worker
+check "...redis, which needs no database, is"               started auth redis
+check "...and the message says so"                          says 'depend on authentik-postgres: authentik authentik-worker.'
+
+# ── the depends_on reader behind that ────────────────────────────────────────
+echo "compose dependencies"
+cat > "$WORK/deps.yml" <<'YMLEOF'
+name: x
+services:
+  # a comment at service level
+  db:
+    image: y
+  inline:
+    depends_on: ["db", other]   # trailing comment
+  listed:
+    depends_on:
+      # comment
+      - db
+  mapped:
+    depends_on:
+      listed:
+        condition: service_started
+    environment:
+      - db
+  plain:
+    environment:
+      - db
+volumes:
+  db:
+YMLEOF
+deps() { # deps <compose file> <service>: its direct dependencies, one line
+    bash -c 'source "$0"; compose_dependencies "$1" "$2"' "$ROOT/scripts/lib/databases.sh" "$1" "$2" | xargs
+}
+deps_are() { [[ "$(deps "$1" "$2")" == "$3" ]]; }
+on_db() { bash -c 'source "$0"; depends_on_any "$1" "$2" "other db"' "$ROOT/scripts/lib/databases.sh" "$WORK/deps.yml" "$1"; }
+not_on_db() { ! on_db "$1"; }
+check "deps: inline list"                                   deps_are "$WORK/deps.yml" inline 'db other'
+check "deps: block list"                                    deps_are "$WORK/deps.yml" listed db
+check "deps: map, and no other list counts"                 deps_are "$WORK/deps.yml" mapped listed
+check "deps: none"                                          deps_are "$WORK/deps.yml" plain ''
+check "deps: indirect"                                      on_db mapped
+check "deps: not dependent"                                 not_on_db plain
+check "deps: real langfuse"                                 deps_are "$ROOT/docker/compose.storage.yml" langfuse postgres
+check "deps: real authentik"                                deps_are "$ROOT/docker/compose.auth.yml" authentik 'postgres redis'
+check "deps: real authentik-worker"                         deps_are "$ROOT/docker/compose.auth.yml" authentik-worker 'postgres redis'
 
 # ── wait-helpers: the probe's own time counts ─────────────────────────────────
 echo "wait-helpers limits"
