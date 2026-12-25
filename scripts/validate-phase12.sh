@@ -4,6 +4,8 @@
 
 set -e
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running (exact name)
+# shellcheck source=lib/env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value
 
 echo "=== Phase 12 Validation ==="
 echo ""
@@ -76,7 +78,7 @@ for dir in /data/models/whisper /data/models/piper /data/audio; do
 done
 
 # 7. Whisper model files exist (HF cache layout: hub/models--<org>--<name>)
-WHISPER_MODEL=$(sed -n 's/^WHISPER_MODEL=//p' docker/.env 2>/dev/null | tail -1)
+WHISPER_MODEL=$(env_file_value docker/.env WHISPER_MODEL)
 WHISPER_MODEL=${WHISPER_MODEL:-Systran/faster-whisper-large-v3}
 if [ -d "/data/models/whisper/hub/models--${WHISPER_MODEL//\//--}/snapshots" ]; then
     check_pass "Whisper model $WHISPER_MODEL in cache"

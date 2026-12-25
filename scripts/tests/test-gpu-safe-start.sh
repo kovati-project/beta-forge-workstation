@@ -1070,6 +1070,16 @@ check "db mixed: the missing one is created with its init" has_up storage '-d --
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="postgres qdrant" STUB_RUNNING="" STUB_UNHEALTHY="postgres" DB_WAIT_TIMEOUT=4
 check "db unhealthy: reported, exit non-zero"              bash -c '[ "$RC" != 0 ] && grep -q "postgres is not healthy yet" "$WORK/err"'
 check "db unhealthy: the other stacks are still started"   up_names '^compose.webui.yml\|'
+check "db unhealthy: langfuse, which needs it, is not"     bash -c '! positional up | grep -q " langfuse"'
+check "db unhealthy: minio is still started"               has_up storage '-d minio'
+check "db unhealthy: authentik is still started"           has_up auth '-d --no-deps redis authentik authentik-worker'
+check "db unhealthy: named again in the summary"           err_has 'Unhealthy database\(s\): postgres\.'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="authentik-postgres" STUB_RUNNING="" STUB_UNHEALTHY="authentik-postgres" DB_WAIT_TIMEOUT=4
+check "auth db unhealthy: exits non-zero and names it"     bash -c '[ "$RC" != 0 ] && grep -q "Authentik needs authentik-postgres, which is not healthy" "$WORK/err"'
+check "auth db unhealthy: authentik and worker not started" bash -c '! positional up | grep "compose.auth.yml" | grep -q " authentik"'
+check "auth db unhealthy: redis is"                        has_up auth '-d --no-deps redis'
+check "auth db unhealthy: does not wait for Authentik"     bash -c '! grep -q "Waiting for Authentik" "$WORK/out"'
+check "auth db unhealthy: the startup stops there"         bash -c '! positional up | grep -q "compose.webui.yml"'
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.storage.yml"
 check "storage up fails: exits non-zero at once"           bash -c '[ "$RC" != 0 ] && ! positional up | grep -q "compose.monitoring.yml"'
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.auth.yml"

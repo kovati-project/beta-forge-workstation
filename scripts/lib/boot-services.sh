@@ -9,10 +9,13 @@
 # shellcheck source=optional-services.sh
 source "$(dirname "${BASH_SOURCE[0]}")/optional-services.sh"   # DISABLED_SERVICES (#385)
 
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"           # env_file_value
+
 # CADDY_ENABLED=false in docker/.env.
 caddy_disabled() {
     local v
-    v="$(sed -n 's/^CADDY_ENABLED=//p' "${REPO_ROOT:-.}/docker/.env" 2>/dev/null | tail -n 1 | tr -d '\r"'"'"' ' | tr '[:upper:]' '[:lower:]')"
+    v="$(env_file_value "${REPO_ROOT:-.}/docker/.env" CADDY_ENABLED | tr -d ' ' | tr '[:upper:]' '[:lower:]')"
     [[ "$v" == false ]]
 }
 
