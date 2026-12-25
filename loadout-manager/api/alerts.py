@@ -12,6 +12,10 @@ Two directions:
 The history store is a small JSON file (ALERT_HISTORY_PATH, on the
 /data/loadout-manager bind mount) so it survives a container restart. It keeps
 the last HISTORY_DAYS days, capped at HISTORY_MAX entries.
+
+The file is never written before it has been read. While it cannot be, alerts
+are kept in memory and every use tries again; one with damaged content is kept
+as <name>.damaged (api/state_files.py) and a new one started.
 """
 
 import hashlib
@@ -21,7 +25,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -29,7 +33,9 @@ from pydantic import BaseModel
 
 from . import access
 from . import notify
+from . import state_files
 from .activity import log_event
+from .errors import unavailable
 from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
@@ -55,7 +61,7 @@ FIRING_STALE_AFTER = timedelta(hours=float(os.getenv("ALERT_FIRING_STALE_HOURS",
 # Alertmanager re-sends a firing alert every repeat_interval, which updates the
 # same record instead of adding a new one.
 _history: Dict[str, Dict] = {}
-_loaded = False
+_loaded = False     # the file has been read, or there is none: only then is it written
 
 
 # ── Alertmanager webhook payload (version 4) ─────────────────────────────────
@@ -119,23 +125,74 @@ def _describe(labels: Dict[str, str], annotations: Dict[str, str]) -> str:
             or labels.get("alertname", ""))
 
 
+# What the rest of this module takes from a record without checking.
+_RECORD_TEXT = ("id", "name", "status", "severity", "summary", "description", "instance",
+                "fired_at", "last_seen")
+
+
+def _is_record(rec) -> bool:
+    return (isinstance(rec, dict)
+            and all(isinstance(rec.get(field), str) for field in _RECORD_TEXT)
+            and isinstance(rec.get("resolved_at"), (str, type(None))))
+
+
+def _read_file() -> Tuple[List[Dict], bool]:
+    """(the records in the file, whether it also holds something that is none).
+    A missing or empty file holds nothing. OSError when it cannot be read."""
+    try:
+        raw = ALERT_HISTORY_PATH.read_bytes()
+    except FileNotFoundError:
+        return [], False
+    if not raw.strip():
+        return [], False
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return [], True
+    # {} holds nothing; another object without "alerts" is not this file's shape
+    entries = data.get("alerts", None if data else []) if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return [], True
+    records = [r for r in entries if _is_record(r)]
+    return records, len(records) < len(entries)
+
+
+def _warn_unused(why: str) -> None:
+    warn_occasionally(logger, "The alert history %s is not used (%s): it is not changed, and "
+                      "new alerts are kept in memory until it can be", ALERT_HISTORY_PATH, why)
+
+
 def _load() -> None:
+    """Read the file into the history, once. A damaged one is kept under another
+    name, with what can be used of it carried over."""
     global _loaded
     if _loaded:
         return
-    _loaded = True
     try:
-        data = json.loads(ALERT_HISTORY_PATH.read_text())
-        for rec in data.get("alerts", []):
-            if "id" in rec:
-                _history[rec["id"]] = rec
-    except FileNotFoundError:
-        pass
-    except Exception as e:
-        logger.warning("Could not read alert history %s: %s", ALERT_HISTORY_PATH, e)
+        records, damaged = _read_file()
+        kept = state_files.set_aside(ALERT_HISTORY_PATH) if damaged else None
+    except OSError as e:
+        _warn_unused(type(e).__name__)
+        return
+    if damaged and kept is None:
+        _warn_unused("damaged, and every name for a copy of it is taken")
+        return
+    recorded = dict(_history)       # while the file could not be read, so newer
+    _history.clear()
+    _history.update({r["id"]: r for r in records})
+    _history.update(recorded)
+    _loaded = True
+    if kept:
+        logger.warning("The alert history %s was damaged; it is kept as %s",
+                       ALERT_HISTORY_PATH, kept.name)
+        log_event("alert", f"Alert history was damaged; the old file is kept as {kept.name}")
+    if kept or recorded:
+        _save()
 
 
 def _save() -> None:
+    if not _loaded:
+        return
     try:
         ALERT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = ALERT_HISTORY_PATH.with_suffix(".tmp")
@@ -216,7 +273,8 @@ def record_webhook(payload: WebhookPayload) -> int:
 
 
 def history() -> List[Dict]:
-    """Recorded alerts, newest first."""
+    """Recorded alerts, newest first. While the file cannot be read (``_loaded``
+    is False), only those recorded since start-up."""
     _load()
     _prune(datetime.now(timezone.utc))
     return sorted(_history.values(), key=lambda r: r["fired_at"], reverse=True)
@@ -258,13 +316,14 @@ async def get_alerts() -> List[Dict]:
     Asks Alertmanager first; if it is unreachable, falls back to the alerts the
     webhook last recorded as firing and has seen within FIRING_STALE_AFTER.
     Each alert says where it came from: "source" is "alertmanager" (live) or
-    "history" (the fallback, which may be out of date).
+    "history" (the fallback, which may be out of date). 503 when the fallback
+    has nothing to show because the history file cannot be read.
     """
     live = await _fetch_alertmanager()
     if live is not None:
         return live
     fresh_since = datetime.now(timezone.utc) - FIRING_STALE_AFTER
-    return [
+    firing = [
         {
             "name": r["name"],
             "severity": r["severity"],
@@ -279,12 +338,22 @@ async def get_alerts() -> List[Dict]:
         if r["status"] == "firing"
         and (_parse_ts(r.get("last_seen")) or fresh_since) >= fresh_since
     ]
+    if not firing and not _loaded:      # an empty list would read as "all clear"
+        raise unavailable("Alertmanager cannot be reached and the alert history file cannot be "
+                          "read; see the loadout-manager log")
+    return firing
 
 
 @router.get("/alerts/history")
 async def get_alert_history() -> Dict:
-    """Return alerts recorded by the webhook over the last HISTORY_DAYS days."""
-    return {"alerts": history()}
+    """Return alerts recorded by the webhook over the last HISTORY_DAYS days.
+
+    503 while the history file cannot be read."""
+    records = history()
+    if not _loaded:
+        raise unavailable("The alert history file cannot be read; see the loadout-manager log. "
+                          "New alerts are kept and saved once it can be")
+    return {"alerts": records}
 
 
 def require_webhook_token(request: Request) -> None:
