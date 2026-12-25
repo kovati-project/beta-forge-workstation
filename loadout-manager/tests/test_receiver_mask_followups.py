@@ -88,6 +88,29 @@ def test_a_patch_saves_numbers_as_they_were_written(am, changed):
         assert line in saved, saved
 
 
+def test_a_date_is_saved_as_it_was_written(am):
+    am.path.write_text("route: {receiver: r}\nreceivers:\n- name: r\nglobal:\n"
+                       "  2020-1-1: 2020-01-02\n  t: 2020-12-25t10:00:00.5+02:00\n")
+    assert am.client.patch(URL, json={"route": ROUTE}).status_code == 200
+    saved = am.path.read_text()
+    assert "  2020-1-1: 2020-01-02\n" in saved and "  t: 2020-12-25t10:00:00.5+02:00\n" in saved
+
+
+# A date key and the same date in quotes are two keys: neither may drop the other
+SAME_DATE = ("route: {receiver: r}\nreceivers:\n- name: r\nglobal:\n"
+             "  2020-01-01: {smtp_auth_password: fake-9f3a}\n  '2020-01-01': {}\n")
+
+
+def test_a_date_key_and_its_text_are_two_keys(am, api, tmp_path):
+    from api import receiver_mask
+    am.path.write_text(SAME_DATE)
+    redact = receiver_mask.log_redactor("alertmanager", str(am.path))
+    assert redact("x fake-9f3a y\n") == "x *** y\n"
+    assert receiver_mask.scrub_error("x fake-9f3a y", receiver_mask.load_config(SAME_DATE)) == "x *** y"
+    assert am.client.patch(URL, json={"route": ROUTE}).status_code == 200
+    assert yaml.safe_load(am.path.read_text())["global"] == yaml.safe_load(SAME_DATE)["global"]
+
+
 def test_a_new_number_replaces_a_stored_one(am):
     am.path.write_text(NUMBERS)
     body = am.client.get(URL).json()
@@ -351,13 +374,17 @@ def test_a_url_split_across_chunks_is_masked(stream, piece):
     line = f"{STAMP}Post {SLACK}: REASON\n".encode()
     at = max(line.find(piece.encode()), 0) + 4
     lines = stream(lambda: iter([line[:at], line[at:]]))
-    assert lines == [f"{STAMP}Post https://hooks.slack.example/•••••• REASON"]
+    # "***" after the mask: the rest of a path that the first read cut in two
+    assert lines in ([f"{STAMP}Post https://hooks.slack.example/•••••• REASON"],
+                     [f"{STAMP}Post https://hooks.slack.example/••••••*** REASON"])
+    assert not any(secret in lines[0] for secret in ("T000", "B000", "XyZ", "9f3a"))
 
 
 def test_one_byte_chunks_give_whole_lines(stream):         # as for a tty container
     text = f"{STAMP}é path /services/T000/B000/XyZslack9f3a\n{STAMP}last, no newline".encode()
     lines = stream(lambda: (text[i:i + 1] for i in range(len(text))))
-    assert lines == [f"{STAMP}é path /***", f"{STAMP}last, no newline"]
+    # (the two bytes of the é came apart: each read is decoded alone)
+    assert lines == [f"{STAMP} path /***", f"{STAMP}last, no newline"]
 
 
 def test_lines_that_share_a_chunk_are_not_held(stream):
@@ -629,8 +656,9 @@ def test_one_more_value_never_shows_more(api):
 # ── Never more than before ───────────────────────────────────────────────────
 def _before(config):
     """The scrubber as it was, step by step on a str: what it blanked is the
-    least that must stay blanked. Kept here as the measure; do not share code
-    with the one under test."""
+    least that must stay blanked (scrub(line), or with the line's stamp and end
+    around). Kept here as the measure; do not share code with the one under
+    test."""
     from api import secrets
     from api.receiver_mask import mask_url
     from api.url_mask import echo_forms, url_secrets
@@ -672,7 +700,7 @@ def _before(config):
             if part:
                 parts.update(echo_forms(part))
 
-    def scrub(line):
+    def scrub(line, stamp="", end=""):
         for form in sorted(whole, key=len, reverse=True):
             if len(form) >= 4:
                 line = line.replace(form, whole[form])
@@ -683,7 +711,7 @@ def _before(config):
                 left = r"(?<![\w-])" if re.match(r"\w", form) else ""
                 line = re.sub(left + re.escape(form) + r"(?![\w-])", "***", line)
         line = re.sub(r"(!!\w+ )`[^`]*`", r"\1`***`", line)
-        return secrets.redact_log(line)
+        return secrets.redact_log(stamp + line + end)
 
     return scrub
 
@@ -840,3 +868,94 @@ def test_overlapping_occurrences_are_covered_as_each_would_be():
         each = {i for at in range(len(text)) if text.startswith(form, at)
                 for i in range(at, at + len(form))}
         assert {i for a, b in _covered(text, form) for i in range(a, b)} == each, (text, form)
+
+
+# ── A stream's frames ────────────────────────────────────────────────────────
+# Docker cuts a long line into frames, each with its own stamp. The stream used
+# to redact each as a text of its own, so a rule for the end of a line also
+# applied at the end of a frame.
+def _by_frame(rewrite, frames):
+    """What the stream sent before: each frame redacted on its own."""
+    from api import secrets
+    out = []
+    for frame in frames:
+        for part in frame.splitlines(keepends=True):
+            stamp = secrets.LOG_STAMP.match(part)
+            head = stamp.end() if stamp else 0
+            body = part[head:].rstrip("\r\n")
+            out.append(rewrite(body, part[:head], part[head + len(body):]))
+    return "".join(out)
+
+
+@pytest.mark.parametrize("chunks,shown", [
+    ([f"{STAMP}token: =fake-9f3a ", f"{STAMP}next\n"],                # Docker's frames
+     [f"{STAMP}token: *** {STAMP}next"]),
+    ([f"x\rtoken: =fake-9f3a ", "next\n"],                            # after a "\r"
+     ["x", "token: *** next"]),
+    ([f"{STAMP}a\r{STAMP}token: =fake-9f3a ", f"{STAMP}next\r", "\n"],
+     [f"{STAMP}a", f"{STAMP}token: *** {STAMP}next"]),
+])
+def test_the_end_of_a_frame_counts_as_the_end_of_a_line(stream, chunks, shown):
+    assert stream(lambda: (c.encode() for c in chunks)) == shown
+
+
+def test_a_secret_that_frames_cut_in_two_is_blanked(api, tmp_path):
+    from api import receiver_mask
+    path = tmp_path / "am.yml"
+    path.write_text(yaml.safe_dump(_one(basic_auth={"password": "abc-9f3a"})))
+    view = receiver_mask.log_redactor("alertmanager", str(path))
+    assert view(f"{STAMP}pw abc-", f"{STAMP}9f3a REASON\n") == f"{STAMP}pw ***{STAMP}*** REASON\n"
+    # and a stamp that reads cut in two leave the rules for a line's start at work
+    assert view(STAMP[:9], STAMP[9:] + "  secret: ", "abcdef\n") == f"{STAMP}  secret: ***\n"
+
+
+def test_the_stream_hands_every_frame_over_whole(stream, monkeypatch):
+    """Frames are only cut after a line end, never put together."""
+    from api import services
+    given: list = []
+    real = services._redact_logs_of
+    monkeypatch.setattr(services, "_redact_logs_of",
+                        lambda name, *frames: given.extend(frames) or real(name, *frames))
+    rng = random.Random(543)
+    for _ in range(200):
+        chunks = ["".join(rng.choice(["a", "b", " ", "\n", "\r", "cd"])
+                          for _ in range(rng.randint(1, 6))) for _ in range(rng.randint(1, 8))]
+        given.clear()
+        stream(lambda: (c.encode() for c in chunks))
+        expected, after_cr = [], False      # the "\n" of a "\r\n" cut apart is dropped
+        for i, chunk in enumerate(chunks):
+            if after_cr:
+                chunk = chunk.removeprefix("\n")
+            end = max(chunk.rfind("\n"), chunk.rfind("\r"))
+            after_cr = end >= 0 and chunk.endswith("\r")
+            expected += [piece for piece in (chunk[:end + 1], chunk[end + 1:]) if piece]
+        assert [f for f in given if f] == expected, chunks
+
+
+@pytest.mark.parametrize("container", ["alertmanager", "qdrant"])
+def test_frames_show_nothing_that_was_blanked_frame_by_frame(api, tmp_path, container):
+    from api import receiver_mask, secrets
+    secrets.ENV_FILE.write_text("A_PASSWORD=envpw`qzzv\nB_SECRET=Xy1234Zz\n")
+    rng = random.Random(544)
+    words = ATOMS + ODD + ["envpw`qzzv", "=fake9f3a", "password=", "token: ", "token: =", "secret: ",
+                           "DB_PASSWORD: ", "://u:", "?sig=", "  ", "\n", "\r", STAMP]
+    path = tmp_path / "am.yml"
+    for i in range(1500):
+        if not i % 10:
+            config = _one(rng.choice(["https://h.example/{0}?q={1}", "https://u:{0}@{1}.example/x"])
+                          .format(rng.choice(ATOMS), rng.choice(ATOMS)),
+                          basic_auth={"password": rng.choice(ODD + ATOMS)})
+            path.write_text(yaml.safe_dump(config))
+            receiver_mask._config_scrubber.clear()
+            view = receiver_mask.log_redactor(container, str(path))
+            if container == "alertmanager":
+                rewrite = _before(config)
+            else:
+                def rewrite(body, stamp, end):
+                    return secrets.redact_log(stamp + body + end)
+        text = STAMP + "".join(rng.choice(words) + rng.choice(GLUE) for _ in range(rng.randint(1, 8)))
+        cuts = sorted(rng.sample(range(1, len(text)), min(rng.randint(1, 5), len(text) - 1)))
+        frames = [text[a:b] for a, b in zip([0, *cuts], [*cuts, len(text)])]
+        frames = [rng.choice(["", STAMP]) + f if n else f for n, f in enumerate(frames)]
+        ours, before = view(*frames), _by_frame(rewrite, frames)
+        assert _only_blanks_more(ours, before), (config, frames, ours, before)

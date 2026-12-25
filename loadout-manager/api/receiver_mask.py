@@ -7,6 +7,7 @@ path, an ntfy topic, "user:password@"), so it is not one of the values of
 docker/.env that secrets.redact knows.
 """
 
+import datetime
 import logging
 import re
 from typing import Any, Callable, Optional, Tuple
@@ -40,12 +41,17 @@ class _WrittenFloat(float):
     written: str
 
 
-class _WrittenDate(str):
-    """A date as the config writes it."""
+# Dates are dates, not text: a key 2020-01-01 and a key "2020-01-01" are two.
+class _WrittenDate(datetime.date):
+    written: str
+
+
+class _WrittenTime(datetime.datetime):
+    written: str
 
 
 class _ConfigLoader(yaml.SafeLoader):
-    """safe_load, but a number keeps its text and a date stays text."""
+    """safe_load, but a number or date also keeps its text."""
 
 
 class _ConfigDumper(yaml.SafeDumper):
@@ -66,13 +72,20 @@ _keep_text("tag:yaml.org,2002:int", _WrittenInt, yaml.SafeLoader.construct_yaml_
 _keep_text("tag:yaml.org,2002:float", _WrittenFloat, yaml.SafeLoader.construct_yaml_float)
 
 
-def _date(loader, node) -> _WrittenDate:
-    yaml.SafeLoader.construct_yaml_timestamp(loader, node)      # fails where safe_load does
-    return _WrittenDate(loader.construct_scalar(node))
+def _date(loader, node):
+    made = yaml.SafeLoader.construct_yaml_timestamp(loader, node)
+    if isinstance(made, datetime.datetime):
+        value = _WrittenTime(*made.timetuple()[:6], made.microsecond, made.tzinfo)
+    else:
+        value = _WrittenDate(made.year, made.month, made.day)
+    value.written = loader.construct_scalar(node)
+    return value
 
 
 _ConfigLoader.add_constructor("tag:yaml.org,2002:timestamp", _date)
-_ConfigDumper.add_representer(_WrittenDate, yaml.SafeDumper.represent_str)
+for _cls in (_WrittenDate, _WrittenTime):
+    _ConfigDumper.add_representer(
+        _cls, lambda dumper, v: dumper.represent_scalar("tag:yaml.org,2002:timestamp", v.written))
 
 
 def load_config(source: Any) -> Any:
@@ -501,14 +514,17 @@ def scrubber(*configs: Any) -> Callable[[str], str]:
     every URL in it as GET shows a receiver's. The secrets are collected once,
     for many lines in a row.
 
-    Its ``trace(text, redact, end)`` gives the Traced of ``text + end`` that has
-    also been through ``redact`` (secrets.redactor()): for a caller that wants
-    both."""
+    Its ``trace(text, redact, end, also)`` gives the Traced of ``text + end`` that
+    has also been through ``redact`` (secrets.redactor()): for a caller that
+    wants both. ``also``, if given, is 1 at more of ``text`` to hide."""
     rewrite = _rewriter(configs)
     find = _finder(configs)
 
-    def trace(text: str, redact: Optional[Callable] = None, end: str = "") -> Traced:
+    def trace(text: str, redact: Optional[Callable] = None, end: str = "",
+              also: Optional[bytearray] = None) -> Traced:
         hidden = find(text)
+        if also:
+            hidden = bytearray(a | b for a, b in zip(hidden, also))
         if redact:
             # the rules also read the line as it came: what they blank there stays
             # hidden where the rewriting blanks the name they go by
@@ -563,15 +579,60 @@ def _load_scrubber(config_path: str) -> Callable[..., Traced]:
         logger.warning("Alertmanager config not usable (%s): its log is not shown",
                        type(e).__name__)
         note = f"(not shown: scrubbing it failed with {type(e).__name__})"
-        return lambda text, redact=None, end="": Traced.of("", bytearray()) + note + end
+        return lambda text, redact=None, end="", also=None: Traced.of("", bytearray()) + note + end
 
 
-def log_redactor(container: Optional[str], config_path: str) -> Callable[[str], str]:
+def _rules_only(text: str, redact: Optional[Callable] = None, end: str = "",
+                also: Optional[bytearray] = None) -> Traced:
+    """scrubber(...).trace for a container whose log holds no receiver."""
+    line = Traced.of(text, also or bytearray(len(text))) + end
+    return redact(line) if redact else line
+
+
+def _lines_of(frames: tuple):
+    """The lines of ``frames``, each as the parts of it that the frames hold:
+    (stamp, text, line end)."""
+    line: list = []
+    for frame in frames:
+        for part in frame.splitlines(keepends=True):
+            stamp = secrets_api.LOG_STAMP.match(part)
+            head = stamp.end() if stamp else 0
+            body = part[head:].rstrip("\r\n")
+            line.append((part[:head], body, part[head + len(body):]))
+            if part.splitlines()[0] != part:            # it has its line end
+                yield line
+                line = []
+    if line:
+        yield line
+
+
+def _read_whole(trace: Callable, parts: list, redact: Callable) -> list:
+    """For each part of a line that frames cut up: 1 at what of it is hidden when
+    the line is read whole."""
+    text = "".join(body for _, body, _ in parts)        # without each frame's stamp
+    stamp = secrets_api.LOG_STAMP.match(text)           # one the frames cut in two
+    skip = stamp.end() if stamp else 0
+    whole = trace(text[skip:], redact, parts[-1][2])
+    shown = {p for p in whole.at if p >= 0 and not whole.hidden[p]}
+    hidden = bytearray(skip) + bytearray(p not in shown for p in range(len(text) - skip))
+    out, at = [], 0
+    for _, body, _ in parts:
+        out.append(hidden[at:at + len(body)])
+        at += len(body)
+    return out
+
+
+def log_redactor(container: Optional[str], config_path: str) -> Callable[..., str]:
     """secrets.redact_log for the log of ``container``, which for Alertmanager
     and Prometheus also loses URL paths, userinfo and queries, and for
     Alertmanager the secrets of the config at ``config_path`` as it is now. Call
     it once per request, or per chunk of a stream: a changed config is then
     picked up. Secrets of a receiver since removed are only caught inside a URL.
+
+    The function takes the text, or for a stream the frames Docker sent it in,
+    which need not end where lines do. Each frame's part of a line is redacted as
+    if the line ended there, since a rule for the end of a line may apply to it,
+    and a line in several parts is also read whole: what either hides is hidden.
 
     Blocking (reads the config)."""
     if container == "alertmanager":
@@ -579,21 +640,25 @@ def log_redactor(container: Optional[str], config_path: str) -> Callable[[str], 
     elif container == "prometheus":
         trace = scrubber().trace
     else:
-        return secrets_api.redact_log
+        trace = None                    # only the rules of secrets.redact
 
-    def apply(text: str) -> str:
+    def apply(*frames: str) -> str:
+        if trace is None and len(frames) == 1:
+            return secrets_api.redact_log(frames[0])
+        read = trace or _rules_only
         redact = secrets_api.cached_redactor()
         lines = []
-        for line in text.splitlines(keepends=True):
-            stamp = secrets_api.LOG_STAMP.match(line)
-            head = stamp.end() if stamp else 0
-            body = line[head:].rstrip("\r\n")
-            end = line[head + len(body):]
+        for parts in _lines_of(frames):
             try:
-                clean = trace(body, redact, end).shown()
+                also = _read_whole(read, parts, redact) if len(parts) > 1 else [None]
+                pieces = []
+                for (stamp, body, end), hidden in zip(parts, also):
+                    pieces.append(Traced.of("", bytearray()) + stamp)
+                    pieces.append(read(body, redact, end, hidden))
+                lines.append(Traced.joined(pieces).shown())     # one "***" for a run
             except Exception as e:      # show nothing rather than unscrubbed text
-                clean = f"(not shown: scrubbing it failed with {type(e).__name__}){end}"
-            lines.append(line[:head] + clean)
+                note = f"(not shown: scrubbing it failed with {type(e).__name__})"
+                lines.append(parts[0][0] + note + parts[-1][2])
         return "".join(lines)
 
     return apply

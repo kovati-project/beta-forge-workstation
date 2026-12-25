@@ -27,6 +27,18 @@ class Traced:
     def of(cls, text: str, hidden: bytearray) -> "Traced":
         return cls(text, list(range(len(text))), hidden)
 
+    @classmethod
+    def joined(cls, pieces: Iterable["Traced"]) -> "Traced":
+        """``pieces`` one after another, of their originals one after another."""
+        text: list = []
+        at: list = []
+        hidden = bytearray()
+        for piece in pieces:
+            text.append(piece.text)
+            at += [p + len(hidden) if p >= 0 else p for p in piece.at]
+            hidden += piece.hidden
+        return cls("".join(text), at, hidden)
+
     def __add__(self, added: str) -> "Traced":
         return Traced(self.text + added, self.at + [ADDED] * len(added), self.hidden)
 
