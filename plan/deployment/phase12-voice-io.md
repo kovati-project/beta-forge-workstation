@@ -1,5 +1,11 @@
 # Phase 12 — Voice I/O
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `df94175`. `docker/compose.voice.yml` holds only Piper and the `piper-openai` adapter. Whisper is part of `docker/compose.inference.yml` and starts with a loadout that includes it, never from this phase (`scripts/deploy-phase12.sh`, header and `up -d`). Both ports are loopback only, and there is no `voice` loadout.
+>
+> Use instead: [`scripts/deploy-phase12.sh`](../../scripts/deploy-phase12.sh) (its closing output has the test commands and the Open WebUI settings) and [`scripts/validate-phase12.sh`](../../scripts/validate-phase12.sh).
+>
+> The text below is kept as it was written.
+
 **Services:** Whisper STT (`:9099`), Piper TTS (`:5000`)  
 **Compose file:** `docker/compose.voice.yml`  
 **Scripts:** `deploy-phase12.sh`, `validate-phase12.sh`, `whisper-realtime.py`

@@ -1,5 +1,9 @@
 # Phase 13 — Security Hardening
 
+> **Historical.** Steps 1 to 4 were checked against `scripts/deploy-phase13.sh` and `docker/compose.auth.yml` on 2026-12-25. The rest is kept as it was written and may be out of date. **Do not run the UFW commands in Step 9**: they open ports by hand and do not filter Docker-published ports.
+>
+> Use instead: [`scripts/deploy-phase13.sh`](../../scripts/deploy-phase13.sh), [`docs/runbooks/authentik-https.md`](../../docs/runbooks/authentik-https.md) and [`docs/runbooks/ufw-setup.md`](../../docs/runbooks/ufw-setup.md) (`scripts/setup-ufw.sh`).
+
 **Services:** Authentik IdP (`:9080`), Authentik Worker, authentik-postgres, authentik-redis  
 **Compose file:** `docker/compose.auth.yml`  
 **Scripts:** `deploy-phase13.sh`, `validate-phase13.sh`, `security-hardening-audit.sh`  
