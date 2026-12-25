@@ -14,6 +14,7 @@ import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
 import { PageHeader } from './PageHeader';
+import { LiveStatus } from './LiveStatus';
 import './OperationsPanel.css';
 
 const LOG_ROWS = 50; // log lines the Logs tab asks for and lists (operationsAPI.getLogs limit)
@@ -452,6 +453,18 @@ export function OperationsPanel() {
     );
   }
 
+  const noticeClass = `notice-banner${!notice || notice.tone === 'ok' ? '' : ` ${notice.tone}`}`;
+  const noticeBody = notice && (
+    <>
+      {notice.text}
+      {notice.items?.length > 0 && (
+        <ul className="notice-list">
+          {notice.items.map((item) => <li key={item}>{item}</li>)}
+        </ul>
+      )}
+    </>
+  );
+
   return (
     <div className="ops-container">
       <PageHeader title="Operations & Maintenance" className="ops-header">
@@ -459,22 +472,20 @@ export function OperationsPanel() {
           {refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
         {error && <div className="error-banner" role="alert">{error}</div>}
-        {notice && (
-          <div className={`notice-banner${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`}
-               role={notice.tone === 'fail' ? 'alert' : 'status'}>
-            {notice.text}
-            {notice.items?.length > 0 && (
-              <ul className="notice-list">
-                {notice.items.map((item) => <li key={item}>{item}</li>)}
-              </ul>
-            )}
-          </div>
-        )}
-        {restartResults.map(({ id, tone, text }) => (
-          <div key={id} className={tone === 'fail' ? 'error-banner'
-            : `notice-banner${tone === 'ok' ? '' : ` ${tone}`}`}
-               role={tone === 'fail' ? 'alert' : 'status'}>{text}</div>
+        {/* The status regions are always there, so that what arrives in them is
+            announced; a failure is an alert of its own, outside them. */}
+        <LiveStatus className={noticeClass}>{notice?.tone === 'fail' ? null : noticeBody}</LiveStatus>
+        {notice?.tone === 'fail' && <div className={noticeClass} role="alert">{noticeBody}</div>}
+        {/* Restart outcomes: the failures first, each an alert. The region for the
+            others is not atomic, so only the one just added is read. */}
+        {restartResults.filter((r) => r.tone === 'fail').map(({ id, text }) => (
+          <div key={id} className="error-banner" role="alert">{text}</div>
         ))}
+        <div role="status" aria-atomic="false">
+          {restartResults.filter((r) => r.tone !== 'fail').map(({ id, tone, text }) => (
+            <div key={id} className={`notice-banner${tone === 'ok' ? '' : ` ${tone}`}`}>{text}</div>
+          ))}
+        </div>
       </PageHeader>
 
       <div className="ops-tabs">

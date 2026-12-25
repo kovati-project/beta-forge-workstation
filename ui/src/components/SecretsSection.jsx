@@ -4,6 +4,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import './SecretsSection.css';
 
 export function SecretsSection({ isAppliance }) {
@@ -141,7 +142,7 @@ export function SecretsSection({ isAppliance }) {
     <div className="secrets-section">
       <RefreshButton row onClick={reload} refreshing={refreshing} disabled={rotating !== null} what="secrets" />
       {error && <div role="alert" className="error-banner">{error}</div>}
-      {busy && <div role="status" className="warning-banner">{busy}</div>}
+      <LiveStatus className="warning-banner">{busy}</LiveStatus>
       {loadError && <div role="alert" className="error-banner">{loadError}</div>}
       {byHand.length > 0 && (
         <div role="status" className="secrets-by-hand">

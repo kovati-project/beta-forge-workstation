@@ -32,17 +32,19 @@ async function rotate(index) {
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+const byHand = () => document.querySelector('.secrets-by-hand[role="status"]');
+
 describe('secret rotation that leaves a database to recreate', () => {
   it('shows the command and keeps it through a later rotation', async () => {
     backend();
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<SecretsSection />);
     await rotate(0);
-    expect((await screen.findByRole('status')).textContent).toContain(COMMAND);
+    await vi.waitFor(() => expect(byHand()?.textContent).toContain(COMMAND));
     globalThis.fetch.mockClear();
     fireEvent.click((await screen.findAllByRole('button', { name: 'Rotate' }))[1]);
     await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/secrets'));
-    expect(screen.getByRole('status').textContent).toContain(COMMAND);
+    expect(byHand().textContent).toContain(COMMAND);
   });
 
   it('shows nothing for a secret no database holds', async () => {
@@ -50,7 +52,7 @@ describe('secret rotation that leaves a database to recreate', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<SecretsSection />);
     await rotate(1);
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(byHand()).toBeNull();
   });
 });
 

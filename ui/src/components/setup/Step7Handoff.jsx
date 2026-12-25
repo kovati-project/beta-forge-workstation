@@ -14,6 +14,7 @@ import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
 import { busyText } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
+import { LiveStatus } from '../LiveStatus';
 
 // The wizard is outside the Shell, so nothing else polls /status here (#399).
 function LoadoutHandoff({ profile }) {
@@ -90,9 +91,10 @@ function LoadoutHandoff({ profile }) {
           {starting ? 'Starting…' : `Start ${profile}`}
         </button>
       )}
-      {startError && (startError.busy
-        ? <div className="step-busy" role="status">{startError.busy}</div>
-        : <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>)}
+      <LiveStatus className="step-busy">{startError?.busy}</LiveStatus>
+      {startError && !startError.busy && (
+        <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>
+      )}
     </div>
   );
 }
