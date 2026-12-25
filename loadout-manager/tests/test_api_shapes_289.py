@@ -12,6 +12,7 @@ One error body, one alert-routing shape, real 503s (#289, #361; owner decision
   {"available": false} (and /api/services without Docker is 503, not {}).
 """
 
+import itertools
 import logging
 from types import SimpleNamespace
 
@@ -269,7 +270,7 @@ def test_an_edited_entry_that_keeps_a_mask_needs_the_real_value(am_secrets):
     phone["webhook_configs"][0]["send_resolved"] = False
     r = am_secrets.client.patch("/api/operations/alert-routing", json={"receivers": body["receivers"]})
     assert r.status_code == 422
-    assert any("webhook_configs[0].url" in e and "send the real value" in e
+    assert any("webhook_configs[0].url" in e and "Send the real URL or secret" in e
                for e in r.json()["detail"]["errors"])
     phone["webhook_configs"][0]["url"] = NTFY
     assert am_secrets.client.patch("/api/operations/alert-routing",
@@ -405,6 +406,157 @@ def test_reordering_look_alike_entries_is_refused_or_harmless(am_two):
     assert am_two.client.patch("/api/operations/alert-routing",
                                json={"receivers": body["receivers"]}).status_code == 200
     assert _saved_two(am_two)["webhook_configs"] == am_two.stored["receivers"][-1]["webhook_configs"]
+
+
+# Two URLs on one host, or two whose userinfo is misread, are shown alike.
+ALIKE = [("https://hooks.slack.example/services/T/B/a-9f3a",
+          "https://hooks.slack.example/services/T/B/b-9f3a"),
+         ("http://n8n:5678/webhook/a-9f3a?to=ops@corp.example", "http://gotify/u@b-9f3a/x")]
+
+
+def _entries(am, *entries):
+    """A receiver "ops" of webhooks (URL, send_resolved): the stored entries and
+    the receivers as GET shows them."""
+    stored = [{"url": url, "send_resolved": flag} for url, flag in entries]
+    config = yaml.safe_load(am.path.read_text())
+    config["receivers"].append({"name": "ops", "webhook_configs": stored})
+    am.path.write_text(yaml.safe_dump(config, sort_keys=False))
+    body = am.client.get("/api/operations/alert-routing")
+    assert "9f3a" not in body.text
+    return stored, body.json()["receivers"]
+
+
+def _patch_ops(am, body):
+    r = am.client.patch("/api/operations/alert-routing", json={"receivers": body})
+    assert "9f3a" not in r.text
+    saved = next(x for x in yaml.safe_load(am.path.read_text())["receivers"] if x["name"] == "ops")
+    return r.status_code, saved["webhook_configs"]
+
+
+@pytest.mark.parametrize("a,b", ALIKE, ids=["one host", "misread"])
+@pytest.mark.parametrize("edited", [0, 1])
+def test_an_edit_that_makes_an_entry_look_like_another_loses_no_url(am, a, b, edited):
+    # was: 200, and the edited entry got the other one's URL
+    stored, body = _entries(am, (a, edited == 0), (b, edited != 0))
+    body[-1]["webhook_configs"][edited]["send_resolved"] = False
+    assert _patch_ops(am, body) == (422, stored)
+
+
+@pytest.mark.parametrize("a,b", ALIKE, ids=["one host", "misread"])
+@pytest.mark.parametrize("change", [
+    lambda w: w.reverse(),
+    lambda w: w.pop(0),
+    lambda w: w.insert(0, {"url": "https://ntfy.sh/new", "send_resolved": True}),
+    lambda w: w[0].update(send_resolved=False, max_alerts=1),
+    lambda w: (w[0].update(send_resolved=False), w[1].update(send_resolved=True)),
+], ids=["reorder", "delete first", "insert first", "edit", "swap settings"])
+def test_a_change_among_look_alike_entries_is_refused(am, a, b, change):
+    stored, body = _entries(am, (a, True), (b, False))
+    change(body[-1]["webhook_configs"])
+    assert _patch_ops(am, body) == (422, stored)
+
+
+@pytest.mark.parametrize("a,b", ALIKE, ids=["one host", "misread"])
+@pytest.mark.parametrize("flags", [(True, False), (True, True)], ids=["differ", "identical"])
+def test_look_alike_entries_sent_back_unchanged_are_kept(am, a, b, flags):
+    stored, body = _entries(am, (a, flags[0]), (b, flags[1]))
+    assert _patch_ops(am, body) == (200, stored)
+
+
+@pytest.mark.parametrize("a,b", ALIKE, ids=["one host", "misread"])
+def test_a_look_alike_entry_left_in_its_place_keeps_its_url(am, a, b):
+    stored, body = _entries(am, (a, True), (b, False))
+    del body[-1]["webhook_configs"][1]
+    assert _patch_ops(am, body) == (200, stored[:1])
+
+
+@pytest.mark.parametrize("a,b", ALIKE, ids=["one host", "misread"])
+def test_one_of_two_identical_looking_entries_cannot_be_removed(am, a, b):
+    stored, body = _entries(am, (a, True), (b, True))
+    del body[-1]["webhook_configs"][1]
+    assert _patch_ops(am, body) == (422, stored)
+
+
+@pytest.mark.parametrize("a,b", ALIKE, ids=["one host", "misread"])
+def test_an_entry_can_be_replaced_beside_a_look_alike(am, a, b):
+    stored, body = _entries(am, (a, True), (b, False))
+    body[-1]["webhook_configs"][0]["url"] = "https://hooks.slack.example/services/T/B/new"
+    new = {"url": "https://hooks.slack.example/services/T/B/new", "send_resolved": True}
+    assert _patch_ops(am, body) == (200, [new, stored[1]])
+
+
+def test_changes_beside_distinguishable_entries_keep_their_urls(am):
+    # the edited entry holds nothing masked, so no stored value can follow it
+    stored, body = _entries(am, ("https://ntfy.sh/a-9f3a", True), ("http://ntfy.lan", True),
+                            ("https://other.example/b-9f3a", False))
+    entries = body[-1]["webhook_configs"]
+    entries[1]["send_resolved"] = False
+    entries.reverse()
+    assert _patch_ops(am, body) == (200, [stored[2], {**stored[1], "send_resolved": False},
+                                          stored[0]])
+
+
+def test_dropping_a_password_does_not_bring_in_the_look_alike_url(am):
+    # was: 200, and the first entry got the second one's URL
+    a, b = ALIKE[0]
+    stored = [{"url": a, "http_config": {"basic_auth": {"username": "u", "password": "pw-9f3a"}}},
+              {"url": b}]
+    config = yaml.safe_load(am.path.read_text())
+    config["receivers"].append({"name": "ops", "webhook_configs": stored})
+    am.path.write_text(yaml.safe_dump(config, sort_keys=False))
+    body = am.client.get("/api/operations/alert-routing").json()["receivers"]
+    del body[-1]["webhook_configs"][0]["http_config"]
+    assert _patch_ops(am, body) == (422, stored)
+
+
+@pytest.mark.parametrize("other", [[], [{"url": "https://ntfy.sh/c-9f3a"}]], ids=["alone", "beside"])
+def test_a_typed_misread_url_does_not_get_a_stored_password(am, other):
+    # it is shown as "***" like the stored one, which would send the password elsewhere
+    auth = {"basic_auth": {"username": "u", "password": "pw-9f3a"}}
+    stored = [{"url": ALIKE[1][1], "http_config": auth}, *other]
+    config = yaml.safe_load(am.path.read_text())
+    config["receivers"].append({"name": "ops", "webhook_configs": stored})
+    am.path.write_text(yaml.safe_dump(config, sort_keys=False))
+    body = am.client.get("/api/operations/alert-routing").json()["receivers"]
+    body[-1]["webhook_configs"][0]["url"] = "http://elsewhere.example/x@y.example"
+    if other:
+        body[-1]["webhook_configs"].reverse()
+    assert _patch_ops(am, body) == (422, stored)
+
+
+def test_no_body_built_from_what_get_shows_loses_or_copies_a_url():
+    """Every short list of look-alike webhooks against every body that can be
+    made from the values GET shows for it."""
+    from api import operations
+    urls = [u for pair in ALIKE for u in pair]
+    entry = lambda url, flag: {"url": url, "send_resolved": flag}     # noqa: E731
+    seen = accepted = 0
+    for size in (2, 3):
+        for picked in itertools.product(itertools.product(urls, (True, False)), repeat=size):
+            stored = [entry(u, f) for u, f in picked]
+            shown = [entry(operations._mask_url(u), f) for u, f in picked]
+            choices = [entry(u, f) for u in sorted({x["url"] for x in shown}) for f in (True, False)]
+            for length in range(1, 4):
+                for body in itertools.product(choices, repeat=length):
+                    seen += 1
+                    out, problems = operations._restore_receivers(
+                        [{"name": "r", "webhook_configs": list(body)}],
+                        [{"name": "r", "webhook_configs": stored}])
+                    if problems:
+                        continue
+                    accepted += 1
+                    got = [(w["url"], w["send_resolved"]) for w in out[0]["webhook_configs"]]
+                    had = list(picked)
+                    # nothing added or removed: every URL is still there
+                    if sorted(x["url"] for x in body) == sorted(x["url"] for x in shown):
+                        assert sorted(u for u, _ in got) == sorted(u for u, _ in had), (had, body, got)
+                    # only entries GET showed, at most once each: they stay whole
+                    left = list(shown)
+                    if all(x in left and not left.remove(x) for x in body):
+                        for pair in got:
+                            assert pair in had, (picked, body, got)
+                            had.remove(pair)
+    assert seen > 30000 and accepted > 1000, (seen, accepted)
 
 
 # ── alert routing: every credential GET returns is masked ────────────────────

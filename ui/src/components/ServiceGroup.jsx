@@ -47,6 +47,7 @@ export function ServiceGroup({ group, onToggleService }) {
                 serviceName={service.name}
                 service={service}
                 onToggleService={onToggleService}
+                pending={state.pendingServices[service.name]}
                 isManaged={!!service.managed_by_loadout}
               />
             ))

@@ -7,6 +7,8 @@ import {
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
+import { useApp } from '../context/useApp';
+import { withService } from '../utils/serviceActions';
 import { usePoll } from '../hooks/usePoll';
 import { errorDetail } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
@@ -251,6 +253,8 @@ function VllmModelsSection({ refreshKey, dl }) {
   const { confirm } = useDialogs();
   const repoId = useId();
   const nameId = useId();
+  // A start/stop of a slot's service this tab has in flight, from any page.
+  const { state, serviceActionStarted, serviceActionEnded, refreshServices } = useApp();
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
@@ -311,20 +315,29 @@ function VllmModelsSection({ refreshKey, dl }) {
     restartingRef.current = true;
     setRestarting(slot);
     setRestartError(null);
-    // A refused stop/start (409 gate, 5xx) must not look like success: show the
-    // backend's detail.
-    const call = async (action) => {
-      const res = await fetch(`/api/services/${svc}/${action}`, { method: 'POST' });
-      if (!res.ok) {
-        throw new Error(`${action} failed: ${await errorDetail(res, `HTTP ${res.status}`)}`);
-      }
-    };
     try {
-      await call('stop');
-      await new Promise(r => setTimeout(r, 1000));
-      await call('start');
-    } catch (e) {
-      setRestartError(`Restart of ${svc} failed: ${e.message}`);
+      // One hold for both requests, so nothing else starts or stops it in between.
+      await withService(svc, async (send) => {
+        // A refused stop/start (409 gate, 5xx) must not look like success: show
+        // the backend's detail.
+        const call = async (action) => {
+          serviceActionStarted(svc, action === 'start' ? 'starting' : 'stopping');
+          const res = await send(action);
+          if (!res.ok) {
+            throw new Error(`${action} failed: ${await errorDetail(res, `HTTP ${res.status}`)}`);
+          }
+        };
+        try {
+          await call('stop');
+          await new Promise(r => setTimeout(r, 1000));
+          await call('start');
+        } catch (e) {
+          setRestartError(`Restart of ${svc} failed: ${e.message}`);
+        } finally {
+          await refreshServices();
+          serviceActionEnded(svc);
+        }
+      });
     } finally {
       restartingRef.current = false;
       setRestarting(null);
@@ -379,6 +392,7 @@ function VllmModelsSection({ refreshKey, dl }) {
         <tbody>
           {Object.entries(SLOT_LABELS).map(([slot, label]) => {
             const active = vllmData.slots?.[slot];
+            const pending = state.pendingServices[SLOT_TO_SERVICE[slot]];
             return (
               <tr key={slot}>
                 <td className="model-name">{label}</td>
@@ -388,10 +402,12 @@ function VllmModelsSection({ refreshKey, dl }) {
                     <button
                       className="action-btn restart-btn"
                       onClick={() => handleRestart(slot)}
-                      disabled={restarting !== null}
+                      disabled={restarting !== null || Boolean(pending)}
                       title={`Restart ${SLOT_TO_SERVICE[slot]}`}
                     >
-                      {restarting === slot ? 'Restarting…' : 'Restart Service'}
+                      {restarting === slot ? 'Restarting…'
+                        : pending === 'starting' ? 'Starting…'
+                        : pending === 'stopping' ? 'Stopping…' : 'Restart Service'}
                     </button>
                   )}
                 </td>

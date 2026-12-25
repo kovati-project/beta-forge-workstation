@@ -20,9 +20,12 @@ it is left out of the request log, and httpx's errors (which quote the URL) are
 replaced before they reach the caller, which logs the traceback.
 """
 
+import errno
 import fnmatch
 import hashlib
 import os
+import socket
+import ssl
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, List, Optional
@@ -252,6 +255,30 @@ def _status_text(code: int) -> str:
     return f"Hugging Face answered HTTP {code}"
 
 
+def _network_cause(e: BaseException) -> str:
+    """What is under a network error, for the log and the UI: fixed words, class
+    names and errno names only. Never the text of an exception, which can quote
+    a signed URL."""
+    found, seen = "", set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if isinstance(e, ssl.SSLCertVerificationError):
+            # the number says which check failed; the message names the host
+            code = getattr(e, "verify_code", None)
+            return "certificate verify failed" + (f", code {code}" if code else "")
+        if isinstance(e, ssl.SSLError):
+            return "TLS error"
+        if isinstance(e, socket.gaierror):
+            return "name resolution failed"
+        # requests' errors are OSErrors as well; the system's own are built in
+        if isinstance(e, OSError) and type(e).__module__ == "builtins":
+            if e.errno in errno.errorcode:
+                return f"{type(e).__name__} {errno.errorcode[e.errno]}"
+            found = type(e).__name__
+        e = e.__cause__ or e.__context__
+    return found
+
+
 def describe_error(e: BaseException) -> str:
     """User-facing text for a failed download, without host paths."""
     if isinstance(e, DownloadError):
@@ -263,7 +290,9 @@ def describe_error(e: BaseException) -> str:
         return _status_text(code)
     if (isinstance(e, httpx.HTTPError)
             or type(e).__module__.split(".")[0] in ("requests", "urllib3", "huggingface_hub")):
-        return f"Network error talking to Hugging Face ({type(e).__name__})"
+        cause = _network_cause(e)
+        return (f"Network error talking to Hugging Face ({type(e).__name__}"
+                f"{f': {cause}' if cause else ''})")
     if isinstance(e, OSError):
         return f"Could not write the model files ({type(e).__name__}); see the loadout-manager log"
     return f"Download failed ({type(e).__name__}); see the loadout-manager log"

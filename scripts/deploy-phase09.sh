@@ -112,7 +112,19 @@ done
 # The EXIT trap puts it back to 600 however this script ends (#291).
 PG_INIT="configs/postgres/init.sql"
 PG_FIRST_INIT=0
-PG_TIMEOUT="${PHASE09_PG_TIMEOUT:-180}"
+# How long to wait for PostgreSQL, the database wait below included (DB_WAIT_TIMEOUT),
+# so in its range: a larger number is cut to the maximum.
+pg_timeout() {
+    local LC_ALL=C
+    if [[ "${PHASE09_PG_TIMEOUT:-}" =~ ^[[:space:]]*0*([1-9][0-9]*)[[:space:]]*$ ]] \
+        && { [ "${#BASH_REMATCH[1]}" -gt 4 ] || [ "${BASH_REMATCH[1]}" -gt 3600 ]; }; then
+        echo "PHASE09_PG_TIMEOUT is over 3600; using 3600." >&2
+        echo 3600
+    else
+        db_wait_seconds PHASE09_PG_TIMEOUT 180 0 3600
+    fi
+}
+PG_TIMEOUT=$(pg_timeout)
 restore_pg_init_mode() {
     if [ "$PG_FIRST_INIT" -eq 1 ] && [ -f "$PG_INIT" ]; then
         chmod 600 "$PG_INIT" || echo "WARNING: could not restore $PG_INIT to mode 600: chmod 600 $REPO_ROOT/$PG_INIT" >&2
