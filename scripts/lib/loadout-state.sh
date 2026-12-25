@@ -14,7 +14,10 @@
 #   LOADOUT_API         default http://localhost:8800
 #   LOADOUT_STATE_FILE  default /data/loadout-manager/state.json
 #   LOADOUT_API_KEY     optional; sent as a Bearer token on POSTs (needed when
-#                       LOADOUT_REQUIRE_AUTH is on)
+#                       LOADOUT_REQUIRE_AUTH is on). loadout_load_api_key reads
+#                       it from docker/.env when it is not in the environment.
+#                       It is handed to curl on stdin, never on its command
+#                       line, where `ps` would show it to every local user.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 #
@@ -104,17 +107,31 @@ compose_config_drifted() {
     [[ -n "$running" && -n "$want" && "$running" != "$want" ]]
 }
 
+# _loadout_post <max-time> <body-file> <url>: POST to the manager, answer body
+# to <body-file>, HTTP code on stdout; curl's exit status. LOADOUT_API_KEY, when
+# set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
+# printf is a builtin, so the key is never in any process's argv (`ps`). Inside
+# the quoted config value, backslash and double quote are escaped.
+_loadout_post() {
+    local max_time="$1" body_file="$2" url="$3" key
+    if [[ -z "${LOADOUT_API_KEY:-}" ]]; then
+        curl -sS --max-time "$max_time" -o "$body_file" -w '%{http_code}' -X POST "$url"
+        return
+    fi
+    key=${LOADOUT_API_KEY//\\/\\\\}
+    key=${key//\"/\\\"}
+    printf 'header = "Authorization: Bearer %s"\n' "$key" \
+        | curl -sS --max-time "$max_time" -o "$body_file" -w '%{http_code}' -X POST -K - "$url"
+}
+
 # loadout_activate <profile>: POST /activate/<profile>. The manager answers 409
 # with the reason when it refuses (incompatible profile, not enough VRAM, switch
 # in progress); that body is printed to stderr, never swallowed. Returns 0 only
 # on a 2xx answer.
 loadout_activate() {
     local profile="$1" code body_file
-    local -a auth=()
-    [[ -n "${LOADOUT_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $LOADOUT_API_KEY")
     body_file=$(mktemp)
-    code=$(curl -sS --max-time 30 -o "$body_file" -w '%{http_code}' -X POST \
-        ${auth[@]+"${auth[@]}"} "$LOADOUT_API/activate/$profile") || code="000"
+    code=$(_loadout_post 30 "$body_file" "$LOADOUT_API/activate/$profile") || code="000"
     if [[ "$code" == 2* ]]; then
         rm -f "$body_file"
         return 0
@@ -130,11 +147,8 @@ loadout_activate() {
 # body of a refusal is printed to stderr. Returns 0 only on a 2xx answer.
 loadout_start_service() {
     local name="$1" code body_file
-    local -a auth=()
-    [[ -n "${LOADOUT_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $LOADOUT_API_KEY")
     body_file=$(mktemp)
-    code=$(curl -sS --max-time 120 -o "$body_file" -w '%{http_code}' -X POST \
-        ${auth[@]+"${auth[@]}"} "$LOADOUT_API/api/services/$name/start") || code="000"
+    code=$(_loadout_post 120 "$body_file" "$LOADOUT_API/api/services/$name/start") || code="000"
     if [[ "$code" == 2* ]]; then
         rm -f "$body_file"
         return 0
@@ -145,13 +159,20 @@ loadout_start_service() {
 }
 
 # loadout_load_api_key: when LOADOUT_API_KEY is not already in the environment,
-# read it from $REPO_ROOT/docker/.env (never printed). No-op when neither has it.
+# read it from $REPO_ROOT/docker/.env (never printed, never exported). No-op when
+# neither has it. Safe under `set -euo pipefail` (a .env without the key is not
+# an error). Every script that POSTs to the manager calls this first: start-all.sh,
+# update.sh, update-system.sh (#394).
 loadout_load_api_key() {
     [[ -n "${LOADOUT_API_KEY:-}" ]] && return 0
     local env_file="${REPO_ROOT:-.}/docker/.env" v
     [[ -r "$env_file" ]] || return 0
-    v=$(grep -E '^LOADOUT_API_KEY=' "$env_file" | tail -n1 | cut -d= -f2-)
-    v="${v%$'\r'}"; v="${v#\"}"; v="${v%\"}"
+    v=$(grep -E '^LOADOUT_API_KEY=' "$env_file" | tail -n1 | cut -d= -f2-) || v=""
+    v="${v%$'\r'}"
+    case "$v" in
+        \"*\") v="${v#\"}"; v="${v%\"}" ;;
+        \'*\') v="${v#\'}"; v="${v%\'}" ;;
+    esac
     [[ -n "$v" ]] && LOADOUT_API_KEY="$v"
     return 0
 }
@@ -192,11 +213,8 @@ _loadout_wait_stopped() {
 # Sends LOADOUT_API_KEY as a Bearer token when set.
 loadout_stop() {
     local code body_file rc=0
-    local -a auth=()
-    [[ -n "${LOADOUT_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $LOADOUT_API_KEY")
     body_file=$(mktemp)
-    code=$(curl -sS --max-time 180 -o "$body_file" -w '%{http_code}' -X POST \
-        ${auth[@]+"${auth[@]}"} "$LOADOUT_API/stop" 2>/dev/null) || rc=$?
+    code=$(_loadout_post 180 "$body_file" "$LOADOUT_API/stop" 2>/dev/null) || rc=$?
     if [[ $rc -eq 0 && "$code" == 2* ]]; then
         rm -f "$body_file"
         _loadout_wait_stopped

@@ -425,6 +425,7 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
                 log "Active loadout is 'idle'; nothing on the GPUs to re-activate"
             else
                 warn "Re-activating loadout '$LOADOUT_ACTIVE_PROFILE' through the API (its models reload)..."
+                loadout_load_api_key   # docker/.env, when not exported (#394)
                 loadout_activate "$LOADOUT_ACTIVE_PROFILE" \
                     || fail "re-activating '$LOADOUT_ACTIVE_PROFILE' failed (see above)"
             fi
