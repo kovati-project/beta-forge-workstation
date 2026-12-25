@@ -994,6 +994,69 @@ run_in "$REPO" 'n\n' ../../lonely/configs/drivers/install-nvidia.sh "$DPATH" "$O
 check "nvinstall: without scripts/lib: stops, host unchanged" host_unchanged
 check "nvinstall: ...and says why"                            err_has 'run this script from a checkout'
 
+# A newer installed branch is kept unless DRIVER_VERSION is set.
+for script in phase02 nvinstall; do
+    if [ "$script" = phase02 ]; then installs_pkg=p2_installs; else installs_pkg=nv_installs; fi
+
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-610-server-open"
+    check "$script: newer branch: says it is kept"             out_has 'Keeping the installed driver branch 610, newer than the default 595'
+    if [ "$script" = phase02 ]; then
+        check "$script: newer branch: not downgraded"          p2_installs nvidia-driver-610-server-open nvidia-utils-610-server
+    else
+        check "$script: newer branch: nothing to install"      out_has 'nvidia-driver-610-server-open already installed'
+        check "$script: newer branch: no driver install"       no_driver_install
+    fi
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-610-open" DRIVER_VERSION=595
+    check "$script: explicit DRIVER_VERSION downgrades"        "$installs_pkg" nvidia-driver-595-open nvidia-utils-595
+    check "$script: ...without the keep message"               not out_has 'Keeping the installed driver branch'
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-driver-610-open" DRIVER_VERSION=
+    check "$script: an empty DRIVER_VERSION is the default"    out_has 'Keeping the installed driver branch 610'
+    "$script" "$OLDER" "STUB_DPKG=ii  nvidia-open 610.43.02-1ubuntu1"
+    check "$script: nvidia-open: branch from its version"      "$installs_pkg" nvidia-driver-610-open nvidia-utils-610
+    echo "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  610.43.02  Release Build" > "$WORK/proc-new"
+    "$script" "$OLDER" "NVIDIA_PROC_VERSION=$WORK/proc-new"
+    check "$script: no packages: the loaded module's branch"   "$installs_pkg" nvidia-driver-610-open nvidia-utils-610
+done
+
+# Run through a symlink from outside the checkout.
+mkdir -p "$WORK/links"
+ln -sf "$REPO/scripts/deploy-phase02.sh" "$WORK/links/deploy-phase02.sh"
+ln -sf "$REPO/scripts/update-system.sh" "$WORK/links/update-system.sh"
+phase02_link() { run_in "$REPO" '' "../../links/deploy-phase02.sh" "$DPATH" "$OLDER"; }
+phase02_link
+check "phase02: works through a symlink"                       p2_installs nvidia-driver-595 nvidia-utils-595
+run_in "$REPO" '' ../../links/update-system.sh driver 595 --dry-run "$OLDER"
+check "update-system: works through a symlink"                 out_has 'Package that would be installed: nvidia-driver-595$'
+
+# dpkg-query failures: only exit 1 (nothing matched) means "not installed".
+QSTUB="$WORK/dpkg-fail-bin"
+mkdir -p "$QSTUB"
+cat > "$QSTUB/dpkg-query" <<'DPKGEOF'
+#!/usr/bin/env bash
+echo "dpkg-query: stub failure $STUB_DPKG_RC" >&2
+exit "$STUB_DPKG_RC"
+DPKGEOF
+chmod +x "$QSTUB/dpkg-query"
+QPATH="PATH=$QSTUB:$DSTUB:$STUB:$PATH"
+for script in phase02 nvinstall update; do
+    for code in 1 2 127; do
+        case "$script" in
+            phase02) phase02 "$QPATH" "$OLDER" STUB_DPKG_RC=$code ;;
+            nvinstall) nvinstall "$QPATH" "$OLDER" STUB_DPKG_RC=$code ;;
+            update) driver_run "$QPATH" "$OLDER" STUB_DPKG_RC=$code ;;
+        esac
+        if [ "$code" = 1 ]; then
+            check "$script: dpkg-query exit 1 is 'nothing installed'" out_has 'No installed NVIDIA driver found'
+            check "$script: ...and goes on"                    rc_is 0
+        else
+            check "$script: dpkg-query exit $code aborts"      rc_nonzero
+            check "$script: ...saying why"                     err_has "dpkg-query failed \(exit $code\)"
+            check "$script: ...with its message"               err_has "stub failure $code"
+            check "$script: ...changing nothing"               not grep -Eq '^sudo (apt|reboot|tee|dpkg)|compose .* down|/stop' "$STUB_DOCKER_LOG"
+        fi
+    done
+done
+
 # ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
 echo "setup-minio-buckets.sh / sync-checkpoints.sh"
 # A docker that runs the in-container script for real, and an mc that records its
