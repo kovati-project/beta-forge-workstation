@@ -268,7 +268,7 @@ _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]
 
 def _valid_repo_id(repo_id: str) -> bool:
     """Hugging Face ``owner/name``: no leading slash, no ``..``, nothing else."""
-    return bool(_REPO_ID_RE.match(repo_id)) and ".." not in repo_id
+    return bool(_REPO_ID_RE.fullmatch(repo_id)) and ".." not in repo_id
 
 
 @router.post("/models/local/register")
