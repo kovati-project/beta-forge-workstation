@@ -909,7 +909,7 @@ curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is M
 |---|---|
 | `BackupLastRunFailed` | the last finished run has a `## FAILED` section in its `MANIFEST.txt`, or stopped without completing the manifest |
 | `BackupOverdue` | no run has succeeded for more than 26 hours, or none of the runs on disk ever did |
-| `BackupNoData` | there is no finished run to read under `/data/backups` (never ran, or unreadable) |
+| `BackupNoData` | there is no finished run to read under `/data/backups` (never ran, or unreadable), or loadout-manager is up but reports no backup metrics (an older build: recreate it) |
 
 The same verdict is on Settings → Backups, and `bash scripts/healthcheck.sh` (no root needed)
 also says whether `ai-workstation-backup.timer` is active. A run in progress does not change

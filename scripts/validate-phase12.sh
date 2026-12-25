@@ -133,12 +133,14 @@ fi
 # 11. Round trip: Piper speech -> Whisper text (uses the configured model)
 echo ""
 echo "Testing TTS -> STT round trip..."
-if curl -sf -X POST http://localhost:5000/v1/audio/speech \
+if ! container_running whisper; then
+    check_warn "Round trip skipped (Whisper is not running)"
+elif curl -sf -X POST http://localhost:5000/v1/audio/speech \
     -H "Content-Type: application/json" \
     -d '{"model":"piper","input":"The quick brown fox jumps over the lazy dog.","response_format":"wav"}' \
     -o /tmp/test_roundtrip.wav 2>/dev/null; then
     RT=$(curl -sf -m 600 -F "file=@/tmp/test_roundtrip.wav" -F "model=whisper-1" \
-        http://localhost:9099/v1/audio/transcriptions 2>/dev/null)
+        http://localhost:9099/v1/audio/transcriptions 2>/dev/null) || RT=""   # set -e: reported below
     if echo "$RT" | grep -qi "quick brown fox"; then
         check_pass "Round trip transcribed: $RT"
     else

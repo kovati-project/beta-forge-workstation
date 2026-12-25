@@ -639,6 +639,10 @@ check "exits 0" [ "$RC" -eq 0 ]
 for n in minio loadout-manager openhands-state n8n-files caddy dify-db; do
     check "archives $n" [ -f "$RUN/$n.tar.gz" ]
 done
+check "the restore text names the folder openhands-state came from (#591)" \
+    grep -q "openhands-state .*<dir> is openhands/state" "$RUN/MANIFEST.txt"
+check "...and does not list it with the archives named like their folder" \
+    bash -c '! grep "To restore a bind-mounted dir" -A1 "$1" | grep -q openhands-state' _ "$RUN/MANIFEST.txt"
 check "minio archive excludes the backups bucket (anchored)" \
     bash -c 'grep -q -- "--exclude=./backups" "$1"' _ "$WORK/docker-run$N.log"
 check "minio archive excludes the models bucket (anchored)" \

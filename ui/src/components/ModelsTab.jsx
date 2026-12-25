@@ -280,34 +280,42 @@ function VllmModelsSection({ refreshKey, dl }) {
 
   const failed = useDeliveredFailure(); // the list, read again after an action
   const { deliver, forget } = failed;
-  const alerted = useRef(null);                                  // the reason the last alert gave
+  const latest = useRef(0);                                      // the newest read of the list
 
   // A promise chain, so the effect below sets no state synchronously (#288).
   // `asked`: the user's action reads it again, so a failure is an alert.
-  const loadVllm = useCallback((asked) => getVllmLocalModels().then((data) => {
-    forget();
-    setVllmError(null);
-    setVllmData(data);
-    // initialise load-target dropdowns to first slot
-    setLoadTarget(prev => {
-      const next = { ...prev };
-      for (const m of data.models || []) {
-        if (!next[m.name]) next[m.name] = 'pair-a';
-      }
-      return next;
+  // Only the newest read is shown: an older one answering late, failed or not,
+  // is dropped, so a stale failure never alerts after a newer success.
+  const loadVllm = useCallback((asked) => {
+    latest.current += 1;
+    const read = latest.current;
+    return getVllmLocalModels().then((data) => {
+      if (read !== latest.current) return;
+      forget();
+      setVllmError(null);
+      setVllmData(data);
+      // initialise load-target dropdowns to first slot
+      setLoadTarget(prev => {
+        const next = { ...prev };
+        for (const m of data.models || []) {
+          if (!next[m.name]) next[m.name] = 'pair-a';
+        }
+        return next;
+      });
+    }, (e) => {
+      if (read !== latest.current) return;
+      // Keep what was last shown (if anything); say the refresh failed.
+      setVllmError(e.message);
+      // Only the first read is not asked for, and nothing has been delivered then.
+      if (asked) deliver('vllm');
     });
-  }, (e) => {
-    // Keep what was last shown (if anything); say the refresh failed.
-    setVllmError(e.message);
-    if (asked) {
-      alerted.current = e.message;
-      deliver('vllm');
-    } else if (e.message !== alerted.current) {
-      forget(); // not the user's action: a new reason goes in the status region
-    }
-  }), [deliver, forget]);
+  }, [deliver, forget]);
 
-  useEffect(() => { loadVllm(); }, [loadVllm, refreshKey]);
+  // The first read is page content. A later refreshKey is a Register or a
+  // finished download: the user's action, so a failure is an alert, again on
+  // a repeat.
+  const mountKey = useRef(refreshKey);
+  useEffect(() => { loadVllm(refreshKey !== mountKey.current); }, [loadVllm, refreshKey]);
 
   const handleLoad = async (modelName) => {
     const slot = loadTarget[modelName] || 'pair-a';
@@ -632,21 +640,31 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
   const [error, setError]       = useState(null);
   const [names, setNames]       = useState({});      // { path: name to register as }
   const [busy, setBusy]         = useState(null);    // path being registered
+  // An error that follows the user's action (Rescan, Register, a finished
+  // download) is an alert, read again when it repeats; the first scan's is page
+  // content.
+  const failed = useDeliveredFailure();
+  const { deliver, forget } = failed;
 
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
   // from whether the scan for the current refreshKey has finished.
-  const scan = useCallback((key) => getLocalModels().then(
-    (d) => { setData(d); setError(null); },
-    (e) => setError(e.message),
-  ).finally(() => setScannedFor(key)), []);
+  const scan = useCallback((key, asked) => getLocalModels().then(
+    (d) => { setData(d); setError(null); forget(); },
+    (e) => {
+      setError(e.message);
+      if (asked) deliver('error');
+      else forget();
+    },
+  ).finally(() => setScannedFor(key)), [deliver, forget]);
 
-  useEffect(() => { scan(refreshKey); }, [scan, refreshKey]);
+  const mountKey = useRef(refreshKey);
+  useEffect(() => { scan(refreshKey, refreshKey !== mountKey.current); }, [scan, refreshKey]);
 
   const rescan = async () => {
     setRescanning(true);
     setError(null);
     try {
-      await scan(refreshKey);
+      await scan(refreshKey, true);
     } finally {
       setRescanning(false);
     }
@@ -663,6 +681,7 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
       onRegistered?.();
     } catch (e) {
       setError(e.message);
+      deliver('error');
     } finally {
       setBusy(null);
     }
@@ -689,7 +708,9 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
         vLLM: the entry links to the folder, so nothing is copied or downloaded.
       </div>
 
-      {error && <div className="error-message">{error}</div>}
+      {error && (
+        <div key={failed.key('error')} className="error-message" role={failed.role('error')}>{error}</div>
+      )}
 
       <table className="models-table">
         <thead>
@@ -762,6 +783,7 @@ function HfBrowseSection({ dl }) {
   const [searching, setSearching] = useState(false);
   const [error, setError]         = useState(null);
   const [note, setNote]           = useState(null);
+  const failed = useDeliveredFailure(); // a failed Search is an alert, again on a repeat
 
   const canSearch = Boolean(query.trim() || task) && !searching;
 
@@ -775,6 +797,7 @@ function HfBrowseSection({ dl }) {
       setResults(data.results || []);
     } catch (err) {
       setError(err.message);
+      failed.deliver('search');
       setResults(null);
     } finally {
       setSearching(false);
@@ -814,7 +837,9 @@ function HfBrowseSection({ dl }) {
         </Btn>
       </div>
 
-      {error && <div className="error-message">{error}</div>}
+      {error && (
+        <div key={failed.key('search')} className="error-message" role={failed.role('search')}>{error}</div>
+      )}
       {note && <div className="dl-status">{note}</div>}
       <DownloadStatus dl={dl} />
 
@@ -884,6 +909,10 @@ export function ModelsTab() {
   const [mode, setMode] = useState('installed');   // 'installed' | 'hf'
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = useCallback(() => setRefreshKey(k => k + 1), []);
+  // A Register changes only the vLLM list: the local list has been scanned again
+  // by the Register itself, and a second scan would repeat its error.
+  const [registered, setRegistered] = useState(0);
+  const onRegistered = useCallback(() => setRegistered(k => k + 1), []);
   const dl = useVllmDownload(refresh);
 
   return (
@@ -909,8 +938,8 @@ export function ModelsTab() {
 
       {mode === 'installed' ? (
         <>
-          <VllmModelsSection refreshKey={refreshKey} dl={dl} />
-          <LocalModelsSection refreshKey={refreshKey} onRegistered={refresh} />
+          <VllmModelsSection refreshKey={`${refreshKey}.${registered}`} dl={dl} />
+          <LocalModelsSection refreshKey={refreshKey} onRegistered={onRegistered} />
         </>
       ) : (
         <HfBrowseSection dl={dl} />
