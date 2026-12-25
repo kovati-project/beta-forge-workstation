@@ -79,7 +79,7 @@ def test_rotation_refused_while_switching(seeded, lm, path):
         r = seeded.client.post(path)
     finally:
         lm.state["switching"] = False
-    assert r.status_code == 409 and "switch" in r.json()["detail"]
+    assert r.status_code == 409 and "switch" in r.json()["detail"]["message"]
     assert seeded.env_file.read_text() == before
     assert _alters(seeded) == [] and seeded.exec.find("up") == []
 
@@ -93,7 +93,7 @@ def test_env_write_failure_rolls_the_role_back(seeded, monkeypatch, caplog):
     with caplog.at_level(logging.ERROR, logger="api.secrets"):
         r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
     # fixed words in the response, the OS reason in the log (#356)
-    assert r.status_code == 502 and r.json()["detail"] == seeded.secrets.ROTATION_ROLLED_BACK
+    assert r.status_code == 502 and r.json()["detail"]["message"] == seeded.secrets.ROTATION_ROLLED_BACK
     assert "Read-only file system" in caplog.text
     assert seeded.env_file.read_text() == before
     statements = _alters(seeded)
@@ -119,7 +119,7 @@ def test_switch_is_refused_while_a_rotation_runs(seeded, lm):
     assert r.status_code == 200
     assert seen["claim"] is False and seen["rotating"] is True
     assert seen["activate"].status_code == 409
-    assert "rotation" in seen["activate"].json()["detail"]
+    assert "rotation" in seen["activate"].json()["detail"]["message"]
     assert lm.state["rotating"] is False and lm.state["switching"] is False
 
 
@@ -138,7 +138,7 @@ def test_a_second_rotation_is_refused_not_queued(seeded, lm):
                        "second", seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")))
     assert seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate").status_code == 200
     assert seen["second"].status_code == 409
-    assert "already in progress" in seen["second"].json()["detail"]
+    assert "already in progress" in seen["second"].json()["detail"]["message"]
 
 
 def test_rotation_releases_the_slot_after_a_failure(seeded, lm):
@@ -166,7 +166,7 @@ def test_failed_restore_after_env_write_failure_is_reported(seeded, monkeypatch)
     r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
     assert r.status_code == 502
     # the response says so in fixed words; the role name is in the log (#356)
-    assert r.json()["detail"] == seeded.secrets.ROTATION_NOT_ROLLED_BACK
+    assert r.json()["detail"]["message"] == seeded.secrets.ROTATION_NOT_ROLLED_BACK
 
 
 def test_set_env_values_puts_the_file_back_when_the_write_fails(tmp_path, monkeypatch):
@@ -255,9 +255,9 @@ def test_delete_collection_reports_qdrant_failures(lm, monkeypatch):
         return httpx.Response(500, text="boom")
     _mock_qdrant(monkeypatch, handler)
     r = lm.client.delete("/api/vectors/collections/docs")
-    assert r.status_code == 502 and "500" in r.json()["detail"]
+    assert r.status_code == 502 and "500" in r.json()["detail"]["message"]
     r = lm.client.delete("/api/vectors/collections/down")
-    assert r.status_code == 503 and "Qdrant unavailable" in r.json()["detail"]
+    assert r.status_code == 503 and "Qdrant unavailable" in r.json()["detail"]["message"]
 
 
 def test_delete_collection_is_admin_only_when_enforcement_is_on(lm):

@@ -2,8 +2,9 @@ import { useApp } from '../context/useApp';
 import { Unavailable } from './Unavailable';
 
 // Why the service list cannot be trusted, or nothing when it can: GET /api/services
-// failed (the next 10 s poll retries), or it answered with no services at all, which
-// the backend does when it cannot reach Docker (api/services.py list_services).
+// failed (the next 10 s poll retries; without Docker the API answers 503 with the
+// reason, #289), or it answered with no services at all, which is how a backend from
+// before #289 said it could not reach Docker.
 export function ServicesNotice() {
   const { state } = useApp();
   if (state.servicesError) {

@@ -228,7 +228,7 @@ def test_shared_token_in_the_file_beats_a_stale_one_in_the_environment(lm, mcp, 
 
 def test_401_names_the_variable_that_was_sent(lm, mcp, env_file):
     env_file.write_text(f"MCP_AUTH_TOKEN={TOKEN}\nMCP_FETCH_TOKEN={OWN[3103]}\n")
-    detail = lm.client.post("/api/mcp/fetch/test").json()["detail"]
+    detail = lm.client.post("/api/mcp/fetch/test").json()["detail"]["message"]
     assert "MCP_FETCH_TOKEN" in detail and OWN[3103] not in detail
 
 

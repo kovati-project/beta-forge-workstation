@@ -47,7 +47,7 @@ async def _aconnect_error(*args, **kwargs):
 
 def _check(r, code, detail_has, caplog, logged=SECRET):
     assert r.status_code == code, r.text
-    assert detail_has in r.json()["detail"], r.text
+    assert detail_has in r.json()["detail"]["message"], r.text
     assert SECRET not in r.text
     if logged:
         assert logged in caplog.text
@@ -210,7 +210,7 @@ def test_stack_rollback_docker_output_stays_in_the_log(stack, caplog):
     with caplog.at_level(logging.ERROR, logger="api.stack"):
         r = _rollback(stack)
     _check(r, 502, "failed (exit 1)", caplog)
-    assert REF in r.json()["detail"]          # the image reference is kept: the user needs it
+    assert REF in r.json()["detail"]["message"]          # the image reference is kept: the user needs it
 
 
 # ── operations.py ────────────────────────────────────────────────────────────
@@ -232,7 +232,7 @@ def test_alert_routing_read_failure_is_fixed(am, monkeypatch, caplog):
     p.write_text("a: [unclosed")
     with caplog.at_level(logging.ERROR, logger="api.operations"):
         r = am.client.get("/api/operations/alert-routing")
-    assert r.status_code == 500 and "Failed to read" in r.json()["detail"]
+    assert r.status_code == 500 and "Failed to read" in r.json()["detail"]["message"]
     assert SECRET not in r.text
 
 
@@ -243,7 +243,7 @@ def test_alert_routing_patch_read_failure_is_fixed(am, monkeypatch, caplog):
     with caplog.at_level(logging.ERROR, logger="api.operations"):
         r = am.client.patch("/api/operations/alert-routing",
                             json={"route": {"receiver": "critical-all"}})
-    assert r.status_code == 500 and "Failed to read the current" in r.json()["detail"]
+    assert r.status_code == 500 and "Failed to read the current" in r.json()["detail"]["message"]
     assert SECRET not in r.text
 
 
@@ -253,7 +253,7 @@ def test_alert_routing_reload_failure_does_not_name_the_host(am, caplog):
         r = am.client.patch("/api/operations/alert-routing",
                             json={"route": {"receiver": "critical-all"}})
     _check(r, 502, "Alertmanager could not be reloaded", caplog)
-    assert "previous config was restored" in r.json()["detail"]
+    assert "previous config was restored" in r.json()["detail"]["message"]
 
 
 # ── secrets.py ───────────────────────────────────────────────────────────────
@@ -330,7 +330,7 @@ def test_service_start_exited_immediately_still_returns_the_container_log(svc):
     c.start = start
     svc.install(c)
     r = svc.api.client.post("/api/services/postgres/start")
-    assert r.status_code == 500 and "logs of postgres" in r.json()["detail"]
+    assert r.status_code == 500 and "logs of postgres" in r.json()["detail"]["message"]
 
 
 def test_service_compose_fallback_output_stays_in_the_log(svc, monkeypatch, caplog):
@@ -373,7 +373,7 @@ def test_hf_search_status_is_kept_and_token_hint_comes_from_the_status(models_ap
     state["handler"] = lambda req: httpx.Response(status, text=f"body names http://{SECRET}")
     r = models_api.client.get("/api/models/hf/search", params={"q": "qwen"})
     assert r.status_code == 502
-    d = r.json()["detail"]
+    d = r.json()["detail"]["message"]
     assert f"HTTP {status}" in d and ("check HF_TOKEN" in d) is hint
     assert SECRET not in r.text
 

@@ -10,8 +10,9 @@ caller input reaches PromQL) and returns one line per GPU / mount point.
 * The range is one of RANGES and the step is fixed per range, so a series is at
   most 289 points however Prometheus is configured.
 * Every upstream call has a timeout. When Prometheus cannot be reached, answers
-  with an error, or has no data, the response is {"available": false, "reason": ...}
-  (HTTP 200, like the other metrics endpoints). Nothing is filled in or made up.
+  with an error, or has no data, the response is 503 {"detail": {"message": ...}}
+  (until #289 it was 200 {"available": false, "reason": ...}). Nothing is filled
+  in or made up.
 * Because the data comes from Prometheus (dcgm-exporter every 5 s, 90 days of
   retention, docker/compose.monitoring.yml), history exists for times when the
   Monitor page was closed and survives a loadout-manager restart.
@@ -35,6 +36,8 @@ try:
     from config import PROMETHEUS_URL
 except ImportError:
     from ..config import PROMETHEUS_URL
+
+from .errors import unavailable
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -218,16 +221,15 @@ async def _history(range_name: str, metrics: Dict[str, Dict[str, Any]],
                 raise outcome
         results = outcomes
     except PrometheusUnavailable as e:
-        return {"available": False, "reason": str(e)}
+        raise unavailable(str(e))
     except asyncio.TimeoutError:
-        return {"available": False, "reason": "Prometheus timed out"}
+        raise unavailable("Prometheus timed out")
     except Exception as e:   # a failure here must degrade to "unavailable", not a 500
         logger.warning("%s history query failed: %s", what, e)
-        return {"available": False, "reason": f"Prometheus query failed ({type(e).__name__})"}
+        raise unavailable(f"Prometheus query failed ({type(e).__name__})")
 
     if not any(results):
-        return {"available": False,
-                "reason": f"Prometheus has no {what} data for the last {range_name}"}
+        raise unavailable(f"Prometheus has no {what} data for the last {range_name}")
 
     return {
         "available": True,

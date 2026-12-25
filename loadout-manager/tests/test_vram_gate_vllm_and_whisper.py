@@ -185,7 +185,7 @@ def test_gpu2_must_have_room_for_whisper_as_well_as_vllm(lm):
     loadout that GPU needs 21.7 GB free (less the 0.1 rounding slack)."""
     lm.set_free([24, 24, 21.0, 24])      # fine for vLLM alone, no room for whisper
     r = lm.activate("inference-huihui-4gpu")
-    assert r.status_code == 409 and "GPU2" in r.json()["detail"]
+    assert r.status_code == 409 and "GPU2" in r.json()["detail"]["message"]
     assert lm.docker.writes == []
     lm.set_free([24, 24, 21.6, 24])
     assert lm.activate("inference-huihui-4gpu").status_code == 200

@@ -133,7 +133,7 @@ def test_unknown_service_is_404(stack):
 def test_no_recorded_image_is_404_and_runs_nothing(stack):
     r = _rollback(stack)
     assert r.status_code == 404
-    assert "No previous image" in r.json()["detail"]
+    assert "No previous image" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
 
 
@@ -142,7 +142,7 @@ def test_gpu_and_loadout_services_are_refused_with_409(stack, name):
     _record(stack, service=name)
     r = _rollback(stack, name)
     assert r.status_code == 409
-    assert "loadout" in r.json()["detail"]
+    assert "loadout" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
 
 
@@ -168,7 +168,7 @@ def test_previous_image_gone_from_the_host_is_409_and_nothing_is_changed(stack):
     stack.exec.on(_is("image", "inspect"), rc=1, lines=["Error: No such image"])
     r = _rollback(stack)
     assert r.status_code == 409
-    assert "no longer on this host" in r.json()["detail"]
+    assert "no longer on this host" in r.json()["detail"]["message"]
     assert not stack.exec.find("tag")
     assert not [c for c in stack.exec.calls if "up" in c]
     assert _key() in _stored(stack)
@@ -180,7 +180,7 @@ def test_failed_tag_is_502_and_does_not_recreate(stack):
     stack.exec.on(_is("tag"), rc=1, lines=["tag failed"])
     r = _rollback(stack)
     assert r.status_code == 502
-    assert "docker tag" in r.json()["detail"] and "tag failed" not in r.json()["detail"]
+    assert "docker tag" in r.json()["detail"]["message"] and "tag failed" not in r.json()["detail"]["message"]
     assert not [c for c in stack.exec.calls if "up" in c]
     assert _key() in _stored(stack)
 
@@ -193,12 +193,12 @@ def test_failed_recreate_is_502_keeps_the_record_and_puts_the_tag_back(stack):
     stack.exec.on(_is("up"), rc=1, lines=["Error: cannot start"])
     r = _rollback(stack)
     assert r.status_code == 502
-    assert "recreating grafana failed" in r.json()["detail"]
-    assert "cannot start" not in r.json()["detail"]
+    assert "recreating grafana failed" in r.json()["detail"]["message"]
+    assert "cannot start" not in r.json()["detail"]["message"]
     assert _key() in _stored(stack)
     tags = stack.exec.find("tag")
     assert tags == [["docker", "tag", OLD, REF], ["docker", "tag", NEW, REF]]
-    assert "pointed back" in r.json()["detail"]
+    assert "pointed back" in r.json()["detail"]["message"]
 
 
 def test_service_not_running_afterwards_is_502(stack):
@@ -206,7 +206,7 @@ def test_service_not_running_afterwards_is_502(stack):
     _labels(stack)      # `ps` answers with no container
     r = _rollback(stack)
     assert r.status_code == 502
-    assert "not running" in r.json()["detail"]
+    assert "not running" in r.json()["detail"]["message"]
     assert _key() in _stored(stack)
 
 
@@ -226,7 +226,7 @@ def test_container_on_a_different_image_is_a_failed_rollback_not_success(stack):
     stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == REF, lines=[NEW])
     r = _rollback(stack)
     assert r.status_code == 502
-    detail = r.json()["detail"]
+    detail = r.json()["detail"]["message"]
     assert "Rollback failed" in detail and "grafana/grafana:12.0" in detail and "pin" in detail
     assert _key() in _stored(stack)
     assert ["docker", "tag", NEW, REF] in stack.exec.calls
@@ -239,14 +239,14 @@ def test_unreadable_running_image_is_not_reported_as_rolled_back(stack):
     stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a),
                   rc=1, lines=["no such container"])
     r = _rollback(stack)
-    assert r.status_code == 502 and "NOT verified" in r.json()["detail"]
+    assert r.status_code == 502 and "NOT verified" in r.json()["detail"]["message"]
     assert _key() in _stored(stack)
 
 
 def test_digest_pinned_reference_is_refused_before_anything_changes(stack):
     _record(stack, ref="grafana/grafana@sha256:" + "d" * 64)
     r = _rollback(stack)
-    assert r.status_code == 409 and "pinned by digest" in r.json()["detail"]
+    assert r.status_code == 409 and "pinned by digest" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
 
 
@@ -262,7 +262,7 @@ def test_rollback_and_update_do_not_overlap(stack):
     stack.stack._stack_lock._locked = True      # an update (or rollback) is running
     try:
         r = _rollback(stack)
-        assert r.status_code == 409 and "already running" in r.json()["detail"]
+        assert r.status_code == 409 and "already running" in r.json()["detail"]["message"]
         assert stack.exec.calls == []
         assert stack.client.post("/api/stack/update").status_code == 409
     finally:
@@ -286,7 +286,7 @@ def test_authentik_postgres_is_never_the_shared_storage_postgres(stack):
     assert _key("postgres") == "compose.storage.yml:postgres"
     r = _rollback(stack, "authentik-postgres")
     assert r.status_code == 409
-    assert "authentik-postgres" in r.json()["detail"] and "compose.auth.yml" in r.json()["detail"]
+    assert "authentik-postgres" in r.json()["detail"]["message"] and "compose.auth.yml" in r.json()["detail"]["message"]
     assert stack.exec.calls == []          # nothing was tagged, nothing recreated
     assert _key("postgres") in _stored(stack)
 
@@ -295,8 +295,8 @@ def test_authentik_postgres_by_service_name_does_not_reach_the_shared_one(stack)
     """The ambiguous bare name `postgres` resolves to the shared database
     (`postgres` is also that container's name), not to Authentik's."""
     r = _rollback(stack, "postgres")
-    assert r.status_code == 409 and "compose.storage.yml" in r.json()["detail"]
-    assert "compose.auth.yml" not in r.json()["detail"]
+    assert r.status_code == 409 and "compose.storage.yml" in r.json()["detail"]["message"]
+    assert "compose.auth.yml" not in r.json()["detail"]["message"]
 
 
 def test_redis_resolves_to_authentiks_redis_and_its_own_record(stack):
@@ -317,7 +317,7 @@ def test_a_container_that_is_not_the_resolved_compose_service_is_refused(stack):
     _record(stack)
     _labels(stack, project="ai-auth-stack")   # NOT ai-monitoring
     r = _rollback(stack)
-    assert r.status_code == 409 and "refusing" in r.json()["detail"]
+    assert r.status_code == 409 and "refusing" in r.json()["detail"]["message"]
     assert not stack.exec.find("tag") and not [c for c in stack.exec.calls if "up" in c]
 
 
@@ -683,7 +683,7 @@ def test_a_database_is_never_rolled_back_even_with_an_old_record(stack, containe
     _record(stack, key=f"{compose_file}:{svc}", ref=ref)
     r = _rollback(stack, container)
     assert r.status_code == 409, r.text
-    detail = r.json()["detail"]
+    detail = r.json()["detail"]["message"]
     assert "holds a database" in detail and "bash scripts/backup.sh volumes" in detail
     assert f"-f docker/{compose_file} up -d {_deps(svc)}{svc}" in detail
     assert stack.exec.calls == []
@@ -759,7 +759,7 @@ def test_the_worker_cannot_be_rolled_back_on_its_own(stack):
     for name in ("authentik-worker",):
         r = _rollback(stack, name)
         assert r.status_code == 409
-        assert "rollback/authentik" in r.json()["detail"]
+        assert "rollback/authentik" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
     assert len(_stored(stack)) == 2
 
@@ -769,7 +769,7 @@ def test_a_worker_that_ends_on_another_image_is_a_502_and_keeps_the_record(stack
     _ak_rollback_ready(stack, worker_image=NEW)
     r = _rollback(stack, "authentik")
     assert r.status_code == 502
-    assert "authentik-worker" in r.json()["detail"] and "differ" in r.json()["detail"]
+    assert "authentik-worker" in r.json()["detail"]["message"] and "differ" in r.json()["detail"]["message"]
     assert "compose.auth.yml:authentik" in _stored(stack)
 
 
@@ -781,13 +781,13 @@ def test_a_look_alike_worker_container_blocks_the_whole_rollback(stack):
                        else "ai-auth-stack|authentik"]
     stack.exec.rules.append(rule)
     r = _rollback(stack, "authentik")
-    assert r.status_code == 409 and "refusing" in r.json()["detail"]
+    assert r.status_code == 409 and "refusing" in r.json()["detail"]["message"]
     assert not stack.exec.find("tag") and not [c for c in stack.exec.calls if "up" in c]
 
 
 def test_authentik_postgres_is_refused_like_the_other_databases(stack):
     r = _rollback(stack, "authentik-postgres")
-    assert r.status_code == 409 and "holds a database" in r.json()["detail"]
+    assert r.status_code == 409 and "holds a database" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
 
 

@@ -72,7 +72,7 @@ def test_events_recorded_before_the_upgrade_are_trimmed_on_load(lm, monkeypatch,
 
 def test_an_empty_day_list_is_refused(lm):
     r = lm.client.post("/schedule", json={"profile": "idle", "time": "07:00", "days": []})
-    assert r.status_code == 400 and "at least one day" in r.json()["detail"]
+    assert r.status_code == 400 and "at least one day" in r.json()["detail"]["message"]
     assert lm.client.get("/schedule").json()["schedule"] == []
 
 

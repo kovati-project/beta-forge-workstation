@@ -128,7 +128,7 @@ def test_search_network_error_is_502(models_api, hub):
     state["handler"] = boom
     r = models_api.client.get("/api/models/hf/search", params={"q": "qwen"})
     assert r.status_code == 502
-    assert "unreachable" in r.json()["detail"]
+    assert "unreachable" in r.json()["detail"]["message"]
 
 
 def test_search_upstream_error_is_502(models_api, hub):
@@ -136,7 +136,7 @@ def test_search_upstream_error_is_502(models_api, hub):
     state["handler"] = lambda req: httpx.Response(500, text="oops")
     r = models_api.client.get("/api/models/hf/search", params={"q": "qwen"})
     assert r.status_code == 502
-    assert "HTTP 500" in r.json()["detail"]
+    assert "HTTP 500" in r.json()["detail"]["message"]
 
 
 def test_search_timeout_is_504(models_api, hub):
@@ -420,7 +420,7 @@ def test_vllm_models_503_when_no_vllm_service_is_running(models_api, monkeypatch
     seen = _vllm_backend(monkeypatch, models_api, {})
     r = models_api.client.get("/api/models/vllm/models")
     assert r.status_code == 503
-    assert "No vLLM service is running" in r.json()["detail"]
+    assert "No vLLM service is running" in r.json()["detail"]["message"]
     assert seen == []
 
 
@@ -431,10 +431,10 @@ def test_vllm_models_503_with_reason_when_nothing_is_reachable(models_api, monke
                   {"vllm-pair-a": httpx.ConnectError("Temporary failure in name resolution")})
     r = models_api.client.get("/api/models/vllm/models")
     assert r.status_code == 503
-    assert "vllm-pair-a" in r.json()["detail"]
+    assert "vllm-pair-a" in r.json()["detail"]["message"]
     # the exception text names the host; only its type reaches the client
-    assert "ConnectError" in r.json()["detail"]
-    assert "Temporary failure in name resolution" not in r.json()["detail"]
+    assert "ConnectError" in r.json()["detail"]["message"]
+    assert "Temporary failure in name resolution" not in r.json()["detail"]["message"]
 
 
 def test_vllm_models_explicit_endpoint_still_works_and_unknown_is_400(models_api, monkeypatch):
