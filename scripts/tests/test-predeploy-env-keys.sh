@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The "Keys in docker/.env.example missing" section of scripts/predeploy-check.sh.
+# Runs the real script from a scratch copy of the repo layout with a stub `docker`
+# (no containers) and a stub `sort` whose order differs from comm's unless LC_ALL=C.
+# That is what a host whose sort and comm disagree about the locale does: comm
+# failed with "input is not in sorted order" and the script stopped with no list.
+#
+# Usage: bash scripts/tests/test-predeploy-env-keys.sh   (exit 0 = all passed)
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+PASS=0; FAIL=0
+check() { if eval "$2"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: $1"; echo "$out"; fi; }
+
+mkdir -p "$TMP/repo/scripts" "$TMP/repo/docker" "$TMP/bin"
+cp "$REPO/scripts/predeploy-check.sh" "$TMP/repo/scripts/"
+cp "$REPO"/docker/compose.*.yml "$TMP/repo/docker/"
+printf 'MCP_A=\nMCPB=\n# OPTIONAL_KEY=x\nZED=\n' > "$TMP/repo/docker/.env.example"
+printf '#!/bin/sh\n[ "$1" = compose ] && echo "{}"\nexit 0\n' > "$TMP/bin/docker"
+real_sort="$(command -v sort)"
+cat > "$TMP/bin/sort" <<EOF
+#!/bin/sh
+[ "\${LC_ALL:-}" = C ] && exec "$real_sort" "\$@"
+exec "$real_sort" -r "\$@"
+EOF
+chmod +x "$TMP/bin/docker" "$TMP/bin/sort"
+run() { out="$(env -u LC_ALL PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/predeploy-check.sh" 2>&1)"; rc=$?; }
+
+printf 'ZED=1\nMCP_A=1\n' > "$TMP/repo/docker/.env"
+run
+check "missing keys: exit 0"              '[ "$rc" = 0 ]'
+check "missing keys: MCPB listed"         'grep -qx "  MCPB" <<<"$out"'
+check "missing keys: optional key listed" 'grep -qx "  OPTIONAL_KEY" <<<"$out"'
+check "missing keys: present ones are not" '! grep -qE "^  (ZED|MCP_A)$" <<<"$out"'
+check "missing keys: no comm complaint"   '! grep -q "sorted order" <<<"$out"'
+
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+run
+check "nothing missing: exit 0"      '[ "$rc" = 0 ]'
+check "nothing missing: says none"   'grep -qx "  none" <<<"$out"'
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]
