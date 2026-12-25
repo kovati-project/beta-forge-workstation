@@ -174,6 +174,23 @@ def test_the_hint_keeps_a_service_that_could_not_be_checked(restarting, failure)
     _redis_has(restarting, OLD_PASSWORD, "dify-redis")
     message = _refused(_restart(restarting, "dify-api"))
     assert "dify-api, dify-worker, dify-beat and dify-plugin-daemon (" in message
+    assert message.count("could not be checked") == 1
+    assert "--no-deps dify-plugin-daemon) (dify-beat could not be checked; " \
+        "leave it out if you stopped it)" in message
+
+
+def test_the_hint_has_no_note_when_every_service_was_checked(restarting):
+    _redis_has(restarting, OLD_PASSWORD, "dify-redis")
+    assert "could not be checked" not in _refused(_restart(restarting, "dify-api"))
+
+
+def test_the_service_asked_for_gets_no_note(restarting):
+    """The user is applying it, so there is nothing to leave out."""
+    restarting.exec.rules.append(
+        lambda a: (1, ["timed out"]) if a[:2] == ["docker", "inspect"] and a[-1] == "dify-api"
+        else None)
+    _redis_has(restarting, OLD_PASSWORD, "dify-redis")
+    assert "could not be checked" not in _refused(_restart(restarting, "dify-api"))
 
 
 def test_following_the_hint_works(restarting):
