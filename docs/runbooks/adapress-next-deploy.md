@@ -18,7 +18,7 @@ the output anywhere). **STOP** means do not go on until it is explained.
 | [A](#a-now-without-waiting-for-the-deploy) | n8n owner, API key, backup timer | nothing |
 | [B](#b-before-the-window) | checks and decisions | nothing |
 | [C](#c-the-window) | backup, update, OpenHands, vLLM | see [What restarts](#what-restarts) |
-| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless you take step 10's options: the webhook recreates `loadout-manager`, catch-up 15b restarts and recreates the MCP servers |
+| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless you take step 10's options: the webhook recreates `loadout-manager`, catch-up 15b restarts and recreates the MCP servers. Step 14, on another day, takes each database down while it is recreated |
 
 ## A. Now, without waiting for the deploy
 
@@ -191,11 +191,14 @@ bash scripts/predeploy-check.sh
 
 The check exits 1 here, because it also lists the vLLM containers as `RECREATE`: `update.sh`
 leaves those alone, step 8 does them. Expect the other `RECREATE` lines to be services from
-[What restarts](#what-restarts) and their one-shot containers. If `TARGET` has the read-only
-root filesystem change (#639), `postgres`, `authentik-postgres`, `dify-db`, `qdrant` and
-`qdrant-init-permissions` are listed too: expected, `update.sh` does not recreate databases.
-**STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, or, without #639, a database
-(`postgres`, `authentik-postgres`, `dify-db`, `qdrant`) as `RECREATE`.
+[What restarts](#what-restarts) and their one-shot containers. With the read-only root
+filesystem change (#639) in `TARGET`, that includes `minio-init-permissions`, where the
+container exists: it clears at step 4, when `update.sh` runs `up -d minio`. With #639 or the
+longer stop times (#643), `postgres`, `authentik-postgres`, `dify-db` and `qdrant` are listed
+too, and with #639 also `qdrant-init-permissions`: expected, `update.sh` does not recreate
+databases, [step 14](#14-recreate-the-databases-and-qdrant-another-day-data) does.
+**STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, or, with neither #639 nor #643, a
+database as `RECREATE`.
 For `UNFINISHED WRITE`, follow
 [A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 
@@ -215,10 +218,10 @@ being applied.
   repeats the whole range: the Loadout Manager, n8n and Langfuse restart each time.
 - **It lists a database under "Manual update needed":** "Does not run the pulled image"
   only means a newer build of the same tag was pulled; that can wait for another day. "Its
-  definition changed" is expected only with #639 in `TARGET`, for `postgres`,
-  `authentik-postgres`, `dify-db` and `qdrant`: they keep a writable root until recreated, so
-  leave that for another day too. Otherwise it is unexpected: find out why before you run the
-  printed command.
+  definition changed" is expected only with #639 or #643 in `TARGET`, for `postgres`,
+  `authentik-postgres`, `dify-db` and `qdrant`: do not run the printed command now,
+  [step 14](#14-recreate-the-databases-and-qdrant-another-day-data) covers it. Otherwise it is
+  unexpected: find out why before you run the command.
 
 Check:
 
@@ -419,9 +422,9 @@ sudo bash scripts/backup.sh; echo "exit=$?"
 systemctl list-timers 'ai-workstation-*' --no-pager
 ```
 
-Expect no failures, no `RECREATE` line, and `exit=0` twice. With #639, the five from step 3
-(the databases, `qdrant` and `qdrant-init-permissions`) stay `RECREATE` until you recreate
-them.
+Expect no failures, no `RECREATE` line, and `exit=0` twice. With #639 or #643, the three
+PostgreSQL containers and `qdrant` (with #639 also `qdrant-init-permissions`) stay `RECREATE`
+until step 14.
 
 The health check's last section, just before its `Summary:`, is now `Backups:`. The check (also
 from its 6-hourly unit) fails on a failed or overdue backup or a stopped timer (#583). Expect
@@ -444,13 +447,96 @@ the next nightly run (it starts between 03:30 and about 03:40, step 1), read
 Then:
 
 - Remove the temporary sudo rule: `sudo rm /etc/sudoers.d/90-claude-temp`.
-- With #639: on another day, recreate the databases and `qdrant` after a backup, with the
-  commands `update.sh` printed. Download any Qdrant snapshot you still need first: those made
-  before are inside the old container.
+- With #639 or #643: recreate the databases on another day
+  ([step 14](#14-recreate-the-databases-and-qdrant-another-day-data)).
 - The rotation of the three Postgres role passwords is still unproven
   ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
   [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
 - After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both hold secrets.
+
+### 14. Recreate the databases and Qdrant, another day `[DATA]`
+
+Only with #639 or #643 in `TARGET`. The three PostgreSQL containers and `qdrant` still have
+their old definitions, because no script recreates them (#233). This is the one step that
+replaces database containers. Each is down while it is recreated, and with it Langfuse
+(`postgres`), sign-in through Caddy (`authentik-postgres`), Dify (`dify-db`) or the knowledge
+bases (`qdrant`), so do it while nobody is using them.
+
+```bash
+cd /home/kasemo/share/src/beta-workstation
+git rev-parse HEAD; cat scripts/.last-applied-commit     # the same commit twice
+sudo bash scripts/backup.sh; echo "exit=$?"
+```
+
+**STOP** if the two commits differ, unless `exit=0`, or if `postgres-dump`, `dify-db-dump`,
+`authentik-db-dump`, `authentik` or `qdrant` is listed as skipped.
+
+**Qdrant snapshots** made so far are inside the old container, not in the volume or the
+backup, and are lost with it. List them (`"result":[]` means none):
+
+```bash
+q=http://localhost:6333
+curl -sS $q/snapshots; echo                              # full-storage snapshots
+for c in $(curl -sS $q/collections | grep -oE '"name":"[^"]*"' | cut -d'"' -f4); do
+  echo "$c: $(curl -sS $q/collections/$c/snapshots)"     # one collection's snapshots
+done
+```
+
+Download each one you want to keep, with its name from the list:
+
+```bash
+mkdir -p ~/qdrant-snapshots; cd ~/qdrant-snapshots
+curl -f -O $q/snapshots/<snapshot>                             # full storage
+curl -f -O $q/collections/<collection>/snapshots/<snapshot>    # one collection
+cd /home/kasemo/share/src/beta-workstation
+```
+
+**Recreate**, one block at a time. Go on only after its `ok` line. Otherwise **STOP** and read
+`docker logs <container>`.
+
+```bash
+healthy() {
+  for _ in $(seq 60); do
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$1")" = healthy ] && { echo "ok $1"; return 0; }
+    sleep 5
+  done
+  echo "NOT HEALTHY: $1"; return 1
+}
+```
+
+```bash
+docker stop -t 60 postgres &&
+  docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres &&
+  healthy postgres
+```
+
+```bash
+docker stop -t 60 authentik-postgres &&
+  docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres &&
+  healthy authentik-postgres
+```
+
+```bash
+docker stop -t 60 dify-db &&
+  docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db &&
+  healthy dify-db
+```
+
+Qdrant goes **without** `--no-deps`, so that `qdrant-init-permissions` runs first and hands
+the volume to Qdrant's user:
+
+```bash
+docker stop -t 60 qdrant &&
+  docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant &&
+  healthy qdrant
+```
+
+Then check the whole stack. Expect no failures, no `RECREATE` line and `exit=0`:
+
+```bash
+LOADOUT_API_KEY=$(grep '^LOADOUT_API_KEY=' docker/.env | tail -1 | cut -d= -f2-) bash scripts/healthcheck.sh
+bash scripts/predeploy-check.sh; echo "exit=$?"
+```
 
 ## What restarts
 
@@ -463,7 +549,8 @@ Then:
 | Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
 | Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts |
 | Step 4 | `openhands` | settings and history are kept |
-| Step 4, with #639 | `authentik-redis`, `dify-redis` | brief Authentik and Dify interruption; data is kept |
+| Step 4, with #639 or #643 | `authentik-redis`, `dify-redis` | brief Authentik and Dify interruption; data is kept |
+| Step 4, with #643 | `minio` | S3 API and console away briefly |
 | Step 4, with #639 | `node-exporter` | short gap in host metrics |
 | Step 4, with #639 | `searxng` | no web search until it is back |
 | Step 4, with #639 | `caddy` | every `ai.local` address away briefly |
@@ -471,7 +558,8 @@ Then:
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
 | Step 10, only with `ALERT_WEBHOOK_URL` | `loadout-manager` | UI, API and `/v1` away until it is healthy |
 | Step 10, only with catch-up 15b | `mcp-filesystem`, `mcp-browser`, `mcp-fetch`, and `mcp-code-exec` if you run it | restarted, then recreated; clients reconnect |
-| Not touched | the databases, `qdrant`, `minio`, Open WebUI | not recreated; of their definitions only the databases' and `qdrant`'s change, with #639 |
+| Step 14, with #639 or #643 | `postgres`, `authentik-postgres`, `dify-db`, `qdrant` | each one down while it is recreated |
+| Not touched in the window | the databases, `qdrant`, Open WebUI, and `minio` without #643 | not recreated |
 
 ## Rollback
 
@@ -542,9 +630,10 @@ containers (with or without step 8), which makes it exit 1; and `alertmanager-in
   `cp "$NBK/git-head" scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running`.
 - The vLLM ports return to the LAN only when the loadout is activated again (step 8's
   command). Clients moved in step 9 must be moved back too.
-- With #639, the check also lists `redis`, `caddy`, `searxng`, `node-exporter` and their
-  one-shots as `RECREATE`: the block does not recreate them, so they keep the read-only root,
-  their only change in this range.
+- With #639 or #643, the check also lists containers the block does not recreate, which keep
+  what those changes gave them: `authentik-redis` and `dify-redis`; with #639 also `caddy`,
+  `searxng`, `node-exporter`, `caddy-init-permissions`, `minio-init-permissions`,
+  `dify-init-permissions` and `dify-plugin-db-init`; with #643 also `minio`.
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
 - Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
 - Damaged data: restore that one archive from the step 3 run. Its `MANIFEST.txt` has the

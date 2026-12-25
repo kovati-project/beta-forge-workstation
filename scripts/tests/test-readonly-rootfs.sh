@@ -184,6 +184,11 @@ chmod 0644 "$REPO_ROOT/configs/postgres/init.sql" "$REPO_ROOT/configs/searxng/se
 start() {   # <compose file> <args...>
     dc "$@" || { bad "compose $*"; exit 1; }
 }
+# Qdrant's volume as an install from before the non-root Qdrant has it: root-owned
+# and not empty. Docker gives an empty volume the ownership of the image's directory,
+# which would hide an init container that does nothing.
+start storage run --rm --no-deps --entrypoint touch qdrant-init-permissions \
+    /qdrant-data/made-by-root
 start auth up -d postgres redis
 start agentic up -d dify-db dify-redis dify-init-permissions dify-plugin-db-init
 start storage up -d postgres qdrant minio-init-permissions
@@ -239,8 +244,11 @@ dify_volumes_owned() {
 }
 qdrant_volume_owned() {
     local got
+    # its own message: it found something that was not qdrant's and changed it
+    docker logs qdrant-init-permissions 2>&1 | grep -F 'chown -R 1000:1000 /qdrant-data' || return 1
     got=$(docker run --rm --entrypoint stat -v ai-storage_qdrant-data:/q \
-        "$(docker inspect -f '{{.Config.Image}}' qdrant-init-permissions)" -c %u /q)
+        "$(docker inspect -f '{{.Config.Image}}' qdrant-init-permissions)" \
+        -c %u /q /q/made-by-root | sort -u)
     echo "owner: $got"
     [ "$got" = 1000 ]
 }
@@ -251,7 +259,7 @@ plugin_db_exists() {
 check "dify-init-permissions: volumes belong to 1001" dify_volumes_owned
 check "dify-plugin-db-init: database dify_plugin exists" plugin_db_exists
 check "minio-init-permissions: /data/minio belongs to 10900" owner_is 10900 /data/minio
-check "qdrant-init-permissions: volume belongs to 1000" qdrant_volume_owned
+check "qdrant-init-permissions: took over the root-owned volume" qdrant_volume_owned
 check "caddy-init-permissions: state belongs to 10080" owner_is 10080 /data/caddy/certs /var/log/caddy
 check "alertmanager-init-permissions: live config written" \
     sudo test -s /data/loadout-manager/alertmanager/alertmanager.yml
