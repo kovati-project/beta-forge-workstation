@@ -49,7 +49,7 @@ def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
 
 
 def _nvml_gpu_vram_used_gb() -> Optional[float]:
-    """Return total VRAM used (GB) across all GPUs, or None when unavailable."""
+    """Return total VRAM used (GiB) across all GPUs, or None when unavailable."""
     gpus, _ = _read_gpus()
     if not gpus:
         return None
@@ -61,6 +61,8 @@ async def get_gpu_metrics() -> Dict:
     """Per-GPU live telemetry: VRAM, utilization, temp, power.
 
     History lives in GET /api/metrics/gpu/history (Prometheus, api/metrics_history.py).
+
+    `vram_used_gb` and `vram_total_gb` are GiB (2**30 bytes) despite the names.
 
     Top-level `available` says whether NVML telemetry could be read. When it
     could not, `error` says why and every GPU reports null metrics rather than
@@ -124,7 +126,7 @@ async def get_system_metrics() -> Dict:
         "cpu_cores":       cores,         # per-core percent, for the Monitor heatmap
         "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),
         "ram_total_gb":    round(vm.total / 1024 ** 3, 1),
-        "vram_used_gb":    vram_used_gb,  # None when NVML telemetry unavailable
+        "vram_used_gb":    vram_used_gb,  # GiB; None when NVML telemetry unavailable
         "storage_used_tb": round(disk.used  / 1024 ** 4, 2),
         "storage_used_pct": round(disk.percent, 1),
     }

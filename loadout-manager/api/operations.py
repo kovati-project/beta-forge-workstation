@@ -366,7 +366,7 @@ async def run_diagnostics():
         total = sum(g["vram_total_gb"] for g in gpus)
         used = sum(g["vram_used_gb"] for g in gpus)
         checks.append(_check("GPU Memory", "pass",
-                             f"{len(gpus)} GPU(s) visible, {total:.1f} GB VRAM total, {used:.1f} GB in use"))
+                             f"{len(gpus)} GPU(s) visible, {total:.1f} GiB VRAM total, {used:.1f} GiB in use"))
     else:
         checks.append(_check("GPU Memory", "fail", f"GPU telemetry unavailable: {telemetry['error']}"))
 
@@ -421,7 +421,7 @@ def build_runbook() -> List[Dict]:
         gpus = sorted({str(g) for ids in (p.get("gpu_assignment") or {}).values() for g in ids})
         gpu_text = f"GPUs {','.join(gpus)}" if gpus else "no GPUs"
         vram = p.get("vram_required_gb")
-        vram_text = f", needs {vram} GB free VRAM" if vram else ""
+        vram_text = f", needs {vram} GiB free VRAM" if vram else ""
         loadout_lines.append(f"{name}: {p.get('description', '')} ({services}; {gpu_text}{vram_text})")
 
     by_file: Dict[str, List[str]] = {}

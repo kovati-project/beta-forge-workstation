@@ -54,7 +54,7 @@ export function NVLinkTopology() {
   const gpuRole = (gpu) => (gpu.vram_used_gb < 5 ? 'idle' : getServiceType(gpu));
 
   const describeGpu = (gpu) =>
-    `GPU ${gpu.index}: ${gpuRole(gpu)}, ${gpu.vram_used_gb.toFixed(1)} of ${gpu.vram_total_gb} GB, `
+    `GPU ${gpu.index}: ${gpuRole(gpu)}, ${gpu.vram_used_gb.toFixed(1)} of ${gpu.vram_total_gb} GiB, `
     + `${gpu.utilization_pct}% busy, ${gpu.temp_c}°C`;
 
   const summary = 'NVLink topology. '
@@ -111,7 +111,7 @@ export function NVLinkTopology() {
           textAnchor="middle"
           className="gpu-vram"
         >
-          {gpu.vram_used_gb.toFixed(1)}/{gpu.vram_total_gb}GB
+          {gpu.vram_used_gb.toFixed(1)}/{gpu.vram_total_gb}GiB
         </text>
 
         {/* Util + Temp */}

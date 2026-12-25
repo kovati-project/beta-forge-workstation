@@ -115,7 +115,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
 
       <div className="le-row">
         <label className="le-field">
-          <span>VRAM required (GB)</span>
+          <span>VRAM required (GiB)</span>
           <input type="number" min="0" value={vram} onChange={(e) => setVram(e.target.value)} />
         </label>
         <label className="le-field">
