@@ -97,11 +97,10 @@ def _signal_group(proc, sig: int) -> None:
 
 
 async def _exited(proc) -> None:
-    output = getattr(proc, "stdout", None)
-    if isinstance(output, asyncio.StreamReader):
-        # to the end: every process that holds the pipe is gone then, and a full
-        # pipe cannot keep one from exiting
-        await output.read()
+    pipes = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
+    # to the end, both at once: every process that holds a pipe is gone then, and
+    # a full pipe cannot keep one from exiting
+    await asyncio.gather(*(p.read() for p in pipes if isinstance(p, asyncio.StreamReader)))
     await proc.wait()
 
 
@@ -188,7 +187,7 @@ def refuse_if_env_pending(argv=None) -> None:
         refuse_pending(ENV_FILE)
 
 
-async def start_process(*argv: str, **kwargs):
+async def start_process(*argv: str, env_gate: bool = True, **kwargs):
     """asyncio.create_subprocess_exec in a session of its own, for a command the
     caller stops with stop_process.
 
@@ -199,8 +198,11 @@ async def start_process(*argv: str, **kwargs):
     cancellation that arrived meanwhile is raised once all of it is stopped.
 
     Raises EnvPendingError, having started nothing, for a command that applies a
-    stack or starts a container while docker/.env may be cut short."""
-    refuse_if_env_pending(argv)
+    stack or starts a container while docker/.env may be cut short. ``env_gate``
+    False is for a helper container that applies no stack and is needed then too
+    (api/backup.py)."""
+    if env_gate:
+        refuse_if_env_pending(argv)
     starting = asyncio.ensure_future(
         asyncio.create_subprocess_exec(*argv, start_new_session=True, **kwargs))
     cancelled = await _wait_out(starting)

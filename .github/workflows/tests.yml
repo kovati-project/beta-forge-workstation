@@ -105,6 +105,9 @@ jobs:
       # #217: the security audit fails on OpenHands sandboxes (stopped ones too)
       # that publish on every address; docker is a stub.
       - run: bash scripts/tests/test-audit-openhands-ports.sh
+      # The audit's hardcoded-secret check skips docker/.env, its copies and the rendered
+      # configs, finds a literal one and prints no value; docker is a stub.
+      - run: bash scripts/tests/test-audit-hardcoded-secrets.sh
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
       # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh
@@ -136,6 +139,8 @@ jobs:
       - run: bash scripts/tests/test-env-file.sh
       # #24: Label Studio export -> Alpaca JSONL, on fixture exports.
       - run: bash scripts/tests/test-convert-labelstudio.sh
+      # Docs name only repo files that exist; scripts/README.md lists every script.
+      - run: python3 scripts/tests/test_doc_refs.py
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh

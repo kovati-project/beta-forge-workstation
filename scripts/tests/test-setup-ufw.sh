@@ -212,6 +212,16 @@ en_line=$(grep -n -- "--force enable" "$STUB_UFW_LOG" | head -1 | cut -d: -f1)
 check "ssh rule precedes default-deny" test "${ssh_line:-999}" -lt "${def_line:-0}"
 check "default-deny precedes enable" test "${def_line:-999}" -lt "${en_line:-0}"
 
+# `ufw disable` leaves the loaded DOCKER-USER rules in place, so the rollback hint must name them.
+FLUSH_HINT="also run:  sudo iptables -F DOCKER-USER"
+check "rollback hint: no DOCKER-USER flush without --docker-user" hasnt "$WORK/apply.out" "$FLUSH_HINT"
+mkdir -p "$WORK/etc-ufw-hint"; touch "$WORK/etc-ufw-hint/after.rules"
+T_ETC="$WORK/etc-ufw-hint" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/apply-du.out" --allow-from "$CIDR" --docker-user --apply; rc=$?
+check "--docker-user --apply succeeds" test $rc -eq 0
+check "rollback hint: --docker-user names the DOCKER-USER flush" has "$WORK/apply-du.out" "$FLUSH_HINT"
+T_ETC="$WORK/etc-ufw-hint" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/apply-du2.out" --allow-from "$CIDR" --apply
+check "rollback hint: also for a block from an earlier run" has "$WORK/apply-du2.out" "$FLUSH_HINT"
+
 # -- 4. --apply needs root -----------------------------------------------------------
 echo "apply as non-root"
 STUB_UID=1000 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/apply-nonroot.out" --allow-from "$CIDR" --apply; rc=$?

@@ -27,9 +27,8 @@ check() { # check <description> <command...>
 says()  { grep -qF -- "$1" <<<"$OUT"; }
 lacks() { ! grep -qF -- "$1" <<<"$OUT"; }
 rc_is() { [[ "$RC" -eq "$1" ]]; }
-blank_before() { # blank_before <header>: the header is there, after an empty line
-    awk -v h="$1" '$0 == h && NR > 1 && prev == "" {ok = 1} {prev = $0} END {exit !ok}' <<<"$OUT"
-}
+blank_line_before() { says "$1" && [[ -z "$(grep -B1 -F -- "$1" <<<"$OUT" | head -1)" ]]; }
+no_blank_line_without_heading() { local OUT="no heading here"; ! blank_line_before 'Secrets Management:'; }
 
 # ── the lists match the compose files ─────────────────────────────────────────
 echo "network lists"
@@ -171,14 +170,15 @@ run validate-phase13.sh "$OTHER" STUB_INTERNAL="ai-auth-backend myproj_dify-inte
 check "...and a non-internal one fails"            says "✗ Network 'myproj_dify-backend' is not confirmed internal"
 check "...with a non-zero exit"                    rc_is 1
 
-# Either Dify network is a sign that Dify is deployed.
-for key in dify-internal dify-backend; do
-    run validate-phase13.sh "$(without "ai-agentic_$key")"
-    check "partly deployed, no $key: it fails"     rc_is 1
-    check "...and names it" says "✗ Network '$key' not found, but Dify is partly deployed"
-    check "...and does not call Dify not deployed" lacks "Dify not deployed"
+for present in internal backend; do
+    absent=backend
+    [[ "$present" == backend ]] && absent=internal
+    run validate-phase13.sh "$(without "ai-agentic_dify-$absent")"
+    check "only dify-$present present: it fails"       rc_is 1
+    check "...naming dify-$absent"                     says "✗ Network 'dify-$absent' missing: Dify is partly deployed"
+    check "...and still checks dify-$present"          says "✓ Network 'ai-agentic_dify-$present' is internal"
+    check "...not as 'not deployed'"                   lacks 'Dify not deployed'
 done
-check "...and still checks the one there is"       says "✓ Network 'ai-agentic_dify-internal' is internal"
 
 # Another project's network with the same compose key, under its own name.
 CUSTOM="shared-dify-internal:dify-internal:other x_dify-backend-old:dify-backend:x y_dify-backend:dify-backend:"
@@ -211,6 +211,13 @@ check "...and no tier network is expected"         lacks "Network 'ai-storage'"
 run security-hardening-audit.sh "$(without ai-agentic_dify-internal ai-agentic_dify-backend)"
 check "without Dify: its networks are not checked" says "Network 'dify-internal' not present (Dify not deployed)"
 check "...and not reported missing"                lacks "' not found"
+for present in internal backend; do
+    absent=backend
+    [[ "$present" == backend ]] && absent=internal
+    run security-hardening-audit.sh "$(without "ai-agentic_dify-$absent")"
+    check "only dify-$present present: it warns" says "⊘ Network 'dify-$absent' missing: Dify is partly deployed"
+    check "...not as 'not deployed'"             lacks 'Dify not deployed'
+done
 run security-hardening-audit.sh "$CLEAN" STUB_INTERNAL=""
 check "a database network that is not internal fails"  says "✗ Network 'ai-auth-backend' is not internal"
 check "...so the audit fails"                      rc_is 1
@@ -218,12 +225,10 @@ run security-hardening-audit.sh "$OTHER" STUB_INTERNAL="ai-auth-backend myproj_d
 check "another compose project name: a non-internal Dify network fails" \
     says "✗ Network 'myproj_dify-backend' is not internal"
 run security-hardening-audit.sh "$CLEAN"
-check "the section ends with a blank line"         blank_before 'Secrets Management:'
-for key in dify-internal dify-backend; do
-    run security-hardening-audit.sh "$(without "ai-agentic_$key")"
-    check "partly deployed, no $key: it warns" says "⊘ Network '$key' not found, but Dify is partly deployed"
-    check "...and does not call Dify not deployed" lacks "Dify not deployed"
-done
+check "the next section's heading is printed" says 'Secrets Management:'
+check "the section ends with a blank line"    blank_line_before 'Secrets Management:'
+# without the heading there is no line before it, which must not read as a blank one
+check "...which needs the heading"            no_blank_line_without_heading
 run security-hardening-audit.sh "$(without ai-agentic_dify-backend)" STUB_INTERNAL="ai-auth-backend"
 check "...and a non-internal one there is fails"   says "✗ Network 'ai-agentic_dify-internal' is not internal"
 run security-hardening-audit.sh "$(without ai-agentic_dify-internal ai-agentic_dify-backend)" STUB_CUSTOM="$CUSTOM"

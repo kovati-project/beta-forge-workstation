@@ -106,7 +106,7 @@ else
         if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
             echo "Network '$key' not present (Dify not deployed): not checked"
         else
-            check_fail "Network '$key' not found, but Dify is partly deployed"
+            check_fail "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
         fi
     done
     ISOLATED+=("${DIFY_FOUND[@]}")

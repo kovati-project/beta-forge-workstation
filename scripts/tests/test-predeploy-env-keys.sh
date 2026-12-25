@@ -54,6 +54,33 @@ run
 check "commented export is still missing"  'grep -qx "  MCPB" <<<"$out"'
 check "exportKEY is another key"           'grep -qx "  OPTIONAL_KEY" <<<"$out"'
 
+# Apps without an owner and an open API are listed (#579), without changing the exit status.
+check "owners: nothing runs, all skipped" '[ "$(grep -c "^  skipped .*: not running" <<<"$out")" = 4 ]'
+cp "$TMP/bin/docker" "$TMP/docker.keep"
+printf '#!/bin/sh\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\nexit 0\n' > "$TMP/bin/docker"
+cat > "$TMP/bin/curl" <<'EOF'
+#!/bin/sh
+for u; do :; done
+case "$u" in
+  */schedule)      printf 200 ;;
+  */rest/settings) printf '{"showSetupOnFirstLoad":true}\n200' ;;
+  */api/config)    printf '{"status":true}\n200' ;;
+  *)               printf '\n503' ;;
+esac
+EOF
+chmod +x "$TMP/bin/curl"
+run
+check "owners: exit status unchanged"  '[ "$rc" = 0 ]'
+check "owners: unclaimed app is OPEN"  'grep -q "^  OPEN  *n8n: has no owner" <<<"$out"'
+check "owners: open API is OPEN"       'grep -q "^  OPEN  *Loadout Manager API: answers without a key" <<<"$out"'
+check "owners: claimed app is ok"      'grep -q "^  ok  *Open WebUI: has an owner" <<<"$out"'
+check "owners: 503 is unknown"         'grep -q "^  unknown  *Dify: cannot tell.*HTTP 503" <<<"$out"'
+check "owners: names the runbook"      'grep -q "fix: docs/troubleshooting-runbook.md" <<<"$out"'
+printf '#!/bin/sh\ncase "$*" in *schedule) ;; *) echo ;; esac\nprintf 000\nexit 7\n' > "$TMP/bin/curl"
+run
+check "owners: unreachable apps do not end the list" '[ "$rc" = 0 ] && [ "$(grep -c "^  unknown .*: cannot tell.*HTTP 000" <<<"$out")" = 4 ]'
+mv "$TMP/docker.keep" "$TMP/bin/docker"; rm "$TMP/bin/curl"
+
 # A value that is not valid UTF-8 does not end up in the key's name under a UTF-8 locale.
 printf 'ZED=fake\xff\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
 LC_CTYPE=C.UTF-8 run

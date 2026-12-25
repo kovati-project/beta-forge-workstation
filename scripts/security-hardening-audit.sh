@@ -61,12 +61,101 @@ else
     check_warn "Only $RO_COUNT services have read-only root filesystem"
 fi
 
-# 4. Check for hardcoded passwords/secrets in compose files
-SECRET_PATTERNS=$(grep -r "password.*changeme\|secret.*changeme\|PASSWORD=\|API_KEY=" docker/ 2>/dev/null | wc -l)
-if [ "$SECRET_PATTERNS" -eq 0 ]; then
-    check_pass "No obvious hardcoded secrets in compose files"
+# 4. Check for hardcoded passwords/secrets in compose and config files.
+# docker/.env, its copies and the rendered configs hold the generated secrets by design
+# (all gitignored, see .gitignore), so they are left out; source code, docs and tests
+# too. A finding names the file, line and key, never the value.
+# The check goes by NAME only (NAME=value, NAME: value, ${NAME:-value}). It does not find
+# a secret under another name, in a URL (user:pass@host, ?token=), after a space
+# (--requirepass x, --password x), in SQL (PASSWORD '...') or in source code.
+scan_hardcoded_secrets() {
+    local dirs=() dir
+    for dir in docker configs; do
+        if [ -d "$dir" ]; then dirs+=("$dir"); fi
+    done
+    [ "${#dirs[@]}" -gt 0 ] || return 0
+    find "${dirs[@]}" \
+        \( -type d \( -name node_modules -o -name tests -o -name __pycache__ \) -prune \) -o \
+        -type f \
+        \( -name .env.example -o ! \( -name .env -o -name '.env.*' \) \) \
+        ! -name '*.bak' ! -name '*.bak[-.]*' ! -name '*.swp' ! -name '*.swo' \
+        ! -path configs/postgres/init.sql ! -path 'configs/postgres/.init.sql.*' \
+        ! -path configs/searxng/settings.yml ! -path 'configs/searxng/settings.yml.tmp.*' \
+        ! -name '*.py' ! -name '*.js' ! -name '*.mjs' ! -name '*.cjs' \
+        ! -name '*.md' ! -name '*.txt' ! -name 'requirements*.in' \
+        -print0 | LC_ALL=C sort -z | LC_ALL=C xargs -0 -r awk -v sq="'" '
+        # A value that is no secret: nothing, a placeholder or a switch.
+        function harmless(v) {
+            v = tolower(v)
+            return v == "" || v ~ /^</ || v ~ /^@[a-z0-9_]+@$/ || v ~ /^empty(;empty)*;?$/ \
+                || v ~ /^(replace|change[-_]this|your[-_])/ \
+                || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/
+        }
+        # Whether a key of this name holds a secret.
+        function secret_name(n) {
+            n = tolower(n)
+            if (n ~ /(password|passwd|secret|token|credentials|rediscli_auth)$/) return 1
+            if (n ~ /(daemon|server|encryption|secret[_-]?access)[_-]?key$/) return 1
+            if (n ~ /(^|[_.-])(salt|pass|pwd)$/) return 1
+            # Anywhere in the name (INNER_API_KEY_FOR_PLUGIN), unless it only says where to look.
+            return n ~ /(api|secret)[_-]?key/ && n !~ /[_.-](file|path|header|name|url|env)$/
+        }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            comment = line ~ /^[ \t]*(#|\/\/)/
+            rest = line
+            done = 0
+            # Every NAME followed by = or :
+            while (match(rest, "[A-Za-z0-9_.-]+[\"" sq "]?[ \t]*[=:][ \t]*")) {
+                before = substr(line, 1, done + RSTART - 1)
+                pair = substr(rest, RSTART, RLENGTH)
+                done += RSTART + RLENGTH - 1
+                rest = substr(rest, RSTART + RLENGTH)
+                v = rest
+
+                name = pair
+                sub("[\"" sq "]?[ \t]*[=:][ \t]*$", "", name)
+                sep = substr(pair, length(name) + 1)
+                sub(/^[-.]+/, "", name)
+                if (name !~ /^[A-Za-z_][A-Za-z0-9_.-]*$/ || !secret_name(name)) continue
+                # Only where a key can stand, so that part of a value (a URL, say) is never
+                # taken for a name and printed. "$TOKEN" = x compares a variable.
+                if (before != "" && before !~ ("[ \t\"" sq "{,;#(\\[]$") && before !~ /\$\{$/ \
+                    && before !~ /(^|[ \t])(Environment|--env|-e)=$/) continue
+                if (before ~ /\$\{$/) {
+                    # ${NAME:-default}: only the default is written here.
+                    if (sep !~ /:$/ || v !~ /^-/) continue
+                    v = substr(v, 2)
+                }
+                sub(/^\[[ \t]*/, "", v)
+                sub("^[\"" sq "]", "", v)
+                while (v ~ /^\$\{[A-Za-z0-9_]+:?-/) sub(/^\$\{[A-Za-z0-9_]+:?-/, "", v)
+                if (v ~ /^\$/ || v ~ /^\{(\{|\})/) continue # a reference, {} or {{ template }}
+                tail = v
+                sub("[ \t\"" sq ",}\\]].*", "", v)
+                if (harmless(v)) continue
+                # In a comment, "# NAME: value" alone is a commented-out key; a colon with
+                # more words around it is prose.
+                if (comment && sep !~ /=/) {
+                    tail = substr(tail, length(v) + 1)
+                    if (before !~ ("^[ \t]*(#|//)[ \t]*(-[ \t]+)?[\"" sq "]?$") \
+                        || tail !~ ("^[\"" sq "]?,?[ \t]*(#.*)?$")) continue
+                }
+                print FILENAME ":" FNR " " name
+                break
+            }
+        }'
+    # An unreadable directory (find) or file (awk) must not pass as clean.
+    [[ "${PIPESTATUS[*]}" != *[1-9]* ]]
+}
+if ! SECRET_HITS=$(scan_hardcoded_secrets); then
+    check_fail "Hardcoded secrets not checked: cannot read every file under docker/ and configs/"
+elif [ -z "$SECRET_HITS" ]; then
+    check_pass "No obvious hardcoded secrets in compose and config files"
 else
-    check_fail "$SECRET_PATTERNS potential hardcoded secrets found (should use Docker secrets or env)"
+    check_fail "$(wc -l <<<"$SECRET_HITS") potential hardcoded secrets found (should use Docker secrets or env)"
+    while IFS= read -r hit; do echo "    $hit"; done <<<"$SECRET_HITS"
 fi
 
 # 5. Check for volume mounts with excessive permissions
@@ -192,7 +281,7 @@ else
         if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
             echo "Network '$key' not present (Dify not deployed): not checked"
         else
-            check_warn "Network '$key' not found, but Dify is partly deployed"
+            check_warn "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
         fi
     done
     ISOLATED+=("${DIFY_FOUND[@]}")
