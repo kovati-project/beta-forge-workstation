@@ -16,16 +16,21 @@ caddy_disabled() {
     [[ "$v" == false ]]
 }
 
+# opted_out <compose file> <service>: the host switched it off in docker/.env.
+opted_out() {
+    if [[ " $OPTIONAL_SERVICES " == *" $2 "* ]] && service_disabled "$2"; then return 0; fi
+    [[ "$1" == compose.caddy.yml ]] && caddy_disabled
+}
+
 # boot_starts <compose file> <service>. Keep in step with the `up` calls in
 # start-all.sh (scripts/tests/test-gpu-safe-start.sh compares the two).
 boot_starts() {
-    if [[ " $OPTIONAL_SERVICES " == *" $2 "* ]] && service_disabled "$2"; then return 1; fi
+    if opted_out "$1" "$2"; then return 1; fi
     case "$1" in
         compose.agentic.yml)  [[ " n8n mcp-filesystem mcp-fetch mcp-browser " == *" $2 "* ]] ;;
         compose.training.yml) [[ "$2" == label-studio ]] ;;
         compose.voice.yml)    [[ "$2" == piper || "$2" == piper-openai ]] ;;
         compose.studio.yml)   return 1 ;;
-        compose.caddy.yml)    ! caddy_disabled ;;
         *)                    return 0 ;;
     esac
 }

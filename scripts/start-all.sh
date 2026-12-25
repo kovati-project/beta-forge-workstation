@@ -315,7 +315,8 @@ fi
 # when LOADOUT_REQUIRE_AUTH is on: take it from docker/.env unless exported (#394).
 loadout_load_api_key
 # how long to wait for a resumed loadout's switch (below): environment, else docker/.env
-LOADOUT_SWITCH_WAIT="${LOADOUT_SWITCH_WAIT:-$(sed -n 's/^LOADOUT_SWITCH_WAIT=["'"'"']*\([0-9]*\).*/\1/p' "$BASE/.env" 2>/dev/null | tail -n 1)}"
+# The whole value is taken (quotes and a trailing comment aside): "2m" is not 2.
+LOADOUT_SWITCH_WAIT="${LOADOUT_SWITCH_WAIT:-$(sed -n 's/^LOADOUT_SWITCH_WAIT=//p' "$BASE/.env" 2>/dev/null | tail -n 1 | tr -d '\r"'"'" | sed 's/[[:space:]]#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//')}"
 GPU_NOTE=""
 STATE_READ=1
 loadout_read_state || STATE_READ=0

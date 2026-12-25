@@ -96,6 +96,8 @@ mkdir -p "$STUB"
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
 #                           (verb is up, pull, build or config)
 #   STUB_KILL="verb:file"   the same call kills the script that made it (SIGKILL)
+#   STUB_FULL_ON_UP=path    an `up` turns that path into /dev/full (disk full from
+#                           then on for whatever is written there)
 #   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
 #   STUB_LOGIN_KILL=1       `docker login` kills the script that ran it (SIGKILL:
 #                           a run cut short, as by a power loss or Ctrl-C; #405)
@@ -158,6 +160,7 @@ case "$1" in
       echo "token:$t|$base|$verb" >> "$STUB_TOKEN_LOG"
     fi
     [ "${STUB_KILL:-}" = "$verb:$base" ] && { kill -9 "$PPID"; exit 1; }
+    [ "$verb" = up ] && [ -n "${STUB_FULL_ON_UP:-}" ] && ln -sfn /dev/full "$STUB_FULL_ON_UP"
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
@@ -231,6 +234,10 @@ case "$url" in
       echo "status-poll|" >> "$STUB_COMPOSE_LOG"
       # a slow manager: `command -p` is the real sleep, not the stub
       [ -z "${STUB_STATUS_DELAY:-}" ] || command -p sleep "$STUB_STATUS_DELAY"
+      # STUB_SWITCH_POLLS=n: switching until the n-th poll
+      if [ -n "${STUB_SWITCH_POLLS:-}" ] && [ "$(grep -c '^status-poll' "$STUB_COMPOSE_LOG")" -lt "$STUB_SWITCH_POLLS" ]; then
+        echo '{"active_profile":null,"switching":true}'; exit 0
+      fi
       if [ -n "${STUB_AFTER_ACTIVATE_JSON:-}" ]; then echo "$STUB_AFTER_ACTIVATE_JSON"
       else echo "{\"active_profile\":\"$activated\",\"switching\":false,\"last_error\":null}"; fi
       exit 0
@@ -306,7 +313,7 @@ run() {
     local script=$1
     shift
     : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; : > "$STUB_AUTH_LOG"; rm -f "$STUB_GIT_N" "$STUB_STORAGE_SETUP_LOG"
-    [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE" "$UPDATE_STATE_FILE.running"
+    [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE" "$UPDATE_STATE_FILE.running" "$UPDATE_STATE_FILE.running.tmp"
     RC=0
     env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/$script" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
 }
@@ -560,13 +567,86 @@ run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n" ST
 check "retry: a second failure keeps the record"           grep -qx 'compose.agentic.yml dify-api' "$RECORD"
 check "retry: a database without a container is not created" bash -c '! upped agentic dify-db'
 KEEP_STATE=
-# nothing left to apply: a leftover record goes
+# A record with nothing new to apply (HEAD moved back to the applied commit): the
+# unfinished stack is still finished, not reported as up to date.
 rm -f "$UPDATE_STATE_FILE"
 printf 'compose.agentic.yml dify-api\n' > "$RECORD"
 KEEP_STATE=1
-run update.sh STUB_NO_PULL=1 STUB_CONTAINERS="piper"
+run update.sh STUB_NO_PULL=1 STUB_CONTAINERS="dify-api" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
 KEEP_STATE=
-check "nothing to do: the record is removed"               bash -c 'grep -q "Nothing to do" "$0" && [ ! -e "$1" ]' "$WORK/out" "$RECORD"
+check "leftover record, no diff: the service is started"   upped agentic dify-api
+check "leftover record, no diff: then removed"             bash -c '[ "$RC" = 0 ] && [ ! -e "$0" ]' "$RECORD"
+
+# the disk fills while the stacks are applied: rewriting the record must not lose
+# the failed stack's lines
+run update.sh STUB_CHANGED="docker/compose.agentic.yml docker/compose.studio.yml" \
+    STUB_CONTAINERS="rembg $ALL_AGENTIC" STUB_RUNNING="rembg $UP_BEFORE" STUB_STATUS_JSON="$NONE" \
+    STUB_FAIL="up:compose.agentic.yml" STUB_FULL_ON_UP="$RECORD.tmp"
+check "full disk: the failed stack is still listed"        grep -qx 'compose.agentic.yml dify-api' "$RECORD"
+check "full disk: the record is still a regular file"      test ! -L "$RECORD"
+check "full disk: says so"                                 out_has 'could not update .*running|not touched: cannot keep the record'
+rm -f "$RECORD.tmp"
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.agentic.yml docker/compose.studio.yml" \
+    STUB_CONTAINERS="rembg $ALL_AGENTIC" STUB_RUNNING="rembg n8n" STUB_STATUS_JSON="$NONE"
+KEEP_STATE=
+check "full disk: the retry starts what was running"       upped agentic dify-api
+
+# no room (or permission) for the record: the stack is left alone
+rm -rf "$RECORD"; ln -s /dev/full "$RECORD.tmp"
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$ALL_AGENTIC" STUB_RUNNING="$UP_BEFORE" \
+    STUB_STATUS_JSON="$NONE"
+check "no record possible: the run fails"                  rc_nonzero
+check "no record possible: the stack is not touched"       bash -c '! grep -Eq "^compose\|compose\.agentic\.yml\|(up|pull)\|" "$STUB_COMPOSE_LOG"'
+check "no record possible: says why"                       out_has 'compose.agentic.yml: not touched: cannot keep the record'
+KEEP_STATE=
+rm -f "$RECORD.tmp"
+mkdir "$RECORD"
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$ALL_AGENTIC" STUB_RUNNING="$UP_BEFORE" \
+    STUB_STATUS_JSON="$NONE"
+check "record path unusable: fails without touching the stack" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^compose\|compose\.agentic\.yml\|up\|" "$STUB_COMPOSE_LOG"'
+rmdir "$RECORD"
+
+# opted out after the failed run: the retry does not bring it back
+run update.sh STUB_CHANGED="docker/compose.codegen.yml docker/compose.caddy.yml docker/compose.agentic.yml" \
+    STUB_CONTAINERS="openhands caddy n8n mcp-fetch" STUB_RUNNING="openhands caddy n8n mcp-fetch" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.codegen.yml"
+cp "$RECORD" "$WORK/record.codegen"
+run update.sh STUB_CHANGED="docker/compose.caddy.yml" STUB_CONTAINERS="caddy" STUB_RUNNING="caddy" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.caddy.yml"
+cat "$WORK/record.codegen" >> "$RECORD"
+printf 'DISABLED_SERVICES=openhands\nCADDY_ENABLED=false\n' >> "$REPO/docker/.env"
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.codegen.yml docker/compose.caddy.yml" STUB_CONTAINERS="openhands caddy" \
+    STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
+KEEP_STATE=
+check "opted out since: openhands is not started"          bash -c '! upped codegen openhands'
+check "opted out since: caddy is not started"              bash -c '! upped caddy caddy'
+check "opted out since: the retry succeeds, record gone"   bash -c '[ "$RC" = 0 ] && [ ! -e "$0" ]' "$RECORD"
+# ...also when the second run fails too while it is still running
+seed_env
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.codegen.yml"
+echo "DISABLED_SERVICES=openhands" >> "$REPO/docker/.env"
+KEEP_STATE=1
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
+    STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.codegen.yml"
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands" STUB_RUNNING="" \
+    STUB_STATUS_JSON="$NONE"
+KEEP_STATE=
+check "opted out after two failures: not started"          bash -c '! upped codegen openhands'
+seed_env
+
+# one update at a time
+if command -v flock > /dev/null; then
+    exec 8>> "$RECORD.lock"; flock -n 8
+    run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE"
+    exec 8>&-
+    check "a second update at the same time is refused"    bash -c '[ "$RC" != 0 ] && grep -q "Another update.sh is running" "$0" && [ ! -s "$STUB_COMPOSE_LOG" ]' "$WORK/err"
+    run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE"
+    check "...and works once the first is done"            rc_is 0
+fi
 
 # #379: when a side of the comparison is missing, say so; never report it as current.
 for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
@@ -1032,6 +1112,32 @@ run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" 
     STUB_STATUS_DELAY=1 STUB_AFTER_ACTIVATE_JSON="$SWITCHING"
 check "resume: LOADOUT_SWITCH_WAIT is read from docker/.env" polls_at_most 2
 seed_env
+# not a number of seconds: 120 with a warning, never "done" (that drops the record)
+# and never its leading digits. The switch here finishes at the fourth poll, so a
+# 2 s wait would not see it.
+echo "LOADOUT_SWITCH_WAIT=2m" >> "$REPO/docker/.env"
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" \
+    STUB_STATUS_DELAY=1 STUB_SWITCH_POLLS=4
+check "resume: LOADOUT_SWITCH_WAIT=2m in .env: waits for the switch" \
+    bash -c '[ "$RC" = 0 ] && [ ! -e "$0" ] && grep -q "is not a number of seconds" "$WORK/err"' "$RESUME"
+seed_env
+# The wait itself, on a clock that only the 2 s sleep moves (1 s a call here):
+# the number of sleeps is the number of seconds waited, give or take the real one.
+waits() { # <value> <seconds it must wait>
+    local n
+    n=$(LOADOUT_SWITCH_WAIT="$1" bash -c '
+        source "$0"
+        curl() { echo "{\"switching\":true}"; }
+        n=0; sleep() { SECONDS=$((SECONDS + 1)); n=$((n + 1)); }
+        rc=0; loadout_wait_switched x 2>/dev/null || rc=$?
+        echo "$rc $n"' "$REPO/scripts/lib/loadout-state.sh")
+    [ "${n% *}" = 2 ] && [ "${n#* }" -ge $(($2 - 1)) ] && [ "${n#* }" -le "$2" ] \
+        || { echo "LOADOUT_SWITCH_WAIT=$1: rc and seconds waited: $n"; return 1; }
+}
+for pair in 2m:120 "5 min:120" 09x:120 :120 09:9 010:10 7:7; do
+    check "switch wait '${pair%:*}' waits ${pair#*:} s and says not finished" waits "${pair%:*}" "${pair#*:}"
+done
 rm -f "$RESUME"
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
