@@ -215,14 +215,20 @@ _loadout_wait_stopped() {
 }
 
 # loadout_wait_switched <profile>: after POST /activate was accepted, wait (up to
-# LOADOUT_SWITCH_WAIT seconds of elapsed time, default 120) for the background
-# switch. Returns
+# LOADOUT_SWITCH_WAIT seconds of elapsed time, default 120, also used when the
+# value is not a whole number) for the background switch. Returns
 #   0  <profile> is active
 #   1  the switch ended without it (last_error on stderr)
 #   2  not known: still switching, or /status did not answer
 loadout_wait_switched() {
-    local profile="$1" deadline body err
-    deadline=$((SECONDS + ${LOADOUT_SWITCH_WAIT:-120}))
+    local profile="$1" deadline body err wait="${LOADOUT_SWITCH_WAIT:-120}"
+    # checked here for the environment and docker/.env alike: "2m" or "09" in
+    # $(( )) is an error, and the caller must not take that for success
+    if [[ ! "$wait" =~ ^[0-9]+$ ]]; then
+        echo "  WARNING: LOADOUT_SWITCH_WAIT='$wait' is not a number of seconds; using 120" >&2
+        wait=120
+    fi
+    deadline=$((SECONDS + 10#$wait))
     while :; do
         body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
         if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then

@@ -47,7 +47,8 @@
 #
 # Next to it, <state file>.running lists what was running in each stack before
 # the stack was touched. It is dropped when the stack applies; a retry of a failed
-# or cut-short run starts those services again, also the ones a boot does not.
+# or cut-short run starts those services again, also the ones a boot does not
+# (not one opted out of since). A stack that cannot be recorded is not touched.
 #
 # Usage: bash scripts/update.sh [--to <tag|commit>]
 
@@ -264,7 +265,11 @@ if [[ -n "$TARGET_REF" ]]; then
 fi
 
 STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
-RUN_FILE="$STATE_FILE.running"   # "<compose file> <service>" lines
+RUN_FILE="$STATE_FILE.running"   # "<compose file> <service> [off]" lines
+# One update at a time: two would pull over each other and mix up the record.
+if command -v flock >/dev/null && { exec 9>>"$RUN_FILE.lock"; } 2>/dev/null; then
+    flock -n 9 || { err "Another update.sh is running (lock: $RUN_FILE.lock). Nothing was changed."; exit 1; }
+fi
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
 # short after the pull (power loss, Ctrl-C, set -e) then still leaves the
@@ -292,10 +297,11 @@ if [[ -r "$STATE_FILE" ]]; then
     fi
 fi
 
-if [[ "$BEFORE" == "$AFTER" && ( -z "$APPLIED" || "$APPLIED" == "$AFTER" ) ]]; then
+# A record left over (also after HEAD was moved back to the applied commit) means
+# a stack was not finished: go on and finish it.
+if [[ "$BEFORE" == "$AFTER" && ( -z "$APPLIED" || "$APPLIED" == "$AFTER" ) && ! ( -f "$RUN_FILE" && -s "$RUN_FILE" ) ]]; then
     log "Already up to date ($(git rev-parse --short HEAD))"
     echo "$AFTER" > "$STATE_FILE" 2>/dev/null || true
-    rm -f "$RUN_FILE"   # nothing left to retry
     echo ""
     # the run that brought #406 was the old script: this is where a rerun sees it
     warn_stale_unit
@@ -345,7 +351,8 @@ done <<< "$CHANGED"
 
 # A stack the last run did not finish is visited again, even when its file is not
 # in this diff (e.g. the change was reverted meanwhile).
-if [[ -r "$RUN_FILE" ]]; then
+if [[ -f "$RUN_FILE" && -r "$RUN_FILE" && -s "$RUN_FILE" ]]; then
+    warn "The last run did not finish every stack; what was running then (in $RUN_FILE) is started again"
     while read -r f _; do [[ -z "$f" ]] || add_compose "$f"; done < "$RUN_FILE"
 fi
 
@@ -456,23 +463,54 @@ in_use() {
     return 1
 }
 
-# The services of <compose file> in $RUN_FILE.
+# recorded <compose file>: its services in $RUN_FILE to start again. One the host
+# has opted out of since it was recorded stays as it is.
 recorded() {
-    [[ -r "$RUN_FILE" ]] || return 0
-    awk -v f="$1" '$1 == f { print $2 }' "$RUN_FILE"
+    local file svc off
+    [[ -f "$RUN_FILE" && -r "$RUN_FILE" ]] || return 0
+    while read -r file svc off; do
+        [[ "$file" == "$1" && -n "$svc" ]] || continue
+        [[ "$off" == off ]] || ! opted_out "$file" "$svc" || continue
+        echo "$svc"
+    done < "$RUN_FILE"
 }
-# remember <compose file> <service>
+# remember <compose file> [service...]: add the ones not listed yet, with "off"
+# for one already opted out of (it runs anyway, so a retry restores it). The
+# record is replaced only by a complete copy. Fails when it cannot be kept.
 remember() {
-    grep -qx -- "$1 $2" "$RUN_FILE" 2>/dev/null && return 0
-    echo "$1 $2" >> "$RUN_FILE" 2>/dev/null \
-        || warn "could not write $RUN_FILE; if this run fails, the retry may leave $2 stopped"
+    local file="$1" svc new=""
+    shift
+    [[ ! -e "$RUN_FILE" || ( -f "$RUN_FILE" && -r "$RUN_FILE" ) ]] || return 1
+    for svc in "$@"; do
+        grep -Eq "^$file $svc( off)?\$" "$RUN_FILE" 2>/dev/null && continue
+        if opted_out "$file" "$svc"; then new+="$file $svc off"$'\n'; else new+="$file $svc"$'\n'; fi
+    done
+    [[ -n "$new" ]] || return 0
+    if { : > "$RUN_FILE.tmp"; } 2>/dev/null \
+        && { [[ ! -f "$RUN_FILE" ]] || cat "$RUN_FILE" >> "$RUN_FILE.tmp"; } 2>/dev/null \
+        && { printf '%s' "$new" >> "$RUN_FILE.tmp"; } 2>/dev/null \
+        && mv -f "$RUN_FILE.tmp" "$RUN_FILE" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$RUN_FILE.tmp" 2>/dev/null || true
+    return 1
 }
 # forget <compose file>: the stack applied, nothing of it is left to restore.
 forget() {
+    local rc=2
     [[ -f "$RUN_FILE" ]] || return 0
-    grep -v "^$1 " "$RUN_FILE" > "$RUN_FILE.tmp" || true
-    mv "$RUN_FILE.tmp" "$RUN_FILE"
-    [[ -s "$RUN_FILE" ]] || rm -f "$RUN_FILE"
+    if { : > "$RUN_FILE.tmp"; } 2>/dev/null; then
+        rc=0
+        grep -v "^$1 " "$RUN_FILE" >> "$RUN_FILE.tmp" 2>/dev/null || rc=$?
+    fi
+    # 0: the other stacks' lines are all written; 1: there are none. Anything else
+    # (e.g. a full disk) leaves the record as it was.
+    case "$rc" in
+        0) mv -f "$RUN_FILE.tmp" "$RUN_FILE" 2>/dev/null && return 0 ;;
+        1) rm -f "$RUN_FILE" "$RUN_FILE.tmp" 2>/dev/null && return 0 ;;
+    esac
+    rm -f "$RUN_FILE.tmp" 2>/dev/null || true
+    warn "could not update $RUN_FILE; it still lists $1, so a retry would start those services again"
 }
 
 if [[ -n "$COMPOSE_CHANGED" ]]; then
@@ -517,11 +555,16 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
                 || existing+=$'\n'"$svc"
         done
         # Written before anything is touched.
+        up_now=()
         for svc in $existing; do
             if ! is_gpu_service "$svc" && grep -qx -- "$(container_of "$compose_file" "$svc")" <<< "$running"; then
-                remember "$compose_file" "$svc"
+                up_now+=("$svc")
             fi
         done
+        if ! remember "$compose_file" "${up_now[@]}"; then
+            fail "$compose_file: not touched: cannot keep the record of what is running in $RUN_FILE (full disk, or permissions?). Without it a failed apply could leave services down."
+            continue
+        fi
         for svc in $existing; do
             if is_gpu_service "$svc"; then skipped_gpu+=("$svc")
             elif ! boot_starts "$compose_file" "$svc" && ! in_use "$compose_file" "$svc"; then stopped+=("$svc")
@@ -673,9 +716,10 @@ if [[ ${#FAILURES[@]} -gt 0 ]]; then
     [[ ! -s "$RUN_FILE" ]] || log "The retry also starts what was running before this run (listed in $RUN_FILE; delete a line to leave that service stopped)."
     exit 1
 fi
-# Everything up to AFTER is applied: the next run starts from here.
+# Everything up to AFTER is applied: the next run starts from here. The record
+# goes first: cut short in between, the run is just repeated.
+rm -f "$RUN_FILE" 2>/dev/null || warn "could not remove $RUN_FILE; the next run would start what it lists"
 echo "$AFTER" > "$STATE_FILE" || warn "could not write $STATE_FILE; the next run will not know this one succeeded"
-rm -f "$RUN_FILE"
 echo -e "${GREEN}╔══════════════════════════════════════╗${NC}"
 echo -e "${GREEN}║           Update complete            ║${NC}"
 echo -e "${GREEN}╚══════════════════════════════════════╝${NC}"
