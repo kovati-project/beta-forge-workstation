@@ -58,7 +58,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-printf '%s\n' "${CHAIN[@]}" | grep -qxF "$TARGET" \
+grep -qxF "$TARGET" < <(printf '%s\n' "${CHAIN[@]}") \
     || { err "--to $TARGET is not in the chain: ${CHAIN[*]}"; exit 2; }
 
 psql_q() {   # psql_q <sql>: one value per line, no headers
