@@ -5,7 +5,7 @@ to 20 of the [catch-up runbook](adapress-catchup-2026-12.md) ("catch-up" below) 
 same go. It replaces the order of those steps and of the Unreleased upgrade notes in
 `CHANGELOG.md`; both still hold the details.
 
-Written against `main` at `595652e` and the read-only host check of 2026-12-25 16:30 UTC
+Written against `main` at `ac67cdd` and the read-only host check of 2026-12-25 16:30 UTC
 ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75)). **None of it
 has been run on the host.** Run it by hand as `kasemo`, from the checkout, without `sudo`
 unless shown. Read this page on GitHub: the checkout does not have it until step 2.
@@ -94,7 +94,7 @@ grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect no
 ```bash
 git fetch origin
 git log --oneline -5 origin/main
-git diff 595652e origin/main -- CHANGELOG.md docker configs scripts \
+git diff ac67cdd origin/main -- CHANGELOG.md docker configs scripts \
   loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml
 ```
 
@@ -189,6 +189,8 @@ The check exits 1 here, because it also lists the vLLM containers as `RECREATE`:
 leaves those alone, step 8 does them. Expect the other `RECREATE` lines to be services from
 [What restarts](#what-restarts). **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, or a
 database (`postgres`, `authentik-postgres`, `dify-db`, `qdrant`) as `RECREATE`.
+For `UNFINISHED WRITE`, follow
+[A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 
 ### 4. Update `[DATA]`
 
@@ -218,10 +220,17 @@ docker port n8n; docker port langfuse                       # 127.0.0.1 only
 docker logs loadout-manager 2>&1 | grep 'LLM endpoint'      # on :8801/v1
 docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati-chat | head -1
 docker logs alertmanager-init-permissions
+curl -s localhost:8800/status | grep -oE '"env_write_pending":[^,}]*'    # null
 ```
 
 Dify can stay `starting` for up to five minutes. Langfuse should now be healthy. **STOP** if
 the Loadout Manager does not answer or a container keeps restarting.
+
+**STOP** also if `env_write_pending` is not `null` (#577): a write of `docker/.env` did not
+finish. The new Loadout Manager then applies and starts nothing (`409 env_write_pending`, and a
+banner on every page), and the host scripts refuse too. Follow
+[the fix](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish). If you repair the
+file by hand, edit it in place or recreate the Loadout Manager afterwards (#582).
 
 ### 5. Systemd units
 
@@ -279,6 +288,9 @@ sleep 30
 until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 15; done
 curl -s http://localhost:8800/status | grep -oE '"(active_profile|last_error)":(null|"[^"]*")'
 ```
+
+If the first command answers `env_write_pending`, nothing was restarted, although the two lines
+after it can still look right. Fix it (step 4) and run the block again (#577).
 
 Go on only if the profile is the same and `last_error` is null; otherwise see below. This
 only means the containers were started. Now wait for the models, 30 minutes at most:
@@ -341,9 +353,20 @@ lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect 
   an `@`").
 - `http://localhost:9091/rules` on the host lists `GPURowRemapFailure`; the Monitor page
   shows the alert receivers you expect (note #401).
+- `http://localhost:9091/rules` also lists `BackupLastRunFailed`, `BackupOverdue` and
+  `BackupNoData`, and `http://localhost:9091/alerts` shows none of them pending or firing (#583).
+- `[DATA]` If `AUTHENTIK_TOKEN` is set, check Admin > Users against the real Authentik (#573,
+  [#60](https://github.com/kovati-project/beta-forge-workstation/issues/60)): create a
+  throwaway user and see it under Directory > Users in Authentik. Create it again with the same
+  username: that is refused, with the reason. Then edit its email and name, deactivate it,
+  delete it and see that no test account is left in Authentik.
 - Whisper memory: note #403, only if whisper runs.
-- Optional: `ALERT_WEBHOOK_URL` so that alerts reach you (note #132), and
-  [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
+- Optional: `ALERT_WEBHOOK_URL` so that alerts reach you (note #132). Edit `docker/.env` in
+  place, so that the running Loadout Manager keeps seeing the file (#582), **and** then always
+  recreate it, or the new value is not used and no alert is sent:
+  `docker compose -f docker/compose.loadout.yml up -d loadout-manager`. Then press **Send test**
+  on the Monitor page.
+- Optional: [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
 
 ### 11. Firewall (catch-up 18)
 
@@ -377,7 +400,26 @@ sudo bash scripts/backup.sh; echo "exit=$?"
 systemctl list-timers 'ai-workstation-*' --no-pager
 ```
 
-Expect no failures, no `RECREATE` line, and `exit=0` twice. Then:
+Expect no failures, no `RECREATE` line, and `exit=0` twice.
+
+The health check now ends with a `Backups:` section, and it (also from its 6-hourly unit) fails
+on a failed or overdue backup or a stopped timer (#583). Expect `Last backup succeeded` and
+`ai-workstation-backup.timer is active`. Then check what the alerts see:
+
+```bash
+curl -s http://localhost:8800/metrics | grep '^loadout_backup'
+```
+
+Expect four series, with `loadout_backup_data_available 1` and
+`loadout_backup_last_run_success 1`, and no backup warning at the top of Settings > Backups.
+Otherwise see
+[Backup alerts](../troubleshooting-runbook.md#backup-alerts-failed-overdue-or-no-data).
+
+A run you start by hand counts as a success too, so this does not prove the nightly one. After
+the next 03:30 UTC, read `journalctl -u ai-workstation-backup -n 50 --no-pager` and run the
+health check again.
+
+Then:
 
 - Remove the temporary sudo rule: `sudo rm /etc/sudoers.d/90-claude-temp`.
 - The rotation of the three Postgres role passwords is still unproven

@@ -164,7 +164,8 @@ if [[ "$DRY_RUN" == false ]]; then
         --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null | tr -s ' ' || true)
     if [[ -n "${LEGACY// /}" ]]; then
         warn "Containers on docker_default detected — migrating to ai-workstation..."
-        bash "$REPO_ROOT/scripts/migrate-network.sh"
+        bash "$REPO_ROOT/scripts/migrate-network.sh" \
+            || warn "Not every container was migrated (see above); run scripts/migrate-network.sh again later."
     fi
 fi
 
