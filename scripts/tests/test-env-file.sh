@@ -83,6 +83,11 @@ table=(
     'an unquoted second value takes the rest of the line|A="1" B=2 C="x\nKEY=abc\n|abc'
     'an unterminated quote hides nothing|A="x\nKEY=abc\n|abc'
     'a commented quote opens nothing|# A="x\nKEY=abc\n# "\n|abc'
+    'inside the block of a non-ASCII name|\xc3\xa9="\nKEY=in\n"\n|'
+    'inside the block of a name with a tab or other whitespace in it|A\tB="\nKEY=in\n"\nA\vB="\nKEY=in\n"\nA\fB="\nKEY=in\n"\n|'
+    'inside the block of an exported such name|export\t\xc3\xa9\tB="\nKEY=in\n"\n|'
+    'inside a block that opens after a non-breaking space|A=\xc2\xa0"\nKEY=in\n"\nB=\xc2\x85"\nKEY=in\n"\n|'
+    'after the block of a non-ASCII name|\xc3\xa9="\nKEY=in\n"\nKEY=out\n|out'
 )
 for row in "${table[@]}"; do
     name=${row%%|*}; rest=${row#*|}; content=${rest%|*}; want=${rest##*|}
@@ -90,6 +95,31 @@ for row in "${table[@]}"; do
     printf "$content" > "$TMP/env"
     is "$name" "$want" "$(env_file_value "$TMP/env" KEY)"
 done
+printf 'KEY=abc\x1c\n' > "$TMP/env"
+is "a trailing control character is kept" $'abc\x1c' "$(env_file_value "$TMP/env" KEY)"
+# whitespace compose skips that [[:space:]] does not have (NEL, NBSP, U+2003, U+3000)
+nbsp=$'\xc2\xa0' nel=$'\xc2\x85' em=$'\xe2\x80\x83' wide=$'\xe3\x80\x80'
+for line in "KEY$nbsp=v" "${nbsp}KEY=v" "KEY$nel=v" "$nel${em}export ${nbsp}KEY=$nbsp'v'" \
+            "$wide KEY = v$em$wide" "KEY=${nbsp}v$nbsp # c"; do
+    printf '%s\n' "$line" > "$TMP/env"
+    is "unicode space: $(printf %q "$line")" "v" "$(env_file_value "$TMP/env" KEY)"
+    is "...and for env_file_compose" "1:v" \
+        "$(env_file_compose "$TMP/env" KEY && echo "$ENV_FILE_LINE:$ENV_FILE_VALUE")"
+    is "...and it is a KEY= line that can be edited" "0:" \
+        "$(env_file_can_edit "$TMP/env" KEY; echo "$?:$ENV_FILE_UNREAD")"
+done
+printf 'KEY=%sv\n' "$em" > "$TMP/env"
+is "a U+2003 after = is part of the value, as in compose" "${em}v" "$(env_file_value "$TMP/env" KEY)"
+printf '\xc3\xa0=1\nKEY\xc3\xa0=no\nKEY=v\xc3\xa0\n' > "$TMP/env"
+is "a letter ending in the byte of a NBSP is no space" $'v\xc3\xa0' "$(env_file_value "$TMP/env" KEY)"
+is "...in a name neither" $'\xc3\xa0 KEY\xc3\xa0 KEY' "$(env_file_names "$TMP/env" | tr '\n' ' ' | sed 's/ $//')"
+run=""
+for _ in {1..40}; do run+=" $nbsp$wide$nel"; done   # longer than the window the trim looks at
+printf 'KEY=v%s\n' "$run" > "$TMP/env"
+is "a long run of mixed whitespace at the end is trimmed" "v" "$(env_file_value "$TMP/env" KEY)"
+printf 'KEY=a%20000s\n' "" > "$TMP/env"
+is "20000 spaces at the end are trimmed in under 5 s" "a" \
+    "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \
@@ -475,6 +505,9 @@ is "inside another value: not set"  "1 []"  "$(compose_line 'A="\nKEY=a\n"\n')"
 is "part of an unquoted value"      "1 []"  "$(compose_line 'A=x KEY=a\n')"
 is "unclosed quote: compose fails"  "1 []"  "$(compose_line 'KEY=a\nA="x\n')"
 is "missing key"                    "1 []"  "$(compose_line 'A=a\n')"
+is "after a non-ASCII name"         "0 [2]" "$(compose_line 'A=x\n\xc3\xa9=\x27\x27KEY=b\n')"
+is "after a name with a tab in it"  "0 [1]" "$(compose_line 'A\tB=\x27\x27KEY=b\n')"
+is "inside a non-ASCII name's value" "1 []" "$(compose_line '\xc3\xa9="\nKEY=b"\n')"
 printf 'A="x" KEY="a b" # c\n' > "$TMP/env"
 env_file_compose "$TMP/env" KEY
 is "the value is parsed like the reader's" "a b" "$ENV_FILE_VALUE"
