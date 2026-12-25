@@ -1,0 +1,45 @@
+# Template, not an installable unit (#279). scripts/setup-systemd-service.sh renders
+# it into /etc/systemd/system/ai-workstation.service, filling in
+#   @PROJECT_DIR@  the repository the script runs from (e.g. /home/<user>/ai-workstation)
+#   @USER@         the user that runs the stacks (the one who ran sudo)
+# Install, or re-install after a change here:
+#   sudo bash scripts/setup-systemd-service.sh && sudo systemctl enable ai-workstation
+
+[Unit]
+Description=AI Workstation Services
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+# Every stack bind-mounts /data: do not start before it is mounted.
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@USER@
+WorkingDirectory=@PROJECT_DIR@
+ExecStart=@PROJECT_DIR@/scripts/start-all.sh
+# One ExecStop per stack: every compose file is its own project, and a single `down`
+# over all of them stops only ai-storage. --profile '*' also stops the profiled GPU
+# services (vLLM, Kohya, ComfyUI). `-` keeps one failure from skipping the rest.
+# Whisper (STT) is a loadout member in compose.inference.yml (profile `whisper`, #250):
+# the inference line below stops it. compose.voice.yml now holds only Piper.
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.webui.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.agentic.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.codegen.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.voice.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.training.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.studio.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.inference.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.loadout.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.caddy.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.auth.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.monitoring.yml --profile '*' down
+ExecStop=-docker compose -f @PROJECT_DIR@/docker/compose.storage.yml --profile '*' down
+TimeoutStartSec=600
+TimeoutStopSec=300
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -107,6 +107,7 @@ docker exec alertmanager alertmanager --version; docker exec postgres postgres -
 stat -c '%u:%g %n' /data/n8n /data/n8n-files
 systemctl is-enabled ai-workstation; systemctl is-active ai-workstation
 curl -s http://localhost:8800/schedule
+curl -s localhost:6333/ | grep -o '"version":"[^"]*"'; echo
 ```
 
 Expect:
@@ -121,7 +122,25 @@ Expect:
 - no network other than `ai-loadout` overlaps `172.29.250.0/24`;
 - `ai-workstation` disabled and `inactive`. **If it is active, do not stop it:**
   its stop action runs `down` on every stack. Sort that out first;
-- no scheduled loadout switch during the window (`/schedule`).
+- no scheduled loadout switch during the window (`/schedule`);
+- Qdrant `"version":"1.18.x"`. The old compose file uses `qdrant/qdrant:latest`, so
+  it could be anything. **STOP if it is not 1.18**: step 12 assumes it, and another
+  version needs a different path (older needs more hops, newer than 1.20 would be a
+  downgrade);
+- from the `.env` grep: no `QDRANT_TAG`; no `KOVATI_OS_MODE` line, or
+  `workstation`; no `LOADOUT_REQUIRE_AUTH` line, or `false`.
+
+**STOP if `KOVATI_OS_MODE=appliance` or `LOADOUT_REQUIRE_AUTH=true`.** The new
+Loadout Manager would require API keys from its first start (#284), before any key
+exists, and steps 9 and 16 would be refused. Switch it off for the window by
+appending a line (the last line wins; the old code ignores it), and put it back in
+step 17, after the admin key exists:
+
+```bash
+# only for the setting that is on
+printf '\nKOVATI_OS_MODE=workstation\n' >> docker/.env
+printf '\nLOADOUT_REQUIRE_AUTH=false\n' >> docker/.env
+```
 
 Versions: `main` pins Grafana `13.3.2`, Prometheus `v3.16.0`, Alertmanager
 `v0.35.1`, Postgres `16.16`. If the host runs something **newer**, set
@@ -148,18 +167,27 @@ for i in caddy:2.11.9-alpine postgres:16.16-alpine postgres:15.20-alpine redis:7
 
 ## 1. Open the window
 
+Run steps 1 and 2 **once** per attempt, and never again after step 3: a second run
+would overwrite the backup with upgraded state. For a new attempt after an abort,
+use a new `BK` directory.
+
 ```bash
 sudo systemctl stop ai-workstation-backup.timer
 sudo install -d -m 700 -o "$USER" -g "$(id -gn)" "$BK"
 git rev-parse HEAD > "$BK/git-head"
 docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}' > "$BK/containers.txt"
 docker inspect $(docker ps -aq) > "$BK/inspect.json"; chmod 600 "$BK/inspect.json"
+curl -s localhost:6333/ | grep -o '"version":"[^"]*"' | cut -d'"' -f4 > "$BK/qdrant-version"
+cat "$BK/qdrant-version"
+curl -s localhost:6333/collections > "$BK/qdrant-collections.json"
+docker pull "qdrant/qdrant:v$(cat "$BK/qdrant-version")-unprivileged"   # the rollback image
 systemctl is-active ai-workstation-backup.timer
 ```
 
 `[SECRETS]` `inspect.json` holds every container's environment.
 
-Expect: `inactive`, and three files in `$BK`.
+Expect: a `1.18.x` version, a successful pull, `inactive`, and the files in `$BK`.
+**STOP** otherwise.
 Stop: `sudo systemctl start ai-workstation-backup.timer` undoes it.
 
 ## 2. Full backup `[SECRETS]` `[DATA]`
@@ -178,18 +206,43 @@ docker exec loadout-manager sh -c '
   if [ -f /data/.kovati-setup-complete ]; then cp -n /data/.kovati-setup-complete /data/loadout-manager/; fi'
 ```
 
-**2b. Run the current backup script**, with everything still up:
+**2b. Run the current backup script**, with everything still up, and copy what a
+database rollback needs into `$BK` (the script deletes its own runs after 30 days):
 
 ```bash
 sudo bash scripts/backup.sh 2>&1 | tee "$BK/backup-old.log"
-sudo ls -t /data/backups | head -3
+awk '/^Location:/ {print $2}' "$BK/backup-old.log" > "$BK/run2b-dir"
+RUN2B=$(cat "$BK/run2b-dir"); echo "run directory: $RUN2B"
+install -d -m 700 "$BK/run2b"
+for f in MANIFEST.txt postgres-dump.sql.gz authentik-db-dump.sql.gz authentik.tar.gz; do
+  sudo install -m 600 -o "$USER" "$RUN2B/$f" "$BK/run2b/$f" || echo "STOP: $f is not in the backup"
+done
 ```
 
-Expect: exit 1 with **only** `label-studio` failed
-([#381](https://github.com/kovati-project/beta-forge-workstation/issues/381)).
-The other archives are complete, and 2c copies the Label Studio volumes.
-**Stop if anything else failed.** This old script does not archive MinIO, Caddy,
-Dify, the Loadout Manager state, OpenHands or `docker/.env`, which is what 2c adds.
+The script exits 1 because `label-studio` fails
+([#381](https://github.com/kovati-project/beta-forge-workstation/issues/381)). A
+stopped database or a missing volume is **not** a failure to this old script, only a
+"skipped" line, so check both:
+
+```bash
+for f in postgres-dump authentik-db-dump; do
+  gunzip -c "$BK/run2b/$f.sql.gz" | tail -n 10 | grep -c 'database cluster dump complete' >/dev/null \
+    && echo "ok $f" || echo "STOP: $f is missing or incomplete"
+done
+[ -s "$BK/run2b/authentik.tar.gz" ] && gzip -t "$BK/run2b/authentik.tar.gz" \
+  && echo "ok authentik" || echo "STOP: authentik.tar.gz"
+sed -n '/^## Skipped/,/^$/p; /^## FAILED/,/^$/p' "$BK/run2b/MANIFEST.txt"
+```
+
+Expect: three `ok` lines; `FAILED` lists only `label-studio` (or nothing); and there is no
+`Skipped` list, or it names only `label-studio`, `lora-adapters`,
+`training-configs` or `recent-checkpoints` (no such data to copy).
+**STOP** if any `STOP:` line appears, or `n8n`, `authentik`, `postgres`,
+`postgres-dump`, `authentik-db-dump`, `qdrant`, `open-webui`, `grafana` or
+`prometheus` is skipped or failed.
+
+This old script does not archive MinIO, Caddy, Dify, the Loadout Manager state,
+OpenHands or `docker/.env`, which is what 2c adds.
 
 **2c. Stop the writers and archive by hand.**
 
@@ -202,6 +255,18 @@ Dify, the Loadout Manager state, OpenHands or `docker/.env`, which is what 2c ad
 cat "$BK/openhands.local-override.yml"
 
 docker exec dify-db pg_dumpall -U dify > "$BK/dify-db.sql"
+
+# tables per database, to verify a database restore
+counts() {  # counts <container> <user>
+  local db
+  for db in $(docker exec "$1" psql -U "$2" -d postgres -Atc 'select datname from pg_database where not datistemplate order by 1'); do
+    echo "$db $(docker exec "$1" psql -U "$2" -d "$db" -Atc "select count(*) from information_schema.tables where table_schema='public'")"
+  done
+}
+counts postgres admin > "$BK/postgres-counts.txt"
+counts authentik-postgres authentik > "$BK/authentik-counts.txt"
+cat "$BK/postgres-counts.txt" "$BK/authentik-counts.txt"
+
 docker stop n8n open-webui grafana openhands dify-api qdrant minio dify-db
 
 # arch <volume-or-host-path> <name> [tar options]; refuses a source that does not exist
@@ -211,7 +276,8 @@ arch() {
     /*) sudo test -d "$src" || { echo "MISSING $src"; return 1; } ;;
     *)  docker volume inspect "$src" >/dev/null || return 1 ;;
   esac
-  docker run --rm -v "$src":/s:ro -v "$BK":/b alpine tar czf "/b/$name.tar.gz" "$@" -C /s .
+  docker run --rm -v "$src":/s:ro -v "$BK":/b alpine tar czf "/b/$name.tar.gz" "$@" -C /s . \
+    && echo "$name $src" >> "$BK/targets.txt"   # where a restore puts it back
 }
 # vol <container> <mount point> -> the volume mounted there
 vol() { docker inspect "$1" --format "{{range .Mounts}}{{if eq .Destination \"$2\"}}{{.Name}}{{end}}{{end}}"; }
@@ -230,6 +296,9 @@ arch "$(vol qdrant /qdrant/storage)" qdrant
 arch "$(vol open-webui /app/backend/data)" open-webui
 arch "$(vol grafana /var/lib/grafana)" grafana
 arch docker_invokeai-db invokeai-db
+if docker volume inspect ai-studio_invokeai-db >/dev/null 2>&1; then
+  arch ai-studio_invokeai-db invokeai-db-target   # already exists: step 19 must not copy over it
+fi
 for v in $(docker volume ls -q | grep label-studio-data); do arch "$v" "$v"; done
 
 docker start dify-db qdrant minio n8n open-webui grafana openhands dify-api
@@ -248,7 +317,8 @@ tar czf "$BK/ui-static.tar.gz" -C loadout-manager static
 ```bash
 ls -lh "$BK"
 for f in "$BK"/*.tar.gz; do gzip -t "$f" || echo "BAD $f"; done
-tail -n 3 "$BK/dify-db.sql"
+tail -n 10 "$BK/dify-db.sql"
+cat "$BK/targets.txt"
 ```
 
 Expect: no `MISSING`, `no such volume` or `BAD`, no near-empty archive for n8n, qdrant or
@@ -257,15 +327,64 @@ open-webui, and the dump ends with `database cluster dump complete`.
 `docker image prune` or `docker volume prune` until you are satisfied with the
 upgrade.
 
+## If you stop between steps 3 and 9
+
+"**Stop**" in steps 3 to 9 means: do not go on. Either fix the cause and continue
+now, or run this block to return to the old checkout. Do not leave the host in
+between. Lines for steps you have not reached do no harm.
+
+```bash
+docker rm -f dcgm-exporter-test 2>/dev/null                        # step 7
+git checkout feat/huihui-fp8-loadout                               # step 3
+cp "$BK/docker.env" docker/.env                                    # step 4
+sudo cp "$BK/searxng-settings.yml" configs/searxng/settings.yml    # step 4
+docker tag loadout-manager:pre-catchup loadout-manager:latest      # step 8
+docker tag kovati/minio:pre-catchup kovati/minio:RELEASE.2025-10-15T17-29-55Z
+tar xzf "$BK/ui-static.tar.gz" -C loadout-manager
+docker compose -f docker/compose.loadout.yml up -d --no-build --force-recreate loadout-manager
+# the old code reads these from inside the container
+docker exec loadout-manager sh -c 'd=/data/loadout-manager
+  [ -f $d/wireguard/private.key ] && install -D -m 600 $d/wireguard/private.key /data/wireguard/private.key
+  [ -f $d/.kovati-setup-complete ] && cp -n $d/.kovati-setup-complete /data/
+  true'
+sudo systemctl start ai-workstation-backup.timer
+```
+
+After step 5, also bring back what you removed and `$BK/containers.txt` shows as
+`Up` (skip the lines for the others):
+
+```bash
+sudo docker compose -f /home/claude/overseer-deploy/docker/compose.codegen.yml \
+  -f /home/claude/overseer-deploy/docker/compose.codegen.local.yml up -d openhands
+docker compose -f docker/compose.agentic.yml up -d --no-deps dify-redis dify-api
+docker compose -f docker/compose.voice.yml up -d --no-deps whisper
+```
+
+**If step 9 had already started**, run this **before** the block above, because the
+old files cannot reuse the new network:
+
+```bash
+docker rm -f caddy loadout-manager
+docker network rm ai-loadout
+sudo test -f "$BK/Caddyfile.live" && sudo cp "$BK/Caddyfile.live" /data/caddy/Caddyfile
+sudo chown -R root:root /data/caddy/certs /var/log/caddy
+docker volume inspect ai-caddy_caddy-config >/dev/null \
+  && docker run --rm -v ai-caddy_caddy-config:/t alpine chown -R 0:0 /t
+```
+
+and after the block, `docker compose -f docker/compose.caddy.yml up -d --no-build caddy`.
+
 ## 3. Move the code
 
 The Loadout Manager and several containers bind-mount files from this checkout, so
-the old processes see the new files at once. **From here, do not stop before step 9
-is done, and do not use the Loadout UI.** If the host reboots or `loadout-manager`
-restarts in between, continue from step 8.
+the old processes see the new files at once. **From here until step 9 is done, either
+finish or [abort](#if-you-stop-between-steps-3-and-9), and do not use the Loadout
+UI.** If the host reboots or `loadout-manager` restarts in between, continue from
+step 8.
 
 ```bash
-git rev-parse HEAD > scripts/.last-applied-commit
+[ -s scripts/.last-applied-commit ] || git rev-parse 4b412eb > scripts/.last-applied-commit
+cat scripts/.last-applied-commit      # starts with 4b412eb
 git fetch origin
 git merge-base --is-ancestor main "$TARGET" && git branch -f main "$TARGET" && git checkout main
 git rev-parse --short HEAD; cat VERSION; git status --porcelain --untracked-files=no
@@ -297,9 +416,6 @@ for f in webhook-token langfuse-salt mcp-token dify-keys jupyter-token webui-adm
   bash "scripts/init-secrets.sh" "--ensure-$f" || echo "FAILED $f"
 done
 
-# The shared MCP token stops opening the MCP servers. Skip if a client still uses it.
-addenv MCP_ACCEPT_LEGACY_TOKEN 0
-
 test -f configs/postgres/init.sql || bash scripts/init-secrets.sh --render-postgres-init
 bash scripts/init-secrets.sh --render-searxng
 chmod 600 docker/.env
@@ -328,27 +444,35 @@ done
 Expect: no output. `--render-searxng` works although `settings.yml` belongs to
 uid 977, because it replaces the file and you own the directory.
 
-Rollback: `cp "$BK/docker.env" docker/.env`.
+Do **not** add `MCP_ACCEPT_LEGACY_TOKEN=0` here (it is in `.env.example`): that
+comes after the clients have their own tokens, in step 15b.
 
-## 5. Remove stale containers `[DATA]`
+Rollback: `cp "$BK/docker.env" docker/.env`. To give up:
+[abort](#if-you-stop-between-steps-3-and-9).
+
+## 5. Remove stale containers `[DATA]` `[IRREVERSIBLE]`
 
 `update.sh` starts every stopped container it finds and recreates the rest. Removing
 these first means they come up only when you ask. Named volumes and `/data` stay.
 
 ```bash
-for c in whisper langfuse mcp-filesystem mcp-fetch mcp-browser mcp-code-exec; do
-  docker rm "$c" 2>/dev/null && echo "removed $c"
+for c in whisper langfuse mcp-filesystem mcp-fetch mcp-browser mcp-code-exec \
+  openhands dify-api dify-worker dify-web dify-redis; do
+  if docker container inspect "$c" >/dev/null 2>&1; then docker rm -f "$c" && echo "removed $c"; fi
 done
-for c in openhands dify-api dify-worker dify-web dify-redis; do
-  docker rm -f "$c" 2>/dev/null && echo "removed $c"
-done
+docker ps -a --format '{{.Names}}' \
+  | grep -xE 'whisper|langfuse|mcp-(filesystem|fetch|browser|code-exec)|openhands|dify-(api|worker|web|redis)'
 docker ps -aq --filter name=openhands-runtime- | xargs -r docker rm -f
 ```
 
-The last line removes the OpenHands sandboxes: anything installed **inside** them is
-lost. `/data/openhands/workspace` and the conversation history stay.
+Expect: the `grep` prints nothing. A leftover `whisper` would show as `MISMATCH` in
+step 6. If whisper was running, speech-to-text is off until step 16.
 
-Rollback: recreate from the old checkout (see [Rollback](#rollback)).
+The last line removes the OpenHands sandboxes: anything installed **inside** them is
+lost for good. `/data/openhands/workspace` and the conversation history stay.
+
+Rollback for the other containers:
+[abort](#if-you-stop-between-steps-3-and-9).
 
 ## 6. Pre-flight check
 
@@ -366,7 +490,9 @@ Expect:
 - `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one;
 - missing keys only for optional settings.
 
-**Stop** on any `MISMATCH`, or an unexpected `NOT-IN-REPO`.
+**Stop** on any `MISMATCH`, or an unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
+by `docker rm -f <container>` if you know what it is; then run the check again.
+Otherwise [abort](#if-you-stop-between-steps-3-and-9).
 
 ## 7. Validate the DCGM counters
 
@@ -390,8 +516,11 @@ docker rm -f dcgm-exporter-test
 ```
 
 Expect: the container stays up, thermal violation lines exist, and the last count
-is 4. NVLink or ECC lines can be absent on this hardware (see the runbook). **If the
-container exits**, stop and fix `configs/dcgm/counters.csv` as that runbook says.
+is 4. NVLink or ECC lines can be absent on this hardware (see the runbook). **Stop if
+the container exits** or the counts are wrong: run `docker rm -f dcgm-exporter-test`,
+then [abort](#if-you-stop-between-steps-3-and-9). Fix
+`configs/dcgm/counters.csv` as that runbook says, in the repository, before a new
+attempt.
 
 ## 8. Build
 
@@ -406,10 +535,13 @@ docker compose -f docker/compose.agentic.yml --profile code-exec build mcp-files
 ```
 
 Expect: all succeed. **Do not recreate `loadout-manager` without this build**: the
-old image lacks dependencies the new code needs. On failure, fix or roll back
-(step 3).
+old image lacks dependencies the new code needs. On failure, fix it or
+[abort](#if-you-stop-between-steps-3-and-9).
 
-## 9. Network, Loadout Manager, Caddy
+## 9. Network, Loadout Manager, Caddy `[DATA]`
+
+Caddy's init container changes the owner of `/data/caddy/certs`, `/var/log/caddy`
+and the `ai-caddy_caddy-config` volume to uid 10080.
 
 Docker cannot change a network's subnet in place. The UI and every Caddy-served
 page are down for this step. vLLM and the direct ports keep working.
@@ -448,8 +580,8 @@ curl -sk -o /dev/null -w '%{http_code}\n' --resolve ai.local:443:127.0.0.1 https
 
 Expect: `Valid configuration`, caddy running as uid `10080`, `200`.
 
-Rollback: `sudo cp "$BK/Caddyfile.live" /data/caddy/Caddyfile`, then see
-[Rollback](#rollback) for the old containers.
+If any part of this step fails and you cannot fix it now, follow
+[abort](#if-you-stop-between-steps-3-and-9), including its step 9 part.
 
 ## 10. `update.sh` `[DATA]` `[IRREVERSIBLE]`
 
@@ -541,8 +673,20 @@ chose not to run Dify, `docker stop dify-db` afterwards (its volume stays).
 suffix. Do not put `QDRANT_TAG` in `docker/.env`.
 
 ```bash
-curl -s localhost:6333/; echo; curl -s localhost:6333/collections; echo
-QDRANT_TAG=v1.19.2-unprivileged docker compose -f docker/compose.storage.yml up -d qdrant
+old=$(cat "$BK/qdrant-version")
+now=$(curl -s localhost:6333/ | grep -o '"version":"[^"]*"' | cut -d'"' -f4)
+echo "recorded=$old running=$now"; curl -s localhost:6333/collections; echo
+```
+
+Expect: both `1.18.x` and equal, and the collections from
+`$BK/qdrant-collections.json`. **STOP otherwise**, and leave Qdrant as it is.
+
+```bash
+if [[ $now == 1.18.* ]]; then
+  QDRANT_TAG=v1.19.2-unprivileged docker compose -f docker/compose.storage.yml up -d qdrant
+else
+  echo "STOP: Qdrant is $now"
+fi
 sleep 30
 docker inspect qdrant --format '{{.Config.Image}} {{.State.Health.Status}}'
 curl -s localhost:6333/; echo; curl -s localhost:6333/collections; echo
@@ -559,9 +703,14 @@ curl -s localhost:6333/; echo; curl -s localhost:6333/collections; echo
 
 Expect: 1.20.2, same collections.
 
-Rollback: `docker stop qdrant`, restore `qdrant.tar.gz` into its volume
-([Rollback](#rollback)), then
-`QDRANT_TAG=v1.18.2-unprivileged docker compose -f docker/compose.storage.yml up -d qdrant`.
+Rollback, to the version you recorded:
+
+```bash
+docker stop qdrant
+restore qdrant            # the function in Rollback, step 2
+QDRANT_TAG="v$(cat "$BK/qdrant-version")-unprivileged" \
+  docker compose -f docker/compose.storage.yml up -d qdrant
+```
 
 ## 13. OpenHands
 
@@ -651,6 +800,35 @@ Rollback for any of them: `docker rm -f <container>`.
 - **Grafana:** sign in at `https://ai.local/grafana/`; confirm the password is not
   a default.
 
+### 15b. Retire the shared MCP token `[SECRETS]`
+
+Only if you run MCP, and not necessarily today. Until this is done the shared
+`MCP_AUTH_TOKEN` still opens all four servers. Setting it early cuts off every
+client that still uses that token
+([mcp-client-access.md](mcp-client-access.md), 0.3.0 upgrade notes, #215).
+
+1. In Open WebUI, paste the current `configs/open-webui/mcp-pipe.py` over the
+   installed pipe, and under **Admin Settings > External Tools** put each server's
+   own token in its connection. Give every other client its server's token.
+2. Use each client once, then look for clients that still send the shared token:
+
+   ```bash
+   for s in mcp-filesystem mcp-browser mcp-code-exec mcp-fetch; do
+     echo "== $s"; docker logs "$s" 2>&1 | grep "shared MCP_AUTH_TOKEN"
+   done
+   ```
+
+3. Only when no client shows up:
+
+   ```bash
+   printf '\nMCP_ACCEPT_LEGACY_TOKEN=0\n' >> docker/.env
+   docker compose -f docker/compose.agentic.yml up -d mcp-filesystem mcp-browser mcp-fetch
+   # only if you run code execution:
+   docker compose -f docker/compose.agentic.yml --profile code-exec up -d mcp-code-exec
+   ```
+
+Rollback: set the line to `1` and recreate the same servers.
+
 ## 16. vLLM and whisper
 
 At the time you chose (D5). The manager stops the stack, starts it again from the
@@ -693,7 +871,9 @@ unset K
 
 Expect: `401` then `200`. It is read per request, so no restart is needed. If step
 0 or this file already had a `LOADOUT_REQUIRE_AUTH` line, check the **last** one
-says `true`. In the browser, use `https://ai.local/loadout/`, not `:8800`.
+says `true`. If you switched off `KOVATI_OS_MODE=appliance` in step 0, set it back
+now (`printf '\nKOVATI_OS_MODE=appliance\n' >> docker/.env`) and run the two `curl` checks
+again. In the browser, use `https://ai.local/loadout/`, not `:8800`.
 
 Rollback: set the line to `false`.
 
@@ -744,13 +924,21 @@ Optional:
   `sudo systemctl enable --now ai-workstation-healthcheck.timer`.
 - GPU persistence: `bash scripts/enable-gpu-persistence.sh` (dry run), then
   `sudo bash scripts/enable-gpu-persistence.sh --apply`, reboot later.
-- `[DATA]` InvokeAI boards from the old volume, **before** InvokeAI first starts:
+- `[DATA]` InvokeAI boards from the old volume, **before** InvokeAI first starts.
+  It refuses if the new volume already exists, because that may hold a live
+  database:
 
   ```bash
-  docker volume create --label com.docker.compose.project=ai-studio \
-    --label com.docker.compose.volume=invokeai-db ai-studio_invokeai-db
-  docker run --rm -v docker_invokeai-db:/from:ro -v ai-studio_invokeai-db:/to alpine cp -a /from/. /to/
+  if docker volume inspect ai-studio_invokeai-db >/dev/null 2>&1; then
+    echo "STOP: ai-studio_invokeai-db already exists; nothing copied"
+  elif docker volume inspect docker_invokeai-db >/dev/null; then
+    docker volume create --label com.docker.compose.project=ai-studio \
+      --label com.docker.compose.volume=invokeai-db ai-studio_invokeai-db
+    docker run --rm -v docker_invokeai-db:/from:ro -v ai-studio_invokeai-db:/to alpine cp -a /from/. /to/
+  fi
   ```
+
+  On `STOP`, compare the two databases before doing anything by hand.
 
 - Before activating a **pair** profile, point its model slots at the FP8 copies
   (see the 0.3.0 upgrade notes, #185).
@@ -794,27 +982,75 @@ delete it: it holds secrets.
 
 ## Rollback
 
-Restore only what broke. A full return to the old state:
+Restore only what broke. Before step 9, use
+[the abort block](#if-you-stop-between-steps-3-and-9) instead. A full return to the
+old state:
 
 1. `git checkout feat/huihui-fp8-loadout`, then `cp "$BK/docker.env" docker/.env`,
    `sudo cp "$BK/searxng-settings.yml" configs/searxng/settings.yml` and, if step 9
    ran, `sudo cp "$BK/Caddyfile.live" /data/caddy/Caddyfile`.
-2. `[DATA]` `[IRREVERSIBLE]` Restore migrated data. Stop the container first. This
-   **erases** the target:
+2. `[DATA]` `[IRREVERSIBLE]` Restore migrated data. **Stop the container first.**
+   This **erases** the target and unpacks the step 2c archive into it:
 
    ```bash
-   # <target> is the volume name or host path, <name> the archive from step 2c
-   docker run --rm -v <target>:/t -v "$BK":/b:ro alpine \
-     sh -c 'tar tzf /b/<name>.tar.gz >/dev/null && find /t -mindepth 1 -delete && tar xzf /b/<name>.tar.gz -C /t'
+   restore() {  # restore <archive name>; the target comes from $BK/targets.txt
+     local name=$1 target
+     [ "$name" != minio ] || { echo "STOP: minio is restored without erasing, see below"; return 1; }
+     target=$(awk -v n="$name" '$1==n {t=$2} END {print t}' "$BK/targets.txt")
+     [ -n "$target" ] || { echo "STOP: no target recorded for $name"; return 1; }
+     case $target in
+       /*) sudo test -d "$target" || { echo "STOP: $target does not exist"; return 1; } ;;
+       *)  docker volume inspect "$target" >/dev/null || return 1 ;;   # never let a typo create a volume
+     esac
+     echo "restoring $name.tar.gz into $target"
+     docker run --rm -v "$target":/t -v "$BK":/b:ro alpine \
+       sh -c "tar tzf /b/$name.tar.gz >/dev/null && find /t -mindepth 1 -delete && tar xzf /b/$name.tar.gz -C /t"
+   }
    ```
 
-   For Prometheus and Postgres use the archives from 2b and the steps that
-   `backup.sh` prints. Do not extract the MinIO archive with the erase step: it
-   leaves out `backups` and `models`.
-3. The old Caddy and MinIO ran as root without permission to override file
+   | `restore` name | Target (expected; `targets.txt` is what was archived) | Stop first |
+   |---|---|---|
+   | `n8n` | `/data/n8n` | `n8n` |
+   | `n8n-files` | `/data/n8n-files` | `n8n` |
+   | `caddy` | `/data/caddy` | `caddy` |
+   | `openhands-state` | `/data/openhands/state` | `openhands` |
+   | `loadout-manager` | `/data/loadout-manager` | `loadout-manager` |
+   | `dify-db` | volume `ai-agentic_dify-db-data` | `dify-api`, `dify-worker`, `dify-db` |
+   | `qdrant` | volume `ai-storage_qdrant-data` | `qdrant` |
+   | `open-webui` | volume `ai-webui_open-webui-data` | `open-webui` |
+   | `grafana` | volume `ai-monitoring_grafana-data` | `grafana` |
+   | `invokeai-db` | volume `docker_invokeai-db` | `invokeai` |
+   | `invokeai-db-target` | volume `ai-studio_invokeai-db`, only if it existed | `invokeai` |
+   | `<label-studio volume>` | the volume of the same name | `label-studio` |
+
+   MinIO's archive leaves out `backups` and `models`, so unpack it **over** the
+   directory: `docker stop minio; docker run --rm -v /data/minio:/t -v "$BK":/b:ro alpine tar xzf /b/minio.tar.gz -C /t`.
+
+   Prometheus is only in the step 2b run (`prometheus.tar.gz` in the directory named
+   in `$BK/run2b-dir`, deleted by the backup retention after 30 days):
+
+   ```bash
+   RUN2B=$(cat "$BK/run2b-dir")
+   sudo test -s "$RUN2B/prometheus.tar.gz" && docker volume inspect ai-monitoring_prometheus-data >/dev/null \
+     && docker stop prometheus && docker run --rm -v ai-monitoring_prometheus-data:/t -v "$RUN2B":/b:ro alpine \
+       sh -c 'tar tzf /b/prometheus.tar.gz >/dev/null && find /t -mindepth 1 -delete && tar xzf /b/prometheus.tar.gz -C /t'
+   ```
+
+   The two Postgres servers are restored from dumps: see
+   [Restore a database](#restore-a-database).
+3. The old Caddy, MinIO and Qdrant ran as root without permission to override file
    ownership, so give the files back:
-   `sudo chown -R root:root /data/minio /data/caddy/certs /var/log/caddy` (and the
-   `caddy-config` volume).
+
+   ```bash
+   sudo chown -R root:root /data/minio /data/caddy/certs /var/log/caddy
+   docker volume inspect ai-caddy_caddy-config >/dev/null \
+     && docker run --rm -v ai-caddy_caddy-config:/t alpine chown -R 0:0 /t
+   docker volume inspect ai-storage_qdrant-data >/dev/null \
+     && docker run --rm -v ai-storage_qdrant-data:/t alpine chown -R 0:0 /t
+   ```
+
+   If step 12 upgraded Qdrant, run `restore qdrant` as well: the old version cannot
+   be expected to read 1.20 data.
 4. Old images:
    `docker tag loadout-manager:pre-catchup loadout-manager:latest` and
    `docker tag kovati/minio:pre-catchup kovati/minio:RELEASE.2025-10-15T17-29-55Z`,
@@ -824,9 +1060,74 @@ Restore only what broke. A full return to the old state:
 5. `docker stop caddy loadout-manager && docker rm caddy loadout-manager && docker network rm ai-loadout`,
    then per stack `docker compose -f docker/compose.<stack>.yml up -d --no-build <services>`,
    naming the services in `$BK/containers.txt`. Do not restart vLLM unless it is
-   the broken part. OpenHands came from the other checkout: bring it back with
-   `sudo docker compose -f /home/claude/overseer-deploy/docker/compose.codegen.yml -f /home/claude/overseer-deploy/docker/compose.codegen.local.yml up -d openhands`.
+   the broken part. Then run the `docker exec loadout-manager` command from
+   [the abort block](#if-you-stop-between-steps-3-and-9). OpenHands came from the
+   other checkout: bring it back with the command there.
 6. `sudo systemctl start ai-workstation-backup.timer`.
+
+### Restore a database
+
+`[DATA]` `[IRREVERSIBLE]` These bring back the data as of step 2b; later writes are
+lost. Each block stops at the first failure, before anything is removed if the dump
+is bad. Redefine `counts` from step 2c first. If the server never becomes ready,
+press Ctrl-C and read `docker logs <container>`.
+
+**Shared Postgres** (Langfuse and the other app databases). The old volume is
+archived first. A fresh volume runs `init.sql`, which the database user must be able
+to read, hence the `chmod`:
+
+```bash
+(
+  set -euo pipefail
+  dump="$BK/run2b/postgres-dump.sql.gz"
+  gunzip -c "$dump" | tail -n 10 | grep -c 'database cluster dump complete' >/dev/null
+  test -f configs/postgres/init.sql
+  docker volume inspect ai-storage_postgres-data >/dev/null
+  docker stop langfuse 2>/dev/null || true
+  docker stop postgres
+  docker run --rm -v ai-storage_postgres-data:/s:ro -v "$BK":/b alpine tar czf /b/postgres-before-restore.tar.gz -C /s .
+  docker rm postgres
+  docker volume rm ai-storage_postgres-data
+  mode=$(stat -c %a configs/postgres/init.sql); chmod 644 configs/postgres/init.sql
+  docker compose -f docker/compose.storage.yml up -d --no-deps postgres
+  until docker exec postgres pg_isready -h 127.0.0.1 -U admin -d postgres; do sleep 3; done
+  chmod "$mode" configs/postgres/init.sql
+  gunzip -c "$dump" | docker exec -i postgres psql -U admin -d postgres > "$BK/postgres-restore.log" 2>&1
+)
+grep ERROR "$BK/postgres-restore.log" | grep -v 'already exists'
+counts postgres admin | diff - "$BK/postgres-counts.txt"
+```
+
+**Authentik Postgres.** The old data directory is renamed, not deleted:
+
+```bash
+(
+  set -euo pipefail
+  dump="$BK/run2b/authentik-db-dump.sql.gz"
+  gunzip -c "$dump" | tail -n 10 | grep -c 'database cluster dump complete' >/dev/null
+  sudo test ! -e /data/authentik/postgres.before-restore
+  docker stop authentik authentik-worker authentik-postgres
+  docker rm authentik-postgres
+  sudo mv /data/authentik/postgres /data/authentik/postgres.before-restore
+  sudo install -d -m 700 /data/authentik/postgres
+  docker compose -f docker/compose.auth.yml up -d --no-deps postgres
+  until docker exec authentik-postgres pg_isready -h 127.0.0.1 -U authentik -d authentik; do sleep 3; done
+  gunzip -c "$dump" | docker exec -i authentik-postgres psql -U authentik -d postgres > "$BK/authentik-restore.log" 2>&1
+  docker compose -f docker/compose.auth.yml up -d --no-deps redis authentik authentik-worker
+)
+grep ERROR "$BK/authentik-restore.log" | grep -v 'already exists'
+counts authentik-postgres authentik | diff - "$BK/authentik-counts.txt"
+```
+
+Expect for both: `grep` and `diff` print nothing. "already exists" errors are
+normal, because the new server creates the first role and database itself. Then sign
+in again (`https://ai.local/loadout/`, or Authentik on `:9080` after a full
+rollback).
+
+Afterwards start the apps you stopped (`docker start langfuse`, if you run it).
+
+**Dify's database** is restored like any volume (`restore dify-db`, then start
+`dify-db`). `$BK/dify-db.sql` is a second copy.
 
 ## Known issues to fix in code
 
