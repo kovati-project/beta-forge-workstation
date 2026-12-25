@@ -25,7 +25,7 @@ PROFILE = "training-lora-image"          # kohya + label-studio
 REASON = ("label-studio is listed in DISABLED_SERVICES in docker/.env, "
           "so this host does not start it")
 STALE = ("label-studio was skipped at the last switch; it's no longer opted out — "
-         "start it or re-activate the loadout")
+         "start it, or stop the loadout and activate it again")
 
 
 def opt_out(h, *services):
@@ -440,6 +440,66 @@ def test_the_report_is_as_recorded_while_the_env_cannot_be_read(lm, monkeypatch)
     unreadable(monkeypatch)
 
     assert reported(lm) == [{"service": "label-studio", "reason": REASON}]
+
+
+def test_a_crash_looping_service_is_still_reported_as_skipped(lm):
+    opt_out(lm, "label-studio")
+    lm.activate(PROFILE)
+
+    def ps(c):                           # label-studio is restarting
+        if c.cmd[:2] == ["docker", "ps"]:
+            names = ["kohya"] if "status=running" in c.cmd else ["kohya", "label-studio"]
+            return subprocess.CompletedProcess(c.cmd, 0, "\n".join(names) + "\n", "")
+    lm.docker.rules.append(ps)
+
+    skipped = [{"service": "label-studio", "reason": REASON}]
+    assert reported(lm) == skipped
+    assert pushed(lm) == skipped
+
+
+def test_a_silent_docker_is_not_asked_again_on_every_report(lm, monkeypatch):
+    opt_out(lm, "label-studio")
+    lm.activate(PROFILE)
+    clock = [1000.0]
+    asked = []
+
+    def hang(c):
+        if c.cmd[:2] == ["docker", "ps"]:
+            asked.append(c)
+            return subprocess.TimeoutExpired("docker ps", 5)
+    lm.docker.rules.append(hang)
+
+    with monkeypatch.context() as m:     # the clock is time's own, so restored early
+        m.setattr(lm.main.time, "monotonic", lambda: clock[0])
+        for _ in range(3):
+            assert lm.main._running_for_skipped() is None
+        assert len(asked) == 1
+
+        clock[0] += lm.main.SKIPPED_PS_RETRY_S
+        lm.main._running_for_skipped()
+        assert len(asked) == 2
+
+
+@pytest.mark.parametrize("read", ["route", "assistant"])
+def test_status_is_one_snapshot_when_a_stop_ends_while_docker_answers(lm, read):
+    opt_out(lm, "label-studio")
+    lm.activate(PROFILE)
+
+    def stop_ends(c):
+        if c.cmd[:2] == ["docker", "ps"]:
+            lm.state.update(active_profile=None, running_services=[], skipped_services=[],
+                            last_error="stopped meanwhile")
+            return subprocess.CompletedProcess(c.cmd, 0, "", "")
+    lm.docker.rules.append(stop_ends)
+
+    if read == "route":
+        status = lm.client.get("/status").json()
+        assert status["active_profile"] is None and status["running_services"] == []
+    else:
+        status = lm.main._AssistantOps().status()
+        assert status["active_loadout"] is None
+    assert status["skipped_services"] == []
+    assert status["last_error"] == "stopped meanwhile"
 
 
 def test_status_asks_docker_nothing_when_nothing_was_left_out(lm):

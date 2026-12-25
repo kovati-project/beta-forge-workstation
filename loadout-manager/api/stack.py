@@ -460,8 +460,8 @@ async def update_all_services():
        service whose database or Redis is not running and healthy (after up to
        DB_WAIT_TIMEOUT seconds, with progress lines while it waits) is left as it is
        and named as an error. GPU and profile services are
-       skipped with a message: the loadout brings them up, so activate the
-       current loadout again to move them onto the new images.
+       skipped with a message: the loadout brings them up, so stop the current
+       loadout and activate it again to move them onto the new images.
 
     The response is a stream, so it is HTTP 200 once it starts; the last line
     says whether anything failed ("Update finished with N error(s)").
@@ -498,8 +498,8 @@ async def update_all_services():
 
             skipped = [n for n, f in UPDATE_FILES.items() if f in pulled and _is_gpu_service(n)]
             if skipped:
-                yield _sse("Skipped GPU/loadout services (the loadout brings them up; activate the "
-                           "current loadout again to run them on the new images): "
+                yield _sse("Skipped GPU/loadout services (the loadout brings them up; stop the current "
+                           "loadout and activate it again to run them on the new images): "
                            + ", ".join(sorted(skipped)))
 
             databases = set(REPORT_ONLY.values())
@@ -698,7 +698,7 @@ async def rollback_service(service: str) -> Dict:
         raise HTTPException(
             status_code=409,
             detail=f"{container} is a GPU/loadout service; the active loadout owns it. Roll back its "
-                   f"image on the host, then activate the loadout again")
+                   f"image on the host, then stop the loadout and activate it again")
     key = _key(compose_file, svc)
     # companions that must follow this service onto the previous image (the worker of
     # a server): (compose service, container)
