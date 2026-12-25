@@ -9,7 +9,12 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    # TODO(#68): cap_drop needs on-host verification
+    # Still root (#43, #68): the image only takes a UID at build time (ARG UID=0),
+    # HOME is root's /root, and Tools/Functions pip-install their requirements into
+    # the root-owned site-packages at runtime, which a non-root user cannot do. Root
+    # without capabilities can still write everything it owns (/app, the data volume).
+    cap_drop:
+      - ALL
     ports:
       - "3000:8080"
     volumes:
@@ -98,10 +103,16 @@ services:
       - AUDIO_TTS_MODEL=piper
       - AUDIO_TTS_VOICE=${PIPER_VOICE:-en_US-lessac-high}
 
-      # Bearer token for the four MCP servers (compose.agentic.yml), read by
-      # configs/open-webui/mcp-pipe.py. Natively added MCP connections
-      # (Admin Settings -> External Tools) need it pasted in as Bearer auth.
+      # Bearer tokens for the four MCP servers (compose.agentic.yml), one per
+      # server (#215), read by configs/open-webui/mcp-pipe.py. Natively added MCP
+      # connections (Admin Settings -> External Tools) need that server's token
+      # pasted in as Bearer auth. MCP_AUTH_TOKEN stays for a pipe installed
+      # before #215.
       - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+      - MCP_FILESYSTEM_TOKEN=${MCP_FILESYSTEM_TOKEN:-${MCP_AUTH_TOKEN}}
+      - MCP_BROWSER_TOKEN=${MCP_BROWSER_TOKEN:-${MCP_AUTH_TOKEN}}
+      - MCP_CODE_EXEC_TOKEN=${MCP_CODE_EXEC_TOKEN:-${MCP_AUTH_TOKEN}}
+      - MCP_FETCH_TOKEN=${MCP_FETCH_TOKEN:-${MCP_AUTH_TOKEN}}
 
       # Features
       - ENABLE_CODE_EXECUTION=true

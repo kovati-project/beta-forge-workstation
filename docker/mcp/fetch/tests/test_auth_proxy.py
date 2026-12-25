@@ -38,10 +38,11 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _start(env_token):
+def _start(env_token, **extra):
     port = _free_port()
-    env = {k: v for k, v in os.environ.items() if k != "MCP_AUTH_TOKEN"}
-    env["PYTHONPATH"] = str(COMMON)
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("MCP_AUTH_TOKEN", "MCP_LEGACY_TOKEN", "MCP_ACCEPT_LEGACY_TOKEN")}
+    env.update(PYTHONPATH=str(COMMON), **extra)
     if env_token is not None:
         env["MCP_AUTH_TOKEN"] = env_token
     proc = subprocess.Popen(
@@ -51,9 +52,8 @@ def _start(env_token):
     return proc, port
 
 
-@pytest.fixture
-def proxy():
-    proc, port = _start(TOKEN)
+def _serve(**extra):
+    proc, port = _start(TOKEN, **extra)
     try:
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -75,6 +75,27 @@ def proxy():
             proc.kill()
         if proc.stdout:
             proc.stdout.close()
+
+
+@pytest.fixture
+def proxy():
+    yield from _serve()
+
+
+SHARED = "shared-" + "9f8e7d6c" * 6
+
+
+@pytest.mark.parametrize("accept, expected", [(None, True), ("0", False)])
+def test_shared_token_is_accepted_until_switched_off(accept, expected):
+    """#215: the wrapper passes the legacy token on to the middleware."""
+    extra = {"MCP_LEGACY_TOKEN": SHARED} | ({} if accept is None else {"MCP_ACCEPT_LEGACY_TOKEN": accept})
+    serving = _serve(**extra)
+    url = next(serving) + "/mcp"
+    try:
+        assert (_request(url, auth="Bearer " + SHARED) != 401) is expected
+        assert _request(url, auth="Bearer " + TOKEN) != 401
+    finally:
+        serving.close()
 
 
 def _request(url, method="POST", auth=None):
@@ -111,6 +132,7 @@ def test_the_token_opens_a_working_mcp_session(proxy):
     names = asyncio.run(asyncio.wait_for(go(), 60))
     assert "PATH" in names                      # the call worked
     assert "MCP_AUTH_TOKEN" not in names        # the wrapped server never sees the token
+    assert "MCP_LEGACY_TOKEN" not in names
 
 
 def test_without_the_token_the_mcp_client_cannot_connect(proxy):

@@ -20,7 +20,7 @@ export function HelpDashboard() {
             <li><strong>NVLink pairs</strong> — which GPUs are linked (0+3 and 1+2)</li>
           </ul>
           <div className="help-tip">
-            <strong>Tip:</strong> A VRAM bar that is consistently above 90% means the active model is close to its memory limit. Consider switching to a profile with more combined VRAM.
+            <strong>Tip:</strong> A VRAM bar that is consistently above 90% means the active model is close to its memory limit. Consider switching to a loadout with more combined VRAM.
           </div>
         </div>
       </Panel>
@@ -28,7 +28,7 @@ export function HelpDashboard() {
       <Panel title="Active Loadout Banner">
         <div className="help-body">
           <p>The banner at the top of the dashboard shows the currently active GPU loadout profile name (e.g., <span className="help-code">inference-pair-a</span>). If no profile is active, the banner is hidden.</p>
-          <p>A spinning indicator appears while a profile switch is in progress — avoid starting new workloads during this time.</p>
+          <p>A spinning indicator appears while a loadout switch is in progress — avoid starting new workloads during this time.</p>
         </div>
       </Panel>
 
@@ -58,7 +58,7 @@ export function HelpDashboard() {
 
       <Panel title="Activity Feed">
         <div className="help-body">
-          <p>A chronological log of recent system events: model loads, training job starts and completions, profile switches, and user actions. Useful for quickly seeing what changed on the system.</p>
+          <p>A chronological log of recent system events: model loads, training job starts and completions, loadout switches, and user actions. Useful for quickly seeing what changed on the system.</p>
         </div>
       </Panel>
 

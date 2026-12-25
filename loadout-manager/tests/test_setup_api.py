@@ -94,6 +94,16 @@ def test_status_true_when_configured_by_scripts(api, monkeypatch):
     assert r["complete"] is True and r["source"] == "derived"
 
 
+def test_missing_per_server_mcp_tokens_do_not_reopen_the_wizard(api, monkeypatch):
+    """#215: a host set up before them still works (the servers use MCP_AUTH_TOKEN)."""
+    from config import GENERATED_SECRETS, OPTIONAL_SECRETS
+    _script_configured(api, monkeypatch)
+    api.env_file.write_text("".join(f"{k}=v-{k}\n" for k in GENERATED_SECRETS if k not in OPTIONAL_SECRETS))
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "derived"
+    assert "✓ Secrets" in api.client.post("/api/setup/validate").text
+
+
 def test_status_false_with_secrets_but_no_profile(api, monkeypatch):
     _script_configured(api, monkeypatch, profile=False)
     assert api.client.get("/api/setup/status").json()["complete"] is False
@@ -247,18 +257,20 @@ def test_every_recommendation_is_a_real_profile(api, lm):
 def test_generate_secrets_writes_strong_unique_values(api):
     body = api.client.post("/api/setup/generate-secrets").json()
     env = _env(api)
+    assert env.pop("MCP_ACCEPT_LEGACY_TOKEN") == "0"
     assert set(body["keys"]) == set(env)
     assert len(set(env.values())) == len(env)
+    assert re.fullmatch(r"[0-9a-f]{30}", env.pop("DIFY_INIT_PASSWORD"))   # Dify's limit (#329)
     assert all(re.fullmatch(r"[A-Za-z0-9_-]{43}", v) for v in env.values())
 
 
 def test_network_keeps_existing_entries_and_stores_pubkey(api):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    r = api.client.post("/api/setup/network", params={"jumpbox_ip": "10.9.9.1"})
+    r = api.client.post("/api/setup/network")
     assert r.status_code == 200
     env = _env(api)
-    assert env["JUMPBOX_IP"] == "10.9.9.1" and env["WIREGUARD_PUBKEY"] == "wg-key-material"
+    assert env["WIREGUARD_PUBKEY"] == "wg-key-material"
     assert env["HUGGINGFACE_TOKEN"].startswith("hf_")
 
 
@@ -296,6 +308,14 @@ def test_generate_secrets_never_replaces_an_existing_value(api):
     assert "pg-admin-old" not in str(body)
 
 
+def test_generate_secrets_keeps_the_dify_init_password_within_30_characters(api):
+    """#329: Dify accepts an INIT_PASSWORD of at most 30 characters."""
+    api.env_file.write_text("GHCR_USER=octocat\n")
+    body = api.client.post("/api/setup/generate-secrets").json()
+    assert re.fullmatch(r"[0-9a-f]{30}", body["secrets"]["DIFY_INIT_PASSWORD"])
+    assert _env(api)["DIFY_INIT_PASSWORD"] == body["secrets"]["DIFY_INIT_PASSWORD"]
+
+
 def test_generate_secrets_is_idempotent(api):
     api.client.post("/api/setup/complete")
     first = api.client.post("/api/setup/generate-secrets").json()
@@ -311,6 +331,27 @@ def test_generate_secrets_fills_empty_values(api):
     assert "LANGFUSE_DB_PASSWORD" in body["keys"]
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", _env(api)["LANGFUSE_DB_PASSWORD"])
     assert api.env_file.read_text().count("LANGFUSE_DB_PASSWORD=") == 1
+
+
+@pytest.mark.parametrize("before, after", [
+    # No MCP token yet: a fresh install, so the shared token is switched off.
+    (None, "0"),
+    ("GHCR_USER=octocat\n", "0"),
+    ("MCP_AUTH_TOKEN=\nMCP_ACCEPT_LEGACY_TOKEN=\n", "0"),
+    # An explicit value is never changed.
+    ("MCP_ACCEPT_LEGACY_TOKEN=1\n", "1"),
+    ("MCP_ACCEPT_LEGACY_TOKEN=0\n", "0"),
+    # A client may hold an existing token: an upgraded host keeps accepting it.
+    ("MCP_AUTH_TOKEN=shared-old\n", None),
+    ("MCP_FETCH_TOKEN=fetch-old\n", None),
+])
+def test_generate_secrets_legacy_mcp_token_flag(api, before, after):
+    if before is not None:
+        api.env_file.write_text(before)
+    body = api.client.post("/api/setup/generate-secrets").json()
+    assert _env(api).get("MCP_ACCEPT_LEGACY_TOKEN") == after
+    assert "MCP_ACCEPT_LEGACY_TOKEN" not in body["secrets"]
+    assert api.env_file.read_text().count("MCP_ACCEPT_LEGACY_TOKEN=") == (after is not None)
 
 
 # ── formerly defects (SET-4..SET-8) ─────────────────────────────────────────
@@ -358,10 +399,11 @@ def test_network_accepts_the_json_body_the_wizard_sends(api):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
     r = api.client.post("/api/setup/network",
-                        json={"jumpbox_ip": "10.8.0.1", "enable_caddy": False})
+                        json={"enable_caddy": False})
     assert r.status_code == 200, r.text
     env = _env(api)
-    assert env["JUMPBOX_IP"] == "10.8.0.1" and env["CADDY_ENABLED"] == "false"
+    assert env["CADDY_ENABLED"] == "false"
+    assert "note" not in r.json()
     assert api.env_file.read_text().startswith(ENV_SAMPLE)  # comments, order kept
 
 
@@ -369,30 +411,31 @@ def test_network_accepts_the_json_body_the_wizard_sends(api):
 def test_network_rejects_a_non_ip_and_writes_nothing(api, bad):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    r = api.client.post("/api/setup/network", json={"jumpbox_ip": bad})
+    r = api.client.post("/api/setup/network", json={"lan_ip": bad})
     assert r.status_code == 400
     assert api.env_file.read_text() == ENV_SAMPLE
     assert not [c for c in api.docker.calls if c.cmd and c.cmd[0] == "wg"]
 
 
-def test_network_without_a_jumpbox_ip_saves_none_and_invents_none(api):
+@pytest.mark.parametrize("value", ["10.8.0.1", "", "not-an-ip\nEVIL=1"])
+def test_network_ignores_jumpbox_ip_from_an_old_ui(api, value):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    for body in ({"enable_caddy": True}, {"jumpbox_ip": ""}, {"jumpbox_ip": "  "}):
-        r = api.client.post("/api/setup/network", json=body)
+    for kwargs in ({"json": {"jumpbox_ip": value}}, {"params": {"jumpbox_ip": value}}):
+        r = api.client.post("/api/setup/network", **kwargs)
         assert r.status_code == 200, r.text
-        assert r.json()["jumpbox_ip"] is None
-        assert "JUMPBOX_IP" not in _env(api)
-        assert "10.0.0.1" not in api.env_file.read_text()
-        assert _env(api)["CADDY_ENABLED"] == "true"
+        assert "jumpbox_ip" not in r.json()
+        assert "ignored" in r.json()["note"]
+        assert "JUMPBOX_IP" not in api.env_file.read_text()
+        assert "EVIL" not in api.env_file.read_text()
 
 
 def test_network_does_not_invent_a_lan_ip(api):
     api.env_file.write_text(ENV_SAMPLE)
     _reply(api, "wg", stdout="wg-key-material\n")
-    api.client.post("/api/setup/network", json={"jumpbox_ip": "10.8.0.1"})
+    api.client.post("/api/setup/network", json={})
     assert "KOVATI_OS_LAN_IP" not in _env(api)
-    api.client.post("/api/setup/network", json={"jumpbox_ip": "10.8.0.1", "lan_ip": "192.168.1.20"})
+    api.client.post("/api/setup/network", json={"lan_ip": "192.168.1.20"})
     assert _env(api)["KOVATI_OS_LAN_IP"] == "192.168.1.20"
 
 
@@ -538,6 +581,61 @@ def test_provision_reports_a_failed_pull(api, no_sleep):
     assert "✗ compose.storage.yml: manifest unknown" in lines
     assert "✓ All images provisioned" not in lines
     assert lines[-1].startswith("✗ 1 of ")
+
+
+class _GatedPull:
+    """A `docker compose pull` that prints a line, then waits for ``gate``."""
+
+    def __init__(self, gate):
+        self.gate, self.returncode = gate, None
+        self.stdout = self
+
+    def __aiter__(self):
+        return self._iter()
+
+    async def _iter(self):
+        yield b"Pulling postgres...\n"
+        await self.gate.wait()
+
+    async def wait(self):
+        self.returncode = 0
+        return 0
+
+    def kill(self):
+        pass
+
+
+@pytest.mark.anyio
+async def test_provision_outlives_its_client_and_a_second_post_follows_it(api, monkeypatch):
+    """#283: the pull ran inside the stream, so a closed wizard tab orphaned the
+    docker processes and a reload started a second pull next to them."""
+    import asyncio
+    gate, pulls = asyncio.Event(), []
+
+    async def fake_exec(*argv, **kwargs):
+        pulls.append(argv)
+        return _GatedPull(gate)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    body = (await api.setup.provision_stack()).body_iterator
+    assert (await body.__anext__()).startswith("data: Pulling ")
+    await body.aclose()                       # the wizard tab was closed
+    await asyncio.sleep(0)
+    job = (await api.setup.get_provision_job())["job"]
+    assert job["status"] == "running" and job["result"] is None
+
+    follower = (await api.setup.provision_stack()).body_iterator   # the page reloaded
+    gate.set()
+    events = [e async for e in follower]
+    await api.setup._provision_task
+    assert events[0].startswith("data: Pulling ")                  # replayed from the start
+    assert events[-1] == "data: ✓ All images provisioned\n\n"
+    assert len(pulls) == len(api.setup._stack_files())            # one pull per stack, not two
+    assert (await api.setup.get_provision_job())["job"]["status"] == "success"
+
+
+def test_provision_job_is_null_before_any_run(api):
+    assert api.client.get("/api/setup/provision/job").json() == {"job": None}
 
 
 def _compose_file_of(argv):

@@ -93,6 +93,24 @@ else
     check_warn "FIM completion test failed (might be loading model)"
 fi
 
+# 9. OpenHands overseer (opt-in, #291): checked only when docker/.env has its token,
+#    which is when deploy-phase11.sh starts it.
+OVERSEER_ENV="$(dirname "${BASH_SOURCE[0]}")/../docker/.env"
+if grep -qE '^OVERSEER_API_TOKEN="?[^"[:space:]]' "$OVERSEER_ENV" 2>/dev/null; then
+    if [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' openhands-overseer 2>/dev/null)" = healthy ]; then
+        check_pass "openhands-overseer container healthy"
+    else
+        check_fail "openhands-overseer container not healthy (OVERSEER_API_TOKEN is set; run: bash scripts/deploy-phase11.sh)"
+    fi
+    if curl -sf --max-time 5 http://localhost:3004/health > /dev/null 2>&1; then
+        check_pass "Overseer API answering on :3004 (/health)"
+    else
+        check_fail "Overseer API not answering on :3004 (/health)"
+    fi
+else
+    check_warn "Overseer not configured (opt-in: bash scripts/init-secrets.sh --ensure-overseer-token)"
+fi
+
 echo ""
 echo "Automated checks: $PASSED passed, $FAILED failed"
 echo ""

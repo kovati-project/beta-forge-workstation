@@ -25,7 +25,7 @@
 Expect short interruptions while containers are recreated: about a minute for SSO (Authentik), Open WebUI, n8n,
 Dify, Grafana/Prometheus and the dashboard. MinIO and Postgres restart once each.
 
-**Scripted:** `bash scripts/deploy-integration-2026-11.sh` runs steps 1 and 4-9 with the
+**Scripted:** `bash scripts/archive/deploy-integration-2026-11.sh` runs steps 1 and 4-9 with the
 guards below (as kasemo; it asks for sudo for steps 1 and 9). `--dry-run` prints the
 commands, and `--from <step>` resumes after a failure.
 

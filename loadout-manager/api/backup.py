@@ -13,6 +13,7 @@ MANIFEST.txt carries the manual restore steps.
 """
 
 import asyncio
+import logging
 import os
 import re
 from datetime import datetime
@@ -22,7 +23,10 @@ from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from .jobs import Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -185,52 +189,81 @@ async def get_backup_history(n: int = 10) -> Dict:
     return {"backups": _runs()[:max(n, 0)]}
 
 
+_job: Optional[Job] = None           # the last backup started from the API
+_job_task: Optional["asyncio.Task"] = None
+
+
+async def _execute(job: Job, repo: str) -> None:
+    """Run backup.sh in the helper container (jobs.launch ends the job on errors)."""
+    job.add("Running scripts/backup.sh in a helper container...")
+    proc = await asyncio.create_subprocess_exec(
+        *_helper_command(repo),
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    name_in_use = False
+    async for line in proc.stdout:
+        text = ANSI.sub("", line.decode(errors="replace")).rstrip()
+        if text:
+            name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
+            job.add(text)
+    rc = await proc.wait()
+    job.rc = rc
+    if rc == 0:
+        job.finish("success", "✓ Backup complete")
+    elif name_in_use:
+        # A helper left over from before an API restart: that run is still going.
+        job.finish("fail", f"✗ A backup started earlier is still running in the "
+                           f"{HELPER_NAME} container; wait for it to end "
+                           f"(docker logs -f {HELPER_NAME}) and run again")
+    else:
+        job.finish("fail", f"✗ Backup failed (exit {rc}); see the run's MANIFEST.txt")
+
+
 @router.post("/backup/run")
 async def run_backup_now():
-    """Run scripts/backup.sh now and stream its output (SSE)."""
+    """Start scripts/backup.sh and stream its output (SSE). The stream's last line
+    is "✓ Backup complete" or "✗ ...". The run is a job of its own (api/jobs.py),
+    not part of the request: if the client goes away the backup carries on, holds
+    the lock until it ends, and GET /api/backup/job[/stream] shows it."""
+    global _job, _job_task
     repo = _host_repo()
     if repo is None:
         raise HTTPException(status_code=503, detail="HOST_COMPOSE_DIR is not set; cannot "
                                                     "locate scripts/backup.sh on the host")
     if _run_lock.locked():
         raise HTTPException(status_code=409, detail="A backup is already running")
+    # Not locked and nothing awaited since the check: acquire() returns at once.
+    await _run_lock.acquire()
+    job = _job = Job()
+    try:
+        _job_task = launch(job, lambda j: _execute(j, repo), on_exit=_run_lock.release)
+    except BaseException:
+        _run_lock.release()
+        raise
+    return StreamingResponse(job.follow(), media_type="text/event-stream")
 
-    async def events():
-        # Taken here, not in the handler: a client that disconnects before the
-        # body starts would otherwise leave it held forever. The fixed helper
-        # container name stops a second run that slips past the check above.
-        if _run_lock.locked():
-            yield "data: ✗ A backup is already running\n\n"
-            return
-        await _run_lock.acquire()
-        try:
-            yield "data: Running scripts/backup.sh in a helper container...\n\n"
-            proc = await asyncio.create_subprocess_exec(
-                *_helper_command(repo),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            async for line in proc.stdout:
-                text = ANSI.sub("", line.decode(errors="replace")).rstrip()
-                if text:
-                    yield f"data: {text}\n\n"
-            rc = await proc.wait()
-            if rc == 0:
-                yield "data: ✓ Backup complete\n\n"
-            else:
-                yield f"data: ✗ Backup failed (exit {rc}); see the run's MANIFEST.txt\n\n"
-        except Exception as e:
-            yield f"data: ✗ Error: {e}\n\n"
-        finally:
-            _run_lock.release()
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+@router.get("/backup/job")
+async def get_backup_job(n: int = 200) -> Dict:
+    """The last backup started from the API (since it started): status, result and
+    the last ``n`` log lines. ``{"job": null}`` when none has run."""
+    return {"job": _job.describe(n) if _job else None}
+
+
+@router.get("/backup/job/stream")
+async def follow_backup_job():
+    """The last backup's output (SSE) from its first line, live while it runs: how
+    a page opened during a run, or reloaded, attaches to it. 404 if none has run."""
+    if _job is None:
+        raise HTTPException(status_code=404, detail="No backup has been started from the API")
+    return StreamingResponse(_job.follow(), media_type="text/event-stream")
 
 
 @router.post("/backup/restore/{backup_id}")
 async def restore_backup(backup_id: str):
     raise HTTPException(
         status_code=501,
-        detail="Restore is not available from the API. Follow the restore steps in "
-               f"{BACKUP_ROOT}/<run>/MANIFEST.txt, stopping the affected services first.")
+        detail="Restore is not available from the API. Follow the restore steps in the run's "
+               "MANIFEST.txt (in the backup root on the host), stopping the affected services first.")
 
 
 @router.delete("/backup/{backup_id}")
@@ -250,6 +283,9 @@ async def delete_backup(backup_id: str) -> Dict:
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     out, _ = await proc.communicate()
     if proc.returncode != 0:
-        raise HTTPException(status_code=500, detail=f"Delete failed: "
-                                                    f"{(out or b'').decode(errors='replace')[-300:]}")
+        # The helper's output names host paths (#364): log it, do not return it.
+        logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
+                     (out or b"").decode(errors="replace")[-300:])
+        raise HTTPException(status_code=500, detail=f"Deleting backup {backup_id} failed; "
+                                                    "see the loadout-manager log")
     return {"status": "deleted", "backup_id": backup_id}

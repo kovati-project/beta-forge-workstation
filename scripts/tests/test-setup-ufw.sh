@@ -193,8 +193,8 @@ check "apply sets default allow outgoing" has "$STUB_UFW_LOG" "default allow out
 check "apply enables ufw" has "$STUB_UFW_LOG" "--force enable"
 check "apply never opens a rule to anywhere" hasnt "$STUB_UFW_LOG" "allow from any"
 check "apply does not open the internal-only Postgres port" hasnt "$STUB_UFW_LOG" "port 5432"
-for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091; do
-  check "apply does not open loopback-only port $p (#257, #304)" hasnt "$STUB_UFW_LOG" "port $p proto"
+for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091 5001 3010; do
+  check "apply does not open loopback-only port $p (#257, #304, #329, #369)" hasnt "$STUB_UFW_LOG" "port $p proto"
 done
 # lockout protection: SSH allow is issued before default policy and enable
 ssh_line=$(grep -n "port 22 proto tcp" "$STUB_UFW_LOG" | head -1 | cut -d: -f1)
@@ -361,6 +361,8 @@ env -u SSH_CONNECTION PATH="$STUB:$PATH" STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_
 check "every port published in docker/compose.*.yml is in PORT_TABLE or internal-only" hasnt "$WORK/real.out" "NOT in PORT_TABLE"
 check "real compose: vLLM Huihui 8004/8005 (FP8) and 8014/8015 (bf16) are covered" bash -c "grep -q ' 8004/tcp' '$WORK/real.out' && grep -q ' 8005/tcp' '$WORK/real.out' && grep -q ' 8014/tcp' '$WORK/real.out' && grep -q ' 8015/tcp' '$WORK/real.out'"
 check "real compose: every published port parses (no UNPARSED)" hasnt "$WORK/real.out" "UNPARSED"
+check "real compose: dify-api 5001 is loopback only (#329)" grep -Eq "ok +5001/tcp +dify-api .*loopback only" "$WORK/real.out"
+check "real compose: dify-web 3010 is loopback only (#369)" grep -Eq "ok +3010/tcp +dify-web .*loopback only" "$WORK/real.out"
 
 echo
 echo "passed: $PASSES  failed: $FAILS"

@@ -51,9 +51,13 @@ scrape_configs:
     scrape_interval: 15s
     scrape_timeout: 10s
     static_configs:
-      - targets: ['node-exporter:9100']
+      # node-exporter uses the host's network namespace (compose.monitoring.yml, #290):
+      # no container name to resolve, so it is reached through the host gateway. The
+      # instance label keeps its old value so existing series and alerts continue.
+      - targets: ['host.docker.internal:9100']
         labels:
           service: node
+          instance: 'node-exporter:9100'
 
   - job_name: 'docker-containers'
     scrape_interval: 15s

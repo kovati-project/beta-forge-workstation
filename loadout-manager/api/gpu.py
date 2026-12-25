@@ -5,16 +5,22 @@ UI could not tell apart from "no GPUs" (TASK-010 / #5). read_gpu_telemetry()
 returns an explicit availability flag and error string instead. `gpus` is
 always a list, so consumers written against the old shape keep working.
 
-NVML is initialised per call (init -> query -> shutdown in finally), so a
+NVML is initialised per read (init -> query -> shutdown in finally), so a
 driver that becomes healthy after container start is picked up without a
-restart.
+restart. Polled readers (/status every 3 s per tab, /health, the metrics
+endpoints) go through cached_gpu_telemetry(), which reuses one read for
+GPU_TELEMETRY_TTL seconds (#274). The activation gates read fresh.
 """
 
+import copy
 import logging
+import os
 import time
 from typing import Dict, Optional
 
 import pynvml
+
+from .filecache import TTLCache
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +114,28 @@ def read_gpu_telemetry() -> Dict:
 
     _log_gpu_telemetry(None)
     return {"available": True, "gpus": gpus, "error": None}
+
+
+def _telemetry_ttl() -> float:
+    """Seconds one NVML read is reused by cached_gpu_telemetry()
+    (LOADOUT_GPU_TELEMETRY_TTL, default 1.5; 0 turns the cache off)."""
+    try:
+        return max(0.0, float(os.getenv("LOADOUT_GPU_TELEMETRY_TTL", "1.5")))
+    except ValueError:
+        return 1.5
+
+
+_telemetry_cache = TTLCache(_telemetry_ttl)
+
+
+def cached_gpu_telemetry() -> Dict:
+    """read_gpu_telemetry(), reused for up to LOADOUT_GPU_TELEMETRY_TTL seconds.
+
+    For polled, display-only readers. Anything that decides whether VRAM is
+    free (the activation gates) calls read_gpu_telemetry() for a fresh read.
+    Blocking on a cache miss; async callers use asyncio.to_thread. Returns a
+    copy the caller may annotate."""
+    return copy.deepcopy(_telemetry_cache.get(read_gpu_telemetry))
 
 
 def process_vram_gb(gpu_index: int, pid: int) -> Optional[float]:

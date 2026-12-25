@@ -1,20 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useState, useId, useRef } from 'react';
 import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { RefreshButton } from './RefreshButton';
 import { Btn } from './Btn';
+import { Modal } from './Modal';
+import { useDialogs } from '../hooks/useDialogs';
+import { copyText } from '../utils/clipboard';
 import { Unavailable } from './Unavailable';
+import { KEY_SCOPES as SCOPES } from '../utils/keyScopes';
 import './APIKeysSection.css';
-
-// Enforced by the backend (loadout-manager/api/keys.py ACCESS_FOR_SCOPE, checked
-// by tests/test_keys_api.py): `admin` is a full operator key, every other scope
-// is read-only on the Loadout API (GET only, no admin routes).
-const SCOPES = [
-  { id: 'admin', label: 'Full access (admin: change anything, manage keys)' },
-  { id: 'read-only', label: 'Read-only (view status, never change)' },
-  { id: 'all-inference', label: 'All Inference (read-only on this API)' },
-  { id: 'vllm-4gpu', label: 'vLLM 4-GPU (Qwen3.8-27B) (read-only on this API)' },
-  { id: 'vllm-embed', label: 'vLLM embeddings (read-only on this API)' },
-  { id: 'vllm-pair-a', label: 'vLLM Pair A (read-only on this API)' },
-];
 
 export function APIKeysSection() {
   const [keys, setKeys] = useState([]);
@@ -22,61 +16,85 @@ export function APIKeysSection() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyScope, setNewKeyScope] = useState('all-inference');
+  const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [generatedToken, setGeneratedToken] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState(null);
+  // Refs, not the state: two clicks in one tick both see the old state.
+  const creatingRef = useRef(false);
+  const revokingRef = useRef(false);
+  const { confirm, notify } = useDialogs();
+  const nameId = useId();
+  const scopeId = useId();
 
-  useEffect(() => {
-    loadKeys();
-  }, []);
-
-  const loadKeys = async () => {
-    setLoading(true);
-    const data = await getAPIKeys();
+  const showKeys = (data) => {
     setKeys(data.keys || []);
     setLoadError(data.error || null);
     setLoading(false);
   };
 
-  const handleCreateKey = async () => {
-    if (!newKeyName.trim()) return;
+  // On mount, on Refresh and after a create or revoke. The list stays on
+  // screen while it reloads; a late or superseded answer is dropped (#287).
+  const { reload: loadKeys, refreshing } = useRefreshable(async (isCurrent) => {
+    const data = await getAPIKeys();
+    if (isCurrent()) showKeys(data);
+  });
 
+  const handleCreateKey = async () => {
+    if (!newKeyName.trim() || creatingRef.current) return;
+
+    creatingRef.current = true;
     setCreating(true);
     try {
       const result = await createAPIKey(newKeyName, newKeyScope);
       setGeneratedToken(result.key);
+      setCopied(false);
+      setCopyFailed(false);
+      setShowModal(false);
       setNewKeyName('');
-      setNewKeyScope('all-inference');
+      setNewKeyScope('read-only');
       await loadKeys();
     } catch (error) {
-      alert(`Failed to create key: ${error.message}`);
+      notify(`Failed to create key: ${error.message}`, { kind: 'error' });
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   };
 
   const handleCopyToken = async () => {
-    try {
-      await navigator.clipboard.writeText(generatedToken);
+    // Over plain HTTP there is no clipboard API: copyText falls back, and says when
+    // it could not copy, so "Copied" is never claimed for a token that was not.
+    if (await copyText(generatedToken)) {
+      setCopyFailed(false);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
-      console.error('Failed to copy:', error);
+    } else {
+      setCopyFailed(true);
     }
   };
 
   const handleRevokeKey = async (name) => {
-    if (!confirm(`Revoke API key "${name}"?`)) return;
+    if (revokingRef.current) return;
+    if (!(await confirm({
+      title: `Revoke API key "${name}"?`,
+      message: 'Anything using this key loses access.',
+      confirmLabel: 'Revoke',
+      danger: true,
+    }))) return;
+    if (revokingRef.current) return;
 
+    revokingRef.current = true;
     setRevoking(name);
     try {
       await revokeAPIKey(name);
       await loadKeys();
     } catch (error) {
-      alert(`Failed to revoke key: ${error.message}`);
+      notify(`Failed to revoke key: ${error.message}`, { kind: 'error' });
     } finally {
+      revokingRef.current = false;
       setRevoking(null);
     }
   };
@@ -85,12 +103,15 @@ export function APIKeysSection() {
     <div className="api-keys-section">
       <div className="section-header">
         <h3>API Keys</h3>
-        <Btn
-          label="+ Create New Key"
-          onClick={() => setShowModal(true)}
-          size="sm"
-          variant="amber"
-        />
+        <span>
+          <RefreshButton onClick={loadKeys} refreshing={refreshing} what="API keys" />{' '}
+          <Btn
+            label="+ Create New Key"
+            onClick={() => setShowModal(true)}
+            size="sm"
+            variant="amber"
+          />
+        </span>
       </div>
 
       {loading ? (
@@ -126,8 +147,9 @@ export function APIKeysSection() {
                     <button
                       className="revoke-btn"
                       onClick={() => handleRevokeKey(key.name)}
-                      disabled={revoking === key.name}
+                      disabled={revoking !== null}
                       title="Revoke key"
+                      aria-label={`Revoke API key ${key.name}`}
                     >
                       Revoke
                     </button>
@@ -140,77 +162,81 @@ export function APIKeysSection() {
       )}
 
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <h2>Create New API Key</h2>
-
-            <div className="form-group">
-              <label>Key Name</label>
-              <input
-                type="text"
-                placeholder="e.g., laptop-kasemo"
-                value={newKeyName}
-                onChange={(e) => setNewKeyName(e.target.value)}
-                disabled={creating}
-              />
-            </div>
-
-            <div className="form-group">
-              <label>Scope</label>
-              <select
-                value={newKeyScope}
-                onChange={(e) => setNewKeyScope(e.target.value)}
-                disabled={creating}
-              >
-                {SCOPES.map((scope) => (
-                  <option key={scope.id} value={scope.id}>
-                    {scope.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="modal-buttons">
-              <button
-                className="btn-cancel"
-                onClick={() => setShowModal(false)}
-                disabled={creating}
-              >
-                Cancel
-              </button>
-              <Btn
-                label="Generate Key"
-                onClick={handleCreateKey}
-                disabled={creating || !newKeyName.trim()}
-              />
-            </div>
+        // Escape and Cancel close it; a backdrop click does not (a stray click
+        // would throw away what was typed).
+        <Modal title="Create New API Key" onClose={() => { if (!creating) setShowModal(false); }} className="modal-dialog">
+          <div className="form-group">
+            <label htmlFor={nameId}>Key Name</label>
+            <input
+              id={nameId}
+              type="text"
+              placeholder="e.g., laptop-kasemo"
+              value={newKeyName}
+              onChange={(e) => setNewKeyName(e.target.value)}
+              disabled={creating}
+            />
           </div>
-        </div>
+
+          <div className="form-group">
+            <label htmlFor={scopeId}>Scope</label>
+            <select
+              id={scopeId}
+              value={newKeyScope}
+              onChange={(e) => setNewKeyScope(e.target.value)}
+              disabled={creating}
+            >
+              {SCOPES.map((scope) => (
+                <option key={scope.id} value={scope.id}>
+                  {scope.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="modal-buttons">
+            <button
+              className="btn-cancel"
+              onClick={() => setShowModal(false)}
+              disabled={creating}
+            >
+              Cancel
+            </button>
+            <Btn
+              label={creating ? 'Generating…' : 'Generate Key'}
+              onClick={handleCreateKey}
+              disabled={creating || !newKeyName.trim()}
+            />
+          </div>
+        </Modal>
       )}
 
       {generatedToken && (
-        <div className="modal-overlay" onClick={() => setGeneratedToken(null)}>
-          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <h2>⚠ Save Your Token</h2>
-            <p className="warning-text">Copy this token now — it will not be shown again.</p>
+        // No close on a backdrop click or Escape: the token is shown once, and a
+        // stray click or key would lose it for good (#269). Close is explicit.
+        <Modal title="⚠ Save Your Token" className="modal-dialog">
+          <p className="warning-text">Copy this token now — it will not be shown again.</p>
 
-            <div className="token-display">{generatedToken}</div>
+          <div className="token-display">{generatedToken}</div>
+          {copyFailed && (
+            <p className="warning-text" role="alert">
+              Could not copy to the clipboard. Select the token above and copy it by hand.
+            </p>
+          )}
 
-            <div className="modal-buttons">
-              <Btn
-                label={copied ? '✓ Copied' : 'Copy Token'}
-                onClick={handleCopyToken}
-                variant="amber"
-              />
-              <button
-                className="btn-close"
-                onClick={() => setGeneratedToken(null)}
-              >
-                Close
-              </button>
-            </div>
+          <div className="modal-buttons">
+            <Btn
+              label={copied ? '✓ Copied' : 'Copy Token'}
+              onClick={handleCopyToken}
+              variant="amber"
+            />
+            <button
+              className="btn-close"
+              onClick={() => setGeneratedToken(null)}
+            >
+              Close
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

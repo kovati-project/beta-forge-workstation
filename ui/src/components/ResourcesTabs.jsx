@@ -1,13 +1,10 @@
-import { useSearchParams } from 'react-router-dom';
 import './ResourcesTabs.css';
 
 const TABS = ['models', 'datasets', 'checkpoints', 'vectors', 'storage'];
 
+// The page owns the URL (?tab=); this only reports the click.
 export function ResourcesTabs({ activeTab, onChange }) {
-  const [, setSearchParams] = useSearchParams();
-
   const handleTabClick = (tab) => {
-    setSearchParams({ tab });
     onChange?.(tab);
   };
 

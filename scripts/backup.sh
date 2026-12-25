@@ -188,6 +188,11 @@ write_manifest() {
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager, openhands-state,"
         echo "# n8n-files, caddy; stop the containers first; the minio archive excludes the backups and models buckets):"
         echo "docker run --rm -v /data/<dir>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "# caddy, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
+        echo "# before that restores root-owned files. Start those three again WITHOUT --no-deps, so"
+        echo "# their <service>-init-permissions container hands the files back first:"
+        echo "#   docker compose --env-file docker/.env -f docker/compose.caddy.yml up -d caddy"
+        echo "#   docker compose --env-file docker/.env -f docker/compose.storage.yml up -d minio qdrant"
         echo ""
         echo "# To restore a PostgreSQL dump into a fresh, running container:"
         echo "gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres"
@@ -689,6 +694,7 @@ elif [ "${#FAILED[@]}" -eq 0 ]; then
         if minio_runs=$(docker exec "$MINIO_CONTAINER" mc ls local/backups/ 2>/dev/null); then
             while read -r r; do
                 r=${r%/}
+                # shellcheck disable=SC2053  # RUN_DIR_GLOB is a glob on purpose
                 [[ "$r" == $RUN_DIR_GLOB ]] || continue
                 [ "$r" != "$DATE" ] || continue
                 [ "${r%%-*}" -lt "$cutoff" ] || continue

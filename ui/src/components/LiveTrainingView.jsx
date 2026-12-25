@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Btn } from './Btn';
+import { useDialogs } from '../hooks/useDialogs';
 import { VBar } from './VBar';
 import { useApp } from '../context/AppContext';
 import { useLogStream } from '../hooks/useTraining';
@@ -8,7 +9,7 @@ import './LiveTrainingView.css';
 
 export function LiveTrainingView({ mode, config, onStop }) {
   const { state } = useApp();
-  const { lines } = useLogStream(mode === 'text' ? 'axolotl' : 'kohya');
+  const { lines, firstSeq, containerRef } = useLogStream(mode === 'text' ? 'axolotl' : 'kohya');
   const [metrics, setMetrics] = useState({
     step: 0,
     totalSteps: config?.lora_config?.epochs || 1,
@@ -19,6 +20,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
   const [stopping, setStopping] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
+  const { confirm, notify } = useDialogs();
 
   // Parse metrics from log lines
   useEffect(() => {
@@ -65,13 +67,24 @@ export function LiveTrainingView({ mode, config, onStop }) {
   }, [lines]);
 
   const handleStop = async () => {
-    if (!window.confirm('Stop training? This will halt the current job.')) return;
+    if (!(await confirm({
+      title: 'Stop training?',
+      message: 'This halts the current job.',
+      confirmLabel: 'Stop training',
+      danger: true,
+    }))) return;
 
     setStopping(true);
     try {
       await stopTraining();
       onStop?.();
     } catch (error) {
+      // 501: the API cannot stop jobs (none were started through it), so there is
+      // nothing to wait for; leave the view rather than trap the user in it.
+      if (error.status === 501) {
+        onStop?.();
+        return;
+      }
       console.error('Failed to stop training:', error);
       setExportError(`Stop failed: ${error.message}`);
     } finally {
@@ -84,7 +97,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
     setExportError(null);
     try {
       const result = await exportCheckpoint(config?.run_name || 'training-export');
-      alert(`Checkpoint exported to: ${result.path || '/data/checkpoints/'}`);
+      notify(`Checkpoint exported to: ${result.path || '/data/checkpoints/'}`);
     } catch (error) {
       setExportError(`Export failed: ${error.message}`);
     } finally {
@@ -159,9 +172,9 @@ export function LiveTrainingView({ mode, config, onStop }) {
       {/* Log Output */}
       <div className="logs-section">
         <div className="logs-header">LOG OUTPUT</div>
-        <div className="live-training-logs">
+        <div className="live-training-logs" ref={containerRef}>
           {lines.map((line, idx) => (
-            <div key={idx} className="log-line">
+            <div key={firstSeq + idx} className="log-line">
               {line}
             </div>
           ))}

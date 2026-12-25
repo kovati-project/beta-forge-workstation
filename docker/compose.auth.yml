@@ -4,7 +4,7 @@ services:
 
   # ── PostgreSQL for Authentik (authentication database) ────────────────────
   postgres:
-    image: docker.io/library/postgres:15-alpine
+    image: docker.io/library/postgres:15.20-alpine
     container_name: authentik-postgres
     restart: unless-stopped
     security_opt:
@@ -27,15 +27,20 @@ services:
       - /data/authentik/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "authentik"]
-      interval: 30s
+      # The first check runs one interval after start, and authentik waits for it.
+      interval: 10s
       timeout: 10s
       retries: 3
+      # crash recovery after an unclean stop can be slow; failures meanwhile do not count
+      start_period: 120s
+    # Backend only (#68): authentik and authentik-worker reach it on ai-auth-backend,
+    # which has no route out. Caddy (on ai-auth) has no need to. Host tools use docker exec.
     networks:
-      - ai-auth
+      - ai-auth-backend
 
   # ── Redis for Authentik session/cache ───────────────────────────────────
   redis:
-    image: docker.io/library/redis:7-alpine
+    image: docker.io/library/redis:7.4.12-alpine
     container_name: authentik-redis
     restart: unless-stopped
     security_opt:
@@ -48,15 +53,23 @@ services:
       - SETGID
       - SETUID
     command: redis-server --requirepass ${AUTHENTIK_REDIS_PASSWORD}
+    # redis-cli reads the password from REDISCLI_AUTH. A bare `redis-cli ping` gets
+    # NOAUTH, which never counts as healthy now that authentik waits for this check.
+    environment:
+      - REDISCLI_AUTH=${AUTHENTIK_REDIS_PASSWORD}
     volumes:
       - /data/authentik/redis:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 30s
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
       timeout: 10s
       retries: 3
+      # loading the dataset at start can be slow; failures meanwhile do not count
+      start_period: 30s
+    # Backend only (#68): authentik and authentik-worker reach it on ai-auth-backend,
+    # which has no route out. Caddy (on ai-auth) has no need to. Host tools use docker exec.
     networks:
-      - ai-auth
+      - ai-auth-backend
 
   # ── Authentik: Identity Provider with OAuth2/OIDC/LDAP ─────────────────
   authentik:
@@ -88,9 +101,12 @@ services:
       - /data/authentik/custom-templates:/templates
       # Kovati blueprints (RBAC groups, #54); the worker applies them.
       - ../configs/authentik/blueprints:/blueprints/custom:ro
+    # Start once both pass their healthchecks, not merely once they exist (#290).
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
       # the authentik image ships no curl; ak healthcheck is its built-in probe
       test: ["CMD", "ak", "healthcheck"]
@@ -100,6 +116,7 @@ services:
       start_period: 60s
     networks:
       - ai-auth
+      - ai-auth-backend
 
   # ── Authentik worker (background tasks) ────────────────────────────────
   authentik-worker:
@@ -125,13 +142,23 @@ services:
       - /data/authentik/custom-templates:/templates
       # Kovati blueprints (RBAC groups, #54); the worker applies them.
       - ../configs/authentik/blueprints:/blueprints/custom:ro
+    # Start once both pass their healthchecks, not merely once they exist (#290).
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - ai-auth
+      - ai-auth-backend
 
 networks:
   ai-auth:
     name: ai-auth
     driver: bridge
+  # Authentik's postgres and redis (#68). internal: no route out, and only the two
+  # Authentik services join it, so Caddy and the rest of ai-auth cannot reach them.
+  ai-auth-backend:
+    name: ai-auth-backend
+    driver: bridge
+    internal: true

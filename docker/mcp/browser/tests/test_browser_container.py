@@ -112,3 +112,115 @@ def test_playwright_host_check_still_applies_behind_the_proxy():
     with pytest.raises(urllib.error.HTTPError) as err:
         urllib.request.urlopen(req, timeout=30)
     assert err.value.code == 403
+
+
+# ── egress (#272): Chromium only reaches public addresses ──────────────────
+# mcp-filesystem is up on the same network in CI; without the filter the
+# browser would get its 401 JSON (and the loopback URLs the proxy's own 401).
+
+def _navigate(url, *, body=False):
+    """(tool text, isError); with body=True also the page's innerText (this Playwright MCP
+    writes the snapshot to a file, so the tool text carries the status but not the page)."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(URL, headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                nav = await s.call_tool("browser_navigate", {"url": url})
+                text = "\n".join(getattr(c, "text", "") for c in nav.content)
+                if not body:
+                    return text, nav.isError
+                ev = await s.call_tool("browser_evaluate", {"function": "() => document.body.innerText"})
+                return text, nav.isError, "\n".join(getattr(c, "text", "") for c in ev.content)
+
+    return asyncio.run(asyncio.wait_for(go(), 120))
+
+
+@pytest.mark.parametrize("url", [
+    "http://mcp-filesystem:3100/mcp",          # another container, by name
+    "http://127.0.0.1:3101/mcp",               # loopback: this container's own auth proxy
+    "http://localhost:3102/mcp",               # loopback: Playwright MCP itself
+    "http://169.254.169.254/latest/meta-data/",
+])
+def test_the_browser_cannot_load_internal_http_urls(url):
+    text, _, page = _navigate(url, body=True)
+    assert "HTTP status: 403" in text, text
+    assert "egress policy (#272)" in page, page      # the proxy's refusal, not the target's answer
+    assert "unauthorized" not in page
+
+
+def test_the_browser_cannot_open_internal_https_or_websocket_tunnels():
+    text, is_error = _navigate("https://mcp-filesystem:3100/")
+    assert is_error or "ERR_TUNNEL_CONNECTION_FAILED" in text, text
+    assert "unauthorized" not in text
+
+
+@pytest.mark.skipif(os.environ.get("MCP_EGRESS_SKIP_PUBLIC") == "1", reason="no internet access")
+def test_the_browser_still_loads_public_pages():
+    text, is_error = _navigate("https://example.com/")
+    assert not is_error, text
+    assert "Example Domain" in text
+
+
+def _session(calls):
+    """Run ``calls(session)`` in one authenticated MCP session and return its result."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(URL, headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                return await calls(s)
+
+    return asyncio.run(asyncio.wait_for(go(), 120))
+
+
+def _text(result):
+    return "\n".join(getattr(c, "text", "") for c in result.content)
+
+
+def test_tools_that_run_code_outside_the_page_are_not_served():
+    # Code in Playwright's Node process would not go through the egress filter.
+    async def calls(s):
+        tools = {t.name for t in (await s.list_tools()).tools}
+        try:
+            res = await s.call_tool("browser_run_code_unsafe", {"code": "async (page) => 1"})
+            refused = res.isError
+        except Exception:
+            refused = True
+        return tools, refused
+
+    tools, refused = _session(calls)
+    assert "browser_navigate" in tools and "browser_evaluate" in tools   # the list is real
+    assert "browser_run_code_unsafe" not in tools
+    assert refused
+
+
+def test_file_urls_are_not_opened():
+    async def calls(s):
+        res = await s.call_tool("browser_navigate", {"url": "file:///etc/passwd"})
+        return _text(res), res.isError
+
+    text, is_error = _session(calls)
+    assert "root:" not in text
+    assert is_error or "not allowed" in text.lower() or "blocked" in text.lower(), text
+
+
+def test_a_fetch_from_a_data_page_goes_through_the_filter():
+    # A page's own requests (here from a data: URL, which has no origin to
+    # block) reach the proxy and are refused there.
+    marker = "kovati-272-data-fetch"
+
+    async def calls(s):
+        await s.call_tool("browser_navigate", {"url": f"data:text/html,<title>{marker}</title>"})
+        res = await s.call_tool("browser_evaluate", {"function": (
+            "async () => { try { await fetch('http://mcp-filesystem:3199/" + marker + "', "
+            "{mode: 'no-cors'}); return 'sent'; } catch (e) { return 'failed'; } }")})
+        return _text(res)
+
+    _session(calls)
+    logs = subprocess.run(["docker", "logs", CONTAINER], capture_output=True, text=True, timeout=30)
+    assert "egress: refused mcp-filesystem:3199" in logs.stdout + logs.stderr   # a port no other test uses

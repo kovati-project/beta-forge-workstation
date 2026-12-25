@@ -154,19 +154,6 @@
   background-color: rgba(255, 51, 51, 0.2);
 }
 
-.browse-link {
-  color: var(--cyan);
-  text-decoration: none;
-  cursor: pointer;
-  font-size: 8px;
-  transition: color 0.15s ease;
-}
-
-.browse-link:hover {
-  text-decoration: underline;
-  color: var(--text);
-}
-
 .run-backup-btn {
   background-color: rgba(0, 255, 100, 0.1);
   border: 1px solid var(--green);
@@ -188,25 +175,6 @@
 .run-backup-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.backup-progress {
-  background-color: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 12px;
-  max-height: 200px;
-  overflow-y: auto;
-}
-
-.backup-progress pre {
-  margin: 0;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
-  color: var(--text2);
-  line-height: 1.4;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .history-section {

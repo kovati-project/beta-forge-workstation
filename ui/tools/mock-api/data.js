@@ -77,6 +77,7 @@ export function status({ now = Date.now() } = {}) {
     running_services: ['vllm-4gpu', 'vllm-embed'],
     last_error: null,
     whisper: null,
+    system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
@@ -104,6 +105,7 @@ export function statusNoTelemetry() {
     running_services: [],
     last_error: null,
     whisper: null,
+    system_mode: 'workstation',
     gpu_telemetry: { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' },
     gpus: [],
   };
@@ -363,8 +365,6 @@ export const mcpTest = (name) => ({
 });
 
 export const network = () => ({
-  jumpbox_ip: '10.8.0.2',
-  jumpbox_ip_configured: true,
   wireguard_connected: null,
   wireguard_peers: null,
   wireguard_reason: 'wg is not available in this container',

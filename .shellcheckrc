@@ -1,0 +1,10 @@
+# shellcheck settings for every script in the repo (CI: .github/workflows/tests.yml).
+#
+# SC1091: sourced files are followed via `# shellcheck source=` where it matters;
+#         docker/.env and other runtime files cannot be.
+# SC2034: "appears unused": the lib/ helpers set variables for the scripts that
+#         source them (LOADOUT_ACTIVE_PROFILE, ...), and colour palettes are shared
+#         copy-paste; both are false positives here.
+# SC2294: the validate-phaseNN.sh check() helpers take each check as one string and
+#         eval it on purpose.
+disable=SC1091,SC2034,SC2294

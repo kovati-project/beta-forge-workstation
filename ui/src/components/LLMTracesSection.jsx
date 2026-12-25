@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { getTraces } from '../utils/monitorAPI';
 import './LLMTracesSection.css';
+
+export const TRACE_FILTER_DEBOUNCE_MS = 300;
 
 export function LLMTracesSection() {
   const [traces, setTraces] = useState([]);
@@ -13,17 +15,30 @@ export function LLMTracesSection() {
     latency_min: 0,
   });
 
+  // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
+  // a newer request aborts the older one so a slow answer cannot replace a newer
+  // list, and the list on screen stays while the next one loads (#287).
+  const firstLoad = useRef(true);
   useEffect(() => {
-    loadTraces();
+    const controller = new AbortController();
+    const wait = firstLoad.current ? 0 : TRACE_FILTER_DEBOUNCE_MS;
+    firstLoad.current = false;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await getTraces(filters, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setTraces(data.traces || []);
+        setUnavailable(data.available === false ? data.reason || 'Langfuse is unavailable' : null);
+        setLoading(false);
+      } catch {
+        // aborted: a newer request (or unmount) replaced this one
+      }
+    }, wait);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [filters]);
-
-  const loadTraces = async () => {
-    setLoading(true);
-    const data = await getTraces(filters);
-    setTraces(data.traces || []);
-    setUnavailable(data.available === false ? data.reason || 'Langfuse is unavailable' : null);
-    setLoading(false);
-  };
 
   const getLatencyColor = (latency) => {
     if (latency < 2) return '--cyan';
@@ -39,11 +54,12 @@ export function LLMTracesSection() {
     <div className="llm-traces-section">
       <div className="section-header">
         <h3>LLM Traces</h3>
-        <span className="source">Langfuse :3002</span>
+        <span className="source">from Langfuse</span>
         <div className="filter-controls">
           <input
             type="text"
             placeholder="Model filter..."
+            aria-label="Filter by model"
             className="filter-input"
             onChange={(e) =>
               setFilters((p) => ({ ...p, model: e.target.value }))
@@ -52,6 +68,7 @@ export function LLMTracesSection() {
           <input
             type="number"
             placeholder="Min latency (s)"
+            aria-label="Minimum latency in seconds"
             className="filter-input"
             onChange={(e) =>
               setFilters((p) => ({
@@ -63,7 +80,7 @@ export function LLMTracesSection() {
         </div>
       </div>
 
-      {loading ? (
+      {loading && traces.length === 0 ? (
         <div className="loading">Loading traces...</div>
       ) : unavailable ? (
         <div className="empty">Traces unavailable: {unavailable}</div>
@@ -87,11 +104,11 @@ export function LLMTracesSection() {
                   <span className="toggle">{isExpanded ? '▾' : '▸'}</span>
                   <span className="time">{trace.time}</span>
                   <span className="model">{trace.model}</span>
-                  <span className="tokens">
-                    {trace.prompt_tokens?.toLocaleString()}
+                  <span className="tokens" title="Prompt tokens">
+                    {trace.prompt_tokens?.toLocaleString() ?? '—'} in
                   </span>
-                  <span className="tokens">
-                    {trace.completion_tokens?.toLocaleString()}
+                  <span className="tokens" title="Completion tokens">
+                    {trace.completion_tokens?.toLocaleString() ?? '—'} out
                   </span>
                   <span className={`latency latency-${latencyColor.slice(2)}`}>
                     {trace.latency.toFixed(2)}s
@@ -107,7 +124,7 @@ export function LLMTracesSection() {
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
                           ? trace.prompt
-                          : '██████████████████ (click to reveal)'}
+                          : '██████████████████ (hidden: press Reveal)'}
                       </span>
                       <button
                         className="reveal-btn"

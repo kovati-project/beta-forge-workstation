@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { compileGrep, createReplayFilter, lastLogTimestamp, logTimestamp, reconnectDelay, splitMatches } from '../src/utils/logTail.js';
+import { MAX_GREP_PATTERN, appendLines, compileGrep, createReplayFilter, lastLogTimestamp, logTimestamp, reconnectDelay, splitMatches } from '../src/utils/logTail.js';
 
 const L = (s, text = 'x') => `2026-11-29T10:00:${s}.123456789Z ${text}`;
 
@@ -52,7 +52,7 @@ test('a line without a comparable timestamp is shown and ends the filtering', ()
 
 test('the grep filter is a regex when valid and literal text when it is not', () => {
   assert.equal(compileGrep(''), null);
-  assert.ok('step 7 ERROR'.search(compileGrep('error|warn')) >= 0);
+  assert.ok('step 7 ERROR'.search(compileGrep('/error|warn/')) >= 0);
   // "(" alone is not a regular expression: it must not throw, and matches itself
   const literal = compileGrep('foo(');
   assert.ok('call foo( now'.search(literal) >= 0);
@@ -74,4 +74,25 @@ test('matches are split out for highlighting, with the text untouched', () => {
 test('reconnect delay backs off to 30 seconds', () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 20].map(reconnectDelay), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
   assert.equal(reconnectDelay(-1), 2000);
+});
+
+test('the grep filter is literal unless written as /regex/, and refuses catastrophic patterns (#287)', () => {
+  assert.equal('step 7 ERROR'.search(compileGrep('error|warn')), -1);   // literal "error|warn"
+  assert.ok('a error|warn b'.search(compileGrep('error|warn')) >= 0);
+  assert.ok('step 7 ERROR'.search(compileGrep('/error|warn/')) >= 0);
+  assert.ok('step 12'.search(compileGrep('/step 1[0-9]/')) >= 0);
+  // nested quantifiers are taken literally: matching them must stay fast
+  const evil = compileGrep('/(a+)+$/');
+  const start = Date.now();
+  assert.equal(`${'a'.repeat(40)}!`.search(evil), -1);
+  assert.ok(Date.now() - start < 100);
+  assert.ok('x /(a+)+$/ y'.search(evil) >= 0);
+  assert.equal(compileGrep(`/${'a'.repeat(MAX_GREP_PATTERN + 1)}/`).source.startsWith('\\/'), true);
+});
+
+test('appendLines numbers lines so each keeps its key as the window slides', () => {
+  let win = appendLines([], ['a', 'b'], 3);
+  assert.deepEqual(win, [{ seq: 0, text: 'a' }, { seq: 1, text: 'b' }]);
+  win = appendLines(win, ['c', 'd'], 3);
+  assert.deepEqual(win, [{ seq: 1, text: 'b' }, { seq: 2, text: 'c' }, { seq: 3, text: 'd' }]);
 });

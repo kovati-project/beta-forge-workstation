@@ -31,6 +31,7 @@ mkdir -p "$STUB"
 #   STUB_STATUS_DOWN=1        :8800/status fails (connection refused)
 #   STUB_DOWN_PORTS="a b"     every request to these localhost ports fails (000)
 #   STUB_CURL_LOG=file        every requested URL is appended here
+#   STUB_OVERSEER_BODY=...    body of GET :3004/health (default: OpenHands reachable)
 # Everything else answers 200.
 cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -49,6 +50,8 @@ for p in ${STUB_DOWN_PORTS:-}; do
   if [ "$p" = "$port" ]; then [ "$want_code" = 1 ] && printf 000; exit 7; fi
 done
 case "$url" in
+  *:3004/health)
+    printf '%s' "${STUB_OVERSEER_BODY:-{\"ok\":true,\"openhands\":true,\"active_tasks\":0\}}"; exit 0 ;;
   */status)
     if [ -n "${STUB_STATUS_DOWN:-}" ]; then exit 7; fi
     printf '%s' "${STUB_STATUS_JSON:-}"; exit 0 ;;
@@ -60,6 +63,7 @@ STUBEOF
 # docker stub. Knobs (env):
 #   STUB_RUNNING="a b"   containers `docker inspect` reports as running
 #   STUB_PG_DOWN="a b"   `docker exec <name> pg_isready` fails for these containers
+#   STUB_UNHEALTHY="a b" running containers whose Docker healthcheck says unhealthy
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$1" in
@@ -67,6 +71,11 @@ case "$1" in
   compose) echo "Docker Compose version stub" ;;
   inspect)
     c=${!#}
+    case "$*" in
+      *Health*)
+        for r in ${STUB_UNHEALTHY:-}; do [ "$r" = "$c" ] && { echo unhealthy; exit 0; }; done
+        for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo healthy; exit 0; }; done ;;
+    esac
     for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo true; exit 0; }; done
     echo "Error: No such object: $c" >&2; exit 1 ;;
   exec)
@@ -227,6 +236,64 @@ rc=$?
 check "persistence Disabled: warns" said "Persistence mode is not Enabled"
 check "persistence Disabled: names the fix" said "enable-gpu-persistence.sh"
 check "persistence Disabled: still exit 0 (warning only)" test "$rc" -eq 0
+
+# 12. Caddy (#291): skipped when not running, probed over HTTPS when running
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "caddy not running: skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "Caddy (not running)" "$2"' _ "$rc" "$WORK/out"
+check "caddy not running: not probed" not_probed "localhost:443"
+run_hc STUB_RUNNING="$HUIHUI_RUN caddy" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "caddy running and healthy: exit 0" test "$rc" -eq 0
+check "caddy running: /.health probed" probed "https://localhost:443/.health"
+run_hc STUB_RUNNING="$HUIHUI_RUN caddy" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="443"
+rc=$?
+check "caddy running but /.health fails: exit non-zero" test "$rc" -ne 0
+check "caddy failure is named" said "Caddy (https://localhost/.health)"
+
+# 13. OpenHands overseer (#291): opt-in. Skipped when not running and not configured;
+# a failure when OVERSEER_API_TOKEN is set but the container is down; /health probed
+# when running. The configured cases run a copy whose docker/.env the test controls.
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "overseer not running, not configured: skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "OpenHands overseer (:3004) (not running; opt-in)" "$2"' _ "$rc" "$WORK/out"
+check "overseer not running: not probed" not_probed "localhost:3004"
+run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "overseer running and healthy: exit 0" test "$rc" -eq 0
+check "overseer running: /health probed" probed "http://localhost:3004/health"
+check "overseer running and healthy: reported" said "✓.*OpenHands overseer (:3004)"
+run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="3004"
+rc=$?
+check "overseer running but /health fails: exit non-zero" test "$rc" -ne 0
+check "overseer /health failure is named" said "OpenHands overseer (:3004) (/health does not answer)"
+run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_UNHEALTHY="openhands-overseer" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "overseer Docker healthcheck unhealthy: exit non-zero" test "$rc" -ne 0
+check "overseer unhealthy is named" said "Docker healthcheck: unhealthy"
+run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    STUB_OVERSEER_BODY='{"ok": true, "openhands": false, "active_tasks": 0}'
+rc=$?
+check "overseer cannot reach OpenHands: a warning, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "cannot reach OpenHands" "$2"' _ "$rc" "$WORK/out"
+
+COPY="$WORK/copy"
+mkdir -p "$COPY/scripts/lib" "$COPY/docker"
+cp "$SCRIPT" "$COPY/scripts/healthcheck.sh"
+cp "$(dirname "$SCRIPT")/lib/workstation-host.sh" "$COPY/scripts/lib/"
+SECRET_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+printf 'OVERSEER_API_TOKEN=%s\n' "$SECRET_TOKEN" > "$COPY/docker/.env"
+SAVED_SCRIPT=$SCRIPT
+SCRIPT="$COPY/scripts/healthcheck.sh"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "overseer configured but not running: exit non-zero" test "$rc" -ne 0
+check "overseer configured but not running: says how to start it" said "OVERSEER_API_TOKEN is set in docker/.env; start it: bash scripts/deploy-phase11.sh"
+check "overseer configured: the token is never printed" bash -c '! grep -q "$1" "$2"' _ "$SECRET_TOKEN" "$WORK/out"
+printf 'OVERSEER_API_TOKEN=\n' > "$COPY/docker/.env"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "overseer token empty: not configured, skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "(not running; opt-in)" "$2"' _ "$rc" "$WORK/out"
+SCRIPT=$SAVED_SCRIPT
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

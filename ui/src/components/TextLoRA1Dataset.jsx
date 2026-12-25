@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Btn } from './Btn';
 import { getStorageList } from '../utils/trainingAPI';
+import { alpacaRowProblem } from '../utils/alpaca';
+import { errorDetail } from '../utils/apiErrors';
 import './TextLoRA1Dataset.css';
 
 const DATASET_DIR = '/data/training/text/formatted';
@@ -14,24 +16,21 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
   const [selected, setSelected] = useState(initialValue?.path || null);
   const [preview, setPreview] = useState([]);
   const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(mode === 'browse');
 
+  // List the folder whenever Browse is shown. State is set only when the answer
+  // arrives (and not after unmount).
   useEffect(() => {
-    if (mode === 'browse') {
-      loadFiles();
-    }
+    if (mode !== 'browse') return undefined;
+    let cancelled = false;
+    getStorageList(DATASET_DIR).then(({ files: list, error: listError }) => {
+      if (cancelled) return;
+      setError(listError ? `Failed to load files: ${listError}` : null);
+      setFiles(list.filter((f) => !f.is_dir));
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
   }, [mode]);
-
-  const loadFiles = async () => {
-    setLoading(true);
-    setError(null);
-    const { files: list, error: listError } = await getStorageList(DATASET_DIR);
-    if (listError) {
-      setError(`Failed to load files: ${listError}`);
-    }
-    setFiles(list.filter((f) => !f.is_dir));
-    setLoading(false);
-  };
 
   const handleFileSelect = async (file) => {
     const path = filePath(file);
@@ -46,14 +45,8 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         `/api/storage/preview?path=${encodeURIComponent(path)}&n=3`
       );
       if (!response.ok) {
-        let detail = `HTTP ${response.status}`;
-        try {
-          const body = await response.json();
-          if (body && body.detail) detail = body.detail;
-        } catch {
-          // non-JSON error body; keep the status text
-        }
-        setError(`Failed to load preview: ${detail}`);
+        // A validation error's detail is an array: errorDetail makes it readable.
+        setError(`Failed to load preview: ${await errorDetail(response, `HTTP ${response.status}`)}`);
         return;
       }
       const data = await response.json();
@@ -77,8 +70,10 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
     for (let i = 0; i < Math.min(3, lines.length); i++) {
       try {
         const obj = JSON.parse(lines[i]);
-        if (!obj.instruction || !obj.input || !obj.output) {
-          errors.push(`Line ${i + 1}: missing required fields`);
+        const problem = alpacaRowProblem(obj);
+        if (problem) {
+          errors.push(`Line ${i + 1}: ${problem}`);
+          continue;
         }
         previewLines.push(
           `"${obj.instruction.substring(0, 40)}..." | "${obj.input.substring(0, 20)}..." | "${obj.output.substring(0, 20)}..."`
@@ -93,9 +88,13 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
       return;
     }
 
-    setSelected(file.name);
+    // The file is only read here, never uploaded, so there is no server path to
+    // select: a bare file name would reach the trainer as a path that doesn't exist.
+    setSelected(null);
     setPreview(previewLines);
-    setError(null);
+    setError(
+      `${file.name} looks valid, but uploading is not supported yet. Copy it to ${DATASET_DIR}/ and pick it under Browse.`
+    );
   };
 
   const canNext = !!selected;
@@ -107,15 +106,17 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
       <div className="dataset-mode-tabs">
         <button
           className={`mode-tab ${mode === 'upload' ? 'active' : ''}`}
+          aria-pressed={mode === 'upload'}
           onClick={() => setMode('upload')}
         >
           ○ Upload .jsonl file
         </button>
         <button
           className={`mode-tab ${mode === 'browse' ? 'active' : ''}`}
+          aria-pressed={mode === 'browse'}
           onClick={() => setMode('browse')}
         >
-          ● Browse MinIO /data/training/text/formatted/
+          ● Browse /data/training/text/formatted/
         </button>
       </div>
 
@@ -148,7 +149,18 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
                     className={`file-row ${selected === filePath(file) ? 'selected' : ''}`}
                     onClick={() => handleFileSelect(file)}
                   >
-                    <td>{file.name}</td>
+                    <td>
+                      {/* The row is clickable with a mouse; the button is the
+                          keyboard and screen-reader way to pick the file (#286). */}
+                      <button
+                        type="button"
+                        className="file-pick"
+                        aria-pressed={selected === filePath(file)}
+                        onClick={(e) => { e.stopPropagation(); handleFileSelect(file); }}
+                      >
+                        {file.name}
+                      </button>
+                    </td>
                     <td>{file.records?.toLocaleString() || '—'}</td>
                     <td>{file.modified || '—'}</td>
                   </tr>
@@ -159,7 +171,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         </div>
       )}
 
-      {error && <div className="error-message">{error}</div>}
+      {error && <div className="error-message" role="alert">{error}</div>}
 
       {preview.length > 0 && (
         <div className="preview-section">

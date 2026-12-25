@@ -74,6 +74,22 @@ services:
     depends_on:
       openhands:
         condition: service_healthy
+    # Runs as uid 10001 (overseer/Dockerfile) and needs no capabilities (#68).
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Same probe as the Dockerfile's HEALTHCHECK, stated here so compose,
+    # `docker ps` and deploy-phase11.sh agree on it (#291). /health needs no
+    # token and bounds its own OpenHands check to 3 s, inside the 5 s timeout;
+    # it answers 200 even when OpenHands is down (its body says so), so an
+    # OpenHands outage does not restart the overseer.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     ports:
       - "3004:8080"
     volumes:

@@ -18,19 +18,15 @@
   flex-wrap: wrap;
 }
 
-/* Responsive: ensure proper stacking on smaller screens */
-@media (max-width: 1920px) {
-  .dashboard-row-2 > * {
-    flex: 1;
-    min-width: 300px;
-  }
-
-  .dashboard-row-3 > * {
-    flex: 1;
-    min-width: 300px;
-  }
+/* Panels share each row at every width. These were inside a max-width:1920px
+   query, so rows stopped stretching on wider screens (#288). */
+.dashboard-row-2 > *,
+.dashboard-row-3 > * {
+  flex: 1;
+  min-width: 300px;
 }
 
+/* Stack the rows on smaller screens */
 @media (max-width: 1280px) {
   .dashboard-row-2 {
     flex-direction: column;

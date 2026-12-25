@@ -4,7 +4,7 @@ Python stand-ins for the upstreams, and send raw requests (no client-side path
 cleaning), so route behaviour is tested rather than a copy of a regex.
 
 Needs a `caddy` binary: $CADDY_BIN, or `caddy` on PATH. Tests skip without one; the
-`caddy` workflow in CI extracts it from the caddy:2-alpine image (the one in
+`caddy` workflow in CI extracts it from the caddy:2.11.9-alpine image (the one in
 docker/compose.caddy.yml).
 
 What is rewritten, and nothing else: the site address (plain http on a loopback

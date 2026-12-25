@@ -124,17 +124,6 @@ def test_config_env_write_failure_is_fixed(cfg, monkeypatch, caplog):
     _check(r, 500, "Failed to update docker/.env", caplog)
 
 
-# ── network.py ───────────────────────────────────────────────────────────────
-
-def test_network_jumpbox_save_failure_is_fixed(api, monkeypatch, caplog):
-    from api import network
-    monkeypatch.setattr(network, "set_env_values",
-                        lambda *a, **k: (_ for _ in ()).throw(OSError(f"no write: {SECRET}")))
-    with caplog.at_level(logging.ERROR, logger="api.network"):
-        r = api.client.patch("/api/network", json={"jumpbox_ip": "10.1.2.3"})
-    _check(r, 500, "Failed to save JUMPBOX_IP", caplog)
-
-
 # ── setup.py ─────────────────────────────────────────────────────────────────
 
 def test_setup_probe_failure_is_fixed(api, monkeypatch, caplog):

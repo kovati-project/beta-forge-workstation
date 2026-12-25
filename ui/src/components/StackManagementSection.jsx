@@ -1,8 +1,16 @@
-import { useState, useEffect } from 'react';
-import { getStackImages, updateAllServices, rollbackService } from '../utils/settingsAPI';
+import { useState } from 'react';
+import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import './StackManagementSection.css';
+
+// Start of an update stream line about a database to recreate by hand
+// (MANUAL_PREFIX in loadout-manager/api/stack.py).
+const MANUAL_PREFIX = 'Manual update needed: ';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
@@ -12,19 +20,31 @@ export function StackManagementSection({ isAppliance }) {
   const [updateLines, setUpdateLines] = useState([]);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const { confirm } = useDialogs();
+  const rollingBack = useInFlight();
 
-  useEffect(() => {
-    const loadImages = async () => {
-      const data = await getStackImages();
-      setImages(data.images || []);
-      setImagesError(data.error || null);
-      setLoading(false);
-    };
-    loadImages();
-  }, []);
+  // Databases the update pulled a new image for but never recreates (#233).
+  const manualLines = updateLines
+    .filter((line) => line.startsWith(MANUAL_PREFIX))
+    .map((line) => line.slice(MANUAL_PREFIX.length));
+
+  // On mount, on Refresh and after an update; a late or superseded answer is
+  // dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const data = await getStackImages();
+    if (!isCurrent()) return;
+    setImages(data.images || []);
+    setImagesError(data.error || null);
+    setLoading(false);
+  });
 
   const handleUpdateAll = async () => {
-    if (!window.confirm('Pull latest images and restart all services? Brief downtime.')) return;
+    if (updating) return;
+    if (!(await confirm({
+      title: 'Update images?',
+      message: IMAGE_UPDATE_CONFIRM,
+      confirmLabel: 'Update Images',
+    }))) return;
 
     setUpdating(true);
     setUpdateLines(['Starting update process...']);
@@ -47,9 +67,7 @@ export function StackManagementSection({ isAppliance }) {
       }
 
       // Reload images, whatever the outcome: some services may have been updated
-      const data = await getStackImages();
-      setImages(data.images || []);
-      setImagesError(data.error || null);
+      await reload();
     } catch (err) {
       setError(`Update failed: ${err.message}`);
     } finally {
@@ -58,19 +76,25 @@ export function StackManagementSection({ isAppliance }) {
   };
 
   const handleRollback = async (serviceName) => {
-    if (!window.confirm(`Roll back ${serviceName}?`)) return;
+    if (rollingBack.isBusy(serviceName)) return;
+    if (!(await confirm({
+      title: `Roll back ${serviceName}?`,
+      message: 'It is recreated from its previous image.',
+      confirmLabel: 'Roll back',
+      danger: true,
+    }))) return;
 
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await rollbackService(serviceName);
-      setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
-      const data = await getStackImages();
-      setImages(data.images || []);
-      setImagesError(data.error || null);
-    } catch (err) {
-      setError(`Rollback failed: ${err.message}`);
-    }
+    await rollingBack.run(serviceName, async () => {
+      setError(null);
+      setNotice(null);
+      try {
+        const result = await rollbackService(serviceName);
+        setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
+        await reload();
+      } catch (err) {
+        setError(`Rollback failed: ${err.message}`);
+      }
+    });
   };
 
   if (loading) {
@@ -92,16 +116,26 @@ export function StackManagementSection({ isAppliance }) {
 
   return (
     <div className="stack-section">
-      {error && <div className="error-banner">{error}</div>}
-      {notice && <div className="success-banner">{notice}</div>}
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      {notice && <div className="success-banner" role="status">{notice}</div>}
+      {manualLines.length > 0 && (
+        <div className="warning-banner" role="alert">
+          <strong>Databases not recreated, manual update needed</strong>
+          <ul>
+            {manualLines.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
+      )}
 
       <button
         className="update-all-btn"
         onClick={handleUpdateAll}
         disabled={updating}
       >
-        {updating ? '⟳ Updating all services...' : 'Update All Services'}
+        {updating ? '⟳ Updating images...' : 'Update Images'}
       </button>
+      {' '}
+      <RefreshButton onClick={reload} refreshing={refreshing} disabled={updating} what="image list" />
 
       {updateLines.length > 0 && (
         <div className="update-progress">
@@ -141,9 +175,11 @@ export function StackManagementSection({ isAppliance }) {
                     <button
                       className="rollback-btn"
                       onClick={() => handleRollback(image.service)}
-                      title="Rollback to previous digest"
+                      disabled={rollingBack.isBusy(image.service)}
+                      title="Roll back to the previous image"
+                      aria-label={`Roll back ${image.service}`}
                     >
-                      RB
+                      {rollingBack.isBusy(image.service) ? 'Rolling back…' : 'Roll back'}
                     </button>
                   )}
                 </td>
