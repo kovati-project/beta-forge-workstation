@@ -316,6 +316,7 @@ def test_create_user_with_groups_by_name_and_pk(ak):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["group_names"] == ["Developer", "User"]
+    assert body["type"] == "internal"       # the Users table offers Delete by it (#607)
     assert sorted(ak.fake.users[body["pk"]]["groups"]) == sorted([DEV_PK, USER_PK])
     assert ("POST", f"/api/v3/core/groups/{DEV_PK}/add_user/") in ak.fake.calls
     assert ("POST", f"/api/v3/core/groups/{USER_PK}/add_user/") in ak.fake.calls
@@ -326,6 +327,7 @@ def test_create_user_without_groups_makes_no_group_calls(ak):
         "username": "dave", "email": "dave@x.test", "password": "pw-long-enough"})
     assert r.status_code == 200
     assert r.json()["group_names"] == []
+    assert r.json()["type"] == "internal"
     assert not [c for c in ak.fake.calls if "/groups/" in c[1]]
 
 
@@ -762,6 +764,7 @@ def test_create_reports_success_when_only_the_read_back_fails(ak, failure):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["username"] == "late"
+    assert body["type"] == "internal"
     assert body["group_names"] == ["Developer", "User"]
     assert sorted(body["groups"]) == sorted([DEV_PK, USER_PK])
     assert sorted(ak.fake.users[body["pk"]]["groups"]) == sorted([DEV_PK, USER_PK])
