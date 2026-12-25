@@ -113,6 +113,7 @@ for c in vllm-4gpu vllm-embed; do
         to_start+=("$c")
     fi
 done
+ensure_workstation_network
 if [[ ${#to_start[@]} -gt 0 ]]; then
     docker compose -f "$REPO_ROOT/docker/compose.inference.yml" up -d "${to_start[@]}"
 fi
