@@ -15,7 +15,16 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from api import llm_proxy
+# Imported through the session's main_module, never at collection time: importing
+# `api` before conftest stubs pynvml/docker binds the real ones for every later test.
+llm_proxy = None
+
+
+@pytest.fixture(autouse=True)
+def _llm_proxy_module(main_module):
+    global llm_proxy
+    llm_proxy = main_module.llm_proxy
+    return llm_proxy
 
 PROFILES = {
     "inference-4gpu": {"services": ["vllm-4gpu", "vllm-embed", "whisper"]},
@@ -74,7 +83,7 @@ class FakeVllm:
 
 
 @pytest.fixture
-def proxy(monkeypatch):
+def proxy(_llm_proxy_module, monkeypatch):
     vllm = FakeVllm()
     host = SimpleNamespace(
         state={"active_profile": "inference-4gpu", "switching": False, "last_switched": "t1",
