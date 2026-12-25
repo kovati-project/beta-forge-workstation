@@ -29,7 +29,8 @@ const isDownData = (data) => !data || data.available === false;
 // Loads one history endpoint for `range` and refreshes it every minute. The result
 // is stored with the range it answers, so a stale answer is never shown for the
 // range now selected and `loading` needs no extra state. `asked`: the failure is what
-// picking a range (`picked`) got, and stays so while the refreshes keep failing.
+// picking a range (`picked`) got, and stays so while the refreshes keep failing with
+// the same reason (another reason inside an alert would be read as a new alert).
 function useHistory(load, range, picked) {
   const [result, setResult] = useState(null);
   // A failure held from before another range was picked is dropped: coming back
@@ -49,9 +50,10 @@ function useHistory(load, range, picked) {
       const data = await load(range);
       if (cancelled) return;
       const down = isDownData(data);
-      setResult((prev) => ({
-        range, data, asked: down && (byPick || (prev?.range === range && prev.asked)),
-      }));
+      setResult((prev) => {
+        const still = prev?.range === range && prev.asked && prev.data?.reason === data?.reason;
+        return { range, data, asked: down && (byPick || still) };
+      });
     };
     run();
     const id = setInterval(run, REFRESH_MS);
@@ -68,14 +70,22 @@ function useHistory(load, range, picked) {
 
 const isDown = (state) => !state.loading && isDownData(state.data);
 
-// `quiet`: another group already announces this failure.
-function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, quiet }) {
+// `waiting`: the group that would announce this failure has no answer yet.
+// `covered`: that group is down too, and announces it.
+function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, waiting, covered }) {
   const { loading, data } = state;
   const down = isDown(state);
+  const quiet = waiting || covered;
+  // Once the other group has covered a failure, it is not an alert again: that
+  // group coming back is found by a refresh, not asked for. A new pick (which
+  // loads first) starts over.
+  const [wasCovered, setWasCovered] = useState(false);
+  const nowCovered = !loading && (wasCovered || (covered && down && state.asked));
+  if (wasCovered !== nowCovered) setWasCovered(nowCovered);
   // A failure is news once graphs were shown, or after picking another range.
   const news = useSeen((!loading && !down) || rangeChanged) && !quiet;
   // After a pick it is an alert; found by a refresh, it goes in the status region.
-  const alert = down && state.asked && !quiet;
+  const alert = down && state.asked && !quiet && !nowCovered;
   const polled = news && !alert;
   const notice = down && (
     <Unavailable
@@ -153,7 +163,8 @@ export function ResourceHistory({ range, onRangeChange }) {
         charts={SYSTEM_CHARTS}
         labelFor={systemLabel}
         rangeChanged={rangeChanged}
-        quiet={gpu.loading || isDown(gpu)}
+        waiting={gpu.loading}
+        covered={isDown(gpu)}
       />
     </div>
   );
