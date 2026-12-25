@@ -211,9 +211,9 @@ Dashboard's `status_detail` says what failed:
 - **vLLM** (each vLLM service of the active loadout, once its Docker healthcheck has
   left `starting`): `GET /v1/models` every 30 s. Degraded after two failed checks in a
   row: no answer, an error, no model, or a model list without the
-  `--served-model-name` that `docker/compose.inference.yml` gives the service (for
-  example a slot symlink pointing at another model). Check with
-  `curl -s http://localhost:<port>/v1/models` and `docker logs --since 1h <service>`.
+  `--served-model-name` that `docker/compose.inference.yml` gives the service. Check
+  with `curl -s http://localhost:<port>/v1/models` (the vLLM ports answer on the
+  workstation only, #213) and `docker logs --since 1h <service>`.
   `LOADOUT_VLLM_COMPLETION_PROBE=true` in `docker/.env` adds a 1-token completion
   (every 10 minutes, 2 minutes after a failure); it costs GPU time, so it is off by
   default.
