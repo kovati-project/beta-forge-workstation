@@ -8,7 +8,7 @@ Expected duration: ~30 min. No permanent model changes.
 ## Prerequisites
 
 - All base services running: `ollama`, `comfyui`, `postgres`, `minio`, `prometheus`, `grafana`
-- `/data/models/vllm/qwen2.5-32b` present (or swap for any available model)
+- `/data/models/vllm/qwen2.5-14b` present (`base_model` in `configs/axolotl/smoke_test.yml`; or change it there to an available model)
 - `/data/datasets/text/formatted/train.jsonl` present (synthetic data OK — see Step 3)
 
 ---
@@ -127,7 +127,7 @@ EOF
 ## Step 4 — Training: Axolotl smoke test (all 4 GPUs, ~15 min)
 
 ```bash
-# Run 20 training steps with a tiny LoRA on Qwen2.5-32B across all 4 GPUs
+# Run 20 training steps with a tiny LoRA on Qwen2.5-14B across all 4 GPUs
 AXOLOTL_CONFIG=smoke_test.yml \
 docker compose -f docker/compose.training.yml --profile training up axolotl
 
