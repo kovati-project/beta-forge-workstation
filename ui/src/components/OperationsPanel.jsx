@@ -340,8 +340,8 @@ export function OperationsPanel() {
         <div className="maintenance-card">
           <h3>Image Update</h3>
           <p>Pull the latest container images and recreate the running services that changed.
-            GPU services are not touched; activate the loadout again for those. OS and driver
-            updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
+            GPU services are not touched; for those, stop the loadout and activate it again. OS
+            and driver updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
           <button
             className="btn-action btn-update"
             onClick={handleImageUpdate}

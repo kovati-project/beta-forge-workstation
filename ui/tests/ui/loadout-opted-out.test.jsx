@@ -46,4 +46,11 @@ describe('Loadout with opted-out services', () => {
     fireEvent.click(activate);
     await waitFor(() => expect(pageText(document.body)).toContain(MESSAGE));
   });
+
+  // The active loadout's Activate button is disabled, so "activate it again" alone cannot be done.
+  it('says to stop the loadout before activating it again after an image update', async () => {
+    const { container } = await renderPage('/operations');
+    fireEvent.click([...container.querySelectorAll('button')].find((b) => b.textContent === 'Maintenance'));
+    await waitFor(() => expect(pageText(document.body)).toContain('stop the loadout and activate it again'));
+  });
 });

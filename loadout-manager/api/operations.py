@@ -439,7 +439,7 @@ def build_runbook() -> List[Dict]:
             "Check service logs: docker logs -f <container_name>, or the Logs tab here",
             f"Switch loadout: curl -X POST {api}/activate/<loadout>",
             "Update images: Settings, Stack update (GPU and loadout services are not "
-            "recreated by it; re-activate the loadout)",
+            "recreated by it; stop the loadout and activate it again)",
         ]},
         {"section": "Maintenance", "steps": [
             "Backups: scripts/install-backup-timer.sh installs ai-workstation-backup.timer "
