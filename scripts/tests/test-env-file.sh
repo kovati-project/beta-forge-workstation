@@ -120,12 +120,12 @@ is "a long run of mixed whitespace at the end is trimmed" "v" "$(env_file_value 
 printf 'KEY=a%20000s\n' "" > "$TMP/env"
 is "20000 spaces at the end are trimmed in under 5 s" "a" \
     "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
-# Long values: each of these took 2 to 25 s when the reader copied the value per step.
+# Long values: the reader copied the whole value once per step, so these took far longer.
 { printf 'KEY=first\nKEY='; head -c 100000 /dev/zero | tr '\0' a; printf '\nB=x\n'; } > "$TMP/env"
 is "a 100000 character value is read in under 2 s" "100000" \
     "$(timeout 2 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env" | wc -c)"
-{ printf 'KEY=v'; for _ in {1..20000}; do printf '\xe3\x80\x80'; done; echo; } > "$TMP/env"
-is "20000 wide spaces at the end are trimmed in under 5 s" "v" \
+{ printf 'KEY=v'; head -c 60000 /dev/zero | sed 's/\x00/\xe3\x80\x80/g'; echo; } > "$TMP/env"
+is "60000 wide spaces at the end are trimmed in under 5 s" "v" \
     "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
 printf 'KEY=1\nKEY=\n' > "$TMP/env"
 is "an empty last assignment wins" "" "$(env_file_value "$TMP/env" KEY)"

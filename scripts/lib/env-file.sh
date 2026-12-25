@@ -516,10 +516,10 @@ env_file_value() {
     # lost with the trailing newlines of $(...). Line by line, as ${value##*$'\n'} takes
     # quadratic time on a long value.
     skip=$(env_file_sed_skip "$1" "$2") \
-        && value=$(set -o pipefail
-                   LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1" \
+        && value=$(LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1" \
                        | { while IFS= read -r line || [[ -n "$line" ]]; do value=$line; done
-                           printf '%s' "$value"; }) || {
+                           printf '%s' "$value"; }
+                   exit "${PIPESTATUS[0]}") || {
         printf '[!] %s: could not read %s from it (sed failed)\n' "$1" "$2" >&2
         return 2
     }
