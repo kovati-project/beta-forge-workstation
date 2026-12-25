@@ -79,6 +79,18 @@ docker logs --tail 50 authentik
 docker compose -f docker/compose.auth.yml up -d --no-recreate
 ```
 
+**Authentik cannot save an uploaded icon or background:**
+```bash
+docker exec authentik id -u                 # the uid it runs as: 1000 for the pinned image
+sudo ls -ldn /data/authentik/media /data/authentik/media/public
+
+# deploy-phase13.sh re-owns media only while it is empty. If it has files and another
+# owner, give the directories Authentik writes to that uid (not /data/authentik itself:
+# the database directories below it belong to other users):
+sudo chown 1000:1000 /data/authentik/media
+sudo test -d /data/authentik/media/public && sudo chown -R 1000:1000 /data/authentik/media/public
+```
+
 **Loadout Manager won't start:**
 ```bash
 docker logs --tail 50 loadout-manager
