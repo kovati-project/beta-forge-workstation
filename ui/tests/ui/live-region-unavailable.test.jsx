@@ -94,7 +94,8 @@ describe('Operations', () => {
     expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('reason 1')]);
   });
 
-  // Logs whose answers are held: `gates[n](reason)` answers the nth request held.
+  // Logs whose answers are held: `gates[n](said)` answers the nth request held,
+  // with a reason it cannot be read, or with a whole answer.
   const heldLogs = async () => {
     const gates = [];
     const state = { held: false };
@@ -102,7 +103,9 @@ describe('Operations', () => {
     const view = await open({
       // the first service is already unreadable when the tab opens
       'GET /api/operations/logs': () => (state.held
-        ? new Promise((resolve) => { gates.push((reason) => resolve(down(reason))); })
+        ? new Promise((resolve) => {
+          gates.push((said) => resolve(typeof said === 'string' ? down(said) : said));
+        })
         : down('old reason')),
     });
     await view.tab('Logs');
@@ -113,12 +116,11 @@ describe('Operations', () => {
     const refresh = () => act(async () => { fireEvent.click(button(view.page, 'Refresh')); });
     // Every alert element that appeared, and what it first said.
     const raised = new Map();
-    const answer = async (index, reason) => {
-      // not settle(): it would wait out its limit while another request is held
-      await act(async () => {
-        gates[index](reason);
-        await new Promise((r) => setTimeout(r, 50));
-      });
+    let answered = 0;
+    const answer = async (index, said) => {
+      await act(async () => { gates[index](said); });
+      answered += 1;
+      await settle(view.api, { held: gates.length - answered });
       alerts(view.page).forEach((el) => { if (!raised.has(el)) raised.set(el, el.textContent); });
     };
     return { ...view, a, b, pick, refresh, answer, raised };
@@ -133,6 +135,22 @@ describe('Operations', () => {
     expect(alerts(page)).toEqual([]);
     await answer(1, 'picked reason');
     expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('picked reason')]);
+  });
+
+  it('a Refresh answering while a pick is pending does not show under the new service', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await pick(b);
+    await answer(0, 'refresh reason');
+    expect(page.textContent).not.toContain('refresh reason');
+  });
+
+  it('nor do the log lines such a Refresh brings', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await pick(b);
+    await answer(0, { logs: [{ timestamp: null, level: 'INFO', message: 'old service line' }] });
+    expect(page.textContent).not.toContain('old service line');
   });
 
   // 0: the Refresh, 1: the pick of another service, 2: picking the first one again

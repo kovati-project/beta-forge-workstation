@@ -34,7 +34,8 @@ export function captureConsole() {
 // live region is still waiting for its text (liveRegions.js). Such a region gets
 // it LIVE_REGION_DELAY_MS after it is put on the page, with no request to show
 // for it, so quiet ticks alone can end before it does. A test that holds requests
-// open on purpose says how many in `held`: exactly that many must be in flight.
+// open on purpose says how many in `held`: settle() waits for exactly that many
+// in flight.
 export async function settle(api, { ticks = 4, limitMs = 5000, held = 0 } = {}) {
   const deadline = Date.now() + limitMs;
   let last = -1;
