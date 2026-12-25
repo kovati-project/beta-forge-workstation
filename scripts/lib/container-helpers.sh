@@ -5,7 +5,10 @@
 # them creates: on a fresh host `up` fails without it. Idempotent; call it before
 # the first `up` of such a file.
 ensure_workstation_network() {
-    docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
+    docker network inspect ai-workstation &>/dev/null && return 0
+    docker network create ai-workstation && return 0
+    echo "ERROR: could not create the docker network ai-workstation" >&2
+    return 1
 }
 
 # remove_orphan: remove a container if it exists under a different Compose project.

@@ -13,23 +13,19 @@
 - [ ] Phase 05 deployed — Open WebUI running (primary service being protected)
 - [ ] Port check: MinIO S3 API is on host port `9000` — Authentik is mapped to `9080:9000` (container internal still `:9000`; host port is `9080`)
 
-**Phase 01 note:** Caddy reverse proxy / forward auth is deferred (Phase 01 tabled). For now, services are accessible at direct IPs without auth enforcement at the network level. Authentik is deployed and configured so it's ready when Phase 01 is activated.
+**Phase 01 note:** `deploy-phase13.sh` also deploys `configs/caddy/Caddyfile.security` and starts Caddy (forward auth). See [authentik-https.md](../../docs/runbooks/authentik-https.md).
 
 ---
 
 ## Step 1 — Generate Secrets
 
-The deploy script auto-generates secrets using `openssl rand`. You can also pre-generate them manually for record-keeping:
+`deploy-phase13.sh` generates no secrets. It needs `docker/.env` to exist and stops if it does not. `scripts/init-secrets.sh` writes that file (mode `600`), including `AUTHENTIK_PG_PASSWORD`, `AUTHENTIK_REDIS_PASSWORD` and `AUTHENTIK_SECRET_KEY`:
 
 ```bash
-openssl rand -base64 32   # POSTGRES_PASSWORD
-openssl rand -base64 32   # REDIS_PASSWORD
-openssl rand -base64 60   # AUTHENTIK_SECRET_KEY (needs 60 chars)
+ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/init-secrets.sh"
 ```
 
-See `configs/authentik/.env.example` for the `.env` format. The deploy script writes `.env` to the project root (`~/ai-workstation/.env`) and sets permissions to `600`.
-
-**Back up `.env` before it's overwritten.** The deploy script skips generation if `.env` already exists — the Postgres password cannot be changed after the database is initialised without wiping the Authentik database.
+**Back up `docker/.env`.** The Postgres password cannot be changed by editing the file once the Authentik database is initialised.
 
 ---
 
@@ -63,12 +59,12 @@ ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase13.sh"
 ```
 
 The script:
-1. Generates `.env` with random secrets (skips if `.env` exists)
-2. Adds `.env` to `.gitignore`
-3. Creates `/data/authentik/` directories
-4. Starts `compose.auth.yml` (Postgres, Redis, Authentik server, Authentik worker)
-5. Polls `http://localhost:9080/-/health/live/` — waits up to 60s
-6. Prints instructions for Caddy TLS setup (deferred — skip for now)
+1. Checks that `docker/.env` exists
+2. Creates `/data/authentik/` directories
+3. Starts `compose.auth.yml` (Postgres, Redis, Authentik server, Authentik worker)
+4. Polls `http://localhost:9080/-/health/live/` — waits up to 300s (`PHASE13_AUTHENTIK_TIMEOUT`)
+5. Copies `configs/caddy/Caddyfile.security` to `/data/caddy/Caddyfile` (backing up a different one) and starts or reloads Caddy. A Caddy that cannot be started is reported and does not fail the phase
+6. Prints the next steps (Authentik setup, firewall, security audit)
 
 Authentik takes 30–90s to initialise its database schema on first start. The polling loop handles this.
 

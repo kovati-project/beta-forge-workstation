@@ -100,45 +100,19 @@ docker run -d \
 
 ---
 
-## Step 3 — Network Segmentation
+## Step 3 — Networks
 
-```bash
-# Create isolated Docker networks per service tier
-docker network create --driver bridge ai-inference    # inference services
-docker network create --driver bridge ai-training     # training services
-docker network create --driver bridge ai-storage      # storage services
-docker network create --driver bridge ai-monitoring   # metrics services
-docker network create --driver bridge ai-agents       # agentic services
+There are no networks to create by hand. The compose files and deploy scripts set them up:
 
-# Rule: services only on networks they need
-# e.g., Label Studio only on ai-training
-#       Grafana on ai-monitoring (read access to other nets)
-#       Open WebUI on ai-inference + ai-storage (needs both)
-```
+| Network | Created by | Used by |
+| ------- | ---------- | ------- |
+| `ai-workstation` | the deploy scripts, when missing | the service stacks |
+| `ai-loadout` | `docker/compose.loadout.yml` | Loadout Manager, Caddy |
+| `ai-auth` | `docker/compose.auth.yml` | Authentik server and worker, Caddy |
+| `ai-auth-backend` (internal) | `docker/compose.auth.yml` | Authentik and its Postgres and Redis |
+| `dify-internal`, `dify-backend` (internal) | `docker/compose.agentic.yml` | Dify |
 
-Update compose files to assign networks:
-
-```yaml
-services:
-  open-webui:
-    networks:
-      - ai-inference
-      - ai-storage
-  
-  ollama:
-    networks:
-      - ai-inference
-
-  qdrant:
-    networks:
-      - ai-storage
-
-networks:
-  ai-inference:
-    external: true
-  ai-storage:
-    external: true
-```
+Segmentation per service tier is not in place: the service stacks share `ai-workstation` (#68).
 
 ---
 

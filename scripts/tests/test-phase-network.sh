@@ -67,6 +67,7 @@ case "$1 ${2:-}" in
         [[ "$3" != ai-workstation || -e "$NET_FILE" ]] || exit 1 ;;
     "network create")
         [[ "${!#}" == ai-workstation ]] || exit 0
+        [[ -z "${NET_CREATE_FAIL:-}" ]] || { echo "stub: create refused" >&2; exit 1; }
         [[ ! -e "$NET_FILE" ]] || { echo "network with name ai-workstation already exists" >&2; exit 1; }
         : > "$NET_FILE" ;;
     "compose "*)
@@ -101,8 +102,10 @@ case "$*" in
     *) echo '{"status":"ok","data":[{"id":"qwen3.8-27b"},{"id":"nomic-embed-text"}]}' ;;
 esac
 STUB
-# jq only formats what phase 06 prints at the end
-for s in sudo sleep jq; do
+# jq only formats what phase 06 prints at the end, at the end of a pipe: it has to
+# read its input, or curl gets SIGPIPE now and then and the phase exits 141
+printf '#!/usr/bin/env bash\ncat >/dev/null\n' > "$WORK/bin/jq"
+for s in sudo sleep; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/bin/$s"
 done
 chmod +x "$WORK"/bin/* "$REPO"/scripts/*.sh
@@ -111,7 +114,7 @@ run_phase() { # run_phase <script> <missing|exists>: sets OUT and RC
     rm -f "$LOG" "$NET"
     [[ "$2" == missing ]] || : > "$NET"
     OUT=$(cd "$REPO" && env -i HOME="$WORK/home" PATH="$WORK/bin:/usr/bin:/bin" \
-        CALL_LOG="$LOG" NET_FILE="$NET" timeout 60 bash "$REPO/scripts/$1" 2>&1 </dev/null)
+        CALL_LOG="$LOG" NET_FILE="$NET" NET_CREATE_FAIL="${NET_CREATE_FAIL:-}" timeout 60 bash "$REPO/scripts/$1" 2>&1 </dev/null)
     RC=$?
 }
 report() {
@@ -137,6 +140,22 @@ for n in 03 04 05 06 07 08 09 10 11 12 13; do
         report "$script, network exists"
     fi
 done
+
+# A refused create names the network. Phase 03 stops there; in phase 13 Caddy is
+# optional, so Authentik stays deployed and only Caddy is skipped.
+NET_CREATE_FAIL=1 run_phase deploy-phase03.sh missing
+if [[ "$RC" -ne 0 ]] && ! ran_up && grep -q "could not create the docker network ai-workstation" <<< "$OUT"; then
+    pass "deploy-phase03.sh: a refused create stops the phase and names the network"
+else
+    report "deploy-phase03.sh, create refused"
+fi
+NET_CREATE_FAIL=1 run_phase deploy-phase13.sh missing
+if [[ "$RC" -eq 0 ]] && grep -q "Caddy not started" <<< "$OUT" && grep -q "Setup Complete" <<< "$OUT" \
+    && ! grep -q '^docker compose .*compose\.caddy\.yml up ' "$LOG"; then
+    pass "deploy-phase13.sh: a refused create skips Caddy and finishes the phase"
+else
+    report "deploy-phase13.sh, create refused"
+fi
 
 echo ""
 echo "$PASSES passed, $FAILS failed"
