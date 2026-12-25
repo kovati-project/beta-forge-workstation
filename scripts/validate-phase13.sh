@@ -3,7 +3,10 @@
 # Phase 13 validation: Security hardening verification
 
 set -e
-source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# The checks below read docker/, configs/ and .gitignore relative to the repo.
+cd "$REPO_ROOT"
 
 echo "=== Phase 13 Validation ==="
 echo ""
@@ -89,41 +92,43 @@ echo ""
 echo "Secrets Management:"
 echo ""
 
-# 1. .env file exists
-if [ -f ".env" ]; then
-    check_pass ".env file exists"
+# Secrets live in docker/.env (scripts/init-secrets.sh), which compose reads (#291).
+# 1. docker/.env exists
+if [ -f "docker/.env" ]; then
+    check_pass "docker/.env file exists"
 else
-    check_fail ".env file missing"
+    check_fail "docker/.env missing (run: bash scripts/init-secrets.sh)"
 fi
 
-# 2. .env in gitignore
-if [ -f ".gitignore" ] && grep -q "^\.env" .gitignore; then
-    check_pass ".env in .gitignore"
+# 2. docker/.env is gitignored
+if git check-ignore -q docker/.env 2>/dev/null \
+   || { [ -f ".gitignore" ] && grep -qxF "docker/.env" .gitignore; }; then
+    check_pass "docker/.env is gitignored"
 else
-    check_fail ".env not in .gitignore"
+    check_fail "docker/.env is not gitignored"
 fi
 
-# 3. .env has required vars
+# 3. docker/.env has the Authentik secrets docker/compose.auth.yml reads
 VARS_FOUND=0
-for var in POSTGRES_PASSWORD REDIS_PASSWORD AUTHENTIK_SECRET_KEY; do
-    if grep -q "^$var=" .env 2>/dev/null; then
+for var in AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY; do
+    if grep -q "^$var=." docker/.env 2>/dev/null; then
         VARS_FOUND=$(( VARS_FOUND + 1 ))
     fi
 done
 
 if [ "$VARS_FOUND" -eq 3 ]; then
-    check_pass "All required secrets in .env (3/3)"
+    check_pass "All Authentik secrets in docker/.env (3/3)"
 else
-    check_fail "Missing secrets in .env: $((3 - VARS_FOUND))"
+    check_fail "Missing secrets in docker/.env: $((3 - VARS_FOUND))"
 fi
 
-# 4. .env file permissions (should be 600)
-if [ -f ".env" ]; then
-    PERMS=$(stat -f "%OLp" .env 2>/dev/null || stat -c '%a' .env 2>/dev/null || echo "unknown")
+# 4. docker/.env permissions (should be 600)
+if [ -f "docker/.env" ]; then
+    PERMS=$(stat -c %a docker/.env 2>/dev/null || stat -f %Lp docker/.env 2>/dev/null || echo "?")
     if [ "$PERMS" = "600" ]; then
-        check_pass ".env file permissions secure (600)"
+        check_pass "docker/.env permissions secure (600)"
     else
-        check_warn ".env permissions: $PERMS (should be 600)"
+        check_warn "docker/.env is mode $PERMS (fix: chmod 600 docker/.env)"
     fi
 fi
 
@@ -172,7 +177,8 @@ echo ""
 if sudo ufw status 2>/dev/null | grep -q "Status: active"; then
     check_pass "UFW firewall enabled"
 else
-    check_warn "UFW firewall not enabled (run: sudo ufw enable)"
+    # Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
+    check_warn "UFW firewall not enabled (do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user)"
 fi
 
 # 2. SSH key-only auth
@@ -290,32 +296,28 @@ echo "   [ ] n8n"
 echo "   [ ] JupyterLab"
 echo "   [ ] Loadout Manager"
 echo ""
-echo "3. Create User Groups:"
-echo "   [ ] admins (with MFA)"
-echo "   [ ] users"
-echo "   [ ] readonly"
+echo "3. Role Groups (created by configs/authentik/blueprints/kovati-rbac-groups.yaml):"
+echo "   [ ] Administrator (with MFA)"
+echo "   [ ] Developer"
+echo "   [ ] User"
 echo ""
-echo "4. Enable Forward Auth in Caddy:"
-echo "   [ ] Update docker/compose.caddy.yml to mount Caddyfile.security"
-echo "   [ ] Restart Caddy"
-echo "   [ ] Test: curl https://ai.local/webui (should redirect to Authentik)"
+echo "4. Verify Forward Auth (deploy-phase13.sh installs Caddyfile.security and starts Caddy):"
+echo "   [ ] curl -k https://localhost/.health (should print OK)"
+echo "   [ ] curl -k https://webui.ai.local/ (should redirect to Authentik; hosts entry:"
+echo "       docs/runbooks/caddy-subpaths.md)"
 echo ""
-echo "5. Harden Host Firewall:"
-echo "   [ ] sudo ufw status (check active)"
-echo "   [ ] sudo ufw allow from 10.10.10.1 (jumpbox)"
-echo "   [ ] Review ufw rules: sudo ufw show added"
+echo "5. Harden Host Firewall (docs/runbooks/ufw-setup.md; keep a second SSH session open):"
+echo "   [ ] bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user   # dry run"
+echo "   [ ] sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user --apply"
+echo "   [ ] sudo bash scripts/setup-ufw.sh --check --allow-from <your management CIDR>"
 echo ""
-echo "6. Update Existing Services:"
-echo "   [ ] Add 'cap_drop: [ALL]' to reduce privileges"
-echo "   [ ] Add 'read_only: true' + tmpfs where possible"
-echo "   [ ] Add resource limits (mem_limit, cpus)"
-echo "   [ ] Document exceptions (Docker socket, GPU, etc)"
+echo "6. Document security exceptions (Docker socket, GPU access, etc)"
 echo ""
 echo "7. Audit Security:"
 echo "   bash scripts/security-hardening-audit.sh"
 echo ""
 echo "8. Test Security:"
-echo "   [ ] Try accessing Open WebUI without auth (should redirect to Authentik login)"
+echo "   [ ] Open https://webui.ai.local/ without a session (should redirect to Authentik login)"
 echo "   [ ] Verify MFA works for admin"
 echo "   [ ] Check audit logs for authentication"
 echo ""

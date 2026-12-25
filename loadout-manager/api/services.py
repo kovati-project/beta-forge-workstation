@@ -24,6 +24,7 @@ except ImportError:
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                           BATCH_SERVICES, SECRETS_REQUIRED)
 
+from .envfile import read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 
@@ -66,15 +67,8 @@ def _missing_secrets(service_name: str) -> list:
     required = SECRETS_REQUIRED.get(service_name, [])
     if not required:
         return []
-    if not _ENV_FILE.exists():
-        return required
-    env_vars: dict = {}
     try:
-        for line in _ENV_FILE.read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, _, v = line.partition("=")
-                env_vars[k.strip()] = v.strip()
+        env_vars = read_env(_ENV_FILE)      # {} when there is no file
     except Exception:
         return required
     return [k for k in required if not env_vars.get(k)]

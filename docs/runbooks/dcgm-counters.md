@@ -71,7 +71,10 @@ docker compose -f docker/compose.monitoring.yml up -d dcgm-exporter prometheus
 curl -s localhost:9400/metrics | grep -c '^DCGM_FI_DEV_THERMAL_VIOLATION'
 ```
 
-Prometheus must be recreated/reloaded so it loads the enabled `GPUThermalThrottling`
+`scripts/update.sh` does this after a pull that changes these files: it restarts
+`dcgm-exporter` and sends Prometheus a SIGHUP. By hand, `up -d` does not notice a
+changed file: `docker restart dcgm-exporter` and `docker kill -s HUP prometheus`.
+Prometheus must be reloaded so it loads the enabled `GPUThermalThrottling`
 rule; check `http://localhost:9091/rules`. Confirm the other GPU metrics
 (`DCGM_FI_DEV_GPU_TEMP`, ...) are still flowing and the dcgm-exporter target is up.
 

@@ -409,7 +409,8 @@ _provision_task: Optional["asyncio.Task"] = None
 async def _provision(job: Job) -> None:
     files = _stack_files()
     if not files:
-        job.finish("fail", f"✗ No compose files found in {secrets_api.COMPOSE_DIR}")
+        logger.error("No compose files found in %s", secrets_api.COMPOSE_DIR)
+        job.finish("fail", "✗ No compose files found; see the loadout-manager log")
         return
     failed = []
     for i, cf in enumerate(files):
@@ -434,7 +435,8 @@ async def _provision(job: Job) -> None:
                 proc.kill()
                 rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
         except Exception as e:
-            rc, tail = -1, f"{type(e).__name__}: {e}"
+            logger.exception("Pulling %s failed", cf)
+            rc, tail = -1, f"{type(e).__name__}; see the loadout-manager log"
         if rc == 0:
             job.add(f"✓ {cf}")
         else:
@@ -528,7 +530,8 @@ async def _check_stack(cf: str) -> List[tuple]:
             return [(cf, False, f"compose ps failed: {err.strip()[:200]}")]
         running = _parse_ps(out)
     except Exception as e:
-        return [(cf, False, f"{type(e).__name__}: {e}")]
+        logger.exception("Checking %s failed", cf)
+        return [(cf, False, f"could not be checked ({type(e).__name__}); see the loadout-manager log")]
     results = []
     for svc in expected:
         row = running.get(svc)

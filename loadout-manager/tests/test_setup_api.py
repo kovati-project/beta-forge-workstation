@@ -583,6 +583,44 @@ def test_provision_reports_a_failed_pull(api, no_sleep):
     assert lines[-1].startswith("✗ 1 of ")
 
 
+SECRET_TEXT = "/srv/internal-host-9f3a/docker: permission denied"
+
+
+def _raise_on_secret_text(*_a, **_kw):
+    raise OSError(SECRET_TEXT)
+
+
+@pytest.mark.parametrize("target", ["create_subprocess_exec", "_compose"])
+def test_provision_stream_does_not_carry_exception_text(api, monkeypatch, caplog, target):
+    """_compose raising is the run failing as a whole (api/jobs.py)."""
+    if target == "_compose":
+        monkeypatch.setattr(api.setup.secrets_api, "_compose", _raise_on_secret_text)
+    else:
+        monkeypatch.setattr(api.setup.asyncio, "create_subprocess_exec", _raise_on_secret_text)
+    body = api.client.post("/api/setup/provision").text
+    job = api.client.get("/api/setup/provision/job").text
+    assert "internal-host-9f3a" not in body + job
+    assert "see the loadout-manager log" in body
+    assert "internal-host-9f3a" in caplog.text
+
+
+def test_validate_stream_does_not_carry_exception_text(api, monkeypatch, caplog):
+    monkeypatch.setattr(api.setup.secrets_api, "_compose", _raise_on_secret_text)
+    body = api.client.post("/api/setup/validate").text
+    assert "internal-host-9f3a" not in body
+    assert "could not be checked (OSError); see the loadout-manager log" in body
+    assert "internal-host-9f3a" in caplog.text
+
+
+def test_missing_compose_files_do_not_name_the_directory(api, monkeypatch, caplog, tmp_path):
+    empty = tmp_path / "internal-host-9f3a"
+    empty.mkdir()
+    monkeypatch.setattr(api.setup.secrets_api, "COMPOSE_DIR", empty)
+    body = api.client.post("/api/setup/provision").text
+    assert "No compose files found" in body and "internal-host-9f3a" not in body
+    assert "internal-host-9f3a" in caplog.text
+
+
 class _GatedPull:
     """A `docker compose pull` that prints a line, then waits for ``gate``."""
 
