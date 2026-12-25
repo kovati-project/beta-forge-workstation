@@ -333,14 +333,14 @@ describe('Operations > Restart that waits for a database', () => {
   it('takes the code of a 409 for "busy", whatever its text', async () => {
     const { container, push } = await restart();
     await push((s) => s.result({ status: 409, detail: { message: 'langfuse: wait your turn', code: 'busy' } }));
-    expect(container.querySelector('.notice-banner.warn').textContent).toBe('Already in progress: langfuse: wait your turn');
+    expect(container.querySelector('.notice-banner.warn').textContent).toBe('Busy: langfuse: wait your turn');
   });
 
-  it('calls a busy refusal "already in progress", not an error', async () => {
+  it('calls a busy refusal "busy", not an error', async () => {
     const { container, push } = await restart();
     await push((s) => s.result({ status: 409, detail: { message: BUSY } }));
     expect(container.querySelector('.error-banner')).toBeNull();
-    expect(container.querySelector('.notice-banner.warn').textContent).toBe(`Already in progress: ${BUSY}`);
+    expect(container.querySelector('.notice-banner.warn').textContent).toBe(`Busy: ${BUSY}`);
   });
 });
 
@@ -409,19 +409,19 @@ describe('Settings > Stack rollback that waits for a database', () => {
   it.each([
     'prometheus is busy: a stack rollback of prometheus is in progress. Try again when it has finished.',
     'A stack update or rollback is already running; try again when it finishes',
-  ])('calls "%s" already in progress, not a failure', async (message) => {
+  ])('calls "%s" busy, not a failure', async (message) => {
     const { container, push } = await rollback();
     await push((s) => s.result({ status: 409, detail: { message } }));
     expect(container.querySelector('.stack-section .error-banner')).toBeNull();
     const named = message.includes('prometheus') ? message : `prometheus: ${message}`;
-    expect(container.querySelector('.stack-section .warning-banner').textContent).toBe(`Already in progress: ${named}`);
+    expect(container.querySelector('.stack-section .warning-banner').textContent).toBe(`Busy: ${named}`);
   });
 
   it('takes the code of a 409 for "busy", whatever its text', async () => {
     const { container, push } = await rollback();
     await push((s) => s.result({ status: 409, detail: { message: 'prometheus: wait your turn', code: 'busy' } }));
     expect(container.querySelector('.stack-section .warning-banner').textContent)
-      .toBe('Already in progress: prometheus: wait your turn');
+      .toBe('Busy: prometheus: wait your turn');
   });
 
   it('shows every rollback outcome that arrived while the page was left', async () => {

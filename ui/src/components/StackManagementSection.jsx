@@ -5,9 +5,9 @@ import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
-import { lateNote, namingService, usePageActions } from '../hooks/usePageActions';
+import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
-import { isBusyRefusal } from '../utils/apiErrors';
+import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import './StackManagementSection.css';
 
 // Start of an update stream line about a database to recreate by hand
@@ -22,6 +22,7 @@ export function StackManagementSection({ isAppliance }) {
   const [updateLines, setUpdateLines] = useState([]);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(null);  // an update refused because one runs
   const { confirm } = useDialogs();
   // One banner per rollback outcome: several can arrive together.
   const [rollbackResults, setRollbackResults] = useState([]);
@@ -53,6 +54,7 @@ export function StackManagementSection({ isAppliance }) {
     setUpdateLines(['Starting update process...']);
     setError(null);
     setNotice(null);
+    setBusy(null);
     setRollbackResults([]);
 
     try {
@@ -64,6 +66,8 @@ export function StackManagementSection({ isAppliance }) {
         setError('Update failed: the stream ended without a result');
       } else if (last === 'Update complete') {
         setNotice('Update complete.');
+      } else if (isBusyRefusal(new Error(last))) {
+        setBusy(busyText(new Error(last)));
       } else if (last.startsWith('Update finished with')) {
         setError(last);
       } else {
@@ -73,7 +77,12 @@ export function StackManagementSection({ isAppliance }) {
       // Reload images, whatever the outcome: some services may have been updated
       await reload();
     } catch (err) {
-      setError(`Update failed: ${err.message}`);
+      if (isBusyRefusal(err)) {
+        setBusy(busyText(err));
+        setUpdateLines([]);  // nothing was started
+      } else {
+        setError(`Update failed: ${err.message}`);
+      }
     } finally {
       setUpdating(false);
     }
@@ -89,7 +98,7 @@ export function StackManagementSection({ isAppliance }) {
       text = `${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
     } else if (isBusyRefusal(failure)) {
       tone = 'warning';
-      text = `Already in progress: ${namingService(name, failure.message)}`;
+      text = busyText(failure, name);
     } else {
       tone = 'error';
       text = `Rollback failed: ${namingService(name, failure.message)}`;
@@ -110,6 +119,7 @@ export function StackManagementSection({ isAppliance }) {
 
     setError(null);
     setNotice(null);
+    setBusy(null);
     setRollbackResults([]);
     await runPageAction('rollback', serviceName,
       (onProgress, signal) => rollbackService(serviceName, onProgress, signal));
@@ -136,6 +146,7 @@ export function StackManagementSection({ isAppliance }) {
     <div className="stack-section">
       {error && <div className="error-banner" role="alert">{error}</div>}
       {notice && <div className="success-banner" role="status">{notice}</div>}
+      {busy && <div className="warning-banner" role="status">{busy}</div>}
       {rollbackResults.map(({ id, tone, text }) => (
         <div key={id} className={`${tone}-banner`} role={tone === 'error' ? 'alert' : 'status'}>{text}</div>
       ))}

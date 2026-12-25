@@ -269,9 +269,9 @@ async def _apply_service(name: str, compose_file: str,
                          report: Optional[Callable[[str], None]] = None,
                          changing: Optional[asyncio.Event] = None):
     """Recreate one service if its image changed (only if it is running, and only
-    once the databases and Redis it depends on are healthy: db_gate, which gives
-    ``report`` its progress lines while it waits), then its LOCKSTEP companions
-    the same way, unless it failed. All of them are claimed together first: if
+    once the databases and Redis it depends on allow it: db_gate.held_back, which
+    gives ``report`` its progress lines while it waits), then its LOCKSTEP
+    companions the same way, unless it failed. All of them are claimed together first: if
     another action is running on any, none is applied, so they are not split
     across two images. The claims are held from the "is it running" check to the
     end, so a stop cannot slip in and be undone by `up`. ``changing`` is set just
@@ -322,11 +322,14 @@ async def _apply_claimed(name: str, compose_file: str,
                 f"{name}: could not check whether it is running")
     if not out:
         return [], None  # stopped: left stopped, it starts on the new image
-    blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc, report)
-    if blocked:
-        return ([f"ERROR: {name}: not applied, {db_gate.why_held(blocked)}. "
-                 f"Run the update again once that is fixed."],
-                f"{name}: held back, {' and '.join(blocked)} not healthy")
+    held = await db_gate.held_back(secrets_api.COMPOSE_DIR, compose_file, svc, report)
+    if held:
+        todo = "Run the update again once that is fixed."
+        if held.first:
+            hint = db_gate.how_to_recreate(secrets_api.COMPOSE_DIR, compose_file, svc, held.first)
+            todo = f"Once that is fixed, {hint}; then run the update again."
+        return ([f"ERROR: {name}: not applied, {held.why}. {todo}"],
+                f"{name}: held back, {held.summary}")
     before = await _running_image(out.splitlines()[0])
     if changing is not None:
         changing.set()      # no await between this and the `up`
@@ -519,8 +522,9 @@ async def update_all_services():
        the same image. Database containers (REPORT_ONLY) are never recreated by
        the update, only reported when their image or definition is behind. A
        service whose database or Redis is not running and healthy (after up to
-       DB_WAIT_TIMEOUT seconds, with progress lines while it waits) is left as it is
-       and named as an error. GPU and profile services are
+       DB_WAIT_TIMEOUT seconds, with progress lines while it waits), or whose Redis
+       still has another password than docker/.env, is left as it is and named as
+       an error. GPU and profile services are
        skipped with a message: the loadout brings them up, so stop the current
        loadout and activate it again to move them onto the new images.
 
@@ -696,7 +700,8 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
 
     404 unknown service, or not updated by /api/stack/update, or no previous
     image recorded; 409 while a database or Redis the service depends on is not
-    healthy or while another action runs on the service, for database containers
+    healthy, or that Redis still has another password than docker/.env, or while
+    another action runs on the service, for database containers
     (REPORT_ONLY: an older image on newer data is a downgrade), for GPU/loadout
     services (the loadout owns them), for
     references pinned by digest, when the recorded image is no longer on this
@@ -783,12 +788,16 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
     async with _rollback_hold(f"a stack rollback of {container}",
                               [container] + [c for _, c in companions]):
         # first, so a refusal leaves the tag and the containers as they are
-        blocked = await progress.wait_for_databases(
+        held = await progress.wait_for_databases(
             secrets_api.COMPOSE_DIR, compose_file, svc, report,
             f"What {container} depends on is healthy; rolling it back…")
-        if blocked:
-            raise HTTPException(status_code=409,
-                                detail=f"{container} was not rolled back, {db_gate.why_held(blocked)}")
+        if held:
+            detail = f"{container} was not rolled back, {held.why}"
+            if held.first:
+                hint = db_gate.how_to_recreate(secrets_api.COMPOSE_DIR, compose_file, svc,
+                                               held.first, then="roll back again")
+                detail += f". Once that is fixed, {hint}"
+            raise HTTPException(status_code=409, detail=detail)
         # The container that carries this name must be this compose service in this
         # project; never act on a look-alike. (Absent container: nothing to check.)
         for c_svc, c_container in [(svc, container)] + companions:

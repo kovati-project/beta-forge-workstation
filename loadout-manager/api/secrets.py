@@ -409,96 +409,20 @@ def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
 HELD_BACK = "held back"
 
 
-# The docker/.env key behind each Redis of db_gate.WAIT_ONLY. Both containers get
-# it as REDISCLI_AUTH (compose.auth.yml, compose.agentic.yml).
-REDIS_PASSWORD_KEYS = {"authentik-redis": "AUTHENTIK_REDIS_PASSWORD",
-                       "dify-redis": "DIFY_REDIS_PASSWORD"}
-
-
-async def _has_old_password(container: str) -> bool:
-    """True when the Redis ``container`` was created with another password than
-    docker/.env has now, say after a recreate that failed in an earlier operation.
-    False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
-    or a value in docker/.env that only compose can resolve). The output of the
-    inspect holds the password: it is never logged."""
-    key = REDIS_PASSWORD_KEYS.get(container)
-    if key is None:
-        return False
-    try:
-        want = read_env(ENV_FILE).get(key)
-        if not want or reference_line(ENV_FILE, key) or escape_line(ENV_FILE, key):
-            return False
-    except (OSError, UnicodeError):
-        return False
-    rc, out = await _run(["docker", "inspect", "--format", "{{json .Config.Env}}", container])
-    if rc != 0:
-        return False
-    try:
-        env = dict(item.partition("=")[::2] for item in json.loads(out))
-    except (ValueError, TypeError, AttributeError):
-        return False
-    return "REDISCLI_AUTH" in env and env["REDISCLI_AUTH"] != want
-
-
-async def _why_held(compose_file: str, service: str, unhealthy: Set[str],
-                    not_recreated: Set[str]) -> Tuple[Optional[str], List[str]]:
-    """(why ``service`` must not be recreated now, or None; the Redis containers
-    that have to be recreated before it). Waits for the databases and Redis it
-    depends on (db_gate); one that does not get healthy goes into ``unhealthy``
-    and is not waited for again by the same operation."""
-    from . import db_gate  # db_gate imports this module
-
-    containers = db_gate.dependencies(COMPOSE_DIR, compose_file, service)
-    reasons, stale = [], []
-    for c in containers:
-        # A healthy Redis that was not recreated still has the old password.
-        if c in not_recreated:
-            reasons.append(f"because {c}, which it depends on, was not recreated")
-        elif await _has_old_password(c):
-            reasons.append(f"because {c}, which it depends on, still has another password "
-                           f"than docker/.env")
-        else:
-            continue
-        stale.append(c)
-    check = [c for c in containers if c not in unhealthy and c not in stale]
-    healthy = await asyncio.gather(*(db_gate.wait_healthy(c, logger.info) for c in check))
-    unhealthy.update(c for c, ok in zip(check, healthy) if not ok)
-    blocked = [c for c in containers if c in unhealthy and c not in stale]
-    if blocked:
-        reasons.append(db_gate.why_held(blocked))
-    return (", and ".join(reasons) or None), stale
-
-
-def _how_to_recreate(compose_file: str, service: str, first: List[str]) -> str:
-    """What the operator does about a held back ``service``; ``first`` are the Redis
-    containers that must be recreated before it (else it would get a password
-    its Redis does not have)."""
-    from . import db_gate, stack  # both import this module
-
-    before = [s for f, s in sorted(db_gate.WAIT_ONLY)
-              if f == compose_file and db_gate.container_of(COMPOSE_DIR, f, s) in first]
-    if not before:
-        return (f"recreate it (Operations > Restart, or on the host: "
-                f"{stack.recreate_command(compose_file, service)})")
-    order = [*before, service]
-    commands = " && ".join(stack.recreate_command(compose_file, s) for s in order)
-    return (f"recreate {' and '.join(first)} first and only then {service} (Operations > "
-            f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
-
-
 async def _still_busy(compose_file: str, service: str, running: str,
                       not_recreated: Set[str]) -> Dict:
     """The held back result for a service that stayed busy. What to do about it
-    says "Redis first" like any other held back one (_how_to_recreate)."""
+    says "Redis first" like any other held back one (db_gate.how_to_recreate)."""
     from . import db_gate  # db_gate imports this module
 
     first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
-             if c in not_recreated or await _has_old_password(c)]
+             if c in not_recreated or await db_gate.has_old_password(c)]
     logger.warning("%s not recreated, %s still in progress on it", service, running)
     return {"service": service, "status": HELD_BACK,
             "detail": f"not recreated, {running} was still in progress on it after "
                       f"{COMMAND_TIMEOUT}s. If it is running it still has the old value; once "
-                      f"that has finished, {_how_to_recreate(compose_file, service, first)}"}
+                      f"that has finished, "
+                      f"{db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, first)}"}
 
 
 async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
@@ -506,6 +430,7 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
     profile)) so they pick up a new value, one result each. What depends on a
     database or Redis that is not healthy, or that could not be recreated here, is
     held back: it keeps running with the old value and the result says so.
+    db_gate.held_back decides, as for every other path that applies a service.
 
     The new value is already saved, so a service another action is running on is
     waited for, not refused (api/service_locks.py), and held back only if it stays
@@ -541,7 +466,9 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
                                unhealthy: Optional[Set[str]] = None,
                                not_recreated: Optional[Set[str]] = None) -> Dict:
     """Recreate a running consumer so it picks up the new value, once what it
-    depends on allows it (_why_held). A stopped one is left stopped."""
+    depends on allows it (db_gate.held_back). A stopped one is left stopped."""
+    from . import db_gate  # db_gate imports this module
+
     rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
         logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
@@ -549,13 +476,14 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
                 "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
         return {"service": service, "status": "not running"}
-    why, first = await _why_held(compose_file, service,
-                                 set() if unhealthy is None else unhealthy, not_recreated or set())
-    if why:
-        logger.warning("%s not recreated, %s", service, why)
+    held = await db_gate.held_back(COMPOSE_DIR, compose_file, service, logger.info,
+                                   unhealthy, not_recreated or set())
+    if held:
+        logger.warning("%s not recreated, %s", service, held.why)
+        hint = db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, held.first)
         return {"service": service, "status": HELD_BACK,
-                "detail": f"not recreated, {why}. It still runs with the old value; once that is "
-                          f"fixed, {_how_to_recreate(compose_file, service, first)}"}
+                "detail": f"not recreated, {held.why}. It still runs with the old value; once "
+                          f"that is fixed, {hint}"}
     rc, out = await _run(_compose(compose_file, profile)
                          + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())

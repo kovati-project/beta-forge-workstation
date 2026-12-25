@@ -161,6 +161,19 @@ async def test_a_timed_out_command_takes_its_plugin_with_it(api, child, monkeypa
     assert c.started() and not c.alive()
 
 
+@linux
+async def test_a_timed_out_setup_pull_takes_its_plugin_with_it(api, child, monkeypatch):
+    from api import setup
+    from api.jobs import Job
+    monkeypatch.setattr(setup, "PULL_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(setup, "_stack_files", lambda: ["compose.core.yml"])
+    c = child()
+    runs(monkeypatch, api, c, lambda a: "pull" in a)
+    job = Job()
+    await asyncio.wait_for(setup._provision(job), 30)
+    assert job.status == "fail" and c.started() and not c.alive()
+
+
 # ── stack update, client gone ────────────────────────────────────────────────
 
 async def post_update(app, leave: asyncio.Event, sent: list):
@@ -249,13 +262,12 @@ async def test_leaving_during_the_companions_database_wait_does_not_split_the_pa
     only_running(stack, "authentik", "authentik-worker")
     waiting, healthy = asyncio.Event(), asyncio.Event()
 
-    async def unhealthy(compose_dir, compose_file, svc, report=None):
+    async def slow_for_the_worker(compose_dir, compose_file, svc, report=None):
         if svc == "authentik-worker":
             report("waiting")
             waiting.set()
             await healthy.wait()
-        return []
-    monkeypatch.setattr(db_gate, "unhealthy_dependencies", unhealthy)
+    monkeypatch.setattr(db_gate, "held_back", slow_for_the_worker)
     gen = stack.stack._apply_reporting("authentik", "compose.auth.yml", {})
     seen = [await gen.__anext__()]
     while seen[-1] != "waiting":

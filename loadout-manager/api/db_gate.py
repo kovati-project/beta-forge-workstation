@@ -4,23 +4,27 @@ Every `up` here runs with --no-deps (compose_deps.py), so compose waits for
 nothing. This gives the API the rules scripts/lib/databases.sh gives update.sh and
 start-all.sh: a database container is never recreated, a database or Redis gets its
 healthcheck before what depends on it is applied, and what depends on an unhealthy
-one is left as it is. The shell library is not in the loadout-manager image, so the
-rules are repeated here; tests keep the two lists in step.
+one is left as it is. So is what depends on a Redis that still has another password
+than docker/.env (held_back): it would be given one its Redis refuses. The shell
+library is not in the loadout-manager image, so the rules are repeated here; tests
+keep the two lists in step.
 
 One difference: nothing here starts a stopped database (the stack update leaves
 stopped services stopped), so a stopped one counts as unhealthy at once.
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import AbstractSet, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import yaml
 
-from . import secrets as secrets_api  # _run
+from . import secrets as secrets_api  # _run, ENV_FILE
+from .envfile import escape_line, read_env, reference_line
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,11 @@ REPORT_ONLY: Dict[str, Tuple[str, str]] = {
 # Applied and recreated like any service, but waited for like a database.
 # databases.sh: WAIT_ONLY_SERVICES.
 WAIT_ONLY = {("compose.auth.yml", "redis"), ("compose.agentic.yml", "dify-redis")}
+
+# The docker/.env key behind each Redis of WAIT_ONLY. Both containers get it as
+# REDISCLI_AUTH (compose.auth.yml, compose.agentic.yml).
+REDIS_PASSWORD_KEYS = {"authentik-redis": "AUTHENTIK_REDIS_PASSWORD",
+                       "dify-redis": "DIFY_REDIS_PASSWORD"}
 
 _STATE_FORMAT = ("{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} "
                  "{{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}")
@@ -148,13 +157,128 @@ async def wait_healthy(container: str, report: Optional[Callable[[str], None]] =
         waited += pause
 
 
-async def unhealthy_dependencies(compose_dir: Path, compose_file: str, service: str,
-                                 report: Optional[Callable[[str], None]] = None) -> List[str]:
-    """The databases and Redis ``service`` depends on that did not get healthy:
-    while there are any, it must not be applied. ``report``: see wait_healthy."""
+async def has_old_password(container: str) -> bool:
+    """True when the Redis ``container`` was created with another password than
+    docker/.env has now, say after a recreate that failed in an earlier operation.
+    False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
+    or a value in docker/.env that only compose can resolve). The output of the
+    inspect holds the password: it is never logged."""
+    key = REDIS_PASSWORD_KEYS.get(container)
+    if key is None:
+        return False
+    env_file = secrets_api.ENV_FILE
+    try:
+        want = read_env(env_file).get(key)
+        if not want or reference_line(env_file, key) or escape_line(env_file, key):
+            return False
+    except (OSError, UnicodeError):
+        return False
+    rc, out = await secrets_api._run(
+        ["docker", "inspect", "--format", "{{json .Config.Env}}", container])
+    if rc != 0:
+        return False
+    try:
+        env = dict(item.partition("=")[::2] for item in json.loads(out))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return "REDISCLI_AUTH" in env and env["REDISCLI_AUTH"] != want
+
+
+async def _wait_all(containers: List[str],
+                    report: Optional[Callable[[str], None]]) -> List[bool]:
+    """wait_healthy of every container at once. Each progress line ``report`` gets
+    names every wait still going on: a page that shows only the latest line would
+    otherwise lose all but one of two that are reported at the same moment."""
+    if report is None:
+        return await asyncio.gather(*(wait_healthy(c) for c in containers))
+    lines: Dict[str, str] = {}     # container -> its last line, while it is waited for
+
+    def tell() -> None:
+        if lines:
+            report(" ".join(lines[c] for c in containers if c in lines))
+
+    async def one(container: str) -> bool:
+        def note(line: str) -> None:
+            lines[container] = line
+            tell()
+
+        healthy = await wait_healthy(container, note)
+        if lines.pop(container, None) is not None:
+            tell()
+        return healthy
+
+    return await asyncio.gather(*(one(c) for c in containers))
+
+
+class Held(NamedTuple):
+    """Why a service must not be applied now (held_back)."""
+    why: str                # the rest of a sentence that starts with what was not done
+    first: List[str]        # the Redis containers to recreate before the service
+    unhealthy: List[str]    # the other containers that did not get healthy
+
+    @property
+    def summary(self) -> str:
+        """The same in a few words."""
+        parts = []
+        if self.first:
+            parts.append(f"{' and '.join(self.first)} not recreated with the password of docker/.env")
+        if self.unhealthy:
+            parts.append(f"{' and '.join(self.unhealthy)} not healthy")
+        return ", ".join(parts)
+
+
+async def held_back(compose_dir: Path, compose_file: str, service: str,
+                    report: Optional[Callable[[str], None]] = None,
+                    unhealthy: Optional[Set[str]] = None,
+                    not_recreated: AbstractSet[str] = frozenset()) -> Optional[Held]:
+    """None when ``service`` may be applied. Else it must not be: a database or
+    Redis it depends on did not get healthy, or a Redis still has another password
+    than docker/.env. ``report``: see wait_healthy and _wait_all.
+
+    For an operation on several services: ``unhealthy`` collects what did not get
+    healthy, so it is not waited for again, and ``not_recreated`` are the
+    containers the operation failed to recreate, or left out."""
     containers = dependencies(compose_dir, compose_file, service)
-    healthy = await asyncio.gather(*(wait_healthy(c, report) for c in containers))
-    return [c for c, ok in zip(containers, healthy) if not ok]
+    unhealthy = set() if unhealthy is None else unhealthy
+    check = [c for c in containers if c not in unhealthy and c not in not_recreated]
+    healthy = await _wait_all(check, report)
+    unhealthy.update(c for c, ok in zip(check, healthy) if not ok)
+    # The passwords after the waits: what is compared is what the `up` will meet.
+    reasons, first, blocked = [], [], []
+    for c in containers:
+        # A healthy Redis that was not recreated still has the old password.
+        if c in not_recreated:
+            reasons.append(f"because {c}, which it depends on, was not recreated")
+        elif await has_old_password(c):
+            reasons.append(f"because {c}, which it depends on, still has another password "
+                           f"than docker/.env")
+        else:
+            if c in unhealthy:
+                blocked.append(c)
+            continue
+        first.append(c)
+    if blocked:
+        reasons.append(why_held(blocked))
+    return Held(", and ".join(reasons), first, blocked) if reasons else None
+
+
+def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: List[str],
+                    then: Optional[str] = None) -> str:
+    """What the operator does about a held back ``service``; ``first`` are the Redis
+    containers that must be recreated before it (else it would get a password
+    its Redis does not have). ``then`` is what to do after those, when that is not
+    to recreate the service itself."""
+    from . import stack  # stack imports this module
+
+    before = [s for f, s in sorted(WAIT_ONLY)
+              if f == compose_file and container_of(compose_dir, f, s) in first]
+    if not before:
+        return (f"recreate it (Operations > Restart, or on the host: "
+                f"{stack.recreate_command(compose_file, service)})")
+    order = before if then else [*before, service]
+    commands = " && ".join(stack.recreate_command(compose_file, s) for s in order)
+    return (f"recreate {' and '.join(first)} first and only then {then or service} (Operations > "
+            f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
 
 
 def why_held(containers: List[str]) -> str:

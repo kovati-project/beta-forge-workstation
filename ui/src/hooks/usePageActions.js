@@ -18,8 +18,5 @@ export function usePageActions(scope, onOutcome) {
   return snapshot;
 }
 
-// Several outcomes can be shown together, so each says which service it is about.
-export const namingService = (name, message) => (message.includes(name) ? message : `${name}: ${message}`);
-
 export const lateNote = ({ finishedAt }, late) => (late
   ? ` (finished at ${finishedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : '');
