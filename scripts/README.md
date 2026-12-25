@@ -119,7 +119,7 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints and the Postgres app role passwords; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
-| `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first), `model-add` / `model-remove` |
+| `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first; keeps the open / proprietary kernel module flavour unless `--open` / `--proprietary`, `--dry-run` prints the package), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
@@ -147,7 +147,7 @@ sudo bash scripts/setup-systemd-service.sh
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
 | `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks |
 | `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |
-| `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); exits 1 if no record is produced |
+| `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); of several annotations on a task, the first non-cancelled one with textarea text is used; exits 1 if no record is produced. Needs write access to the output's directory (it writes a temporary file there and renames it); a read-only output file is refused |
 
 ```bash
 python3 scripts/setup-qdrant.py          # initialise Qdrant collections

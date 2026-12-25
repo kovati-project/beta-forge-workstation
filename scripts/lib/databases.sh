@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Shared helper: which containers hold a database. They are never recreated by
-# update.sh, start-all.sh or the systemd unit (#233, #406): a new image or
-# definition is applied by hand, after a backup.
+# update.sh, start-all.sh, deploy-phase09.sh, deploy-phase13.sh or the systemd unit
+# (#233, #406): a new image or definition is applied by hand, after a backup.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/databases.sh"
+#
+# The functions need REPO_ROOT and, from the caller:
+#   up_keeping_databases  container_exists (lib/loadout-state.sh), service_disabled
+#                         (lib/optional-services.sh), log_step, log_error;
+#                         sets START_FAILED=1 when a database does not get healthy
+#   report_database       warn, and MANUAL=() (databases to recreate by hand)
 
 # Database containers, as <compose file>:<compose service>.
 # Keep in step with REPORT_ONLY in loadout-manager/api/stack.py (a test checks it).
@@ -20,4 +26,135 @@ container_of() { # <compose file> <service>
         compose.auth.yml:redis)    echo authentik-redis ;;
         *)                         echo "$2" ;;
     esac
+}
+
+# wait_db_healthy <container>: give a database that was just started its
+# healthcheck before its clients start (they are started with --no-deps, so
+# compose does not wait for them). DB_WAIT_TIMEOUT seconds, default 180.
+wait_db_healthy() {
+    local name="$1" waited=0 health limit="${DB_WAIT_TIMEOUT:-180}"
+    while true; do
+        health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null) || return 0
+        case "$health" in starting|unhealthy) ;; *) return 0 ;; esac
+        [ "$waited" -lt "$limit" ] || return 1
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+
+# up_keeping_databases <compose file>: `up -d` on the file's default services, except
+# that a database container is only created when it is missing and started when it is
+# stopped, never recreated (#233, #406). update.sh leaves a new database image or
+# definition for the operator to apply after a backup; a start must not do it instead.
+up_keeping_databases() {
+    local file="$1" full="$REPO_ROOT/docker/$1" all svc container
+    local -a kept_dbs=() new_dbs=() with_init=() others=()
+    all=$(docker compose -f "$full" config --services) || return 1
+    for svc in $all; do
+        if service_disabled "$svc"; then
+            log_step "  $svc is in DISABLED_SERVICES; not starting it."
+        elif is_db_service "$file" "$svc"; then
+            if container_exists "$(container_of "$file" "$svc")"; then kept_dbs+=("$svc")
+            else new_dbs+=("$svc"); fi
+        elif [[ "$svc" == *-init-permissions ]] && grep -qx -- "${svc%-init-permissions}" <<< "$all"; then
+            continue  # a one-shot that runs with its service (#68), never on its own
+        elif grep -qx -- "$svc-init-permissions" <<< "$all"; then with_init+=("$svc")
+        else others+=("$svc"); fi
+    done
+
+    KEPT_DATABASES=(${kept_dbs[@]+"${kept_dbs[@]}"})   # for report_kept_databases
+
+    # A new database gets its dependencies: qdrant's init has to hand it its volume.
+    # An existing one does not (--no-deps), which keeps that init away from a
+    # container that may predate the non-root qdrant.
+    if [ "${#kept_dbs[@]}" -gt 0 ]; then
+        docker compose -f "$full" up -d --no-recreate --no-deps "${kept_dbs[@]}" || return 1
+    fi
+    if [ "${#new_dbs[@]}" -gt 0 ]; then
+        docker compose -f "$full" up -d --no-recreate "${new_dbs[@]}" || return 1
+    fi
+    for svc in "${kept_dbs[@]}" "${new_dbs[@]}"; do
+        container=$(container_of "$file" "$svc")
+        if ! wait_db_healthy "$container"; then
+            log_error "$container is not healthy yet; check: docker logs $container"
+            START_FAILED=1
+        fi
+    done
+    # Init-backed services without --no-deps, so compose runs the init first (their
+    # only dependency). Everything else with it, so no database is recreated on the way.
+    if [ "${#with_init[@]}" -gt 0 ]; then
+        docker compose -f "$full" up -d "${with_init[@]}" || return 1
+    fi
+    if [ "${#others[@]}" -gt 0 ]; then
+        docker compose -f "$full" up -d --no-deps "${others[@]}" || return 1
+    fi
+}
+
+# configured_image <compose file path> <service>: the image reference compose resolves
+# for that service. Not `config --images <service>`: it also prints the images of the
+# services it depends on, in no fixed order (qdrant's init container runs postgres).
+configured_image() {
+    docker compose -f "$1" config "$2" 2>/dev/null | awk -v s="$2" '
+        /^[^ ]/     { in_services = ($0 == "services:"); in_svc = 0; next }
+        in_services && /^  [^ ]/ { in_svc = ($0 == "  " s ":"); next }
+        in_svc && /^    image: / { sub(/^    image: /, ""); gsub(/["\047]/, ""); print }'
+}
+
+# report_database <compose file path> <service>: say whether the database container
+# is behind (other image, or changed definition) and how to apply it.
+report_database() {
+    local full="$1" svc="$2" file container running running_ref ref latest want have cmd reason="" changed=""
+    file=$(basename "$full")
+    container=$(container_of "$file" "$svc")
+    cmd="docker compose --env-file docker/.env -f docker/$file up -d --no-deps $svc"
+    # A database that waits for a one-shot <svc>-init-permissions (qdrant, #68) must be
+    # recreated without --no-deps, so the init hands it its volume first.
+    if grep -qx -- "$svc-init-permissions" < <(docker compose -f "$full" config --services 2>/dev/null); then
+        cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
+    fi
+    running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
+    ref=$(configured_image "$full" "$svc") || ref=""
+    latest=""
+    if [[ -n "$ref" ]]; then
+        latest=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || latest=""
+    fi
+    # the definition (ports, environment, volumes, ...) against the one the
+    # container was created with
+    want=$(docker compose -f "$full" config --hash "$svc" 2>/dev/null | awk -v s="$svc" '$1==s{print $2}') || want=""
+    have=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$container" 2>/dev/null) || have=""
+    if [[ -n "$want" && -n "$have" && "$want" != "$have" ]]; then
+        reason="its definition changed"
+    fi
+    if [[ -n "$running" && -n "$latest" && "$running" != "$latest" ]]; then
+        reason="${reason:+$reason and }it does not run the pulled image $ref"
+    fi
+    if [[ -n "$reason" ]]; then
+        # another reference (a new pin), not just a newer pull of the same tag
+        running_ref=$(docker inspect --format '{{.Config.Image}}' "$container" 2>/dev/null) || running_ref=""
+        if [[ -n "$ref" && -n "$running_ref" && "$ref" != "$running_ref" ]]; then
+            changed=" The image reference changed from $running_ref to $ref; read its upgrade notes first, a new major version can need more than a recreate (Postgres: dump and restore)."
+        fi
+        MANUAL+=("$container: $reason.$changed Back up first: bash scripts/backup.sh volumes ; then: $cmd")
+        warn "Manual update needed: ${MANUAL[-1]}"
+    elif [[ -z "$running" || -z "$latest" || -z "$want" || -z "$have" ]]; then
+        warn "$file: $container was not recreated (database), and whether it is current could not be checked. To apply after a backup: $cmd"
+    fi
+}
+
+# report_kept_databases <compose file>: report_database for each database the last
+# up_keeping_databases found already there.
+report_kept_databases() {
+    local svc
+    for svc in ${KEPT_DATABASES[@]+"${KEPT_DATABASES[@]}"}; do
+        report_database "$REPO_ROOT/docker/$1" "$svc"
+    done
+}
+
+# print_database_notes: repeat report_database's manual commands in the summary.
+print_database_notes() {
+    [[ ${#MANUAL[@]} -gt 0 ]] || return 0
+    warn "Databases are never recreated by this script. Manual update needed:"
+    local m
+    for m in "${MANUAL[@]}"; do warn "  $m"; done
+    echo ""
 }
