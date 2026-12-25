@@ -657,11 +657,14 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         job = None            # the concurrent future of the thread call in flight
 
         def next_line(it):
-            """The next line, redacted; blocking, so it runs in the pool."""
+            """The next chunk's lines, redacted and split as GET /logs does (the
+            UI compares the two); blocking, so it runs in the pool."""
             chunk = next(it, _end)
             if chunk is _end:
                 return _end
-            return secrets_api.redact_log(chunk.decode('utf-8', errors='ignore').strip())
+            # no strip(): "<timestamp> " (an empty line) must keep its space, or
+            # the timestamp is not recognised and can be redacted (#480)
+            return secrets_api.redact_log(chunk.decode('utf-8', errors='ignore')).splitlines()
 
         try:
             job = _log_stream_pool.submit(
@@ -678,12 +681,13 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                         break
                     if await request.is_disconnected():
                         return
-                line = pending.result()
+                lines = pending.result()
                 job = None
-                if line is _end:
+                if lines is _end:
                     return
-                if line:
-                    yield f"data: {line}\n\n"
+                for line in lines:
+                    if line:
+                        yield f"data: {line}\n\n"
         except Exception:
             # Docker's text names host paths (#364): log it, do not send it.
             logger.exception("Streaming logs of %s failed", name)

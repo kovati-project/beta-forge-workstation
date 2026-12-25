@@ -97,7 +97,29 @@ def test_stream_sends_the_same_lines_as_the_logs_route(leaky):
         body = "".join(r.iter_text())
     _wait_streams_drained()
     _clean(body)
-    assert [e[len("data: "):] for e in body.split("\n\n") if e] == [l.strip() for l in plain]
+    assert [e[len("data: "):] for e in body.split("\n\n") if e] == plain
+
+
+def test_stream_keeps_the_timestamp_of_an_empty_line(env, monkeypatch):
+    """Stripping "<timestamp> " lost the space the timestamp is recognised by, so a
+    secret that matches timestamp text was blanked in the stream only."""
+    from api import services
+
+    class Quiet(FakeContainer):
+        def logs(self, stream=False, **kw):
+            chunks = [f"{STAMPS[0]}\n", f"{STAMPS[1]}  indented  \r\n", f"{STAMPS[2]}50%\r100%\n"]
+            if stream:
+                return iter(c.encode() for c in chunks)
+            return "".join(chunks).encode()
+
+    env.env_file.write_text("SMTP_PASSWORD=2026\n")
+    monkeypatch.setattr(services, "_get_container", lambda name: Quiet("postgres"))
+    plain = env.client.get("/api/services/postgres/logs").json()["logs"]
+    assert plain == [STAMPS[0], f"{STAMPS[1]}  indented  ", f"{STAMPS[2]}50%", "100%"]
+    with env.client.stream("GET", "/api/services/postgres/logs/stream") as r:
+        body = "".join(r.iter_text())
+    _wait_streams_drained()
+    assert body == "".join(f"data: {line}\n\n" for line in plain)
 
 
 def test_stream_error_does_not_carry_docker_text(env, monkeypatch, caplog):
