@@ -164,6 +164,9 @@ start_service() {
 # start does not restart langfuse every time. Databases are never recreated.
 log_step "Starting Storage stack (MinIO, Qdrant, PostgreSQL, Langfuse)..."
 up_keeping_databases compose.storage.yml || exit 1
+# With an unhealthy database, what depends on it was not started. The other stacks
+# still are, and the run ends non-zero.
+STORAGE_DB_DOWN="$UNHEALTHY_DBS"
 sleep 5
 
 # 2. Monitoring (start early to catch startup metrics)
@@ -173,6 +176,11 @@ sleep 3
 # 3. Authentication (before user-facing services)
 log_step "Starting Authentication (Authentik)..."
 up_keeping_databases compose.auth.yml || { log_error "Failed to start Authentication (Authentik)"; exit 1; }
+# Authentik was not started then, so there is nothing to wait for below.
+if [ -n "$UNHEALTHY_DBS" ]; then
+    log_error "Stopping the startup: Authentik needs $UNHEALTHY_DBS, which is not healthy"
+    exit 1
+fi
 
 # Wait for Authentik to be healthy (replaces a blind sleep; cold start can take ~60s).
 # Uses the container healthcheck from compose.auth.yml when present, otherwise
@@ -450,6 +458,7 @@ bash "$SCRIPT_DIR/healthcheck.sh" || true
 echo ""
 log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
+    [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
     log_error "Startup finished with errors (see above)."
     exit 1

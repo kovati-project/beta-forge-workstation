@@ -8,7 +8,8 @@
 # The functions need REPO_ROOT and, from the caller:
 #   up_keeping_databases  container_exists (lib/loadout-state.sh), service_disabled
 #                         (lib/optional-services.sh), log_step, log_error;
-#                         sets START_FAILED=1 when a database does not get healthy
+#                         when a database does not get healthy, sets START_FAILED=1
+#                         and UNHEALTHY_DBS (their containers; empty otherwise)
 #   report_database       warn, and MANUAL=() (databases to recreate by hand)
 
 # Database containers, as <compose file>:<compose service>.
@@ -42,13 +43,46 @@ wait_db_healthy() {
     done
 }
 
+# compose_dependencies <compose file path> <service>: the services it names under
+# depends_on (map, list or [inline] form). Read from the file itself, so there is no
+# second list to keep in step.
+compose_dependencies() {
+    awk -v s="$2" '
+        /^[^ #]/     { in_services = /^services:/; in_svc = 0; next }
+        in_services && /^  [^ #]/ { in_svc = ($1 == s ":"); in_dep = 0; next }
+        !in_svc || /^[ \t]*(#|$)/ { next }
+        in_dep && /^    +- /      { gsub(/["\047]/, "", $2); print $2; next }
+        /^    [^ ]/ {
+            in_dep = /^    depends_on:/
+            if (in_dep && match($0, /\[[^]]*\]/)) {
+                list = substr($0, RSTART + 1, RLENGTH - 2); gsub(/[,"\047]/, " ", list); print list
+            }
+            next
+        }
+        in_dep && /^      [^ ][^:]*:/ { sub(/:.*/, "", $1); print $1 }' "$1"
+}
+
+# depends_on_any <compose file path> <service> <services>: does the service depend,
+# directly or through another service, on one of the space separated <services>?
+depends_on_any() {
+    local dep
+    [ -n "$3" ] || return 1
+    for dep in $(compose_dependencies "$1" "$2"); do
+        [[ " $3 " != *" $dep "* ]] || return 0
+        ! depends_on_any "$1" "$dep" "$3" || return 0
+    done
+    return 1
+}
+
 # up_keeping_databases <compose file>: `up -d` on the file's default services, except
 # that a database container is only created when it is missing and started when it is
 # stopped, never recreated (#233, #406). update.sh leaves a new database image or
 # definition for the operator to apply after a backup; a start must not do it instead.
+# When a database does not get healthy, the services that depend on it are not started.
 up_keeping_databases() {
-    local file="$1" full="$REPO_ROOT/docker/$1" all svc container
-    local -a kept_dbs=() new_dbs=() with_init=() others=()
+    local file="$1" full="$REPO_ROOT/docker/$1" all svc container unhealthy=""
+    local -a kept_dbs=() new_dbs=() with_init=() others=() start_init=() start=() held=()
+    UNHEALTHY_DBS=""
     all=$(docker compose -f "$full" config --services) || return 1
     for svc in $all; do
         if service_disabled "$svc"; then
@@ -77,16 +111,31 @@ up_keeping_databases() {
         container=$(container_of "$file" "$svc")
         if ! wait_db_healthy "$container"; then
             log_error "$container is not healthy yet; check: docker logs $container"
+            unhealthy="$unhealthy $svc"
+            UNHEALTHY_DBS="${UNHEALTHY_DBS:+$UNHEALTHY_DBS }$container"
             START_FAILED=1
         fi
     done
+    # What depends on an unhealthy database is left as it is; the rest is started.
+    # compose would not hold it back itself: see --no-deps below.
+    for svc in "${with_init[@]}"; do
+        if depends_on_any "$full" "$svc" "$unhealthy"; then held+=("$svc")
+        else start_init+=("$svc"); fi
+    done
+    for svc in "${others[@]}"; do
+        if depends_on_any "$full" "$svc" "$unhealthy"; then held+=("$svc")
+        else start+=("$svc"); fi
+    done
+    if [ "${#held[@]}" -gt 0 ]; then
+        log_error "Not started, because they depend on $UNHEALTHY_DBS: ${held[*]}. Run this again once it is healthy."
+    fi
     # Init-backed services without --no-deps, so compose runs the init first (their
     # only dependency). Everything else with it, so no database is recreated on the way.
-    if [ "${#with_init[@]}" -gt 0 ]; then
-        docker compose -f "$full" up -d "${with_init[@]}" || return 1
+    if [ "${#start_init[@]}" -gt 0 ]; then
+        docker compose -f "$full" up -d "${start_init[@]}" || return 1
     fi
-    if [ "${#others[@]}" -gt 0 ]; then
-        docker compose -f "$full" up -d --no-deps "${others[@]}" || return 1
+    if [ "${#start[@]}" -gt 0 ]; then
+        docker compose -f "$full" up -d --no-deps "${start[@]}" || return 1
     fi
 }
 
