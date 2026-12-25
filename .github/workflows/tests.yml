@@ -72,6 +72,8 @@ jobs:
       # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
       # service on top of the running loadout.
       - run: bash scripts/tests/test-gpu-safe-start.sh
+      # #384: update.sh --to only fast-forwards, and keeps the retry record.
+      - run: bash scripts/tests/test-update-target.sh
       # #405: deploy-ui.sh does not restart loadout-manager mid-switch.
       - run: bash scripts/tests/test-deploy-ui-switch.sh
       # #401: update.sh applies changed monitoring configs to the running services.
