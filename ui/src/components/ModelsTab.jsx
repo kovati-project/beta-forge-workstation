@@ -384,7 +384,9 @@ function VllmModelsSection({ refreshKey, dl }) {
     <div className="vllm-section">
       <div className="vllm-section-header">vLLM Models</div>
 
-      {vllmError && <Unavailable what="vLLM models" reason={vllmError} />}
+      {/* Above a list already shown it is news; instead of the list it is the content. */}
+      <LiveStatus>{vllmData && vllmError && <Unavailable what="vLLM models" reason={vllmError} />}</LiveStatus>
+      {!vllmData && vllmError && <Unavailable what="vLLM models" reason={vllmError} />}
       {!vllmData ? (!vllmError && <div className="loading">Loading models…</div>) : (
       <>
       {/* Active Slots */}

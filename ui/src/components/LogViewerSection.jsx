@@ -6,6 +6,7 @@ import {
   BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
 } from '../utils/logTail';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LogViewerSection.css';
 
 const DEFAULT_SERVICE = 'axolotl';
@@ -69,6 +70,7 @@ export function LogViewerSection() {
 
   const logContainerRef = useRef(null);
 
+  const failed = useDeliveredFailure(); // the logs of a service picked here
   const grep = useMemo(() => compileGrep(grepFilter), [grepFilter]);
 
   // logLines are { seq, text } (appendLines), so each line keeps its key.
@@ -154,6 +156,7 @@ export function LogViewerSection() {
   const selectService = (name) => {
     clearDownloadError(serviceName);
     setServiceName(name);
+    failed.deliver(name);
   };
 
   // Saves as many lines as the panel can hold, unaffected by the level and grep filters.
@@ -244,7 +247,7 @@ export function LogViewerSection() {
       {loading ? (
         <div className="log-content loading">Loading logs...</div>
       ) : loadError ? (
-        <Unavailable what={`${serviceName} logs`} reason={loadError} />
+        <Unavailable role={failed.role(serviceName)} what={`${serviceName} logs`} reason={loadError} />
       ) : (
         <div
           ref={logContainerRef}

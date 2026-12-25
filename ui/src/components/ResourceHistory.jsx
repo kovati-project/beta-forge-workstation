@@ -3,6 +3,8 @@ import { getGPUHistory, getSystemHistory } from '../utils/monitorAPI';
 import { RANGES } from '../utils/historyChart';
 import { HistoryChart } from './HistoryChart';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
+import { useSeen } from '../hooks/useSeen';
 import './ResourceHistory.css';
 
 const REFRESH_MS = 60000;
@@ -45,42 +47,38 @@ function useHistory(load, range) {
   return result && result.range === range ? { loading: false, data: result.data } : { loading: true, data: null };
 }
 
-function ChartGroup({ heading, state, charts, labelFor, colorFor }) {
-  if (state.loading) {
-    return (
-      <div className="rh-group">
-        <div className="rh-group-heading">{heading}</div>
-        <div className="rh-loading">Loading history...</div>
-      </div>
-    );
-  }
-  const { data } = state;
-  if (!data || data.available === false) {
-    return (
-      <div className="rh-group">
-        <div className="rh-group-heading">{heading}</div>
-        <Unavailable what={`${heading.toLowerCase()} history`} reason={data?.reason} />
-      </div>
-    );
-  }
+const isDown = (state) => !state.loading && (!state.data || state.data.available === false);
+
+// `quiet`: another group already announces this failure.
+function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, quiet }) {
+  const { loading, data } = state;
+  const down = isDown(state);
+  // A failure is news once graphs were shown, or after picking another range.
+  const news = useSeen((!loading && !down) || rangeChanged) && !quiet;
+  const notice = down && <Unavailable what={`${heading.toLowerCase()} history`} reason={data?.reason} />;
   return (
     <div className="rh-group">
       <div className="rh-group-heading">{heading}</div>
-      <div className="rh-grid">
-        {charts.map((c) => (
-          <HistoryChart
-            key={c.key}
-            title={c.title}
-            metric={data.metrics?.[c.key]}
-            start={data.start}
-            end={data.end}
-            step={data.step}
-            floor={c.floor}
-            labelFor={labelFor}
-            colorFor={colorFor}
-          />
-        ))}
-      </div>
+      <LiveStatus>{news && notice}</LiveStatus>
+      {!news && notice}
+      {loading && <div className="rh-loading">Loading history...</div>}
+      {!loading && !down && (
+        <div className="rh-grid">
+          {charts.map((c) => (
+            <HistoryChart
+              key={c.key}
+              title={c.title}
+              metric={data.metrics?.[c.key]}
+              start={data.start}
+              end={data.end}
+              step={data.step}
+              floor={c.floor}
+              labelFor={labelFor}
+              colorFor={colorFor}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -88,6 +86,8 @@ function ChartGroup({ heading, state, charts, labelFor, colorFor }) {
 export function ResourceHistory({ range, onRangeChange }) {
   const gpu = useHistory(getGPUHistory, range);
   const system = useHistory(getSystemHistory, range);
+  const [firstRange] = useState(range);
+  const rangeChanged = useSeen(range !== firstRange);
 
   return (
     <div className="rh">
@@ -115,8 +115,17 @@ export function ResourceHistory({ range, onRangeChange }) {
         charts={GPU_CHARTS}
         labelFor={gpuLabel}
         colorFor={(k) => Number(k) || 0}
+        rangeChanged={rangeChanged}
       />
-      <ChartGroup heading="Host" state={system} charts={SYSTEM_CHARTS} labelFor={systemLabel} />
+      {/* Both come from Prometheus: with both gone, the GPU group says it. */}
+      <ChartGroup
+        heading="Host"
+        state={system}
+        charts={SYSTEM_CHARTS}
+        labelFor={systemLabel}
+        rangeChanged={rangeChanged}
+        quiet={gpu.loading || isDown(gpu)}
+      />
     </div>
   );
 }

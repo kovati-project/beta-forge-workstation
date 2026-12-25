@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { getNetwork } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
+import { useSeen } from '../hooks/useSeen';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import './NetworkSection.css';
@@ -21,18 +23,25 @@ export function NetworkSection({ isAppliance }) {
   }, { pollMs: NETWORK_POLL_MS });
   const refresh = <RefreshButton row onClick={reload} refreshing={refreshing} what="network status" />;
 
+  const down = !network || Boolean(network.unavailable);
+  const seen = useSeen(!loading && !down);
+
   if (loading) {
     return <div className="network-section loading">Loading network config...</div>;
   }
 
-  if (!network || network.unavailable) {
-    return (
-      <div className="network-section">
-        {refresh}
-        <Unavailable what="network configuration" reason={network?.unavailable || 'no data returned'} />
-      </div>
-    );
-  }
+  const notice = down && (
+    <Unavailable what="network configuration" reason={network?.unavailable || 'no data returned'} />
+  );
+  // One frame for both states, so the status region is there before a poll fails.
+  const frame = (content) => (
+    <div className="network-section">
+      {refresh}
+      <LiveStatus>{seen && notice}</LiveStatus>
+      {content}
+    </div>
+  );
+  if (down) return frame(!seen && notice);
 
   // null means "could not be determined": shown as unknown, never as down.
   const wireGuardText = network.wireguard_connected === null
@@ -46,9 +55,8 @@ export function NetworkSection({ isAppliance }) {
   const caddyDot = network.caddy_running === null ? 'gray' : network.caddy_running ? 'green' : 'red';
   const interfaces = network.interfaces || {};
 
-  return (
-    <div className="network-section">
-      {refresh}
+  return frame(
+    <>
       <div className="config-item">
         <span className="label">WireGuard</span>
         <span className="status">
@@ -94,6 +102,6 @@ export function NetworkSection({ isAppliance }) {
           [{isAppliance ? 'appliance' : 'workstation'}]
         </span>
       </div>
-    </div>
+    </>
   );
 }
