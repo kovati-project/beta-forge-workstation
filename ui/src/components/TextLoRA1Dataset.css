@@ -81,10 +81,6 @@
   background-color: var(--surface3);
 }
 
-:where(.text-lora-dataset) .files-table td {
-  padding: 8px;
-}
-
 :where(.text-lora-dataset) .files-table th {
   background-color: var(--surface2);
   border-bottom: 1px solid var(--border);
@@ -112,7 +108,7 @@
 }
 
 .file-row td {
-  padding: 8px 12px;
+  padding: 8px; /* rendered value: DatasetsTab's .files-table td used to apply here (#354) */
   font-size: var(--fs-sm);
   color: var(--text2);
 }

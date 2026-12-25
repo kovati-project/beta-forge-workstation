@@ -101,6 +101,10 @@
 
 :where(.llm-traces-section) .toggle {
   color: var(--text3);
+  /* rendered values: the Toggle component's .toggle used to apply here (#354) */
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
 }
 
 .time {
