@@ -194,10 +194,10 @@ def test_a_redis_password_only_compose_resolves_is_not_compared(host, value):
 
 def test_every_waited_for_redis_has_its_password_compared(api):
     from api import db_gate
-    assert set(api.secrets.REDIS_PASSWORD_KEYS) == {
+    assert set(db_gate.REDIS_PASSWORD_KEYS) == {
         db_gate.container_of(DOCKER, f, s) for f, s in db_gate.WAIT_ONLY}
     for f, s in db_gate.WAIT_ONLY:
-        key = api.secrets.REDIS_PASSWORD_KEYS[db_gate.container_of(DOCKER, f, s)]
+        key = db_gate.REDIS_PASSWORD_KEYS[db_gate.container_of(DOCKER, f, s)]
         env = yaml.safe_load((DOCKER / f).read_text())["services"][s]["environment"]
         assert any(e.startswith(f"REDISCLI_AUTH=${{{key}") for e in env)
 

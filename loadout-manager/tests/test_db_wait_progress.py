@@ -156,7 +156,9 @@ def test_an_unexpected_error_after_the_wait_is_a_500_without_its_text(action, ca
     _lines, result = _streamed(action.call(STREAM))
     assert result == {"status": 500,
                       "detail": {"message": "Internal server error; see the loadout-manager log"}}
-    assert "A streamed action failed" in caplog.text
+    # the type only: the text can quote compose or docker/.env
+    assert "A streamed action failed: RuntimeError" in caplog.text
+    assert "/srv/private" not in caplog.text
 
 
 def test_start_of_a_stopped_container_streams_its_wait(never_created, monkeypatch):
