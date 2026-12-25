@@ -6,6 +6,9 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/boot-services.sh"
 
+# shellcheck source=optional-services.sh
+source "$(dirname "${BASH_SOURCE[0]}")/optional-services.sh"   # DISABLED_SERVICES (#385)
+
 # CADDY_ENABLED=false in docker/.env.
 caddy_disabled() {
     local v
@@ -16,6 +19,7 @@ caddy_disabled() {
 # boot_starts <compose file> <service>. Keep in step with the `up` calls in
 # start-all.sh (scripts/tests/test-gpu-safe-start.sh compares the two).
 boot_starts() {
+    if [[ " $OPTIONAL_SERVICES " == *" $2 "* ]] && service_disabled "$2"; then return 1; fi
     case "$1" in
         compose.agentic.yml)  [[ " n8n mcp-filesystem mcp-fetch mcp-browser " == *" $2 "* ]] ;;
         compose.training.yml) [[ "$2" == label-studio ]] ;;

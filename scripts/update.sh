@@ -99,6 +99,16 @@ GPU_SERVICES=" vllm-4gpu vllm-embed vllm-pair-a vllm-pair-b vllm-huihui vllm-hui
  kohya axolotl unsloth jupyterlab comfyui invokeai whisper "
 is_gpu_service() { [[ "$GPU_SERVICES" == *" $1 "* ]]; }
 
+# configured_image <compose file path> <service>: the image reference compose resolves
+# for that service. Not `config --images <service>`: it also prints the images of the
+# services it depends on, in no fixed order (qdrant's init container runs postgres).
+configured_image() {
+    docker compose -f "$1" config "$2" 2>/dev/null | awk -v s="$2" '
+        /^[^ ]/     { in_services = ($0 == "services:"); in_svc = 0; next }
+        in_services && /^  [^ ]/ { in_svc = ($0 == "  " s ":"); next }
+        in_svc && /^    image: / { sub(/^    image: /, ""); gsub(/["\047]/, ""); print }'
+}
+
 MANUAL=()   # databases to recreate by hand, repeated in the summary
 
 # report_database <compose file path> <service>: say whether the database container
@@ -114,7 +124,7 @@ report_database() {
         cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
     fi
     running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
-    ref=$(docker compose -f "$full" config --images "$svc" 2>/dev/null | tail -n1) || ref=""
+    ref=$(configured_image "$full" "$svc") || ref=""
     latest=""
     if [[ -n "$ref" ]]; then
         latest=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || latest=""

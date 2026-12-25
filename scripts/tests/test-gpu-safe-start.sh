@@ -90,7 +90,7 @@ mkdir -p "$STUB"
 #   STUB_LATEST_IMAGE=      (set but empty) the pulled image cannot be inspected
 #   STUB_KOHYA_IMAGE=ref    image reported for the kohya container
 #   STUB_QDRANT_REF=ref     image reference the qdrant container was created with
-#                           (default: the one `config --images` answers)
+#                           (default: the one `config <service>` answers)
 #   STUB_START_FAIL=name    `docker start name` exits 1
 #   STUB_UNHEALTHY="a b"    containers whose healthcheck reports unhealthy
 #   STUB_FAIL="verb:file"   `docker compose` verb on that compose file exits 1
@@ -131,7 +131,7 @@ case "$1" in
           kohya) echo "${STUB_KOHYA_IMAGE:-ghcr.io/bmaltais/kohya-ss-gui:v26}" ;;
           langfuse) echo langfuse/langfuse:2 ;;
           n8n) echo n8nio/n8n ;;
-          # the database containers run the reference `config --images` answers
+          # the database containers run the reference `config <service>` answers
           postgres|authentik-postgres) echo img-postgres ;;
           qdrant) echo "${STUB_QDRANT_REF:-img-qdrant}" ;;
           dify-db) echo img-dify-db ;;
@@ -159,8 +159,11 @@ case "$1" in
     if [ "${STUB_FAIL:-}" = "$verb:$base" ]; then
       echo "stub: compose $verb failed for $base" >&2; exit 1
     fi
-    if [ "$verb" = config ] && [ "${1:-}" = --images ]; then
-      echo "img-$2"
+    if [ "$verb" = config ] && [ -n "${1:-}" ] && [ "${1#-}" = "$1" ]; then
+      # like compose: the service and what it depends on, here an init container after it
+      printf 'services:\n  %s:\n    image: img-%s\n  %s-init-permissions:\n    image: img-of-init\nnetworks:\n  default:\n    name: x\n' "$1" "$1" "$1"
+    elif [ "$verb" = config ] && [ "${1:-}" = --images ]; then
+      echo "img-$2"; echo img-of-init    # compose lists the dependencies' images too
     elif [ "$verb" = config ] && [ "${1:-}" = --hash ]; then
       echo "$2 ${STUB_WANT_HASH:-h1}"
     elif [ "$verb" = config ]; then
@@ -287,6 +290,8 @@ export N8N_CONFIG_FILE="$WORK/n8n-config"
 # update.sh's record of the last applied commit (#188); run() clears it unless
 # KEEP_STATE is set, so a test starts from "never ran" by default.
 export UPDATE_STATE_FILE="$WORK/last-applied-commit"
+# only what a test puts in the temp docker/.env (#385)
+unset DISABLED_SERVICES
 # never the host's installed unit (update.sh warns about an old one, #406)
 export SYSTEMD_UNIT_FILE="$WORK/no-such-unit.service"
 KEEP_STATE=
@@ -468,6 +473,17 @@ boot_parity() {
     done
 }
 check "boot_starts matches what start-all.sh starts"       boot_parity
+# #385: an opted-out service is one a boot does not start
+echo "DISABLED_SERVICES=mcp-fetch,openhands" >> "$REPO/docker/.env"
+check "boot_starts matches start-all.sh with DISABLED_SERVICES" boot_parity
+run update.sh STUB_CHANGED="docker/compose.agentic.yml docker/compose.codegen.yml" \
+    STUB_CONTAINERS="n8n mcp-fetch openhands" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
+check "disabled and stopped: left stopped"                 bash -c '! positional up | grep -Eq "mcp-fetch|openhands"'
+check "disabled and stopped: the rest is still applied"    up_names '^compose.agentic.yml\|.*n8n'
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
+    STUB_STATUS_JSON="$NONE"
+check "disabled but running: still updated"                up_names '^compose.codegen.yml\|.*openhands'
+seed_env
 one_shots_named() {
     local svc
     for svc in $(awk '/^  [A-Za-z0-9_-]+:[[:space:]]*$/{s=$1; sub(/:$/,"",s)} /^    restart: *"no"/{print s}' "$REPO"/docker/compose.*.yml); do
@@ -1002,6 +1018,36 @@ run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "n8n: no key file: start-all.sh keeps the .env line" bash -c 'grep -q "^N8N_ENCRYPTION_KEY=abc123" "$0"/docker/.env' "$REPO"
 check "n8n: no key file: start-all.sh still exits 0"       rc_is 0
 n8n_clean
+
+# ── DISABLED_SERVICES (#385): opted-out optional services are not started ────
+echo "start-all.sh DISABLED_SERVICES"
+named_up() { grep -Eq "^compose\|compose\.$1\.yml\|up\|.* $2( |$)" "$STUB_COMPOSE_LOG"; }
+export -f named_up
+ALL_OPTIONAL="langfuse label-studio mcp-filesystem mcp-fetch mcp-browser openhands"
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE"
+check "no setting: langfuse, label-studio, MCP and OpenHands start" \
+    bash -c 'named_up storage langfuse && named_up training label-studio && named_up agentic mcp-browser && grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG"'
+for how in env dotenv; do
+    seed_env
+    if [ "$how" = env ]; then
+        run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="$ALL_OPTIONAL"
+    else
+        printf 'DISABLED_SERVICES="%s"  # not on this host\n' "${ALL_OPTIONAL// /, }" >> "$REPO/docker/.env"
+        run start-all.sh STUB_STATUS_JSON="$NONE"
+    fi
+    check "disabled ($how): none of them is named on an up" \
+        bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -Eq " (langfuse|label-studio|mcp-filesystem|mcp-fetch|mcp-browser|openhands)( |$)"'
+    check "disabled ($how): the codegen stack is not brought up" bash -c '! grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG"'
+    check "disabled ($how): n8n, storage and the web UI still start" \
+        bash -c 'named_up agentic n8n && named_up storage minio && grep -q "^compose|compose.webui.yml|up|" "$STUB_COMPOSE_LOG"'
+    check "disabled ($how): nothing is stopped or removed" bash -c '! grep -Eq "^docker (rm|stop|kill)|compose.* (down|stop|rm)( |$)" "$STUB_DOCKER_LOG"'
+    check "disabled ($how): exits 0"                       rc_is 0
+done
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="langfuze n8n openhands"
+check "unknown names are reported"                         err_has 'names no optional service: langfuze n8n'
+check "unknown names: the rest of the list still applies"  bash -c '! grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG" && named_up storage langfuse && named_up agentic n8n'
 
 # MCP_AUTH_TOKEN (#174): a docker/.env that predates it must not send the MCP
 # servers into a restart loop; if it cannot be fixed, nothing is started.

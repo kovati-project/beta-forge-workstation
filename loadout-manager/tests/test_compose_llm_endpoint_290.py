@@ -56,20 +56,25 @@ def test_the_proxy_settings_are_passed_to_loadout_manager():
 def test_openhands_uses_the_stable_address_and_alias():
     svc = _service("compose.codegen.yml", "openhands")
     env = _env(svc)
-    assert env["LLM_BASE_URL"] == BASE_URL
-    assert env["LLM_MODEL"] == f"openai/{ALIAS}"
+    assert env["LLM_BASE_URL"] == f"${{OPENHANDS_LLM_BASE_URL:-{BASE_URL}}}"
+    assert env["LLM_MODEL"] == f"${{OPENHANDS_LLM_MODEL:-openai/{ALIAS}}}"
     assert env["LLM_API_KEY"] == "${LLM_PROXY_API_KEY:-local-llm}"
     # on ai-workstation, where loadout-manager answers to its container name
     doc = yaml.safe_load((DOCKER / "compose.codegen.yml").read_text(encoding="utf-8"))
     assert doc["networks"]["default"]["name"] == "ai-workstation"
 
 
-def test_deploy_phase11_syncs_the_literal_values_into_openhands():
-    """deploy-phase11.sh greps LLM_MODEL= / LLM_BASE_URL= out of the compose file, so
-    they must be literal values, not ${...} interpolations."""
-    text = (DOCKER / "compose.codegen.yml").read_text(encoding="utf-8")
-    assert re.search(r"LLM_BASE_URL=(\S+)", text).group(1) == BASE_URL
-    assert re.search(r"LLM_MODEL=(\S+)", text).group(1) == f"openai/{ALIAS}"
+def test_openhands_llm_settings_can_be_set_in_docker_env():
+    """#383: a host's choice lives in docker/.env, which every compose caller reads; the
+    defaults are what the file hardcoded before. Empty native tool calling is skipped
+    by OpenHands, the same as not setting it."""
+    env = _env(_service("compose.codegen.yml", "openhands"))
+    assert env["LLM_MAX_INPUT_TOKENS"] == "${OPENHANDS_LLM_MAX_INPUT_TOKENS:-229376}"
+    assert env["LLM_MAX_OUTPUT_TOKENS"] == "${OPENHANDS_LLM_MAX_OUTPUT_TOKENS:-32768}"
+    assert env["LLM_NATIVE_TOOL_CALLING"] == "${OPENHANDS_LLM_NATIVE_TOOL_CALLING:-}"
+    example = (DOCKER / ".env.example").read_text(encoding="utf-8")
+    for key in ("MODEL", "BASE_URL", "MAX_INPUT_TOKENS", "MAX_OUTPUT_TOKENS", "NATIVE_TOOL_CALLING"):
+        assert re.search(rf"^# OPENHANDS_LLM_{key}=", example, re.M), key
 
 
 def test_n8n_has_the_stable_address():
