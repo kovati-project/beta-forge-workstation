@@ -5,6 +5,7 @@ be read, and the live log stream. All values here are fake; the secrets carry
 
 import logging
 import random
+import time
 
 import pytest
 import yaml
@@ -546,3 +547,95 @@ def test_one_more_value_never_shows_more(api):
                 while at >= 0:
                     assert after.isdisjoint(range(at, at + len(secret))), (secret, text)
                     at = text.find(secret, at + 1)
+
+
+# ── What the name rules see once something is hidden ─────────────────────────
+@pytest.mark.parametrize("line", [
+    'token=abcdefgh&api_key="other-9f3a"',
+    'token=abcdefgh;password="other-9f3a"',
+    'token=abcdefgh&"password": "other-9f3a"',
+    'token=abcdefgh&secret:"other-9f3a"',
+    'sig=1&token=abcdefgh|client_secret="other-9f3a"',
+    '"token": "abcdefgh&api_key="other-9f3a"',          # a quoted value runs over it
+    "?sig=;secret:'secret:'other-9f3a@x",
+])
+def test_a_name_that_ends_a_blanked_value_still_counts(api, tmp_path, line):
+    config = _one("https://h.example/x?token=abcdefgh")
+    shown = _view(api, tmp_path, config, line)
+    assert "9f3a" not in shown and "abcdefgh" not in shown, shown
+
+
+@pytest.mark.parametrize("secret,line", [
+    ("pa`ss", "line 3: cannot unmarshal !!str `pa`ss/TAILxyz` into int"),
+    ('pa"ss', 'login token=pa"ssTAILxyz refused'),
+    ("pa ss", "login token=pa ssTAILxyz refused"),
+    ("pa&ss", "get /x?sig=pa&ssTAILxyz refused"),
+    ("primary", "primary_key=TAILxyz refused"),
+    ('pa"ss', 'password="abc-pa"ss-TAILxyz" refused'),
+    ("ab cd", "password: TAILxyz-ab cd"),
+    ("pa ss", "get https://u:pa ssTAILxyz@h.example/x refused"),
+    ('="pw', 'token=="pwTAILxyz refused'),                  # starts with its quote
+    ("sort", "sort_key=TAILxyz refused"),
+    ("pa ss", "apiKey: TAILxyz-pa ss"),
+    ("pa ss", "dial ://u:TAILxyz,token=pa ss@host"),        # a URL without a scheme
+    ('pa"ss', 'dial ://u:TAILxyz,pa"ss:x@host'),
+])
+def test_a_secret_that_ends_a_value_does_not_leave_the_rest(api, tmp_path, secret, line):
+    shown = _view(api, tmp_path, _one(basic_auth={"password": secret}), line)
+    assert "TAILxyz" not in shown, shown
+
+
+# ── Time ─────────────────────────────────────────────────────────────────────
+# Alertmanager's answer to a reload is searched up to 100,000 characters, and a
+# log line has no limit: none of these may take more than a moment.
+@pytest.mark.parametrize("url,line", [
+    ("https://h.example/x?token=-ab1", "-ab1" * 25_000),        # each bounds the one before
+    ("https://h.example/x?token=ab1-", "ab1-" * 25_000),        # and the one after
+    ("https://h.example/x?token=abc1", "abc1" * 25_000),
+    ('https://h.example/a"b', "https%3A%2F%2Fh.example%2Fa%22b" * 3_300),
+    ("https://h.example/x?token=abc1", "a" * 100_000 + "://x"),
+    ("https://h.example/x?token=abc1", "token=" * 16_000),
+    ("https://h.example/x?token=abc1", "token=abc1&" * 9_000),
+    ("https://h.example/x?token=abc1", "https://h.example/x?token=abc1 " * 3_200),
+])
+def test_a_long_line_is_scrubbed_in_time(api, url, line):
+    from api import receiver_mask, secrets
+    known = secrets.redactor()
+    scrub = receiver_mask.scrubber(_one(url))
+    start = time.perf_counter()
+    known(scrub(line, known.spans))
+    assert time.perf_counter() - start < 1.0
+
+
+def test_hiding_a_closing_quote_does_not_lose_what_it_closed(api):
+    """A value ends at the next quote that is no part of a secret, or not at all."""
+    from api import receiver_mask, secrets
+    known = secrets.redactor().spans
+    text = 'password="one-9f3a a"b two-9f3a c"d three-9f3a'
+    fewer = receiver_mask.scrubber(_one(basic_auth={"password": 'a"b '}))
+    more = receiver_mask.scrubber(_one(basic_auth={"password": 'a"b '}),
+                                  _one(basic_auth={"password": 'c"d '}))
+    assert more.visible(text, known) <= fewer.visible(text, known)
+
+
+def test_hiding_what_kept_a_name_from_counting_hides_no_less(api):
+    from api import receiver_mask, secrets
+    known = secrets.redactor().spans
+    text = 'sort_key=TAILxyz primary_key="other-9f3a"'
+    fewer = receiver_mask.scrubber(_one(basic_auth={"password": "sort"}))
+    more = receiver_mask.scrubber(_one(basic_auth={"password": "sort"}),
+                                  _one(basic_auth={"password": "_key"}))
+    assert more.visible(text, known) <= fewer.visible(text, known)
+
+
+@pytest.mark.parametrize("line", [
+    'password="a" token=b sig=c', "password=true x", "apiKey: null", "PASSWORD_FILE=/x",
+    "sort_key=5 eos_token='</s>'", 'duplicate key: "services"', "  - secret: hunter2",
+    "DB_PASSWORD=\"ab cd\" y", "token=a&token=b&token='c'", "?sig=abc&x=1", 'token="abc',
+])
+def test_spans_cover_what_apply_blanks(api, line):
+    from api import secrets
+    apply = secrets.redactor()
+    hidden = {i for a, b in apply.spans(line) for i in range(a, b)}
+    left = iter(apply(line).replace("***", ""))     # what spans keeps, apply keeps too
+    assert all(c in left for i, c in enumerate(line) if i not in hidden)

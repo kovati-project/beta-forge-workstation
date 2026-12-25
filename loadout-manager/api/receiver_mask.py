@@ -161,7 +161,9 @@ def receiver_values(node: Any, kind: Optional[str] = None, path: tuple = ()):
 _ERROR_CHARS = 300          # of Alertmanager's text, in the loadout-manager log
 _SCAN_CHARS = 100_000       # of it, searched
 _URL_IN_TEXT = re.compile(r"""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>`\\]+""")
-_URL_END = re.compile(r"""[\s"'<>`\\]""")     # what ends one
+_URL_END_CHARS = " \t\r\n\f\v\"'<>`\\"      # what ends one
+_URL_END = re.compile(r"""[\s"'<>`\\]""")
+_PASSES = 3     # of reading a line again with what is hidden taken into account
 # Go: the start of the value. Found from every "!!", also inside another's
 # quotes: which backticks pair up depends on what the line holds before them.
 _YAML_QUOTED = re.compile(r"(?=(!!\w+ )(`[^`]*`))")
@@ -357,24 +359,122 @@ def _join(text: str, pieces: list) -> str:
     return "".join(p if isinstance(p, str) else text[p[0]:p[1]] for p in pieces)
 
 
+def _hidden(spans, length: int) -> bytearray:
+    """1 at each position that ``spans`` hide."""
+    hidden = bytearray(length)
+    done = 0
+    for start, end in sorted(r for span in spans for r in _hides(span)):
+        start = max(start, done)
+        if end > start:
+            hidden[start:end] = b"\x01" * (end - start)
+            done = end
+    return hidden
+
+
 def _is_word(char: str) -> bool:
     return char.isalnum() or char in "_-"
 
 
-def _neutral(text: str, hidden: set) -> str:
-    """``text`` without what would end a URL inside what is hidden anyway, so
-    that a URL holding a secret with a space or a quote is still read to its end."""
-    ends = {m.start() for m in _URL_END.finditer(text)} & hidden
-    if not ends:
-        return text
-    return "".join("x" if i in ends else c for i, c in enumerate(text))
+def _words(text: str, parts: list, hidden: bytearray) -> set:
+    """The spans of the ``parts`` that stand as words of their own in ``text``:
+    what is beside one is no word character, or is hidden, by another of them
+    for instance. Linear: a candidate waits for the positions it needs."""
+    waiting: dict = {}              # position -> the candidates that need it hidden
+    ready = []
+    for form, bounded_left in parts:
+        for at in _occurrences(text, form):
+            end = at + len(form)
+            needs = []
+            if bounded_left and at and not hidden[at - 1] and _is_word(text[at - 1]):
+                needs.append(at - 1)
+            if end < len(text) and not hidden[end] and _is_word(text[end]):
+                needs.append(end)
+            if not needs:
+                ready.append((at, end))
+                continue
+            candidate = [len(needs), at, end]
+            for position in needs:
+                waiting.setdefault(position, []).append(candidate)
+    # the next position that is not hidden yet, from each (union-find)
+    after = [i + h for i, h in enumerate(hidden)] + [len(text)]
+
+    def free(i: int) -> int:
+        while after[i] != i:
+            after[i] = after[after[i]]
+            i = after[i]
+        return i
+
+    found = set()
+    while ready:
+        at, end = ready.pop()
+        found.add((at, end, "***", None))
+        i = free(at)
+        while i < end:
+            after[i] = i + 1
+            for candidate in waiting.pop(i, ()):
+                candidate[0] -= 1
+                if not candidate[0]:
+                    ready.append((candidate[1], candidate[2]))
+            i = free(i + 1)
+    return found
+
+
+def _urls_in(text: str):
+    """_URL_IN_TEXT.finditer, tried only where a "://" is: on its own it takes
+    time with the square of a long word."""
+    done = 0
+    at = text.find("://")
+    while at >= 0:
+        start = at
+        while start > done and text[start - 1].isascii() and (text[start - 1].isalnum()
+                                                             or text[start - 1] in "+.-"):
+            start -= 1
+        while start < at and not (text[start].isascii() and text[start].isalpha()):
+            start += 1
+        m = _URL_IN_TEXT.match(text, start) if start < at else None
+        if m:
+            yield m
+            done = m.end()
+        at = text.find("://", max(at + 3, done))
+
+
+def _read(text: str, also: Optional[Callable], hidden: Optional[bytearray] = None) -> set:
+    """The spans of what is found by the shape of a line: URLs, quoted YAML
+    values and what ``also`` finds. With ``hidden``, one of these that a secret
+    seems to end (a quote, a space or a backtick in it) is read on to where it
+    would end without: hiding more never ends one sooner."""
+    found: set = set()
+    if "://" in text:
+        ends: list = []
+        done = 0
+        for m in _urls_in(text):
+            found.add(_url_span(m.group(), m.start()))
+            if hidden is None or m.start() < done or m.end() == len(text) or not hidden[m.end()]:
+                continue
+            ends = ends or secrets_api.next_unhidden(text, _URL_END_CHARS, hidden)
+            done = ends[m.end()]
+            longer = "".join("*" if hidden[i] and text[i] in _URL_END_CHARS else text[i]
+                             for i in range(m.start(), done))
+            found.add(_url_span(longer, m.start()))
+    if "!!" in text:
+        ticks: list = []
+        for m in _YAML_QUOTED.finditer(text):
+            start, end = m.end(1), m.end(2)
+            if hidden is not None and hidden[end - 1]:
+                ticks = ticks or secrets_api.next_unhidden(text, "`", hidden)
+                end = min(ticks[end] + 1, len(text))
+            found.add((start, end, "`***`", None))
+    if also:
+        found.update((s, e, "***", None) for s, e in also(text, hidden))
+    found.discard(None)
+    return found
 
 
 def scrubber(*configs: Any) -> Callable[..., str]:
     """A function that takes the secrets of ``configs`` out of a text and masks
     every URL in it as GET shows a receiver's. The secrets are collected once,
-    for many lines in a row. ``also(text)`` gives (start, end) of more to blank,
-    looked for in the same text."""
+    for many lines in a row. ``also(text, hidden)`` gives (start, end) of more to
+    blank, looked for in the same text (secrets.redactor().spans)."""
     secrets: set = set()
     urls: set = set()
     parts: set = set()
@@ -390,35 +490,30 @@ def scrubber(*configs: Any) -> Callable[..., str]:
     parts = [(f, bool(re.match(r"\w", f))) for f in sorted(parts) if len(f) >= 4]
 
     def find(text: str, also: Optional[Callable] = None) -> List[Span]:
-        spans = {(s, e, "***", None) for s, e in also(text)} if also else set()
+        spans: set = set()
         for form in secrets:
             spans.update((at, at + len(form), "***", None) for at in _occurrences(text, form))
         for form, literal in urls:
+            end = -1
             for at in _occurrences(text, form):
                 if literal:
                     spans.add(_url_span(form, at))
-                else:       # escaped, or cut by a quote or space: to where a URL ends
-                    end = _URL_END.search(text, at + len(form))
-                    spans.add((at, end.start() if end else len(text), "***", None))
-        if "!!" in text:
-            spans.update((m.end(1), m.end(2), "`***`", None) for m in _YAML_QUOTED.finditer(text))
+                    continue
+                if end < at + len(form):    # escaped, or cut by a quote or space:
+                    ends = _URL_END.search(text, at + len(form))    # to where a URL ends
+                    end = ends.start() if ends else len(text)
+                spans.add((at, end, "***", None))
         spans.discard(None)
-        count = -1
-        while count != len(spans):      # one match can give another its word boundary
+        spans |= _read(text, also)
+        for _ in range(_PASSES):
             count = len(spans)
-            hidden = {i for span in spans for a, b in _hides(span) for i in range(a, b)}
-            for seen in {text, _neutral(text, hidden)}:
-                if "://" in seen:
-                    spans.update(_url_span(m.group(), m.start())
-                                 for m in _URL_IN_TEXT.finditer(seen))
-            spans.discard(None)
-            for form, bounded_left in parts:
-                for at in _occurrences(text, form):
-                    end = at + len(form)
-                    if ((not bounded_left or at == 0 or at - 1 in hidden or not _is_word(text[at - 1]))
-                            and (end == len(text) or end in hidden or not _is_word(text[end]))):
-                        spans.add((at, end, "***", None))
-                        hidden.update(range(at, end))
+            spans |= _words(text, parts, _hidden(spans, len(text)))
+            hidden = _hidden(spans, len(text))
+            # what ends a value may be inside a secret, and so may what kept a
+            # name from counting
+            spans |= _read(text, also, hidden)
+            if len(spans) == count:
+                break
         return list(spans)
 
     def apply(text: str, also: Optional[Callable] = None) -> str:
