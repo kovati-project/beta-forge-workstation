@@ -446,7 +446,7 @@ check "db: authentik-redis is still applied"              up_names '^compose.aut
 for c in postgres qdrant dify-db authentik-postgres; do
     check "db: $c behind is reported"                     out_has "Manual update needed: $c: it does not run"
 done
-check "db: the report gives the backup and the command"   out_has 'backup.sh volumes ; then: docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres'
+check "db: the report gives the backup and the command"   out_has 'backup.sh volumes ; then: docker stop -t 60 authentik-postgres && docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres'
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
 check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
@@ -459,6 +459,8 @@ for c in postgres qdrant; do
 done
 check "db: changed definition is in the final summary"    bash -c 'sed -n "/Manual update needed:$/,\$p" "$0" | grep -q "qdrant: its definition changed.*-f docker/compose.storage.yml up -d qdrant"' "$WORK/out"
 check "db: postgres keeps --no-deps in its command"       out_has 'compose.storage.yml up -d --no-deps postgres'
+check "db: each command stops its own container first"    out_has 'docker stop -t 60 qdrant && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant'
+check "db: ...postgres too"                               bash -c 'grep -q "docker stop -t 60 postgres && " "$0"' "$WORK/out"
 check "db: qdrant's command has no --no-deps (#68: its init must run)" bash -c '! grep -q "up -d --no-deps qdrant" "$0"' "$WORK/out"
 check "db: changed definition: still not recreated"       no_db_recreated
 
@@ -721,7 +723,7 @@ for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
     run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE" "$unknown"
     check "db: $unknown: says it could not be checked, for both" \
         bash -c '[ "$(grep -Ec "(postgres|qdrant) was not recreated \(database\), and whether it is current could not be checked" "$0")" = 2 ]' "$WORK/out"
-    check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker compose --env-file docker/.env -f docker/compose.storage.yml up -d'
+    check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker stop -t 60 qdrant && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant'
     check "db: $unknown: claims no change"                 bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
     check "db: $unknown: exits 0"                          rc_is 0
 done
