@@ -62,3 +62,19 @@ def test_the_list_answers_when_the_loadouts_cannot_be_read(lm, svc, monkeypatch)
     assert r.status_code == 200
     assert r.json()["vllm-4gpu"]["gpu"] is True        # config.GPU_ASSIGNMENT still marks it
     assert r.json()["searxng"]["gpu"] is False
+
+
+def test_databases_are_marked_as_restart_service_treats_them(lm, svc):
+    """The same rule as restart-service (db_gate.is_database on the compose file
+    and service), so the Tools page can say a restart will not recreate it."""
+    from api import db_gate
+    svc.install()
+    body = svc.api.client.get("/api/services").json()
+    for name in ("postgres", "authentik-postgres", "dify-db", "qdrant"):
+        assert body[name]["database"] is True, name
+    for name in ("searxng", "minio", "redis", "dify-redis", "open-webui"):
+        assert body[name]["database"] is False, name
+    for name, s in body.items():
+        entry = runtime.find_service(s["container"])
+        if entry is not None:
+            assert s["database"] == db_gate.is_database(entry["compose_file"], entry["name"]), name

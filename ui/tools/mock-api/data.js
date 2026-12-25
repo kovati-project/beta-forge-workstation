@@ -191,6 +191,9 @@ const LOG_ONLY = {
 // config.SERVICE_MAP where the container is not called like the UI's name.
 const CONTAINER_NAMES = { 'whisper-stt': 'whisper', 'piper-tts': 'piper', redis: 'authentik-redis' };
 
+// db_gate.REPORT_ONLY: restarted as they are, never recreated.
+const DATABASES = new Set(['postgres', 'authentik-postgres', 'dify-db', 'qdrant']);
+
 export function services() {
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
@@ -200,6 +203,7 @@ export function services() {
       disabled_reason: null,
       container: CONTAINER_NAMES[name] ?? name,
       gpu: gpus.length > 0,
+      database: DATABASES.has(name),
     },
   ]));
 }

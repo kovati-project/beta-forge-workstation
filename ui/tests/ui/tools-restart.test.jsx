@@ -16,8 +16,11 @@ const row = (st, extra = {}) => ({
 });
 
 const card = (container, name) => container.querySelector(`#svc-${name}`);
+// Named "Restart X", and "Restarting X" while it runs.
 const restartButton = (container, name) =>
-  within(card(container, name)).queryByRole('button', { name: `Restart ${name}` });
+  within(card(container, name)).queryByRole('button', { name: new RegExp(`^Restart(ing)? ${name}$`) });
+// aria-disabled while it runs (it keeps focus), disabled otherwise.
+const inactive = (button) => button.disabled || button.getAttribute('aria-disabled') === 'true';
 const toggle = (container, name) => card(container, name).querySelector('input[type="checkbox"]');
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -36,13 +39,13 @@ const restart = async (api, container, name) => {
 const alerts = () => [...document.querySelectorAll('[role="alert"]')].map((a) => a.textContent);
 const statusText = () => [...document.querySelectorAll('[role="status"]')].map((s) => s.textContent).join(' | ');
 
-// A backend whose restart answers only when release() is called.
+// A backend whose restarts answer only when finish() is called: finish(name)
+// answers that service's restart, finish() all of them.
 async function heldRestart(services, answerWith) {
   const mock = createMockApi({
     overrides: { 'GET /api/services': () => services, ...(answerWith ? { [`POST ${ROUTE}`]: answerWith } : {}) },
   });
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
+  const releases = new Map();
   const posts = [];   // sent, answered or not (callsTo has only the answered ones)
   const api = {
     get calls() { return mock.calls; },
@@ -50,15 +53,18 @@ async function heldRestart(services, answerWith) {
     callsTo: (...a) => mock.callsTo(...a),
     fetch: async (url, init) => {
       if (init?.method === 'POST' && String(url).includes(ROUTE)) {
-        posts.push(JSON.parse(init.body));
-        await held;
+        const body = JSON.parse(init.body);
+        posts.push(body);
+        await new Promise((resolve) => { releases.set(body.service, resolve); });
       }
       return mock.fetch(url, init);
     },
   };
   const view = await renderPage('/tools', { api });
-  const finish = async () => {
-    await act(async () => { release(); });
+  const finish = async (name) => {
+    await act(async () => {
+      for (const [service, resolve] of releases) if (!name || service === name) resolve();
+    });
     await settle(api, { limitMs: 8000 });
   };
   return { api, posts, finish, ...view };
@@ -171,21 +177,25 @@ describe('Tools: Restart', () => {
 
     let button = restartButton(container, 'searxng');
     expect(button.textContent).toBe('Restarting…');
-    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-label')).toBe('Restarting searxng');
+    expect(inactive(button)).toBe(true);
     expect(button.getAttribute('aria-busy')).toBe('true');
+    // a second click sends nothing and asks nothing
+    await click(api, button);
+    expect(openDialog()).toBeNull();
     expect(toggle(container, 'searxng').disabled).toBe(true);   // no stop in the middle of it
 
     await go(api, '/dashboard');
     await go(api, '/tools');
     button = restartButton(container, 'searxng');
     expect(button.textContent).toBe('Restarting…');
-    expect(button.disabled).toBe(true);
+    expect(inactive(button)).toBe(true);
     expect(posts).toEqual([{ service: 'searxng' }]);
 
     await finish();
     button = restartButton(container, 'searxng');
     expect(button.textContent).toBe('Restart');
-    expect(button.disabled).toBe(false);
+    expect(inactive(button)).toBe(false);
     expect(toggle(container, 'searxng').disabled).toBe(false);
   });
 
@@ -312,5 +322,126 @@ describe('Tools: Restart during a loadout switch', () => {
     await act(async () => { vi.advanceTimersByTime(3100); });   // the next /status poll
     await settle(api);
     expect(restartButton(container, 'searxng').disabled).toBe(false);
+  });
+});
+
+// Review of #647: a later restart hid an earlier failure, focus fell to <body>
+// after the dialog, and the question said a database is recreated.
+describe('Tools: several restarts', () => {
+  const FAILED = 'Recreating searxng failed (exit 1); see the loadout-manager log';
+  const answers = (r) => (r.body.service === 'searxng' ? error(502, FAILED)
+    : { status: 'restarted', service: r.body.service, current_status: 'running' });
+  const two = { searxng: row('running'), minio: row('running') };
+
+  it('keeps a failure when another service is restarted and works', async () => {
+    const { container, api, finish } = await heldRestart(two, answers);
+    await restart(api, container, 'searxng');
+    await restart(api, container, 'minio');
+    await finish('searxng');
+    expect(alerts().join(' ')).toContain(`Error restarting searxng: ${FAILED}`);
+
+    await finish('minio');
+    expect(alerts().join(' ')).toContain(`Error restarting searxng: ${FAILED}`);
+    expect(statusText()).toContain('minio restarted (running).');
+  });
+
+  it('keeps a failure when another restart starts after it', async () => {
+    const { container, api, finish } = await heldRestart(two, answers);
+    await restart(api, container, 'searxng');
+    await finish('searxng');
+    await restart(api, container, 'minio');
+    expect(alerts().join(' ')).toContain(`Error restarting searxng: ${FAILED}`);
+    await finish('minio');
+    expect(alerts().join(' ')).toContain(`Error restarting searxng: ${FAILED}`);
+  });
+
+  it('shows both outcomes when both finished while the page was not shown', async () => {
+    const { container, api, finish } = await heldRestart(two, answers);
+    await restart(api, container, 'searxng');
+    await restart(api, container, 'minio');
+    await go(api, '/dashboard');
+    await finish();
+    await go(api, '/tools');
+
+    const failure = [...container.querySelectorAll('.tools-error')].find((e) => e.textContent.includes(FAILED));
+    expect(failure).toBeTruthy();
+    expect(failure.getAttribute('role')).toBeNull();
+    expect(statusText()).toMatch(/minio restarted \(running\)\. \(finished at .+\)/);
+  });
+
+  it('replaces only the outcome of the service restarted again', async () => {
+    const { container, api, finish } = await heldRestart(two, answers);
+    await restart(api, container, 'searxng');
+    await restart(api, container, 'minio');
+    await finish();
+    expect(statusText()).toContain('minio restarted');
+
+    await restart(api, container, 'minio');   // minio's old outcome goes, searxng's stays
+    expect(statusText()).not.toContain('minio restarted');
+    expect(alerts().join(' ')).toContain(`Error restarting searxng: ${FAILED}`);
+    await finish('minio');
+    expect(statusText()).toContain('minio restarted');
+  });
+
+  it('dismisses one outcome and leaves the others', async () => {
+    const { container, api, finish } = await heldRestart(two, answers);
+    await restart(api, container, 'searxng');
+    await restart(api, container, 'minio');
+    await finish();
+    await click(api, within(container).getByRole('button', { name: 'Dismiss the searxng restart error' }));
+    expect(alerts().join(' ')).not.toContain(FAILED);
+    expect(statusText()).toContain('minio restarted');
+    await click(api, within(container).getByRole('button', { name: 'Dismiss the minio restart notice' }));
+    expect(statusText()).not.toContain('minio restarted');
+  });
+});
+
+describe('Tools: Restart and the keyboard', () => {
+  it('keeps focus on the button after the dialog, and says the restart started', async () => {
+    const { container, api, finish } = await heldRestart({ searxng: row('running') });
+    const button = restartButton(container, 'searxng');
+    button.focus();
+    await restart(api, container, 'searxng');
+
+    // The dialog gives focus back; a disabled button would drop it to <body>.
+    expect(document.activeElement).toBe(restartButton(container, 'searxng'));
+    expect(restartButton(container, 'searxng').disabled).toBe(false);
+    expect(restartButton(container, 'searxng').getAttribute('aria-disabled')).toBe('true');
+    const said = [...card(container, 'searxng').querySelectorAll('[role="status"]')].map((el) => el.textContent);
+    expect(said).toContain('Restarting searxng…');
+
+    await finish();
+    expect(document.activeElement).toBe(restartButton(container, 'searxng'));
+  });
+
+  it('stays on the card while the service is briefly not running', async () => {
+    fakePollTimers();
+    let st = 'running';
+    const { container, api, finish } = await heldRestart({ get searxng() { return row(st); } });
+    await restart(api, container, 'searxng');
+    st = 'stopped';                     // the container is being recreated
+    await act(async () => { vi.advanceTimersByTime(10100); });   // the next /api/services poll
+    await settle(api, { held: 1 });
+    expect(card(container, 'searxng').querySelector('.service-name').closest('.service-card').textContent)
+      .toMatch(/Stopped/i);
+    expect(restartButton(container, 'searxng')?.textContent).toBe('Restarting…');
+    st = 'running';
+    await finish();
+  });
+});
+
+describe('Tools: what the question says', () => {
+  it('says a database is restarted as it is, not recreated', async () => {
+    const { container, api } = await renderPage('/tools', {
+      overrides: { 'GET /api/services': () => ({ qdrant: row('running', { database: true }), minio: row('running') }) },
+    });
+    await click(api, restartButton(container, 'qdrant'));
+    expect(openDialog().textContent).toMatch(/restarted as it is, not recreated: a new image or docker\/\.env value is not applied/);
+    await answer(api, 'Cancel');
+
+    await click(api, restartButton(container, 'minio'));
+    expect(openDialog().textContent).toMatch(/recreated, so a new image or docker\/\.env value is applied/);
+    expect(openDialog().textContent).not.toMatch(/not recreated/);
+    await answer(api, 'Cancel');
   });
 });

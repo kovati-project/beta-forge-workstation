@@ -421,6 +421,9 @@ async def list_services() -> Dict:
             # is refused there, so the Tools page offers no Restart for one.
             "container": docker_name,
             "gpu": svc_name in gpu or _compose_service(svc_name) in gpu,
+            # A database is restarted as it is (docker restart), never recreated,
+            # so a new image or docker/.env value is not applied (db_gate).
+            "database": db_gate.is_database(COMPOSE_FILES.get(svc_name), _compose_service(svc_name)),
         }
     
     return result

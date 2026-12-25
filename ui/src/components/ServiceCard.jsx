@@ -289,9 +289,16 @@ function ServiceCardInner({
   };
 
   const handleRestart = async () => {
+    // aria-disabled while it runs, so the button keeps focus: ignore the click.
+    if (restarting) return;
     if (!(await confirm({
       title: `Restart ${serviceName}?`,
-      message: 'Its container is recreated: anything using it is cut off until it is back.',
+      // restart-service never recreates a database (db_gate): `docker restart` only.
+      message: service.database
+        ? 'It holds a database, so its container is restarted as it is, not recreated: a new image or '
+          + 'docker/.env value is not applied. Anything using it is cut off until it is back.'
+        : 'Its container is recreated, so a new image or docker/.env value is applied. Anything using '
+          + 'it is cut off until it is back.',
       confirmLabel: 'Restart',
     }))) {
       return;
@@ -375,9 +382,12 @@ function ServiceCardInner({
                 variant="gray"
                 size="sm"
                 onClick={handleRestart}
-                disabled={restarting || toggling || Boolean(switching)}
+                // Not `disabled` while it runs: the dialog has just given focus back
+                // to this button, and a disabled one drops it to <body>.
+                disabled={Boolean(switching) && !restarting}
+                aria-disabled={restarting || undefined}
                 aria-busy={restarting || undefined}
-                aria-label={`Restart ${serviceName}`}
+                aria-label={restarting ? `Restarting ${serviceName}` : `Restart ${serviceName}`}
                 title={switching ? 'A loadout switch is running: restart once it is done' : undefined}
               >
                 {restarting ? 'Restarting…' : 'Restart'}
@@ -407,7 +417,9 @@ function ServiceCardInner({
         </button>
       </div>
 
-      <LiveStatus className="service-reason">{waitingFor || restartLine || null}</LiveStatus>
+      <LiveStatus className="service-reason">
+        {waitingFor || restartLine || (restarting ? `Restarting ${serviceName}…` : null)}
+      </LiveStatus>
 
       {service.disabled_reason && (
         <div className="service-reason" id={reasonId}>
