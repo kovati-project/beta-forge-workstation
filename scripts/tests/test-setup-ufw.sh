@@ -73,10 +73,12 @@ echo "${STUB_UID:-1000}"
 EOF
 
 # ss stub: no listeners; established SSH sessions are the peer addresses in the
-# file STUB_SS_PEERS, one "address:port" per line (unset: none).
+# file STUB_SS_PEERS, one "address:port" per line (unset: none). STUB_SS_FAIL=1:
+# listing them fails.
 cat > "$STUB/ss" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in *" established "*) ;; *) exit 0 ;; esac
+[ -z "${STUB_SS_FAIL:-}" ] || { echo "Cannot open netlink socket" >&2; exit 1; }
 [ -f "${STUB_SS_PEERS:-/nonexistent}" ] || exit 0
 while read -r peer; do echo "0 0 192.168.1.104:22 $peer"; done < "$STUB_SS_PEERS"
 EOF
@@ -141,7 +143,7 @@ run_script() {
     : > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
     env -u SSH_CONNECTION -u SSH_CLIENT \
         ${T_SSH_CONNECTION:+"SSH_CONNECTION=$T_SSH_CONNECTION"} \
-        UFW_PROC_DIR="${T_PROC:-$WORK/proc-none}" STUB_SS_PEERS="${STUB_SS_PEERS:-}" \
+        UFW_PROC_DIR="${T_PROC:-$WORK/proc-none}" STUB_SS_PEERS="${STUB_SS_PEERS:-}" STUB_SS_FAIL="${STUB_SS_FAIL:-}" \
         PATH="$STUB:$PATH" \
         STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" \
         STUB_UID="${STUB_UID:-1000}" STUB_UFW_STATUS="${STUB_UFW_STATUS:-}" \
@@ -485,6 +487,50 @@ session blind sudo bash sshd-session sshd
 nopeers
 apply; refused "SSH session whose client cannot be read at all" "cannot tell where"
 
+# a screen server stays a child of the frontend that started it while that one is
+# attached: the walk reaches the sshd of that older login, not yours
+session screen-att sudo "bash|$(from $LAN)" screen screen "bash|$(from $LAN)" sshd-session sshd
+peers "$LAN:50000" "$VPN:50001"
+apply; refused "screen -x from a VPN into a session started on the LAN" "$VPN"
+peers "$LAN:50000" "192.168.1.60:50001"
+apply; applied "screen still attached, every peer inside"
+for mux in "tmux: server" "tmux: client" SCREEN dtach abduco zellij; do
+    session mux sudo "bash|$(from $LAN)" "$mux" "bash|$(from $LAN)" sshd-session sshd
+    peers "$LAN:50000" "$VPN:50001"
+    apply; refused "$mux below a live sshd, a peer outside" "$VPN"
+done
+
+# mosh: no SSH connection stays open, so the start address counts
+session mosh sudo "bash|$(from $VPN)" "mosh-server|$(from $VPN)" systemd
+peers "$LAN:50000"
+apply; refused "mosh started from outside, another peer inside" "$VPN"
+check "mosh: the address is not called stale" hasnt "$WORK/op.out" "earlier login"
+apply --allow-client-outside-mgmt; applied "mosh from outside with --allow-client-outside-mgmt"
+session mosh sudo "bash|$(from $LAN)" "mosh-server|$(from $LAN)" systemd
+apply; applied "mosh started from inside, every peer inside"
+peers "$VPN:50000"
+apply; refused "mosh started from inside, a peer outside" "$VPN"
+
+# ss fails: "no peers" proves nothing
+export STUB_SS_FAIL=1
+nopeers
+session screen-att sudo "bash|$(from $LAN)" screen screen "bash|$(from $LAN)" sshd-session sshd
+apply; refused "ss fails in a screen session" "could not check"
+session mosh sudo "bash|$(from $LAN)" "mosh-server|$(from $LAN)" systemd
+apply; refused "ss fails in a mosh session" "could not check"
+session console sudo bash "tmux: server" systemd
+apply; refused "ss fails under tmux without any SSH_CONNECTION" "could not check"
+session self sudo "bash|$(from 127.0.0.1 127.0.0.1)" sshd-session sshd
+apply; refused "ss fails after ssh localhost" "could not check"
+session lan sudo "bash|$(from $LAN)" sshd-session sshd
+apply; applied "ss fails, plain SSH session from inside"
+session console sudo bash login systemd
+apply; applied "ss fails on a plain console"
+check "ss fails on a plain console: says the check did not run" has "$WORK/op.out" "could not run"
+unset STUB_SS_FAIL
+
+check "the unknown-services advice lists TCP and UDP" has "$WORK/op.out" "ss -ltnup"
+
 # the session's own port is allowed, and nothing else from an environment is shown
 session port sudo "bash|API_TOKEN=do-not-print|$(from $LAN 192.168.1.104 2222)" sshd-session sshd
 apply; applied "SSH on port 2222"
@@ -509,6 +555,18 @@ env -u SSH_CONNECTION -u SSH_CLIENT -u UFW_PROC_DIR PATH="$STUB:$PATH" \
     "$SCRIPT" --allow-from "$CIDR" --apply > "$WORK/op.out" 2>&1; rc=$?
 refused "real /proc, SSH_CONNECTION only in the parent shell" "203.0.113.5"
 check "real /proc: the parent session's port is detected" grep -Eq "^SSH port\(s\) +:.*2222" "$WORK/op.out"
+
+# and with a process named screen in between, the established peers decide
+cp "$(command -v bash)" "$WORK/screen"
+: > "$STUB_UFW_LOG"; : > "$STUB_SUDO_LOG"
+printf '%s\n' "$VPN:50000" > "$WORK/peers.txt"
+env -u SSH_CONNECTION -u SSH_CLIENT -u UFW_PROC_DIR PATH="$STUB:$PATH" STUB_SS_PEERS="$WORK/peers.txt" \
+    STUB_UFW_LOG="$STUB_UFW_LOG" STUB_SUDO_LOG="$STUB_SUDO_LOG" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" \
+    UFW_ETC_DIR="$WORK/etc-ufw" SSHD_CONFIG="$WORK/none" UFW_COMPOSE_DIR="$FX" \
+    "$WORK/sshd-session" -c 'SSH_CONNECTION="192.168.1.50 50000 192.168.1.104 22" \
+        "$0" -c "\"\$0\" \"\$@\"; exit \$?" bash "$@"; exit $?' \
+    "$WORK/screen" "$SCRIPT" --allow-from "$CIDR" --apply > "$WORK/op.out" 2>&1; rc=$?
+refused "real /proc, screen under a live sshd" "$VPN"
 
 echo
 echo "passed: $PASSES  failed: $FAILS"

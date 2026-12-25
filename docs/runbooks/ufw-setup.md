@@ -66,16 +66,24 @@ Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.
 
 ### The lockout guard
 
-`sudo` removes `SSH_CONNECTION`, so the script also reads it from the shells above
-it (up to the SSH server, through `sudo -i` and `su` too).
+`sudo` removes `SSH_CONNECTION`, so the script also reads it from the processes
+above it (up to the SSH server, through `sudo -i` and `su` too).
 
-- **It finds your session** (the usual `ssh`, then `sudo bash scripts/setup-ufw.sh`):
-  `--apply` is refused when that address is outside every CIDR.
-- **It cannot** (tmux, screen, mosh, `ssh localhost`, a console): a shell there may
-  still carry the address of an earlier login, so it looks at every established SSH
-  connection instead and refuses when **any** of them is outside, naming them. With
-  no SSH connection at all (console/BMC) it goes ahead, unless the shell's own
-  `SSH_CONNECTION` is an outside address.
+- **A plain SSH session** (`ssh`, then `sudo bash scripts/setup-ufw.sh`): `--apply`
+  is refused when your address is outside every CIDR. Other connections are not
+  looked at.
+- **tmux, screen, dtach, abduco, zellij**, `ssh localhost`, or a console: the address
+  a shell carries there can be from an earlier login, so the script looks at every
+  established SSH connection instead and refuses when **any** of them is outside,
+  naming them. With no SSH connection at all (console/BMC) it goes ahead, unless the
+  shell's own `SSH_CONNECTION` is an outside address.
+- **mosh**: refused when the session was started from outside the CIDRs; otherwise
+  judged like tmux.
+- **`ss` missing or failing**: refused in an SSH, tmux, screen or mosh session; a
+  plain console only gets a warning.
+
+A container that connects to the host over SSH (Docker subnets, `172.16.0.0/12`)
+counts as an outside connection, although the Docker-subnet rule would let it in.
 
 A refusal changes nothing. Add the network with `--allow-from`, or pass
 `--allow-client-outside-mgmt` if the named address is not yours (or you accept that
@@ -160,9 +168,13 @@ If locked out of SSH: use the console/BMC, then `sudo ufw disable`.
 
 - IPv4 only. Docker does not publish IPv6 by default and the DOCKER-USER block does
   not touch `ip6tables`. An SSH client on IPv6 counts as outside the CIDRs.
-- The lockout guard sees direct SSH connections. A way in that is not one (mosh,
-  a VPN's own SSH server, a tunnel that ends on this host) may go unnoticed; keep
-  the console/BMC at hand.
+- The lockout guard can be wrong about where you are when a terminal is served by a
+  program that several logins share (VS Code Remote and other IDE servers: it may
+  carry the address of the login that started the server), with mosh from inside
+  tmux or screen or after it has moved to another network, and with a way in that is
+  not a direct SSH connection (a VPN's own SSH server, a tunnel that ends on this
+  host). Run `--apply` from a plain `ssh` session or the console, and keep the
+  console/BMC at hand.
 - The DOCKER-USER block follows the ufw-docker pattern but was **not exercised
   against a live Docker + UFW stack**. After `ufw reload` the jump into
   `ufw-mgmt-docker` may appear more than once in `DOCKER-USER`; this is harmless.

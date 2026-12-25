@@ -186,6 +186,8 @@ OP_IP=""        # client address from SSH_CONNECTION/SSH_CLIENT, own or an ances
 OP_PORT=""      # the port on this host that session is connected to
 OP_SELF=0       # 1: that session comes from this host (loopback or its own address)
 OP_LIVE=0       # 1: an SSH server process is an ancestor of this one
+OP_MUX=0        # 1: so is a terminal multiplexer (below that SSH server, if any)
+OP_MOSH=0       # 1: so is mosh-server
 UFW_RAW=""
 NOTICES=()
 
@@ -539,10 +541,12 @@ take_ssh_env() {   # SSH_CONNECTION value, SSH_CLIENT value
 # sudo strips SSH_CONNECTION, so also look for it up the process tree: the login
 # shell that sshd started still has it (root can read /proc/<pid>/environ, so
 # this works through sudo, `sudo -i` and `su`). The value nearest to sshd wins.
-# It only counts as "you" when the walk reaches an SSH server (OP_LIVE): under
-# tmux, screen or mosh the chain ends at init instead, and what those shells
-# inherited can be from an earlier login on another network. `who -m` is no help
-# here: sudo's own pty is not in utmp.
+# It only counts as "you" when the walk reaches an SSH server (OP_LIVE) without
+# passing a terminal multiplexer or mosh: those sessions can be attached from
+# anywhere, and what their shells inherited can be from an earlier login on
+# another network. Reaching sshd does not rule that out: a screen server stays a
+# child of the frontend that started it until that frontend detaches or exits.
+# `who -m` is no help here: sudo's own pty is not in utmp.
 find_operator() {
     local pid=$PPID depth=0 comm entry conn client key value
     take_ssh_env "${SSH_CONNECTION:-}" "${SSH_CLIENT:-}"
@@ -551,6 +555,8 @@ find_operator() {
         { read -r comm <"$UFW_PROC_DIR/$pid/comm"; } 2>/dev/null || true
         case $comm in
             sshd|sshd-*|dropbear|tailscaled) OP_LIVE=1; return 0 ;;
+            screen|SCREEN|screen-*|tmux|tmux:*|dtach|abduco|zellij) OP_MUX=1 ;;
+            mosh-server) OP_MOSH=1 ;;
         esac
         conn=""; client=""
         {
@@ -628,15 +634,18 @@ detect_ssh_ports() {
 
 # Remote peers of established connections to the SSH port(s), used when we cannot
 # tell which connection is "us". Loopback is left out: ufw never filters it.
+# Status 1: ss is missing or failed, so "no peers" would mean nothing.
 ssh_established_peers() {
-    local p peer
-    command -v ss >/dev/null 2>&1 || return 0
+    local p peer out all=""
+    command -v ss >/dev/null 2>&1 || return 1
     for p in "${SSH_PORTS[@]}"; do
-        while IFS= read -r peer; do
-            [[ -n $peer ]] || continue
-            peer=$(bare_ip "${peer%:*}")
-            if ! is_loopback "$peer"; then printf '%s\n' "$peer"; fi
-        done < <(ss -Htn state established "( sport = :$p )" 2>/dev/null | awk '{print $NF}' || true)
+        out=$(ss -Htn state established "( sport = :$p )" 2>/dev/null) || return 1
+        all+=$out$'\n'
+    done
+    awk '{print $NF}' <<<"$all" | while IFS= read -r peer; do
+        [[ -n $peer ]] || continue
+        peer=$(bare_ip "${peer%:*}")
+        if ! is_loopback "$peer"; then printf '%s\n' "$peer"; fi
     done | LC_ALL=C sort -u
 }
 
@@ -647,8 +656,18 @@ in_mgmt() { is_ip4 "$1" && ip_in_any_mgmt "$1"; }
 ssh_session_checks() {
     local peers peer outside=""
 
-    # A live SSH session with a remote address: that is you, judge only that.
-    if (( OP_LIVE && ! OP_SELF )) && [[ -n $OP_IP ]]; then
+    # mosh keeps no SSH connection open, so the established peers cannot speak
+    # for it: the address it was started from is all there is.
+    if (( OP_MOSH && ! OP_SELF )) && [[ -n $OP_IP ]] && ! in_mgmt "$OP_IP"; then
+        say "SSH session : mosh session, started over SSH from $OP_IP"
+        NOTICES+=("this mosh session was started from $OP_IP, which is not inside any management CIDR; new SSH sessions from there will be blocked.")
+        CLIENT_OUTSIDE=1
+        REFUSE_WHY="your mosh session was started from $OP_IP, outside every management CIDR (see warning above). Add its network with --allow-from"
+        return 0
+    fi
+
+    # A plain SSH session with a remote address: that is you, judge only that.
+    if (( OP_LIVE && ! OP_SELF && ! OP_MUX && ! OP_MOSH )) && [[ -n $OP_IP ]]; then
         say "SSH session : you appear to be connected over SSH from $OP_IP"
         if in_mgmt "$OP_IP"; then
             say "               $OP_IP is inside a management CIDR - OK"
@@ -664,7 +683,17 @@ ssh_session_checks() {
         return 0
     fi
 
-    peers=$(ssh_established_peers || true)
+    if ! peers=$(ssh_established_peers); then
+        say "SSH session : could not check the established SSH connections (ss missing or failed)"
+        if (( OP_LIVE || OP_MUX || OP_MOSH )) || { (( ! OP_SELF )) && [[ -n $OP_IP ]]; }; then
+            NOTICES+=("the check of established SSH connections could not run (ss missing or failed), and this looks like a remote, tmux/screen or mosh session.")
+            CLIENT_OUTSIDE=1
+            REFUSE_WHY="could not check which SSH connections are established (see warning above). Repair ss or run this from the console"
+        else
+            NOTICES+=("the check of established SSH connections could not run (ss missing or failed); no sign of a remote session here.")
+        fi
+        return 0
+    fi
     if [[ -n $peers ]]; then
         say "SSH session : cannot tell which SSH connection is yours; established SSH peers on this host:"
         while IFS= read -r peer; do
@@ -680,7 +709,7 @@ ssh_session_checks() {
             CLIENT_OUTSIDE=1
             REFUSE_WHY="cannot tell which SSH connection is yours, and these established SSH peers are outside every management CIDR:$outside (see warning above). Add their network with --allow-from"
         elif (( ! OP_SELF )) && [[ -n $OP_IP ]] && ! in_mgmt "$OP_IP"; then
-            NOTICES+=("ignoring SSH_CONNECTION=$OP_IP (outside the management CIDRs): this shell is not under sshd and no such connection is established, so it is taken to be from an earlier login.")
+            NOTICES+=("ignoring SSH_CONNECTION=$OP_IP (outside the management CIDRs): no established SSH connection comes from there, so it is taken to be from an earlier login.")
         fi
         return 0
     fi
@@ -916,8 +945,8 @@ cmd_status() {
     detect_ssh_ports
     say "ssh port(s) detected: ${SSH_PORTS[*]}"
     if [[ -n $OP_IP ]]; then
-        if (( OP_LIVE )); then say "this session's client: $OP_IP"
-        else say "SSH_CONNECTION of this shell: $OP_IP (not under sshd; may be from an earlier login)"; fi
+        if (( OP_LIVE && ! OP_MUX && ! OP_MOSH )); then say "this session's client: $OP_IP"
+        else say "SSH_CONNECTION of this shell: $OP_IP (may not be where you are now: tmux, screen, mosh, ...)"; fi
     fi
 
     say ""
@@ -1291,7 +1320,8 @@ EOF
         run_cmd ufw default deny incoming
     fi
     say "  note: deny incoming also blocks every host service without a rule here (file"
-    say "        sharing: SMB, NFS, ...). List them with --status and 'ufw allow' them first."
+    say "        sharing: SMB, NFS, ...). List them with 'sudo ss -ltnup' (TCP and UDP, see"
+    say "        docs/runbooks/ufw-setup.md) and 'ufw allow' them first."
     if (( UFW_READABLE )) && grep -q 'allow (outgoing)' <<<"$UFW_RAW"; then
         say "  [skip] default outgoing already allow"
     else
