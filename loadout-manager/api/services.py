@@ -28,6 +28,7 @@ from .envfile import read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
+from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 
 router = APIRouter()
 
@@ -346,6 +347,16 @@ async def _functional_status(name: str, status: str, uptime: int):
     return status, None
 
 
+def _opted_out() -> frozenset:
+    """DISABLED_SERVICES for the listings. An unreadable docker/.env shows nothing
+    as opted out here; a start still refuses (optional_services)."""
+    try:
+        return optional_services.disabled_services(_ENV_FILE)
+    except OSError as e:
+        logger.warning("Cannot read DISABLED_SERVICES: %s", e)
+        return frozenset()
+
+
 @router.get("/services")
 async def list_services() -> Dict:
     """List all managed services with their status.
@@ -367,6 +378,7 @@ async def list_services() -> Dict:
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 
     by_name = {_container_name(c): c for c in containers}
+    opted_out = _opted_out()
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
@@ -385,6 +397,7 @@ async def list_services() -> Dict:
             "compose_file": COMPOSE_FILES.get(svc_name),
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
             "log_only_reason": LOG_ONLY_SERVICES.get(svc_name),
+            "disabled_reason": optional_services.opt_out_reason(_compose_service(svc_name), opted_out),
         }
     
     return result
@@ -415,6 +428,7 @@ async def get_service(name: str) -> Dict:
         "compose_file": COMPOSE_FILES.get(name),
         "gpus": GPU_ASSIGNMENT.get(name, []),
         "log_only_reason": LOG_ONLY_SERVICES.get(name),
+        "disabled_reason": optional_services.opt_out_reason(_compose_service(name), _opted_out()),
     }
 
 
@@ -438,11 +452,13 @@ def _refuse_log_only(name: str) -> None:
 async def start_service(name: str) -> Dict:
     """Start a service via Docker SDK (fast, no path-resolution issues).
     Falls back to docker compose only when the container doesn't exist yet.
-    GPU services are refused unless they belong to the active profile, and
-    log-only services (config.LOG_ONLY_SERVICES) always."""
+    GPU services are refused unless they belong to the active profile;
+    log-only services (config.LOG_ONLY_SERVICES) and those the host opted out
+    of (DISABLED_SERVICES) always."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
+    optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "starting")

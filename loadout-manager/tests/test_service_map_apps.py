@@ -8,6 +8,7 @@ logs. Adding them must not widen anything else: some are log-only
 still applies exactly what it did before.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -80,7 +81,7 @@ def test_list_reports_which_services_are_log_only(lm, svc):
     assert body["openhands"] == {
         "status": "stopped", "status_detail": None, "port": 3003, "image": "img/openhands:1",
         "uptime_seconds": 0, "compose_file": "compose.codegen.yml", "gpus": [],
-        "log_only_reason": None}
+        "log_only_reason": None, "disabled_reason": None}
     assert body["jupyterlab"]["gpus"] == [0] and body["unsloth"]["gpus"] == [0, 3]
     one = svc.api.client.get("/api/services/dify-db").json()
     assert one["log_only_reason"] == body["dify-db"]["log_only_reason"]
@@ -175,3 +176,34 @@ def test_added_services_still_have_no_stack_rollback(lm, stack, name):
     r = _rollback(stack, name)
     assert r.status_code == 404
     assert "not updated by" in r.json()["detail"]["message"]
+
+
+# What POST /api/stack/update pulls, applies and can roll back. A new SERVICE_MAP
+# entry must not join it unnoticed: add it here only when the update should
+# recreate it, else to config.NOT_STACK_UPDATED.
+UPDATE_STACK_SET = {
+    "compose.agentic.yml": {"n8n", "mcp-filesystem", "mcp-browser", "mcp-code-exec", "mcp-fetch"},
+    "compose.auth.yml": {"redis", "authentik"},
+    "compose.caddy.yml": {"caddy"},
+    "compose.inference.yml": {"vllm-pair-a", "vllm-pair-b", "vllm-4gpu", "vllm-embed", "vllm-huihui",
+                              "vllm-huihui-coder", "vllm-huihui-fp8", "vllm-huihui-coder-fp8",
+                              "whisper-stt"},
+    "compose.monitoring.yml": {"prometheus", "grafana"},
+    "compose.storage.yml": {"qdrant", "minio", "postgres", "langfuse"},
+    "compose.studio.yml": {"comfyui", "invokeai", "rembg"},
+    "compose.training.yml": {"axolotl", "kohya"},
+    "compose.voice.yml": {"piper-tts"},
+    "compose.webui.yml": {"open-webui"},
+}
+
+
+def test_update_stack_set_is_exactly_this(lm):
+    from api.stack import UPDATE_FILES
+    assert UPDATE_FILES == {name: f for f, names in UPDATE_STACK_SET.items() for name in names}
+
+
+def test_added_services_have_a_dashboard_category():
+    src = (DOCKER.parent / "ui/src/components/ServiceHealthGrid.jsx").read_text(encoding="utf-8")
+    block = src.split("const SERVICE_CATEGORIES = {", 1)[1].split("\n};", 1)[0]
+    categorized = set(re.findall(r"'([^']+)':\s*'", block))
+    assert set(ADDED) - categorized == set()

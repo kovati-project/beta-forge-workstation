@@ -191,6 +191,7 @@ export function services() {
     {
       status: st, status_detail: null, port, image, uptime_seconds: up, compose_file: file, gpus,
       log_only_reason: LOG_ONLY[name] ?? null,
+      disabled_reason: null,
     },
   ]));
 }

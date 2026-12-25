@@ -89,7 +89,7 @@ export function HelpTools() {
           </li>
         </ol>
         <div className="help-warn" style={{marginTop: 10}}>
-          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it.
+          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it. <strong>OPTED OUT</strong> services are listed in <span className="help-code">DISABLED_SERVICES</span> in docker/.env: they can be stopped here but not started.
         </div>
       </Panel>
 

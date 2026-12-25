@@ -21,6 +21,7 @@ except ImportError:
     from ..config import (COMPOSE_FILES, COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT, SERVICE_MAP,
                           SERVICE_PROFILES, NOT_STACK_UPDATED)
 
+from . import optional_services  # DISABLED_SERVICES
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
 
@@ -698,6 +699,16 @@ async def rollback_service(service: str) -> Dict:
                         detail=f"Container {c_container} is service {labelled_svc or '?'} of compose project "
                                f"{project or '?'}, not {c_svc} of {expected_project or compose_file}; "
                                f"refusing to recreate it")
+
+        # Recreating a stopped service starts it: not one the host opted out of
+        # (DISABLED_SERVICES). A running one is still updated, so it can roll back.
+        try:
+            optional_services.refuse_if_opted_out(secrets_api.ENV_FILE, svc)
+        except HTTPException:
+            rc, out = await secrets_api._run(
+                secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
+            if rc != 0 or not out:
+                raise
 
         rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_id])
         if rc != 0:

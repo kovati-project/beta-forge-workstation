@@ -138,6 +138,13 @@ function ServiceCardExpanded({ service, serviceName }) {
         </div>
       )}
 
+      {service.disabled_reason && (
+        <div className="expanded-row">
+          <span className="expanded-label">Opted out:</span>
+          <span className="expanded-value">{service.disabled_reason}</span>
+        </div>
+      )}
+
       <div className="expanded-logs">
         <div className="expanded-logs-header">
           Recent logs:
@@ -201,6 +208,8 @@ function ServiceCardInner({
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
+  // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
+  const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
@@ -289,13 +298,20 @@ function ServiceCardInner({
             LOGS ONLY
           </span>
         ) : (
-          <Toggle
-            checked={service.status === 'running'}
-            disabled={isManaged || toggling}
-            onChange={handleToggle}
-            title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : ''}
-            aria-label={`${serviceName} running`}
-          />
+          <>
+            {service.disabled_reason && (
+              <span className="service-badge-logs" title={service.disabled_reason}>
+                OPTED OUT
+              </span>
+            )}
+            <Toggle
+              checked={service.status === 'running'}
+              disabled={isManaged || toggling || startRefused}
+              onChange={handleToggle}
+              title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : service.disabled_reason || ''}
+              aria-label={`${serviceName} running`}
+            />
+          </>
         )}
 
         <button
