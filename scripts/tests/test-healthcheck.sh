@@ -100,11 +100,16 @@ case "$1" in
   *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
 esac
 STUBEOF
-# nvidia-smi stub. STUB_PERSIST=Disabled makes every GPU report that persistence mode.
+# nvidia-smi stub. STUB_PERSIST=Disabled makes every GPU report that persistence mode;
+# STUB_ECC holds the uncorrected ECC count of each GPU (default: 0 0 0 0), STUB_ECC=fail
+# makes that query fail the way nvidia-smi does for a field it does not know.
 cat > "$STUB/nvidia-smi" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$*" in
   *persistence_mode*) for i in 0 1 2 3; do echo "${STUB_PERSIST:-Enabled}"; done ;;
+  *index,ecc.errors.uncorrected.volatile.total*)
+    if [ "${STUB_ECC:-}" = fail ]; then echo 'Field "ecc" is not a valid field to query.'; exit 2; fi
+    i=0; for n in ${STUB_ECC:-0 0 0 0}; do echo "$i, $n"; i=$((i + 1)); done ;;
   *) : ;;
 esac
 STUBEOF
@@ -264,6 +269,24 @@ check "persistence Disabled: warns" said "Persistence mode is not Enabled"
 check "persistence Disabled: names the fix" said "enable-gpu-persistence.sh"
 check "persistence Disabled: still exit 0 (warning only)" test "$rc" -eq 0
 
+# Uncorrected ECC errors: a warning that names the card
+ecc() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_ECC="$1"; }
+warnings() { sed -n 's/.*[^0-9]\([0-9]*\) warning(s).*/\1/p' "$WORK/out" | tail -n 1; }
+ecc "0 0 0 0"
+none=$(warnings)
+check "no ECC errors: nothing said" bash -c '! grep -q "ECC" "$0"' "$WORK/out"
+ecc "0 12 0 1"
+rc=$?
+check "ECC errors: names each card and its count" said "Uncorrected ECC errors (GPU1: 12, GPU3: 1)"
+check "ECC errors: one more warning" test "$(warnings)" = "$(( ${none:-0} + 1 ))"
+check "ECC errors: still exit 0 (warning only)" test "$rc" -eq 0
+ecc "[N/A] [N/A] [N/A] [N/A]"
+check "ECC off on the cards: nothing said" bash -c '! grep -q "ECC" "$0"' "$WORK/out"
+ecc fail
+rc=$?
+check "the ECC query fails: nothing said, the check goes on" \
+    bash -c '[ "$1" -eq 0 ] && ! grep -q "ECC" "$2" && grep -q "Active Loadout Profile" "$2"' _ "$rc" "$WORK/out"
+
 # 12. Caddy (#291): skipped when not running, probed over HTTPS when running
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
@@ -306,6 +329,27 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
     STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
 rc=$?
 check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
+
+# Label Studio opted out (#24): "disabled", not "not running", and no failure or
+# warning, also when the active loadout lists it.
+warn_line() { grep -o '[0-9]* warning(s)' "$WORK/out" || echo "0 warning(s)"; }
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+base_warn=$(warn_line)
+check "label-studio not running, not disabled: says not running" said "Label Studio (not running)"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled: exit 0" test "$rc" -eq 0
+check "label-studio disabled: says disabled" said "Label Studio (disabled)"
+check "label-studio disabled: not probed" not_probed "localhost:8081"
+check "label-studio disabled: no extra warning" test "$(warn_line)" = "$base_warn"
+LS_JSON='{"active_profile":"training-lora-image","switching":false,"running_services":["kohya","label-studio"],"last_error":null}'
+run_hc STUB_RUNNING="$ALWAYS_ON kohya" STUB_STATUS_JSON="$LS_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled, in the active loadout: exit 0" test "$rc" -eq 0
+check "label-studio disabled, in the active loadout: says disabled" said "label-studio (disabled)"
+run_hc STUB_RUNNING="$HUIHUI_RUN label-studio" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled but running and down: exit non-zero" test "$rc" -ne 0
 
 # 14. Apps without an owner, and a Loadout API without a key (#579): warnings
 echo "owner accounts and API access"

@@ -94,7 +94,11 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * user management is all under `/api/admin/users` (list, create, edit, delete,
   and `POST /api/admin/users/{id}/promote|demote`), so the `/api/admin` prefix
   above covers it. The `/api/auth/users` routes Settings > Auth used were removed
-  in #288 and answer 404; `GET /api/auth/status` stays open (see above),
+  in #288 and answer 404; `GET /api/auth/status` stays open (see above).
+  `DELETE /api/admin/users/{id}` also refuses (409), even for an admin, the only
+  active admin and (#607) any account whose Authentik `type` is not `internal` or
+  `external`: service accounts, or a type that is missing or unknown. Delete
+  those in Authentik,
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
   configs and their keys, activating a config, probing URLs, and chat, whose
   tools edit loadouts without a confirmation step),
@@ -194,8 +198,9 @@ and a URL the test refuses cannot be saved either:
 * redirects are not followed;
 * the stored API key is only sent to the endpoint it was saved for (#140): a
   changed base URL, region, provider or Bedrock authentication drops it unless
-  the same request brings a new one, and a test of an edited form uses the stored
-  key only while the endpoint is unchanged;
+  the same request brings a new one. A test of an edited form uses that config's
+  stored key only while the endpoint is unchanged, and a test of a config not yet
+  created (`POST /api/assistant/configs/test`) uses no stored key;
 * the same rules apply to every saved config (`/api/assistant/configs*`) and to
   the Anthropic provider's base URL, which must also be `https` unless the host
   is local, on the LAN or a single-label container name (the key travels in the

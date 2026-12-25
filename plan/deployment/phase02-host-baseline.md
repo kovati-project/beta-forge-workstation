@@ -104,6 +104,8 @@ sudo reboot
 bash scripts/deploy-phase02.sh --post-reboot    # persistence, CUDA, Docker + toolkit, NCCL, storage
 ```
 
+The storage step makes you the owner of `/data` and of the directories it creates, not recursively. A directory that already exists below `/data` keeps its owner, so a re-run on a deployed host does not touch service data. Do not `chown -R /data` by hand: the databases there must stay owned by their container users.
+
 The default driver branch is 595 and the minimum 580 (`DRIVER_VERSION`). The script installs `cuda-toolkit-12-4` and smoke-tests with a CUDA 12.4 image, which is not the CUDA 13.3 recorded above for the reference workstation.
 
 [plan/steps/02-host-baseline.md](../steps/02-host-baseline.md) is the background brief.

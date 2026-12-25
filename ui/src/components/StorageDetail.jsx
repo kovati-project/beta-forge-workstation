@@ -161,10 +161,10 @@ export function StorageDetail({ type, name, onBack }) {
   useEffect(() => {
     let cancelled = false;
     getStorageDetail(type, name)
-      .then((d) => (d
-        ? { detail: d, error: null }
-        : { detail: null, error: 'No data returned from server.' }))
-      .catch((e) => ({ detail: null, error: e.message }))
+      .then(
+        (d) => ({ detail: d, error: null }),
+        (e) => ({ detail: null, error: e.message }),
+      )
       .then((r) => { if (!cancelled) setResult({ key: `${type}:${name}`, ...r }); });
     return () => { cancelled = true; };
   }, [type, name]);

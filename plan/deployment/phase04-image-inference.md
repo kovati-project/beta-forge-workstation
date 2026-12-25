@@ -9,7 +9,7 @@
 ## Prerequisites
 
 - [ ] Phase 02 complete (driver, CUDA, Docker verified)
-- [ ] The external Docker network `ai-workstation` exists (`compose.studio.yml` needs it; `deploy-all.sh` and `deploy-phase06.sh` create it, `deploy-phase04.sh` does not). On the workstation: `docker network inspect ai-workstation >/dev/null 2>&1 || docker network create ai-workstation`
+- [ ] The external Docker network `ai-workstation` exists (`compose.studio.yml` needs it). `deploy-phase04.sh` creates it if it is missing; nothing to do by hand.
 - [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 
 Phase 04 can run before, after, or in parallel with Phase 03. They use separate services and do not block each other. However, ComfyUI and vLLM both use GPU0, which is why only a loadout starts ComfyUI.

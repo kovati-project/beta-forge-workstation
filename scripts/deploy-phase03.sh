@@ -26,7 +26,7 @@ fi
 
 # ── 0. Refuse to start 4gpu on top of another GPU loadout (#123) ──────────────
 # vllm-4gpu takes all four GPUs. If a different loadout is serving (Huihui,
-# pair A/B, dual-stack, training, studio), starting it would evict or OOM that
+# pair A/B, training, studio), starting it would evict or OOM that
 # loadout, and `restart: unless-stopped` turns that into a crash loop. Switch
 # loadouts through the manager instead (it stops the old one first):
 #   curl -X POST http://localhost:8800/activate/inference-4gpu
@@ -113,6 +113,7 @@ for c in vllm-4gpu vllm-embed; do
         to_start+=("$c")
     fi
 done
+ensure_workstation_network
 if [[ ${#to_start[@]} -gt 0 ]]; then
     docker compose -f "$REPO_ROOT/docker/compose.inference.yml" up -d "${to_start[@]}"
 fi

@@ -15,7 +15,7 @@ import pytest
 @pytest.mark.parametrize("name,accent,pairs", [
     ("inference-pair-a",    "cyan",   [[0, 3]]),
     ("inference-pair-b",    "cyan",   [[1, 2]]),
-    ("dual-stack",          "cyan",   [[0, 3], [1, 2]]),
+    ("inference-huihui-fp8-dual", "cyan",   [[0, 3], [1, 2]]),
     ("image-studio",        "purple", [[1, 2]]),
     ("training-lora-image", "amber",  [[1, 2]]),
     ("training-lora-text",  "amber",  [[0, 3], [1, 2]]),

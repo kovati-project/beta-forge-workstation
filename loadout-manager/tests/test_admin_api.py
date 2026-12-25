@@ -316,6 +316,7 @@ def test_create_user_with_groups_by_name_and_pk(ak):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["group_names"] == ["Developer", "User"]
+    assert body["type"] == "internal"       # the Users table offers Delete by it (#607)
     assert sorted(ak.fake.users[body["pk"]]["groups"]) == sorted([DEV_PK, USER_PK])
     assert ("POST", f"/api/v3/core/groups/{DEV_PK}/add_user/") in ak.fake.calls
     assert ("POST", f"/api/v3/core/groups/{USER_PK}/add_user/") in ak.fake.calls
@@ -326,6 +327,7 @@ def test_create_user_without_groups_makes_no_group_calls(ak):
         "username": "dave", "email": "dave@x.test", "password": "pw-long-enough"})
     assert r.status_code == 200
     assert r.json()["group_names"] == []
+    assert r.json()["type"] == "internal"
     assert not [c for c in ak.fake.calls if "/groups/" in c[1]]
 
 
@@ -617,6 +619,61 @@ def test_delete_unknown_user_is_404(ak):
     assert ak.fake.writes() == []
 
 
+# ── #607: service accounts are not deleted from the Admin page ───────────────
+
+@pytest.mark.parametrize("kind", ["service_account", "internal_service_account"])
+@pytest.mark.parametrize("superuser", [False, True])
+def test_delete_refuses_a_service_account(ak, kind, superuser):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("boss", [ADMIN_PK])          # so the last-admin guard is not what refuses
+    pk = ak.fake.add_user("app", [ADMIN_PK] if superuser else [])
+    ak.fake.users[pk]["type"] = kind
+
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+
+    assert r.status_code == 409, r.text
+    assert r.json() == {"detail": {"message": (
+        f"User {pk} is a service account, used by an app rather than a person, "
+        "so it cannot be deleted here; delete it in Authentik if you are sure")}}
+    assert pk in ak.fake.users
+    assert ak.fake.writes() == []
+
+
+@pytest.mark.parametrize("kind", ["missing", None, "", "robot"])
+def test_delete_refuses_an_account_of_unknown_type(ak, kind):
+    pk = ak.fake.add_user("mystery")
+    if kind == "missing":
+        del ak.fake.users[pk]["type"]             # optional in the User schema
+    else:
+        ak.fake.users[pk]["type"] = kind
+
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+
+    assert r.status_code == 409, r.text
+    assert "did not report a known account type" in r.json()["detail"]["message"]
+    assert pk in ak.fake.users
+    assert ak.fake.writes() == []
+
+
+@pytest.mark.parametrize("kind", ["internal", "external"])
+def test_delete_removes_a_persons_account(ak, kind):
+    pk = ak.fake.add_user("alice")
+    ak.fake.users[pk]["type"] = kind
+
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "deleted", "user_id": pk}
+    assert ak.fake.users == {}
+
+
+def test_list_users_reports_the_account_type(ak):
+    """The Users table reads ``type`` to mark service accounts."""
+    pk = ak.fake.add_user("app")
+    ak.fake.users[pk]["type"] = "internal_service_account"
+    assert ak.client.get("/api/admin/users").json()["users"][0]["type"] == "internal_service_account"
+
+
 @pytest.mark.parametrize("method, path, body", [
     ("get", "/api/admin/users/7", None),
     ("post", "/api/admin/users", {"username": "u", "email": "u@x.test", "password": "pw-long-enough"}),
@@ -707,6 +764,7 @@ def test_create_reports_success_when_only_the_read_back_fails(ak, failure):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["username"] == "late"
+    assert body["type"] == "internal"
     assert body["group_names"] == ["Developer", "User"]
     assert sorted(body["groups"]) == sorted([DEV_PK, USER_PK])
     assert sorted(ak.fake.users[body["pk"]]["groups"]) == sorted([DEV_PK, USER_PK])
@@ -732,3 +790,31 @@ def test_create_request_timeout_says_the_user_may_exist(ak, caplog):
     assert "authentik.test" not in r.text and "read timed out" in caplog.text
     assert [u["username"] for u in ak.fake.users.values()] == ["ghost"]
     assert not [c for c in ak.fake.calls if "set_password" in c[1]]
+
+
+def test_create_says_the_user_stays_when_the_cleanup_cannot_reach_authentik(ak, caplog):
+    def wrapper(request, handler):
+        if request.method == "DELETE":
+            raise httpx.ConnectError(f"refused at http://{SECRET}")
+        if request.url.path.endswith("/set_password/"):
+            return httpx.Response(500)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.post("/api/admin/users", json={
+            "username": "half", "email": "half@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502, r.text
+    assert "could not be removed; delete it in Authentik" in r.json()["detail"]["message"]
+    assert SECRET not in r.text and SECRET in caplog.text
+
+
+@pytest.mark.parametrize("answer, status, needle", [
+    (500, 502, "updating the user"),
+    (404, 404, "not found"),
+])
+def test_update_reports_what_authentik_answered(ak, answer, status, needle):
+    pk = ak.fake.add_user("u")
+    ak.fake.fail[("PATCH", r"/api/v3/core/users/\d+/")] = answer
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "n"})
+    assert r.status_code == status, r.text
+    assert needle in r.json()["detail"]["message"]

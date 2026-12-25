@@ -1,9 +1,31 @@
 # TASK-101 — Validate MCP filesystem server is accessible and sandboxed correctly
 
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original findings"
+on is kept as history.
+
+## Current status (2026-12-25)
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| Server not running (stdio-only; `--port 3100` was read as directories) | Fixed | #93 (streamable HTTP), #173 (bearer token, no published port) | `docker/compose.agentic.yml` 654-692. Host check 2026-12-25 on #40: up, `initialize` answers 200 with the token and 401 without |
+| Sandbox: `/data` read-only | Fixed (narrowed) | #93 | only `/data/documents`, `datasets`, `outputs`, `notebooks`, each `:ro` (`docker/compose.agentic.yml` 676-679); read-only root filesystem 680; `cap_drop: [ALL]` 692. Host check 2026-12-25: paths outside `/data` are refused |
+| A write attempt that shows `EROFS` | **Needs a host check** (optional) | - | a write on the host needs the owner's OK; the mount flags already show `ro` (#40) |
+
+#40 was closed on 2026-12-25 with the owner's OK, based on that host check.
+
+---
+
+## Original findings (history)
+
+Written before the re-check above. Line numbers, ports, images and "defect" wording describe
+the code and the host at that time.
+
 **Issue:** #40
 **Result: FAIL** — the MCP filesystem server is not running.
 
-## Evidence
+### Evidence
 
 `docker/compose.agentic.yml:81-91` defines `mcp-filesystem` (image `node:20-alpine`)
 running `npx @modelcontextprotocol/server-filesystem --port 3100 /data`.
@@ -24,7 +46,7 @@ No other MCP port (3101-3103 for browser / code-exec / fetch) is present either,
 which is consistent with the whole agentic MCP stack being down rather than this one
 service failing.
 
-## Sandboxing — cannot be confirmed, but the config is worth noting
+### Sandboxing — cannot be confirmed, but the config is worth noting
 
 The task's second half asks whether `/data` is correctly mounted read-only.
 `compose.agentic.yml:81-91` mounts `/data:/data:ro`, which is the right shape. The
@@ -34,12 +56,12 @@ sandbox root is `/data` alone.
 Confirming the mount as *running* requires `docker inspect`, and the `nestled`
 account is not in the `docker` group. Deferred rather than assumed.
 
-## Verdict
+### Verdict
 
 Fails at accessibility. The declared configuration looks correct; the service simply
 is not up. Start the agentic stack, then re-run for the sandbox half.
 
-## Fix (fix/mcp-servers) and re-run steps
+### Fix (fix/mcp-servers) and re-run steps
 
 Root cause, from `docker logs mcp-filesystem` on the host: the server is
 stdio-only and has no `--port` flag, so it treated `--port` and `3100` as
