@@ -525,4 +525,40 @@ describe('Settings > Stack rollback that waits for a database', () => {
     await vi.waitFor(() => expect(seen.region.textContent).toMatch(/prometheus rolled back to/));
     expect(seen.region.isConnected).toBe(true);
   });
+
+  it('says the line in a region that was already there, not in the table row', async () => {
+    const { container, push } = await rollback();
+    const region = container.querySelector('.stack-section .rollback-announcer[role="status"]');
+    expect(region.textContent).toBe('');
+    const changes = watch(region);
+    await push((s) => s.line(FIRST));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(FIRST);
+    expect(waitRow(container).querySelector('[role="status"]')).toBeNull();
+    const seen = changes.length;
+    await push((s) => s.line(FIRST));
+    expect(changes).toHaveLength(seen);
+    await push((s) => s.result(done));
+    expect(region.textContent).toBe('');
+  });
+});
+
+describe('the progress line of a start, on its service card', () => {
+  it('arrives in the region that was already there', async () => {
+    const { container, api, push } = await open('/tools', '/api/services/langfuse/start', {
+      'GET /api/services': () => ({ langfuse: {
+        status: 'stopped', status_detail: null, port: null, image: 'img:1', uptime_seconds: 0,
+        compose_file: 'compose.storage.yml', gpus: [], log_only_reason: null, disabled_reason: null,
+      } }),
+    });
+    const region = container.querySelector('#svc-langfuse [role="status"]');
+    expect(region?.textContent).toBe('');
+    await click(api, container.querySelector('#svc-langfuse input[type="checkbox"]'));
+    await push((s) => s.line(FIRST));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(FIRST);
+    expect(region.className).toBe('service-reason');
+    await push((s) => s.result({ status: 200, body: { status: 'starting', service: 'langfuse' } }));
+    expect(region.textContent).toBe('');
+  });
 });

@@ -82,7 +82,7 @@ export function ServiceHealthGrid() {
 
   return (
     <div className="service-health-grid">
-      <div className="service-grid-notice"><ServicesNotice /></div>
+      <ServicesNotice className="service-grid-notice" />
       {orderedServices.length === 0 ? (
         // Nothing to show: loading, or the notice above says why there is nothing.
         !state.servicesError && !state.servicesLoaded && <div className="service-grid-empty">Loading services…</div>
