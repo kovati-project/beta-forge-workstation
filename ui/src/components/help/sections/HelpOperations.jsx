@@ -66,17 +66,15 @@ export function HelpOperations() {
 
       <Panel title="Runbook Tab">
         <div className="help-body">
-          <p>Contains step-by-step recovery procedures for common failure scenarios. The runbook is pulled from <span className="help-code">docs/troubleshooting-runbook.md</span> and covers:</p>
+          <p>A short runbook for this host. The Loadout Manager writes it from <span className="help-code">loadout-manager/profiles.yaml</span> and the compose files, so loadouts, services and ports match what is deployed. It covers:</p>
           <ul>
-            <li>Service won't start</li>
-            <li>vLLM OOM (out of memory) errors</li>
-            <li>GPU not detected after reboot</li>
-            <li>Authentik login broken</li>
-            <li>MinIO unreachable</li>
-            <li>Training job crashed mid-run</li>
-            <li>Docker compose stack diverged from expected state</li>
+            <li>Startup sequence</li>
+            <li>Loadouts, with their services and GPUs</li>
+            <li>Services and their ports</li>
+            <li>Common tasks and maintenance</li>
+            <li>Troubleshooting, one line per problem</li>
           </ul>
-          <p>Each procedure is numbered and self-contained — follow the steps in order before escalating.</p>
+          <p>Step-by-step recovery procedures (a service that does not start, out of memory, a GPU that is not detected, a broken login) are in <span className="help-code">docs/troubleshooting-runbook.md</span> in the repository.</p>
         </div>
       </Panel>
 
