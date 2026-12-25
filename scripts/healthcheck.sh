@@ -258,9 +258,15 @@ LOADOUT_LAST_ERROR=""
 LOADOUT_SWITCHING=0
 ACTIVE_PROFILE=""
 RUNNING_SERVICES=""
-auth_args=()
-[ -n "${LOADOUT_API_KEY:-}" ] && auth_args=(-H "X-API-Key: $LOADOUT_API_KEY")
-if status_json=$(curl -sf --max-time 10 "${auth_args[@]}" http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
+# The key goes to curl as a config line on stdin (-K -), not on its command line
+# where `ps` shows it to every local user (#394). No key: an empty config.
+auth_cfg=""
+if [ -n "${LOADOUT_API_KEY:-}" ]; then
+    auth_cfg=${LOADOUT_API_KEY//\\/\\\\}
+    auth_cfg=${auth_cfg//\"/\\\"}
+    auth_cfg="header = \"X-API-Key: $auth_cfg\""
+fi
+if status_json=$(printf '%s\n' "$auth_cfg" | curl -sf --max-time 10 -K - http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
     LOADOUT_STATUS_OK=1
     ACTIVE_PROFILE=$(echo "$status_json" | sed -n 's/.*"active_profile":"\([^"]*\)".*/\1/p')
     # "last_error":null when the last switch/stop succeeded, else a JSON string.

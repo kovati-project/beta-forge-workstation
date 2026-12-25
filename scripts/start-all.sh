@@ -254,6 +254,9 @@ fi
 # The manager restored active_profile from /data/loadout-manager/state.json when
 # it started; /status reports it. Fall back to the file if the API is unreadable.
 # Only GPU stacks are involved: no compose.inference/training/studio `up` here.
+# The POSTs below (/activate, /api/services/whisper-stt/start) need the API key
+# when LOADOUT_REQUIRE_AUTH is on: take it from docker/.env unless exported (#394).
+loadout_load_api_key
 GPU_NOTE=""
 if ! loadout_read_state; then
     GPU_NOTE="loadout state unreadable (no /status, no $LOADOUT_STATE_FILE)"

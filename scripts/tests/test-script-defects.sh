@@ -157,7 +157,11 @@ while [ $# -gt 0 ]; do
     -o) out=$2; shift 2 ;;
     -w) want_code=1; shift 2 ;;
     -X) method=$2; shift 2 ;;
-    -H) case "$2" in "Authorization: Bearer "*) auth=yes ;; esac; shift 2 ;;
+    -H) case "$2" in "Authorization: Bearer "*) auth=argv ;; esac; shift 2 ;;
+    -K|--config)
+      # the key must come this way, on stdin (-K -), never as -H on argv (#394)
+      if [ "$2" = - ] && grep -q '^header = "Authorization: Bearer .' && [ "$auth" = no ]; then auth=yes; fi
+      shift 2 ;;
     --max-time) shift 2 ;;
     http*) url=$1; shift ;;
     *) shift ;;
