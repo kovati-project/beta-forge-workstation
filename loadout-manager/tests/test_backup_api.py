@@ -125,6 +125,8 @@ def test_run_executes_backup_sh_in_a_helper_with_host_paths(api):
     assert "/var/run/docker.sock:/var/run/docker.sock" in cmd
     assert f"BACKUP_ROOT={api.backups.as_posix()}" in cmd
     assert cmd[cmd.index("--name") + 1] == "loadout-backup"
+    # the API stopping its CLI must not end the backup in the container
+    assert "--sig-proxy=false" in cmd[:cmd.index("--entrypoint")]
     assert _sse(r)[-1] == "✓ Backup complete"
 
 
@@ -230,7 +232,10 @@ async def test_a_client_that_disconnects_does_not_stop_or_orphan_the_run(api, mo
     first = await body.__anext__()
     assert "helper container" in first
     await body.aclose()                       # the browser tab was closed
-    await asyncio.sleep(0)
+    for _ in range(100):                      # until the run has read its first line
+        if len(api.backup._job.lines) > 1:
+            break
+        await asyncio.sleep(0)
 
     # The run goes on: still locked, a second run is refused, its state is readable.
     assert api.backup._run_lock.locked()
