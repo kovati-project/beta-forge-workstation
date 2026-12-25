@@ -37,6 +37,20 @@ def secrets_api(main_module, tmp_path, monkeypatch):
     # already covered by the NAME=value rule; kept that way
     (f"http://h/f?token={TOKEN}", "http://h/f?token=***"),
     (f"http://h/f?access_token={TOKEN}", "http://h/f?access_token=***"),
+    # a user name with an unencoded "@": nothing of the userinfo is kept
+    (f"http://bob@corp.com:{TOKEN}@h/v1", "http://***@h/v1"),
+    (f"http://bob@corp.com:{TOKEN}@[fd00::5]:80/v1", "http://***@[fd00::5]:80/v1"),
+    (f"http://bob@corp.com:pa/{TOKEN}@h/v1", "http://***@h/v1"),
+    (f"http://bob@corp.com:/{TOKEN}@h", "http://***@h"),
+    (f"http://bob@corp.com:pa?{TOKEN}@h", "http://***@h"),
+    (f"http://bob@corp.com:pa@{TOKEN}@h", "http://***@h"),
+    (f"http://a@b@corp.com:{TOKEN}@h:8080/x", "http://***@h:8080/x"),
+    (f"ssh://bob@corp.com:{TOKEN}@host/r", "ssh://***@host/r"),
+    (f"http://bob@corp.com:{TOKEN}@h then http://x:{TOKEN}@h",
+     "http://***@h then http://x:***@h"),
+    (f"http://{TOKEN}@[fd00::5]:80/x@y", "http://***@[fd00::5]:80/x@y"),
+    (f"http://{TOKEN}@host:8080/a@b", "http://***@host:8080/a@b"),
+    (f"http://{TOKEN}@host:8080),x@y", "http://***@y"),
 ])
 def test_url_tokens_and_signatures_are_blanked(secrets_api, text, shown):
     assert secrets_api.redact(text) == shown
@@ -57,6 +71,12 @@ def test_url_tokens_and_signatures_are_blanked(secrets_api, text, shown):
     "http://h/f?design=1&sigma=2&assign=3",
     "ssh://git@github.com:22/x/y",
     "git+SSH://deploy@host/repo.git",
+    "ssh://git@host",
+    "ssh://git@host:22/x@y",
+    "ssh://git@[fd00::5]:22/x@y",
+    "git+ssh://git@github.com/org/repo.git@v1.0",
+    "http://example.com?to=bob@example.com:x@y",
+    "http://example.com#bob@example.com:x@y",
 ])
 def test_ordinary_text_is_unchanged(secrets_api, text):
     assert secrets_api.redact(text) == text
@@ -65,6 +85,11 @@ def test_ordinary_text_is_unchanged(secrets_api, text):
 @pytest.mark.parametrize("text", [
     "http://" + "a" * 80_000, "://" * 30_000, "http://" + "a@" * 40_000,
     "?" * 80_000, "?x-amz-" * 10_000, "http://" + "a:" * 40_000 + "@",
+    # 200k characters around an "@" in the user name
+    "http://" + "a@" * 100_000, "http://" + "a@" * 50_000 + ":" + "b@" * 50_000,
+    "http://a@b:" * 20_000, "http://" + "a@b:/" * 40_000,
+    "http://a@[" + ":" * 200_000, "http://a@b:" + "1" * 200_000 + "@",
+    "http://a@" + "b" * 200_000 + ":c/d@",
 ])
 def test_time_is_linear_in_the_text(secrets_api, text):
     start = time.monotonic()

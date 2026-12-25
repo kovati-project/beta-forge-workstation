@@ -284,6 +284,27 @@
     flex-direction: row;
     gap: 8px;
   }
+
+  /* The badges and clock take a second row when they do not fit beside the
+     page name; a fixed one-row bar clipped them on a phone. */
+  .topbar {
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    row-gap: 6px;
+  }
+
+  .topbar-left {
+    white-space: nowrap;
+  }
+
+  .topbar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 6px;
+    white-space: nowrap;
+  }
 }
 
 /* The page title row of Expose, Monitor, Resources and Settings. Each page had

@@ -12,7 +12,7 @@ export function HelpTraining() {
 
       <Panel title="Choosing a Training Mode">
         <div className="help-body">
-          <div className="help-table-scroll">
+          <div className="help-table-scroll" role="region" aria-label="Training modes table" tabIndex={0}>
             <table className="help-table">
               <thead>
                 <tr>

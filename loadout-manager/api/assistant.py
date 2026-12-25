@@ -64,7 +64,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 
@@ -75,6 +75,7 @@ except ImportError:
 
 from . import assistant_providers as providers
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
+from .url_mask import mask_url as _mask_url, request_logged_as
 
 logger = logging.getLogger(__name__)
 
@@ -591,19 +592,6 @@ def delete_config(name: str, path: Optional[Path] = None) -> None:
         _write_store(store, path)
 
 
-def _mask_url(url: str) -> str:
-    """A saved URL as a reader may see it: configs saved before userinfo, queries
-    and fragments were refused still have them. The "@", "?" and "#" stay, so a
-    form that sends the shown value back is refused instead of saving the mask
-    over the real URL."""
-    parts = urlsplit(url)
-    _, at, host = parts.netloc.rpartition("@")
-    if not (at or parts.query or parts.fragment):
-        return url
-    return urlunsplit((parts.scheme, f"***@{host}" if at else host, parts.path,
-                       "***" if parts.query else "", "***" if parts.fragment else ""))
-
-
 def _is_shown_mask(url: Any, stored: Optional[str]) -> bool:
     """Is `url` what a reader is shown for `stored`, a saved URL that could not be
     typed in again (it has userinfo, a query or a fragment)? Any other unchanged
@@ -612,25 +600,6 @@ def _is_shown_mask(url: Any, stored: Optional[str]) -> bool:
         return False
     has_refused_part = "@" in urlsplit(stored).netloc or "?" in stored or "#" in stored
     return has_refused_part and url == _mask_url(stored)
-
-
-class _MaskLoggedURL(logging.Filter):
-    """httpx logs each request with its full URL at INFO, and this container's
-    log can be read in the UI. A URL saved before credentials were refused would
-    put them there. Only such URLs are changed: userinfo, a fragment, or a query
-    with a "/" in it, which is a saved query with the request path appended to it
-    (queries built from parameters have "/" percent-encoded)."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple):
-            record.args = tuple(
-                _mask_url(str(a)) if isinstance(a, httpx.URL)
-                and (a.userinfo or a.fragment or b"/" in a.query) else a
-                for a in record.args)
-        return True
-
-
-logging.getLogger("httpx").addFilter(_MaskLoggedURL())
 
 
 def public_config(cfg: Dict) -> Dict:
@@ -717,18 +686,21 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if provider == "bedrock":
         raise AssistantUnavailable("Bedrock has no model list here; enter a model or "
                                    "inference profile ID")
-    shown = _mask_url(cfg["base_url"])              # errors reach the client
+    url = providers.join_url(cfg["base_url"], "models")
+    shown = _mask_url(url)                          # errors reach the client
     try:
-        async with httpx.AsyncClient(timeout=timeout) as c:
-            r = await c.get(f"{cfg['base_url']}/models", headers=_headers(cfg))
+        with request_logged_as(shown):
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.get(url, headers=_headers(cfg))
     except httpx.HTTPError as e:
-        raise AssistantUnavailable(f"{shown} unreachable: {type(e).__name__}: {e}")
+        raise AssistantUnavailable(f"{_mask_url(cfg['base_url'])} unreachable: "
+                                   f"{type(e).__name__}: {providers.scrub(str(e), cfg)}")
     if r.status_code != 200:
-        raise AssistantUnavailable(f"{shown}/models returned HTTP {r.status_code}")
+        raise AssistantUnavailable(f"{shown} returned HTTP {r.status_code}")
     try:
         return [m["id"] for m in r.json().get("data", []) if m.get("id")]
     except Exception:
-        raise AssistantUnavailable(f"{shown}/models returned an unexpected body")
+        raise AssistantUnavailable(f"{shown} returned an unexpected body")
 
 
 async def probe(cfg: Dict) -> List[str]:
@@ -772,16 +744,17 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         return await providers.bedrock_complete(cfg, messages, tools)
     body = {"model": cfg["model"], "messages": messages, "tools": tools,
             "tool_choice": "auto", "temperature": 0.2, "max_tokens": 1500}
+    url = providers.join_url(cfg["base_url"], "chat/completions")
     try:
-        async with httpx.AsyncClient(timeout=cfg.get("timeout_s", 120)) as c:
-            r = await c.post(f"{cfg['base_url']}/chat/completions",
-                             headers=_headers(cfg), json=body)
+        with request_logged_as(_mask_url(url)):
+            async with httpx.AsyncClient(timeout=cfg.get("timeout_s", 120)) as c:
+                r = await c.post(url, headers=_headers(cfg), json=body)
     except httpx.HTTPError as e:
         raise AssistantUnavailable(f"{_mask_url(cfg['base_url'])} unreachable: "
-                                   f"{type(e).__name__}: {e}")
+                                   f"{type(e).__name__}: {providers.scrub(str(e), cfg)}")
     if r.status_code != 200:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
-                                   f"{r.text[:300]}")
+                                   f"{providers.scrub(r.text, cfg)}")
     try:
         return r.json()["choices"][0]["message"]
     except Exception:

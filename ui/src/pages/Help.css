@@ -209,6 +209,12 @@
   overflow-x: auto;
 }
 
+/* Inside the box, or the panel clips the outline. */
+.help-table-scroll:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
+}
+
 .help-table-scroll .help-code {
   white-space: nowrap;
 }
