@@ -1,18 +1,19 @@
 # Adapress catch-up upgrade (December 2026)
 
 One-time runbook for the host `adapress`. It takes the host from its
-`feat/huihui-fp8-loadout` checkout (`4b412eb`, before 0.2.0) to `af66888`
+`feat/huihui-fp8-loadout` checkout (`4b412eb`, before 0.2.0) to `5ab203c`
 (0.3.0 plus later merges). The 0.2.0, 0.3.0 and Unreleased upgrade notes in
 `CHANGELOG.md` are merged into one order here, so follow this page, not those.
 
 Run everything by hand as `kasemo`, on the host. Run `git` and the repo scripts
 **without** `sudo` unless a command shows it.
 
-The commands were checked against the code at `af66888`. The host facts come from
+The commands were checked against the code at `5ab203c`. The host facts come from
 an earlier read-only check and were not re-checked: step 0 does that. None of
 the steps has been run on this host.
 
-Read this file from GitHub or a copy: the checkout you move to does not contain it.
+Read this file from `main` on GitHub, or a copy of that. The checkout you move to
+holds an older version of it.
 
 Flags on each step:
 
@@ -61,7 +62,10 @@ containers in step 5 and creates only the ones you choose in step 14.
 | Langfuse | new public URL `https://langfuse.ai.local` |
 | MCP servers | only if a client uses them. `mcp-code-exec` is a further opt-in |
 
-**D4. Target commit.** `af66888`. Anything merged later is not covered by the
+**D4. Target commit.** `5ab203c`. It differs from `af66888`, where this runbook
+was first written, only in the web UI, one input check on the Config page (a masked
+secret is no longer accepted as a new value), tests and docs: no compose file,
+script, config or dependency changed. Anything merged later is not covered by the
 expected outputs below. To take a newer commit, read its upgrade notes first.
 
 **D5. When to restart vLLM** (step 16). Models are unavailable while they reload.
@@ -77,7 +81,7 @@ Work in `tmux`, with console access or a second SSH session open. Set these in
 
 ```bash
 export REPO_ROOT=/home/kasemo/share/src/beta-workstation
-export TARGET=af66888
+export TARGET=5ab203c
 export BK=/data/backups/pre-catchup-202612
 cd "$REPO_ROOT"
 ```
@@ -87,7 +91,10 @@ the path in each container, and mixing the two recreates containers for no reaso
 
 ---
 
-## 0. Checks (read-only, any time before)
+## 0. Checks (any time before)
+
+The commands only read. The one exception is marked below: it appends to
+`docker/.env` if a setting has to be switched off.
 
 ```bash
 git status -sb | head -5
@@ -351,14 +358,26 @@ sudo systemctl start ai-workstation-backup.timer
 ```
 
 After step 5, also bring back what you removed and `$BK/containers.txt` shows as
-`Up` (skip the lines for the others):
+`Up`. Run only the lines for those; containers that were `Exited` can stay away.
 
 ```bash
+# openhands
 sudo docker compose -f /home/claude/overseer-deploy/docker/compose.codegen.yml \
   -f /home/claude/overseer-deploy/docker/compose.codegen.local.yml up -d openhands
-docker compose -f docker/compose.agentic.yml up -d --no-deps dify-redis dify-api
+# dify-api, dify-web, dify-redis
+docker compose -f docker/compose.agentic.yml up -d --no-deps --no-build dify-redis dify-api dify-web
+# mcp-filesystem, mcp-fetch, mcp-browser
+docker compose -f docker/compose.agentic.yml up -d --no-deps --no-build mcp-filesystem mcp-fetch mcp-browser
+# mcp-code-exec
+docker compose -f docker/compose.agentic.yml --profile code-exec up -d --no-deps --no-build mcp-code-exec
+# langfuse
+docker compose -f docker/compose.storage.yml up -d --no-deps langfuse
+# whisper
 docker compose -f docker/compose.voice.yml up -d --no-deps whisper
 ```
+
+The old compose files have no `dify-worker`. If `containers.txt` shows one, its
+definition is in `$BK/inspect.json`.
 
 **If step 9 had already started**, run this **before** the block above, because the
 old files cannot reuse the new network:
@@ -390,7 +409,7 @@ git merge-base --is-ancestor main "$TARGET" && git branch -f main "$TARGET" && g
 git rev-parse --short HEAD; cat VERSION; git status --porcelain --untracked-files=no
 ```
 
-Expect: `af66888`, `0.3.0`, no tracked changes. Git may say `main` is behind
+Expect: `5ab203c`, `0.3.0`, no tracked changes. Git may say `main` is behind
 `origin/main`: that is the pin, leave it. The `.last-applied-commit` file is what
 makes `update.sh` (step 10) see the changes.
 
@@ -567,7 +586,7 @@ Expect: `172.29.250.0/24`, `inference-huihui-fp8-dual`, version `0.3.0`.
 Then the Caddyfile. Read the diff for local edits you want to keep:
 
 ```bash
-sudo cp /data/caddy/Caddyfile "$BK/Caddyfile.live"
+sudo cp -n /data/caddy/Caddyfile "$BK/Caddyfile.live"   # -n: a re-run keeps the first copy
 sudo diff /data/caddy/Caddyfile configs/caddy/Caddyfile.security
 docker run --rm -v "$PWD/configs/caddy/Caddyfile.security:/etc/caddy/Caddyfile:ro" \
   caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -616,7 +635,7 @@ retries the same changes. Once it succeeds, remove the pin:
 ```bash
 git branch --set-upstream-to=origin/main main
 git branch -d deploy-pin
-git rev-parse --short HEAD                      # af66888
+git rev-parse --short HEAD                      # 5ab203c
 docker ps --format '{{.Names}}\t{{.Status}}'
 docker logs n8n 2>&1 | grep -m1 'Editor is now accessible'
 curl -s http://localhost:3000/api/config | head -c 300; echo
@@ -703,13 +722,15 @@ curl -s localhost:6333/; echo; curl -s localhost:6333/collections; echo
 
 Expect: 1.20.2, same collections.
 
-Rollback, to the version you recorded:
+Rollback, to the version you recorded. `restore` must be defined in the current
+shell: paste its definition from [Rollback](#rollback), step 2, first (again in
+every new shell). The commands are chained, so Qdrant starts only if the restore
+worked:
 
 ```bash
-docker stop qdrant
-restore qdrant            # the function in Rollback, step 2
-QDRANT_TAG="v$(cat "$BK/qdrant-version")-unprivileged" \
-  docker compose -f docker/compose.storage.yml up -d qdrant
+docker stop qdrant && restore qdrant \
+  && QDRANT_TAG="v$(cat "$BK/qdrant-version")-unprivileged" \
+     docker compose -f docker/compose.storage.yml up -d qdrant
 ```
 
 ## 13. OpenHands
@@ -810,13 +831,26 @@ client that still uses that token
 1. In Open WebUI, paste the current `configs/open-webui/mcp-pipe.py` over the
    installed pipe, and under **Admin Settings > External Tools** put each server's
    own token in its connection. Give every other client its server's token.
-2. Use each client once, then look for clients that still send the shared token:
+2. Each server warns only the first time it sees a client since it started, and its
+   log still holds the warnings from before the move. Restart the servers, noting
+   the time (leave out `mcp-code-exec` if you do not run it):
+
+   ```bash
+   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   docker restart mcp-filesystem mcp-browser mcp-fetch mcp-code-exec
+   ```
+
+   Now use **every** server from **every** client once. Then, in the same shell,
+   look for shared-token warnings since the restart:
 
    ```bash
    for s in mcp-filesystem mcp-browser mcp-code-exec mcp-fetch; do
-     echo "== $s"; docker logs "$s" 2>&1 | grep "shared MCP_AUTH_TOKEN"
+     echo "== $s"; docker logs --since "$since" "$s" 2>&1 | grep "shared MCP_AUTH_TOKEN"
    done
    ```
+
+   A client you did not exercise does not show up, so no output proves nothing about
+   it.
 
 3. Only when no client shows up:
 
@@ -864,6 +898,8 @@ read -rsp 'API key: ' K; echo
 addenv() { [ -z "$(tail -c1 docker/.env)" ] || echo >> docker/.env; printf '%s=%s\n' "$1" "$2" >> docker/.env; }
 addenv LOADOUT_API_KEY "$K"
 addenv LOADOUT_REQUIRE_AUTH true
+# only if you switched off KOVATI_OS_MODE=appliance in step 0, uncomment:
+# addenv KOVATI_OS_MODE appliance
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8800/api/secrets
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $K" http://localhost:8800/api/secrets
 unset K
@@ -871,9 +907,7 @@ unset K
 
 Expect: `401` then `200`. It is read per request, so no restart is needed. If step
 0 or this file already had a `LOADOUT_REQUIRE_AUTH` line, check the **last** one
-says `true`. If you switched off `KOVATI_OS_MODE=appliance` in step 0, set it back
-now (`printf '\nKOVATI_OS_MODE=appliance\n' >> docker/.env`) and run the two `curl` checks
-again. In the browser, use `https://ai.local/loadout/`, not `:8800`.
+says `true`. In the browser, use `https://ai.local/loadout/`, not `:8800`.
 
 Rollback: set the line to `false`.
 
@@ -1039,9 +1073,10 @@ old state:
    The two Postgres servers are restored from dumps: see
    [Restore a database](#restore-a-database).
 3. The old Caddy, MinIO and Qdrant ran as root without permission to override file
-   ownership, so give the files back:
+   ownership. Stop the new containers, then give the files back:
 
    ```bash
+   docker stop caddy minio qdrant
    sudo chown -R root:root /data/minio /data/caddy/certs /var/log/caddy
    docker volume inspect ai-caddy_caddy-config >/dev/null \
      && docker run --rm -v ai-caddy_caddy-config:/t alpine chown -R 0:0 /t
@@ -1073,7 +1108,9 @@ is bad. Redefine `counts` from step 2c first. If the server never becomes ready,
 press Ctrl-C and read `docker logs <container>`.
 
 **Shared Postgres** (Langfuse and the other app databases). The old volume is
-archived first. A fresh volume runs `init.sql`, which the database user must be able
+archived first. On a second attempt the block stops because that archive exists:
+move it to another name (it is the only copy of the data from before the first
+attempt), do not delete it. A fresh volume runs `init.sql`, which the database user must be able
 to read, hence the `chmod`:
 
 ```bash
@@ -1083,6 +1120,7 @@ to read, hence the `chmod`:
   gunzip -c "$dump" | tail -n 10 | grep -c 'database cluster dump complete' >/dev/null
   test -f configs/postgres/init.sql
   docker volume inspect ai-storage_postgres-data >/dev/null
+  test ! -e "$BK/postgres-before-restore.tar.gz"   # never overwrite an earlier copy
   docker stop langfuse 2>/dev/null || true
   docker stop postgres
   docker run --rm -v ai-storage_postgres-data:/s:ro -v "$BK":/b alpine tar czf /b/postgres-before-restore.tar.gz -C /s .
