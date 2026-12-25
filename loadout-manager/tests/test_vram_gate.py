@@ -231,10 +231,15 @@ def test_whole_card_requirements_refuse_more_than_the_reserve_in_use(lm, name):
     assert lm.docker.writes == []
 
 
-def test_restart_of_a_96gb_profile_succeeds_with_realistic_free_memory(lm):
+def test_restart_of_a_96gb_profile_succeeds_with_realistic_free_memory(lm, monkeypatch):
     """Review item 5: the capacity pre-check and the post-teardown check must
     agree, or a 96 GB switch tears down the running profile and is then always
     refused."""
+    # Every GB of four cards. No built-in that starts vLLM on all of them asks for
+    # exactly that any more (`dual-stack` did, #18).
+    profiles = lm.main.load_profiles()
+    profiles["inference-huihui-fp8-dual"]["vram_required_gb"] = 96
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
     lm.make_active("inference-huihui-fp8-dual")
     lm.set_free(1)
     set_free_after_down(lm, 23.6)  # what an empty 24 GB card typically reports
