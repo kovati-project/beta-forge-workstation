@@ -1257,6 +1257,21 @@ web_only=${PARTLY/ dify-db / }
 dify_run "$web_only" "n8n dify-web"
 check "update, the same without a dify-db container: exits 0" rc_is 0
 check "...dify-web is applied"                             upped_in agentic dify-web
+# the same while dify-db is unhealthy: dify-web is not held back for it through the
+# stopped dify-api, what needs it directly is
+dify_run "$PARTLY" "n8n dify-db dify-redis dify-web dify-worker dify-beat" STUB_UNHEALTHY=dify-db DB_WAIT_TIMEOUT=4
+check "update, unhealthy dify-db, stopped dify-api: exits 1" rc_is 1
+check "...dify-web is applied"                             upped_in agentic dify-web
+check "...and not listed as held back"                     eval '! err_has "not applied: dify-web"'
+check "...dify-worker and dify-beat are held back"         eval '! upped_in agentic dify-worker && ! upped_in agentic dify-beat'
+check "...and listed with dify-db"                         eval 'err_has "not applied: dify-worker, which depends on dify-db$" && err_has "not applied: dify-beat, which depends on dify-db$"'
+check "...dify-api stays stopped"                          eval '! upped_in agentic dify-api'
+# dify-beat has the database settings itself, not only through dify-api
+dify_run "$DIFY_C" "n8n dify-redis dify-beat"
+check "update, only dify-beat over a stopped dify-db: exits 0" rc_is 0
+check "...dify-db is started"                              has_up agentic '-d --no-recreate --no-deps dify-db'
+check "...dify-beat is applied"                            upped_in agentic dify-beat
+check "...dify-api stays stopped"                          eval '! upped_in agentic dify-api'
 # a running plugin daemon does need it, also when the exited job was pruned
 dify_run "$DIFY_C" "n8n dify-redis dify-plugin-daemon"
 check "update, plugin daemon running, dify-db stopped, job pruned: exits 0" rc_is 0
