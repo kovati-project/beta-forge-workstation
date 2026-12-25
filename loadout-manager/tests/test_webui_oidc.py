@@ -1,12 +1,14 @@
 """Open WebUI single sign-on through Authentik (#452): native OIDC, off by default.
 
 Each OIDC line in compose.webui.yml renders as `NAME=<docker/.env value>` when its
-WEBUI_OIDC_* key is set, and as a word-for-word copy of an entry already in the list
-when it is not, which compose merges away. scripts/tests/test-webui-oidc.sh renders
-both cases with real compose; here are the rules that keep it true, and the handling
-of the client secret.
+WEBUI_OIDC_* key is set, and otherwise as a throwaway ENABLE_COMMUNITY_SHARING value
+that the real entry, listed after the block, overrides. No two items may ever be
+equal: Compose up to 2.24.1 refuses such a file, newer releases (as in CI) do not,
+so that rule is checked here. scripts/tests/test-webui-oidc.sh renders both cases
+with real compose; also here is the handling of the client secret.
 """
 
+import itertools
 import re
 from pathlib import Path
 
@@ -16,10 +18,28 @@ REPO = Path(__file__).resolve().parents[2]
 COMPOSE = yaml.safe_load((REPO / "docker" / "compose.webui.yml").read_text(encoding="utf-8"))
 ENV_LIST = COMPOSE["services"]["open-webui"]["environment"]
 CONDITIONAL = re.compile(r"^\$\{(WEBUI_OIDC_\w+):\+(\w+)=\}\$\{\1:-([^}]*)\}$")
+REAL = "ENABLE_COMMUNITY_SHARING=false"
 
 
 def _oidc_entries():
     return [m.groups() for m in map(CONDITIONAL.match, ENV_LIST) if m]
+
+
+def _interpolated(set_keys):
+    """The list as compose sees it before merging, with these keys set. Entries
+    outside the block stay as written: their names differ, so they cannot collide."""
+    out = []
+    for entry in ENV_LIST:
+        m = CONDITIONAL.match(entry)
+        if m:
+            key, name, fallback = m.groups()
+            entry = f"{name}=value" if key in set_keys else fallback
+        out.append(entry)
+    return out
+
+
+def _merged(items):
+    return dict(i.split("=", 1) for i in items)          # the later entry wins
 
 
 def test_every_mention_of_an_oidc_key_has_the_conditional_form():
@@ -31,19 +51,29 @@ def test_every_mention_of_an_oidc_key_has_the_conditional_form():
         "SSL_CERT_FILE"}
 
 
-def test_the_fallback_repeats_an_existing_entry_word_for_word():
-    """A fallback that differs from the entry it names would, being later in the
-    list, silently override that entry."""
-    literals = [e for e in ENV_LIST if not CONDITIONAL.match(e)]
-    for key, _, fallback in _oidc_entries():
-        assert literals.count(fallback) == 1, key
-        name = fallback.split("=", 1)[0]
-        assert [e for e in literals if e.startswith(f"{name}=")] == [fallback], key
+def test_no_two_items_are_equal_whatever_keys_are_set():
+    keys = [key for key, _, _ in _oidc_entries()]
+    for n in range(len(keys) + 1):
+        for chosen in itertools.combinations(keys, n):
+            items = _interpolated(set(chosen))
+            assert len(items) == len(set(items)), chosen
 
 
-def test_no_fixed_name_would_be_overridden_by_an_opt_in_line():
-    literal = {e.split("=", 1)[0] for e in ENV_LIST if not CONDITIONAL.match(e)}
-    assert literal.isdisjoint(name for _, name, _ in _oidc_entries())
+def test_the_real_entry_overrides_every_throwaway_value():
+    assert ENV_LIST.count(REAL) == 1
+    for i, entry in enumerate(ENV_LIST):
+        m = CONDITIONAL.match(entry)
+        if m:
+            name, value = m.group(3).split("=", 1)
+            assert name == "ENABLE_COMMUNITY_SHARING" and i < ENV_LIST.index(REAL), m.group(1)
+            assert value.lower() != "true", m.group(1)   # harmless even if it did win
+    assert _merged(_interpolated(set()))["ENABLE_COMMUNITY_SHARING"] == "false"
+
+
+def test_the_block_adds_nothing_but_its_own_names():
+    plain = [e for e in ENV_LIST if not CONDITIONAL.match(e)]
+    assert _merged(_interpolated(set())) == _merged(plain)
+    assert set(_merged(plain)).isdisjoint(name for _, name, _ in _oidc_entries())
 
 
 def test_the_client_secret_is_never_generated_or_rotated_here():

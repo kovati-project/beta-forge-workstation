@@ -173,9 +173,20 @@ account. The password form keeps working, so you can sign in, delete that accoun
 (**Admin Panel > Users**) and fix the address.
 
 Linking by email trusts the address Authentik sends, and Open WebUI v0.13.5 does
-not check that it was verified. In **System > Settings**, make sure **Allow users
-to change email** is off (Authentik's default), or a user could set yours and take
-over your account.
+not check that it was verified. While `WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL` is on,
+any Authentik user who may use the application and has the address of an existing
+Open WebUI account gets that account, **also after its owner has linked it**.
+**Authentik does not require email addresses to be unique.** Before you turn it on:
+
+- In **Directory > Users**, search for your admin address (and the address of every
+  other Open WebUI account). No other user in a group you bind in step 2 may have it.
+- No enrollment flow (**Flows and Stages > Flows**, designation Enrollment) and no
+  social-login source (**Directory > Federation and Social login**) may put users
+  into those groups.
+- In **System > Settings**, **Allow users to change email** is off (Authentik's
+  default), or a user could set yours.
+
+Turn it off again as soon as the existing users have linked (step 6).
 
 ### 2. [SECRETS] Authentik: provider and application
 
@@ -276,9 +287,19 @@ docker logs open-webui 2>&1 | grep -iE 'oauth|oidc|ssl' | tail -20   # if a sign
 
 When every existing account has signed in once, comment out
 `WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL` (linked accounts stay linked) and recreate.
+Do not leave it on (step 1).
 Set `WEBUI_OIDC_ENABLE_SIGNUP=true` only if new Authentik users should get accounts
 on their first sign-in. They get the **Default User Role** (**Admin Panel >
 Settings > General**; compose seeds `user`, which is active at once, no approval).
+
+### If the CA bundle is missing
+
+The bundle lives in the `open-webui` volume. After the volume is recreated, or
+restored from a backup taken before step 3, the file is gone while
+`WEBUI_OIDC_CA_BUNDLE` still names it: HTTPS calls from Open WebUI fail, and it may
+not start. Comment out `WEBUI_OIDC_CA_BUNDLE`, recreate
+(`docker compose -f docker/compose.webui.yml up -d open-webui`), repeat step 3, then
+set the key again and recreate once more.
 
 ### Logout and removing users
 

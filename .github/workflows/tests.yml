@@ -116,7 +116,9 @@ jobs:
           test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
       # Image tag policy (mutable, pre-release and dated tags) with no registry access:
       # the policy's own test, then the repository's compose files against it.
-      # #452: Open WebUI SSO is off by default (render unchanged) and complete when set.
+      # #452: Open WebUI SSO is off by default (render unchanged against main, which a
+      # depth-1 checkout does not have) and complete when set.
+      - run: git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: bash scripts/tests/test-webui-oidc.sh
       - run: bash scripts/tests/test-check-compose-images.sh
       - run: bash scripts/tests/check-compose-images.sh --tags-only
