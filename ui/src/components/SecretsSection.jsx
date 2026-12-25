@@ -194,7 +194,7 @@ export function SecretsSection({ isAppliance }) {
           {displayedSecrets.length === 0 ? (
             <tr>
               <td colSpan="4" className="empty">
-                No secrets found
+                {loadError ? 'Secrets not loaded' : 'No secrets found'}
               </td>
             </tr>
           ) : (
