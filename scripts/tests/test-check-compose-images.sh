@@ -119,6 +119,19 @@ check "a stage name is not treated as an untagged image" [ "$RC" -eq 0 ]
 run_df 'FROM debian:bookworm-slim'
 check "a codename Dockerfile base fails (#376)" bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    debian:bookworm-slim (codename" <<<"$2"' _ "$RC" "$OUT"
 
+echo "the loadout-manager Dockerfile, outside the compose directory (#291)"
+d="$WORK/lm"
+mkdir -p "$d/docker" "$d/loadout-manager/.venv/pkg"
+printf 'services:\n  s1:\n    image: unsloth/unsloth:v0.1.924-beta\n' > "$d/docker/compose.t.yml"
+printf 'FROM python:latest\n' > "$d/loadout-manager/Dockerfile"
+printf 'FROM vendored:latest\n' > "$d/loadout-manager/.venv/pkg/Dockerfile"
+RC=0
+OUT=$(COMPOSE_DIR="$d/docker" bash "$SCRIPT" --tags-only 2>&1) || RC=$?
+check "its floating base image fails" bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    python:latest (mutable" <<<"$2"' _ "$RC" "$OUT"
+check "Dockerfiles deeper in loadout-manager are not read" clean vendored:latest
+check "the workflow runs when that Dockerfile changes" \
+    [ "$(grep -c '"loadout-manager/Dockerfile\*"' "$REAL_ROOT/.github/workflows/compose-images.yml")" -eq 2 ]
+
 echo "registry lookup of digest-pinned images (stub docker)"
 # The stub knows one digest. Like a registry after the tag was republished,
 # name:tag@digest fails verification (the tag now points elsewhere), while
