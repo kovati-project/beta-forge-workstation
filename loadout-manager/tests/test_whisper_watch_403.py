@@ -9,7 +9,7 @@ or how much memory a failed load holds there (host check; see the PR).
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -45,6 +45,7 @@ def watch(api, lm, probe, monkeypatch):
         monkeypatch.setitem(probe.voice._fault, key, None)
     for key in list(whisper_watch._seen):
         monkeypatch.setitem(whisper_watch._seen, key, None)
+    whisper_watch._forget()                    # the state of a manager just started
     monkeypatch.setattr(whisper_watch, "_restarts", [])
     monkeypatch.setattr(whisper_watch, "_now", lambda: probe.clock["t"])
     monkeypatch.delenv("LOADOUT_WHISPER_AUTORESTART", raising=False)
@@ -154,7 +155,7 @@ def test_the_load_probe_waits_for_the_rest_of_the_loadout(watch, monkeypatch, st
 def test_a_starting_container_is_left_alone(watch):
     watch.container.attrs = {"State": {"StartedAt": datetime.now(timezone.utc).isoformat()}}
     watch.run()
-    assert watch.probe.calls == [] and watch.metric() == []
+    assert watch.probe.posts() == [] and watch.queries() == [] and watch.metric() == []
 
 
 # -- memory left behind ------------------------------------------------------
@@ -579,3 +580,145 @@ def test_one_failed_memory_query_does_not_use_up_the_check(watch, caplog):
         watch.memory.update(out=["1900"], rc=0)
         watch.run(600)
     assert "while a model is loaded" not in caplog.text and len(watch.queries()) == 2
+
+
+# -- gaps of #456 ------------------------------------------------------------
+
+def _young(watch, age):
+    """A container start `age` seconds ago, so inside the grace time."""
+    at = datetime.now(timezone.utc) - timedelta(seconds=age)
+    watch.container.attrs = {"State": {"StartedAt": at.isoformat()}}
+
+
+def _lines(caplog, part):
+    return [r.getMessage() for r in caplog.records if part in r.getMessage()]
+
+
+def test_a_crash_loop_that_never_answers_reads_degraded_without_gaps(watch):
+    """Restarted every few minutes and never seen as "restarting": each new
+    grace time used to drop the series and reset the alert's 5 minutes."""
+    watch.probe.routes["/api/ps"] = httpx.ConnectError("refused")
+    watch.run(150)
+    assert watch.metric() == DEGRADED
+    for life in range(3):
+        _young(watch, 10 + life)
+        watch.later(30)
+        assert watch.metric() == DEGRADED              # in the new grace time
+        _new_start(watch, f"2026-05-0{life + 1}T00:00:00Z")
+        watch.later(30)
+        watch.run(150)
+        assert watch.metric() == DEGRADED
+    assert watch.probe.posts() == [] and watch.queries() == [] and watch.container.restarts == 0
+    _young(watch, 5)
+    watch.probe.routes["/api/ps"] = IDLE               # one that does come up
+    watch.later(30)
+    assert watch.metric() == []
+
+
+def test_a_crash_loop_shorter_than_the_grace_time_is_degraded(watch):
+    """No start ever gets old enough to be asked after its grace time."""
+    watch.probe.routes["/api/ps"] = httpx.ConnectError("refused")
+    seen = []
+    for life in range(8):
+        _young(watch, 20 + life / 10)
+        watch.later(30)
+        seen.append(watch.metric())
+    # the first minute of silence is an ordinary start
+    assert seen[:2] == [[], []] and seen[2:] == [DEGRADED] * 6
+    assert watch.probe.posts() == [] and watch.queries() == []
+
+
+DROPS = [httpx.ConnectError("refused"), httpx.ReadError("reset"),
+         httpx.RemoteProtocolError("Server disconnected")]
+
+
+@pytest.mark.parametrize("error", DROPS, ids=lambda e: type(e).__name__)
+def test_one_dropped_load_check_is_not_a_failed_model(watch, error):
+    watch.probe.routes["/v1/audio/transcriptions"] = error
+    watch.run(300)
+    assert watch.metric() == [] and watch.probe.voice.fault("load") is None
+    assert len(watch.probe.posts()) == 1               # not repeated back to back
+    watch.probe.routes["/v1/audio/transcriptions"] = OK
+    watch.later(watch.probe.voice.PROBE_TTL_SECONDS)
+    assert len(watch.probe.posts()) == 2 and watch.metric() == HEALTHY
+
+
+@pytest.mark.parametrize("crashed", [False, True], ids=["same start", "container restarted"])
+def test_a_load_check_that_drops_twice_is_a_failed_model(watch, crashed):
+    """A crash during the load: the restarted container drops the check again."""
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.RemoteProtocolError("disconnected")
+    watch.run()
+    assert watch.metric() == []
+    if crashed:
+        _new_start(watch)
+        watch.later(30)
+    else:
+        watch.later(watch.probe.voice.PROBE_TTL_SECONDS)
+    assert watch.metric() == DEGRADED and len(watch.probe.posts()) == 2
+    _new_start(watch, "2026-06-06T00:00:00Z")
+    watch.later(30)
+    assert watch.metric() == DEGRADED
+
+
+@pytest.mark.parametrize("proof", ["loaded", "checked"])
+def test_a_working_model_forgets_an_earlier_drop(watch, proof):
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadError("reset")
+    watch.run()
+    assert watch.metric() == []
+    watch.probe.routes["/v1/audio/transcriptions"] = OK
+    if proof == "loaded":
+        watch.probe.routes["/api/ps"] = LOADED
+    watch.later(watch.probe.voice.PROBE_TTL_SECONDS)
+    assert watch.metric() == HEALTHY
+    watch.probe.routes["/api/ps"] = IDLE
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadError("reset")
+    _new_start(watch)
+    watch.later(watch.probe.voice.PROBE_TTL_SECONDS)
+    assert watch.metric() == [] and watch.probe.voice.fault("load") is None
+
+
+def test_load_checks_that_never_finish_are_logged_once(watch, caplog):
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    ttl = watch.probe.voice.PROBE_TTL_SECONDS
+    with caplog.at_level(logging.WARNING):
+        watch.run(ttl)                                  # two checks: still ordinary
+        assert _lines(caplog, "ran out of time") == []
+        watch.run(10 * ttl)
+    assert len(watch.probe.posts()) > 5 and len(_lines(caplog, "ran out of time")) == 1
+    assert watch.metric() == []                         # a log line, not an alert
+
+
+def test_a_load_that_stops_whisper_answering_is_logged_and_no_alert(watch, caplog):
+    """The check runs out of time and /api/ps times out from then on: no second
+    check ever runs, and without a healthy verdict there is no series."""
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    watch.run()
+    watch.probe.routes["/api/ps"] = httpx.ReadTimeout("busy")
+    with caplog.at_level(logging.WARNING):
+        for _ in range(120):                            # an hour
+            watch.later(30)
+            assert watch.metric() == []
+    assert len(_lines(caplog, "has not answered /api/ps")) == 1
+
+
+def test_a_hang_after_a_healthy_check_reads_degraded(watch):
+    hang = watch.module.HANG_SECONDS
+    watch.run()
+    assert watch.metric() == HEALTHY
+    watch.memory["out"] = [LEAKED]
+    watch.probe.routes["/api/ps"] = httpx.ReadTimeout("hung")
+    watch.later(30)
+    watch.run(hang - 30)
+    assert watch.metric() == HEALTHY                    # could be busy
+    watch.later(30)
+    assert watch.metric() == DEGRADED
+    watch.run(3600)
+    assert watch.metric() == DEGRADED and watch.container.restarts == 0
+    watch.probe.routes["/api/ps"] = IDLE                # one answer ends it
+    watch.memory["out"] = []
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+    watch.probe.routes["/api/ps"] = httpx.ReadTimeout("hung")
+    watch.later(30)
+    watch.run(hang - 60)                                # counted from that answer
+    assert watch.metric() == HEALTHY
