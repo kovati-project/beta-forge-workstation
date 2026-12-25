@@ -35,6 +35,25 @@ const ROLE_ACTIONS = {
   },
 };
 
+// Authentik account types (#607). Delete is offered only for a person's account:
+// the API refuses service accounts and accounts whose type it does not know.
+const PERSON_TYPES = ['internal', 'external'];
+const SERVICE_TYPES = ['service_account', 'internal_service_account'];
+
+/** Label beside the username of an account that is not known to be a person's. */
+function AccountBadge({ type }) {
+  if (PERSON_TYPES.includes(type)) return null;
+  // The space keeps copied and screen-reader text from joining it to the username.
+  return (
+    <>
+      {' '}
+      <span className="account-badge">
+        {SERVICE_TYPES.includes(type) ? 'service account' : 'unknown type'}
+      </span>
+    </>
+  );
+}
+
 // GET /api/admin/status: 'ready', or the 503 detail's authentik value.
 const AUTHENTIK_STATES = {
   ready: { label: '● Ready', cls: 'ready' },
@@ -400,7 +419,10 @@ export function AdminPanel() {
           {users.map((user) => (
             <div key={user.pk || user.id}>
               <div className="table-row">
-                <span className="col-username">{user.username || 'N/A'}</span>
+                <span className="col-username">
+                  {user.username || 'N/A'}
+                  <AccountBadge type={user.type} />
+                </span>
                 <span className="col-email">{user.email || 'N/A'}</span>
                 <span className="col-role">
                   <span className={`role-badge ${user.is_superuser ? 'admin' : 'user'}`}>
@@ -443,15 +465,17 @@ export function AdminPanel() {
                       {deleting.isBusy(`role:${user.pk}`) ? 'Promoting…' : 'Promote'}
                     </button>
                   )}
-                  <button
-                    className="btn-danger-sm"
-                    onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
-                    disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
-                    title="Delete user"
-                    aria-label={`Delete user ${user.username}`}
-                  >
-                    {deleting.isBusy(`user:${user.pk || user.id}`) ? 'Deleting…' : 'Delete'}
-                  </button>
+                  {PERSON_TYPES.includes(user.type) && (
+                    <button
+                      className="btn-danger-sm"
+                      onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
+                      disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
+                      title="Delete user"
+                      aria-label={`Delete user ${user.username}`}
+                    >
+                      {deleting.isBusy(`user:${user.pk || user.id}`) ? 'Deleting…' : 'Delete'}
+                    </button>
+                  )}
                 </span>
               </div>
               {editUser?.pk === user.pk && (

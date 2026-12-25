@@ -62,7 +62,8 @@ function VramCheck({ profile, gpuMap }) {
   );
 }
 
-export function ProfileCard({ profile, isActive, isIncompatible, onActivate, onEdit, onDelete, switching }) {
+// `canEdit` false: the profile may be out of date, and the editor would save its old values back.
+export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching }) {
   const { state } = useApp();
 
   // Build GPU map from current status
@@ -124,7 +125,7 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, onE
 
       {profile.custom && (
         <div className="profile-custom-actions">
-          <Btn variant="gray" size="sm" disabled={isActive || switching}
+          <Btn variant="gray" size="sm" disabled={isActive || switching || !canEdit}
                onClick={() => onEdit?.(profile)}>Edit</Btn>
           <Btn variant="gray" size="sm" disabled={isActive || switching}
                onClick={() => onDelete?.(profile)}>Delete</Btn>
