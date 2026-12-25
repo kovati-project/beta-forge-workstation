@@ -45,7 +45,9 @@ running it answers 503. Errors are OpenAI-shaped
 | 504 | `upstream_timeout` | no byte from vLLM for `LLM_PROXY_READ_TIMEOUT` seconds (default 600) |
 | 401 | `invalid_api_key` | `LLM_PROXY_API_KEY` is set and the request does not carry it |
 
-A request in flight when a switch starts is cut off when its vLLM server stops.
+A request in flight when a switch starts is cut off when its vLLM server stops. A stream
+that breaks after the answer has started (vLLM stops or stalls) is aborted, so the client
+sees a failed connection, not a complete-looking 200.
 
 ## Exposure and auth
 

@@ -388,11 +388,16 @@ async def forward(path: str, request: Request):
             async for chunk in upstream.aiter_raw():
                 yield chunk
         except httpx.TimeoutException:
-            # Headers are already sent; all that can be done is end the stream.
-            logger.warning("llm proxy: %s stopped sending for %ss; closing the stream",
+            # Headers are already sent, so no error status is possible. Re-raise so
+            # the server aborts the connection: the client sees a failed request,
+            # not a 200 that ended normally with a truncated body.
+            logger.warning("llm proxy: %s stopped sending for %ss; aborting the response",
                            service, timeouts().read)
+            raise
         except httpx.HTTPError as e:
-            logger.warning("llm proxy: stream from %s broke: %s", service, type(e).__name__)
+            logger.warning("llm proxy: stream from %s broke: %s; aborting the response",
+                           service, type(e).__name__)
+            raise
 
     out_headers = {k: v for k, v in upstream.headers.items() if k.lower() in _KEEP_RESPONSE_HEADERS}
     if upstream.headers.get("content-encoding"):

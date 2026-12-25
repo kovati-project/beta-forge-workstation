@@ -49,6 +49,7 @@ class FakeVllm:
         self.down = set()           # hosts that refuse connections
         self.chunks = None          # SSE chunks for the next completion
         self.raise_on_send = None   # exception for completion requests
+        self.break_stream = None    # exception raised after the streamed chunks
 
     def __call__(self, request: httpx.Request):
         host = request.url.host
@@ -67,9 +68,13 @@ class FakeVllm:
                                      b'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n',
                                      b"data: [DONE]\n\n"]
 
+            brk = self.break_stream
+
             async def gen():
                 for c in chunks:
                     yield c
+                if brk is not None:
+                    raise brk
 
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=gen())
         # streamed like a real network response (a json= body is already read)
@@ -288,6 +293,43 @@ def test_streaming_sends_each_chunk_as_it_arrives(proxy):
     asyncio.run(run())
     bodies = [m["body"] for m in sent if m["type"] == "http.response.body" and m.get("body")]
     assert bodies == proxy.vllm.chunks
+
+
+@pytest.mark.parametrize("error", [httpx.ReadError("vLLM died"), httpx.ReadTimeout("stalled")],
+                         ids=["broken", "timeout"])
+def test_a_stream_that_breaks_aborts_the_response_instead_of_ending_it(proxy, error):
+    """vLLM dying mid-stream must not look like a complete 200: the error propagates,
+    so the server drops the connection and the final body message is never sent."""
+    proxy.vllm.chunks = [b'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n']
+    proxy.vllm.break_stream = error
+    payload = json.dumps({"model": "kovati-chat", "stream": True, "messages": []}).encode()
+    sent = []
+
+    async def run():
+        received = [{"type": "http.request", "body": payload, "more_body": False}]
+
+        async def receive():
+            if received:
+                return received.pop(0)
+            await asyncio.sleep(3600)
+
+        async def send(msg):
+            sent.append(msg)
+
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                 "scheme": "http", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
+                 "query_string": b"", "root_path": "", "server": ("loadout-manager", 8801),
+                 "client": ("172.18.0.5", 40000),
+                 "headers": [(b"content-type", b"application/json"),
+                             (b"content-length", str(len(payload)).encode())]}
+        await llm_proxy.app(scope, receive, send)
+
+    with pytest.raises(type(error)):
+        asyncio.run(run())
+    bodies = [m for m in sent if m["type"] == "http.response.body"]
+    assert [m["body"] for m in bodies if m.get("body")] == proxy.vllm.chunks
+    assert not any(m.get("more_body") is False or "more_body" not in m for m in bodies), \
+        "the response was ended normally"
 
 
 # ── limits ───────────────────────────────────────────────────────────────────
