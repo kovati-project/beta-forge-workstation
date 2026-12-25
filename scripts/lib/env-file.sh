@@ -526,7 +526,7 @@ env_file_value() {
 # _env_file_parse TEXT: prints the value of an assignment from what follows its `=`. The
 # caller sets LC_ALL=C.
 _env_file_parse() {
-    local value=$1 quote
+    local value=$1 quote tail
     value=${value%$'\r'}
     [[ ! "$value" =~ ^($_ENV_GAP)+ ]] || value=${value:${#BASH_REMATCH[0]}}
     case "$value" in
@@ -536,7 +536,11 @@ _env_file_parse() {
             value=${value%%"$quote"*} ;;
         *)
             value=${value%% #*}
-            [[ ! "$value" =~ ($_ENV_SPACE)+$ ]] || value=${value%"${BASH_REMATCH[0]}"} ;;
+            # on the last bytes only: over a whole value the regex is tried from every
+            # position, which takes quadratic time on a long run of spaces
+            while tail=${value:${#value}>64?${#value}-64:0}; [[ "$tail" =~ ($_ENV_SPACE)+$ ]]; do
+                value=${value:0:${#value}-${#BASH_REMATCH[0]}}
+            done ;;
     esac
     printf '%s' "$value"
 }

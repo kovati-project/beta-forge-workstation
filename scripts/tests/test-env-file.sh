@@ -113,6 +113,13 @@ is "a U+2003 after = is part of the value, as in compose" "${em}v" "$(env_file_v
 printf '\xc3\xa0=1\nKEY\xc3\xa0=no\nKEY=v\xc3\xa0\n' > "$TMP/env"
 is "a letter ending in the byte of a NBSP is no space" $'v\xc3\xa0' "$(env_file_value "$TMP/env" KEY)"
 is "...in a name neither" $'\xc3\xa0 KEY\xc3\xa0 KEY' "$(env_file_names "$TMP/env" | tr '\n' ' ' | sed 's/ $//')"
+run=""
+for _ in {1..40}; do run+=" $nbsp$wide$nel"; done   # longer than the window the trim looks at
+printf 'KEY=v%s\n' "$run" > "$TMP/env"
+is "a long run of mixed whitespace at the end is trimmed" "v" "$(env_file_value "$TMP/env" KEY)"
+printf 'KEY=a%20000s\n' "" > "$TMP/env"
+is "20000 spaces at the end are trimmed in under 5 s" "a" \
+    "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \
