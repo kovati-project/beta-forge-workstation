@@ -14,6 +14,7 @@ import re
 import shutil
 import os
 import tempfile
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -491,19 +492,40 @@ class AlertRoutingUpdate(BaseModel):
 
 # GET and PATCH /operations/alert-routing use one shape (#289): GET returns
 # {route, receivers, inhibit_rules} with each receiver as a full object, and
-# PATCH accepts that same body. A receiver can hold credentials (a webhook or
-# ntfy topic URL, an SMTP password, a Slack/PagerDuty/Telegram key), so GET puts
-# RECEIVER_SECRET_MASK in place of every such value, and PATCH puts the stored
-# value back wherever it receives the mask. Sending GET's body back unchanged
-# therefore leaves every secret as it was.
+# PATCH accepts that same body. Receivers hold credentials, so GET masks them:
+#
+# * a value under a key that names a secret (token, secret, password, key,
+#   credential: api_key, bot_token, app_token, token_id, alert_source_token,
+#   auth_password, credentials, client_secret, ...) and every string of
+#   http_headers' `values` and `secrets` lists becomes RECEIVER_SECRET_MASK;
+# * a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
+#   userinfo, a path, a query or a fragment keeps only scheme://host[:port] and
+#   becomes `https://host/••••••` (ntfy topics, Slack/Discord/Teams webhook
+#   paths and proxy passwords live there).
+# `*_file` keys are paths Alertmanager reads and are not masked.
+#
+# PATCH puts the stored value back wherever it gets a masked value, but only
+# when the entry it sits in can be matched to a stored entry for certain:
+# receivers by name; inside a receiver, a list that is unchanged (same length,
+# every entry equal once masked) by position, otherwise each entry by being the
+# only stored entry that looks the same once masked. A masked value that
+# cannot be matched (entries removed, inserted or reordered so that two look
+# alike) is a 422 that asks for the real value; it is never guessed.
 RECEIVER_SECRET_MASK = "••••••"
-_RECEIVER_SECRET_KEYS = frozenset({
-    "url", "api_url", "webhook_url",              # webhook / Slack / Discord / Teams / ntfy URLs carry the token
-    "auth_password", "auth_secret", "password",  # email, basic auth
-    "api_key", "routing_key", "service_key",     # Opsgenie, VictorOps, PagerDuty
-    "token", "user_key", "bot_token",            # Pushover, Telegram
-    "bearer_token", "credentials", "client_secret", "secret_key", "api_secret",
-})
+_SECRET_KEY = re.compile(r"token|secret|passw|credential|key", re.IGNORECASE)
+_SECRET_LIST_KEYS = frozenset({"values"})      # http_headers.<name>.values
+
+
+def _secret_kind(key: Any) -> Optional[str]:
+    """'url', 'secret' or None for a key inside a receiver."""
+    k = str(key).lower()
+    if k.endswith("_file") or k.endswith("_files") or k == "files":
+        return None
+    if "url" in k:
+        return "url"
+    if _SECRET_KEY.search(k) or k in _SECRET_LIST_KEYS:
+        return "secret"
+    return None
 
 
 def _is_mask(value: Any) -> bool:
@@ -511,45 +533,79 @@ def _is_mask(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip()) and set(value.strip()) == {RECEIVER_SECRET_MASK[0]}
 
 
+def _mask_url(value: str) -> str:
+    """scheme://host[:port]/•••••• when the URL carries userinfo, a path, a query
+    or a fragment; unchanged otherwise. A masked URL masks to itself."""
+    if not value:
+        return value
+    parts = urlsplit(value)
+    if not parts.netloc:
+        return RECEIVER_SECRET_MASK
+    hostport = parts.netloc.rsplit("@", 1)[-1]
+    if "@" in parts.netloc or parts.path not in ("", "/") or parts.query or parts.fragment:
+        return f"{parts.scheme}://{hostport}/{RECEIVER_SECRET_MASK}"
+    return value
+
+
+def _mask_value(kind: Optional[str], value: Any) -> Any:
+    if kind is None:
+        return _mask_secrets(value)
+    if isinstance(value, str):
+        if kind == "url":
+            return _mask_url(value)
+        return RECEIVER_SECRET_MASK if value else value
+    if isinstance(value, list):
+        return [_mask_value(kind, v) for v in value]
+    return _mask_secrets(value)
+
+
 def _mask_secrets(node: Any) -> Any:
-    """A copy of ``node`` with every non-empty secret value replaced by the mask."""
+    """A copy of ``node`` with every credential masked (see above)."""
     if isinstance(node, dict):
-        return {k: (RECEIVER_SECRET_MASK if k in _RECEIVER_SECRET_KEYS and isinstance(v, str) and v
-                    else _mask_secrets(v))
-                for k, v in node.items()}
+        return {k: _mask_value(_secret_kind(k), v) for k, v in node.items()}
     if isinstance(node, list):
         return [_mask_secrets(v) for v in node]
     return node
 
 
-def _restore_secrets(new: Any, old: Any, path: str, problems: List[str]) -> Any:
-    """``new`` with each mask replaced by the value at the same place in ``old``;
-    a mask with nothing stored behind it is reported in ``problems``."""
+def _match_list(new: list, old: Any, kind: Optional[str]) -> List[Any]:
+    """For each entry of ``new``, the stored entry it is for certain, or None."""
+    if not isinstance(old, list):
+        return [None] * len(new)
+    look = lambda x: _mask_value(kind, x)   # noqa: E731
+    if len(old) == len(new) and all(look(n) == look(o) for n, o in zip(new, old)):
+        return list(old)
+    matches = []
+    for n in new:
+        same = [o for o in old if look(o) == look(n)]
+        matches.append(same[0] if len(same) == 1 else None)
+    return matches
+
+
+def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problems: List[str]) -> Any:
+    """``new`` with each masked value replaced by the stored one in ``old``; a
+    masked value that cannot be matched for certain is reported in ``problems``."""
+    if isinstance(new, str):
+        if kind is None or RECEIVER_SECRET_MASK[0] not in new:
+            return new
+        if isinstance(old, str) and old and (_is_mask(new) or _mask_url(old) == new):
+            return old
+        problems.append(f"{path} is masked but cannot be matched to a stored value (entries were "
+                        "added, removed or reordered, or nothing is stored there); send the real value")
+        return new
     if isinstance(new, dict):
-        out = {}
-        for k, v in new.items():
-            here = f"{path}.{k}"
-            stored = old.get(k) if isinstance(old, dict) else None
-            if _is_mask(v):
-                if isinstance(stored, str) and stored:
-                    out[k] = stored
-                else:
-                    problems.append(f"{here} is the masked placeholder but no value is stored "
-                                    "there; send the real value")
-                    out[k] = v
-            else:
-                out[k] = _restore_secrets(v, stored, here, problems)
-        return out
+        return {k: _restore_secrets(v, old.get(k) if isinstance(old, dict) else None,
+                                    _secret_kind(k), f"{path}.{k}", problems)
+                for k, v in new.items()}
     if isinstance(new, list):
-        return [_restore_secrets(v, old[i] if isinstance(old, list) and i < len(old) else None,
-                                 f"{path}[{i}]", problems)
-                for i, v in enumerate(new)]
+        return [_restore_secrets(v, o, kind, f"{path}[{i}]", problems)
+                for i, (v, o) in enumerate(zip(new, _match_list(new, old, kind)))]
     return new
 
 
 def _restore_receivers(new: Any, stored: Any) -> Tuple[Any, List[str]]:
     """PATCH's receivers with masked secrets put back from the stored receiver of
-    the same name (then the same position inside it)."""
+    the same name."""
     if not isinstance(new, list):
         return new, []
     by_name = {r.get("name"): r for r in (stored or []) if isinstance(r, dict)}
@@ -557,7 +613,7 @@ def _restore_receivers(new: Any, stored: Any) -> Tuple[Any, List[str]]:
     out = []
     for i, r in enumerate(new):
         name = r.get("name") if isinstance(r, dict) else None
-        out.append(_restore_secrets(r, by_name.get(name), f"receivers[{i}]", problems))
+        out.append(_restore_secrets(r, by_name.get(name), None, f"receivers[{i}]", problems))
     return out, problems
 
 

@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 INTERNAL_ERROR_MESSAGE = "Internal server error; see the loadout-manager log"
 VALIDATION_MESSAGE = "Invalid request"
+# Of each validation error only these keys are returned: pydantic v2 also gives
+# `input` (the submitted value, which can be a password or token) and `ctx`.
+_VALIDATION_KEYS = ("loc", "msg", "type")
 # 503 message when the Docker daemon cannot be queried. Docker's own error can
 # name the socket path, so it goes to the log, not the response (#364).
 DOCKER_UNAVAILABLE = "Docker cannot be queried; see the loadout-manager log"
@@ -87,8 +90,9 @@ def normalize_detail(detail: Any, status: int) -> Dict[str, Any]:
             body["errors"] = [body["errors"]]
         return body
     if isinstance(detail, (list, tuple)):
-        return {"message": _validation_text(list(detail)) or _phrase(status),
-                "errors": list(detail)}
+        items = [{k: e[k] for k in _VALIDATION_KEYS if k in e}
+                 if isinstance(e, Mapping) and "msg" in e else e for e in detail]
+        return {"message": _validation_text(items) or _phrase(status), "errors": items}
     if detail is None:
         return {"message": _phrase(status)}
     return {"message": str(detail)}
@@ -115,7 +119,8 @@ async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSON
 
 
 async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-    errors = jsonable_encoder(exc.errors())
+    errors = jsonable_encoder([{k: e[k] for k in _VALIDATION_KEYS if k in e}
+                               for e in exc.errors()])
     return JSONResponse(status_code=422, content={"detail": {
         "message": _validation_text(errors) or VALIDATION_MESSAGE,
         "errors": errors,

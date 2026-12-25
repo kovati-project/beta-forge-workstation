@@ -471,14 +471,30 @@ left as it was: that API is being removed (#288).
 config_path}`, and `PATCH` accepts the same body (`config_path` is ignored), so
 GET → PATCH of the unchanged body → GET gives the same answer. Until #289 GET
 returned only receiver names. Receivers are full objects, so their credentials
-are masked: the value of every `url`, `api_url`, `webhook_url`,
-`auth_password`, `auth_secret`, `password`, `api_key`, `routing_key`,
-`service_key`, `token`, `user_key`, `bot_token`, `bearer_token`,
-`credentials`, `client_secret`, `secret_key` and `api_secret` key reads
-`••••••`. On PATCH a masked value is replaced by the stored one at the same place
-(receiver matched by name, then by position); a mask with nothing stored behind
-it is a 422. Send a real value to change a secret. `*_file` keys (paths
-Alertmanager reads) are not masked; the `global` section is never returned.
+are masked:
+
+* the value under any key that names a secret (`token`, `secret`, `password`,
+  `key`, `credential` anywhere in the name: `api_key`, `bot_token`,
+  `app_token`, `token_id`, `alert_source_token`, `auth_password`,
+  `credentials`, `client_secret`, ...), and every string of the `values` and
+  `secrets` lists of `http_headers`, reads `••••••`;
+* a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
+  userinfo, a path, a query or a fragment keeps only scheme, host and port:
+  `https://ntfy.sh/••••••`, `http://proxy.example:3128/••••••`;
+* `*_file` keys (paths Alertmanager reads) are not masked, and the `global`
+  section is never returned.
+
+On PATCH a masked value is replaced by the stored one only when its entry can
+be matched for certain: receivers by name; inside a receiver, an unchanged list
+(same length, every entry equal once masked) by position, otherwise each entry
+by being the only stored entry that looks the same once masked. A masked value
+that cannot be matched (an entry was removed, inserted, reordered or edited so
+that it no longer matches, or nothing is stored there) is a 422 that names the
+field; send the real value for it. A secret is never moved to another entry.
+
+Validation errors (422) list `{loc, msg, type}` only: the submitted value
+(pydantic's `input`) and `ctx` are dropped, so a password sent in a malformed
+body is not echoed back.
 
 ## Settings
 

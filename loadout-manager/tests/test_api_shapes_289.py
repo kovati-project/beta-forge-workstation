@@ -223,11 +223,14 @@ def test_get_returns_full_receivers_with_secrets_masked(am_secrets):
     by_name = {rc["name"]: rc for rc in body["receivers"]}
     assert set(by_name) == {"log-only", "critical-gpu", "critical-all", "training", "phone"}
     phone = by_name["phone"]
-    assert phone["webhook_configs"][0] == {"url": "••••••", "send_resolved": True}
+    # a URL keeps its scheme and host; the path (the ntfy topic) is the secret
+    assert phone["webhook_configs"][0] == {"url": "https://ntfy.sh/••••••", "send_resolved": True}
     assert phone["email_configs"][0] == {"to": "me@example.com", "auth_password": "••••••"}
     assert NTFY not in r.text and SMTP_PASSWORD not in r.text
     # Not a secret: a path to a file Alertmanager reads, kept as is.
-    assert by_name["log-only"]["webhook_configs"][0]["http_config"]["authorization"] == {
+    in_app = by_name["log-only"]["webhook_configs"][0]
+    assert in_app["url"] == "http://loadout-manager:8800/••••••"
+    assert in_app["http_config"]["authorization"] == {
         "type": "Bearer", "credentials_file": "/tmp/webhook-token"}
     assert body["route"] == am_secrets.stored["route"]
     assert body["inhibit_rules"] == am_secrets.stored["inhibit_rules"]
@@ -246,15 +249,32 @@ def test_get_patch_get_round_trip_is_a_no_op(am_secrets):
     assert saved["global"] == am_secrets.stored["global"]
 
 
-def test_patch_can_change_a_receiver_and_keep_its_secret(am_secrets):
+def test_patch_can_change_one_entry_and_keep_the_others_secrets(am_secrets):
+    body = am_secrets.client.get("/api/operations/alert-routing").json()
+    phone = next(rc for rc in body["receivers"] if rc["name"] == "phone")
+    phone["email_configs"][0]["to"] = "other@example.com"
+    phone["email_configs"][0]["auth_password"] = "new-pass"
+    assert am_secrets.client.patch("/api/operations/alert-routing",
+                                   json={"receivers": body["receivers"]}).status_code == 200
+    saved = {rc["name"]: rc for rc in yaml.safe_load(am_secrets.path.read_text())["receivers"]}
+    assert saved["phone"]["webhook_configs"][0] == {"url": NTFY, "send_resolved": True}
+    assert saved["phone"]["email_configs"][0] == {"to": "other@example.com", "auth_password": "new-pass"}
+
+
+def test_an_edited_entry_that_keeps_a_mask_needs_the_real_value(am_secrets):
+    # The entry no longer looks like the stored one, so its mask is not trusted.
     body = am_secrets.client.get("/api/operations/alert-routing").json()
     phone = next(rc for rc in body["receivers"] if rc["name"] == "phone")
     phone["webhook_configs"][0]["send_resolved"] = False
+    r = am_secrets.client.patch("/api/operations/alert-routing", json={"receivers": body["receivers"]})
+    assert r.status_code == 422
+    assert any("webhook_configs[0].url" in e and "send the real value" in e
+               for e in r.json()["detail"]["errors"])
+    phone["webhook_configs"][0]["url"] = NTFY
     assert am_secrets.client.patch("/api/operations/alert-routing",
                                    json={"receivers": body["receivers"]}).status_code == 200
     saved = {rc["name"]: rc for rc in yaml.safe_load(am_secrets.path.read_text())["receivers"]}
     assert saved["phone"]["webhook_configs"][0] == {"url": NTFY, "send_resolved": False}
-    assert saved["phone"]["email_configs"][0]["auth_password"] == SMTP_PASSWORD
 
 
 def test_patch_can_replace_a_secret(am_secrets):
@@ -310,3 +330,153 @@ def test_services_when_docker_stops_answering_is_503(lm, monkeypatch, caplog, er
         r = lm.client.get("/api/services")
     assert r.status_code == 503 and r.json() == {"detail": {"message": errors.DOCKER_UNAVAILABLE}}
     assert "docker.sock" not in r.text and "docker.sock" in caplog.text
+
+
+# ── alert routing: a masked value is restored only when it matches for certain ──
+
+TOK_A = "https://ntfy.sh/topic-a-9f3a"
+TOK_B = "https://ntfy.sh/topic-b-9f3a"
+
+
+@pytest.fixture
+def am_two(am):
+    """A receiver with two webhooks that differ only in their secret URL."""
+    config = yaml.safe_load(am.path.read_text())
+    config["receivers"].append({"name": "two", "webhook_configs": [
+        {"url": TOK_A, "send_resolved": True}, {"url": TOK_B, "send_resolved": True}]})
+    am.path.write_text(yaml.safe_dump(config, sort_keys=False))
+    am.stored = config
+    return am
+
+
+def _two(am):
+    body = am.client.get("/api/operations/alert-routing").json()
+    return body, next(rc for rc in body["receivers"] if rc["name"] == "two")
+
+
+def _saved_two(am):
+    return next(rc for rc in yaml.safe_load(am.path.read_text())["receivers"] if rc["name"] == "two")
+
+
+def test_deleting_an_entry_does_not_move_its_secret_to_the_next(am_two):
+    body, two = _two(am_two)
+    del two["webhook_configs"][0]
+    r = am_two.client.patch("/api/operations/alert-routing", json={"receivers": body["receivers"]})
+    assert r.status_code == 422, r.text      # was: B saved with A's URL
+    assert any("webhook_configs[0].url" in e for e in r.json()["detail"]["errors"])
+    assert _saved_two(am_two)["webhook_configs"][0]["url"] == TOK_A and am_two.fake.calls == []
+
+
+def test_inserting_an_entry_does_not_shift_secrets(am_two):
+    body, two = _two(am_two)
+    two["webhook_configs"].insert(0, {"url": "https://ntfy.sh/new", "send_resolved": True})
+    r = am_two.client.patch("/api/operations/alert-routing", json={"receivers": body["receivers"]})
+    assert r.status_code == 422
+    assert {e.split(" ")[0] for e in r.json()["detail"]["errors"]} == {
+        "receivers[4].webhook_configs[1].url", "receivers[4].webhook_configs[2].url"}
+
+
+def test_entries_that_differ_outside_the_secret_follow_their_secret_when_reordered(am):
+    config = yaml.safe_load(am.path.read_text())
+    config["receivers"].append({"name": "two", "webhook_configs": [
+        {"url": TOK_A, "send_resolved": True}, {"url": "https://other.example/b-9f3a", "send_resolved": False}]})
+    am.path.write_text(yaml.safe_dump(config, sort_keys=False))
+    body, two = _two(am)
+    two["webhook_configs"].reverse()
+    assert am.client.patch("/api/operations/alert-routing",
+                           json={"receivers": body["receivers"]}).status_code == 200
+    assert _saved_two(am)["webhook_configs"] == [
+        {"url": "https://other.example/b-9f3a", "send_resolved": False}, {"url": TOK_A, "send_resolved": True}]
+    # ... and a deletion of one of them keeps the other's own secret
+    body, two = _two(am)
+    del two["webhook_configs"][0]
+    assert am.client.patch("/api/operations/alert-routing",
+                           json={"receivers": body["receivers"]}).status_code == 200
+    assert _saved_two(am)["webhook_configs"] == [{"url": TOK_A, "send_resolved": True}]
+
+
+def test_reordering_look_alike_entries_is_refused_or_harmless(am_two):
+    # Two entries that are identical once masked cannot be told apart: a reorder
+    # sends the very body GET gave, so nothing changes (no secret moves to
+    # different settings).
+    body, two = _two(am_two)
+    two["webhook_configs"].reverse()
+    assert am_two.client.patch("/api/operations/alert-routing",
+                               json={"receivers": body["receivers"]}).status_code == 200
+    assert _saved_two(am_two)["webhook_configs"] == am_two.stored["receivers"][-1]["webhook_configs"]
+
+
+# ── alert routing: every credential GET returns is masked ────────────────────
+
+CRED_RECEIVER = {
+    "name": "creds",
+    "webhook_configs": [{
+        "url": "https://hooks.example/abc-9f3a",
+        "http_config": {
+            "proxy_url": "http://user:proxypass-9f3a@proxy.example:3128",
+            "http_headers": {"X-Api": {"values": ["hdrval-9f3a"], "secrets": ["hdrsecret-9f3a"],
+                                       "files": ["/etc/hdr"]}},
+            "basic_auth": {"username": "u", "password": "basicpass-9f3a"},
+            "oauth2": {"client_id": "cid", "client_secret": "oauthsecret-9f3a",
+                       "token_url": "https://auth.example/token"},
+        },
+    }],
+    "incidentio_configs": [{"url": "https://api.incident.io/v2/alert_events/http/x",
+                            "alert_source_token": "incidentio-9f3a"}],
+    "rocketchat_configs": [{"token_id": "rcid-9f3a", "token": "rctoken-9f3a", "channel": "#a"}],
+    "slack_configs": [{"api_url": "https://hooks.slack.com/services/T/B/slack-9f3a",
+                       "app_token": "xapp-9f3a", "channel": "#alerts"}],
+    "telegram_configs": [{"bot_token": "tg-9f3a", "chat_id": 1}],
+    "email_configs": [{"to": "a@example.com", "auth_password": "smtp-9f3a", "auth_identity": "a"}],
+}
+
+
+@pytest.fixture
+def am_creds(am):
+    config = yaml.safe_load(am.path.read_text())
+    config["receivers"].append(CRED_RECEIVER)
+    am.path.write_text(yaml.safe_dump(config, sort_keys=False))
+    am.stored = config
+    return am
+
+
+def test_every_credential_is_masked(am_creds):
+    r = am_creds.client.get("/api/operations/alert-routing")
+    assert r.status_code == 200
+    assert "9f3a" not in r.text                   # every secret above carries this marker
+    rc = next(x for x in r.json()["receivers"] if x["name"] == "creds")
+    hc = rc["webhook_configs"][0]["http_config"]
+    assert hc["proxy_url"] == "http://proxy.example:3128/••••••"
+    assert hc["http_headers"]["X-Api"] == {"values": ["••••••"], "secrets": ["••••••"], "files": ["/etc/hdr"]}
+    assert hc["basic_auth"] == {"username": "u", "password": "••••••"}
+    assert hc["oauth2"]["client_secret"] == "••••••" and hc["oauth2"]["client_id"] == "cid"
+    assert rc["incidentio_configs"][0]["alert_source_token"] == "••••••"
+    assert rc["rocketchat_configs"][0] == {"token_id": "••••••", "token": "••••••", "channel": "#a"}
+    assert rc["slack_configs"][0] == {"api_url": "https://hooks.slack.com/••••••", "app_token": "••••••",
+                                      "channel": "#alerts"}
+    assert rc["telegram_configs"][0] == {"bot_token": "••••••", "chat_id": 1}
+
+
+def test_every_masked_credential_round_trips(am_creds):
+    first = am_creds.client.get("/api/operations/alert-routing").json()
+    assert am_creds.client.patch("/api/operations/alert-routing", json=first).status_code == 200
+    saved = yaml.safe_load(am_creds.path.read_text())
+    assert saved["receivers"] == am_creds.stored["receivers"]
+
+
+def test_a_url_without_userinfo_or_path_is_shown_as_is(am_creds):
+    from api import operations
+    assert operations._mask_url("http://proxy.example:3128") == "http://proxy.example:3128"
+    assert operations._mask_url("http://proxy.example:3128/") == "http://proxy.example:3128/"
+    assert operations._mask_url("https://h.example/x?k=1") == "https://h.example/••••••"
+
+
+# ── validation errors do not echo what was sent ──────────────────────────────
+
+def test_validation_error_does_not_echo_the_submitted_value(lm):
+    secret = "hunter2-9f3a-secret"
+    r = lm.client.patch("/api/operations/alert-routing", json={"receivers": {"password": secret}})
+    assert r.status_code == 422
+    assert secret not in r.text
+    for e in r.json()["detail"]["errors"]:
+        assert set(e) <= {"loc", "msg", "type"}
