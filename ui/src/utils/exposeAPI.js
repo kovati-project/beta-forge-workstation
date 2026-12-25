@@ -72,12 +72,11 @@ export async function getNetworkRoutes() {
   }
 }
 
-export async function toggleMCPService(name, enabled) {
+// `send` is the one withService() (utils/serviceActions.js) passes in.
+export async function toggleMCPService(name, enabled, send) {
   try {
     const endpoint = enabled ? 'start' : 'stop';
-    const response = await fetch(`/api/services/${name}/${endpoint}`, {
-      method: 'POST',
-    });
+    const response = await send(endpoint);
     if (response.ok) return await response.json();
     const body = await response.json().catch(() => null);
     throw new Error(formatDetail(body?.detail) || `Failed to ${endpoint} ${name}`);

@@ -9,6 +9,7 @@ import { useSharedServices } from '../hooks/useSharedServices';
 import { useInFlight } from '../hooks/useInFlight';
 import { useApp } from '../context/useApp';
 import { copyText } from '../utils/clipboard';
+import { withService } from '../utils/serviceActions';
 import './MCPServersSection.css';
 
 // None of the four is published on the host (#138, #164): they are reachable by
@@ -119,16 +120,18 @@ export function MCPServersSection() {
       confirmLabel: 'Stop',
       danger: true,
     }))) return;
-    serviceActionStarted(name, start ? 'starting' : 'stopping');
-    try {
-      await toggleMCPService(name, start);
-    } catch (error) {
-      console.error('Toggle failed:', error);
-      notify(`Failed to ${start ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
-    } finally {
-      await refresh();
-      serviceActionEnded(name);
-    }
+    await withService(name, async (send) => {
+      serviceActionStarted(name, start ? 'starting' : 'stopping');
+      try {
+        await toggleMCPService(name, start, send);
+      } catch (error) {
+        console.error('Toggle failed:', error);
+        notify(`Failed to ${start ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
+      } finally {
+        await refresh();
+        serviceActionEnded(name);
+      }
+    });
   });
 
   const handleExportConfig = () => {
@@ -217,7 +220,8 @@ export function MCPServersSection() {
                   <button
                     className={`toggle-btn ${isRunning ? 'active' : ''}`}
                     onClick={() => handleToggle(server.name, isRunning ? 'running' : 'stopped')}
-                    disabled={toggles.isBusy(server.name) || Boolean(optedOut && !isRunning)}
+                    disabled={toggles.isBusy(server.name) || Boolean(state.pendingServices[server.name]) || Boolean(optedOut && !isRunning)}
+                    aria-busy={Boolean(state.pendingServices[server.name]) || undefined}
                     title={isRunning ? 'Stop' : optedOut || 'Start'}
                     aria-label={`${server.name} running`}
                     aria-pressed={isRunning}
