@@ -525,3 +525,23 @@
     gap: 0.5rem;
   }
 }
+
+/* API keys: name, access, prefix, created, last used, actions (#269) */
+.keys-table .table-header,
+.keys-table .table-row {
+  grid-template-columns: 2fr 1.2fr 2fr 1.5fr 1.5fr auto;
+}
+
+.col-access {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.col-access.access-admin {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.col-access.access-read-only {
+  color: var(--text2);
+}

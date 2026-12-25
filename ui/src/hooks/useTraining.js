@@ -1,86 +1,87 @@
 import { useEffect, useRef, useState } from 'react';
+import { createReplayFilter, reconnectDelay } from '../utils/logTail';
 
-export function useTrainingStatus() {
-  const [status, setStatus] = useState(null);
-  const [error, setError] = useState(null);
-  const intervalRef = useRef(null);
+const LOG_STREAM_LINES = 200; // kept, and asked for on each (re)connect
+const NO_LINES = { lines: [], total: 0 };
 
-  useEffect(() => {
-    const poll = async () => {
-      try {
-        const response = await fetch('/api/training/status');
-        if (response.ok) {
-          const data = await response.json();
-          setStatus(data);
-          setError(null);
-        }
-      } catch (err) {
-        setError(err.message);
-      }
-    };
-
-    // Initial poll
-    poll();
-
-    // Poll every 5s
-    intervalRef.current = setInterval(poll, 5000);
-
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, []);
-
-  return { status, error };
-}
-
+// Follow a service's log stream: `lines` (strings, oldest first, at most 200),
+// `firstSeq` (the sequence number of lines[0], so a line's React key can be
+// firstSeq + index and stays put as the window slides), `error` while
+// disconnected, and `containerRef` for the element to keep scrolled to the
+// bottom (unless autoScrollRef.current is false). The lines start over when
+// the service changes; a dropped stream reconnects after a back-off (2 s ... 30 s)
+// and the replayed tail is not shown twice (#287).
 export function useLogStream(serviceName) {
-  const [lines, setLines] = useState([]);
-  const [error, setError] = useState(null);
-  const eventSourceRef = useRef(null);
+  // Tagged with the service it belongs to: lines of the previous service are
+  // never shown for the new one.
+  const [log, setLog] = useState({ service: serviceName, lines: [], total: 0 });
+  const [errorState, setErrorState] = useState({ service: serviceName, error: null });
   const autoScrollRef = useRef(true);
+  const containerRef = useRef(null);
 
   useEffect(() => {
-    if (!serviceName) return;
+    if (!serviceName) return undefined;
+    const setError = (error) => setErrorState({ service: serviceName, error });
 
-    const connectStream = () => {
-      try {
-        // Only the last 200 lines are ever kept (below), so ask for no more.
-        const es = new EventSource(`/api/services/${serviceName}/logs/stream?tail=200`);
+    let cancelled = false;
+    let source = null;
+    let timer = null;
+    let attempt = 0;
+    let shown = [];
 
-        es.onmessage = (event) => {
-          const line = event.data;
-          setLines((prev) => [...prev.slice(-199), line]);
-          
-          // Auto-scroll unless user scrolled up
-          if (autoScrollRef.current) {
-            setTimeout(() => {
-              const logElement = document.querySelector('.live-training-logs');
-              if (logElement) {
-                logElement.scrollTop = logElement.scrollHeight;
-              }
-            }, 0);
-          }
-        };
-
-        es.onerror = () => {
-          es.close();
-          setError('Log stream disconnected');
-        };
-
-        eventSourceRef.current = es;
-      } catch (err) {
-        setError(err.message);
-      }
+    const connect = () => {
+      if (cancelled) return;
+      const isReplay = createReplayFilter(shown);
+      const es = new EventSource(
+        `/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${LOG_STREAM_LINES}`
+      );
+      source = es;
+      es.onopen = () => {
+        attempt = 0;
+        if (!cancelled) setError(null);
+      };
+      es.onmessage = (event) => {
+        if (cancelled || isReplay(event.data)) return;
+        shown = [...shown, event.data].slice(-LOG_STREAM_LINES);
+        setLog((prev) => {
+          const base = prev.service === serviceName ? prev : NO_LINES;
+          return {
+            service: serviceName,
+            lines: [...base.lines, event.data].slice(-LOG_STREAM_LINES),
+            total: base.total + 1,
+          };
+        });
+      };
+      es.onerror = () => {
+        es.close();
+        source = null;
+        if (cancelled) return;
+        setError('Log stream disconnected, reconnecting...');
+        timer = setTimeout(connect, reconnectDelay(attempt));
+        attempt += 1;
+      };
     };
 
-    connectStream();
-
+    connect();
     return () => {
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close();
-      }
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      if (source) source.close();
     };
   }, [serviceName]);
 
-  return { lines, error, autoScrollRef };
+  // Keep the newest line in view unless the user scrolled up.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el && autoScrollRef.current) el.scrollTop = el.scrollHeight;
+  }, [log]);
+
+  const current = log.service === serviceName ? log : NO_LINES;
+  return {
+    lines: current.lines,
+    firstSeq: current.total - current.lines.length,
+    error: errorState.service === serviceName ? errorState.error : null,
+    autoScrollRef,
+    containerRef,
+  };
 }

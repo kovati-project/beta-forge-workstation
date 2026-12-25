@@ -53,11 +53,11 @@ test('a validation error array is flattened, not printed as [object Object]', as
 });
 
 test('setup network throws the 400 detail instead of returning it as data', async () => {
-  stubFetch(400, { detail: 'jumpbox_ip must be a valid IP address' });
-  await assert.rejects(setupAPI.setupNetwork('nope', true), { message: 'jumpbox_ip must be a valid IP address' });
+  stubFetch(400, { detail: 'lan_ip is not an IP address' });
+  await assert.rejects(setupAPI.setupNetwork(true), { message: 'lan_ip is not an IP address' });
 });
 
 test('setup network returns the body on success', async () => {
   stubFetch(200, { wireguard_pubkey: 'abc=' });
-  assert.deepEqual(await setupAPI.setupNetwork('', true), { wireguard_pubkey: 'abc=' });
+  assert.deepEqual(await setupAPI.setupNetwork(true), { wireguard_pubkey: 'abc=' });
 });

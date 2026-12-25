@@ -5,9 +5,9 @@
 #
 # Usage (as kasemo, NOT with sudo; it asks for sudo itself for steps 1 and 9):
 #   cd /home/kasemo/share/src/beta-workstation
-#   bash scripts/deploy-integration-2026-11.sh                # all steps
-#   bash scripts/deploy-integration-2026-11.sh --from 6c      # resume at a step
-#   bash scripts/deploy-integration-2026-11.sh --dry-run      # print, change nothing
+#   bash scripts/archive/deploy-integration-2026-11.sh                # all steps
+#   bash scripts/archive/deploy-integration-2026-11.sh --from 6c      # resume at a step
+#   bash scripts/archive/deploy-integration-2026-11.sh --dry-run      # print, change nothing
 #
 # Steps: 1 backup, 4 preflight, 5 stray containers, 6a..6h stacks, 7 loadout UI,
 #        8 verify, 9 backup timer.
@@ -45,7 +45,7 @@ echo "log: $LOG   commit: $(git rev-parse --short HEAD) ($(git rev-parse --abbre
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 step() { echo; echo "════ step $1: $2 ════"; }
-die()  { echo "✗ $*" >&2; echo "  resume with: bash scripts/deploy-integration-2026-11.sh --from $CUR" >&2; exit 1; }
+die()  { echo "✗ $*" >&2; echo "  resume with: bash scripts/archive/deploy-integration-2026-11.sh --from $CUR" >&2; exit 1; }
 run()  { echo "+ $*"; $DRY || "$@"; }
 dcp()  { local proj=$1 file=$2; shift 2
          run docker compose -p "$proj" --project-directory "$REPO/docker" \

@@ -289,7 +289,8 @@ async def register_local_model(req: RegisterRequest) -> Dict:
 
     link = VLLM_MODEL_DIR / name
     if link.exists() or link.is_symlink():
-        raise HTTPException(status_code=409, detail=f"{name} already exists in {VLLM_MODEL_DIR}")
+        logger.info("Register refused: %s already exists", link)
+        raise HTTPException(status_code=409, detail=f"{name} already exists in the vLLM model directory")
     try:
         VLLM_MODEL_DIR.mkdir(parents=True, exist_ok=True)
         link.symlink_to(src, target_is_directory=True)
@@ -353,13 +354,30 @@ async def list_vllm_models(endpoint: Optional[str] = None) -> Dict:
     return {"object": "list", "data": models, "errors": errors}
 
 
+# Written into a download's directory before snapshot_download starts and
+# removed when it finishes. A directory that still has it is a partial download
+# (failed, or cut off by a restart): not listed as a model, not activatable (#289).
+DOWNLOADING_MARKER = ".downloading"
+
+
+def _is_partial(d: Path) -> bool:
+    try:
+        return (d / DOWNLOADING_MARKER).exists()
+    except OSError:
+        return False
+
+
 def _scan_vllm_local() -> Dict:
     skip = set(VLLM_SLOTS.values())  # {"current", "current-b", "large"}
     models = []
+    incomplete = []
 
     if VLLM_MODEL_DIR.exists():
         for entry in sorted(VLLM_MODEL_DIR.iterdir()):
             if entry.name in skip or entry.name.startswith(".") or not entry.is_dir():
+                continue
+            if not entry.is_symlink() and _is_partial(entry):
+                incomplete.append(entry.name)
                 continue
             # A symlink here is a model registered from elsewhere on disk
             # (POST /models/local/register); size it at its target.
@@ -380,7 +398,7 @@ def _scan_vllm_local() -> Dict:
         except Exception:
             slots[slot] = None
 
-    return {"models": models, "slots": slots}
+    return {"models": models, "slots": slots, "incomplete": incomplete}
 
 
 @router.get("/models/vllm/local")
@@ -407,6 +425,9 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
     if (not _valid_local_name(req.model) or req.model in VLLM_SLOTS.values()
             or not target.is_dir()):
         raise HTTPException(status_code=404, detail=f"Model directory not found: {req.model}")
+    if _is_partial(target):
+        raise HTTPException(status_code=409, detail=(
+            f"{req.model} is an incomplete download; download it again first"))
 
     link = VLLM_MODEL_DIR / VLLM_SLOTS[req.slot]
     tmp = link.parent / f".{link.name}.tmp"
@@ -463,6 +484,8 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
     def _run():
         try:
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
             from huggingface_hub import snapshot_download
             snapshot_download(
                 repo_id=repo_id,
@@ -470,6 +493,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                 ignore_patterns=["*.gguf"],
                 token=_hf_token(),
             )
+            (dest / DOWNLOADING_MARKER).unlink(missing_ok=True)
             _download_state["status"] = "done"
         except Exception as e:
             _download_state["status"] = "error"
@@ -481,5 +505,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
 @router.get("/models/vllm/download/status")
 async def vllm_download_status() -> Dict:
-    """Return the current download state."""
+    """Return the current download state. The state is in memory only; after
+    a restart a cut-off download shows up in GET /models/vllm/local
+    `incomplete` (its directory keeps the .downloading marker)."""
     return dict(_download_state)

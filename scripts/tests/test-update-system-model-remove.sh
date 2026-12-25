@@ -123,7 +123,8 @@ check "names the container" grep -q "container vllm-x serves /models/current" <<
 
 echo "model-remove: the loadout-manager mounts the models root (every real deployment)"
 new_env
-export STUB_CONTAINERS="c1" STUB_INSPECT_c1="/loadout-manager|kovati/loadout-manager:latest|$M:/data/models/vllm $(dirname "$M"):/data/models |--reload "
+M_PARENT=$(dirname "$M")
+export STUB_CONTAINERS="c1" STUB_INSPECT_c1="/loadout-manager|kovati/loadout-manager:latest|$M:/data/models/vllm $M_PARENT:/data/models |--reload "
 run_rm beta
 check "a non-serving container with a parent mount does not need --force" [ "$RC" -eq 0 ] && [ ! -e "$M/beta" ]
 check "no 'cannot confirm' refusal"                          bash -c '! grep -q "Cannot confirm" <<<"$0"' "$OUT"
@@ -132,7 +133,8 @@ echo "model-remove: realistic deployment (manager + vLLM serving through a slot 
 new_env
 ln -sfn alpha "$M/large"
 export STUB_CONTAINERS="c1 c2 c3"
-export STUB_INSPECT_c1="/loadout-manager|kovati/loadout-manager:latest|$M:/data/models/vllm $(dirname "$M"):/data/models |--reload "
+M_PARENT=$(dirname "$M")
+export STUB_INSPECT_c1="/loadout-manager|kovati/loadout-manager:latest|$M:/data/models/vllm $M_PARENT:/data/models |--reload "
 export STUB_INSPECT_c2="/vllm-4gpu|vllm/vllm-openai:v0.23.0|$M:/models $WORK/hf:/root/.cache/huggingface |/models/large --served-model-name x "
 export STUB_INSPECT_c3="/vllm-embed|vllm/vllm-openai:v0.23.0|$WORK/hf:/root/.cache/huggingface |--model nomic-ai/nomic-embed-text-v1.5 "
 run_rm beta

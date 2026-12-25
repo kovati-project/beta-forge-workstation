@@ -18,17 +18,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mcp_proxy.mcp_server as proxy_server  # noqa: E402
 from mcp_proxy.__main__ import main  # noqa: E402
 
-from bearer_auth import BearerAuthMiddleware, token_from_env  # noqa: E402
+from bearer_auth import BearerAuthMiddleware, legacy_token_from_env, token_from_env  # noqa: E402
 
 # Read (and removed from the environment) before anything is spawned, so the
-# fetch server child never inherits the token.
+# fetch server child never inherits a token.
 TOKEN = token_from_env(pop=True)
+LEGACY_TOKEN = legacy_token_from_env(pop=True)
 
 
 class AuthenticatedStarlette(proxy_server.Starlette):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.add_middleware(BearerAuthMiddleware, token=TOKEN)
+        self.add_middleware(BearerAuthMiddleware, token=TOKEN, legacy_token=LEGACY_TOKEN)
 
 
 proxy_server.Starlette = AuthenticatedStarlette

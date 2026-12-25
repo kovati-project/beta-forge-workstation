@@ -3,6 +3,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
+import { confirmIfAsked } from './dialogHelpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
@@ -28,8 +29,9 @@ describe('wizard state in sessionStorage', () => {
       fireEvent.click(within(container).getByRole('button', { name: /Re-run First-Boot Wizard/ }));
     });
     await settle(api);
+    await confirmIfAsked(api);   // the in-page confirm (#286)
     expect(pageText(container)).toMatch(/Step 1: Hardware Detection/);
-    expect(pageText(container)).not.toMatch(/Kovati OS is ready/);
+    expect(pageText(container)).not.toMatch(/Setup is complete/);
     expect(api.callsTo('/api/setup/complete')).toEqual([]);
     expect(sessionStorage.getItem('setup_step')).toBeNull();
     // nothing of the earlier run is left (the new run's own step 1 result may be stored)
@@ -41,7 +43,7 @@ describe('wizard state in sessionStorage', () => {
   it('a finished wizard leaves nothing in sessionStorage (no plaintext secrets)', async () => {
     seed(6); // resumed on the last step
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
-    expect(pageText(container)).toMatch(/Kovati OS is ready/);
+    expect(pageText(container)).toMatch(/Setup is complete/);
     expect(api.callsTo('/api/setup/complete', 'POST')).toHaveLength(1);
     expect(sessionStorage.getItem('setup_step')).toBeNull();
     expect(sessionStorage.getItem('setup_data')).toBeNull();

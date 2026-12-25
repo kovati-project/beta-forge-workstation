@@ -1,27 +1,26 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
-import { SERVICE_GROUPS } from '../utils/serviceRegistry';
+import { displayGroups } from '../utils/serviceRegistry';
+import { errorDetail } from '../utils/apiErrors';
 import './Tools.css';
 
 export function Tools() {
-  const { state, setServices } = useApp();
+  // refreshServices() asks the app's /api/services poll for the list now
+  // (after a start/stop) instead of a request of this page's own (#287). It
+  // never throws: a failed poll keeps the list and records why.
+  const { state, refreshServices, serviceActionStarted, serviceActionEnded } = useApp();
   const [error, setError] = useState(null);
 
   const handleToggleService = useCallback(
     async (serviceName, shouldStart) => {
       const action = shouldStart ? 'start' : 'stop';
 
-      // Optimistic UI update
-      const updated = {
-        ...state.services,
-        [serviceName]: {
-          ...state.services[serviceName],
-          status: shouldStart ? 'starting' : 'stopping',
-        },
-      };
-      setServices({ services: updated });
+      // Optimistic: the reducer shows 'starting' / 'stopping' for this service
+      // until the action ends, whatever a poll answers meanwhile, and touches
+      // no other service, so two quick toggles do not overwrite each other (#287).
+      serviceActionStarted(serviceName, shouldStart ? 'starting' : 'stopping');
 
       try {
         const response = await fetch(
@@ -32,54 +31,45 @@ export function Tools() {
         if (!response.ok) {
           // GPU services are refused (409) outside the active loadout; the
           // API's detail says which loadout to activate.
-          const body = await response.json().catch(() => ({}));
-          throw new Error(body.detail || `Failed to ${action} service`);
-        }
-
-        // Trigger a services poll to refresh
-        const servicesResponse = await fetch('/api/services');
-        if (servicesResponse.ok) {
-          const data = await servicesResponse.json();
-          setServices({ services: data });
+          throw new Error(await errorDetail(response, `Failed to ${action} service`));
         }
 
         setError(null);
       } catch (err) {
         setError(`Error ${action}ing ${serviceName}: ${err.message}`);
-        // Revert optimistic update
-        const servicesResponse = await fetch('/api/services');
-        if (servicesResponse.ok) {
-          const data = await servicesResponse.json();
-          setServices({ services: data });
-        }
+      } finally {
+        // Back to what the server says: fetch the list, then drop the pending
+        // status (either way, so a failed action is never stuck on "starting").
+        await refreshServices();
+        serviceActionEnded(serviceName);
       }
     },
-    [state.services, setServices]
+    [serviceActionStarted, serviceActionEnded, refreshServices]
   );
 
-  const totalServices = Object.keys(state.services || {}).length;
+  const { groups, count: totalServices } = useMemo(() => displayGroups(state.services), [state.services]);
 
   return (
     <div className="tools-page">
       <div className="tools-header">
         <span className="tools-title">Service Catalog</span>
         <span className="tools-subtitle">
-          {SERVICE_GROUPS.length} groups · {totalServices} services
+          {groups.length} groups · {totalServices} services
         </span>
       </div>
 
       <ServicesNotice />
 
       {error && (
-        <div className="tools-error">
-          <span className="error-icon">⚠</span>
+        <div className="tools-error" role="alert">
+          <span className="error-icon" aria-hidden="true">⚠</span>
           <span className="error-message">{error}</span>
-          <button onClick={() => setError(null)}>×</button>
+          <button onClick={() => setError(null)} aria-label="Dismiss error">×</button>
         </div>
       )}
 
       <div className="tools-groups">
-        {SERVICE_GROUPS.map((group) => (
+        {groups.map((group) => (
           <ServiceGroup
             key={group.name}
             group={group}

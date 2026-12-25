@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { useDialogs } from '../hooks/useDialogs';
+import { errorDetail } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
@@ -8,6 +10,11 @@ import './ProfileGrid.css';
 
 export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const { state, startSwitch } = useApp();
+  const { confirm, notify } = useDialogs();
+  // The /activate request in flight: blocks a second click before the switch
+  // state arrives (a second request would get a 409).
+  const [activating, setActivating] = useState(null);
+  const activatingRef = useRef(false);   // two clicks in one tick both see old state
   // null = closed, {} = new loadout, profile = editing that custom loadout
   const [editing, setEditing] = useState(null);
   // Stored custom loadouts the server left out because they no longer validate.
@@ -19,19 +26,39 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   }, [loadoutCount]);
 
   const handleDelete = async (profile) => {
-    if (!window.confirm(`Delete custom loadout '${profile.name}'?`)) return;
+    if (!(await confirm({
+      title: `Delete custom loadout "${profile.name}"?`,
+      confirmLabel: 'Delete',
+      danger: true,
+    }))) return;
     try {
       await deleteLoadout(profile.name);
       onChanged?.();
     } catch (e) {
-      alert(`Could not delete: ${e.message}`);
+      notify(`Could not delete: ${e.message}`, { kind: 'error' });
     }
   };
 
   const handleActivate = async (profileName) => {
-    // For now, skip confirmation and activate directly
-    // In a full implementation, check if confirmation is needed
-    await activateProfile(profileName);
+    if (activatingRef.current) return;
+    // A switch stops the running loadout's services first: say so. With nothing
+    // active there is nothing to lose, so no question.
+    if (state.activeProfile && !(await confirm({
+      title: `Switch to "${profileName}"?`,
+      message: `This stops the services of the active loadout "${state.activeProfile}" first.`,
+      confirmLabel: 'Switch',
+    }))) {
+      return;
+    }
+    if (activatingRef.current) return;
+    activatingRef.current = true;
+    setActivating(profileName);
+    try {
+      await activateProfile(profileName);
+    } finally {
+      activatingRef.current = false;
+      setActivating(null);
+    }
   };
 
   const activateProfile = async (profileName) => {
@@ -41,11 +68,11 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
         startSwitch(profileName);
       } else {
         // 409s carry the reason (switch in progress, not enough VRAM, telemetry down).
-        const body = await response.json().catch(() => null);
-        alert(`Failed to activate profile${body?.detail ? `: ${body.detail}` : ''}`);
+        const detail = await errorDetail(response, `HTTP ${response.status}`);
+        notify(`Failed to activate loadout: ${detail}`, { kind: 'error' });
       }
-    } catch {
-      alert('Error activating profile');
+    } catch (e) {
+      notify(`Error activating loadout: ${e.message}`, { kind: 'error' });
     }
   };
 
@@ -117,7 +144,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
             onActivate={handleActivate}
             onEdit={setEditing}
             onDelete={handleDelete}
-            switching={state.switching}
+            switching={state.switching || !!activating}
           />
         );
       })}

@@ -1,11 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
+import { useDialogs } from '../hooks/useDialogs';
+import { statusColor, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl } from '../utils/serviceRegistry';
-import { createReplayFilter } from '../utils/logTail';
-import { ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../data/servicesMock';
+import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
+import { appendLines, createReplayFilter } from '../utils/logTail';
+import { errorDetail } from '../utils/apiErrors';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -42,7 +45,7 @@ function ServiceCardExpanded({ service, serviceName }) {
         if (response.ok) {
           const data = await response.json();
           backfilled = data.logs || [];
-          if (!cancelled) setLogs(backfilled);
+          if (!cancelled) setLogs(appendLines([], backfilled, MAX_LOG_LINES));
         }
       } catch {
         if (!cancelled) setLogsError('Failed to load logs');
@@ -60,10 +63,8 @@ function ServiceCardExpanded({ service, serviceName }) {
 
       source.onmessage = (event) => {
         if (cancelled || isReplay(event.data)) return;
-        setLogs((prev) => {
-          const next = [...(prev || []), event.data];
-          return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;
-        });
+        // { seq, text } lines: each keeps its key as the window slides (#287).
+        setLogs((prev) => appendLines(prev || [], [event.data], MAX_LOG_LINES));
       };
 
       // The stream dies with the container. Fall back to the backfilled
@@ -95,14 +96,7 @@ function ServiceCardExpanded({ service, serviceName }) {
     try {
       const response = await fetch(`/api/services/${serviceName}/logs?n=${exportLines}`);
       if (!response.ok) {
-        let detail = `HTTP ${response.status}`;
-        try {
-          const body = await response.json();
-          if (body && body.detail) detail = body.detail;
-        } catch {
-          // non-JSON error body; keep the status text
-        }
-        throw new Error(detail);
+        throw new Error(await errorDetail(response, `HTTP ${response.status}`));
       }
       const data = await response.json();
       const lines = data.logs || [];
@@ -187,9 +181,9 @@ function ServiceCardExpanded({ service, serviceName }) {
           <div className="logs-error">{logsError}</div>
         ) : logs && logs.length > 0 ? (
           <div className="logs-content">
-            {logs.map((line, idx) => (
-              <div key={idx} className="log-line">
-                {line}
+            {logs.map((line) => (
+              <div key={line.seq} className="log-line">
+                {line.text}
               </div>
             ))}
           </div>
@@ -206,31 +200,34 @@ function ServiceCardInner({
   service,
   onToggleService,
   isManaged,
-  onFocus,
 }) {
-  const [expanded, setExpanded] = useState(false);
+  // Opened from a Dashboard tile (#/tools?focus=<name>): this card starts
+  // expanded and is scrolled into view. Under the HashRouter the query is part
+  // of the hash, so it comes from the router, not window.location.search
+  // (always empty).
+  const [searchParams] = useSearchParams();
+  const focused = searchParams.get('focus') === serviceName;
+  const [expanded, setExpanded] = useState(focused);
   const [toggling, setToggling] = useState(false);
+  const { confirm } = useDialogs();
   const cardRef = useRef(null);
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
 
-  // Handle focus from dashboard click
   useEffect(() => {
-    if (onFocus) {
-      onFocus(cardRef.current);
-    }
-  }, [onFocus]);
-
-  // Auto-expand if focused
-  useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const focus = urlParams.get('focus');
-    if (focus === serviceName) {
-      setExpanded(true);
-    }
-  }, [serviceName]);
+    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [focused]);
 
   const handleToggle = async (checked) => {
+    // Starting is harmless; stopping takes the service away from everyone using it.
+    if (!checked && !(await confirm({
+      title: `Stop ${serviceName}?`,
+      message: 'Anything using it stops working until it is started again.',
+      confirmLabel: 'Stop',
+      danger: true,
+    }))) {
+      return;
+    }
     setToggling(true);
     try {
       await onToggleService(serviceName, checked);
@@ -244,17 +241,6 @@ function ServiceCardInner({
     if (url) window.open(url, '_blank');
   };
 
-  const getStatusColor = (status) => {
-    if (status === 'running') return 'green';
-    if (status === 'starting' || status === 'degraded') return 'amber';
-    if (status === 'error' || status === 'stopped') return 'red';
-    return 'gray';
-  };
-
-  const getStatusLabel = (status) => {
-    return status.charAt(0).toUpperCase() + status.slice(1);
-  };
-
   return (
     <div
       className={`service-card ${expanded ? 'expanded' : ''} ${isManaged ? 'managed' : ''}`}
@@ -262,7 +248,7 @@ function ServiceCardInner({
       ref={cardRef}
     >
       <div className="service-card-row">
-        <DotStatus status={getStatusColor(service.status)} />
+        <DotStatus status={service.status} />
 
         <span className="service-name">{serviceName}</span>
 
@@ -280,8 +266,8 @@ function ServiceCardInner({
           </div>
         )}
 
-        <Tag variant={getStatusColor(service.status)}>
-          {getStatusLabel(service.status)}
+        <Tag variant={statusColor(service.status)}>
+          {statusLabel(service.status)}
         </Tag>
 
         {getServiceUrl(serviceName) && (
@@ -293,7 +279,7 @@ function ServiceCardInner({
         {isAlwaysOn ? (
           <span
             className="service-badge-system"
-            title="System service — managed independently of loadout profiles"
+            title="System service — managed independently of loadouts"
           >
             SYSTEM
           </span>
@@ -310,12 +296,15 @@ function ServiceCardInner({
             disabled={isManaged || toggling}
             onChange={handleToggle}
             title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : ''}
+            aria-label={`${serviceName} running`}
           />
         )}
 
         <button
           className="service-expand-btn"
           onClick={() => setExpanded(!expanded)}
+          aria-expanded={expanded}
+          aria-label={`${serviceName} details`}
         >
           {expanded ? '▾' : '▸'}
         </button>

@@ -3,10 +3,14 @@ import {
   getBackupConfig,
   getBackupHistory,
   updateBackupSchedule,
-  runBackupNow,
   deleteBackup,
 } from '../utils/settingsAPI';
 import { backupState } from '../utils/backupStatus';
+import { settle, reasonOf } from '../utils/settle';
+import { useBackupRun } from '../hooks/useBackupRun';
+import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
+import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
 import './BackupsSection.css';
 
@@ -28,20 +32,31 @@ function SkippedList({ items }) {
 export function BackupsSection({ isAppliance }) {
   const [config, setConfig] = useState(null);
   const [history, setHistory] = useState([]);
+  const [historyError, setHistoryError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editingSchedule, setEditingSchedule] = useState(false);
   const [tempSchedule, setTempSchedule] = useState('');
-  const [backingUp, setBackingUp] = useState(false);
-  const [backupProgress, setBackupProgress] = useState('');
   const [error, setError] = useState(null);
+  const { confirm } = useDialogs();
+  const deleting = useInFlight();
+
+  // A failed request is shown as such, not as "No backups yet".
+  const loadHistory = async () => {
+    const hist = await settle(getBackupHistory());
+    setHistory(hist.value?.backups || []);
+    setHistoryError(reasonOf(hist));
+  };
+
+  // Every Run Backup button (here and on the Storage and Operations pages) is
+  // this hook: it asks first, streams the log and keeps the result.
+  const backup = useBackupRun({ onFinished: loadHistory });
+  const backingUp = backup.running;
 
   useEffect(() => {
     const loadData = async () => {
-      const cfg = await getBackupConfig();
-      const hist = await getBackupHistory();
+      const [cfg] = await Promise.all([getBackupConfig(), loadHistory()]);
       setConfig(cfg);
-      setHistory(hist.backups || []);
-      setTempSchedule(cfg.schedule || '');
+      setTempSchedule(cfg?.schedule || '');
       setLoading(false);
     };
     loadData();
@@ -66,46 +81,25 @@ export function BackupsSection({ isAppliance }) {
     setEditingSchedule(false);
   };
 
-  const handleRunBackup = async () => {
-    if (!window.confirm('Run backup now?')) return;
+  const handleRunBackup = backup.start;
 
-    setBackingUp(true);
-    setBackupProgress('Starting backup...');
-    setError(null);
+  const handleDeleteBackup = async (backup) => {
+    if (deleting.isBusy(backup.id)) return;
+    if (!(await confirm({
+      title: `Delete the backup from ${backup.date || backup.id}?`,
+      message: 'This cannot be undone.',
+      confirmLabel: 'Delete',
+      danger: true,
+    }))) return;
 
-    try {
-      const response = await runBackupNow();
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value);
-        setBackupProgress((prev) => prev + '\n' + chunk);
+    await deleting.run(backup.id, async () => {
+      try {
+        await deleteBackup(backup.id);
+        await loadHistory();
+      } catch (err) {
+        setError(`Failed to delete backup: ${err.message}`);
       }
-
-      // Reload history
-      const hist = await getBackupHistory();
-      setHistory(hist.backups || []);
-    } catch (err) {
-      setError(`Backup failed: ${err.message}`);
-    } finally {
-      setBackingUp(false);
-    }
-  };
-
-  const handleDeleteBackup = async (backupId) => {
-    if (!window.confirm('Delete this backup?')) return;
-
-    try {
-      await deleteBackup(backupId);
-      const hist = await getBackupHistory();
-      setHistory(hist.backups || []);
-    } catch (err) {
-      setError(`Failed to delete backup: ${err.message}`);
-    }
+    });
   };
 
   if (loading) {
@@ -122,7 +116,7 @@ export function BackupsSection({ isAppliance }) {
 
   return (
     <div className="backups-section">
-      {error && <div className="error-banner">{error}</div>}
+      {error && <div className="error-banner" role="alert">{error}</div>}
 
       <div className="config-display">
         <div className="config-row">
@@ -151,6 +145,7 @@ export function BackupsSection({ isAppliance }) {
             <div className="schedule-edit">
               <input
                 type="text"
+                aria-label="Backup schedule (cron expression)"
                 value={tempSchedule}
                 onChange={(e) => setTempSchedule(e.target.value)}
                 className="schedule-input"
@@ -184,10 +179,7 @@ export function BackupsSection({ isAppliance }) {
         <div className="config-row">
           <span className="label">Destination:</span>
           <span className="value">
-            {config.destination}{' '}
-            <a href="#" className="browse-link">
-              [Browse ↗]
-            </a>
+            <code>{config.destination}</code>
           </span>
         </div>
       </div>
@@ -202,11 +194,7 @@ export function BackupsSection({ isAppliance }) {
         </button>
       )}
 
-      {backingUp && (
-        <div className="backup-progress">
-          <pre>{backupProgress}</pre>
-        </div>
-      )}
+      <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />
 
       <div className="history-section">
         <h3>History (Last 10)</h3>
@@ -220,7 +208,13 @@ export function BackupsSection({ isAppliance }) {
             </tr>
           </thead>
           <tbody>
-            {history.length === 0 ? (
+            {historyError ? (
+              <tr>
+                <td colSpan="4" className="empty">
+                  <Unavailable what="backup history" reason={historyError} />
+                </td>
+              </tr>
+            ) : history.length === 0 ? (
               <tr>
                 <td colSpan="4" className="empty">
                   No backups yet
@@ -238,9 +232,11 @@ export function BackupsSection({ isAppliance }) {
                   <td className="actions">
                     <button
                       className="delete-btn"
-                      onClick={() => handleDeleteBackup(backup.id)}
+                      onClick={() => handleDeleteBackup(backup)}
+                      disabled={deleting.isBusy(backup.id)}
+                      aria-label={`Delete backup from ${backup.date || backup.id}`}
                     >
-                      Delete
+                      {deleting.isBusy(backup.id) ? 'Deleting…' : 'Delete'}
                     </button>
                     {backup.status === 'fail' && !isAppliance && (
                       <button className="retry-btn" onClick={handleRunBackup} disabled={backingUp}>

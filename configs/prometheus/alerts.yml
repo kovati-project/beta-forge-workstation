@@ -104,12 +104,11 @@ groups:
           description: "GPU {{ $labels.gpu }} reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
 
       # GPU ECC Double-Bit Errors (hardware fault)
-      # REQUIRES: DCGM_FI_DEV_ECC_DBE_VOL_TOTAL is commented out in
-      # dcgm-exporter's default-counters.csv, and nothing in this repo mounts a
-      # custom counters file, so this series is NOT exported today and the rule
-      # cannot fire. Enable it by passing a counters CSV with that line
-      # uncommented (dcgm-exporter `-f`/DCGM_EXPORTER_COLLECTORS). ECC must also
-      # be turned on on the card (nvidia-smi -e 1) for the counter to be valid.
+      # DCGM_FI_DEV_ECC_DBE_VOL_TOTAL is enabled in configs/dcgm/counters.csv
+      # (#290; dcgm-exporter's default CSV ships it commented out). Volatile: it
+      # resets when the driver reloads, so `> 0` clears after a reboot. ECC must be
+      # on on the card (nvidia-smi -e 1) for the counter to exist; with ECC off
+      # this rule has no series (docs/runbooks/dcgm-counters.md).
       - alert: GPUECCDoublebitError
         expr: DCGM_FI_DEV_ECC_DBE_VOL_TOTAL > 0
         for: 0m
@@ -122,12 +121,11 @@ groups:
 
       # NVLink Errors
       # The previous metric name (..._FLIT_ERR_COUNT_TOTAL) does not exist in
-      # DCGM; the field is ..._FLIT_ERROR_COUNT_TOTAL.
-      # REQUIRES: that field is commented out in dcgm-exporter's
-      # default-counters.csv, so it is NOT exported today and this rule cannot
-      # fire until a custom counters CSV enables it (same as GPUECCDoublebitError).
+      # DCGM; the field is ..._FLIT_ERROR_COUNT_TOTAL, enabled in
+      # configs/dcgm/counters.csv (#290). It is a counter since driver load, so
+      # the rule fires on new errors (increase over 15m), not on old ones forever.
       - alert: NVLinkErrors
-        expr: DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL > 0
+        expr: increase(DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL[15m]) > 0
         for: 0m
         labels:
           severity: critical
@@ -160,16 +158,21 @@ groups:
           summary: "CPU temperature high"
           description: "CPU sensor {{ $labels.sensor }} ({{ $labels.chip_name }}) temperature {{ $value }}°C exceeds 85°C for 5 minutes"
 
-      # System Load Alert (> num_cpu_cores for 5 min)
+      # System Load Alert (5-minute load above the number of CPUs for 5 min).
+      # The CPU count comes from node-exporter (one idle-mode series per CPU), not
+      # a hard-coded 32, so the rule is right on any host (#290).
       - alert: SystemHighLoad
-        expr: node_load5 > 32
+        expr: |
+          node_load5
+            > on (instance) group_left
+          count by (instance) (node_cpu_seconds_total{mode="idle"})
         for: 5m
         labels:
           severity: warning
           component: system
         annotations:
           summary: "System load very high"
-          description: "5-minute load average {{ $value }} exceeds CPU count (32 cores)"
+          description: "5-minute load average {{ $value }} exceeds the CPU count"
 
       # Available Memory Low (< 10% free)
       - alert: SystemMemoryLow
@@ -199,11 +202,11 @@ groups:
           description: "Filesystem {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
 
       # Network Interface Down
+      # node-exporter runs in the host network namespace since #290, so these are
+      # the host's NICs (before, it saw only the container's own eth0).
       # UNVERIFIED: the device regex is a guess at the host NIC names (modern
-      # Ubuntu usually names NICs enp*/eno*np*/ens*, not eth0). Also,
-      # node-exporter in compose.monitoring.yml is not on the host network
-      # namespace, so it reports the container's own eth0 (always up), not the
-      # host's NICs. Confirm names with `ip -br link` on the host and fix both.
+      # Ubuntu usually names NICs enp*/eno*np*/ens*, not eth0). Confirm with
+      # `ip -br link` on the host and list the NICs that should be up.
       - alert: NetworkInterfaceDown
         expr: node_network_up{device=~"eth0|eno1"} == 0
         for: 2m
@@ -309,28 +312,32 @@ groups:
   - name: inference_alerts
     interval: 30s
     rules:
-      # vLLM High Latency (p95 end-to-end request latency > 30s)
-      # Real metric: vllm:e2e_request_latency_seconds (histogram; labels
-      # model_name, engine). histogram_quantile needs the rate of the _bucket
-      # series aggregated by `le`. 30 is a native bucket boundary in vLLM, so
-      # the quantile is not interpolated across the threshold. An idle server
-      # yields NaN, which compares false. Grouped by job so the vllm-pair-a /
-      # pair-b / 4gpu profile is identifiable.
+      # vLLM High Latency: p95 time requests wait in the queue > 10s.
+      # Queue time, not end-to-end latency (#290): a long generation (agents,
+      # thinking tokens, 32k-token outputs) takes minutes end to end on a healthy
+      # server, so an e2e threshold fired during normal use. Time spent WAITING
+      # before vLLM schedules a request only grows when the server is saturated.
+      # Real metric: vllm:request_queue_time_seconds (histogram; labels
+      # model_name, engine), same buckets as e2e latency in v0.23. 10 is a
+      # native bucket boundary, so the quantile is not interpolated across the
+      # threshold. An idle server yields NaN, which compares false. Grouped by
+      # job so the vllm-pair-a / pair-b / 4gpu profile is identifiable. The alert
+      # name is kept so existing silences and routing still match.
       - alert: vLLMHighLatency
         expr: |
           histogram_quantile(
             0.95,
             sum by (le, job, instance, model_name) (
-              rate(vllm:e2e_request_latency_seconds_bucket[5m])
+              rate(vllm:request_queue_time_seconds_bucket[5m])
             )
-          ) > 30
+          ) > 10
         for: 5m
         labels:
           severity: warning
           component: inference
         annotations:
-          summary: "vLLM p95 latency high"
-          description: "vLLM p95 request latency {{ $value | humanizeDuration }} on {{ $labels.job }} ({{ $labels.instance }}, model {{ $labels.model_name }})"
+          summary: "vLLM requests queueing"
+          description: "vLLM p95 queue time {{ $value | humanizeDuration }} on {{ $labels.job }} ({{ $labels.instance }}, model {{ $labels.model_name }}): the server is saturated"
 
       # vLLM KV cache nearly full (replaces the old free-VRAM warning, FR-18).
       # vLLM v0.23 exposes vllm:kv_cache_usage_perc (0-1); older releases name

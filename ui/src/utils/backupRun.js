@@ -1,0 +1,74 @@
+// Running a backup from the UI: the one path every "Run Backup" button uses.
+//
+// POST /api/backup/run starts scripts/backup.sh as a job on the server and streams
+// its output (SSE). It answers 200 as soon as the run starts, so whether the run
+// worked is the stream's last line: "✓ Backup complete" or "✗ ...". The run does
+// not depend on the stream: if the page goes away the backup carries on, and
+// GET /api/backup/job[/stream] shows it again.
+
+import { errorDetail } from './apiErrors.js';
+import { readSSE } from './sse.js';
+import { backupResultNotice } from './backupStatus.js';
+
+// The backup job the server knows about ({status, result, log, ...}), or null when
+// none has run since the API started or it cannot be read.
+export async function getBackupJob() {
+  try {
+    const res = await fetch('/api/backup/job?n=0');
+    if (!res.ok) return null;
+    return (await res.json()).job ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// What the stream's lines say about the run: { tone, text, items } once it has a
+// result, or null when the stream ended without one (the connection dropped).
+async function noticeFor(lines) {
+  const last = lines[lines.length - 1] ?? '';
+  if (last.startsWith('✗')) {
+    return { tone: 'fail', text: last.replace(/^✗\s*/, ''), items: [] };
+  }
+  if (last.startsWith('✓')) {
+    // "Backup complete" whenever backup.sh exited 0, skips included: the run as
+    // GET /api/backup/history describes it says whether anything was skipped.
+    let run = null;
+    try {
+      const hist = await fetch('/api/backup/history?n=1');
+      if (hist.ok) run = (await hist.json()).backups?.[0] ?? null;
+    } catch {
+      // backupResultNotice says the run could not be read
+    }
+    return backupResultNotice(run);
+  }
+  return null;
+}
+
+// Start a backup (`attach`: follow the one already running instead) and resolve
+// with { lines, notice } when it ends. `onLine` gets each output line as it comes.
+// It does not reject: a refused start or a lost stream is a 'fail' or 'warn' notice.
+export async function runBackup({ onLine, attach = false } = {}) {
+  const lines = [];
+  const take = (line) => { lines.push(line); if (onLine) onLine(line); };
+  try {
+    const res = attach
+      ? await fetch('/api/backup/job/stream')
+      : await fetch('/api/backup/run', { method: 'POST' });
+    if (!res.ok) {
+      const why = await errorDetail(res, `HTTP ${res.status}`);
+      return { lines, notice: { tone: 'fail', text: `Backup not started: ${why}`, items: [] } };
+    }
+    await readSSE(res, take);
+  } catch (err) {
+    // The stream broke; the run may still be going on the server.
+    take(`(connection lost: ${err.message})`);
+  }
+  const notice = await noticeFor(lines);
+  if (notice) return { lines, notice };
+  const job = await getBackupJob();
+  if (job?.status === 'running') {
+    return { lines, notice: { tone: 'warn', text: 'The backup is still running on the server, but this page lost its output. Reload the page to follow it.', items: [] } };
+  }
+  if (job?.result) return { lines, notice: (await noticeFor([job.result])) };
+  return { lines, notice: { tone: 'warn', text: 'The backup stream ended without a result; check Backups for the run and its MANIFEST.txt.', items: [] } };
+}

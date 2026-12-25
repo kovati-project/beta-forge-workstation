@@ -60,6 +60,15 @@ Credentials, either one:
   including appliance mode (`KOVATI_OS_MODE=appliance`, which used to accept
   the header from anyone when enforcement was off).
 
+Appliance mode (`KOVATI_OS_MODE=appliance`) turns enforcement on exactly like
+`LOADOUT_REQUIRE_AUTH=true`. Since #284 it is read like the other settings here:
+the process environment first, then `docker/.env`, per request, so setting it on
+the Settings page applies at once (no recreate), with the same lockout-safe
+order of steps as below. Only `workstation` and `appliance` are accepted
+(`PATCH /api/config/KOVATI_OS_MODE` answers 400 otherwise; an unknown value
+hand-edited into `docker/.env` counts as `workstation`). `GET /status` reports
+the mode in effect as `system_mode`, which is what the UI switches on.
+
 ### Roles
 
 These need the admin role on top of authentication: `/api/admin/*`,
@@ -78,9 +87,35 @@ These need the admin role on top of authentication: `/api/admin/*`,
   tools edit loadouts without a confirmation step),
 * (#216) `POST /activate/{profile}`, `POST /stop`, `POST /api/services/{name}/start|stop`
   and `POST /api/backup/run`: switching or stopping the GPU loadout, starting or
-  stopping a service and triggering a backup.
+  stopping a service and triggering a backup. The same applies to the Operations
+  page's routes for these, `POST /api/operations/backup` (the same backup run) and
+  `POST /api/operations/restart-service` (force-recreates a service),
+* (#302) `POST /api/training/start|stop|export`,
+  `POST /api/models/vllm/activate|download`, `POST /schedule` and
+  `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
+  large models and changing scheduled loadout switches,
+* (#328) `PATCH /api/operations/alert-routing` and `POST /api/alerts/channels/test`:
+  rewriting Alertmanager's routing and sending a notification through every
+  channel. `PATCH /api/backup/config`, `PATCH /api/network` and
+  `POST /api/models/load-lora` (501 or no-op today) are gated the same way,
+* (#353) `POST /api/models/local/register` (links a model directory into the
+  vLLM model directory), `POST /api/mcp/test` and `POST /api/mcp/{name}/test`
+  (open an MCP session on the probed server; every write under `/api/mcp` is
+  admin) and `POST /api/operations/system-update` (501 today, gated before it
+  can do anything).
 
 (The read-only backup/stack/setup GETs stay ordinary.)
+
+Writes that stay open to any signed-in user, on purpose (#353 sweep):
+
+* `POST /api/vectors/search`: a read-only similarity query; POST only because
+  the query vector is in the request,
+* `POST /api/voice/transcribe` and `POST /api/voice/synthesize`: using the voice
+  services the active loadout already runs; nothing is stored or changed,
+* `POST /api/alerts/webhook`: Alertmanager, authenticated by its own bearer
+  token (see "Alertmanager webhook" below), not by a user,
+* `POST /api/keys/bootstrap`: answers only on loopback inside the container
+  while no key exists (see "First key and lockout safety" below).
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
@@ -142,7 +177,6 @@ A key's `scope` is enforced. Create keys with `POST /api/keys` `{"name", "scope"
 |---|---|---|
 | none / `admin` | `admin` | full operator credential, every route |
 | `read-only` | `read-only` | GET/HEAD on non-admin routes only |
-| `all-inference`, `vllm-4gpu`, `vllm-embed`, `vllm-pair-a` | `read-only` | the labels the UI's API Keys page offers; they name an inference target, not a management right, so on the Loadout API they read only |
 
 A read-only key gets 403 on any POST/PUT/PATCH/DELETE and on every admin route,
 including admin GETs such as `/api/secrets` and `/api/keys` (so it cannot read
@@ -150,12 +184,21 @@ or mint credentials). It may open `/ws`. Unknown scope labels are refused with
 400 when creating a key (a typo must not become an admin key); a stored label
 the code does not know is treated as read-only.
 
+Retired labels (#214): `all-inference`, `vllm-4gpu`, `vllm-embed` and
+`vllm-pair-a` named an inference target but only ever meant read-only. A stored
+key with one is rewritten to `read-only` the next time the key store is read
+(same secret, same access; the old label is kept in the store file as
+`former_scope`). A create request that still sends one succeeds and returns a
+key with `scope: "read-only"`, and logs a warning, so existing scripts keep
+working. Update them to send `read-only`.
+
 Keys created before scopes were enforced have no scope and keep full access. The
 scope cannot be changed afterwards: revoke the key and create another. The first
 key from `bootstrap` has no scope (admin) unless `scope=` is given.
 
-Scopes do not restrict anything on the model servers (vLLM, Open WebUI); those
-do not read this key store.
+These keys are for the Loadout API only. Scopes do not restrict anything on the
+model servers (vLLM, Open WebUI); those do not read this key store, and vLLM
+takes no key at all.
 
 ### First key and lockout safety
 

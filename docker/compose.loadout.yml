@@ -52,11 +52,16 @@ services:
       # scripts/backup.sh runs (read-only: the backup API runs and deletes them
       # through helper containers, see api/backup.py)
       - /data/backups:/data/backups:ro
+      # Host time zone, so the loadout scheduler's HH:MM entries are host-local
+      # time rather than UTC (#289). LOADOUT_SCHEDULE_TZ overrides it.
+      - /etc/localtime:/etc/localtime:ro
     environment:
       - DOCKER_HOST=unix:///var/run/docker.sock
       - COMPOSE_DIR=/compose
       - ENV_FILE=/compose/.env
-      - HOST_COMPOSE_DIR=${REPO_ROOT:-/home/kasemo/ai-workstation-project}/docker
+      - LOADOUT_SCHEDULE_TZ=${LOADOUT_SCHEDULE_TZ:-}
+      # Host path of the repo checkout (#281); the deploy scripts export REPO_ROOT.
+      - HOST_COMPOSE_DIR=${REPO_ROOT:-/home/kasemo/share/src/beta-workstation}/docker
       # Alertmanager by container name over ai-workstation (GET /api/alerts);
       # Alertmanager posts back to http://loadout-manager:8800/api/alerts/webhook.
       - ALERTMANAGER_URL=http://alertmanager:9093
@@ -123,6 +128,13 @@ services:
       - MCP_HOST=mcp-{name}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      # /health is open (api/access.py OPEN_PATHS); curl is installed in the image
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--max-time", "8", "http://127.0.0.1:8800/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     deploy:
       resources:
         reservations:

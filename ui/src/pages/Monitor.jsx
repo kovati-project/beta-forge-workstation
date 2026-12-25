@@ -66,13 +66,15 @@ export function Monitor() {
         <span className="system-mode">{state?.systemMode || 'workstation'}</span>
       </header>
 
-      <nav className="monitor-tabs" role="tablist" aria-label="Monitor sections">
+      {/* Each tab is a route (/monitor/alerts, ...), so these are links in a nav
+          with aria-current, not an ARIA tablist: role="tab" promises arrow-key
+          movement and tabpanels that a set of links does not have (#286). */}
+      <nav className="monitor-tabs" aria-label="Monitor sections">
         {MONITOR_TABS.map((t) => (
           <Link
             key={t.id}
             to={tabPath(t.id)}
-            role="tab"
-            aria-selected={t.id === tab}
+            aria-current={t.id === tab ? 'page' : undefined}
             className={`monitor-tab ${t.id === tab ? 'active' : ''}`}
           >
             {t.label}

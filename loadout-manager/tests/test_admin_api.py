@@ -345,5 +345,16 @@ def test_token_falls_back_to_docker_env(monkeypatch, tmp_path):
     assert admin._token() == "from-dotenv"
     assert admin._auth_headers() == {"Authorization": "Bearer from-dotenv"}
 
+    # docker/.env wins over the start-up environment, as in traces.py: a token
+    # changed on the Settings page applies without a recreate (#289).
     monkeypatch.setattr(admin, "AUTHENTIK_TOKEN", "from-environment")
+    assert admin._token() == "from-dotenv"
+
+    env_file.write_text("AUTHENTIK_TOKEN=rotated\n")
+    assert admin._token() == "rotated"
+
+    env_file.write_text("AUTHENTIK_TOKEN=\n")          # cleared in Settings
+    assert admin._token() == ""
+
+    env_file.write_text("OTHER=1\n")                   # key absent: environment
     assert admin._token() == "from-environment"

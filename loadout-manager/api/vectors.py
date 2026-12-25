@@ -6,7 +6,7 @@ import re
 from typing import Dict, List
 from urllib.parse import quote
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 try:
     from config import QDRANT_URL
@@ -109,9 +109,12 @@ async def delete_collection(name: str) -> Dict:
     if response.status_code == 404:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
     if response.status_code >= 400:
+        # Qdrant's text is its own (it can name storage paths): log it (#364).
+        logger.error("Qdrant refused the delete of %s (HTTP %s): %s",
+                     name, response.status_code, response.text[:200])
         raise HTTPException(status_code=502,
-                            detail=f"Qdrant refused the delete (HTTP {response.status_code}): "
-                                   f"{response.text[:200]}")
+                            detail=f"Qdrant refused the delete (HTTP {response.status_code}); "
+                                   "see the loadout-manager log")
     try:
         deleted = response.json().get("result")
     except ValueError:
@@ -122,19 +125,36 @@ async def delete_collection(name: str) -> Dict:
     return {"status": "deleted", "collection": name}
 
 
+# Upper bound on /vectors/search `limit` and its Qdrant timeout (#289).
+SEARCH_LIMIT_MAX = 100
+SEARCH_TIMEOUT_S = 30.0
+
+
 @router.post("/vectors/search")
-async def search_vectors(collection: str, query: List[float], limit: int = 10) -> Dict:
-    """Search vectors in a collection."""
+async def search_vectors(collection: str, query: List[float],
+                         limit: int = Query(10, ge=1, le=SEARCH_LIMIT_MAX)) -> Dict:
+    """Search vectors in a collection. `limit` is 1-100 (422 otherwise).
+    404 for an unknown collection; 502 when Qdrant fails or cannot be reached."""
     if not _COLLECTION_RE.fullmatch(collection):
         raise HTTPException(status_code=400, detail="invalid collection name")
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as client:
             response = await client.post(
                 f"{QDRANT_URL}/collections/{quote(collection, safe='')}/points/search",
                 json={"vector": query, "limit": limit}
             )
-            response.raise_for_status()
-            return response.json()
-    except Exception as e:
+    except httpx.HTTPError as e:
         logger.error("Qdrant search failed for collection %s: %s", collection, e)
-        raise HTTPException(status_code=500, detail="Vector search failed")
+        raise HTTPException(status_code=502, detail="Qdrant unreachable")
+    if response.status_code == 404:
+        raise HTTPException(status_code=404, detail=f"Collection {collection} not found")
+    if response.status_code >= 400:
+        logger.error("Qdrant search for collection %s returned HTTP %s: %s",
+                     collection, response.status_code, response.text[:200])
+        raise HTTPException(status_code=502,
+                            detail=f"Qdrant search failed (HTTP {response.status_code})")
+    try:
+        return response.json()
+    except ValueError:
+        logger.error("Qdrant search for collection %s returned a non-JSON body", collection)
+        raise HTTPException(status_code=502, detail="Qdrant returned an invalid response")

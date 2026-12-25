@@ -9,6 +9,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
+cd "$REPO_ROOT"
 
 echo "=== Phase 11: Code Generation ==="
 echo ""
@@ -48,7 +50,9 @@ fi
 echo "Creating storage directories..."
 sudo mkdir -p /data/openhands
 sudo mkdir -p /data/code-cache
-sudo chmod -R 755 /data/openhands /data/code-cache
+# Only the directories themselves: /data/openhands/state holds OpenHands' saved
+# settings (LLM API key) and must not be made world-readable by a re-run (#291).
+sudo chmod 755 /data/openhands /data/code-cache
 echo "✓ Directories created"
 echo ""
 
@@ -133,7 +137,7 @@ echo "=== Setup Complete ==="
 echo ""
 echo "Code generation stack ready:"
 echo ""
-echo "  OpenHands (autonomous agent):      http://${WORKSTATION_HOST}:3003"
+echo "  OpenHands (autonomous agent):      https://openhands.ai.local (http://localhost:3003 on the host; loopback only)"
 echo "  vLLM Qwen3.8-27B (chat/agent/FIM): http://${WORKSTATION_HOST}:8002/v1"
 echo "  vLLM nomic-embed-text:             http://${WORKSTATION_HOST}:8003/v1"
 echo ""
@@ -160,7 +164,7 @@ echo "5. Test tab autocomplete:"
 echo "   Type incomplete code, wait for suggestions (should be instant)"
 echo ""
 echo "6. Test OpenHands:"
-echo "   Visit http://${WORKSTATION_HOST}:3003"
+echo "   Visit https://openhands.ai.local (or tunnel: ssh -L 3003:localhost:3003 <host>)"
 echo "   Create workspace and run tasks like:"
 echo "   - 'Implement a FastAPI endpoint for X with tests'"
 echo "   - 'Fix the failing test in test_module.py'"

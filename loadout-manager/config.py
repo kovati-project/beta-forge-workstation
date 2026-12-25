@@ -13,9 +13,6 @@ CONFIG_DIR = BASE_DIR / "configs"
 DATA_DIR = Path("/data")
 STATIC_DIR = BASE_DIR / "loadout-manager" / "static"
 
-# Environment
-APPLIANCE_MODE = os.getenv("KOVATI_OS_MODE", "workstation") == "appliance"
-
 # Service discovery
 SERVICE_MAP = {
     "vllm-pair-a": "vllm-pair-a",
@@ -265,8 +262,10 @@ MANAGED_SECRETS = {
         "rotate": "Open WebUI uses this only to create the first admin; change the password "
                   "in Open WebUI (Settings > Account) instead."},
     "MCP_AUTH_TOKEN": {
-        # Bearer token for the four MCP servers (#138, #164). loadout-manager
-        # reads it from the mounted docker/.env on every probe, so it is not a
+        # Shared MCP bearer token (#138, #164): the fallback for a server with no
+        # token of its own and, until MCP_ACCEPT_LEGACY_TOKEN=0, accepted by all
+        # four (#215), so rotating it recreates all of them. loadout-manager
+        # reads the MCP tokens from the mounted docker/.env on every probe, so it is not a
         # consumer here (recreating the container that runs this API would
         # also kill the rotation request). Clients configured by hand, such as
         # an Open WebUI External Tools connection, must be updated by hand.
@@ -275,6 +274,23 @@ MANAGED_SECRETS = {
                      ("compose.agentic.yml", "mcp-code-exec"),
                      ("compose.agentic.yml", "mcp-filesystem"),
                      ("compose.agentic.yml", "mcp-browser"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    # One token per MCP server (#215): only that server and Open WebUI's pipe hold it.
+    "MCP_FILESYSTEM_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-filesystem"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_BROWSER_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-browser"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_CODE_EXEC_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-code-exec"),
+                     ("compose.webui.yml", "open-webui")], "rotate": None},
+    "MCP_FETCH_TOKEN": {
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "mcp-fetch"),
                      ("compose.webui.yml", "open-webui")], "rotate": None},
     "AUTHENTIK_SECRET_KEY": {
         "db_roles": [], "recreate": [],
@@ -302,6 +318,21 @@ MANAGED_SECRETS = {
         "recreate": [("compose.agentic.yml", "dify-api"),
                      ("compose.agentic.yml", "dify-worker"),
                      ("compose.agentic.yml", "dify-sandbox")], "rotate": None},
+    "DIFY_REDIS_PASSWORD": {
+        # dify-redis (#290) and every service that talks to it
+        "db_roles": [],
+        "recreate": [("compose.agentic.yml", "dify-redis"),
+                     ("compose.agentic.yml", "dify-api"),
+                     ("compose.agentic.yml", "dify-worker"),
+                     ("compose.agentic.yml", "dify-beat"),
+                     ("compose.agentic.yml", "dify-plugin-daemon")], "rotate": None},
+    "DIFY_INIT_PASSWORD": {
+        # Dify asks for it (/init) before its first-admin setup (#329). Once an admin
+        # exists Dify never asks again, and a rotated value would be token_urlsafe(32),
+        # longer than the 30 characters Dify accepts, so it is not rotated.
+        "db_roles": [], "recreate": [],
+        "rotate": "Dify only asks for this before its first admin exists; to change it, "
+                  "edit docker/.env (at most 30 characters) and recreate dify-api."},
     "ALERTMANAGER_WEBHOOK_TOKEN": {
         # Bearer secret Alertmanager presents to POST /api/alerts/webhook. The
         # loadout-manager reads docker/.env per request, so only Alertmanager (which
@@ -320,6 +351,20 @@ GENERATED_SECRETS = list(MANAGED_SECRETS) + [
     "JUPYTER_TOKEN", "LABEL_STUDIO_PASSWORD",
     "UNSLOTH_STUDIO_PASSWORD", "UNSLOTH_JUPYTER_PASSWORD",
 ]
+
+# Generated secrets that must be shorter than the default token_urlsafe(32) (43
+# characters): key -> bytes for secrets.token_hex (2 characters per byte). Dify
+# accepts an INIT_PASSWORD of at most 30 characters; a longer one can never be typed.
+SECRET_HEX_BYTES = {"DIFY_INIT_PASSWORD": 15}
+
+# Generated like the rest, but a host without them is still complete: each MCP
+# server falls back to MCP_AUTH_TOKEN (#215), so a host set up earlier must not
+# be sent back to the setup wizard for lacking them.
+OPTIONAL_SECRETS = frozenset({
+    "MCP_FILESYSTEM_TOKEN", "MCP_BROWSER_TOKEN", "MCP_CODE_EXEC_TOKEN", "MCP_FETCH_TOKEN",
+    # Unset, Dify's first-admin setup is only behind Authentik, as before #329.
+    "DIFY_INIT_PASSWORD",
+})
 
 # Secrets that must be non-empty in docker/.env before a service can start.
 SECRETS_REQUIRED = {
@@ -402,7 +447,7 @@ CONFIG_SCHEMA = [
     ("Access",          "AUTHENTIK_TOKEN",       "Authentik API token (Directory > Tokens, intent API) for user and group management", True, []),
     ("Access",          "LANGFUSE_PUBLIC_KEY",   "Langfuse project public key (Langfuse UI > project settings > API Keys) for the LLM Traces panel; applies immediately, no restart", True, []),
     ("Access",          "LANGFUSE_SECRET_KEY",   "Langfuse project secret key (same place; shown once) for the LLM Traces panel; applies immediately, no restart", True, []),
-    ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance",                 False, []),
+    ("System",          "KOVATI_OS_MODE",        "System mode: workstation or appliance. Appliance turns on API authentication like LOADOUT_REQUIRE_AUTH=true and applies immediately, no restart; create an API key or sign in through Authentik first (docs/security-api-access.md)", False, []),
     ("System",          "LOADOUT_REQUIRE_AUTH",  "Require an API key or Authentik sign-in for the Loadout API (true/false). Everything except health, status, telemetry reads and the UI files is protected. Create a key first (docs/security-api-access.md)", False, []),
     ("System",          "LOADOUT_TRUSTED_PROXIES", "Comma-separated CIDRs whose X-Authentik-Username / X-Authentik-Groups headers are trusted. Default: Caddy's fixed address on ai-loadout only (CADDY_LOADOUT_IP, 172.29.250.254/32)", False, []),
     ("System",          "LOADOUT_ADMIN_GROUP",   "Authentik group allowed to use /api/admin, /api/secrets, /api/keys, /api/config and delete storage files (default 'authentik Admins'); API keys with scope admin (or no scope) count as admin, other scopes are read-only", False, []),

@@ -1,7 +1,7 @@
 # Phase 08 — Agentic Workflows & MCP
 
-**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`), MCP fetch (`:3103`). The four MCP servers are not published on the host: Docker network only, bearer token `MCP_AUTH_TOKEN`  
-**Optional:** Dify (`:3010`, profile: `dify`)  
+**Services:** n8n (`:5678`), MCP filesystem (`:3100`), MCP browser (`:3101`), MCP code-exec (`:3102`), MCP fetch (`:3103`). The four MCP servers are not published on the host: Docker network only, one bearer token per server (`MCP_<SERVER>_TOKEN`, docs/runbooks/mcp-client-access.md)  
+**Optional:** Dify (`https://dify.ai.local` through Caddy; `:3010` is loopback only, #369; profile: `dify`)  
 **Compose file:** `docker/compose.agentic.yml`  
 **Scripts:** `setup-phase08.sh`, `deploy-phase08.sh`, `validate-phase08.sh`
 
@@ -139,7 +139,7 @@ ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.agentic
   --profile dify up -d"
 ```
 
-Access at `http://10.10.10.2:3010`. On first launch, create an admin account, then configure a model provider:
+Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound to `127.0.0.1` (#369), so `http://10.10.10.2:3010` is refused from other machines. On first launch, create an admin account, then configure a model provider:
 - **Settings → Model Providers → OpenAI Compatible**
 - Base URL: `http://10.10.10.2:11434/v1`, API Key: `EMPTY`
 

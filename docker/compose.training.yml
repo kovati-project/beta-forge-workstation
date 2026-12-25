@@ -43,7 +43,7 @@ services:
   # file under /workspace/configs to train with. Defaults to qlora_4gpu.yml.
   # Launched via: docker compose --profile training up axolotl
   axolotl:
-    image: winglian/axolotl:${AXOLOTL_TAG:-main-py3.11-cu121-2.3.1}
+    image: winglian/axolotl:${AXOLOTL_TAG:-main-py3.11-cu121-2.3.1@sha256:60a076aecc9085d712b4511239b2fd4f3b58575c71880d83384ec7cec1e4d5c7}
     container_name: axolotl
     restart: no
     security_opt:
@@ -134,7 +134,11 @@ services:
       - LABEL_STUDIO_LOCAL_FILES_SERVING_ENABLED=true
       - LABEL_STUDIO_LOCAL_FILES_DOCUMENT_ROOT=/label-studio/files
       - LABEL_STUDIO_USERNAME=admin@local.dev
-      - LABEL_STUDIO_PASSWORD=${LABEL_STUDIO_PASSWORD:-admin}
+      # No fallback (#290): it used to be "admin". Not `${VAR:?}` either (that breaks
+      # `compose config` for the whole file); the command below refuses to start
+      # without it. init-secrets.sh generates it. Label Studio applies it only when it
+      # creates the account (first start); change an existing password in the app.
+      - LABEL_STUDIO_PASSWORD=${LABEL_STUDIO_PASSWORD:-}
       # Served behind Caddy at https://ai.local/label-studio/ (Caddy strips the prefix).
       # HOST makes Label Studio write its links, static files and redirects under the
       # prefix (Django's FORCE_SCRIPT_NAME). Django also rejects the login POST from
@@ -152,6 +156,17 @@ services:
       - COLLECT_ANALYTICS=false
       - SENTRY_DSN=
       - FRONTEND_SENTRY_DSN=
+    # Runs after the image's entrypoint (deploy/docker-entrypoint.sh, which ends with
+    # exec "$@"); `label-studio` is the image's own default command.
+    command:
+      - sh
+      - -c
+      - |
+        if [ -z "$$LABEL_STUDIO_PASSWORD" ]; then
+          echo "label-studio: LABEL_STUDIO_PASSWORD is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh)" >&2
+          exit 1
+        fi
+        exec label-studio
 
   # ── JupyterLab: experimentation ───────────────────────────────────────────
   jupyterlab:

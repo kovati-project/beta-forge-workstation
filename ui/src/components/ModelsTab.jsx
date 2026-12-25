@@ -1,9 +1,11 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import {
   getVllmLocalModels, activateVllmModel, downloadVllmModel, getVllmDownloadStatus,
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
+import { useDialogs } from '../hooks/useDialogs';
+import { errorDetail } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
 import './ModelsTab.css';
 
@@ -55,7 +57,8 @@ function useVllmDownload(onDone) {
   const [dlError, setDlError]   = useState(null);
   const pollRef = useRef(null);
   const onDoneRef = useRef(onDone);
-  onDoneRef.current = onDone;
+  // Updated after render, not during it (#288 lint: react-hooks/refs).
+  useEffect(() => { onDoneRef.current = onDone; });
 
   useEffect(() => {
     // Pick up a download started before this page was opened. A failed request
@@ -122,9 +125,16 @@ function DownloadStatus({ dl }) {
 function VllmModelsSection({ refreshKey, dl }) {
   const [vllmData, setVllmData]       = useState(null);           // null until the first answer
   const [vllmError, setVllmError]     = useState(null);
+  const [loadError, setLoadError]     = useState(null);
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
+  const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
+  const [restartError, setRestartError] = useState(null);
+  const restartingRef = useRef(false);  // two clicks in one tick both see the old state
+  const { confirm } = useDialogs();
+  const repoId = useId();
+  const nameId = useId();
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
@@ -153,33 +163,48 @@ function VllmModelsSection({ refreshKey, dl }) {
 
   const handleLoad = async (modelName) => {
     const slot = loadTarget[modelName] || 'pair-a';
+    const current = vllmData?.slots?.[slot];
+    // Replacing what a slot serves cuts off whoever is using it (#288).
+    if (current && current !== modelName
+        && !(await confirm({
+          title: `Replace ${current}?`,
+          message: `${SLOT_LABELS[slot] || slot} is serving ${current}. Replace it with ${modelName}?`,
+          confirmLabel: 'Replace',
+        }))) {
+      return;
+    }
     setActivating(slot);
+    setLoadingModel(modelName);
+    setLoadError(null);
     try {
       await activateVllmModel(slot, modelName);
       await loadVllm();
     } catch (e) {
-      console.error('Activate failed:', e);
+      setLoadError(`${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`);
     } finally {
       setActivating(null);
+      setLoadingModel(null);
     }
   };
 
   const handleRestart = async (slot) => {
     const svc = SLOT_TO_SERVICE[slot];
+    if (restartingRef.current) return;
+    if (!(await confirm({
+      title: `Restart ${svc}?`,
+      message: 'The model it serves is unavailable until it has loaded again.',
+      confirmLabel: 'Restart',
+    }))) return;
+    if (restartingRef.current) return;
+    restartingRef.current = true;
     setRestarting(slot);
+    setRestartError(null);
     // A refused stop/start (409 gate, 5xx) must not look like success: show the
     // backend's detail.
     const call = async (action) => {
       const res = await fetch(`/api/services/${svc}/${action}`, { method: 'POST' });
       if (!res.ok) {
-        let detail = `HTTP ${res.status}`;
-        try {
-          const body = await res.json();
-          if (body.detail) {
-            detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
-          }
-        } catch { /* non-JSON body */ }
-        throw new Error(`${action} failed: ${detail}`);
+        throw new Error(`${action} failed: ${await errorDetail(res, `HTTP ${res.status}`)}`);
       }
     };
     try {
@@ -187,9 +212,9 @@ function VllmModelsSection({ refreshKey, dl }) {
       await new Promise(r => setTimeout(r, 1000));
       await call('start');
     } catch (e) {
-      console.error('Restart failed:', e);
-      alert(`Restart failed: ${e.message}`);
+      setRestartError(`Restart of ${svc} failed: ${e.message}`);
     } finally {
+      restartingRef.current = false;
       setRestarting(null);
     }
   };
@@ -210,6 +235,7 @@ function VllmModelsSection({ refreshKey, dl }) {
       <>
       {/* Active Slots */}
       <div className="vllm-subsection-label">Active Slots</div>
+      {restartError && <div className="error-message" role="alert">{restartError}</div>}
       <table className="models-table">
         <thead>
           <tr>
@@ -230,7 +256,7 @@ function VllmModelsSection({ refreshKey, dl }) {
                     <button
                       className="action-btn restart-btn"
                       onClick={() => handleRestart(slot)}
-                      disabled={restarting === slot}
+                      disabled={restarting !== null}
                       title={`Restart ${SLOT_TO_SERVICE[slot]}`}
                     >
                       {restarting === slot ? 'Restarting…' : 'Restart Service'}
@@ -245,6 +271,7 @@ function VllmModelsSection({ refreshKey, dl }) {
 
       {/* In /data/models/vllm: downloaded or registered */}
       <div className="vllm-subsection-label">Ready for vLLM</div>
+      {loadError && <div className="error-message" role="alert">Load failed: {loadError}</div>}
       <table className="models-table">
         <thead>
           <tr>
@@ -276,6 +303,7 @@ function VllmModelsSection({ refreshKey, dl }) {
                   <div className="load-row">
                     <select
                       className="slot-select"
+                      aria-label={`Slot to load ${m.name} into`}
                       value={loadTarget[m.name] || 'pair-a'}
                       onChange={e => setLoadTarget(prev => ({ ...prev, [m.name]: e.target.value }))}
                     >
@@ -283,8 +311,8 @@ function VllmModelsSection({ refreshKey, dl }) {
                         <option key={k} value={k}>{v}</option>
                       ))}
                     </select>
-                    <Btn size="sm" disabled={activating !== null} onClick={() => handleLoad(m.name)}>
-                      Load
+                    <Btn size="sm" disabled={activating !== null} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}>
+                      {loadingModel === m.name ? 'Loading…' : 'Load'}
                     </Btn>
                   </div>
                 </td>
@@ -300,8 +328,9 @@ function VllmModelsSection({ refreshKey, dl }) {
       <div className="vllm-subsection-label">Download by repo id</div>
       <div className="dl-form">
         <div className="dl-field">
-          <label>Repo ID</label>
+          <label htmlFor={repoId}>Repo ID</label>
           <input
+            id={repoId}
             type="text"
             placeholder="e.g. Qwen/Qwen2.5-32B-Instruct"
             value={dlRepo}
@@ -310,8 +339,9 @@ function VllmModelsSection({ refreshKey, dl }) {
           />
         </div>
         <div className="dl-field">
-          <label>Save as</label>
+          <label htmlFor={nameId}>Save as</label>
           <input
+            id={nameId}
             type="text"
             placeholder="e.g. qwen2.5-32b"
             value={dlName}
@@ -495,6 +525,7 @@ function HfBrowseSection({ dl }) {
       <div className="hf-search">
         <input
           type="text"
+          aria-label="Search Hugging Face"
           placeholder="Search by name, e.g. qwen coder, llama 70b, whisper"
           value={query}
           onChange={e => setQuery(e.target.value)}

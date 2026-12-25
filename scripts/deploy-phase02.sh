@@ -193,7 +193,7 @@ else
 fi
 
 # Add user to docker group
-if ! groups "$USER" | grep -q docker; then
+if ! grep -qw docker <<< "$(groups "$USER")"; then
   sudo usermod -aG docker "$USER"
   warn "Added $USER to docker group — will take effect on next login"
 else

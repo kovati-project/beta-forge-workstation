@@ -1,10 +1,23 @@
 name: ai-inference
 
+# Shared by every vLLM service (#290). /health answers 200 once the engine has
+# loaded the model and the API server is up. Loading takes minutes (Qwen3.8-27B
+# about 5), hence the long start_period: failures before it ends do not count.
+# The image is a CUDA base without curl; python3 is what runs vLLM.
+x-vllm-healthcheck: &vllm-healthcheck
+  test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+  interval: 30s
+  timeout: 10s
+  retries: 5
+  start_period: 600s
+
 services:
   # The vLLM services deliberately carry no security_opt (#97) and no extra
   # /data/models + /data/checkpoints mounts (#84) yet: either change recreates
   # the running vLLM containers, and this file matches what Adapress runs. Add
   # them in a planned window and re-run the coding-agent smoke test after.
+  # (The healthcheck added in #290 also changes their config: the next `up` of a
+  # running vLLM service, e.g. a loadout switch, recreates it.)
 
   # Default stack (`docker compose up -d` with no profile): vllm-4gpu serving
   # Qwen3.8-27B on all four GPUs, plus vllm-embed. Every LLM client points at
@@ -26,6 +39,7 @@ services:
     container_name: vllm-pair-a
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8000:8000"
     volumes:
@@ -39,9 +53,15 @@ services:
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
       - HF_HOME=/root/.cache/huggingface
-    # Slot model (2026-11-24): huihui-qwen3.8-27b-abliterated, a bf16 Qwen3.8-27B finetune
-    # (qwen3_5 arch). --quantization fp8 converts it on load (~28 GB, ~14 GB/GPU),
-    # leaving room for 128k context. Flags match vllm-4gpu (same model family).
+    # Slot model: current -> huihui-qwen3.8-27b-abliterated-fp8, the pre-quantized
+    # block FP8 copy of the bf16 finetune (scripts/convert-fp8-block.sh, qwen3_5
+    # arch). No --quantization flag: vLLM reads the format from config.json and
+    # Marlin FP8 loads it on these A5500s, like vllm-huihui*-fp8 below
+    # (~14.3 GiB weights per GPU at TP=2; 0.92 leaves a ~184k-token KV cache,
+    # so 131,072 context fits). On-load --quantization fp8 cannot load this
+    # family here (#185, docs/runbooks/fp8-block-conversion.md), and bf16 at
+    # TP=2 is ~27 GB of weights per 24 GB card (vllm-huihui: ~13.5 GB/GPU over
+    # four). So the slot needs a pre-quantized model or a bf16 one of ~14B or less.
     # The first served name follows the model; current-model stays as an alias
     # for old clients. If the slot symlink is repointed in the loadout manager,
     # update the served name here too.
@@ -49,7 +69,6 @@ services:
       /models/current
       --served-model-name huihui-qwen3.8-27b-abliterated current-model
       --tensor-parallel-size 2
-      --quantization fp8
       --max-model-len 131072
       --gpu-memory-utilization 0.92
       --max-num-seqs 16
@@ -78,6 +97,7 @@ services:
     container_name: vllm-pair-b
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8001:8000"
     volumes:
@@ -89,9 +109,10 @@ services:
       - NCCL_P2P_LEVEL=NVL
       - NCCL_SHM_DISABLE=0
       - HF_HOME=/root/.cache/huggingface
-    # Slot model (2026-11-24): huihui-qwen3.8-27b-coder390-abliterated, a bf16 Qwen3.8-27B finetune
-    # (qwen3_5 arch). --quantization fp8 converts it on load (~28 GB, ~14 GB/GPU),
-    # leaving room for 128k context. Flags match vllm-4gpu (same model family).
+    # Slot model: current-b -> huihui-qwen3.8-27b-coder390-abliterated-fp8, the
+    # pre-quantized block FP8 copy (see the pair-a note: no --quantization flag,
+    # 131,072 context fits at 0.92; nothing else shares GPUs 1-2 in the loadouts
+    # that start this service).
     # The first served name follows the model; current-model-b stays as an alias
     # for old clients. If the slot symlink is repointed in the loadout manager,
     # update the served name here too.
@@ -99,7 +120,6 @@ services:
       /models/current-b
       --served-model-name huihui-qwen3.8-27b-coder390-abliterated current-model-b
       --tensor-parallel-size 2
-      --quantization fp8
       --max-model-len 131072
       --gpu-memory-utilization 0.92
       --max-num-seqs 16
@@ -169,6 +189,7 @@ services:
     container_name: vllm-4gpu
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8002:8000"
     volumes:
@@ -220,6 +241,7 @@ services:
     container_name: vllm-embed
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8003:8000"
     volumes:
@@ -266,6 +288,7 @@ services:
     container_name: vllm-huihui
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8014:8000"
     volumes:
@@ -322,6 +345,7 @@ services:
     container_name: vllm-huihui-coder
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8015:8000"
     volumes:
@@ -375,6 +399,7 @@ services:
     container_name: vllm-huihui-coder-fp8
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8005:8000"
     volumes:
@@ -424,6 +449,7 @@ services:
     container_name: vllm-huihui-fp8
     restart: unless-stopped
     ipc: host
+    healthcheck: *vllm-healthcheck
     ports:
       - "8004:8000"
     volumes:

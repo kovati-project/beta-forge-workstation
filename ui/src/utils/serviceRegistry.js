@@ -37,6 +37,19 @@ export const SERVICE_GROUPS = [
   },
 ];
 
+// The groups the Tools page shows for a GET /api/services answer: each group
+// with only the services the backend reports, then "Other" for reported
+// services no group names (redis, caddy, ...), so nothing reported is hidden.
+// `count` is the number of services the groups hold, i.e. what is rendered (#287).
+export function displayGroups(services) {
+  const reported = services || {};
+  const grouped = new Set(SERVICE_GROUPS.flatMap((g) => g.services));
+  const other = Object.keys(reported).filter((n) => !grouped.has(n)).sort();
+  const groups = other.length > 0 ? [...SERVICE_GROUPS, { name: 'Other', services: other }] : SERVICE_GROUPS;
+  const count = groups.reduce((sum, g) => sum + g.services.filter((n) => reported[n]).length, 0);
+  return { groups, count };
+}
+
 // Where the dashboard's "open" button goes. Apps behind Caddy use the Caddy URL: a path
 // on https://ai.local (grafana, prometheus, n8n, jupyter, minio, label-studio) or the
 // app's own hostname when it cannot run under a prefix (webui, dify, openhands, langfuse).
@@ -85,3 +98,21 @@ export function getServiceUrl(serviceName) {
   if (!baseUrl) return null;
   return baseUrl.replace('{host}', window.location.hostname);
 }
+
+// Services the UI never offers a start/stop toggle for: the platform the rest
+// depends on. Names are the backend's service keys (loadout-manager/config.py
+// SERVICE_MAP); tests/test_ui_service_names.py checks they all exist there.
+// Stopping authentik (or its postgres/redis, or caddy) locks the user out of
+// every app behind Authentik, including the page that would start it again.
+export const ALWAYS_ON_SERVICES = new Set([
+  'authentik',
+  'postgres',
+  'redis',
+  'caddy',
+  'open-webui',
+  'prometheus',
+  'grafana',
+]);
+
+// Batch training jobs: they exit by design. No toggle; launch from the Training page.
+export const BATCH_SERVICES = new Set(['axolotl', 'unsloth']);

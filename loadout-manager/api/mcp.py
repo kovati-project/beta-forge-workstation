@@ -8,9 +8,10 @@ then optionally ``tools/list``, then the session is closed with DELETE.
 loadout-manager is also on the ai-workstation network, so it reaches each
 server by container name (``MCP_HOST=mcp-{name}`` in compose.loadout.yml, where
 ``{name}`` is the server's API name). None of the four is published on the
-host, and every one requires ``Authorization: Bearer $MCP_AUTH_TOKEN``
-(#138, #164). The token is read from docker/.env on every probe,
-so rotating it (POST /api/secrets/MCP_AUTH_TOKEN/rotate) needs no restart.
+host, and every one requires a bearer token (#138, #164), its own since #215:
+``MCP_<SERVER>_TOKEN``, else the shared ``MCP_AUTH_TOKEN``. Tokens are read from
+docker/.env on every probe, so rotating one (POST /api/secrets/<name>/rotate)
+needs no restart here.
 Outside Docker, MCP_HOST is a plain host name (default ``localhost``).
 """
 
@@ -19,7 +20,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -31,12 +32,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # MCP servers running via compose.agentic.yml
-# "auth": the server requires the MCP_AUTH_TOKEN bearer token (all four, #138, #164).
+# "token_env": the docker/.env variable holding that server's own token (#215).
+SHARED_TOKEN_ENV = "MCP_AUTH_TOKEN"
 MCP_SERVERS = {
-    "filesystem": {"port": 3100, "auth": True,  "description": "Read-only access to /data (documents, datasets, outputs, notebooks)"},
-    "browser":    {"port": 3101, "auth": True,  "description": "Playwright headless Chromium browser automation"},
-    "code-exec":  {"port": 3102, "auth": True,  "description": "Sandboxed Python execution (no network, stdlib only)"},
-    "fetch":      {"port": 3103, "auth": True,  "description": "HTTP fetch / web retrieval as markdown"},
+    "filesystem": {"port": 3100, "token_env": "MCP_FILESYSTEM_TOKEN", "description": "Read-only access to /data (documents, datasets, outputs, notebooks)"},
+    "browser":    {"port": 3101, "token_env": "MCP_BROWSER_TOKEN",    "description": "Playwright headless Chromium browser automation"},
+    "code-exec":  {"port": 3102, "token_env": "MCP_CODE_EXEC_TOKEN",  "description": "Sandboxed Python execution (no network, stdlib only)"},
+    "fetch":      {"port": 3103, "token_env": "MCP_FETCH_TOKEN",      "description": "HTTP fetch / web retrieval as markdown"},
 }
 
 MCP_HOST = os.getenv("MCP_HOST", "localhost")
@@ -65,13 +67,23 @@ def _server_url(name: str, port: int) -> str:
     return f"http://{MCP_HOST.replace('{name}', name)}:{port}{MCP_PATH}"
 
 
-def _auth_token() -> str:
-    """MCP_AUTH_TOKEN from docker/.env (fresh after a rotation), else the environment."""
+def _auth_token(name: str) -> Tuple[str, str]:
+    """(variable, token) for one server: its own token, else the shared one.
+
+    docker/.env (fresh after a rotation) comes before the environment, as
+    compose resolves ``${MCP_X_TOKEN:-${MCP_AUTH_TOKEN}}`` from that file.
+    """
+    own = MCP_SERVERS[name]["token_env"]
     try:
-        value = read_env(ENV_FILE).get("MCP_AUTH_TOKEN")
+        env = read_env(ENV_FILE)
     except OSError:
-        value = None
-    return (value or os.getenv("MCP_AUTH_TOKEN", "")).strip()
+        env = {}
+    for source in (env, os.environ):
+        for var in (own, SHARED_TOKEN_ENV):
+            value = (source.get(var) or "").strip()
+            if value:
+                return var, value
+    return own, ""
 
 
 def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
@@ -102,10 +114,12 @@ def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
 class MCPSession:
     """Minimal streamable-HTTP MCP client: enough to initialize and list tools."""
 
-    def __init__(self, client: httpx.AsyncClient, url: str, token: str = ""):
+    def __init__(self, client: httpx.AsyncClient, url: str, token: str = "",
+                 token_env: str = SHARED_TOKEN_ENV):
         self.client = client
         self.url = url
         self.token = token
+        self.token_env = token_env      # named in the 401 error, never the value
         self.session_id: Optional[str] = None
         self._next_id = 0
 
@@ -122,7 +136,7 @@ class MCPSession:
         payload = {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params or {}}
         resp = await self.client.post(self.url, json=payload, headers=self._headers())
         if resp.status_code == 401:
-            raise MCPError("HTTP 401: the server rejected MCP_AUTH_TOKEN (missing from docker/.env, "
+            raise MCPError(f"HTTP 401: the server rejected {self.token_env} (missing from docker/.env, "
                            "or the server was not recreated after it changed)")
         if resp.status_code != 200:
             raise MCPError(f"HTTP {resp.status_code} on {method}")
@@ -158,11 +172,11 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
         "name": name, "port": port, "url": url,
         "status": "down", "capabilities": [], "error": None,
     }
-    token = _auth_token() if MCP_SERVERS[name]["auth"] else ""
+    token_env, token = _auth_token(name)
 
     try:
         async with httpx.AsyncClient(timeout=_JSONRPC_TIMEOUT) as client:
-            session = MCPSession(client, url, token)
+            session = MCPSession(client, url, token, token_env)
             try:
                 init = await session.initialize()
                 result["status"] = "up"

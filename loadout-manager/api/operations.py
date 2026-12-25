@@ -225,9 +225,12 @@ async def _recreate_and_verify(entry: Dict, previous_status: str) -> Dict:
     label = entry["name"]
     profile = entry["profiles"][0] if entry["profiles"] else None
     argv = secrets_api._compose(entry["compose_file"], profile) \
-        + ["up", "-d", "--no-deps", "--force-recreate", label]
-    async with _restart_lock:
-        rc, out = await secrets_api._run(argv)
+        + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label), "--force-recreate", label]
+    # A switch tears down the managed stacks; recreating one of their
+    # services at the same time is refused, in both directions.
+    with secrets_api.outside_switch(f"restarting {label}"):
+        async with _restart_lock:
+            rc, out = await secrets_api._run(argv)
     if rc != 0:
         logger.error("Recreating %s failed (exit %s): %s", label, rc, out[-500:])
         raise HTTPException(status_code=502,
@@ -487,7 +490,8 @@ async def get_alert_routing():
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed — run: pip install pyyaml")
     if not os.path.exists(ALERTMANAGER_CONFIG):
-        raise HTTPException(status_code=404, detail=f"AlertManager config not found at {ALERTMANAGER_CONFIG}")
+        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
+        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
         with open(ALERTMANAGER_CONFIG, "r") as f:
             config = yaml.safe_load(f)
@@ -608,7 +612,8 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         raise HTTPException(status_code=400,
                             detail="Nothing to update: send route, receivers and/or inhibit_rules")
     if not os.path.exists(ALERTMANAGER_CONFIG):
-        raise HTTPException(status_code=404, detail=f"Config not found at {ALERTMANAGER_CONFIG}")
+        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
+        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
 
     async with _alert_routing_lock:
         try:
@@ -648,7 +653,11 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
             async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.post(f"{ALERTMANAGER_URL}/-/reload")
             if not 200 <= resp.status_code < 300:
-                failure = f"Alertmanager rejected the reload (HTTP {resp.status_code}): {(resp.text or '')[:300]}"
+                # Alertmanager's text can name its config path: log it, do not return it (#364).
+                logger.error("Alertmanager rejected the reload (HTTP %s): %s",
+                             resp.status_code, (resp.text or "")[:300])
+                failure = (f"Alertmanager rejected the reload (HTTP {resp.status_code}); "
+                           "see the loadout-manager log")
         except Exception as e:
             logger.error("Alertmanager reload failed: %s", e or type(e).__name__)
             failure = "Alertmanager could not be reloaded (unreachable)"
@@ -658,9 +667,9 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
                 _write_atomic(ALERTMANAGER_CONFIG, original)
                 restored = "the previous config was restored"
             except OSError as e:
-                logger.error("Restoring the Alertmanager config failed: %s", e)
+                logger.error("Restoring the Alertmanager config %s failed: %s", ALERTMANAGER_CONFIG, e)
                 restored = (f"restoring the previous config ALSO failed ({e.strerror or type(e).__name__}); "
-                            f"check {ALERTMANAGER_CONFIG}")
+                            "check the Alertmanager config file (its path is in the loadout-manager log)")
             raise HTTPException(status_code=502, detail=f"{failure}; {restored}")
 
         return {"status": "updated", "reload_status": resp.status_code, "config_path": ALERTMANAGER_CONFIG}

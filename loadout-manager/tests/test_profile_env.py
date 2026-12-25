@@ -274,7 +274,7 @@ def test_single_service_start_by_compose_keeps_the_profile_env(lm, api, monkeypa
     from api import services
     lm.make_active(LARGE)
     monkeypatch.setattr(services, "docker_client",
-                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: [])))
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False, filters=None: [])))
     r = api.client.post("/api/services/vllm-4gpu/start")
     ups = [(a, kw) for a, kw in zip(api.exec.calls, api.exec.kwargs) if "up" in a]
     assert ups, (r.status_code, r.text)

@@ -320,4 +320,5 @@ echo "   [ ] Verify MFA works for admin"
 echo "   [ ] Check audit logs for authentication"
 echo ""
 
-exit 0
+# Non-zero when any automated check failed, so deploy-all --validate and CI see it (#278).
+exit $(( FAILED > 0 ? 1 : 0 ))
