@@ -62,7 +62,9 @@ value or a hash of one), shown in the Last Rotated column and returned by `GET /
 
 A failed or rolled back rotation leaves the earlier record as it was, also one that could not
 be fully rolled back (the response says so). `all_services_recreated` is what happened at the
-time: recreating a service by hand afterwards does not change it.
+time: recreating a service by hand afterwards does not change it, only a later rotation of that
+secret does. If the time cannot be written (`Could not record the rotation time` in the
+loadout-manager log) the rotation still succeeds and the record can stay the earlier one.
 
 **"Not recorded" does not mean never rotated.** Not tracked: the manual steps below,
 `scripts/init-secrets.sh` (a full run over an existing `docker/.env` generates new values),
