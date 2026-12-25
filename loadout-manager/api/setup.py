@@ -19,7 +19,7 @@ try:
     from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
     from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
-from .envfile import EnvFileError, read_env, set_env_values
+from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
 from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
@@ -229,6 +229,8 @@ async def generate_secrets() -> Dict:
             "kept": [k for k in GENERATED_SECRETS if k not in new],
             "file": str(ENV_FILE),
         }
+    except EnvPendingError:
+        raise
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Secret generation refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
@@ -378,6 +380,8 @@ async def setup_network(request: Request) -> Dict:
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         set_env_values(ENV_FILE, updates)
+    except EnvPendingError:
+        raise
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Network setup refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
@@ -443,6 +447,9 @@ async def _provision(job: Job) -> None:
             except asyncio.CancelledError:
                 await secrets_api.stop_process(proc)
                 raise
+        except EnvPendingError as e:
+            job.finish("fail", f"✗ {e}")
+            return
         except Exception as e:
             logger.exception("Pulling %s failed", cf)
             rc, tail = -1, f"{type(e).__name__}; see the loadout-manager log"
@@ -477,6 +484,8 @@ async def provision_stack():
     """
     global _provision_job, _provision_task
     if _provision_job is None or not _provision_job.running:
+        # a run already going is only followed
+        secrets_api.refuse_if_env_pending()
         _provision_job = Job()
         _provision_task = launch(_provision_job, _provision)
     return StreamingResponse(_provision_job.follow(), media_type="text/event-stream")
@@ -496,8 +505,10 @@ async def _compose_output(cf: str, args: List[str]) -> tuple:
     """(exit code, stdout, stderr) of a read-only compose command. On timeout
     the CLI is killed and reaped (it used to be left running) and (124, "",
     "timed out after 30s") is returned (#289)."""
+    argv = secrets_api._compose(cf) + args
+    secrets_api.refuse_if_env_pending(argv)     # `config` and `ps` pass
     proc = await asyncio.create_subprocess_exec(
-        *(secrets_api._compose(cf) + args),
+        *argv,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         env=secrets_api.compose_env())
     try:
@@ -562,7 +573,7 @@ async def _check_stack(cf: str) -> List[tuple]:
 async def validate_stack():
     """Check that the platform is actually up (SSE stream).
 
-    Every generated secret must be set in docker/.env, and every default
+    Every generated secret must be set in docker/.env (OPTIONAL_SECRETS aside), and every default
     service of the core stacks must be running (and healthy, where it has a
     healthcheck). Lines: "Checking ...", "✓ <name>" or "✗ <name>: <why>",
     "Progress: passed/total", then "✓ Validation complete" or a "✗" summary.

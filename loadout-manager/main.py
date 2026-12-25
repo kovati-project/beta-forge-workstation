@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
@@ -40,6 +41,7 @@ from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
 from api import errors as api_errors
+from api.envfile import EnvPendingError
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
@@ -1000,6 +1002,9 @@ def validate_activation(profile_name: str, profiles: Dict,
     event loop while the gate itself (which looks at ``state``) still runs with
     no await between it and the claim. Without ``telemetry`` it is read here,
     synchronously, which is only appropriate from a worker thread or a test."""
+    pending = _env_pending_refusal(profiles[profile_name])
+    if pending:
+        return str(pending)
     try:
         validate_profile_env(profile_name, profiles[profile_name].get("environment"))
     except ValueError as e:
@@ -1037,7 +1042,9 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
 async def _run_blocking(*args, **kwargs):
     """subprocess.run in a worker thread. docker compose calls take up to
     minutes; on the event loop they would stall /status, /health and /ws.
-    Only for `docker compose`: its env= is filled in by secrets_api.compose_env."""
+    Only for `docker compose`: its env= is filled in by secrets_api.compose_env.
+    Raises EnvPendingError for a command start_process would refuse too."""
+    secrets_api.refuse_if_env_pending(args[0])
     kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
     return await asyncio.to_thread(subprocess.run, *args, **kwargs)
 
@@ -1076,8 +1083,41 @@ def _remove_legacy_whisper() -> Optional[str]:
 _SEE_LOG = "see the loadout-manager log"
 
 
+# What last_error said about an unfinished docker/.env write, kept so that it can
+# be superseded once the write is no longer pending.
+_pending_said = set()
+_ROLLBACK_PENDING = "as a write of docker/.env did not finish"
+
+
+def _pending_text(e: EnvPendingError) -> str:
+    """``e`` as last_error words it: it names docker/.env copies only."""
+    text = str(e).rstrip(".")
+    _pending_said.add(text)
+    return text
+
+
+def _supersede_pending_error() -> None:
+    """Called before last_error is reported. It outlives the switch that set it,
+    so what it says about an unfinished write is reworded once that is over; what
+    happened to the loadouts stays."""
+    said = state["last_error"]
+    if not said:
+        return
+    now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
+    for text in _pending_said:
+        now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
+    if now == said or _env_write_pending_state() is not None:
+        return
+    # /status runs this in a worker thread: a switch or stop may have set a new
+    # value while docker/.env was read, and that one stays.
+    if state["last_error"] is said:
+        state["last_error"] = now
+
+
 def _error_kind(e: BaseException) -> str:
     """What last_error may say about an exception."""
+    if isinstance(e, EnvPendingError):
+        return _pending_text(e)
     return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
 
 
@@ -1128,6 +1168,34 @@ class _StartFailed(Exception):
     def __init__(self, message: str, running: bool = False):
         super().__init__(message)
         self.running = running
+
+
+def _env_pending_refusal(profile: Dict) -> Optional[EnvPendingError]:
+    """Why ``profile`` may not be started while a write of docker/.env is
+    unfinished, else None. One without services (idle) starts nothing: switching
+    to it is a stop, which stays possible."""
+    if not (profile.get("services") or []):
+        return None
+    try:
+        secrets_api.refuse_if_env_pending()
+    except EnvPendingError as e:
+        return e
+    return None
+
+
+def _env_write_pending_state() -> Optional[Dict]:
+    """For /status: the unfinished docker/.env write the UI warns about."""
+    try:
+        secrets_api.refuse_if_env_pending()
+    except EnvPendingError as e:
+        return api_errors.env_pending_state(e)
+    return None
+
+
+def _abort_if_env_pending(profile_name: str, profile: Dict) -> None:
+    pending = _env_pending_refusal(profile)
+    if pending:
+        raise _SwitchAborted(f"Not switching to '{profile_name}': {_pending_text(pending)}")
 
 
 async def _set_phase(phase: Optional[str]) -> None:
@@ -1213,6 +1281,9 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
     if not isinstance(outgoing_profile, dict):
         return (f"'{outgoing}' was running before but is no longer defined, so it was "
                 f"not restarted; nothing is running now")
+    if _env_pending_refusal(outgoing_profile):
+        return (f"'{outgoing}' was not restarted, {_ROLLBACK_PENDING}; "
+                f"nothing is running now")
     await _set_phase("rolling_back")
     logger.info(f"Rolling back to profile: {outgoing}")
     # It may have been opted out of since it started. With an unreadable
@@ -1267,6 +1338,7 @@ async def do_switch(profile_name: str):
             raise _SwitchAborted(f"Cannot load profile '{profile_name}' ({_error_kind(e)})")
         outgoing_profile = profiles.get(outgoing) if outgoing else None
         logger.info(f"Switching to profile: {profile_name}")
+        _abort_if_env_pending(profile_name, profile)
 
         # One reading for the whole switch: the plan, the gates, the rollback
         # and what gets recorded agree.
@@ -1316,6 +1388,9 @@ async def do_switch(profile_name: str):
         # exist to prevent. The old profile stays recorded as active (some of
         # it may still be up, so the gates keep treating it as running) and
         # last_error says which stacks did not stop.
+        # Last look before the running loadout is taken down: a host write can
+        # have failed during the pull, and the new one could not be started.
+        _abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
         failures = await stop_all_services()
         if failures:
@@ -1381,6 +1456,7 @@ _ws_clients = set()
 
 
 def _state_event(running: Optional[set] = None) -> Dict:
+    _supersede_pending_error()
     return {
         "type": "state",
         "active_profile": state["active_profile"],
@@ -1474,6 +1550,7 @@ def get_status():
     # while they answer must not leave the reply half before and half after it.
     running = _running_for_skipped()
     telemetry = get_gpu_telemetry(cached=True)
+    _supersede_pending_error()
     now = dict(state)
     return {
         "active_profile": now["active_profile"],
@@ -1489,6 +1566,9 @@ def get_status():
         "last_error": now["last_error"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
+        # An unfinished docker/.env write ({message, copies, command}), else null:
+        # nothing is applied or started until it is resolved on the host.
+        "env_write_pending": _env_write_pending_state(),
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
         # the UI switches between workstation and appliance views on it.
         "system_mode": api_access.system_mode(),
@@ -1506,6 +1586,10 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
     if state["switching"] or state["rotating"] or _maintenance:
         raise api_errors.busy(_busy_detail())
+
+    pending = _env_pending_refusal(profiles[profile_name])
+    if pending:
+        raise api_errors.env_write_pending(pending)
 
     services = profiles[profile_name].get("services") or []
     disabled = _disabled_services()
@@ -1708,6 +1792,7 @@ class _AssistantOps:
     def status(self) -> Dict:
         running = _running_for_skipped()
         telemetry = get_gpu_telemetry(cached=True)
+        _supersede_pending_error()
         now = dict(state)                              # as in get_status()
         return {
             "active_loadout": now["active_profile"],
@@ -2023,6 +2108,23 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # The nightly backup (#578), from the runs' manifests (api/backup.py).
+    backups = backup_api.health()
+    metric("loadout_backup_data_available",
+           "1 if a finished backup run could be read under BACKUP_ROOT, 0 if there is "
+           "none or they cannot be read.",
+           [({}, 1 if backups["data_available"] else 0)])
+    metric("loadout_backup_last_run_success",
+           "1 if the last finished backup run succeeded, 0 if it failed or died "
+           "(no series without backup data).",
+           [({}, 0 if backups["failed"] else 1)] if backups["data_available"] else [])
+    for name, key, help_ in (
+            ("loadout_backup_last_run_age_seconds", "last_run_age_seconds",
+             "Seconds since the last finished backup run ended."),
+            ("loadout_backup_last_success_age_seconds", "last_success_age_seconds",
+             "Seconds since the last successful backup run ended (no series when none has).")):
+        metric(name, help_, [] if backups[key] is None else [({}, backups[key])])
 
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]

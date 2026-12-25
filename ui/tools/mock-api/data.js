@@ -77,6 +77,7 @@ export function status({ now = Date.now() } = {}) {
     running_services: ['vllm-4gpu', 'vllm-embed'],
     skipped_services: [],
     last_error: null,
+    env_write_pending: null,
     whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
@@ -499,12 +500,23 @@ export const backupConfig = () => ({
   schedule_source: 'systemd ai-workstation-backup.timer (scripts/install-backup-timer.sh), read with systemctl',
   schedule_editable: false, destination: '/data/backups',
   last_backup: { date: '2026-11-29 06:00', size: '12.3 GB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
+  health: backupHealth(),
+});
+
+// api/backup.py health(): what is wrong with the backups, if anything.
+export const backupHealth = (over = {}) => ({
+  data_available: true, last_run_status: 'success', last_run_age_seconds: 7200,
+  last_success_age_seconds: 7200, failed: false, overdue: false, overdue_after_seconds: 93600,
+  ...over,
 });
 
 export const backupConfigNoTimer = () => ({
   timer: 'unknown', schedule: null,
   schedule_source: 'unknown: the host\'s systemd is not visible from this container.',
   schedule_editable: false, destination: '/data/backups', last_backup: null,
+  health: backupHealth({
+    data_available: false, last_run_status: null, last_run_age_seconds: null, last_success_age_seconds: null,
+  }),
 });
 
 // ── settings (api/secrets.py, api/config.py, api/stack.py, api/auth.py) ─────

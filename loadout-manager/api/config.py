@@ -14,8 +14,8 @@ except ImportError:
 
 from . import access as api_access
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import (EnvFileError, EnvValueError, literal, read_env, reference_line,
-                      set_env_values)
+from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal, read_env,
+                      reference_line, set_env_values)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -160,11 +160,15 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
                             detail=f"{key} must be one of: {', '.join(allowed)}")
 
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
+    # before the write: a value that is written already recreates without one
+    secrets_api.refuse_if_env_pending()
     # Refused (409, nothing saved) while a profile switch runs; a switch is
     # refused while this recreates.
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
             _write_value(key, body.value)
+        except EnvPendingError:
+            raise
         except EnvFileError as e:          # names keys and lines only, never a value
             logger.error("config %s: %s", key, e)
             raise HTTPException(status_code=400 if isinstance(e, EnvValueError) else 409,

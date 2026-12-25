@@ -32,7 +32,7 @@ from . import errors
 from . import service_locks
 from .envfile import (EnvFileError, EnvPendingError, check_env_values, compose_environment,
                       escape_line, every_assignment, multiline_values, read_env, read_text,
-                      reference_line, restore, set_env_values)
+                      reference_line, refuse_pending, restore, set_env_values)
 from .filecache import FileCache
 
 logger = logging.getLogger(__name__)
@@ -142,6 +142,51 @@ async def stop_process(proc) -> None:
         raise cancelled
 
 
+# ── Unfinished docker/.env writes ────────────────────────────────────────────
+# While a write of docker/.env by the host scripts is unfinished the file may be
+# cut short, and nothing is applied or started from it, as the scripts themselves
+# do not (env_file_complete). The routes refuse before they change anything;
+# start_process (and main._run_blocking) refuse the command itself, so a new path
+# cannot miss it. Stopping is allowed: it applies nothing, and it is what an
+# operator may need to do meanwhile. A compose `down` still reads the file, so it
+# can fail by itself on one cut inside a quoted value; a Docker SDK stop does not.
+# tests/test_env_pending.py lists the places that launch a process.
+
+# The `docker compose` subcommands that stay: the read-only ones, and the stops.
+# Anything else is refused, a subcommand nobody has thought about yet included.
+_COMPOSE_ALLOWED = frozenset({"config", "down", "events", "images", "kill", "logs", "ls", "port",
+                              "ps", "stop", "top", "version"})
+_COMPOSE_VALUE_FLAGS = frozenset({"--ansi", "--env-file", "--file", "--parallel", "--profile",
+                                  "--progress", "--project-directory", "--project-name",
+                                  "-f", "-p"})
+# plain `docker` verbs that start a container
+_DOCKER_STARTS = frozenset({"create", "restart", "run", "start", "unpause"})
+
+
+def starts_containers(argv) -> bool:
+    """Whether a command applies a stack or starts a container."""
+    args = [str(a) for a in argv]
+    if not args or args[0] != "docker":
+        return False
+    args = args[1:]
+    if args[:1] == ["container"]:
+        args = args[1:]
+    if args[:1] != ["compose"]:
+        return bool(args) and args[0] in _DOCKER_STARTS
+    i = 1
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in _COMPOSE_VALUE_FLAGS else 1
+    return i >= len(args) or args[i] not in _COMPOSE_ALLOWED
+
+
+def refuse_if_env_pending(argv=None) -> None:
+    """EnvPendingError (a 409, api/errors.py) while a write of docker/.env is
+    unfinished: with ``argv`` only for a command that starts_containers, without
+    it for a caller about to do such a thing."""
+    if argv is None or starts_containers(argv):
+        refuse_pending(ENV_FILE)
+
+
 async def start_process(*argv: str, **kwargs):
     """asyncio.create_subprocess_exec in a session of its own, for a command the
     caller stops with stop_process.
@@ -150,7 +195,11 @@ async def start_process(*argv: str, **kwargs):
     to connect), and can have started the compose plugin by then. Cancelled
     there, asyncio kills the child alone and leaves the plugin running, and the
     caller has no process to stop. So the start is finished first, and a
-    cancellation that arrived meanwhile is raised once all of it is stopped."""
+    cancellation that arrived meanwhile is raised once all of it is stopped.
+
+    Raises EnvPendingError, having started nothing, for a command that applies a
+    stack or starts a container while docker/.env may be cut short."""
+    refuse_if_env_pending(argv)
     starting = asyncio.ensure_future(
         asyncio.create_subprocess_exec(*argv, start_new_session=True, **kwargs))
     cancelled = await _wait_out(starting)
@@ -164,7 +213,8 @@ async def start_process(*argv: str, **kwargs):
 async def _run(argv: List[str], stdin: Optional[str] = None,
                env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """Run a command, return (exit code, combined output). Raises only when
-    cancelled, after the command has been stopped (stop_process).
+    cancelled, after the command has been stopped (stop_process), and
+    EnvPendingError for one start_process refuses.
     ``env`` replaces the process environment when given (None inherits, except
     for `docker compose`: see compose_env)."""
     if env is None and argv[:2] == ["docker", "compose"]:
@@ -493,6 +543,13 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
             try:
                 result = await _recreate_if_running(compose_file, service, profile,
                                                     unhealthy, not_recreated)
+            except EnvPendingError as e:
+                logger.warning("%s not recreated: %s", service, e)
+                hint = await _host_hint(compose_file, service, [])
+                result = {"service": service, "status": HELD_BACK,
+                          "detail": f"not recreated, because a write of docker/.env did not "
+                                    f"finish. Its container still has the old value; resolve "
+                                    f"that write first, then {hint}"}
             finally:
                 release()
         if result["status"] in ("error", HELD_BACK):
@@ -681,10 +738,11 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     # reader does not take, which would leave no old password to roll back to.
     try:
         check_env_values(ENV_FILE, [key])
+    except EnvPendingError:
+        raise
     except EnvFileError as e:
         # 409 like a config or setup write refused for the same reason
-        public = str(e) if isinstance(e, EnvPendingError) else ROTATION_ENV_UNSAFE
-        raise RotationError(str(e), public=public, status=409)
+        raise RotationError(str(e), public=ROTATION_ENV_UNSAFE, status=409)
     # read_env() returns `${OTHER}` as written, compose expands it: rolling a role
     # back to that text would give it a password no service has.
     if spec["db_roles"] and (line := reference_line(ENV_FILE, key)):
@@ -871,6 +929,7 @@ async def rotate_secret(key: str) -> Dict:
         raise HTTPException(status_code=400, detail=f"{key} is not a platform-managed secret")
     if spec["rotate"] is not None:
         raise HTTPException(status_code=409, detail=f"{key} cannot be rotated: {spec['rotate']}")
+    refuse_if_env_pending()
     _require_env_file()
     _claim_rotation()
     try:
@@ -897,6 +956,7 @@ async def rotate_secret(key: str) -> Dict:
 @router.post("/secrets/rotate-all")
 async def rotate_all_secrets() -> Dict:
     """Rotate every rotatable platform-managed secret present in docker/.env."""
+    refuse_if_env_pending()
     _require_env_file()
     _claim_rotation()
     try:
@@ -913,6 +973,9 @@ async def rotate_all_secrets() -> Dict:
                     if container not in not_deployed:
                         not_deployed.append(container)
                 rotated.append(key)
+            except EnvPendingError as e:       # a host write failed since the check above
+                logger.error("rotating %s refused: %s", key, e)
+                failed.append({"key": key, "detail": str(e)})
             except RotationError as e:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
