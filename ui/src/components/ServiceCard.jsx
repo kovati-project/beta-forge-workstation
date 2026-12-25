@@ -8,7 +8,7 @@ import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { appendLines, createReplayFilter } from '../utils/logTail';
-import { errorDetail } from '../utils/apiErrors';
+import { downloadServiceLogs } from '../utils/logDownload';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -89,31 +89,12 @@ function ServiceCardExpanded({ service, serviceName }) {
 
   // Pull a deeper tail than the panel shows and hand it to the browser as a
   // file. The inline view is capped at 500 lines; an export is for the cases
-  // where you need the whole thing somewhere else. It takes ?download=1, the raw
-  // (redacted) text: the JSON lines drop what a carriage return overwrote (#480).
+  // where you need the whole thing somewhere else.
   const handleExport = async () => {
     setExporting(true);
     setExportError(null);
     try {
-      const response = await fetch(`/api/services/${serviceName}/logs?n=${exportLines}&download=1`);
-      if (!response.ok) {
-        throw new Error(await errorDetail(response, `HTTP ${response.status}`));
-      }
-      const text = await response.text();
-      if (!text) throw new Error('No log lines returned');
-
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      const blob = new Blob([text], {
-        type: 'text/plain;charset=utf-8',
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${serviceName}-${stamp}.log`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      await downloadServiceLogs(serviceName, exportLines);
     } catch (error) {
       setExportError(`Export failed: ${error.message || error}`);
     } finally {

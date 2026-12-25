@@ -72,7 +72,7 @@ export function HelpMonitor() {
             </li>
             <li className="help-step">
               <span className="help-step-number">4</span>
-              <div className="help-step-body">Click <strong>Download</strong> to save the log as a text file for offline analysis.</div>
+              <div className="help-step-body">Click <strong>Download</strong> to save the last 500 lines of the selected service&apos;s log as a text file for offline analysis. The level and search filters do not apply to the file.</div>
             </li>
           </ol>
         </div>
