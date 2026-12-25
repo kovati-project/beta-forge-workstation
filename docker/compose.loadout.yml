@@ -14,6 +14,12 @@ services:
     # (`:ro` does not limit the API). Accepted exception (#43).
     ports:
       - "8800:8800"
+    # The stable LLM address (#290, api/llm_proxy.py): http://loadout-manager:8801/v1,
+    # model kovati-chat, forwarded to the active loadout's vLLM server. NOT published:
+    # only containers on ai-workstation / ai-loadout (n8n, Dify, OpenHands) reach it,
+    # never the LAN. Do not add it to `ports:` (tests/test_compose_llm_endpoint_290.py).
+    expose:
+      - "8801"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./:/compose:ro
@@ -101,16 +107,18 @@ services:
       # API token created in Authentik (Directory -> Tokens, intent "API").
       - AUTHENTIK_URL=${AUTHENTIK_URL:-http://host.docker.internal:9080}
       - AUTHENTIK_TOKEN=${AUTHENTIK_TOKEN:-}
-      # Authentik superuser group that POST /api/auth/users/{id}/promote adds
-      # users to (api/auth.py). Authentik's built-in admin group by default.
+      # Authentik superuser group that POST /api/admin/users/{id}/promote adds
+      # users to (api/admin.py). Authentik's built-in admin group by default.
       - AUTHENTIK_ADMIN_GROUP=${AUTHENTIK_ADMIN_GROUP:-authentik Admins}
       # api/traces.py. In-network address (container name, internal port), NOT
       # ${LANGFUSE_URL}: in docker/.env that is the browser-facing URL (NEXTAUTH_URL).
+      # Not named LANGFUSE_URL either: every `docker compose` the manager runs
+      # inherits this environment, and it would outrank docker/.env for Langfuse (#408).
       # Keys: Langfuse UI -> project settings -> API keys (see docker/.env.example).
       # The API re-reads the keys from docker/.env on each request, so saving them
       # on the Settings page needs no recreate. Unset keys make GET /api/traces
       # answer {"available": false, "reason": ...}.
-      - LANGFUSE_URL=http://langfuse:3000
+      - LOADOUT_LANGFUSE_URL=http://langfuse:3000
       - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
       - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
       # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000
@@ -130,6 +138,13 @@ services:
       # api/mcp.py reads from the mounted docker/.env on each probe, so a
       # rotation does not require recreating this container.
       - MCP_HOST=mcp-{name}
+      # Stable LLM address on :8801 (#290, api/llm_proxy.py, docker/.env.example).
+      # LLM_PROXY_API_KEY empty = no key (the port is on the Docker networks only);
+      # set, clients must send it as a Bearer token. Body limit in bytes and the
+      # longest wait for the next byte from vLLM, in seconds.
+      - LLM_PROXY_API_KEY=${LLM_PROXY_API_KEY:-}
+      - LLM_PROXY_MAX_BODY_BYTES=${LLM_PROXY_MAX_BODY_BYTES:-16777216}
+      - LLM_PROXY_READ_TIMEOUT=${LLM_PROXY_READ_TIMEOUT:-600}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:

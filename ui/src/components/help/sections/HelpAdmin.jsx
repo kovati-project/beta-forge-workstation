@@ -40,6 +40,9 @@ export function HelpAdmin() {
               <div className="help-step-body">Share the credentials with the user. They can change their password on first login if MFA is configured.</div>
             </li>
           </ol>
+          <h3 style={{marginTop: 12}}>Admin role</h3>
+          <p>The <strong>Role</strong> column shows <strong>admin</strong> for members of an Authentik superuser group. <strong>Promote</strong> adds a user to that group (<span className="help-code">AUTHENTIK_ADMIN_GROUP</span>, default "authentik Admins"); <strong>Demote</strong> removes them from it. Both ask first. The only active admin cannot be demoted, deleted, deactivated or edited out of the superuser group, so there is always someone who can undo a change.</p>
+          <p>This is the only user-management screen; Settings → Auth links here.</p>
           <h3 style={{marginTop: 12}}>Deleting a user</h3>
           <p>Click the delete button (trash icon) next to the user's row. A confirmation dialog prevents accidental deletions. Deleted accounts lose access to all services immediately.</p>
           <div className="help-warn" style={{marginTop: 8}}>

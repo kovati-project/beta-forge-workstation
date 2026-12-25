@@ -118,6 +118,7 @@ const ROUTES = [
   ['POST', '/api/models/vllm/download', () => ({ status: 'started' })],
   ['GET', '/api/models/vllm/download/status', () => ({}), () => ({})],
   ['POST', '/api/models/vllm/download/cancel', () => reply(409, { detail: 'No download is in progress' })],
+  ['DELETE', '/api/models/vllm/incomplete/:name', (r) => ({ status: 'deleted', name: r.params.name })],
   ['POST', '/api/models/local/register', (r) => ({ name: r.body?.name, status: 'registered' })],
   ['POST', '/api/models/load-lora', () => reply(501, { detail: 'Loading a LoRA is not implemented' })],
   ['GET', '/api/storage/summary', () => d.storageSummary(),
@@ -151,12 +152,14 @@ const ROUTES = [
     'Update complete',
   ])],
   ['GET', '/api/auth/status', () => d.authStatus(), () => ({ running: false, port: 9100 })],
-  ['GET', '/api/auth/users', () => d.authUsers(), () => d.authUsersNoToken()],
 
   // admin
   ['GET', '/api/admin/status', () => d.adminStatus(),
     () => reply(503, { detail: { authentik: 'token_not_configured', message: 'AUTHENTIK_TOKEN is not set', url: 'https://auth.ai.local' } })],
   ['GET', '/api/admin/users', () => d.adminUsers(), () => d.noToken({ users: [], count: 0 })],
+  ['DELETE', '/api/admin/users/:id', (r) => ({ status: 'deleted', user_id: Number(r.params.id) })],
+  ['POST', '/api/admin/users/:id/promote', (r) => ({ status: 'promoted', user_id: Number(r.params.id), role: 'admin', group: 'authentik Admins' })],
+  ['POST', '/api/admin/users/:id/demote', (r) => ({ status: 'demoted', user_id: Number(r.params.id), role: 'user' })],
   ['GET', '/api/admin/groups', () => d.adminGroups(), () => d.noToken({ groups: [] })],
   ['GET', '/api/admin/oauth2-apps', () => d.adminApps(), () => d.noToken({ applications: [], count: 0 })],
   ['GET', '/api/admin/security-policies', () => d.adminPolicies()],

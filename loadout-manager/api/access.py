@@ -130,8 +130,6 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/stack/update        pulls every image in the stack
 #   /api/stack/rollback/*    swaps a service's image
 #   /api/backup/restore/*    restores a backup
-#   /api/auth/users/*       promote, demote, delete a user (placeholders today; gated
-#                            before they are wired to Authentik, #161)
 #   /loadouts                create, edit, delete custom loadouts (what the GPU stack runs)
 #   /api/assistant           backend URL and key (PUT config), probing arbitrary URLs
 #                            (test), and chat, whose tools edit loadouts without a
@@ -143,6 +141,7 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/operations/restart-service  force-recreates a service, i.e. stop + start (#216)
 #   /api/training/start|stop|export          GPU work (#302)
 #   /api/models/vllm/activate|download       repoint a vLLM slot, pull large models (#302)
+#   /api/models/vllm/incomplete              delete a partial download (#398)
 #   /schedule                add or delete a scheduled loadout switch (#302)
 #   /api/operations/alert-routing  rewrites Alertmanager's routing and reloads it (#328)
 #   /api/alerts/channels/test      sends a notification through every channel (#328)
@@ -153,7 +152,7 @@ ADMIN_ROUTES = {("DELETE", "/api/storage/file")}
 #   /api/mcp                 POST /api/mcp/test and /api/mcp/{name}/test open an MCP
 #                            session on each probed server; every MCP read is a GET (#353)
 ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback",
-                        "/api/backup/restore", "/api/auth/users", "/loadouts", "/api/assistant",
+                        "/api/backup/restore", "/loadouts", "/api/assistant",
                         "/activate", "/stop", "/api/backup/run",
                         "/api/training/start", "/api/training/stop", "/api/training/export",
                         "/api/models/vllm/activate", "/api/models/vllm/download", "/schedule",
@@ -161,7 +160,7 @@ ADMIN_WRITE_PREFIXES = ("/api/setup", "/api/stack/update", "/api/stack/rollback"
                         "/api/operations/alert-routing", "/api/alerts/channels/test",
                         "/api/backup/config", "/api/network", "/api/models/load-lora",
                         "/api/operations/system-update", "/api/models/local/register",
-                        "/api/mcp")
+                        "/api/mcp", "/api/models/vllm/incomplete")
 _SERVICE_POWER = re.compile(r"^/api/services/[^/]+/(start|stop)$")
 # DELETE /api/backup/{id} removes a backup run (as root, via a helper container);
 # DELETE /api/vectors/collections/{name} drops a Qdrant collection with all its points.

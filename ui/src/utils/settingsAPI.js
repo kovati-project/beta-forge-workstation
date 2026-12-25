@@ -58,61 +58,6 @@ export async function getAuthStatus() {
   }
 }
 
-// {available: false, reason, users: []} when the users cannot be read.
-export async function getAuthUsers() {
-  try {
-    const response = await fetch('/api/auth/users');
-    if (response.ok) return await response.json();
-    return {
-      available: false,
-      reason: await errorDetail(response, `HTTP ${response.status}`),
-      users: [],
-    };
-  } catch (error) {
-    console.error('Failed to fetch auth users:', error);
-    return { available: false, reason: error.message, users: [] };
-  }
-}
-
-export async function promoteUser(userId) {
-  try {
-    const response = await fetch(`/api/auth/users/${userId}/promote`, {
-      method: 'POST',
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to promote user'));
-  } catch (error) {
-    console.error('Failed to promote user:', error);
-    throw error;
-  }
-}
-
-export async function demoteUser(userId) {
-  try {
-    const response = await fetch(`/api/auth/users/${userId}/demote`, {
-      method: 'POST',
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to demote user'));
-  } catch (error) {
-    console.error('Failed to demote user:', error);
-    throw error;
-  }
-}
-
-export async function deleteUser(userId) {
-  try {
-    const response = await fetch(`/api/auth/users/${userId}`, {
-      method: 'DELETE',
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to delete user'));
-  } catch (error) {
-    console.error('Failed to delete user:', error);
-    throw error;
-  }
-}
-
 // {images: [...]}, or {images: [], error} when they could not be read.
 export async function getStackImages() {
   try {

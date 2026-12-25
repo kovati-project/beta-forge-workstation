@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 import subprocess
 import yaml
 import asyncio
+import contextlib
 import copy
 import json
 import re
@@ -39,11 +40,14 @@ from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
 from api import whisper_watchdog
+from api import llm_proxy
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
 # environment; hand it this module rather than let it import one by name.
 secrets_api.bind_host(sys.modules[__name__])
+# The stable LLM address (#290, api/llm_proxy.py) reads the active loadout from here.
+llm_proxy.bind_host(sys.modules[__name__])
 
 app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 
@@ -197,7 +201,7 @@ def _profile_compose_env(profile_name: str, profile: Dict) -> Optional[Dict[str,
     if not overrides:
         return None
     logger.info(f"Profile '{profile_name}' compose environment: {overrides}")
-    return {**os.environ, **overrides}
+    return {**(secrets_api.compose_env() or os.environ), **overrides}
 
 
 def active_profile_compose_env() -> Optional[Dict[str, str]]:
@@ -916,7 +920,9 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
 
 async def _run_blocking(*args, **kwargs):
     """subprocess.run in a worker thread. docker compose calls take up to
-    minutes; on the event loop they would stall /status, /health and /ws."""
+    minutes; on the event loop they would stall /status, /health and /ws.
+    Only for `docker compose`: its env= is filled in by secrets_api.compose_env."""
+    kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
     return await asyncio.to_thread(subprocess.run, *args, **kwargs)
 
 
@@ -1578,8 +1584,8 @@ def get_assistant_config():
 def put_assistant_config(body: Dict):
     """Edit the active config. Plain defs: the URL target check resolves names."""
     cfg = _config_errors(lambda: assistant_api.save_config(body, sorted(_loadout_catalog())))
-    log_event("loadout", f"assistant config '{cfg['name']}' set to "
-                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    # no backend URL here or below: /api/activity needs no credentials (#409)
+    log_event("loadout", f"assistant config '{cfg['name']}' set to {cfg['provider']}")
     return _assistant_state(cfg)
 
 
@@ -1605,8 +1611,7 @@ def create_assistant_config(body: Dict):
 def update_assistant_config(name: str, body: Dict):
     cfg = _config_errors(lambda: assistant_api.save_config(
         body, sorted(_loadout_catalog()), name=name))
-    log_event("loadout", f"assistant config '{name}' set to "
-                         f"{cfg['provider']} {assistant_api.describe_endpoint(cfg)}")
+    log_event("loadout", f"assistant config '{name}' set to {cfg['provider']}")
     return _assistant_state(assistant_api.load_config())
 
 
@@ -1622,8 +1627,7 @@ def activate_assistant_config(name: str):
     """Make a saved config the one the assistant uses. Any pending proposal is
     kept: confirming re-checks self-protection against the config active then."""
     cfg = _config_errors(lambda: assistant_api.activate_config(name))
-    log_event("loadout", f"assistant config '{name}' activated "
-                         f"({cfg['provider']} {assistant_api.describe_endpoint(cfg)})")
+    log_event("loadout", f"assistant config '{name}' activated ({cfg['provider']})")
     return _assistant_state(cfg)
 
 
@@ -2012,6 +2016,9 @@ async def add_schedule(entry: Dict):
                 isinstance(d, bool) or not isinstance(d, int) or d < 0 or d > 6
                 for d in days):
             raise HTTPException(400, "days must be a list of ints 0-6 (Mon=0)")
+        # The scheduler reads an empty list as "no restriction": it fired daily.
+        if not days:
+            raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
 
     new = {
@@ -2068,6 +2075,39 @@ async def _start_scheduler():
     load_schedule()
     _scheduler_task = asyncio.create_task(scheduler_loop())
     logger.info("Scheduler started")
+
+
+_llm_proxy_server = None
+_llm_proxy_task = None
+
+
+@app.on_event("startup")
+async def _start_llm_proxy():
+    """Serve the stable LLM address (#290) on LLM_PROXY_PORT (8801), a listener of
+    its own that compose does not publish: only the Docker networks reach it. It
+    forwards to the active loadout's vLLM server and never starts anything."""
+    global _llm_proxy_server, _llm_proxy_task
+    port = llm_proxy.proxy_port()
+    if not port:
+        logger.info("LLM endpoint disabled (LLM_PROXY_PORT=0)")
+        return
+    try:
+        _llm_proxy_server, sock = llm_proxy.make_server(port)
+    except OSError as e:        # never keep loadout-manager from starting
+        logger.error("LLM endpoint not started: cannot listen on port %s: %s", port, e)
+        return
+    _llm_proxy_task = asyncio.create_task(_llm_proxy_server.serve(sockets=[sock]))
+    logger.info("LLM endpoint on :%s/v1 (model alias %s)", port, llm_proxy.MODEL_ALIAS)
+
+
+@app.on_event("shutdown")
+async def _stop_llm_proxy():
+    if _llm_proxy_server is not None:
+        _llm_proxy_server.should_exit = True
+        if _llm_proxy_task is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(_llm_proxy_task, timeout=10)
+    await llm_proxy.close_client()
 
 
 # ── Static Files (React Build) ───────────────────────────────────────────────

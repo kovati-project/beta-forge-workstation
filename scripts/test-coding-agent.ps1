@@ -178,7 +178,8 @@ try {
     Invoke-RestMethod "$openhands/health" -TimeoutSec 10 | Out-Null
     Pass "OpenHands reachable at $openhands"
     $s = Invoke-RestMethod "$openhands/api/settings" -TimeoutSec 10
-    if ($s.llm_model -eq "openai/$Model" -and $s.llm_base_url -like "*vllm-4gpu:8000*") {
+    # #290: OpenHands uses loadout-manager's stable address, not a vLLM container.
+    if ($s.llm_model -eq "openai/kovati-chat" -and $s.llm_base_url -like "*loadout-manager:8801*") {
         Pass "OpenHands uses $($s.llm_model) via $($s.llm_base_url)"
     } else {
         Fail "OpenHands LLM settings: model=$($s.llm_model) base_url=$($s.llm_base_url) (run scripts/deploy-phase11.sh on the host)"

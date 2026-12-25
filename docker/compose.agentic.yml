@@ -48,10 +48,15 @@ services:
       # advisories). Set false only if a workflow really uses a bare repository.
       - N8N_GIT_NODE_DISABLE_BARE_REPOS=true
       # n8n's own AI features (assistant / AI builder). This does not point n8n at
-      # vLLM: workflows reach vLLM through an "OpenAI" credential whose Base URL is
-      # http://vllm-4gpu:8000/v1 (container name on the ai-workstation network) and
-      # whose API key is any non-empty string, used by the OpenAI Chat Model node.
+      # vLLM: workflows reach the LLM through an "OpenAI" credential whose Base URL is
+      # the stable address below (#290) and whose API key is LLM_PROXY_API_KEY, or any
+      # non-empty string while that is unset. Model `kovati-chat` is always the active
+      # loadout's chat model, so a loadout switch needs no change in n8n.
       - N8N_AI_ENABLED=true
+      # The stable LLM address (loadout-manager :8801, api/llm_proxy.py) for workflows
+      # and for whoever sets up the credential ({{ $env.KOVATI_LLM_BASE_URL }}).
+      - KOVATI_LLM_BASE_URL=http://loadout-manager:8801/v1
+      - KOVATI_LLM_MODEL=kovati-chat
 
   # ── Dify: LLM app development platform ────────────────────────────────────
   # One-shot: the dify-api image and the plugin daemon run as a non-root user (uid

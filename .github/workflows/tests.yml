@@ -106,6 +106,8 @@ jobs:
       - run: bash scripts/tests/check-compose-images.sh --tags-only
       # Stub ufw / sudo / id / ss on PATH; never touches a real firewall.
       - run: bash scripts/tests/test-setup-ufw.sh
+      # predeploy-check.sh lists missing .env keys whatever order the host locale sorts in.
+      - run: bash scripts/tests/test-predeploy-env-keys.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

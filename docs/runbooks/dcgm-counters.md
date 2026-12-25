@@ -38,7 +38,12 @@ diff /tmp/default.csv configs/dcgm/counters.csv   # only the three lines above m
      -e DCGM_EXPORTER_COLLECTORS=/etc/dcgm-exporter/counters.csv \
      -v "$PWD/configs/dcgm/counters.csv:/etc/dcgm-exporter/counters.csv:ro" \
      nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04
-   sleep 15; docker ps --filter name=dcgm-exporter-test   # must still be running
+   # The first metrics take about 45 s (30 s collect interval): wait up to 90 s for 4 GPUs.
+   for _ in $(seq 18); do
+     [ "$(curl -s localhost:9401/metrics | grep -c '^DCGM_FI_DEV_GPU_TEMP')" = 4 ] && break
+     sleep 5
+   done
+   docker ps --filter name=dcgm-exporter-test   # must still be running
    docker logs dcgm-exporter-test 2>&1 | tail -20         # no "error"/"fatal"
    ```
 
@@ -69,6 +74,15 @@ curl -s localhost:9400/metrics | grep -c '^DCGM_FI_DEV_THERMAL_VIOLATION'
 Prometheus must be recreated/reloaded so it loads the enabled `GPUThermalThrottling`
 rule; check `http://localhost:9091/rules`. Confirm the other GPU metrics
 (`DCGM_FI_DEV_GPU_TEMP`, ...) are still flowing and the dcgm-exporter target is up.
+
+## Profiling fields (`DCGM_FI_PROF_*`)
+
+The CSV exports none, so the dashboard has no "Tensor Core Utilization" panel (#402:
+the panel queried `DCGM_FI_PROF_PIPE_TENSOR_ACTIVE`, which was never exported).
+Whether the A5500's profiling module provides it has not been checked. To try, add
+`DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, gauge, Ratio of cycles the tensor pipes are active.`
+to the CSV, validate it on the throwaway exporter as above, confirm that `/metrics`
+has one series per GPU, and only then restore the panel from git history.
 
 ## Roll back
 

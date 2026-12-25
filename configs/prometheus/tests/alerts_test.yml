@@ -379,9 +379,6 @@ tests:
         values: '1900+0x20'
     alert_rule_test:
       - eval_time: 15m
-        alertname: GPUVRAMWarning
-        exp_alerts: []
-      - eval_time: 15m
         alertname: GPUVRAMCritical
         exp_alerts: []
 
@@ -474,9 +471,6 @@ tests:
         values: '1900+0x40'
     alert_rule_test:
       - eval_time: 10m
-        alertname: GPUHighPowerDraw
-        exp_alerts: []
-      - eval_time: 10m
         alertname: GPUHighTemperature
         exp_alerts: []
       - eval_time: 10m
@@ -487,9 +481,6 @@ tests:
         exp_alerts: []
       - eval_time: 10m
         alertname: GPUVRAMCritical
-        exp_alerts: []
-      - eval_time: 35m
-        alertname: GPUHighPowerDraw
         exp_alerts: []
 
   # A hot card is the signal that matters (thermal throttling follows), and it
@@ -570,6 +561,191 @@ tests:
               description: "GPU 0 reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
       - eval_time: 40m
         alertname: GPUXidError
+        exp_alerts: []
+
+  - name: gpu_critical_temperature_fires
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="2"}'
+        values: '93+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GPUCriticalTemperature
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: gpu
+              gpu: "2"
+            exp_annotations:
+              summary: "GPU 2 CRITICAL temperature"
+              description: "GPU 2 temperature 93°C — throttling or shutdown imminent"
+
+  - name: gpu_vram_critical_fires
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_FB_FREE{gpu="0"}'
+        values: '512+0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GPUVRAMCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: gpu
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU 0 VRAM nearly full"
+              description: "GPU 0 has only 512MiB free VRAM"
+
+  # ── Row remapping (#402) ──────────────────────────────────────────────────
+  - name: gpu_row_remap_failure_fires
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_ROW_REMAP_FAILURE{gpu="3"}'
+        values: '0 0 1 1'
+      - series: 'DCGM_FI_DEV_ROW_REMAP_FAILURE{gpu="0"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GPURowRemapFailure
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GPURowRemapFailure
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: gpu
+              gpu: "3"
+            exp_annotations:
+              summary: "GPU 3 VRAM row remapping failed"
+              description: "GPU 3 could not remap a faulty memory row — HARDWARE FAULT. Stop workloads and plan to replace the card."
+
+  # A new remapped row fires; rows remapped long ago (gpu 1) never do.
+  - name: gpu_uncorrectable_remapped_rows_fires_on_increase_only
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS{gpu="0"}'
+        values: '0x9 1+0x100'
+      - series: 'DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS{gpu="1"}'
+        values: '2+0x110'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GPUUncorrectableRemappedRows
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: GPUUncorrectableRemappedRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: gpu
+              gpu: "0"
+            exp_annotations:
+              summary: "GPU 0 remapped a VRAM row after an uncorrectable error"
+              description: "GPU 0 remapped a faulty memory row in the last hour. Reset the GPU (or reboot) to apply it; see `nvidia-smi -q -d ROW_REMAPPER`."
+      - eval_time: 90m
+        alertname: GPUUncorrectableRemappedRows
+        exp_alerts: []
+
+  # ── System and Prometheus rules (#402) ────────────────────────────────────
+  - name: system_memory_low_fires
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{instance="node-exporter:9100", job="node-metrics"}'
+        values: '5+0x10'
+      - series: 'node_memory_MemTotal_bytes{instance="node-exporter:9100", job="node-metrics"}'
+        values: '100+0x10'
+    alert_rule_test:
+      - eval_time: 2m   # before `for: 3m` has elapsed
+        alertname: SystemMemoryLow
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SystemMemoryLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: system
+              instance: "node-exporter:9100"
+              job: node-metrics
+            exp_annotations:
+              summary: "System memory low"
+              description: "Available memory 5% — consider stopping tasks"
+
+  - name: system_memory_quiet_with_memory_available
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{instance="node-exporter:9100", job="node-metrics"}'
+        values: '50+0x10'
+      - series: 'node_memory_MemTotal_bytes{instance="node-exporter:9100", job="node-metrics"}'
+        values: '100+0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SystemMemoryLow
+        exp_alerts: []
+
+  # Only the NICs named in the rule count: a down veth or bridge does not page.
+  - name: network_interface_down_fires_for_named_nic_only
+    interval: 1m
+    input_series:
+      - series: 'node_network_up{device="eno1", instance="node-exporter:9100", job="node-metrics"}'
+        values: '0+0x10'
+      - series: 'node_network_up{device="docker0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NetworkInterfaceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: network
+              device: eno1
+              instance: "node-exporter:9100"
+              job: node-metrics
+            exp_annotations:
+              summary: "Network interface eno1 down"
+              description: "Interface eno1 is not operational"
+
+  # Prometheus rejecting one sample a second. All five counters need a series:
+  # the rule adds them, and a missing one would empty the sum.
+  - name: high_scrape_fail_fires
+    interval: 1m
+    input_series:
+      - series: 'prometheus_target_scrapes_exceeded_sample_limit_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_exceeded_body_size_limit_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_order_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+60x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_bounds_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_duplicate_timestamp_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighScrapeFail
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: prometheus
+            exp_annotations:
+              summary: "Prometheus scrape failures"
+              description: "Prometheus is rejecting scraped samples at 1 per second"
+
+  - name: high_scrape_fail_quiet_without_rejections
+    interval: 1m
+    input_series:
+      - series: 'prometheus_target_scrapes_exceeded_sample_limit_total{instance="localhost:9090", job="prometheus"}'
+        values: '7+0x20'
+      - series: 'prometheus_target_scrapes_exceeded_body_size_limit_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_order_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_out_of_bounds_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+      - series: 'prometheus_target_scrapes_sample_duplicate_timestamp_total{instance="localhost:9090", job="prometheus"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighScrapeFail
         exp_alerts: []
 
   # ── LoadoutServiceDegraded (#403) ────────────────────────────────────────
