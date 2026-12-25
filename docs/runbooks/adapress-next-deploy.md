@@ -192,6 +192,13 @@ Kasem decides about them (#45), but nothing about them can fail the run. The Cad
 stays: `https://ai.local/label-studio/` still asks for the Authentik login, then answers
 `502`, because there is no container behind it. No alert watches that route.
 
+Opting out stops nothing. If `docker ps -a --filter name=label-studio` shows a `label-studio`
+container that is running, `update.sh` still updates it: stop it with
+`docker stop label-studio` (its data stays in the volume). To turn Label Studio back on
+later, remove `label-studio` from the line (delete the line if it was the only name), then
+follow the corrected steps in #24 (`LABEL_STUDIO_PASSWORD`, the old volumes, then
+`docker compose -f docker/compose.training.yml up -d --no-deps label-studio`).
+
 The new `backup.sh` handles Label Studio's stale volumes and covers the volumes the old
 one missed. It stops nothing.
 

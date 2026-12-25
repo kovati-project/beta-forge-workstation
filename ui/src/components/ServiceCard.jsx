@@ -227,7 +227,9 @@ function ServiceCardInner({
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
   // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
-  const startRefused = isOptedOut(service);
+  const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  // Off on purpose (container not in use): shown gray, without an Open button.
+  const optedOut = isOptedOut(service);
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
   const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
   const managedId = isManaged ? `svc-${serviceName}-managed` : undefined;
@@ -275,7 +277,7 @@ function ServiceCardInner({
       ref={cardRef}
     >
       <div className="service-card-row">
-        <DotStatus status={startRefused ? 'gray' : service.status} />
+        <DotStatus status={optedOut ? 'gray' : service.status} />
 
         <span className="service-name">{serviceName}</span>
 
@@ -294,18 +296,18 @@ function ServiceCardInner({
         )}
 
         {/* Off on purpose, not down (the OPTED OUT badge says why): gray, whatever the container's state. */}
-        <Tag variant={startRefused ? 'gray' : statusColor(service.status)}>
+        <Tag variant={optedOut ? 'gray' : statusColor(service.status)}>
           {statusLabel(service.status)}
         </Tag>
 
-        {!startRefused && statusDetail(service) && (
+        {!optedOut && statusDetail(service) && (
           <span className="service-status-detail" title={statusDetail(service)}>
             {statusDetail(service)}
           </span>
         )}
 
         {/* Nothing serves an opted-out app: its Caddy route answers 502 after the login. */}
-        {getServiceUrl(serviceName) && !startRefused && (
+        {getServiceUrl(serviceName) && !optedOut && (
           <Btn variant="gray" size="sm" onClick={handleOpen}>
             Open ↗
           </Btn>

@@ -93,6 +93,14 @@ describe('Opted-out services', () => {
       expect(t.title).toBe(LS);
     });
 
+    it.each(['restarting', 'paused'])('is shown as it is on the Dashboard and counted when %s', async (status) => {
+      const { container } = await open('/dashboard', services(status));
+      const t = tile(container, 'label-studio');
+      expect(t.getAttribute('aria-label')).toBe(`label-studio: ${status}. Show in Tools`);
+      expect(t.querySelector('.service-tile-detail')).toBeNull();
+      expect(t.className).not.toContain('opted-out');
+    });
+
     it('is shown as it is on the Dashboard while it still runs', async () => {
       const { container } = await open('/dashboard', services('running'));
       const t = tile(container, 'label-studio');

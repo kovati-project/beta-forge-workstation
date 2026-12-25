@@ -9,9 +9,11 @@
 #   MISMATCH    it belongs to another compose project than the file declares;
 #               `up` would fail on container_name or start a duplicate
 #   NOT-IN-REPO no compose file defines the service any more
-#   disabled    an optional service the host opted out of (DISABLED_SERVICES):
-#               the deploy scripts neither start nor recreate it, whatever its
-#               config, so there is nothing to compare
+#   disabled    an optional service the host opted out of (DISABLED_SERVICES)
+#               whose container is not in use (not running, restarting or
+#               paused): update.sh leaves it alone, so there is nothing to
+#               compare. One still in use is checked like any other, as
+#               update.sh still updates it (opting out stops nothing)
 #
 # The hash depends on the project directory: the same file run from
 # /home/kasemo/share/... and from /srv/src/... resolves relative bind mounts to
@@ -49,7 +51,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --env-file) ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,39p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,41p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -107,9 +109,16 @@ while IFS='|' read -r name project service wd hash cstate; do
         printf '%-12s %-22s %-16s %s\n' NOT-IN-REPO "$name" "$project" "($cstate) no compose file defines '$service'"
         continue
     fi
+    # update.sh skips an opted-out service only when it is not in use: `docker ps`
+    # without -a, which lists running, restarting and paused containers.
+    opted_out=0
     if [[ " $OPTIONAL_SERVICES " == *" $service "* ]] && service_disabled "$service"; then
-        printf '%-12s %-22s %-16s %s\n' disabled "$name" "$project" "($cstate) in DISABLED_SERVICES: not started or recreated by the deploy"
-        continue
+        case "$cstate" in
+            running|restarting|paused) opted_out=1 ;;
+            *)
+                printf '%-12s %-22s %-16s %s\n' disabled "$name" "$project" "($cstate) in DISABLED_SERVICES: update.sh does not start or recreate it while it is not running"
+                continue ;;
+        esac
     fi
     declared="${PROJECT_OF[$file]:-}"
     if [[ -n "$declared" && "$declared" != "$project" ]]; then
@@ -129,6 +138,7 @@ while IFS='|' read -r name project service wd hash cstate; do
     else
         note="$file (--project-directory $wd)"
         if [[ "$name" == vllm-* ]]; then note="$note  <-- vLLM would restart"; bad=1; fi
+        (( opted_out )) && note="$note  (in DISABLED_SERVICES but $cstate: update.sh still updates it)"
         printf '%-12s %-22s %-16s %s\n' RECREATE "$name" "$project" "$note"
     fi
 done < <(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)

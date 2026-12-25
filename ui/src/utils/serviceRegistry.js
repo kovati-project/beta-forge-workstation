@@ -91,11 +91,13 @@ export const SERVICE_URLS = {
 };
 
 // Opted out on this host (DISABLED_SERVICES in docker/.env: GET /api/services sets
-// disabled_reason) and not running: off on purpose, not down. The Dashboard, the top
-// bar and the Tools page show it as opted out, never as an error (#24: Label Studio).
-// One that still runs is shown as it is, so that it can be stopped.
+// disabled_reason) and its container is not in use: off on purpose, not down. The
+// Dashboard, the top bar and the Tools page show it as opted out, never as an error
+// (#24: Label Studio). One still in use (running, restarting, paused, starting, ...)
+// is shown as it is: update.sh still updates it, and it can be stopped.
+const OFF_STATUSES = new Set(['stopped', 'exited', 'created', 'dead', 'error', 'not_deployed']);
 export function isOptedOut(service) {
-  return Boolean(service?.disabled_reason) && service.status !== 'running';
+  return Boolean(service?.disabled_reason) && (!service.status || OFF_STATUSES.has(service.status));
 }
 
 export function getServiceUrl(serviceName) {

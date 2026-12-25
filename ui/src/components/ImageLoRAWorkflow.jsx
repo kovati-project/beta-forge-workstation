@@ -69,7 +69,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
           <div className="workflow-step">
             <div className="step-header">ANNOTATION (OPTIONAL)</div>
             <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
-              Open Label Studio for image captioning
+              Caption images in Label Studio, if this host runs it (Tools page; a host can opt out of it with DISABLED_SERVICES)
             </p>
             <div style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
               <Btn variant="gray" size="sm" onClick={handleStepBack}>
