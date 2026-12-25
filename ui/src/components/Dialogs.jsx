@@ -14,7 +14,7 @@ import './Modal.css';
 //   notify(`Delete failed: ${err.message}`, { kind: 'error' });
 //
 // Error notices go to an assertive live region and stay until dismissed; others go
-// to a polite one and fade after INFO_MS.
+// to a polite one. Warnings (amber) stay too; info notices fade after INFO_MS.
 
 let nextId = 1;
 
@@ -37,7 +37,7 @@ export function DialogProvider({ children }) {
   const notify = useCallback((message, { kind = 'info' } = {}) => {
     const id = nextId++;
     setNotices((cur) => [...cur, { id, message: String(message), kind }]);
-    if (kind !== 'error') timers.current.set(id, setTimeout(() => dismiss(id), INFO_MS));
+    if (kind === 'info') timers.current.set(id, setTimeout(() => dismiss(id), INFO_MS));
     return id;
   }, [dismiss]);
 

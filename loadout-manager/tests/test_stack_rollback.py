@@ -142,7 +142,7 @@ def test_gpu_and_loadout_services_are_refused_with_409(stack, name):
     _record(stack, service=name)
     r = _rollback(stack, name)
     assert r.status_code == 409
-    assert "loadout" in r.json()["detail"]["message"]
+    assert "then stop the loadout and activate it again" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
 
 
@@ -445,7 +445,7 @@ def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
     import asyncio
     gate = {}
 
-    async def fake_apply(name, compose_file, report=None):
+    async def fake_apply(name, compose_file, report=None, changing=None):
         if name == "caddy":
             await gate["ev"].wait()
         return ([f"✓ {name} is up to date"], None)

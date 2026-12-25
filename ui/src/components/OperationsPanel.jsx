@@ -7,9 +7,9 @@ import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
-import { lateNote, namingService, usePageActions } from '../hooks/usePageActions';
+import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
-import { isBusyRefusal } from '../utils/apiErrors';
+import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
@@ -112,7 +112,9 @@ export function OperationsPanel() {
       const msg = successMessage(result);
       setNotice(typeof msg === 'string' ? { tone: 'ok', text: msg, items: [] } : msg);
     } catch (err) {
-      setError(err.message);
+      const busy = busyText(err);
+      if (busy) setNotice({ tone: 'warn', text: busy, items: [] });
+      else setError(err.message);
     } finally {
       setActionInProgress(null);
     }
@@ -147,7 +149,7 @@ export function OperationsPanel() {
       text = [`${r.service} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ');
     } else if (isBusyRefusal(failure)) {
       tone = 'warn';
-      text = `Already in progress: ${namingService(name, failure.message)}`;
+      text = busyText(failure, name);
     } else {
       tone = 'fail';
       text = namingService(name, failure.message);
@@ -276,7 +278,7 @@ export function OperationsPanel() {
                 onClick={() => handleRestartService(svc.container)}
                 disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
                   || restarting}
-                title={svc.gpu ? 'GPU services belong to the active loadout; activate a loadout instead'
+                title={svc.gpu ? 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again'
                   : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
               >
                 {restarting ? 'Restarting...' : 'Restart'}

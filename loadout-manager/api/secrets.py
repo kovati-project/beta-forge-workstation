@@ -14,10 +14,12 @@ import logging
 import os
 import re
 import secrets
+import signal
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, HTTPException
 
 try:
@@ -43,6 +45,7 @@ if not COMPOSE_DIR.exists():
 HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
+STOP_GRACE = 10  # seconds a command being stopped gets after SIGTERM, and after SIGKILL
 
 
 # What a failed rotation returns (#356). The RotationError text names
@@ -78,9 +81,62 @@ class RotationError(Exception):
         self.status = status
 
 
+def _signal_group(proc, sig: int) -> None:
+    """Signal a child started with start_new_session=True and all it started:
+    `docker compose` is a plugin process under `docker`, and stopping the CLI
+    alone can leave it running."""
+    pid = getattr(proc, "pid", None)
+    with contextlib.suppress(ProcessLookupError):
+        if pid is None or not hasattr(os, "killpg"):    # Windows has no process groups
+            proc.kill()
+        else:
+            os.killpg(pid, sig)
+
+
+async def _exited(proc) -> None:
+    output = getattr(proc, "stdout", None)
+    if isinstance(output, asyncio.StreamReader):
+        # to the end: every process that holds the pipe is gone then, and a full
+        # pipe cannot keep one from exiting
+        await output.read()
+    await proc.wait()
+
+
+async def _terminate(proc) -> None:
+    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+        _signal_group(proc, sig)
+        try:
+            await asyncio.wait_for(_exited(proc), STOP_GRACE)
+            return
+        except asyncio.TimeoutError:
+            pass
+    logger.warning("A command did not exit after SIGKILL")
+
+
+async def stop_process(proc) -> None:
+    """Stop a child process started with start_new_session=True: SIGTERM, then
+    SIGKILL, and return once it has exited. For a caller that goes on to give up
+    a claim or lock on what the command changes, so a cancellation that arrives
+    meanwhile is raised only after the child is gone."""
+    stopping = asyncio.ensure_future(_terminate(proc))
+    cancelled = None
+    # shielded from anyio's cancel scopes (a streamed response), which would
+    # otherwise cancel every pass of the loop
+    with anyio.CancelScope(shield=True):
+        while not stopping.done():
+            try:
+                await asyncio.wait([stopping])
+            except asyncio.CancelledError as e:
+                cancelled = e
+    stopping.result()
+    if cancelled is not None:
+        raise cancelled
+
+
 async def _run(argv: List[str], stdin: Optional[str] = None,
                env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
-    """Run a command, return (exit code, combined output). Never raises.
+    """Run a command, return (exit code, combined output). Raises only when
+    cancelled, after the command has been stopped (stop_process).
     ``env`` replaces the process environment when given (None inherits, except
     for `docker compose`: see compose_env)."""
     if env is None and argv[:2] == ["docker", "compose"]:
@@ -92,6 +148,7 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env=env,
+            start_new_session=True,
         )
     except OSError as e:
         return 127, str(e)
@@ -99,16 +156,17 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
         out, _ = await asyncio.wait_for(
             proc.communicate(stdin.encode() if stdin is not None else None), COMMAND_TIMEOUT)
     except asyncio.TimeoutError:
-        proc.kill()
-        # Reap it: without the wait the killed CLI stays a zombie and its
-        # transport is left for the event loop to clean up (#289).
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except (asyncio.TimeoutError, ProcessLookupError):
-            pass
+        # Also reaps it: else the killed CLI stays a zombie and its transport is
+        # left for the event loop to clean up (#289).
+        await stop_process(proc)
         # Killing the CLI does not stop what it asked the Docker daemon to do.
         return 124, (f"timed out after {COMMAND_TIMEOUT}s; the docker operation "
                      f"may still complete")
+    except asyncio.CancelledError:
+        # The caller releases its claims and locks as this goes up: not while the
+        # command is still running and changing what they protect.
+        await stop_process(proc)
+        raise
     return proc.returncode, (out or b"").decode(errors="replace").strip()
 
 

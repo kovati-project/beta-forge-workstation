@@ -177,11 +177,12 @@ def _is_gpu_service(name: str) -> bool:
 async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
     """Run argv, yield its output lines as they arrive, put the exit code in
     result["rc"]. If the consumer goes away mid-run (client disconnect), the
-    process is killed."""
+    process is stopped. Close it (aclosing) so that happens before the stack
+    lock is released: a pull still running moves image tags."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env=secrets_api.compose_env())
+            env=secrets_api.compose_env(), start_new_session=True)
     except OSError as e:
         logger.error("cannot run %s: %s", " ".join(argv), e)
         result["rc"] = 127
@@ -196,7 +197,7 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
         result["rc"] = await proc.wait()
     finally:
         if proc.returncode is None:
-            proc.kill()
+            await secrets_api.stop_process(proc)
 
 
 async def _running_image(container: str) -> Optional[Tuple[str, str]]:
@@ -265,26 +266,54 @@ def _apply_rank(name: str) -> int:
 
 
 async def _apply_service(name: str, compose_file: str,
-                         report: Optional[Callable[[str], None]] = None):
+                         report: Optional[Callable[[str], None]] = None,
+                         changing: Optional[asyncio.Event] = None):
     """Recreate one service if its image changed (only if it is running, and only
     once the databases and Redis it depends on allow it: db_gate.held_back, which
-    gives ``report`` its progress lines while it waits). One that another action is
-    running on is left alone and reported: the claim is held from the "is it
-    running" check to the end, so a stop cannot slip in and be undone by `up`.
-    Returns (stream lines, error text or None)."""
-    container = SERVICE_MAP.get(name, name)
-    running = service_locks.current(container)
-    if running:
-        return ([f"ERROR: {name}: not applied, {running} is in progress on it. "
-                 f"Run the update again when it has finished."],
-                f"{name}: held back, busy")
-    with service_locks.held("a stack update", container):
-        return await _apply_claimed(name, compose_file, report)
+    gives ``report`` its progress lines while it waits), then its LOCKSTEP
+    companions the same way, unless it failed. All of them are claimed together first: if
+    another action is running on any, none is applied, so they are not split
+    across two images. The claims are held from the "is it running" check to the
+    end, so a stop cannot slip in and be undone by `up`. ``changing`` is set just
+    before the first `up`; from then on this must not be cancelled.
+    Returns (stream lines, error text or None); with ``report``, the service's
+    own lines go to it ahead of the companion's."""
+    companions = LOCKSTEP.get(name, [])
+    containers = [SERVICE_MAP.get(n, n) for n in (name, *companions)]
+    busy = next((c for c in containers if service_locks.current(c)), None)
+    if busy:
+        where, why = "it", "busy"
+        if busy != containers[0]:
+            where, why = f"{busy}, which must run the same image", f"{busy} busy"
+        lines = [f"ERROR: {name}: not applied, {service_locks.current(busy)} is in progress on "
+                 f"{where}. Run the update again when it has finished."]
+        lines += [_skipped_companion(c, name) for c in companions]
+        return lines, f"{name}: held back, {why}"
+    with service_locks.held("a stack update", *containers):
+        lines, err = await _apply_claimed(name, compose_file, report, changing)
+        for companion in companions:
+            if err:
+                # the server did not come up on the new image: moving the
+                # companion alone would split them across two versions
+                lines.append(_skipped_companion(companion, name))
+                continue
+            if report:
+                for line in lines:
+                    report(line)
+                lines = []
+            more, err = await _apply_claimed(companion, compose_file, report, changing)
+            lines += more
+    return lines, err
+
+
+def _skipped_companion(companion: str, name: str) -> str:
+    return f"Skipped {companion}: {name} was not applied, and both must run the same image"
 
 
 async def _apply_claimed(name: str, compose_file: str,
-                         report: Optional[Callable[[str], None]] = None):
-    """_apply_service, with the service claimed."""
+                         report: Optional[Callable[[str], None]] = None,
+                         changing: Optional[asyncio.Event] = None):
+    """One service of _apply_service, with it claimed."""
     svc = _compose_service(name)
     rc, out = await secrets_api._run(
         secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
@@ -302,6 +331,8 @@ async def _apply_claimed(name: str, compose_file: str,
         return ([f"ERROR: {name}: not applied, {held.why}. {todo}"],
                 f"{name}: held back, {held.summary}")
     before = await _running_image(out.splitlines()[0])
+    if changing is not None:
+        changing.set()      # no await between this and the `up`
     rc, out = await secrets_api._run(
         secrets_api._compose(compose_file) + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc],
         env=secrets_api.active_profile_env())
@@ -315,12 +346,19 @@ async def _apply_claimed(name: str, compose_file: str,
     return lines, None
 
 
-async def _apply_reporting(name: str, compose_file: str, result: Dict) -> AsyncIterator[str]:
+async def _apply_reporting(name: str, compose_file: str, result: Dict,
+                           changing: Optional[asyncio.Event] = None) -> AsyncIterator[str]:
     """_apply_service, yielding its progress lines while it runs; what it returns
-    goes to result["msgs"] and result["err"]. Close it (aclosing) so that a client
-    that goes away ends the apply before the stack lock is released."""
+    goes to result["msgs"] and result["err"]. The apply is a task of its own. A
+    client that goes away ends it only while nothing has been changed (``changing``
+    not set, e.g. during a database wait). After that it runs to its end with its
+    claims, and _release_stack_lock keeps the stack lock until then. Close this
+    (aclosing) so that happens before the lock is released."""
+    changing = changing or asyncio.Event()
     lines: asyncio.Queue = asyncio.Queue()
-    task = asyncio.ensure_future(_apply_service(name, compose_file, lines.put_nowait))
+    task = asyncio.ensure_future(_apply_service(name, compose_file, lines.put_nowait, changing))
+    _DETACHED.add(task)
+    task.add_done_callback(_DETACHED.discard)
     task.add_done_callback(lambda _: lines.put_nowait(None))
     try:
         while (line := await lines.get()) is not None:
@@ -328,9 +366,30 @@ async def _apply_reporting(name: str, compose_file: str, result: Dict) -> AsyncI
         result["msgs"], result["err"] = task.result()
     finally:
         if not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            if changing.is_set():
+                logger.warning("client went away while %s was being applied; "
+                               "the apply continues detached", name)
+                task.add_done_callback(lambda t: _log_detached(name, t))
+            else:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+
+def _log_detached(name: str, task: "asyncio.Task") -> None:
+    """How an apply ended that no client is left to tell."""
+    if task.cancelled():
+        return
+    if task.exception() is not None:
+        # the type only: the text can quote compose or docker/.env
+        logger.error("applying %s failed after the client went away: %s",
+                     name, type(task.exception()).__name__)
+        return
+    msgs, err = task.result()
+    if err:
+        logger.error("stack update, client gone: %s: %s", err, secrets_api.log_tail("\n".join(msgs)))
+    else:
+        logger.info("stack update, client gone: %s was applied", name)
 
 
 async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
@@ -469,6 +528,11 @@ async def update_all_services():
        skipped with a message: the loadout brings them up, so stop the current
        loadout and activate it again to move them onto the new images.
 
+    A client that goes away ends the update. A service that is already being
+    applied (from its `up` on, with its lock-step companion) is finished first,
+    and stays busy, as does the update itself, until then; no further service is
+    applied.
+
     The response is a stream, so it is HTTP 200 once it starts; the last line
     says whether anything failed ("Update finished with N error(s)").
     """
@@ -492,8 +556,9 @@ async def update_all_services():
                 result: Dict = {}
                 # --ignore-buildable: locally built images (minio) have nothing to pull
                 argv = secrets_api._compose(compose_file) + ["pull", "--ignore-buildable"]
-                async for line in _stream_cmd(argv, result):
-                    yield _sse(line)
+                async with contextlib.aclosing(_stream_cmd(argv, result)) as output:
+                    async for line in output:
+                        yield _sse(line)
                 if result.get("rc") != 0:
                     errors.append(f"{compose_file}: pull failed (exit {result.get('rc')})")
                     yield _sse(f"ERROR: pull failed for {compose_file} (exit {result.get('rc')}); not applying it")
@@ -512,47 +577,23 @@ async def update_all_services():
                     if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
             todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
             for name, compose_file in todo:
+                changing = asyncio.Event()
                 if name in SELF_CUTTING:
                     # Recreating Caddy drops the very connection this stream
-                    # travels over (the UI reaches the API through Caddy). Run it
-                    # detached and shielded so a dropped client cannot cancel the
-                    # apply half way, and say so before it happens.
+                    # travels over (the UI reaches the API through Caddy), so
+                    # never cancel its apply, and say so before it happens.
                     yield _sse(f"Applying {name} last: this connection may drop while it restarts; "
                                f"the update continues on the server.")
-                    task = asyncio.ensure_future(_apply_service(name, compose_file))
-                    _DETACHED.add(task)
-                    task.add_done_callback(_DETACHED.discard)
-                    try:
-                        msgs, err = await asyncio.shield(task)
-                    except asyncio.CancelledError:
-                        logger.warning("client went away while %s was being applied; "
-                                       "the apply continues detached", name)
-                        raise
-                else:
-                    result: Dict = {}
-                    async with contextlib.aclosing(_apply_reporting(name, compose_file, result)) as progress:
-                        async for line in progress:
-                            yield _sse(line)
-                    msgs, err = result["msgs"], result["err"]
-                for m in msgs:
+                    changing.set()
+                result: Dict = {}
+                async with contextlib.aclosing(
+                        _apply_reporting(name, compose_file, result, changing)) as progress:
+                    async for line in progress:
+                        yield _sse(line)
+                for m in result["msgs"]:
                     yield _sse(m)
-                if err:
-                    errors.append(err)
-                for companion in LOCKSTEP.get(name, []):
-                    if err:
-                        # the server did not come up on the new image: moving the
-                        # companion alone would split them across two versions
-                        yield _sse(f"Skipped {companion}: {name} was not applied, and both must run the same image")
-                        continue
-                    result = {}
-                    async with contextlib.aclosing(_apply_reporting(companion, compose_file, result)) as progress:
-                        async for line in progress:
-                            yield _sse(line)
-                    c_msgs, c_err = result["msgs"], result["err"]
-                    for m in c_msgs:
-                        yield _sse(m)
-                    if c_err:
-                        errors.append(c_err)
+                if result["err"]:
+                    errors.append(result["err"])
 
             for container, (compose_file, svc) in REPORT_ONLY.items():
                 if compose_file in pulled:
@@ -611,8 +652,8 @@ async def _rollback_hold(label: str, containers: List[str]):
 
 def _release_stack_lock(also=None) -> None:
     """Release the update/rollback lock (and run `also`, which releases the
-    switch hold), but not while a detached apply (Caddy, which outlives a
-    dropped client) is still running: it releases when that ends."""
+    switch hold), but not while an apply that outlives a dropped client is still
+    running (at most one, see _apply_reporting): it releases when that ends."""
     def release(_t=None):
         _stack_lock.release()
         if also is not None:

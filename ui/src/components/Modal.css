@@ -78,6 +78,11 @@
   background: var(--red-dim);
 }
 
+.notice-warning {
+  border-color: var(--amber);
+  background: var(--amber-dim);
+}
+
 .notice-text {
   flex: 1;
   white-space: pre-line;

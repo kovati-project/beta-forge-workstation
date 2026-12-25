@@ -425,7 +425,7 @@ async def _provision(job: Job) -> None:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                env=secrets_api.compose_env())
+                env=secrets_api.compose_env(), start_new_session=True)
             tail = ""
 
             async def drain():
@@ -438,8 +438,11 @@ async def _provision(job: Job) -> None:
             try:
                 rc = await asyncio.wait_for(drain(), PULL_TIMEOUT_S)
             except asyncio.TimeoutError:
-                proc.kill()
+                await secrets_api.stop_process(proc)    # the compose plugin too
                 rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
+            except asyncio.CancelledError:
+                await secrets_api.stop_process(proc)
+                raise
         except Exception as e:
             logger.exception("Pulling %s failed", cf)
             rc, tail = -1, f"{type(e).__name__}; see the loadout-manager log"
