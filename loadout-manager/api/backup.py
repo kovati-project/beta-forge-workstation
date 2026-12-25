@@ -285,7 +285,7 @@ async def delete_backup(backup_id: str) -> Dict:
     if proc.returncode != 0:
         # The helper's output names host paths (#364): log it, do not return it.
         logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
-                     (out or b"").decode(errors="replace")[-300:])
+                     secrets_api.log_tail((out or b"").decode(errors="replace")))
         raise HTTPException(status_code=500, detail=f"Deleting backup {backup_id} failed; "
                                                     "see the loadout-manager log")
     return {"status": "deleted", "backup_id": backup_id}
