@@ -56,8 +56,8 @@ separated once that is switched off. `init-secrets.sh` writes
    ```
 
    Open WebUI holds the tokens it was created with. If this host runs it, recreate
-   it too, so that it does not keep the shared one (nothing happens if its settings
-   are already current):
+   it too, so that it has the own token of each server (nothing happens if its
+   settings are already current):
 
    ```bash
    docker compose -f docker/compose.webui.yml up -d --no-deps open-webui

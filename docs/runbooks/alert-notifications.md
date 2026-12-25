@@ -149,8 +149,8 @@ curl -s -H "Authorization: Bearer nk_..." http://<host>:8800/api/alerts
 ```
 
 `GET /api/alerts/history` is the 7-day record. Create keys on the Expose page
-(API Keys) or with `POST /api/keys/generate?name=<name>`; a `read-only` key is
-enough for the reads here. The Alertmanager webhook takes no API key, because
+(API Keys) or with `POST /api/keys/generate?name=<name>&scope=read-only`. A
+`read-only` key is enough for the reads here; without `scope` you get an `admin` key. The Alertmanager webhook takes no API key, because
 Alertmanager cannot present one. It has its own secret,
 `ALERTMANAGER_WEBHOOK_TOKEN`, and rejects posts without it; only while that is
 unset is it open. `scripts/init-secrets.sh` generates it; on an older host add it

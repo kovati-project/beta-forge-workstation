@@ -182,9 +182,14 @@ it; an empty `DOCKER-USER` chain simply returns and Docker keeps working.
 sudo iptables -F DOCKER-USER
 ```
 
-Remove only the Docker block (keep UFW on for host processes). Either restore a
-backup (the oldest one is from before the script first changed the file; later ones
-hold an earlier block):
+Remove only the Docker block (keep UFW on for host processes), or go back to an
+earlier version of it. Both ways below clear the chain **before** the reload: the
+reload then loads what the file holds. Do not flush afterwards, that would open every
+published port while UFW looks active. Published ports are unfiltered for the moment
+between the two commands.
+
+Restore a backup (the oldest one is from before the script first changed the file;
+later ones hold an earlier block, which filters published ports again):
 
 ```bash
 ls -l /etc/ufw/after.rules.bak-*
@@ -193,7 +198,9 @@ ls -l /etc/ufw/after.rules.bak-*
 ```bash
 BACKUP=
 # fill in BACKUP on the line above with one file from the list, then run
-sudo cp -p "${BACKUP:?set BACKUP to a file from the list}" /etc/ufw/after.rules && sudo ufw reload
+sudo cp -p "${BACKUP:?set BACKUP to a file from the list}" /etc/ufw/after.rules &&
+  sudo iptables -F DOCKER-USER &&
+  sudo ufw reload
 ```
 
 or strip just the managed block:
@@ -201,24 +208,22 @@ or strip just the managed block:
 ```bash
 sudo cp -p /etc/ufw/after.rules /etc/ufw/after.rules.before-strip &&
   sudo sed -i '/^# BEGIN BETA-WORKSTATION UFW-DOCKER/,/^# END BETA-WORKSTATION UFW-DOCKER/d' /etc/ufw/after.rules &&
+  sudo iptables -F DOCKER-USER &&
   sudo ufw reload
 ```
 
-Then look at the chain and flush it, as above:
+Check the result: `-j ufw-mgmt-docker` shows if the file you restored holds a block,
+and is gone otherwise:
 
 ```bash
 sudo iptables -S DOCKER-USER
 ```
 
-```bash
-sudo iptables -F DOCKER-USER
-```
-
 Remove all rules and reset to defaults (destructive; UFW is left disabled; it keeps
-dated copies of its rule files in `/etc/ufw/`). Flush `DOCKER-USER` afterwards too:
+dated copies of its rule files in `/etc/ufw/`), then clear the Docker rules:
 
 ```bash
-sudo ufw --force reset
+sudo ufw --force reset && sudo iptables -F DOCKER-USER
 ```
 
 If locked out of SSH: use the console/BMC, then `sudo ufw disable`.

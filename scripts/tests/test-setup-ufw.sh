@@ -219,6 +219,8 @@ mkdir -p "$WORK/etc-ufw-hint"; touch "$WORK/etc-ufw-hint/after.rules"
 T_ETC="$WORK/etc-ufw-hint" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/apply-du.out" --allow-from "$CIDR" --docker-user --apply; rc=$?
 check "--docker-user --apply succeeds" test $rc -eq 0
 check "rollback hint: --docker-user names the DOCKER-USER flush" has "$WORK/apply-du.out" "$FLUSH_HINT"
+T_ETC="$WORK/etc-ufw-hint" STUB_UID=0 STUB_UFW_STATUS="$INACTIVE" run_script "$WORK/apply-du2.out" --allow-from "$CIDR" --apply
+check "rollback hint: also for a block from an earlier run" has "$WORK/apply-du2.out" "$FLUSH_HINT"
 
 # -- 4. --apply needs root -----------------------------------------------------------
 echo "apply as non-root"

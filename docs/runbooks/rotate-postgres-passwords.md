@@ -357,7 +357,7 @@ If Langfuse or Dify will not start after step 7:
    anything else changed in `docker/.env` since step 3 goes back too.
 
    ```bash
-   cp docker/.env "${BK:?set BK to the step 3 directory}/docker.env.wrong" &&
+   cp docker/.env "${BK:?set BK to the step 3 directory}/docker.env.wrong-$(date +%H%M%S)" &&
      cp "$BK/docker.env" docker/.env
    ```
 
