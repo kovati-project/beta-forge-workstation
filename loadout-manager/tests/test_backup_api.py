@@ -7,6 +7,7 @@ backup.sh lays them out. What this can NOT prove: that backup.sh succeeds on
 the host, or that the helper's mounts match the host's paths.
 """
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -162,6 +163,112 @@ def test_lock_is_released_after_a_run(api):
     assert api.client.post("/api/backup/run").status_code == 200
 
 
+class _GatedProc:
+    """A helper container that prints a line, then waits for ``gate`` before ending."""
+
+    def __init__(self, gate, rc=0):
+        self.gate, self._rc, self.returncode = gate, rc, None
+        self.stdout = self
+
+    def __aiter__(self):
+        return self._iter()
+
+    async def _iter(self):
+        yield b"Backing up: open-webui...\n"
+        await self.gate.wait()
+        yield b"=== Backup complete ===\n"
+
+    async def wait(self):
+        self.returncode = self._rc
+        return self._rc
+
+
+def test_job_is_null_before_any_run(api):
+    assert api.client.get("/api/backup/job").json() == {"job": None}
+
+
+def test_job_reports_the_finished_run_and_its_log(api):
+    api.exec.on(lambda a: "backup.sh" in " ".join(a), rc=1, lines=["=== Backup FAILED ==="])
+    api.client.post("/api/backup/run")
+    job = api.client.get("/api/backup/job").json()["job"]
+    assert job["status"] == "fail" and job["rc"] == 1 and job["finished"]
+    assert job["result"].startswith("✗ Backup failed (exit 1)")
+    assert "=== Backup FAILED ===" in job["log"]
+    assert api.client.get("/api/backup/job", params={"n": 1}).json()["job"]["log"] == [job["result"]]
+
+
+def test_helper_name_in_use_says_an_earlier_run_is_still_going(api):
+    api.exec.on(lambda a: "backup.sh" in " ".join(a), rc=125, lines=[
+        'docker: Error response from daemon: Conflict. The container name "/loadout-backup" '
+        'is already in use by container "abc".'])
+    last = _sse(api.client.post("/api/backup/run"))[-1]
+    assert last.startswith("✗ A backup started earlier is still running")
+    assert "docker logs -f loadout-backup" in last
+
+
+def test_job_stream_replays_the_last_run(api):
+    assert api.client.get("/api/backup/job/stream").status_code == 404
+    api.exec.on(lambda a: "backup.sh" in " ".join(a), rc=0, lines=["=== Backup complete ==="])
+    first = _sse(api.client.post("/api/backup/run"))
+    again = _sse(api.client.get("/api/backup/job/stream"))
+    assert again == first and again[-1] == "✓ Backup complete"
+
+
+@pytest.mark.anyio
+async def test_a_client_that_disconnects_does_not_stop_or_orphan_the_run(api, monkeypatch):
+    """#283: the stream's client going away used to release the lock while the
+    helper container kept running; the next run then failed on its name."""
+    import asyncio
+    gate = asyncio.Event()
+
+    async def fake_exec(*argv, **kwargs):
+        return _GatedProc(gate)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    resp = await api.backup.run_backup_now()
+    body = resp.body_iterator
+    first = await body.__anext__()
+    assert "helper container" in first
+    await body.aclose()                       # the browser tab was closed
+    await asyncio.sleep(0)
+
+    # The run goes on: still locked, a second run is refused, its state is readable.
+    assert api.backup._run_lock.locked()
+    with pytest.raises(Exception) as refused:
+        await api.backup.run_backup_now()
+    assert getattr(refused.value, "status_code", None) == 409
+    job = (await api.backup.get_backup_job())["job"]
+    assert job["status"] == "running" and job["result"] is None
+    assert "Backing up: open-webui..." in job["log"]
+
+    gate.set()
+    await api.backup._job_task
+    job = (await api.backup.get_backup_job())["job"]
+    assert job["status"] == "success" and job["result"] == "✓ Backup complete"
+    assert "=== Backup complete ===" in job["log"]
+    assert not api.backup._run_lock.locked()
+
+
+@pytest.mark.anyio
+async def test_a_second_client_can_follow_a_running_job(api, monkeypatch):
+    import asyncio
+    gate = asyncio.Event()
+
+    async def fake_exec(*argv, **kwargs):
+        return _GatedProc(gate)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    await api.backup.run_backup_now()
+    await asyncio.sleep(0)
+    follower = api.backup._job.follow()
+    seen = [await follower.__anext__(), await follower.__anext__()]
+    assert seen[-1] == "data: Backing up: open-webui...\n\n"
+    gate.set()
+    seen += [e async for e in follower]
+    assert seen[-1] == "data: ✓ Backup complete\n\n"
+    await api.backup._job_task
+
+
 # ── restore and delete ──────────────────────────────────────────────────────
 
 def test_restore_is_not_offered(api):
@@ -190,11 +297,14 @@ def test_delete_unknown_run_is_404(api):
     assert api.exec.calls == []
 
 
-def test_failed_delete_is_reported(api):
+def test_failed_delete_is_reported(api, caplog):
     _make_run(api, "20261001-020000")
     api.exec.on(lambda a: "rm" in a, rc=1, lines=["rm: can't remove: Read-only file system"])
-    r = api.client.delete("/api/backup/20261001-020000")
-    assert r.status_code == 500 and "Read-only" in r.json()["detail"]
+    with caplog.at_level(logging.ERROR, logger="api.backup"):
+        r = api.client.delete("/api/backup/20261001-020000")
+    # the helper's output names host paths: logged, not returned (#364)
+    assert r.status_code == 500 and "failed" in r.json()["detail"]
+    assert "Read-only" not in r.json()["detail"] and "Read-only" in caplog.text
 
 
 # ── deployment ──────────────────────────────────────────────────────────────

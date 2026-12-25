@@ -24,6 +24,8 @@ except ImportError:
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                           BATCH_SERVICES, SECRETS_REQUIRED)
 
+from .compose_deps import deps_flag  # noqa: E402
+
 router = APIRouter()
 
 # Compose files are mounted at /compose inside the container (docker/ dir).
@@ -40,6 +42,22 @@ _HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 # docker/.env is bind-mounted into the container at /compose/.env
 _ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
+
+
+def _timeout_seconds(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, str(default))))
+    except ValueError:
+        logger.warning("Ignoring invalid %s; using %s", name, default)
+        return default
+
+
+# Upper bound for one `docker compose` call made from a request. A start of a
+# container that was never created runs `compose up -d`, which may pull a
+# multi-GB image; without a bound a hung compose kept the request, and the
+# slot that keeps switches out, forever. Same variable and default as the
+# switch's `up` (main.UP_TIMEOUT_S).
+COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
 
 
 def _missing_secrets(service_name: str) -> list:
@@ -101,7 +119,16 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         stderr=asyncio.subprocess.STDOUT,
         env=_active_profile_env() if subcommand == "up" else None,
     )
-    stdout, _ = await proc.communicate()
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), 10)
+        except asyncio.TimeoutError:
+            pass
+        logger.error("compose %s %s timed out after %ss", subcommand, compose_file, COMPOSE_TIMEOUT_S)
+        return 124, f"timed out after {COMPOSE_TIMEOUT_S}s"
     output = stdout.decode(errors="replace") if stdout else ""
     for line in output.splitlines():
         logger.info("compose[%s]: %s", subcommand, line)
@@ -116,8 +143,11 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
 # vllm-4gpu while a pair is active OOMs and leaves state wrong. So a service
 # that uses GPUs is only touched here when it already belongs to the active
 # profile (the ModelsTab "Restart Service" button: same VRAM footprint, already
-# admitted by the gates), and then with the switch slot held so a switch cannot
-# run underneath it. Anything else is refused and pointed at /activate.
+# admitted by the gates), and then registered with main._claim_maintenance so a
+# switch cannot run underneath it. That is not the switch slot itself: a
+# single-service start is not a switch, so /status does not report
+# `switching` and the ProfileServiceDown alert is not muted meanwhile. Anything
+# else is refused and pointed at /activate.
 #
 # whisper-stt is no exception (#250): it uses GPU memory, so it is a member of
 # the loadouts that include it (profiles.yaml) and is gated like the vLLM
@@ -182,10 +212,11 @@ def _loadout_main():
         return None
 
 
-def _gpu_gate(name: str):
+def _gpu_gate(name: str, action: str):
     """Refuse (409) a GPU service outside the active profile, or while a switch
-    is running. Returns the main module when the switch slot was claimed (the
-    caller must release it with _release_gate), None for a non-GPU service."""
+    is running. Returns (main module, label) when the operation was registered
+    with main._claim_maintenance (the caller must release it with
+    _release_gate), None for a non-GPU service."""
     lm = _loadout_main()
     if lm is None:
         raise HTTPException(status_code=503, detail="Loadout state unavailable; cannot verify GPU safety")
@@ -210,14 +241,16 @@ def _gpu_gate(name: str):
             detail=(f"{name} uses GPUs and is only managed through loadouts"
                     + (f" (active profile: {active})" if active else " (no active profile)")
                     + f". {hint}."))
-    if not lm._claim_switch():
+    label = f"{action} {name}"
+    if not lm._claim_maintenance(label):
         raise HTTPException(status_code=409, detail="Profile switch in progress")
-    return lm
+    return lm, label
 
 
-def _release_gate(lm) -> None:
-    if lm is not None:
-        lm.state["switching"] = False
+def _release_gate(gate) -> None:
+    if gate is not None:
+        lm, label = gate
+        lm._release_maintenance(label)
 
 
 def _container_name(c) -> str:
@@ -237,8 +270,16 @@ def _find_exact(containers, docker_name: str):
     return next((c for c in containers if _container_name(c) == docker_name), None)
 
 
+def _list_named(docker_name: str):
+    """Containers whose name contains docker_name (the engine's name filter is
+    a substring match; _find_exact picks the exact one). A plain list(all=True)
+    inspects every container on the host, one API call each (#274). Blocking."""
+    return docker_client.containers.list(all=True, filters={"name": docker_name})
+
+
 def _get_container(name: str):
-    """Get Docker container by service name."""
+    """Get Docker container by service name. Blocking (docker SDK): async
+    callers use asyncio.to_thread."""
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     
@@ -246,7 +287,7 @@ def _get_container(name: str):
     if not docker_name:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     
-    container = _find_exact(docker_client.containers.list(all=True), docker_name)
+    container = _find_exact(_list_named(docker_name), docker_name)
     
     if not container:
         raise HTTPException(status_code=404, detail=f"Container for {name} not found")
@@ -263,7 +304,7 @@ def _get_uptime(container) -> int:
             container.attrs['State']['StartedAt'].replace('Z', '+00:00')
         )
         return int((datetime.now(started.tzinfo) - started).total_seconds())
-    except:
+    except (KeyError, TypeError, ValueError, AttributeError):
         return 0
 
 
@@ -306,7 +347,8 @@ async def list_services() -> Dict:
     if not docker_client:
         return result
     
-    containers = docker_client.containers.list(all=True)
+    # One inspect per container: off the event loop (#274).
+    containers = await asyncio.to_thread(docker_client.containers.list, all=True)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 
@@ -339,7 +381,7 @@ async def get_service(name: str) -> Dict:
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     
-    container = _get_container(name)
+    container = await asyncio.to_thread(_get_container, name)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
     uptime = _get_uptime(container)
@@ -351,7 +393,9 @@ async def get_service(name: str) -> Dict:
         "status_detail": detail,
         "port": PORT_MAP.get(name),
         "image": container.attrs.get("Config", {}).get("Image"),
-        "image_id": container.image.id,
+        # From the inspect data: container.image is one more API call and
+        # raises ImageNotFound once the image has been pruned (#274).
+        "image_id": container.attrs.get("Image"),
         "uptime_seconds": uptime,
         "compose_file": COMPOSE_FILES.get(name),
         "gpus": GPU_ASSIGNMENT.get(name, []),
@@ -359,10 +403,11 @@ async def get_service(name: str) -> Dict:
 
 
 def _sdk_find(docker_name: str):
-    """Return the container object for docker_name, or None."""
+    """Return the container object for docker_name, or None. Blocking (docker
+    SDK): async callers use asyncio.to_thread."""
     if not docker_client:
         return None
-    return _find_exact(docker_client.containers.list(all=True), docker_name)
+    return _find_exact(_list_named(docker_name), docker_name)
 
 
 @router.post("/services/{name}/start")
@@ -374,7 +419,7 @@ async def start_service(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = _gpu_gate(name)
+    gate = _gpu_gate(name, "starting")
     try:
         return await _start(name)
     finally:
@@ -405,7 +450,7 @@ async def _start(name: str) -> Dict:
         )
 
     docker_name = SERVICE_MAP[name]
-    container = _sdk_find(docker_name)
+    container = await asyncio.to_thread(_sdk_find, docker_name)
 
     if container:
         try:
@@ -435,18 +480,20 @@ async def _start(name: str) -> Dict:
         raise HTTPException(status_code=400, detail=f"No compose file for {name}")
     svc = _compose_service(name)
     profile = SERVICE_PROFILES.get(name)
-    rc, output = await _compose(compose_file, "up", "-d", "--no-deps", svc, profile=profile)
+    # --no-deps, except for a service that waits for a one-shot init container (#68)
+    deps = deps_flag(_COMPOSE_DIR, compose_file, svc)
+    rc, output = await _compose(compose_file, "up", "-d", *deps, svc, profile=profile)
 
     # Recover from "container name already in use" — orphan from a prior failed attempt
     if rc != 0 and "container name" in output and "already in use" in output:
         try:
-            orphan = _sdk_find(docker_name)
+            orphan = await asyncio.to_thread(_sdk_find, docker_name)
             if orphan is None:
                 raise docker.errors.NotFound(docker_name)
             if orphan.status != "running":
                 await asyncio.to_thread(orphan.remove, force=True)
                 logger.warning("Removed orphan container %s, retrying compose up", docker_name)
-                rc, output = await _compose(compose_file, "up", "-d", "--no-deps", svc, profile=profile)
+                rc, output = await _compose(compose_file, "up", "-d", *deps, svc, profile=profile)
         except docker.errors.NotFound:
             pass
 
@@ -465,7 +512,7 @@ async def stop_service(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
-    gate = _gpu_gate(name)
+    gate = _gpu_gate(name, "stopping")
     try:
         return await _stop(name)
     finally:
@@ -474,7 +521,7 @@ async def stop_service(name: str) -> Dict:
 
 async def _stop(name: str) -> Dict:
     docker_name = SERVICE_MAP[name]
-    container = _sdk_find(docker_name)
+    container = await asyncio.to_thread(_sdk_find, docker_name)
     if not container:
         raise HTTPException(status_code=404, detail=f"Container '{docker_name}' not found")
 
@@ -504,7 +551,7 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     """
     if n < 1 or n > MAX_LOG_LINES:
         raise HTTPException(status_code=400, detail=f"n must be between 1 and {MAX_LOG_LINES}")
-    container = _get_container(name)
+    container = await asyncio.to_thread(_get_container, name)
 
     try:
         # Blocking Docker SDK call: keep it off the event loop.

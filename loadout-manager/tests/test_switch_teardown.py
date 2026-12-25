@@ -18,9 +18,9 @@ the switch mid-flight.
 import asyncio
 import json
 import subprocess
-import time
 
 import pytest
+from loop_probe import LoopProbe
 
 ALL_COMPOSE = {"compose.inference.yml", "compose.training.yml", "compose.studio.yml"}
 
@@ -104,7 +104,11 @@ def test_ws_events_bracket_the_transition(lm):
     lm.make_active("inference-pair-b")
     lm.activate("training-unsloth")
     ev = lm.ws.events
-    assert [e["switching"] for e in ev] == [True, False]
+    # Raised in the first event, lowered only in the last; the events between
+    # report each step (#275).
+    assert [e["switching"] for e in ev] == [True] * (len(ev) - 1) + [False]
+    assert [e["phase"] for e in ev] == [None, "pulling", "stopping", "checking_vram",
+                                        "starting", None]
     # Opening event: flag raised. Closing event: flag lowered, new profile visible.
     assert ev[-1]["active_profile"] == "training-unsloth"
     assert ev[-1]["running_services"] == ["unsloth"]
@@ -251,9 +255,13 @@ def test_stop_reports_failure_if_teardown_failed(lm, how):
         lm.docker.raise_on("down", subprocess.TimeoutExpired("docker", 60))
     lm.make_active("inference-pair-b")
     r = lm.client.post("/stop")
-    assert r.status_code >= 500
+    # Accepted and run in the background (#275); the failure is reported the
+    # way a failed switch is: last_error in /status and /ws.
+    assert r.status_code == 200 and r.json()["status"] == "stopping"
     assert lm.state["active_profile"] == "inference-pair-b"
-    assert lm.state["last_error"]
+    assert lm.state["last_error"].startswith("Stop failed")
+    assert lm.client.get("/status").json()["last_error"] == lm.state["last_error"]
+    assert lm.ws.events[-1]["last_error"] == lm.state["last_error"]
     assert lm.state["switching"] is False
 
 
@@ -261,28 +269,22 @@ def test_stop_reports_failure_if_teardown_failed(lm, how):
 
 @pytest.mark.anyio
 async def test_event_loop_stays_responsive_during_switch(lm, async_client):
-    lm.docker.delay = 0.15  # each fake docker call blocks for 150 ms
+    """Every docker call of a switch is a LoopProbe call: it only returns once
+    the event loop has run while it was in progress, so a call made on the loop
+    (or awaited synchronously from it) is caught without a wall-clock threshold
+    (#320)."""
+    probe = LoopProbe(asyncio.get_running_loop())
 
-    max_gap = 0.0
-    stop = False
+    def probe_rule(c):
+        probe.block(" ".join(c.cmd[:2] + [c.verb or ""]))
+    lm.docker.rules.insert(0, probe_rule)
 
-    async def heartbeat():
-        nonlocal max_gap
-        last = time.monotonic()
-        while not stop:
-            await asyncio.sleep(0.01)
-            now = time.monotonic()
-            max_gap = max(max_gap, now - last)
-            last = now
-
-    hb = asyncio.create_task(heartbeat())
-    await asyncio.sleep(0.05)
     r = await async_client.post("/activate/training-unsloth")
-    stop = True
-    await hb
 
     assert r.status_code == 200
-    assert max_gap < 0.1, f"event loop was blocked for {max_gap:.2f}s during the switch"
+    assert lm.docker.starts, "the switch never reached `up`"
+    assert [c for c in lm.docker.calls if c.on_loop] == []
+    probe.assert_loop_stayed_free()
 
 
 # ── Concurrency / rejection while switching ──────────────────────────────────
@@ -358,6 +360,8 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
         return real()
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
+    # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
+    monkeypatch.setattr(lm.main.gpu_api, "read_gpu_telemetry", spy)
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200
@@ -382,9 +386,10 @@ def test_stop_releases_the_switch_slot_even_if_stopping_fails(lm, monkeypatch):
     async def boom():
         raise RuntimeError("docker socket gone")
     monkeypatch.setattr(lm.main, "stop_all_services", boom)
-    with pytest.raises(RuntimeError):
-        lm.client.post("/stop")
+    lm.client.post("/stop")
     assert lm.state["switching"] is False
+    assert lm.state["phase"] is None
+    assert "docker socket gone" in lm.state["last_error"]
 
 
 # ── Edge cases ───────────────────────────────────────────────────────────────

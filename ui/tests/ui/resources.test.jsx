@@ -1,7 +1,8 @@
 // Resources tabs: what they show for the backend's real shapes, and that a failed
 // request is reported rather than shown as an empty list.
 import { describe, expect, it } from 'vitest';
-import { pageText, renderPage } from './helpers.jsx';
+import { act, fireEvent, within } from '@testing-library/react';
+import { pageText, renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
 describe('Resources > Vectors', () => {
@@ -42,6 +43,17 @@ describe('Resources > Models', () => {
     expect(text).toMatch(/Unavailable: vLLM models/);
     expect(text).toMatch(/model directory unreadable/);
     expect(text).not.toMatch(/No models yet/);
+  });
+
+  it('shows the server\'s refusal when loading a model into a slot is admin-only', async () => {
+    const detail = "Admin only: sign in as a member of the 'authentik Admins' group or use an API key with scope 'admin'.";
+    const { container, api } = await renderPage('/resources', {
+      overrides: { 'POST /api/models/vllm/activate': () => reply(403, { detail }) },
+    });
+    const load = [...container.querySelectorAll('.load-row button')].find((b) => b.textContent === 'Load');
+    await act(async () => { fireEvent.click(load); });
+    await settle(api);
+    expect(within(container).getByRole('alert').textContent).toBe(`Load failed: qwen3.8-27b → Pair A: ${detail}`);
   });
 });
 

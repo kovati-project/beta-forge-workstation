@@ -2,7 +2,8 @@
 
 .shell {
   display: flex;
-  height: 100vh;
+  height: 100vh;   /* fallback for browsers without dvh */
+  height: 100dvh;  /* the visible height: mobile toolbars no longer cover the bottom (#288) */
   width: 100%;
 }
 
@@ -100,7 +101,8 @@
 
 .sidebar-nav-item-badge {
   background-color: var(--red);
-  color: white;
+  /* dark on red: 6.9:1; white on --red was 2.77:1 (#286) */
+  color: var(--bg);
   font-size: 8px;
   font-weight: 600;
   padding: 2px 5px;
@@ -194,6 +196,28 @@
   text-align: right;
 }
 
+/* Skip link: off screen until it has keyboard focus (#286). */
+.skip-link {
+  position: absolute;
+  left: 8px;
+  top: -40px;
+  z-index: 1200;
+  padding: 6px 10px;
+  background: var(--cyan);
+  color: var(--bg);
+  font-weight: 600;
+  border-radius: var(--radius);
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 8px;
+}
+
+.main-content:focus {
+  outline: none;
+}
+
 .main-content {
   flex: 1;
   overflow-y: auto;
@@ -205,12 +229,6 @@
 /* Responsive adjustments */
 
 @media (max-width: 1920px) {
-  .sidebar {
-    width: 160px;
-  }
-}
-
-@media (max-width: 1280px) {
   .sidebar {
     width: 160px;
   }

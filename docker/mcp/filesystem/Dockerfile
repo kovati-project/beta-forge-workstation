@@ -4,7 +4,7 @@
 # mcp_proxy_auth.py wraps mcp-proxy with bearer-token auth (MCP_AUTH_TOKEN,
 # required; #164), the same wrapper as mcp-fetch. Build context is docker/mcp,
 # bearer_auth.py is shared with the other servers.
-FROM node:24-alpine
+FROM node:24.24.0-alpine
 
 ARG SERVER_FILESYSTEM_VERSION=2.1.0
 ARG MCP_PROXY_VERSION=0.14.0

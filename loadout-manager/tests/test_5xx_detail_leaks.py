@@ -34,8 +34,8 @@ def test_storage_detail_qdrant_503_is_fixed_and_logged(api, monkeypatch, caplog)
 
 def test_storage_detail_minio_500_is_fixed(api, monkeypatch):
     from api import storage
-    monkeypatch.setattr(storage, "minio_client",
-                        types.SimpleNamespace(list_objects=_boom), raising=False)
+    monkeypatch.setattr(storage, "_minio",
+                        lambda: types.SimpleNamespace(list_objects=_boom))
     r = api.client.get("/api/storage/detail", params={"type": "minio", "name": "b"})
     assert r.status_code == 500 and r.json()["detail"] == "MinIO request failed"
     assert SECRET not in r.text
@@ -52,14 +52,14 @@ def test_storage_detail_postgres_500_is_fixed(api, monkeypatch):
 
 def test_storage_buckets_500_is_fixed(api, monkeypatch):
     from api import storage
-    monkeypatch.setattr(storage, "minio_client",
-                        types.SimpleNamespace(list_buckets=_boom), raising=False)
+    monkeypatch.setattr(storage, "_minio",
+                        lambda: types.SimpleNamespace(list_buckets=_boom))
     r = api.client.get("/api/storage/buckets")
     assert r.status_code == 500 and r.json()["detail"] == "MinIO request failed"
     assert SECRET not in r.text
 
 
-def test_vector_search_500_is_fixed_and_logged(api, monkeypatch, caplog):
+def test_vector_search_502_is_fixed_and_logged(api, monkeypatch, caplog):
     from api import vectors
 
     def handler(request):
@@ -70,6 +70,7 @@ def test_vector_search_500_is_fixed_and_logged(api, monkeypatch, caplog):
     with caplog.at_level(logging.ERROR, logger="api.vectors"):
         r = api.client.post("/api/vectors/search", params={"collection": "docs", "limit": 1},
                             json=[0.1, 0.2])
-    assert r.status_code == 500 and r.json()["detail"] == "Vector search failed"
+    # An upstream failure is a 502, not a 500 (#289).
+    assert r.status_code == 502 and r.json()["detail"] == "Qdrant unreachable"
     assert SECRET not in r.text
     assert SECRET in caplog.text

@@ -55,7 +55,8 @@ check_service() {
     local expected_code=${3:-200}
     local method=${4:-GET}
 
-    local result=$(curl -sf -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
+    local result
+    result=$(curl -sf -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
     # Normalise a missing code (e.g. curl itself absent) to curl's own "no response" value
     result=${result:-000}
 
@@ -132,7 +133,7 @@ check_command() {
 
 # Print the deploy stamp and warn (never fail) if it is missing, stale or dirty.
 # Stale = stamp commit differs from the local git HEAD; only checkable when a
-# .git is present (rsync excludes .git/, so a synced host usually has none).
+# .git is present (the git checkout has one; an Archive/Rsync copy does not).
 check_deploy_stamp() {
     echo -e "${BLUE}Deployment:${NC}"
 
@@ -237,6 +238,13 @@ check_service "Authentik" "http://localhost:9080" "200|302"
 # A running container is not a serving database: ask Postgres itself.
 check_command "Authentik PostgreSQL (pg_isready)" "docker exec authentik-postgres pg_isready"
 check_command "Authentik Redis" "docker inspect -f '{{.State.Running}}' authentik-redis 2>/dev/null | grep -q true"
+# Caddy (HTTPS gateway, phase 13; optional): /.health answers without auth. -k: the
+# certificate comes from Caddy's internal CA, which this host need not trust (#291).
+if container_running caddy; then
+    check_command "Caddy (https://localhost/.health)" "curl -skf --max-time 5 -o /dev/null https://localhost:443/.health"
+else
+    echo -e "  ${YELLOW}◇${NC} Caddy (not running)"
+fi
 
 # 5. GPU Orchestration
 echo ""
@@ -345,6 +353,8 @@ if container_running dify-api; then
     check_command "Dify worker" "container_running dify-worker"
     check_command "Dify beat" "container_running dify-beat"
     check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
+    # Dify's outbound requests and code nodes go through it (#305)
+    check_command "Dify SSRF proxy" "container_running dify-ssrf-proxy"
 fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed
 if container_running dify-db; then

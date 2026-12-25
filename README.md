@@ -15,7 +15,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001); ComfyUI (8188) |
 | UI | Open WebUI (3000), SearXNG (8080) |
 | Orchestration | Loadout Manager (8800) — VRAM-aware GPU profile switching |
-| Agentic | n8n (5678), Dify (3010), MCP servers |
+| Agentic | n8n (5678), Dify (`dify.ai.local`), MCP servers |
 | Training | Kohya_ss (7860), Axolotl, JupyterLab (8888), Label Studio (8081) |
 | Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (3002) |
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |
@@ -29,16 +29,17 @@ Full port reference: [plan/PROJECT_PLAN.md](plan/PROJECT_PLAN.md#key-ports-refer
 
 ## First-time deploy
 
-Run from this repo root on **Windows**:
+The workstation runs from one git checkout, `/srv/src/src/beta-workstation`
+(also reached as `/home/kasemo/share/src/beta-workstation`), updated with `git pull`.
+See [scripts/README.md](scripts/README.md#deployment-model).
 
-```powershell
-# 1. Sync repo to workstation
-.\sync-and-deploy.ps1
-
-# 2. SSH in and run first-time setup
+```bash
+# 1. Clone the repo on the workstation (as kasemo)
 ssh kasemo@<WORKSTATION_HOST>
-cd ~/ai-workstation
-chmod +x scripts/*.sh scripts/*.py
+git clone git@github.com:kovati-project/beta-forge-workstation.git /srv/src/src/beta-workstation
+cd /srv/src/src/beta-workstation
+
+# 2. First-time setup
 
 bash scripts/init-secrets.sh       # generate all secrets
 sudo bash scripts/setup-storage.sh # create /data/ directory tree
@@ -47,6 +48,8 @@ bash scripts/deploy-all.sh         # deploy phases 03–14
 ```
 
 `deploy-all.sh` won't run until secrets and `/data/` exist.
+
+Phase 06 builds the web UI (`ui/`, with Node.js from phase 02) into `loadout-manager/static/` before it builds the loadout-manager image; after a UI-only change, `bash scripts/deploy-ui.sh` rebuilds and restarts just that.
 
 ### deploy-all.sh flags
 
@@ -65,21 +68,23 @@ bash scripts/deploy-all.sh --dry-run          # list phases without executing
 
 ### Sync a code change from Windows
 
+Push the change to GitHub first; the script runs `git pull --ff-only` in the host checkout.
+
 ```powershell
-# Sync only (no deploy)
+$env:WORKSTATION_HOST = 'kasemo@kovati.home.arpa'   # ssh target
+
+# Pull only (no deploy); -DryRun shows the incoming commits and changes nothing
 .\sync-and-deploy.ps1
 
-# Sync and redeploy a specific phase
+# Pull and redeploy a specific phase
 .\sync-and-deploy.ps1 -Deploy -Phase 06
 ```
-
-The sync excludes `plan/`, `.git/`, `.env`, and `node_modules/`.
 
 ### Apply changes directly on the server
 
 ```bash
 ssh kasemo@<WORKSTATION_HOST>
-cd ~/ai-workstation
+cd /srv/src/src/beta-workstation
 
 # Redeploy a single phase
 bash scripts/deploy-phase06.sh
@@ -102,7 +107,7 @@ curl -X POST http://localhost:8800/activate/<active-profile>
 bash scripts/start-all.sh
 ```
 
-Services start in dependency order: storage → monitoring → auth → loadout manager → inference → UI → agentic → voice.
+Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout).
 
 ### Restart a single stack
 

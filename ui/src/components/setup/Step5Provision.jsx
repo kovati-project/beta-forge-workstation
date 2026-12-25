@@ -3,36 +3,53 @@
  *
  * The backend pulls one compose file at a time. "✗" lines are failures; the
  * step only offers Next when the stream ends with "✓ All images provisioned".
+ *
+ * A finished pull is remembered (`provisioned`), so resuming the wizard or
+ * coming Back does not start the whole pull again; "Pull again" does. The
+ * stream is aborted when the step unmounts.
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
 
-export default function Step5Provision({ onComplete }) {
-  const [progress, setProgress] = useState(0);
-  const [logs, setLogs] = useState([]);
-  const [status, setStatus] = useState('running'); // running | ok | failed
+export default function Step5Provision({ onComplete, onData, provisioned }) {
+  const [progress, setProgress] = useState(provisioned ? 100 : 0);
+  const [logs, setLogs] = useState(provisioned ? ['✓ All images provisioned (earlier in this setup)'] : []);
+  const [status, setStatus] = useState(provisioned ? 'ok' : 'running'); // running | ok | failed
+  const controller = useRef(null);
 
   const provision = useCallback(async () => {
+    controller.current?.abort();
+    const ctl = new AbortController();
+    controller.current = ctl;
     setStatus('running');
     setProgress(0);
     setLogs([]);
     let ok = false;
     try {
-      await readSSE(await setupAPI.provisionStack(), (msg) => {
+      await readSSE(await setupAPI.provisionStack(ctl.signal), (msg) => {
+        if (ctl.signal.aborted) return;
         setLogs(prev => [...prev, msg].slice(-50));
         const match = msg.startsWith('Progress:') && msg.match(/(\d+)\/(\d+)/);
         if (match) setProgress(Math.round((parseInt(match[1]) / parseInt(match[2])) * 100));
         if (msg.startsWith('✓ All images provisioned')) ok = true;
       });
     } catch (err) {
+      if (ctl.signal.aborted) return;
       setLogs(prev => [...prev, `✗ Error: ${err.message}`]);
     }
+    if (ctl.signal.aborted) return;
+    onData?.({ provisioned: ok });
     setStatus(ok ? 'ok' : 'failed');
-  }, []);
+  }, [onData]);
 
-  useEffect(() => { provision(); }, [provision]);
+  // Start once on mount unless this setup already pulled; abort on unmount.
+  const alreadyDone = useRef(provisioned);
+  useEffect(() => {
+    if (!alreadyDone.current) provision();
+    return () => controller.current?.abort();
+  }, [provision]);
 
   return (
     <div className="setup-step">
@@ -56,6 +73,7 @@ export default function Step5Provision({ onComplete }) {
 
       {status === 'ok' && (
         <div className="step-actions">
+          <button className="btn-secondary" onClick={provision}>Pull again</button>
           <button className="btn-primary" onClick={() => onComplete()}>
             Next: Validate →
           </button>

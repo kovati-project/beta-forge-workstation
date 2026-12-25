@@ -13,15 +13,15 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # vLLM p95 e2e latency: every request lands in the (30s, 60s] bucket -> p95 > 30s.
+  # vLLM p95 queue time (#290): every request waits in the (10s, 15s] bucket -> p95 > 10s.
   - name: vllm_high_latency_fires
     interval: 1m
     input_series:
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="30.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="10.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '0+0x20'
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="60.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="15.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '0+10x20'
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="+Inf", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="+Inf", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '0+10x20'
     alert_rule_test:
       - eval_time: 3m   # before `for: 5m` has elapsed
@@ -37,18 +37,18 @@ tests:
               instance: "host:8000"
               model_name: current-model
             exp_annotations:
-              summary: "vLLM p95 latency high"
-              description: "vLLM p95 request latency 58.5s on vllm-pair-a (host:8000, model current-model)"
+              summary: "vLLM requests queueing"
+              description: "vLLM p95 queue time 14.75s on vllm-pair-a (host:8000, model current-model): the server is saturated"
 
-  # Fast server: every request lands in the le=30 bucket -> p95 < 30s -> silent.
+  # Unsaturated server: every request waits <= 10s -> silent, however long it generates.
   - name: vllm_high_latency_quiet_when_fast
     interval: 1m
     input_series:
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="30.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="10.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '0+10x20'
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="60.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="15.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '0+10x20'
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="+Inf", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="+Inf", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '0+10x20'
     alert_rule_test:
       - eval_time: 15m
@@ -59,13 +59,71 @@ tests:
   - name: vllm_high_latency_quiet_when_idle
     interval: 1m
     input_series:
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="30.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="10.0", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '5+0x20'
-      - series: 'vllm:e2e_request_latency_seconds_bucket{le="+Inf", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="+Inf", job="vllm-pair-a", instance="host:8000", model_name="current-model", engine="0"}'
         values: '5+0x20'
     alert_rule_test:
       - eval_time: 15m
         alertname: vLLMHighLatency
+        exp_alerts: []
+
+  # A slow generation is not an alert: long end-to-end latency with no queueing (#290).
+  - name: vllm_high_latency_ignores_long_generations
+    interval: 1m
+    input_series:
+      - series: 'vllm:e2e_request_latency_seconds_bucket{le="+Inf", job="vllm-4gpu", instance="host:8000", model_name="qwen3.8-27b", engine="0"}'
+        values: '0+10x20'
+      - series: 'vllm:e2e_request_latency_seconds_bucket{le="120.0", job="vllm-4gpu", instance="host:8000", model_name="qwen3.8-27b", engine="0"}'
+        values: '0+0x20'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="0.3", job="vllm-4gpu", instance="host:8000", model_name="qwen3.8-27b", engine="0"}'
+        values: '0+10x20'
+      - series: 'vllm:request_queue_time_seconds_bucket{le="+Inf", job="vllm-4gpu", instance="host:8000", model_name="qwen3.8-27b", engine="0"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: vLLMHighLatency
+        exp_alerts: []
+
+  # SystemHighLoad compares against the host's CPU count, not a hard-coded 32 (#290).
+  - name: system_high_load_uses_cpu_count
+    interval: 1m
+    input_series:
+      - series: 'node_load5{instance="node-exporter:9100", job="node-metrics"}'
+        values: '20+0x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="0", mode="idle"}'
+        values: '0+60x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="1", mode="idle"}'
+        values: '0+60x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="1", mode="user"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SystemHighLoad
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: system
+              instance: "node-exporter:9100"
+              job: node-metrics
+            exp_annotations:
+              summary: "System load very high"
+              description: "5-minute load average 20 exceeds the CPU count"
+
+  - name: system_high_load_quiet_below_cpu_count
+    interval: 1m
+    input_series:
+      - series: 'node_load5{instance="node-exporter:9100", job="node-metrics"}'
+        values: '2.5+0x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="0", mode="idle"}'
+        values: '0+60x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="1", mode="idle"}'
+        values: '0+60x10'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", job="node-metrics", cpu="2", mode="idle"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SystemHighLoad
         exp_alerts: []
 
   # CPU temperature: selected by hwmon driver name via node_hwmon_chip_names,
@@ -118,13 +176,14 @@ tests:
               description: "Filesystem / is 95% full"
 
   # NVLink rule uses the real DCGM field name (..._ERROR_COUNT_TOTAL).
+  # It fires on NEW errors (#290): the counter rising within 15 minutes.
   - name: nvlink_errors_real_metric_name
     interval: 1m
     input_series:
       - series: 'DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL{gpu="0"}'
-        values: '3+0x5'
+        values: '0 0 3 3 3 3'
     alert_rule_test:
-      - eval_time: 2m
+      - eval_time: 3m
         alertname: NVLinkErrors
         exp_alerts:
           - exp_labels:
@@ -134,6 +193,38 @@ tests:
             exp_annotations:
               summary: "NVLink errors on GPU 0"
               description: "NVLink CRC/FLIT errors detected — interconnect degradation"
+
+  # Old errors from earlier in the driver's life do not keep it firing.
+  - name: nvlink_errors_quiet_when_counter_is_flat
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_NVLINK_CRC_FLIT_ERROR_COUNT_TOTAL{gpu="0"}'
+        values: '3+0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: NVLinkErrors
+        exp_alerts: []
+
+  # ECC double-bit errors (counter enabled in configs/dcgm/counters.csv, #290).
+  - name: gpu_ecc_doublebit_fires
+    interval: 1m
+    input_series:
+      - series: 'DCGM_FI_DEV_ECC_DBE_VOL_TOTAL{gpu="1"}'
+        values: '0 0 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GPUECCDoublebitError
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GPUECCDoublebitError
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: gpu
+              gpu: "1"
+            exp_annotations:
+              summary: "GPU 1 ECC double-bit error detected"
+              description: "GPU 1 has 1 double-bit ECC errors — HARDWARE FAULT. Stop workloads immediately."
 
   # ── ServiceDown / ProfileServiceDown (TASK-060, #28) ──────────────────────
   # Target labels below are the ones prometheus.yml attaches: always-on jobs

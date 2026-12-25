@@ -4,19 +4,24 @@
 
 import { useState } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
+import { copyText } from '../../utils/clipboard';
 
 export default function Step4Network({ onComplete, onData }) {
-  const [jumpboxIp, setJumpboxIp] = useState('');
   const [enableCaddy, setEnableCaddy] = useState(true);
   const [pubkey, setPubkey] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
+  const [copied, setCopied] = useState(null); // null | 'ok' | 'failed'
+
+  // copyText falls back when navigator.clipboard is undefined (plain HTTP); it used to throw.
+  const copyPubkey = async () => setCopied((await copyText(pubkey)) ? 'ok' : 'failed');
+
   const handleSetup = async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await setupAPI.setupNetwork(jumpboxIp, enableCaddy);
+      const data = await setupAPI.setupNetwork(enableCaddy);
       setPubkey(data.wireguard_pubkey);
       onData(data);
     } catch (err) {
@@ -35,16 +40,15 @@ export default function Step4Network({ onComplete, onData }) {
 
         <div className="network-summary">
           <div className="config-item">
-            <h4>Jumpbox IP</h4>
-            <code>{jumpboxIp.trim() || 'not set'}</code>
-          </div>
-
-          <div className="config-item">
             <h4>WireGuard Public Key</h4>
             <code>{pubkey}</code>
-            <button className="btn-small" onClick={() => navigator.clipboard.writeText(pubkey)}>
-              Copy
+            <button className="btn-small" onClick={copyPubkey}
+              aria-label={copied === 'ok' ? 'Copied WireGuard public key' : 'Copy WireGuard public key'}>
+              {copied === 'ok' ? 'Copied' : 'Copy'}
             </button>
+            {copied === 'failed' && (
+              <p className="detail" role="status">Could not copy here; select the key and copy it by hand.</p>
+            )}
           </div>
 
           <div className="config-item">
@@ -68,20 +72,13 @@ export default function Step4Network({ onComplete, onData }) {
 
       <div className="network-form">
         <div className="form-group">
-          <label>Jumpbox / Reverse Proxy IP (optional)</label>
-          <input
-            type="text"
-            value={jumpboxIp}
-            onChange={(e) => setJumpboxIp(e.target.value)}
-            placeholder="e.g. 203.0.113.5"
-          />
-        </div>
-
-        <div className="form-group">
-          <label>Enable Caddy Reverse Proxy</label>
+          {/* A heading, not a <label>: it labelled nothing (#286). The checkbox's
+              own name says what it turns on. */}
+          <div className="form-group-label" aria-hidden="true">Enable Caddy Reverse Proxy</div>
           <label className="checkbox-label">
             <input
               type="checkbox"
+              aria-label="Enable Caddy reverse proxy (recommended for external access)"
               checked={enableCaddy}
               onChange={(e) => setEnableCaddy(e.target.checked)}
             />

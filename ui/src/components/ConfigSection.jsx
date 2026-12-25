@@ -1,10 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
+import { useDialogs } from '../hooks/useDialogs';
 import './ConfigSection.css';
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
+  const { confirm } = useDialogs();
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
@@ -14,17 +18,18 @@ export function ConfigSection({ isAppliance }) {
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(null);
 
-  useEffect(() => {
-    loadConfig();
-  }, []);
-
-  async function loadConfig() {
-    setLoading(true);
+  // On mount, on Refresh and after a save; a late or superseded answer is
+  // dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
     const data = await getConfig();
+    if (!isCurrent()) return;
     setEntries(data.config || []);
     setLoadError(data.error || null);
     setLoading(false);
-  }
+  });
+  const refresh = (
+    <RefreshButton row onClick={reload} refreshing={refreshing} disabled={saving !== null} what="configuration" />
+  );
 
   function startEdit(entry) {
     setEditing(entry.key);
@@ -39,7 +44,23 @@ export function ConfigSection({ isAppliance }) {
     setShowValue(false);
   }
 
-  async function handleSave(key) {
+  // A sensitive value is never sent to the browser, so the draft starts empty:
+  // saving it as-is would write '' over the real secret (#288).
+  function canSave(entry) {
+    return !(entry.sensitive && draft.trim() === '');
+  }
+
+  async function handleSave(entry) {
+    const { key } = entry;
+    if (!canSave(entry)) return;
+    if (entry.affects?.length > 0
+        && !(await confirm({
+          title: `Save ${key}?`,
+          message: `This recreates ${entry.affects.join(', ')} if running; anything using them is interrupted.`,
+          confirmLabel: 'Save',
+        }))) {
+      return;
+    }
     setSaving(key);
     setError(null);
     try {
@@ -49,8 +70,7 @@ export function ConfigSection({ isAppliance }) {
       setEditing(null);
       setDraft('');
       // Refresh to update value_set indicator
-      const data = await getConfig();
-      setEntries(data.config || []);
+      await reload();
     } catch (err) {
       setError(`Failed to save ${key}: ${err.message}`);
     } finally {
@@ -73,6 +93,7 @@ export function ConfigSection({ isAppliance }) {
   if (loadError) {
     return (
       <div className="config-section">
+        {refresh}
         <Unavailable what="configuration" reason={loadError} />
       </div>
     );
@@ -87,7 +108,8 @@ export function ConfigSection({ isAppliance }) {
 
   return (
     <div className="config-section">
-      {error && <div className="error-banner">{error}</div>}
+      {refresh}
+      {error && <div role="alert" className="error-banner">{error}</div>}
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">
@@ -122,13 +144,14 @@ export function ConfigSection({ isAppliance }) {
                           <div className="config-input-row">
                             <input
                               className="config-input"
+                              aria-label={`New value for ${entry.key}`}
                               type={entry.sensitive && !showValue ? 'password' : 'text'}
                               value={draft}
                               onChange={(e) => setDraft(e.target.value)}
                               placeholder={entry.sensitive ? 'Enter new value...' : 'Enter value...'}
                               autoFocus
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleSave(entry.key);
+                                if (e.key === 'Enter') handleSave(entry);
                                 if (e.key === 'Escape') cancelEdit();
                               }}
                             />
@@ -138,6 +161,8 @@ export function ConfigSection({ isAppliance }) {
                                 type="button"
                                 onClick={() => setShowValue((v) => !v)}
                                 title={showValue ? 'Hide' : 'Show'}
+                                aria-label={showValue ? `Hide ${entry.key}` : `Show ${entry.key}`}
+                                aria-pressed={showValue}
                               >
                                 {showValue ? '🙈' : '👁'}
                               </button>
@@ -157,8 +182,9 @@ export function ConfigSection({ isAppliance }) {
                         <>
                           <button
                             className="save-btn"
-                            onClick={() => handleSave(entry.key)}
-                            disabled={isSaving}
+                            onClick={() => handleSave(entry)}
+                            disabled={isSaving || !canSave(entry)}
+                            title={canSave(entry) ? undefined : 'Type a new value first'}
                           >
                             {isSaving ? 'Saving...' : 'Save'}
                           </button>

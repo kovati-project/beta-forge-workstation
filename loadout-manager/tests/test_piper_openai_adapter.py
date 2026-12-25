@@ -45,6 +45,8 @@ class FakeWyoming:
         self.port = self.sock.getsockname()[1]
         self.requests = []
         self.fail_with = None
+        self.voices = [{"name": "en_US-lessac-high", "languages": ["en_US"],
+                        "description": "lessac (high)"}]
         threading.Thread(target=self._serve, daemon=True).start()
 
     @staticmethod
@@ -70,10 +72,8 @@ class FakeWyoming:
                 req = json.loads(line)
                 self.requests.append(req)
                 if req["type"] == "describe":
-                    self._event(conn, "info", {"tts": [{"name": "piper", "voices": [
-                        {"name": "en_US-lessac-high", "languages": ["en_US"],
-                         "description": "lessac (high)"},
-                    ]}]})
+                    self._event(conn, "info", {"tts": [{"name": "piper",
+                                                        "voices": self.voices}]})
                 elif req["type"] == "synthesize":
                     if self.fail_with:
                         self._event(conn, "error", {"text": self.fail_with})
@@ -129,12 +129,47 @@ def test_speech_returns_wav_from_wyoming_audio(adapter):
     assert wy.requests == [{"type": "synthesize", "data": {"text": "Hello there"}}]
 
 
-def test_speech_passes_piper_voice_names_through(adapter):
-    _, wy, call = adapter
+def test_speech_passes_piper_voice_names_through(adapter, monkeypatch):
+    mod, wy, call = adapter
+    monkeypatch.setattr(mod, "ALLOWED_VOICES", frozenset({"en_US-ryan-high"}))
     status, _, _ = call("POST", "/v1/audio/speech",
                         {"input": "Hi", "voice": "en_US-ryan-high"})
     assert status == 200
     assert wy.requests[0]["data"]["voice"] == {"name": "en_US-ryan-high"}
+
+
+def test_speech_refuses_voices_that_would_be_downloaded(adapter):
+    # Not allowlisted and not installed: Piper would download it (#290).
+    _, wy, call = adapter
+    status, _, resp = call("POST", "/v1/audio/speech",
+                           {"input": "Hi", "voice": "en_US-ryan-high"})
+    assert status == 400
+    assert "PIPER_ALLOWED_VOICES" in json.loads(resp)["error"]["message"]
+    assert [r["type"] for r in wy.requests] == ["describe"]
+
+
+def test_speech_accepts_installed_voices(adapter):
+    _, wy, call = adapter
+    wy.voices.append({"name": "en_GB-alan-medium", "languages": ["en_GB"],
+                      "description": "alan", "installed": True})
+    status, _, _ = call("POST", "/v1/audio/speech",
+                        {"input": "Hi", "voice": "en_GB-alan-medium"})
+    assert status == 200
+    assert wy.requests[-1]["data"]["voice"] == {"name": "en_GB-alan-medium"}
+
+
+def test_speech_rejects_oversized_body_unread(adapter, monkeypatch):
+    mod, wy, call = adapter
+    monkeypatch.setattr(mod, "MAX_BODY_BYTES", 100)
+    status, _, resp = call("POST", "/v1/audio/speech", {"input": "x" * 200})
+    assert status == 413
+    assert "larger than 100 bytes" in json.loads(resp)["error"]["message"]
+    assert wy.requests == []
+
+
+def test_handler_has_a_socket_timeout():
+    mod = _load_adapter()
+    assert mod.Handler.timeout == mod.CLIENT_TIMEOUT > 0
 
 
 def test_speech_pcm_format_carries_rate(adapter):
@@ -157,8 +192,9 @@ def test_speech_rejects_bad_requests(adapter, body):
     assert wy.requests == []
 
 
-def test_speech_piper_error_is_502(adapter):
-    _, wy, call = adapter
+def test_speech_piper_error_is_502(adapter, monkeypatch):
+    mod, wy, call = adapter
+    monkeypatch.setattr(mod, "ALLOWED_VOICES", frozenset({"xx_XX-nope-low"}))
     wy.fail_with = "voice not found"
     status, _, resp = call("POST", "/v1/audio/speech", {"input": "Hi", "voice": "xx_XX-nope-low"})
     assert status == 502
@@ -166,7 +202,10 @@ def test_speech_piper_error_is_502(adapter):
 
 
 def test_voices_and_models(adapter):
-    mod, _, call = adapter
+    mod, wy, call = adapter
+    # Listed: the default, installed and allowlisted voices; not the rest of the catalog.
+    wy.voices.append({"name": "en_GB-alan-medium", "languages": ["en_GB"],
+                      "description": "alan", "installed": False})
     status, _, body = call("GET", "/v1/audio/voices")
     assert status == 200
     assert json.loads(body) == {"default": mod.PIPER_VOICE, "voices": [

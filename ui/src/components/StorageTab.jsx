@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { getStorageSummary, getBackupHistory, runBackupNow } from '../utils/resourcesAPI';
+import { getStorageSummary, getBackupHistory } from '../utils/resourcesAPI';
 import { getBackupConfig } from '../utils/settingsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
@@ -8,6 +8,8 @@ import { VBar } from './VBar';
 import { backupState } from '../utils/backupStatus';
 import { Btn } from './Btn';
 import { StorageDetail } from './StorageDetail';
+import { BackupRunOutput } from './BackupRunOutput';
+import { useBackupRun } from '../hooks/useBackupRun';
 import './StorageTab.css';
 
 const TYPE_LABELS = {
@@ -69,7 +71,11 @@ function CollectionTable({ type, columns, rows, onSelect }) {
             {columns.map((c) => (
               <td key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</td>
             ))}
-            <td className="col-arrow">›</td>
+            <td className="col-arrow">
+              {/* The row is clickable with a mouse; this is the keyboard and
+                  screen-reader way in (#286). The row handles the click. */}
+              <button type="button" className="row-open" aria-label={`Open ${row.name}`}>›</button>
+            </td>
           </tr>
         ))}
       </tbody>
@@ -97,7 +103,7 @@ function ScheduleValue({ config }) {
   );
 }
 
-function BackupSection({ backupConfig, backups, historyError, backingUp, onRunBackup }) {
+function BackupSection({ backupConfig, backups, historyError, backup }) {
   return (
     <>
       <section className="storage-section">
@@ -111,11 +117,12 @@ function BackupSection({ backupConfig, backups, historyError, backingUp, onRunBa
           </div>
         </div>
         <Btn
-          label={backingUp ? 'Running…' : 'Run Backup Now'}
-          onClick={onRunBackup}
-          disabled={backingUp}
+          label={backup.running ? 'Running…' : 'Run Backup Now'}
+          onClick={backup.start}
+          disabled={backup.running}
           variant="amber"
         />
+        <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />
       </section>
 
       <section className="storage-section">
@@ -165,7 +172,6 @@ export function StorageTab() {
   const [historyError, setHistoryError] = useState(null);
   const [backupConfig, setBackupConfig] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [backingUp, setBackingUp] = useState(false);
 
   const detailParam = searchParams.get('detail');
   let detailType = null;
@@ -176,22 +182,27 @@ export function StorageTab() {
     detailName = detailParam.slice(sep + 1);
   }
 
+  // Once, while `loading` is still its initial true.
   useEffect(() => {
-    loadAll();
+    Promise.all([
+      settle(getStorageSummary()), settle(getBackupHistory()), getBackupConfig(),
+    ]).then(([summary, history, cfg]) => {
+      setData(summary.value ?? null);
+      setSummaryError(reasonOf(summary));
+      setBackups(history.value?.backups ?? []);
+      setHistoryError(reasonOf(history));
+      setBackupConfig(cfg);
+      setLoading(false);
+    });
   }, []);
 
-  const loadAll = async () => {
-    setLoading(true);
-    const [summary, history, cfg] = await Promise.all([
-      settle(getStorageSummary()), settle(getBackupHistory()), getBackupConfig(),
-    ]);
-    setData(summary.value ?? null);
-    setSummaryError(reasonOf(summary));
+  // After a run: the history only, so the page does not blank out to "Loading".
+  const reloadHistory = async () => {
+    const history = await settle(getBackupHistory());
     setBackups(history.value?.backups ?? []);
     setHistoryError(reasonOf(history));
-    setBackupConfig(cfg);
-    setLoading(false);
   };
+  const backup = useBackupRun({ onFinished: reloadHistory });
 
   const handleSelect = (type, name) => {
     setSearchParams({ tab: 'storage', detail: `${type}:${name}` });
@@ -199,18 +210,6 @@ export function StorageTab() {
 
   const handleBack = () => {
     setSearchParams({ tab: 'storage' });
-  };
-
-  const handleRunBackup = async () => {
-    setBackingUp(true);
-    try {
-      await runBackupNow();
-      await loadAll();
-    } catch (error) {
-      alert(`Backup failed: ${error.message}`);
-    } finally {
-      setBackingUp(false);
-    }
   };
 
   if (detailType && detailName) {
@@ -329,8 +328,7 @@ export function StorageTab() {
         backupConfig={backupConfig}
         historyError={historyError}
         backups={backups}
-        backingUp={backingUp}
-        onRunBackup={handleRunBackup}
+        backup={backup}
       />
     </div>
   );

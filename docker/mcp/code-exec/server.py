@@ -17,7 +17,8 @@ Isolation, outermost first:
   ``cap_drop: [ALL]`` + ``cap_add: [SETUID, SETGID]`` (held by the launcher
   only), ``no-new-privileges``, memory / CPU / pids limits. The port is not
   published: callers reach it by container name on the ai-workstation network,
-  and every request needs ``Authorization: Bearer $MCP_AUTH_TOKEN`` (#138).
+  and every request needs ``Authorization: Bearer $MCP_AUTH_TOKEN`` (#138; the
+  container's value is this server's own token, see bearer_auth.py, #215).
   Never run it with ``seccomp=unconfined``: the filter below leaves clone /
   clone3 namespace flags to Docker's default seccomp profile.
 * Snippets run as their own uid, so they cannot signal or inspect this server,
@@ -48,7 +49,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-from bearer_auth import BearerAuthMiddleware, token_from_env
+from bearer_auth import BearerAuthMiddleware, legacy_token_from_env, token_from_env
 
 HOST = os.getenv("MCP_HOST", "0.0.0.0")
 PORT = int(os.getenv("MCP_PORT", "3102"))
@@ -168,8 +169,17 @@ class Launcher:
                 # Always, also after a clean exit: kill every sandbox-uid process
                 # (the snippet's process group and anything that escaped it) and
                 # wipe the scratch areas.
-                await loop.sock_sendall(self.sock, json.dumps({"op": "sweep", "id": rid}).encode())
-                sweep = await asyncio.wait_for(swept, LAUNCHER_REPLY_TIMEOUT)
+                try:
+                    await loop.sock_sendall(self.sock, json.dumps({"op": "sweep", "id": rid}).encode())
+                    sweep = await asyncio.wait_for(swept, LAUNCHER_REPLY_TIMEOUT)
+                except BaseException as e:
+                    # The sweep was not confirmed (no reply in time, the socket
+                    # failed, or this call was cancelled while waiting): the
+                    # sandbox may be dirty, and releasing the lock would let the
+                    # next run start in it. Exit now; the container restarts.
+                    print(f"sweep not confirmed ({type(e).__name__}); exiting",
+                          file=sys.stderr, flush=True)
+                    os._exit(1)
                 self.waiters.pop(("exit", rid), None)
                 self.waiters.pop(("started", rid), None)
 
@@ -227,11 +237,12 @@ def main() -> None:
     # Fail closed: no token, no server. Popped so nothing inherits it.
     try:
         token = token_from_env(pop=True)
+        legacy_token = legacy_token_from_env(pop=True)
     except RuntimeError as e:
         sys.exit(str(e))
     launcher = Launcher(int(os.environ.pop("LAUNCHER_FD")))
     app = mcp.streamable_http_app()
-    app.add_middleware(BearerAuthMiddleware, token=token)
+    app.add_middleware(BearerAuthMiddleware, token=token, legacy_token=legacy_token)
     uvicorn.run(app, host=HOST, port=PORT, log_level="info")
 
 

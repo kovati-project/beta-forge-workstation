@@ -12,12 +12,20 @@ it on the host is step 7 of #75 and has not been done or validated.
 ## Intended model (Ph01 / Ph13)
 
 ```
-client -> jumpbox / ai.local -> Caddy (TLS + Authentik forward-auth) -> service
+client (management CIDR) -> ai.local -> Caddy (TLS + Authentik forward-auth) -> service
 ```
 
 - Services are reachable only through the reverse proxy, which authenticates
   every request.
-- UFW allows service ports only from the jumpbox, default-deny for the rest.
+- Management access should be limited to a management CIDR (a network, or a
+  single host such as a jumpbox) plus the Docker bridge subnets, with
+  default-deny for other incoming connections. The tool for this is
+  `scripts/setup-ufw.sh`: dry run
+  `sudo scripts/setup-ufw.sh --allow-from <CIDR> --docker-user`, then add
+  `--apply` ([runbook](../runbooks/ufw-setup.md)). Without `--apply` nothing
+  changes, and without `--docker-user` Docker-published ports bypass UFW. It has
+  not been applied on the live host yet. There is no jumpbox setting in the UI or
+  API (`JUMPBOX_IP` was removed, #218).
 
 ## Actual model today
 
@@ -33,7 +41,13 @@ LAN client -> workstation:<published port> -> service     (no gate)
   `https://openhands.ai.local`), and since #213 ComfyUI `:8188`, InvokeAI `:9090`, rembg
   `:8190`, Kohya `:7860`, Unsloth `:8501` / `:8889`, Qdrant `:6333/6334`, Postgres `:5432`,
   Prometheus `:9091`, Alertmanager `:9093`, cAdvisor `:8989`, dcgm-exporter `:9400`,
-  node-exporter `:9100`, Piper `:5000` and SearXNG `:8080`. The browser UIs among them are
+  Piper `:5000` and SearXNG `:8080`, since #329 dify-api `:5001` and since #369 dify-web
+  `:3010` (Dify is reached at `https://dify.ai.local`; Caddy calls dify-web and dify-api,
+  and dify-web the API, by container name).
+  node-exporter `:9100` runs in the host network namespace since #290 (accurate host
+  network stats) and listens on `127.0.0.1` and the docker0 gateway
+  (`NODE_EXPORTER_DOCKER_GATEWAY`, default `172.17.0.1`) only, where Prometheus reaches
+  it as `host.docker.internal`; not on the LAN address. The browser UIs among them are
   reached through Caddy (`comfyui.ai.local`, `invokeai.ai.local`, `kohya.ai.local`,
   `unsloth.ai.local`, Prometheus under `ai.local/prometheus/`); the rest are used by other
   containers (container name, unaffected) or by host scripts on `localhost`. Unsloth's
@@ -50,11 +64,12 @@ LAN client -> workstation:<published port> -> service     (no gate)
   is off until `LOADOUT_REQUIRE_AUTH=true`), vLLM `:8000-8005` and `:8014-8015`
   (no `--api-key`) and Whisper `:9099`. (Qdrant, Prometheus, Alertmanager and the
   exporters were such services until #213 bound them to loopback.)
-- The four MCP servers do have their own check: a bearer token
-  (`MCP_AUTH_TOKEN`, 401 without it), and they are reachable only over the
+- The four MCP servers do have their own check: a bearer token each
+  (`MCP_<SERVER>_TOKEN`, 401 without it), and they are reachable only over the
   `ai-workstation` Docker network by container name
-  ([../runbooks/mcp-client-access.md](../runbooks/mcp-client-access.md)). One
-  token covers all four.
+  ([../runbooks/mcp-client-access.md](../runbooks/mcp-client-access.md)). On a
+  host upgraded from the single token, the shared `MCP_AUTH_TOKEN` also opens all
+  four until `MCP_ACCEPT_LEGACY_TOKEN=0` (#215).
 - Caddy fronts a subset (see `configs/caddy/Caddyfile.security`). For those
   services the direct port is a bypass of forward-auth, which is why the
   `--check` report lists them as exposures.
@@ -65,7 +80,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 |---|---|---|
 | UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
-| Internal-only services published on `0.0.0.0` (dify-api; Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213) | #68, FR-08, #213 | dify-api open |
+| Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329, dify-web in #369) | #68, FR-08, #213, #329, #369 | closed in the repo |
 | Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
 | vLLM backends have no `--api-key` | FR-08 | open |
 | Caddy/Authentik forward-auth incomplete | #50 | open |
@@ -138,6 +153,9 @@ Two mitigations:
    depend on firewall state. It requires editing every compose file and
    recreating services, so it is intentionally not part of the UFW work. Done for
    the services listed above (#213); the rest are still `0.0.0.0`.
+   `loadout-manager/tests/test_compose_exposure.py` fails on any port in
+   `docker/compose.*.yml` published on all interfaces that is not on its allow-list
+   (`ALL_INTERFACES`, with the reason for each), so a new one cannot slip in (#369).
 
 Use both eventually: the firewall is the safety net, the bind is the control.
 

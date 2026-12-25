@@ -52,10 +52,12 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _start(env_token, *, upstream=None, extra=()):
+def _start(env_token, *, upstream=None, extra=(), env_extra=None):
     """Start the proxy. ``upstream``: the command it wraps (default: the stub)."""
     listen, up = _free_port(), _free_port()
-    env = {k: v for k, v in os.environ.items() if k != "MCP_AUTH_TOKEN"}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("MCP_AUTH_TOKEN", "MCP_LEGACY_TOKEN", "MCP_ACCEPT_LEGACY_TOKEN")}
+    env.update(env_extra or {})
     if env_token is not None:
         env["MCP_AUTH_TOKEN"] = env_token
     # What compose passes as `command:` comes after `--`; the proxy must still
@@ -292,3 +294,32 @@ def test_bad_command_lines_are_refused(argv):
     env = dict(os.environ, MCP_AUTH_TOKEN=TOKEN)
     r = subprocess.run([NODE, str(PROXY), *argv], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 1
+
+
+# ── per-server token plus the legacy shared one (#215) ───────────────────────
+
+SHARED = "shared-" + "9f8e7d6c" * 6
+
+
+@pytest.mark.parametrize("env_extra, expected", [
+    ({}, 401),                                                           # no legacy token passed
+    ({"MCP_LEGACY_TOKEN": SHARED}, 200),                                 # default: accepted
+    ({"MCP_LEGACY_TOKEN": SHARED, "MCP_ACCEPT_LEGACY_TOKEN": "1"}, 200),
+    ({"MCP_LEGACY_TOKEN": SHARED, "MCP_ACCEPT_LEGACY_TOKEN": "0"}, 401),
+    ({"MCP_LEGACY_TOKEN": SHARED, "MCP_ACCEPT_LEGACY_TOKEN": "nope"}, 401),
+])
+def test_the_shared_token_is_accepted_until_switched_off(env_extra, expected):
+    proc, listen, _ = _start(TOKEN, env_extra=env_extra)
+    try:
+        _wait_listening(proc, listen)
+        _wait_upstream(listen)
+        assert _request(listen, "POST", "/mcp", "Bearer " + SHARED)[0] == expected
+        status, data, _ = _request(listen, "POST", "/mcp", "Bearer " + TOKEN)
+        assert status == 200
+        assert "MCP_LEGACY_TOKEN" not in json.loads(data)["env_names"]   # not inherited
+        proc.terminate()
+        out, _ = proc.communicate(timeout=15)
+        assert SHARED not in out and TOKEN not in out
+        assert ("used the shared MCP_AUTH_TOKEN" in out) is (expected == 200)
+    finally:
+        _stop(proc)

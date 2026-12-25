@@ -11,6 +11,10 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/langfuse-salt.sh
 source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
+cd "$REPO_ROOT"
 
 # compose.storage.yml has no LANGFUSE_SALT default (#197): Langfuse refuses to start without
 # one. Add it to docker/.env if it is missing (never rotated), before the file is sourced
@@ -85,8 +89,16 @@ done
 # host user ("Permission denied" -> roles/databases silently never created). It is
 # only read when the data volume is first created, so open it for that window and
 # tighten it again once postgres is serving.
+# The EXIT trap puts it back to 600 however this script ends (#291).
 PG_INIT="configs/postgres/init.sql"
 PG_FIRST_INIT=0
+PG_TIMEOUT="${PHASE09_PG_TIMEOUT:-180}"
+restore_pg_init_mode() {
+    if [ "$PG_FIRST_INIT" -eq 1 ] && [ -f "$PG_INIT" ]; then
+        chmod 600 "$PG_INIT" || echo "WARNING: could not restore $PG_INIT to mode 600: chmod 600 $REPO_ROOT/$PG_INIT" >&2
+    fi
+}
+trap restore_pg_init_mode EXIT
 if ! docker volume inspect ai-storage_postgres-data > /dev/null 2>&1; then
     PG_FIRST_INIT=1
     chmod 644 "$PG_INIT"
@@ -109,35 +121,34 @@ echo ""
 if [ "$PG_FIRST_INIT" -eq 1 ]; then
     echo "First PostgreSQL initialisation — waiting for init.sql to be applied..."
     PG_READY=0
-    for _ in {1..60}; do
+    for (( waited = 0; waited < PG_TIMEOUT; waited += 2 )); do
         # TCP check: the temporary server that runs init scripts does not listen on TCP.
         if docker exec postgres pg_isready -h 127.0.0.1 -U admin > /dev/null 2>&1; then
             PG_READY=1
             break
         fi
-        sleep 1
+        sleep 2
     done
+    restore_pg_init_mode
     if [ "$PG_READY" -eq 1 ]; then
-        chmod 600 "$PG_INIT"
         echo "✓ PostgreSQL initialised; $PG_INIT restored to mode 600"
     else
-        echo "WARNING: PostgreSQL not ready after 60s; $PG_INIT left at mode 644."
-        echo "         Once it is up: chmod 600 $PG_INIT"
+        echo "ERROR: PostgreSQL not ready after ${PG_TIMEOUT}s on its first start; $PG_INIT is back to mode 600."
+        echo "       Check: docker logs postgres. If init.sql was not applied (roles missing), remove the"
+        echo "       new volume and re-run: docker compose -f docker/compose.storage.yml rm -sf postgres;"
+        echo "       docker volume rm ai-storage_postgres-data; bash scripts/deploy-phase09.sh"
+        exit 1
     fi
     echo ""
 fi
 
 # Wait for services to be ready
 echo "Waiting for services to initialize..."
-for i in {1..30}; do
-    if curl -sf http://localhost:9000/minio/health/live > /dev/null 2>&1; then
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        echo "WARNING: MinIO still initializing (might take a moment)"
-    fi
-    sleep 1
-done
+STORAGE_TIMEOUT="${PHASE09_TIMEOUT:-120}"
+wait_for_url http://localhost:9000/minio/health/live "$STORAGE_TIMEOUT" 2 \
+    || echo "WARNING: MinIO not answering after ${STORAGE_TIMEOUT}s"
+wait_for_url http://localhost:6333/collections "$STORAGE_TIMEOUT" 2 \
+    || echo "WARNING: Qdrant not answering after ${STORAGE_TIMEOUT}s"
 
 # Verify services are responding
 echo ""
@@ -164,11 +175,20 @@ else
     FAILED=1
 fi
 
-if pg_isready -h localhost -p 5432 > /dev/null 2>&1; then
-    echo "✓ PostgreSQL running on :5432"
+# pg_isready inside the container: the host need not have the PostgreSQL client.
+PG_UP=0
+for (( waited = 0; waited < STORAGE_TIMEOUT; waited += 2 )); do
+    if docker exec postgres pg_isready -h 127.0.0.1 -U admin > /dev/null 2>&1; then
+        PG_UP=1
+        break
+    fi
+    sleep 2
+done
+if [ "$PG_UP" -eq 1 ]; then
+    echo "✓ PostgreSQL running on :5432 (loopback only)"
 else
-    echo "⊘ PostgreSQL initializing..."
-    sleep 5
+    echo "✗ PostgreSQL not accepting connections after ${STORAGE_TIMEOUT}s"
+    FAILED=1
 fi
 
 if curl -sf http://localhost:3002 > /dev/null 2>&1; then

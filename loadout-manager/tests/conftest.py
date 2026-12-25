@@ -31,6 +31,11 @@ from unittest.mock import MagicMock
 import pytest
 
 LM_DIR = Path(__file__).resolve().parents[1]
+
+# Tests change the fake NVML between requests; a reused read (api/gpu.py
+# cached_gpu_telemetry, #274) would leak one test's GPUs into the next.
+# tests/test_event_loop_274.py turns the cache on where it is under test.
+os.environ.setdefault("LOADOUT_GPU_TELEMETRY_TTL", "0")
 GIB = 1024 ** 3
 
 
@@ -118,6 +123,64 @@ def _build_docker_stub() -> None:
     docker.from_env = MagicMock(side_effect=DockerException("docker is stubbed in tests"))
     sys.modules["docker"] = docker
     sys.modules["docker.errors"] = errors
+
+
+# ── real docker CLI guard (#361) ─────────────────────────────────────────────
+# FakeDocker (subprocess.run) and FakeExec/_no_real_docker (asyncio subprocesses)
+# replace docker inside the `lm`/`api` fixtures, but a test that runs without
+# them, or a new code path that spawns docker another way, would reach the real
+# CLI. On a CI runner that has a daemon, that pulled images until the disk was
+# full (#348's branch). Every subprocess goes through subprocess.Popen (run,
+# check_output, and asyncio's subprocess transport on Linux), so a docker
+# command is refused there for the whole session and recorded; the autouse
+# fixture below fails the test that did it.
+
+_DOCKER_PROGRAMS = {"docker", "docker.exe", "docker-compose", "docker-compose.exe"}
+REAL_DOCKER_CALLS = []      # argv of each refused call, until a test's teardown takes them
+
+
+def _program(args) -> str:
+    if isinstance(args, (str, bytes, os.PathLike)):
+        args = os.fsdecode(args).split()     # shell=True strings: the first word
+    args = list(args)
+    return os.fsdecode(args[0]) if args else ""
+
+
+def _is_docker(args) -> bool:
+    return Path(_program(args)).name.lower() in _DOCKER_PROGRAMS
+
+
+class _NoDockerPopen(subprocess.Popen):
+    def __init__(self, args, *a, **kw):
+        if _is_docker(args):
+            argv = [os.fsdecode(x) for x in args] if not isinstance(args, (str, bytes)) \
+                else [os.fsdecode(args)]
+            REAL_DOCKER_CALLS.append(argv)
+            # What a host without docker reports, so the code under test takes
+            # its "docker not available" path instead of running anything.
+            raise FileNotFoundError(2, "the real docker CLI is blocked in tests (conftest.py)",
+                                    _program(args))
+        super().__init__(args, *a, **kw)
+
+
+subprocess.Popen = _NoDockerPopen
+
+
+@pytest.fixture(autouse=True)
+def _no_real_docker_cli():
+    """Fail any test that tried to run the real docker CLI (#361)."""
+    REAL_DOCKER_CALLS.clear()
+    yield
+    check_no_real_docker()
+
+
+def check_no_real_docker() -> None:
+    """pytest.fail if a docker command was refused since the last check."""
+    calls = list(REAL_DOCKER_CALLS)
+    REAL_DOCKER_CALLS.clear()
+    if calls:
+        pytest.fail("the test reached the real docker CLI (refused by conftest.py): "
+                    + "; ".join(" ".join(c) for c in calls), pytrace=False)
 
 
 def _stub_if_missing(name: str) -> None:
@@ -330,6 +393,21 @@ def main_module():
     os.environ["LOADOUT_CUSTOM_PROFILES_PATH"] = str(Path(tmp) / "custom-profiles.yaml")
     os.environ["LOADOUT_ASSISTANT_CONFIG_PATH"] = str(Path(tmp) / "assistant.json")
     os.environ.pop("KOVATI_OS_MODE", None)
+    # Host paths the modules read at import time default to absolute /compose,
+    # /data and /etc paths. On a box that has them (a dev machine with
+    # D:\compose, the workstation itself) real files leaked into tests: a real
+    # webhook token gave 401s, a real compose file made tests call docker
+    # (#289). Set them all, overriding the shell too, so a local run sees what
+    # CI sees: the repo's compose files (what api/secrets.py falls back to when
+    # /compose is missing) and no .env.
+    os.environ["COMPOSE_DIR"] = str(LM_DIR.parent / "docker")
+    os.environ["ENV_FILE"] = str(Path(tmp) / "env" / ".env")
+    os.environ["ALERT_HISTORY_PATH"] = str(Path(tmp) / "alert-history.json")
+    os.environ["ACTIVITY_LOG_PATH"] = str(Path(tmp) / "activity.jsonl")
+    os.environ["API_KEYS_FILE"] = str(Path(tmp) / "api_keys.json")
+    os.environ["SYSTEMD_UNIT_DIR"] = str(Path(tmp) / "systemd")
+    for var in ("LOADOUT_SCHEDULE_TZ", "AUTHENTIK_TOKEN", "LOADOUT_REQUIRE_AUTH"):
+        os.environ.pop(var, None)
 
     sys.modules["pynvml"] = _build_pynvml_stub()
     _build_docker_stub()
@@ -352,6 +430,35 @@ def _numeric_only_resolve(host, port):
         return []
 
 
+def _can_symlink(tmp_path) -> bool:
+    try:
+        (tmp_path / "_symlink_probe").symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    (tmp_path / "_symlink_probe").unlink()
+    return True
+
+
+@pytest.fixture
+def symlinks(tmp_path):
+    """Skip a test that creates symlinks where that needs a privilege the user
+    lacks (Windows without Developer Mode or admin)."""
+    if not _can_symlink(tmp_path):
+        pytest.skip("this OS/user cannot create symlinks")
+
+
+def _no_real_docker(real):
+    """asyncio.create_subprocess_exec that never reaches the real docker CLI: a
+    docker command fails (exit 1) as it does where Docker is not available. Tests
+    that check only the auth gate call real handlers, and POST /api/setup/provision
+    would otherwise pull every image of the stack."""
+    async def create(program, *args, **kwargs):
+        if str(program) == "docker":
+            program, args = sys.executable, ("-c", "import sys; sys.exit('no docker in tests')")
+        return await real(program, *args, **kwargs)
+    return create
+
+
 @pytest.fixture
 def lm(main_module, monkeypatch, tmp_path):
     """Fresh, fully-mocked Loadout Manager harness for one test."""
@@ -371,11 +478,23 @@ def lm(main_module, monkeypatch, tmp_path):
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
-                      last_switched=None, running_services=[], last_error=None)
+                      last_switched=None, running_services=[], last_error=None, phase=None)
+    main._maintenance.clear()
     main._ws_clients.clear()
 
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec",
+                        _no_real_docker(asyncio.create_subprocess_exec))
+    # Per test: an endpoint that writes docker/.env (generate-secrets, a config
+    # PATCH) must not leave a file later tests' compose calls would pick up.
+    from api import setup as setup_api
+    for mod in (main.secrets_api, setup_api):
+        monkeypatch.setattr(mod, "ENV_FILE", tmp_path / "env" / ".env")
+    # Per test, like .env: events one test logs must not reach the next one's
+    # file (api/activity.py persists the feed, #361).
+    from api import activity as activity_api
+    monkeypatch.setattr(activity_api, "ACTIVITY_LOG_PATH", tmp_path / "activity.jsonl")
 
     ws = FakeWS()
     main._ws_clients.add(ws)
@@ -388,9 +507,10 @@ def lm(main_module, monkeypatch, tmp_path):
     yield h
 
     main._ws_clients.clear()
+    main._maintenance.clear()
     NVML.reset()
     main.state.update(active_profile=None, switching=False,
-                      last_switched=None, running_services=[], last_error=None)
+                      last_switched=None, running_services=[], last_error=None, phase=None)
 
 
 # ── api/* router harness ─────────────────────────────────────────────────────
@@ -511,6 +631,10 @@ def api(lm, monkeypatch, tmp_path):
     backups.mkdir(parents=True)
     monkeypatch.setattr(backup, "BACKUP_ROOT", backups)
     monkeypatch.setattr(backup, "HOST_COMPOSE_DIR", "/srv/beta-workstation/docker")
+    monkeypatch.setattr(backup, "_job", None)          # no run from an earlier test
+    monkeypatch.setattr(backup, "_job_task", None)
+    monkeypatch.setattr(setup, "_provision_job", None)
+    monkeypatch.setattr(setup, "_provision_task", None)
 
     fake_exec = FakeExec(asyncio.create_subprocess_exec)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)

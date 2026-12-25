@@ -2,10 +2,15 @@
  * Admin Panel - Authentication & Security Management
  */
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
+import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
 import './AdminPanel.css';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
@@ -46,6 +51,8 @@ function GroupPicker({ groups, groupsReason, selected, onChange }) {
 
 export function AdminPanel() {
   const [tab, setTab] = useState('overview');
+  const { confirm } = useDialogs();
+  const deleting = useInFlight();
   const [status, setStatus] = useState(null);
   const [statusReason, setStatusReason] = useState(null);
   const [users, setUsers] = useState([]);
@@ -76,41 +83,42 @@ export function AdminPanel() {
 
   // Create-key form state
   const [newKeyName, setNewKeyName] = useState('');
+  // Least privilege by default; a key without a scope would be an admin key (#269).
+  const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [createdKey, setCreatedKey] = useState(null);
   const [keyFormError, setKeyFormError] = useState(null);
   const [keyFormBusy, setKeyFormBusy] = useState(false);
 
-  useEffect(() => {
-    const init = async () => {
-      const [st, us, gr, ap, po, lo, ke] = await Promise.all([
-        settle(adminAPI.getStatus()),
-        settle(adminAPI.listUsers()),
-        settle(adminAPI.listGroups()),
-        settle(adminAPI.listOAuth2Apps()),
-        settle(adminAPI.getSecurityPolicies()),
-        settle(adminAPI.getAuthLogs()),
-        settle(adminAPI.listKeys()),
-      ]);
+  // On mount and on Refresh; an answer that arrives after the page was left,
+  // or after a newer load started, is dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const [st, us, gr, ap, po, lo, ke] = await Promise.all([
+      settle(adminAPI.getStatus()),
+      settle(adminAPI.listUsers()),
+      settle(adminAPI.listGroups()),
+      settle(adminAPI.listOAuth2Apps()),
+      settle(adminAPI.getSecurityPolicies()),
+      settle(adminAPI.getAuthLogs()),
+      settle(adminAPI.listKeys()),
+    ]);
+    if (!isCurrent()) return;
 
-      setStatus(st.value ?? null);
-      setStatusReason(st.reason ?? null);
-      setUsers(us.value?.users || []);
-      setUsersReason(reasonOf(us));
-      setGroups(gr.value?.groups || []);
-      setGroupsReason(reasonOf(gr));
-      setApps(ap.value?.applications || []);
-      setAppsReason(reasonOf(ap));
-      setPolicies(reasonOf(po) ? null : po.value);
-      setPoliciesReason(reasonOf(po));
-      setLogs(lo.value?.logs || []);
-      setLogsReason(reasonOf(lo));
-      setApiKeys(ke.value?.keys || []);
-      setKeysReason(reasonOf(ke));
-      setLoading(false);
-    };
-
-    init();
-  }, []);
+    setStatus(st.value ?? null);
+    setStatusReason(st.reason ?? null);
+    setUsers(us.value?.users || []);
+    setUsersReason(reasonOf(us));
+    setGroups(gr.value?.groups || []);
+    setGroupsReason(reasonOf(gr));
+    setApps(ap.value?.applications || []);
+    setAppsReason(reasonOf(ap));
+    setPolicies(reasonOf(po) ? null : po.value);
+    setPoliciesReason(reasonOf(po));
+    setLogs(lo.value?.logs || []);
+    setLogsReason(reasonOf(lo));
+    setApiKeys(ke.value?.keys || []);
+    setKeysReason(reasonOf(ke));
+    setLoading(false);
+  });
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
@@ -161,13 +169,19 @@ export function AdminPanel() {
   };
 
   const handleDeleteUser = async (userId, username) => {
-    if (!window.confirm(`Delete user "${username}"? This cannot be undone.`)) return;
-    try {
-      await adminAPI.deleteUser(userId);
-      setUsers(prev => prev.filter(u => u.pk !== userId));
-    } catch (err) {
-      setError(`Delete failed: ${err.message}`);
-    }
+    if (deleting.isBusy(`user:${userId}`)) return;
+    if (!(await confirm({
+      title: `Delete user "${username}"?`, message: 'This cannot be undone.',
+      confirmLabel: 'Delete', danger: true,
+    }))) return;
+    await deleting.run(`user:${userId}`, async () => {
+      try {
+        await adminAPI.deleteUser(userId);
+        setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
+      } catch (err) {
+        setError(`Delete failed: ${err.message}`);
+      }
+    });
   };
 
   const handleGenerateKey = async (e) => {
@@ -180,9 +194,13 @@ export function AdminPanel() {
     setKeyFormError(null);
     setCreatedKey(null);
     try {
-      const result = await adminAPI.generateKey(newKeyName.trim());
+      const result = await adminAPI.generateKey(newKeyName.trim(), newKeyScope);
       setCreatedKey(result);
-      setApiKeys(prev => [...prev, { name: result.name, created: result.created, last_used: null, prefix: result.key.slice(0, 10) + '...' }]);
+      setApiKeys(prev => [...prev, {
+        name: result.name, created: result.created, last_used: null,
+        prefix: result.key.slice(0, 10) + '...',
+        scope: result.scope ?? newKeyScope, access: keyAccess({ ...result, scope: result.scope ?? newKeyScope }),
+      }]);
       setNewKeyName('');
     } catch (err) {
       setKeyFormError(err.message);
@@ -192,13 +210,19 @@ export function AdminPanel() {
   };
 
   const handleDeleteKey = async (name) => {
-    if (!window.confirm(`Delete API key "${name}"?`)) return;
-    try {
-      await adminAPI.deleteKey(name);
-      setApiKeys(prev => prev.filter(k => k.name !== name));
-    } catch (err) {
-      setError(`Delete key failed: ${err.message}`);
-    }
+    if (deleting.isBusy(`key:${name}`)) return;
+    if (!(await confirm({
+      title: `Revoke API key "${name}"?`, message: 'Anything using it loses access.',
+      confirmLabel: 'Revoke', danger: true,
+    }))) return;
+    await deleting.run(`key:${name}`, async () => {
+      try {
+        await adminAPI.deleteKey(name);
+        setApiKeys(prev => prev.filter(k => k.name !== name));
+      } catch (err) {
+        setError(`Revoke key failed: ${err.message}`);
+      }
+    });
   };
 
   const authentikState = AUTHENTIK_STATES[status?.authentik]
@@ -266,7 +290,7 @@ export function AdminPanel() {
       {showCreateUser && (
         <form className="create-form" onSubmit={handleCreateUser}>
           <h3>New User</h3>
-          {userFormError && <div className="form-error">{userFormError}</div>}
+          {userFormError && <div role="alert" className="form-error">{userFormError}</div>}
           <label>Username
             <input
               type="text" value={newUser.username} autoComplete="off"
@@ -333,16 +357,18 @@ export function AdminPanel() {
                   <button
                     className="btn-danger-sm"
                     onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
+                    disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
                     title="Delete user"
+                    aria-label={`Delete user ${user.username}`}
                   >
-                    Delete
+                    {deleting.isBusy(`user:${user.pk || user.id}`) ? 'Deleting…' : 'Delete'}
                   </button>
                 </span>
               </div>
               {editUser?.pk === user.pk && (
                 <form className="create-form edit-user-form" onSubmit={handleUpdateUser}>
                   <h3>Edit {user.username}</h3>
-                  {editError && <div className="form-error">{editError}</div>}
+                  {editError && <div role="alert" className="form-error">{editError}</div>}
                   <label>Email
                     <input
                       type="email" value={editUser.email}
@@ -396,9 +422,15 @@ export function AdminPanel() {
         )}
         <div className="inline-form">
           <input
-            type="text" placeholder="Key name (e.g. ci-runner)"
+            type="text" placeholder="Key name (e.g. ci-runner)" aria-label="Key name"
             value={newKeyName} onChange={e => setNewKeyName(e.target.value)}
           />
+          <select
+            aria-label="Key access" value={newKeyScope}
+            onChange={e => setNewKeyScope(e.target.value)}
+          >
+            {KEY_SCOPES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
           <button type="submit" className="btn-primary" disabled={keyFormBusy}>
             {keyFormBusy ? 'Generating…' : 'Generate'}
           </button>
@@ -410,9 +442,10 @@ export function AdminPanel() {
       ) : apiKeys.length === 0 ? (
         <p className="empty">No API keys configured.</p>
       ) : (
-        <div className="users-table">
+        <div className="users-table keys-table">
           <div className="table-header">
             <span className="col-username">Name</span>
+            <span className="col-access">Access</span>
             <span className="col-email">Key (prefix)</span>
             <span className="col-created">Created</span>
             <span className="col-last">Last Used</span>
@@ -421,11 +454,21 @@ export function AdminPanel() {
           {apiKeys.map((k) => (
             <div key={k.name} className="table-row">
               <span className="col-username">{k.name}</span>
+              <span className={`col-access access-${keyAccess(k)}`} title={k.scope ? `scope: ${k.scope}` : 'no scope (legacy key): full access'}>
+                {keyAccess(k) === 'admin' ? 'Full access' : 'Read-only'}
+              </span>
               <span className="col-email"><code>{k.prefix}</code></span>
               <span className="col-created">{k.created || '—'}</span>
               <span className="col-last">{k.last_used || 'Never'}</span>
               <span className="col-actions">
-                <button className="btn-danger-sm" onClick={() => handleDeleteKey(k.name)}>Delete</button>
+                <button
+                  className="btn-danger-sm"
+                  onClick={() => handleDeleteKey(k.name)}
+                  disabled={deleting.isBusy(`key:${k.name}`)}
+                  aria-label={`Revoke API key ${k.name}`}
+                >
+                  {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}
+                </button>
               </span>
             </div>
           ))}
@@ -554,7 +597,8 @@ export function AdminPanel() {
     <div className="admin-container">
       <div className="admin-header">
         <h1>Admin & Security</h1>
-        {error && <div className="error-banner">{error}</div>}
+        <RefreshButton onClick={reload} refreshing={refreshing} what="admin data" />
+        {error && <div role="alert" className="error-banner">{error}</div>}
       </div>
 
       <div className="admin-tabs">

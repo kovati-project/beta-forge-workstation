@@ -173,6 +173,36 @@ def test_mcp_auth_token_rotation_recreates_its_servers_and_clients(seeded):
     assert "loadout-manager" not in recreated
 
 
+MCP_SERVER_KEYS = {"MCP_FILESYSTEM_TOKEN": "mcp-filesystem", "MCP_BROWSER_TOKEN": "mcp-browser",
+                   "MCP_CODE_EXEC_TOKEN": "mcp-code-exec", "MCP_FETCH_TOKEN": "mcp-fetch"}
+
+
+@pytest.mark.parametrize("key", list(MCP_SERVER_KEYS))
+def test_per_server_mcp_rotation_recreates_only_that_server_and_open_webui(seeded, key):
+    """#215."""
+    seeded.env_file.write_text(seeded.env_file.read_text() + "MCP_AUTH_TOKEN=mcp-shared-token-0123456789\n"
+                               + "".join(f"{k}=old-{k}-0123456789\n" for k in MCP_SERVER_KEYS))
+    before = _env(seeded)
+    _running(seeded, "mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui")
+    body = seeded.client.post(f"/api/secrets/{key}/rotate").json()
+    assert body["status"] == "rotated"
+    assert [up[-1] for up in seeded.exec.find("up")] == [MCP_SERVER_KEYS[key], "open-webui"]
+    after = _env(seeded)
+    assert {k for k in after if after[k] != before[k]} == {key} and TOKEN.fullmatch(after[key])
+
+
+def test_every_mcp_server_takes_its_own_token_with_the_shared_one_as_fallback():
+    """#215. The shared token is a second variable, never the server's own when one is set."""
+    doc = yaml.safe_load((REPO / "docker" / "compose.agentic.yml").read_text(encoding="utf-8"))
+    for key, service in MCP_SERVER_KEYS.items():
+        env = dict(e.split("=", 1) for e in doc["services"][service]["environment"])
+        assert env["MCP_AUTH_TOKEN"] == f"${{{key}:-${{MCP_AUTH_TOKEN}}}}", service
+        assert env["MCP_LEGACY_TOKEN"] == "${MCP_AUTH_TOKEN}", service
+        assert env["MCP_ACCEPT_LEGACY_TOKEN"] == "${MCP_ACCEPT_LEGACY_TOKEN:-1}", service
+        others = set(MCP_SERVER_KEYS) - {key}
+        assert not [o for o in others if o in str(doc["services"][service])], service
+
+
 def test_stopped_consumers_are_not_started(seeded):
     r = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
     assert r.json()["services"] == [{"service": "minio", "status": "not running"}]
@@ -208,12 +238,16 @@ def test_db_password_rotation_alters_the_role_before_touching_env(seeded):
     assert seeded.exec.find("--force-recreate", "langfuse")  # then consumer recreated
 
 
-def test_failed_alter_role_leaves_env_and_services_alone(seeded):
+def test_failed_alter_role_leaves_env_and_services_alone(seeded, caplog):
+    import logging
+    from api.secrets import ROTATION_ROLLED_BACK
     before = seeded.env_file.read_text()
     _running(seeded, "langfuse")
     seeded.exec.on(_is_psql(), rc=2, lines=['psql: error: role "langfuse" does not exist'])
-    r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and "ALTER ROLE langfuse" in r.json()["detail"]
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    assert r.status_code == 502 and r.json()["detail"] == ROTATION_ROLLED_BACK
+    assert "ALTER ROLE langfuse" in caplog.text           # the reason is in the log (#356)
     assert "does not exist" not in r.json()["detail"]
     assert seeded.env_file.read_text() == before
     assert seeded.exec.find("up") == []
@@ -231,7 +265,9 @@ def test_second_instance_failure_reverts_the_first(seeded):
     assert "'dify-db-old'" in statements[-1][1]          # shared role put back
 
 
-def test_failed_revert_is_reported(seeded):
+def test_failed_revert_is_reported(seeded, caplog):
+    import logging
+    from api.secrets import ROTATION_NOT_ROLLED_BACK
     seeded.exec.on(_is_psql("dify-db"), rc=2, lines=["connection refused"])
     calls = {"n": 0}
 
@@ -240,8 +276,10 @@ def test_failed_revert_is_reported(seeded):
             calls["n"] += 1
             return calls["n"] == 2
     seeded.exec.on(second_shared_call_fails, rc=2, lines=["server closed the connection"])
-    detail = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()["detail"]
-    assert "could NOT restore role dify in postgres" in detail
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        detail = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()["detail"]
+    assert detail == ROTATION_NOT_ROLLED_BACK
+    assert "could NOT restore role dify in postgres" in caplog.text
 
 
 def _container(api, name, rc, lines):
@@ -259,11 +297,15 @@ def test_database_container_that_was_never_deployed_is_skipped(seeded):
     assert _env(seeded)["DIFY_DB_PASSWORD"] != "dify-db-old"
 
 
-def test_stopped_database_container_blocks_rotation(seeded):
+def test_stopped_database_container_blocks_rotation(seeded, caplog):
+    import logging
+    from api.secrets import ROTATION_DB_STOPPED
     _container(seeded, "dify-db", 0, ["false"])
     before = seeded.env_file.read_text()
-    r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
-    assert r.status_code == 502 and "dify-db is stopped" in r.json()["detail"]
+    with caplog.at_level(logging.ERROR, logger="api.secrets"):
+        r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
+    assert r.status_code == 502 and r.json()["detail"] == ROTATION_DB_STOPPED
+    assert "dify-db is stopped" in caplog.text
     assert seeded.env_file.read_text() == before
     assert _alters(seeded) == []                  # nothing changed anywhere
 
@@ -319,6 +361,7 @@ def test_every_internal_secret_in_env_example_is_managed():
     example = (REPO / "docker" / ".env.example").read_text(encoding="utf-8")
     keys = set(re.findall(r"^([A-Z0-9_]+)=", example, re.MULTILINE))
     internal = {k for k in keys if any(w in k for w in SECRET_WORDS)} - set(CONFIG_SCHEMA_MAP)
+    internal.discard("MCP_ACCEPT_LEGACY_TOKEN")  # an on/off flag, not a secret
     assert internal - set(MANAGED_SECRETS) == set()
 
 
@@ -329,8 +372,10 @@ def test_managed_secret_consumers_exist_in_compose():
             doc = yaml.safe_load((REPO / "docker" / compose_file).read_text(encoding="utf-8"))
             assert service in doc["services"], (key, compose_file, service)
             text = str(doc["services"][service])
-            # `${KEY:-}` where an empty value is valid (an upgrade without the key)
-            assert f"${{{key}}}" in text or f"${{{key}:-}}" in text, (key, service)
+            # `${KEY:-}` where an empty value is valid (an upgrade without the key);
+            # the per-server MCP tokens fall back to the shared one (#215)
+            assert any(ref in text for ref in (f"${{{key}}}", f"${{{key}:-}}",
+                                               f"${{{key}:-${{MCP_AUTH_TOKEN}}}}")), (key, service)
 
 
 def test_deployed_container_points_env_file_at_a_writable_env():
@@ -411,3 +456,15 @@ def test_redact_psql_removes_literals_and_context():
     red = _redact_psql(out, "abc'def")
     assert "does not exist" in red
     assert "abc" not in red and "def" not in red and "LINE" not in red
+
+
+def test_rotating_minios_password_recreates_it_with_its_init(seeded, monkeypatch):
+    """#68: minio runs as 10900 on /data/minio that minio-init-permissions hands it, so
+    its recreate runs without --no-deps (compose runs the init first and waits)."""
+    monkeypatch.setattr(seeded.secrets, "COMPOSE_DIR", REPO / "docker")
+    _running(seeded, "minio")
+    r = seeded.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
+    assert {"service": "minio", "status": "recreated"} in r.json()["services"]
+    (up,) = seeded.exec.find("up")
+    assert up[-3:] == ["-d", "--force-recreate", "minio"] and "--no-deps" not in up
+    assert up[up.index("-f") + 1].endswith("compose.storage.yml")

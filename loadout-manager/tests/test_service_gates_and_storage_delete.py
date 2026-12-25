@@ -60,7 +60,7 @@ class FakeDockerClient:
         self.list_error = None
         self.get_calls = []
 
-    def list(self, all=False):
+    def list(self, all=False, filters=None):
         if self.list_error:
             raise self.list_error
         return [c for c in self._c if all or c.status == "running"]
@@ -316,6 +316,7 @@ def test_restart_of_an_active_profile_member_is_allowed(lm, svc):
     assert start(svc.api, "vllm-pair-a").status_code == 200
     assert (c.stopped, c.started) == (1, 1)
     assert lm.state["switching"] is False              # slot released
+    assert lm.main._maintenance == []
     assert lm.state["active_profile"] == "inference-pair-a"
 
 
@@ -329,16 +330,24 @@ def test_active_member_start_is_refused_while_a_switch_runs(lm, svc):
     assert lm.state["switching"] is True               # not released by the refused call
 
 
-def test_gate_holds_the_switch_slot_during_the_call(lm, svc):
+def test_gate_keeps_switches_out_during_the_call(lm, svc):
+    """The call keeps a switch out (main._claim_maintenance) but is not a switch
+    itself: `switching` stays false, so /status does not show one and the
+    ProfileServiceDown alert is not muted (#275)."""
     lm.make_active("inference-pair-a")
     seen = []
     c = FakeContainer("vllm-pair-a")
     real_stop = c.stop
-    c.stop = lambda timeout=10: (seen.append(lm.state["switching"]), real_stop(timeout))[1]
+    c.stop = lambda timeout=10: (seen.append((lm.state["switching"], lm.main._claim_switch(),
+                                              list(lm.main._maintenance),
+                                              lm.main.expected_services())),
+                                 real_stop(timeout))[1]
     svc.install(c)
     assert stop(svc.api, "vllm-pair-a").status_code == 200
-    assert seen == [True]
+    assert seen == [(False, False, ["stopping vllm-pair-a"],
+                     lm.profiles["inference-pair-a"]["services"])]
     assert lm.state["switching"] is False
+    assert lm.main._maintenance == []
 
 
 def test_slot_is_released_when_the_start_fails(lm, svc):
@@ -348,6 +357,48 @@ def test_slot_is_released_when_the_start_fails(lm, svc):
     svc.install(c)
     assert start(svc.api, "vllm-pair-a").status_code == 500
     assert lm.state["switching"] is False
+
+
+def test_slot_is_released_when_compose_hangs(lm, svc, monkeypatch):
+    """#289/#361: the container does not exist, so the start goes through
+    services._compose, and that `docker compose up` never returns. The call
+    times out, the process is killed, and the GPU gate's hold is released, so
+    the next switch is not refused forever."""
+    import asyncio
+    lm.make_active("inference-pair-a")
+    svc.install()                                    # no container: compose creates it
+    during = []
+
+    class Hung:
+        returncode = None
+        killed = False
+
+        async def communicate(self):
+            during.append((list(lm.main._maintenance), lm.main._claim_switch()))
+            await asyncio.sleep(3600)
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self):
+            return -9
+
+    proc = Hung()
+
+    async def fake_exec(*argv, **kwargs):
+        return proc
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(svc.mod, "COMPOSE_TIMEOUT_S", 0.05)
+
+    r = start(svc.api, "vllm-pair-a")
+    assert r.status_code == 500 and "exit 124" in r.json()["detail"]
+    assert proc.killed
+    assert during == [(["starting vllm-pair-a"], False)]    # held while compose ran
+    assert lm.main._maintenance == []                       # ...and released after
+    assert lm.state["switching"] is False
+    assert lm.activate("idle").status_code == 200
+    assert lm.state["active_profile"] == "idle"
 
 
 def test_non_gpu_services_are_untouched_by_the_gate(lm, svc):
@@ -458,14 +509,14 @@ def test_ancestor_of_a_denied_path_is_refused(api, data, monkeypatch):
     assert delete(api, "models/vllm").status_code == 403
 
 
-def test_symlinked_directory_into_the_model_store_is_refused(api, data):
+def test_symlinked_directory_into_the_model_store_is_refused(api, data, symlinks):
     os.symlink(data.root / "models/vllm", data.root / "datasets/sneaky")
     r = delete(api, "datasets/sneaky/qwen")
     assert r.status_code == 403
     assert (data.root / "models/vllm/qwen/model.safetensors").exists()
 
 
-def test_symlink_in_datasets_is_removed_without_touching_its_target(api, data):
+def test_symlink_in_datasets_is_removed_without_touching_its_target(api, data, symlinks):
     os.symlink(data.root / "models/vllm/qwen", data.root / "datasets/link")
     assert delete(api, "datasets/link").status_code == 200
     assert not (data.root / "datasets/link").is_symlink()
@@ -571,3 +622,21 @@ def test_without_docker_the_static_rules_still_apply(api, data):
     assert data.storage.services_api.docker_client is None
     assert delete(api, "models/vllm/qwen").status_code == 403
     assert delete(api, "datasets/text/a.jsonl").status_code == 200
+
+
+def test_first_start_of_minio_runs_its_init_container(lm, svc, monkeypatch):
+    """#68: a never-created minio is brought up without --no-deps, so compose runs
+    minio-init-permissions (it hands /data/minio to the minio user) and waits for it."""
+    svc.install()
+    seen = []
+
+    async def fake_compose(compose_file, *args, profile=None):
+        seen.append((compose_file, args, profile))
+        return 0, ""
+    monkeypatch.setattr(svc.mod, "_compose", fake_compose)
+    monkeypatch.setattr(svc.mod, "_COMPOSE_DIR", Path(__file__).resolve().parents[2] / "docker")
+    with open(svc.mod._ENV_FILE, "a") as f:       # minio's required secret
+        f.write("MINIO_ROOT_PASSWORD=x\n")
+    r = start(svc.api, "minio")
+    assert r.status_code == 200, r.text
+    assert seen == [("compose.storage.yml", ("up", "-d", "minio"), None)]

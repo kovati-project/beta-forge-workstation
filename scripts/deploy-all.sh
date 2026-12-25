@@ -9,7 +9,10 @@
 #   bash scripts/deploy-all.sh --phase 13             # single phase
 #   bash scripts/deploy-all.sh --validate             # run validate-phaseNN.sh after each deploy
 #   bash scripts/deploy-all.sh --dry-run              # list phases that would run, no exec
+#   bash scripts/deploy-all.sh --keep-going           # on a failed phase, continue without asking
 #
+# Phase numbers may be written with or without a leading zero (08 = 8).
+# Without a terminal, a failed phase stops the run unless --keep-going is given.
 # Phase 14 (systemd setup) calls sudo — run with a user that has sudo access.
 
 set -euo pipefail
@@ -31,22 +34,48 @@ VALIDATE=false
 DRY_RUN=false
 FAILED_PHASES=()
 SKIPPED_PHASES=()
+VALIDATION_FAILED=()
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
+# phase_number <option> <value>: the value as a decimal phase number. "08" is 8:
+# bash arithmetic would read a leading zero as octal, and 08/09 are not octal.
+phase_number() {
+    local opt=$1 val=${2:-}
+    if [[ -z "$val" ]]; then
+        echo "ERROR: $opt needs a phase number (3-14)" >&2; exit 1
+    fi
+    if [[ ! "$val" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: $opt: '$val' is not a phase number (3-14)" >&2; exit 1
+    fi
+    val=$((10#$val))
+    if (( val < 3 || val > 14 )); then
+        echo "ERROR: $opt: phase $val does not exist (phases are 3-14)" >&2; exit 1
+    fi
+    echo "$val"
+}
+
+KEEP_GOING=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --from)       FROM_PHASE="$2"; shift 2 ;;
-        --to)         TO_PHASE="$2";   shift 2 ;;
-        --phase)      SINGLE_PHASE="$2"; FROM_PHASE="$2"; TO_PHASE="$2"; shift 2 ;;
+        --from)       FROM_PHASE=$(phase_number "$1" "${2:-}"); shift 2 ;;
+        --to)         TO_PHASE=$(phase_number "$1" "${2:-}");   shift 2 ;;
+        --phase)      SINGLE_PHASE=$(phase_number "$1" "${2:-}")
+                      FROM_PHASE=$SINGLE_PHASE; TO_PHASE=$SINGLE_PHASE; shift 2 ;;
         --validate)   VALIDATE=true;   shift ;;
         --dry-run)    DRY_RUN=true;    shift ;;
+        --keep-going) KEEP_GOING=true; shift ;;
         --help|-h)
-            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
-        *) echo "Unknown option: $1"; exit 1 ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
 done
+
+if (( FROM_PHASE > TO_PHASE )); then
+    echo "ERROR: --from $FROM_PHASE is after --to $TO_PHASE; nothing to run" >&2
+    exit 1
+fi
 
 # ── Phase definitions ─────────────────────────────────────────────────────────
 # Each entry: "phase_number|display_name|deploy_script|notes"
@@ -60,10 +89,10 @@ declare -a PHASES=(
     "7|Training Pipeline (Kohya + Axolotl + JupyterLab)|scripts/deploy-phase07.sh|"
     "8|Agentic Workflows & MCP (n8n + Dify)|scripts/deploy-phase08.sh|n8n owner account created manually after deploy."
     "9|Storage, Vector DB & RAG (MinIO + Qdrant + Postgres + Langfuse)|scripts/deploy-phase09.sh|Requires init-secrets.sh to have been run (docker/.env must exist)."
-    "10|Monitoring (Prometheus + Grafana + DCGM)|scripts/deploy-phase10.sh|Change GF_SECURITY_ADMIN_PASSWORD in compose.monitoring.yml first."
+    "10|Monitoring (Prometheus + Grafana + DCGM)|scripts/deploy-phase10.sh|Grafana admin password: GF_ADMIN_PASSWORD in docker/.env (init-secrets.sh)."
     "11|Code Generation (OpenHands + Continue.dev)|scripts/deploy-phase11.sh|Requires Phase 03 (vllm-4gpu serving qwen3.8-27b)."
     "12|Voice I/O (Whisper STT + Piper TTS)|scripts/deploy-phase12.sh|First start downloads whisper-large-v3 (~1.5GB). Allow 2-5 min."
-    "13|Security Hardening (Authentik + UFW)|scripts/deploy-phase13.sh|Auto-generates .env secrets. Requires /data/authentik dirs."
+    "13|Security Hardening (Authentik + UFW)|scripts/deploy-phase13.sh|Requires docker/.env (init-secrets.sh). Creates /data/authentik and deploys Caddy."
     "14|Operations Runbook (systemd auto-start + backup)|scripts/setup-systemd-service.sh|Requires sudo. Installs systemd units and timers."
 )
 
@@ -98,7 +127,7 @@ echo "Phase range:  $FROM_PHASE – $TO_PHASE"
 [[ "$DRY_RUN"  == true ]]  && echo -e "${YELLOW}Mode:         DRY RUN${NC}"
 echo ""
 
-if ! docker info &>/dev/null; then
+if [[ "$DRY_RUN" == false ]] && ! docker info &>/dev/null; then
     err "Docker is not running. Start Docker first."
     exit 1
 fi
@@ -187,7 +216,8 @@ for entry in "${PHASES[@]}"; do
                 if bash "$local_validate"; then
                     log "Phase $num validation passed"
                 else
-                    warn "Phase $num validation reported issues — continuing"
+                    warn "Phase $num validation reported failures — continuing (listed in the summary)"
+                    VALIDATION_FAILED+=("$num")
                 fi
             fi
         fi
@@ -196,7 +226,16 @@ for entry in "${PHASES[@]}"; do
         err "Phase $num FAILED (exit $EXIT_CODE)"
         FAILED_PHASES+=("$num ($name)")
         echo ""
-        read -rp "Phase $num failed. Continue to next phase? [y/N] " CONTINUE
+        if [[ "$KEEP_GOING" == true ]]; then
+            warn "--keep-going: continuing with the next phase"
+            continue
+        fi
+        CONTINUE=n
+        if [[ -t 0 ]]; then
+            read -rp "Phase $num failed. Continue to next phase? [y/N] " CONTINUE || CONTINUE=n
+        else
+            warn "No terminal to ask; stopping (use --keep-going to continue past failures)"
+        fi
         [[ "${CONTINUE,,}" != "y" ]] && break
     fi
 done
@@ -206,17 +245,19 @@ echo ""
 echo -e "${BLUE}━━━ Deployment Summary ━━━${NC}"
 echo ""
 
-if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 ]]; then
+if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 && ${#VALIDATION_FAILED[@]} -eq 0 ]]; then
     echo -e "${GREEN}✓ All phases completed successfully${NC}"
 elif [[ ${#FAILED_PHASES[@]} -eq 0 ]]; then
-    echo -e "${YELLOW}⚠ Completed with skipped phases${NC}"
-    echo "  Skipped: ${SKIPPED_PHASES[*]}"
+    echo -e "${YELLOW}⚠ Completed with skipped phases or failed validation${NC}"
+    [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
+    [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
 else
     echo -e "${RED}✗ Completed with failures${NC}"
     for f in "${FAILED_PHASES[@]}"; do
         echo "  Failed: Phase $f"
     done
     [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
+    [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
 fi
 
 echo ""
@@ -226,11 +267,11 @@ echo "  Grafana:        http://${WORKSTATION_HOST}:3001"
 echo "  n8n:            http://${WORKSTATION_HOST}:5678"
 echo "  Authentik:      http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"
-echo "  OpenHands:      http://${WORKSTATION_HOST}:3003"
+echo "  OpenHands:      https://openhands.ai.local (port 3003 is loopback only)"
 echo ""
 echo "Run full health check:"
 echo "  bash scripts/healthcheck.sh"
 echo ""
 
-[[ ${#FAILED_PHASES[@]} -gt 0 ]] && exit 1
+[[ ${#FAILED_PHASES[@]} -gt 0 || ${#VALIDATION_FAILED[@]} -gt 0 ]] && exit 1
 exit 0

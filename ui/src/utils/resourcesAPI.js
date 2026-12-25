@@ -86,6 +86,16 @@ export async function downloadVllmModel(repoId, localName) {
   return response.json();
 }
 
+// Asks the running download to stop. The backend answers {status: 'cancelling'};
+// the status poll then shows 'cancelled' once the partial files are gone.
+export async function cancelVllmDownload() {
+  const response = await fetch('/api/models/vllm/download/cancel', { method: 'POST' });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, 'Failed to cancel the download'));
+  }
+  return response.json();
+}
+
 // Resolves to the status object, or null when the request failed. Callers must
 // treat null as "unknown" and keep what they last knew: {} is a real answer
 // ("no download"), so returning it on a failed poll made a blip look like the
@@ -197,22 +207,6 @@ export async function getBackupHistory() {
     throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
     console.error('Failed to fetch backup history:', error);
-    throw error;
-  }
-}
-
-export async function runBackupNow() {
-  try {
-    const response = await fetch('/api/backup/run', { method: 'POST' });
-    if (!response.ok) throw new Error(await errorDetail(response, `Failed to start backup (HTTP ${response.status})`));
-    // The endpoint streams the script's output (SSE); wait for it to finish.
-    const text = await response.text();
-    const lines = text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6));
-    const last = lines[lines.length - 1] || '';
-    if (!last.startsWith('✓')) throw new Error(last.replace(/^✗\s*/, '') || 'Backup failed');
-    return { status: 'success', log: lines };
-  } catch (error) {
-    console.error('Failed to start backup:', error);
     throw error;
   }
 }

@@ -1,52 +1,35 @@
 import { useState } from 'react';
 import { Btn } from './Btn';
-import { startTraining, activateProfile } from '../utils/trainingAPI';
-import { useApp } from '../context/AppContext';
+import { startTraining, TRAINING_JOBS_SUPPORTED, TRAINING_UNSUPPORTED_NOTICE } from '../utils/trainingAPI';
 import './TextLoRA5Launch.css';
 
 export function TextLoRA5Launch({ onBack, config, onLaunchSuccess }) {
-  const { state } = useApp();
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState(null);
 
+  // No /activate call first: switching loadouts stops the running models, and
+  // the training API cannot start a job yet (501), so Launch stays disabled.
   const handleLaunch = async () => {
+    if (!TRAINING_JOBS_SUPPORTED) return;
     setLaunching(true);
     setError(null);
 
     try {
-      // Step 1: Activate training profile
-      await activateProfile(config.profile);
-
-      // Wait for switching to complete (poll status)
-      let attempts = 0;
-      while (state.switching && attempts < 60) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        attempts++;
-      }
-
-      // Step 2: Start training
       const trainingConfig = {
         engine: 'axolotl',
         model: config.model,
         dataset_path: config.dataset,
         lora_config: config.lora_config,
       };
-
-      await startTraining(trainingConfig);
-
-      // Success - transition to live view
-      onLaunchSuccess?.(trainingConfig);
+      const job = await startTraining(trainingConfig);
+      // Only a job the backend confirmed opens the live view.
+      onLaunchSuccess?.({ ...trainingConfig, job });
     } catch (err) {
       setError(err.message || 'Failed to start training');
     } finally {
       setLaunching(false);
     }
   };
-
-  // Estimate duration (very rough)
-  const estimatedMinutes = (config.lora_config?.epochs || 3) * 50; // ~50 min per epoch
-  const hours = Math.floor(estimatedMinutes / 60);
-  const minutes = estimatedMinutes % 60;
 
   return (
     <div className="text-lora-launch">
@@ -72,18 +55,16 @@ export function TextLoRA5Launch({ onBack, config, onLaunchSuccess }) {
         </div>
 
         <div className="summary-section">
-          <div className="summary-label">GPU:</div>
-          <div className="summary-value">{config.profile} (all 4, FSDP)</div>
-        </div>
-
-        <div className="summary-section">
-          <div className="summary-label">Est. duration:</div>
-          <div className="summary-value">
-            ~{hours}h {minutes}m
-          </div>
+          {/* The loadout decides the GPUs. A fixed "(all 4, FSDP)" and a made-up
+              "~50 min per epoch" estimate were shown here (#288). */}
+          <div className="summary-label">Loadout:</div>
+          <div className="summary-value">{config.profile || '—'}</div>
         </div>
       </div>
 
+      {!TRAINING_JOBS_SUPPORTED && (
+        <div className="launch-notice" role="note">{TRAINING_UNSUPPORTED_NOTICE}</div>
+      )}
       {error && <div className="error-message">{error}</div>}
 
       <div className="button-row">
@@ -94,7 +75,7 @@ export function TextLoRA5Launch({ onBack, config, onLaunchSuccess }) {
           variant="amber"
           size="sm"
           onClick={handleLaunch}
-          disabled={launching}
+          disabled={launching || !TRAINING_JOBS_SUPPORTED}
         >
           {launching ? 'Starting...' : 'Start Training'}
         </Btn>

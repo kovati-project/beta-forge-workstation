@@ -16,17 +16,28 @@ services:
   # All three networks must exist before starting caddy: ai-auth (compose.auth.yml),
   # ai-workstation (scripts/migrate-network.sh), ai-loadout (compose.loadout.yml).
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     container_name: caddy
     restart: unless-stopped
+    # Non-root (#43, #68): 10080 is a dedicated UID with no host account. Its state
+    # (certs and the local CA in /data, autosave in /config, access logs) is chowned
+    # by caddy-init-permissions below. /data/caddy/Caddyfile stays root-owned; it
+    # only has to be world-readable (deploy-phase13.sh installs it 0644).
+    user: "10080:10080"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # Still root: /data/caddy/certs, /var/log/caddy and caddy-config hold
-    # root-owned files on the host. Going non-root needs a chown first (#68).
-    cap_add:
-      - NET_BIND_SERVICE
+    # Ports 80/443 without any capability: cap_add NET_BIND_SERVICE does not reach a
+    # non-root process (Docker sets no ambient capabilities, and no-new-privileges
+    # blocks the setcap on the caddy binary), so lower the container's own
+    # unprivileged-port floor instead. The sysctl is per network namespace: it only
+    # affects this container. (Docker 20.10+ already defaults it to 0; this pins it.)
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=0
+    depends_on:
+      caddy-init-permissions:
+        condition: service_completed_successfully
     ports:
       - "80:80"
       - "443:443"
@@ -53,6 +64,40 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # One-shot (#68): hands Caddy's writable state to the caddy user (10080) before
+  # caddy starts. Older installs have root-owned files there (Caddy ran as root),
+  # and deploy-phase13.sh creates the host directories with sudo. Only chowns when
+  # something there is not 10080 already, so an install that is fixed costs a
+  # directory walk. Same pattern as dify-init-permissions (compose.agentic.yml).
+  caddy-init-permissions:
+    image: caddy:2.11.9-alpine
+    container_name: caddy-init-permissions
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+        for d in /data /config /var/log/caddy; do
+          if find "$$d" \( ! -user 10080 -o ! -group 10080 \) | head -n 1 | grep -q .; then
+            echo "caddy-init-permissions: chown -R 10080:10080 $$d"
+            chown -R 10080:10080 "$$d"
+          fi
+        done
+    volumes:
+      - /data/caddy/certs:/data
+      - caddy-config:/config
+      - /var/log/caddy:/var/log/caddy
 
 networks:
   ai-auth:

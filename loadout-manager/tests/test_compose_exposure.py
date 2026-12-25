@@ -52,10 +52,15 @@ LOOPBACK_ONLY = {
     "compose.studio.yml": {"comfyui": "8188", "invokeai": "9090", "rembg": "8190"},
     "compose.training.yml": {"kohya": "7860", "unsloth": ("8501", "8889")},
     "compose.storage.yml": {"qdrant": ("6333", "6334"), "postgres": "5432"},
-    "compose.monitoring.yml": {"prometheus": "9091", "dcgm-exporter": "9400", "node-exporter": "9100",
+    # node-exporter is not here since #290: it runs in the host network namespace
+    # (no `ports:`), see test_node_exporter_is_a_host_process below.
+    "compose.monitoring.yml": {"prometheus": "9091", "dcgm-exporter": "9400",
                                "cadvisor": "8989", "alertmanager": "9093"},
     "compose.voice.yml": {"piper-openai": "5000"},
     "compose.webui.yml": {"searxng": "8080"},
+    # #329: Caddy (dify.ai.local, Authentik) and dify-web reach it by container name.
+    # #369: dify-web too; Caddy sends everything but the API paths to dify-web:3000.
+    "compose.agentic.yml": {"dify-api": "5001", "dify-web": "3010"},
 }
 # Deliberately on all interfaces: LAN clients use them directly (docs/security/access-model.md).
 LAN_PORTS = {"8000", "8001", "8002", "8003", "8004", "8005", "8014", "8015", "9099"}
@@ -82,3 +87,87 @@ def test_vllm_and_whisper_ports_stay_on_the_lan():
     assert "whisper" in inf and "9099:8000" in inf["whisper"]
     assert "whisper" not in _published("compose.voice.yml")
     assert seen == LAN_PORTS
+
+
+def test_node_exporter_is_a_host_process_on_loopback_and_docker0_only():
+    """#290: node-exporter needs the host's network namespace to report the host's
+    NICs, so it has no `ports:` and its listen addresses are what keeps it off the
+    LAN (UFW is not relied on): loopback and the docker0 gateway, which is where
+    host.docker.internal (host-gateway) points for Prometheus. Never all interfaces."""
+    doc = yaml.safe_load((DOCKER / "compose.monitoring.yml").read_text(encoding="utf-8"))
+    ne = doc["services"]["node-exporter"]
+    assert ne.get("network_mode") == "host" and "ports" not in ne
+    listen = [a.split("=", 1)[1] for a in ne["command"] if a.startswith("--web.listen-address=")]
+    assert listen == ["127.0.0.1:9100", "${NODE_EXPORTER_DOCKER_GATEWAY:-172.17.0.1}:9100"]
+    assert "host.docker.internal:host-gateway" in doc["services"]["prometheus"]["extra_hosts"]
+
+
+# #369: every published port in every compose file is on loopback unless it is listed
+# here. A new service, or a port added to an existing one, fails until it is bound to
+# 127.0.0.1 or added below with the reason it must be reachable from the LAN.
+# (compose file, service) -> host ports published on all interfaces.
+ALL_INTERFACES = {
+    # the way in from the LAN: Caddy, and Authentik, which Caddy's forward-auth sends to
+    ("compose.caddy.yml", "caddy"): {"80", "443"},
+    ("compose.auth.yml", "authentik"): {"9080", "9443"},
+    # LAN clients use these directly (LAN_PORTS above, docs/security/access-model.md)
+    **{("compose.inference.yml", n): {p.split(":")[0] for p in ports}
+       for n, ports in _published("compose.inference.yml").items() if ports},
+    # protects itself (SELF_PROTECTED above)
+    ("compose.loadout.yml", "loadout-manager"): {"8800"},
+    # still on all interfaces, not yet moved behind Caddy (#213, #68); bind them to
+    # loopback and take them out of this list when they are
+    ("compose.agentic.yml", "n8n"): {"5678"},
+    ("compose.monitoring.yml", "grafana"): {"3001"},
+    ("compose.storage.yml", "minio"): {"9000", "9001"},
+    ("compose.storage.yml", "langfuse"): {"3002"},
+    ("compose.training.yml", "label-studio"): {"8081"},
+    ("compose.training.yml", "jupyterlab"): {"8888"},
+    ("compose.webui.yml", "open-webui"): {"3000"},
+}
+
+
+def _bindings():
+    """(compose, service, host ip or None, host port) for every published port."""
+    for path in sorted(DOCKER.glob("compose.*.yml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, svc in (doc.get("services") or {}).items():
+            for port in svc.get("ports") or []:
+                if isinstance(port, dict):          # long form
+                    yield path.name, name, port.get("host_ip"), str(port.get("published", ""))
+                    continue
+                parts = str(port).split("/")[0].rsplit(":", 2)
+                if len(parts) == 3:
+                    yield path.name, name, parts[0], parts[1]
+                elif len(parts) == 2:
+                    yield path.name, name, None, parts[0]
+                else:                               # container port only: random host port
+                    yield path.name, name, None, ""
+
+
+def test_the_inference_allow_list_is_exactly_the_lan_ports():
+    inference = set().union(*(v for (c, _), v in ALL_INTERFACES.items() if c == "compose.inference.yml"))
+    assert inference == LAN_PORTS
+
+
+def test_no_port_is_published_on_all_interfaces_unless_allow_listed():
+    exposed = {}
+    for compose, name, ip, port in _bindings():
+        if ip in ("127.0.0.1", "[::1]", "::1"):
+            continue
+        assert ip in (None, "", "0.0.0.0"), f"{compose}: {name} binds {ip}:{port}; add a case for it here"
+        exposed.setdefault((compose, name), set()).add(port)
+    unexpected = {k: v - ALL_INTERFACES.get(k, set()) for k, v in exposed.items()}
+    unexpected = {k: v for k, v in unexpected.items() if v}
+    assert not unexpected, f"published on all interfaces and not allow-listed: {unexpected}"
+    # and the list does not keep entries that are no longer exposed
+    stale = {k: v - exposed.get(k, set()) for k, v in ALL_INTERFACES.items()}
+    stale = {k: v for k, v in stale.items() if v}
+    assert not stale, f"allow-listed but no longer published on all interfaces: {stale}"
+
+
+def test_caddy_reaches_dify_web_by_container_name():
+    """#369: with 3010 on loopback, Caddy must use the Docker network, not the host port."""
+    caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
+    assert "reverse_proxy dify-web:3000" in caddyfile
+    assert ":3010" not in caddyfile

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import './Help.css';
 import { HelpNav } from '../components/help/HelpNav';
 import { HelpCommonTasks } from '../components/help/sections/HelpCommonTasks';
@@ -30,7 +30,19 @@ const sectionMap = {
 };
 
 export function Help() {
-  const [active, setActive] = useState('common-tasks');
+  // The section is in the path (#/help/tools), so a section can be linked to,
+  // survives a reload, and Back returns to the previous one (#287).
+  const { section } = useParams();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const legacy = searchParams.get('section');
+  const active = section && sectionMap[section] ? section : 'common-tasks';
+  const setActive = (id) => navigate(`/help/${id}`);
+
+  // Links from before the route (#/help?section=tools) still open the section.
+  if (!section && legacy) {
+    return <Navigate to={sectionMap[legacy] ? `/help/${legacy}` : '/help'} replace />;
+  }
 
   const renderSection = sectionMap[active];
 

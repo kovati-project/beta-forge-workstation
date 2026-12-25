@@ -25,7 +25,7 @@ function ActionChip({ action }) {
     <div className={`la-action ${action.ok ? 'ok' : 'fail'}`}>
       {action.ok ? '✓' : '✗'} {label}
       {!action.ok && action.result?.error && (
-        <div className="la-action-error">{action.result.error}</div>
+        <div role="alert" className="la-action-error">{action.result.error}</div>
       )}
       {action.ok && action.result?.warnings?.length > 0 && (
         <div className="la-action-warn">{action.result.warnings.join(' · ')}</div>
@@ -38,8 +38,11 @@ function ActionChip({ action }) {
 // comes from the server's record of the proposal, and only this button runs it.
 function Proposal({ proposal, onResolved }) {
   const [state, setState] = useState({ phase: 'pending', message: null });
+  const workingRef = useRef(false);  // two clicks in one tick both see 'pending'
 
   const confirm = async () => {
+    if (workingRef.current) return;
+    workingRef.current = true;
     setState({ phase: 'working', message: null });
     try {
       const r = await confirmAssistantAction(proposal.id);
@@ -47,6 +50,8 @@ function Proposal({ proposal, onResolved }) {
       onResolved(true);
     } catch (e) {
       setState({ phase: 'failed', message: e.message });
+    } finally {
+      workingRef.current = false;
     }
   };
 
@@ -67,7 +72,7 @@ function Proposal({ proposal, onResolved }) {
       {state.phase === 'working' && <div className="la-muted">Working…</div>}
       {state.phase === 'done' && <div className="la-action ok">✓ {state.message}</div>}
       {state.phase === 'dismissed' && <div className="la-muted">Dismissed</div>}
-      {state.phase === 'failed' && <div className="la-action-error">{state.message}</div>}
+      {state.phase === 'failed' && <div role="alert" className="la-action-error">{state.message}</div>}
     </div>
   );
 }
@@ -78,6 +83,7 @@ export function LoadoutAssistant({ onChanged }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);  // Enter + click in one tick both see busy === false
   const [error, setError] = useState(null);
   const logRef = useRef(null);
 
@@ -100,7 +106,8 @@ export function LoadoutAssistant({ onChanged }) {
 
   const send = async () => {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busyRef.current) return;
+    busyRef.current = true;
     const next = [...messages, { role: 'user', content: text }];
     setMessages(next);
     setInput('');
@@ -114,6 +121,7 @@ export function LoadoutAssistant({ onChanged }) {
     } catch (e) {
       setError(e.message);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -168,7 +176,7 @@ export function LoadoutAssistant({ onChanged }) {
           </div>
         ))}
         {busy && <div className="la-muted">Thinking…</div>}
-        {error && <div className="la-error">{error}</div>}
+        {error && <div role="alert" className="la-error">{error}</div>}
       </div>
 
       <div className="la-input">

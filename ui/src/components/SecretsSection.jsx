@@ -1,5 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getSecrets, rotateSecret, rotateAllSecrets } from '../utils/settingsAPI';
+import { useDialogs } from '../hooks/useDialogs';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { RefreshButton } from './RefreshButton';
 import './SecretsSection.css';
 
 export function SecretsSection({ isAppliance }) {
@@ -8,26 +11,35 @@ export function SecretsSection({ isAppliance }) {
   const [showAll, setShowAll] = useState(false);
   const [rotating, setRotating] = useState(null);
   const [error, setError] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const { confirm } = useDialogs();
 
-  useEffect(() => {
-    const loadSecrets = async () => {
-      try {
-        const data = await getSecrets();
-        setSecrets(data.secrets || []);
-      } catch (err) {
-        setError(`Could not load secrets: ${err.message}`);
-      } finally {
-        setLoading(false);
-      }
-    };
-    loadSecrets();
-  }, []);
+  // On mount, on Refresh and after a rotation; an answer that arrives after
+  // the panel closed, or after a newer load started, is dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    try {
+      const data = await getSecrets();
+      if (!isCurrent()) return;
+      setSecrets(data.secrets || []);
+      setLoadError(null);
+    } catch (err) {
+      if (isCurrent()) setLoadError(`Could not load secrets: ${err.message}`);
+    } finally {
+      if (isCurrent()) setLoading(false);
+    }
+  });
 
   const failedServices = (result) =>
     (result.services || []).filter((s) => s.status === 'error').map((s) => s.service);
 
   const handleRotate = async (key) => {
-    if (!window.confirm(`Rotate ${key}? Running services that use it will be recreated.`)) return;
+    if (rotating) return;
+    if (!(await confirm({
+      title: `Rotate ${key}?`,
+      message: 'Running services that use it will be recreated with the new value.',
+      confirmLabel: 'Rotate',
+      danger: true,
+    }))) return;
 
     setRotating(key);
     setError(null);
@@ -36,9 +48,7 @@ export function SecretsSection({ isAppliance }) {
       if (result.status !== 'rotated') {
         setError(`${key} was rotated, but recreating ${failedServices(result).join(', ')} failed. Recreate them manually.`);
       }
-      // Reload secrets after rotation
-      const data = await getSecrets();
-      setSecrets(data.secrets || []);
+      await reload();
     } catch (err) {
       setError(`Failed to rotate ${key}: ${err.message}`);
     } finally {
@@ -48,7 +58,13 @@ export function SecretsSection({ isAppliance }) {
 
   const handleRotateAll = async () => {
     const rotatable = secrets.filter((s) => s.rotatable);
-    if (!window.confirm(`Rotate ${rotatable.length} secrets? Running services that use them will be recreated.`)) return;
+    if (rotating) return;
+    if (!(await confirm({
+      title: `Rotate ${rotatable.length} secrets?`,
+      message: 'Running services that use them will be recreated with the new values.',
+      confirmLabel: 'Continue',
+      danger: true,
+    }))) return;
 
     const confirmation = prompt(
       'This will temporarily restart the affected services. Type "rotate all" to confirm:'
@@ -66,8 +82,7 @@ export function SecretsSection({ isAppliance }) {
         if (failedServices(result).length) parts.push(`recreate failed: ${failedServices(result).join(', ')}`);
         setError(`Rotation incomplete (${parts.join('; ')}).`);
       }
-      const data = await getSecrets();
-      setSecrets(data.secrets || []);
+      await reload();
     } catch (err) {
       setError(`Failed to rotate all secrets: ${err.message}`);
     } finally {
@@ -92,7 +107,9 @@ export function SecretsSection({ isAppliance }) {
 
   return (
     <div className="secrets-section">
-      {error && <div className="error-banner">{error}</div>}
+      <RefreshButton row onClick={reload} refreshing={refreshing} disabled={rotating !== null} what="secrets" />
+      {error && <div role="alert" className="error-banner">{error}</div>}
+      {loadError && <div role="alert" className="error-banner">{loadError}</div>}
 
       <table className="secrets-table">
         <thead>
