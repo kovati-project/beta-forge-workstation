@@ -280,7 +280,6 @@ function VllmModelsSection({ refreshKey, dl }) {
 
   const failed = useDeliveredFailure(); // the list, read again after an action
   const { deliver, forget } = failed;
-  const alerted = useRef(null);                                  // the reason the last alert gave
   const latest = useRef(0);                                      // the newest read of the list
 
   // A promise chain, so the effect below sets no state synchronously (#288).
@@ -307,12 +306,8 @@ function VllmModelsSection({ refreshKey, dl }) {
       if (read !== latest.current) return;
       // Keep what was last shown (if anything); say the refresh failed.
       setVllmError(e.message);
-      if (asked) {
-        alerted.current = e.message;
-        deliver('vllm');
-      } else if (e.message !== alerted.current) {
-        forget(); // not the user's action: a new reason goes in the status region
-      }
+      // Only the first read is not asked for, and nothing has been delivered then.
+      if (asked) deliver('vllm');
     });
   }, [deliver, forget]);
 

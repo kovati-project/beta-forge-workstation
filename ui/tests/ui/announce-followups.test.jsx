@@ -191,6 +191,17 @@ describe('Admin', () => {
     await generate();
     expect(alertsIn(form, '.form-error')[0]).not.toBe(third);
   });
+
+  it('the key form error is not announced again on coming back to the tab', async () => {
+    const { container, api } = await renderPage('/admin/keys');
+    const keysForm = () => container.querySelector('.create-form');
+    await click(api, within(keysForm()).getByRole('button', { name: 'Generate' }));
+    expect(alertsIn(keysForm(), '.form-error')).toHaveLength(1);
+    const tabs = container.querySelector('.admin-tabs') || container;
+    await click(api, within(tabs).getByRole('button', { name: 'Overview' }));
+    await click(api, within(tabs).getByRole('button', { name: /^API Keys/ }));
+    expect(alertsIn(keysForm(), '.form-error')).toEqual([]);
+  });
 });
 
 describe('LLM traces', () => {

@@ -112,11 +112,11 @@ export function AdminPanel() {
   const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [createdKey, setCreatedKey] = useState(null);
   const [keyFormError, setKeyFormError] = useState(null);
-  const [keyFormTry, setKeyFormTry] = useState(0); // a new element per error, so a repeat is read
   const [keyFormBusy, setKeyFormBusy] = useState(false);
+  // An alert, read again on a repeat; coming back to the tab does not repeat it.
   const failKeyForm = (text) => {
     setKeyFormError(text);
-    setKeyFormTry((n) => n + 1);
+    failed.deliver('keyForm');
   };
 
   // On mount and on Refresh; an answer that arrives after the page was left,
@@ -500,7 +500,7 @@ export function AdminPanel() {
 
       <form className="create-form" onSubmit={handleGenerateKey}>
         <h3>Generate New Key</h3>
-        {keyFormError && <div key={keyFormTry} role="alert" className="form-error">{keyFormError}</div>}
+        {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className="form-error">{keyFormError}</div>}
         {createdKey && (
           <div className="key-reveal">
             <p>Key generated — copy it now, it will not be shown again:</p>
