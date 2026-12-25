@@ -5,6 +5,7 @@ import {
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
+import { LiveStatus } from './LiveStatus';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { useApp } from '../context/useApp';
@@ -388,11 +389,8 @@ function VllmModelsSection({ refreshKey, dl }) {
       <>
       {/* Active Slots */}
       <div className="vllm-subsection-label">Active Slots</div>
-      {restartError && (
-        <div className={restartError.busy ? 'busy-message' : 'error-message'} role={restartError.busy ? 'status' : 'alert'}>
-          {restartError.text}
-        </div>
-      )}
+      {restartError && !restartError.busy && <div className="error-message" role="alert">{restartError.text}</div>}
+      <LiveStatus className="busy-message">{restartError?.busy ? restartError.text : null}</LiveStatus>
       <table className="models-table">
         <thead>
           <tr>
