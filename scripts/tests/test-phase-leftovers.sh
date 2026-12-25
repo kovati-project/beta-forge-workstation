@@ -452,12 +452,16 @@ for d in postgres qdrant; do
     check "...minio, which needs no database, is started"   started storage minio
     if [[ "$d" == postgres ]]; then
         check "...langfuse, which needs it, is not"         not_started storage langfuse
-        check "...and the message says so"                  says 'Not started, because they depend on postgres: langfuse.'
+        check "...and the message says so"                  says 'Not started: langfuse, which depends on postgres.'
     else
         check "...langfuse, which does not need it, is"     started storage langfuse
-        check "...and nothing is reported as held back"     lacks 'Not started, because'
+        check "...and nothing is reported as held back"     lacks 'Not started:'
     fi
 done
+
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY="postgres qdrant" DB_WAIT_TIMEOUT=4
+check "phase09, both unhealthy: each is named"              eval 'says "postgres is not healthy" && says "qdrant is not healthy"'
+check "...langfuse is held back for postgres only"          says 'Not started: langfuse, which depends on postgres.'
 
 db deploy-phase09.sh STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4
 check "phase09, first init, unhealthy postgres: fails"      rc_is 1
@@ -484,7 +488,7 @@ check "...without recreating it"                            no_db_recreate
 check "...authentik is not started"                         not_started auth authentik
 check "...nor its worker"                                   not_started auth authentik-worker
 check "...redis, which needs no database, is"               started auth redis
-check "...and the message says so"                          says 'depend on authentik-postgres: authentik authentik-worker.'
+check "...and the message says so"                          eval 'says "Not started: authentik, which depends on authentik-postgres." && says "Not started: authentik-worker, which depends on authentik-postgres."'
 
 db deploy-phase13.sh STUB_HAVE=authentik-postgres STUB_UNHEALTHY=authentik-redis DB_WAIT_TIMEOUT=4
 check "phase13, unhealthy redis: fails"                     rc_is 1
@@ -598,6 +602,49 @@ check "no healthcheck, stopped: fails"                      rc_is 1
 waits 20 '' 'none true true t1' "$UP"
 check "no healthcheck, steady after a restart: passes"      rc_is 0
 check "...on two looks at the same start"                   looks 3
+
+# several are waited for together: one timeout for the group, not one each
+mkdir -p "$WORK/groupbin"
+# docker: a name in $BAD is unhealthy; one in $SLOW starts until its third look;
+# one in $BARE has no healthcheck and runs steadily
+cat > "$WORK/groupbin/docker" <<'STUBEOF'
+#!/usr/bin/env bash
+name=${!#}
+echo "$name" >> "$SEQ.looks"
+in_list() { [[ " $1 " == *" $name "* ]]; }
+if in_list "${BAD:-}"; then echo "unhealthy true false t1"
+elif in_list "${SLOW:-}" && [[ "$(grep -cx -- "$name" "$SEQ.looks")" -lt 3 ]]; then echo "starting true false t1"
+elif in_list "${BARE:-}"; then echo "none true false t1"
+else echo "healthy true false t1"; fi
+STUBEOF
+cp "$WORK/waitbin/sleep" "$WORK/groupbin/sleep"
+chmod +x "$WORK"/groupbin/*
+# group <limit> <service>...: wait_for_services on compose.auth.yml's services; sets
+# RC, OUT ("<services>|<containers>" not healthy), TOTAL (seconds slept), MSGS
+group() {
+    local limit=$1
+    shift
+    export SEQ="$WORK/group"
+    rm -f "$SEQ.looks" "$SEQ.sleeps"
+    OUT=$(PATH="$WORK/groupbin:$PATH" DB_WAIT_TIMEOUT=$limit timeout 30 bash -c 'set -euo pipefail; source "$0"
+        wait_for_services compose.auth.yml "$@"; echo "$UNHEALTHY_SVCS|$UNHEALTHY_DBS"' \
+        "$ROOT/scripts/lib/databases.sh" "$@" 2>"$WORK/group.err")
+    RC=$?
+    TOTAL=$(awk '{t += $1} END {print t + 0}' "$SEQ.sleeps" 2>/dev/null || echo 0)
+}
+unhealthy_are() { [[ "$OUT" == "$1" ]]; }
+total() { [[ "$TOTAL" -eq "$1" ]]; }
+BAD="authentik-postgres authentik-redis" group 10 postgres redis
+check "two unhealthy: one shared timeout, not one each"     total 10
+check "...both are named, in the order given"               unhealthy_are 'postgres redis|authentik-postgres authentik-redis'
+BAD=authentik-postgres SLOW=authentik-redis group 10 postgres redis
+check "a slow one next to an unhealthy one: passes"         unhealthy_are 'postgres|authentik-postgres'
+check "...within the same timeout"                          total 10
+SLOW=authentik-redis BARE=authentik-postgres group 30 postgres redis
+check "with and without a healthcheck together: all pass"   unhealthy_are '|'
+check "...looking at the one without again 5 seconds later" total 10
+group 10
+check "nothing to wait for: passes at once"                 unhealthy_are '|'
 
 # every Redis in the compose files is waited for, and has a healthcheck to wait on
 redis_waited_for() {

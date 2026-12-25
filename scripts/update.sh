@@ -12,7 +12,8 @@
 #   Compose files changed → pull + up -d for the NON-GPU services that already
 #                           exist; GPU services are never started or recreated.
 #                           A stopped service that start-all.sh does not start
-#                           (e.g. Dify) is pulled but left stopped
+#                           (e.g. Dify) is pulled but left stopped, except a
+#                           database or Redis that an applied service depends on
 #   Scripts changed       → logged (takes effect on next run)
 #   Monitoring configs    → compose.monitoring.yml is applied, then each running
 #     (configs/prometheus,  service whose config changed is told: SIGHUP for
@@ -24,8 +25,10 @@
 # container the run says so, with the
 # commands to back up and recreate by hand. Same list as POST /api/stack/update.
 # They are started first, and Redis (authentik-redis, dify-redis) is applied with
-# them. When one does not get healthy, the services that depend on it (compose
-# depends_on) are not applied and the run fails.
+# them; a stopped one that a service being applied depends on is started too. They
+# are waited for together. When one does not get healthy, or has no container (this
+# script does not create it), the services that depend on it (compose depends_on)
+# are not applied and the run fails.
 #
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
@@ -560,6 +563,29 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             fi
         done
         targets=("${kept[@]}")
+        # A database or Redis that something about to be applied depends on is needed:
+        # a stopped one (left in $stopped above, e.g. dify-db) is started like the
+        # others, a database without being recreated. One without a container is not
+        # created here (#233), so what needs it is held back below.
+        missing=()
+        for dep in $all_defined; do
+            is_db_service "$compose_file" "$dep" || is_wait_only_service "$compose_file" "$dep" || continue
+            needed=false
+            for svc in "${targets[@]}" "${with_init[@]}"; do
+                if depends_on_any "$full" "$svc" "$dep"; then needed=true; break; fi
+            done
+            $needed || continue
+            if ! grep -qx -- "$dep" <<< "$existing"; then
+                missing+=("$dep")
+            elif [[ " ${stopped[*]} " == *" $dep "* ]]; then
+                log "$compose_file: $dep is stopped, but a service being applied depends on it: starting it"
+                if is_db_service "$compose_file" "$dep"; then databases+=("$dep")
+                else targets+=("$dep"); fi
+                kept=()
+                for svc in "${stopped[@]}"; do [[ "$svc" == "$dep" ]] || kept+=("$svc"); done
+                stopped=("${kept[@]}")
+            fi
+        done
         present=("${targets[@]}" "${with_init[@]}" "${databases[@]}" "${stopped[@]}")
         if [[ ${#stopped[@]} -gt 0 ]]; then
             warn "$compose_file: stopped, and start-all.sh does not start them either, so left stopped: ${stopped[*]}. They get the new definition when you next bring them up."
@@ -580,7 +606,8 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
         fi
         # Databases and Redis first (scripts/lib/databases.sh): what depends on one
-        # that does not get healthy is left as it is (#501 does the same for a start).
+        # that is missing or does not get healthy is left as it is (#501 does the
+        # same for a start).
         # A database is only started; Redis is recreated if it changed.
         wait_only=()
         kept=()
@@ -601,23 +628,22 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         for c in $UNHEALTHY_DBS; do
             fail "$compose_file: $c is not healthy (check: docker logs $c)"
         done
-        if [[ -n "$UNHEALTHY_SVCS" ]]; then
-            held=()
+        for svc in "${missing[@]}"; do
+            fail "$compose_file: $(container_of "$compose_file" "$svc") has no container, and update.sh does not create it (to create it: docker compose --env-file docker/.env -f docker/$compose_file up -d --no-recreate $svc)"
+        done
+        unavailable="$UNHEALTHY_SVCS ${missing[*]}"
+        if [[ -n "${unavailable// /}" ]]; then
             kept=()
             kept_init=()
-            for svc in "${targets[@]}"; do
-                if depends_on_any "$full" "$svc" "$UNHEALTHY_SVCS"; then held+=("$svc")
+            for svc in "${targets[@]}" "${with_init[@]}"; do
+                why=$(blocked_by "$full" "$svc" "$unavailable")
+                if [[ -n "$why" ]]; then
+                    fail "$compose_file: not applied: $svc, which depends on $why"
+                elif [[ " ${with_init[*]} " == *" $svc "* ]]; then kept_init+=("$svc")
                 else kept+=("$svc"); fi
-            done
-            for svc in "${with_init[@]}"; do
-                if depends_on_any "$full" "$svc" "$UNHEALTHY_SVCS"; then held+=("$svc")
-                else kept_init+=("$svc"); fi
             done
             targets=("${kept[@]}")
             with_init=("${kept_init[@]}")
-            if [[ ${#held[@]} -gt 0 ]]; then
-                fail "$compose_file: not applied, because they depend on $UNHEALTHY_DBS: ${held[*]}"
-            fi
         fi
         # First start what is stopped without recreating anything; then recreate
         # the non-database services only. --no-deps on every `up`: without it

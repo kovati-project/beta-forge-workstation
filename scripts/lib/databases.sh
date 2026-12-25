@@ -12,6 +12,16 @@
 #                         START_FAILED=1 and UNHEALTHY_DBS (their containers; empty
 #                         otherwise)
 #   report_database       warn, and MANUAL=() (databases to recreate by hand)
+#
+# Who starts what before its dependents:
+#   up_keeping_databases  every database and Redis of the file that is not running; a
+#                         missing one is created. Used by start-all.sh and the deploy
+#                         phases, for the storage and auth stacks (nothing boots Dify).
+#   update.sh             (its own loop, with wait_for_services and blocked_by) the
+#                         ones with a container that are running, started by a boot,
+#                         or needed by a service it applies (so a stopped dify-db is
+#                         started when dify-api is applied). It never creates one:
+#                         without a container, what depends on it is not applied.
 
 # Database containers, as <compose file>:<compose service>.
 # Keep in step with REPORT_ONLY in loadout-manager/api/stack.py (a test checks it).
@@ -36,51 +46,71 @@ container_of() { # <compose file> <service>
     esac
 }
 
-# wait_db_healthy <container>: give a database (or Redis) that was just started its
-# healthcheck before its clients start (they are started with --no-deps, so
-# compose does not wait for them). A container without a healthcheck (a database made
-# before the compose file had one, and never recreated) has to be running and not
-# restarting at two checks DB_STABLE_INTERVAL seconds (default 5) apart, with the
-# same start time, so that a crash loop does not pass. A container that cannot be
-# inspected is not healthy. DB_WAIT_TIMEOUT seconds, default 180.
+# wait_db_healthy <container>...: give databases (and Redis) that were just started
+# their healthchecks before their clients start (they are started with --no-deps, so
+# compose does not wait for them). All are looked at in turn until each is healthy or
+# one shared deadline passes: several that fail cost one timeout together, not one
+# each, which keeps a boot within the systemd unit's TimeoutStartSec.
+# A container without a healthcheck (a database made before the compose file had one,
+# and never recreated) has to be running and not restarting at two checks
+# DB_STABLE_INTERVAL seconds (default 5) apart, with the same start time, so that a
+# crash loop does not pass. A container that cannot be inspected is not healthy.
+# DB_WAIT_TIMEOUT seconds, default 180. Returns 1 if any is not healthy;
+# NOT_HEALTHY names those.
 wait_db_healthy() {
-    local name="$1" waited=0 limit="${DB_WAIT_TIMEOUT:-180}" gap="${DB_STABLE_INTERVAL:-5}"
-    local state health running restarting started seen="" pause
+    local waited=0 limit="${DB_WAIT_TIMEOUT:-180}" gap="${DB_STABLE_INTERVAL:-5}"
+    local name state health running restarting started pause
+    local -a pending=("$@") still
+    local -A seen=()
+    NOT_HEALTHY=""
     [[ "$gap" =~ ^[1-9][0-9]*$ ]] || gap=5
-    while true; do
-        if ! state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}' "$name"); then
-            echo "Cannot inspect the container $name, so it does not count as healthy." >&2
-            return 1
-        fi
-        read -r health running restarting started <<< "$state"
+    while [ "${#pending[@]}" -gt 0 ]; do
+        still=()
         pause=2
-        case "$health" in
-            healthy) return 0 ;;
-            none)
-                pause=$gap
-                if [[ "$running" == true && "$restarting" == false ]]; then
-                    [[ -z "$seen" || "$started" != "$seen" ]] || return 0
-                    seen=$started
-                else
-                    seen=""
-                fi ;;
-        esac
-        [ "$waited" -lt "$limit" ] || return 1
+        for name in "${pending[@]}"; do
+            if ! state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}' "$name"); then
+                echo "Cannot inspect the container $name, so it does not count as healthy." >&2
+                NOT_HEALTHY="${NOT_HEALTHY:+$NOT_HEALTHY }$name"
+                continue
+            fi
+            read -r health running restarting started <<< "$state"
+            case "$health" in
+                healthy) continue ;;
+                none)
+                    pause=$gap
+                    if [[ "$running" == true && "$restarting" == false ]]; then
+                        [[ -z "${seen[$name]:-}" || "$started" != "${seen[$name]}" ]] || continue
+                        seen[$name]=$started
+                    else
+                        seen[$name]=""
+                    fi ;;
+            esac
+            still+=("$name")
+        done
+        pending=(${still[@]+"${still[@]}"})
+        [ "${#pending[@]}" -gt 0 ] && [ "$waited" -lt "$limit" ] || break
         sleep "$pause"
         waited=$((waited + pause))
     done
+    for name in ${pending[@]+"${pending[@]}"}; do
+        NOT_HEALTHY="${NOT_HEALTHY:+$NOT_HEALTHY }$name"
+    done
+    [ -z "$NOT_HEALTHY" ]
 }
 
-# wait_for_services <compose file> <service>...: wait_db_healthy for the container of
-# each. UNHEALTHY_SVCS (the services, for depends_on_any) and UNHEALTHY_DBS (their
-# containers) name the ones that did not get there; the caller reports them.
+# wait_for_services <compose file> <service>...: wait_db_healthy for their containers.
+# UNHEALTHY_SVCS (the services, for blocked_by) and UNHEALTHY_DBS (their containers)
+# name the ones that did not get there, in the order given; the caller reports them.
 wait_for_services() {
     local file="$1" svc container
+    local -a containers=()
     shift
     UNHEALTHY_SVCS="" UNHEALTHY_DBS=""
+    for svc in "$@"; do containers+=("$(container_of "$file" "$svc")"); done
+    ! wait_db_healthy ${containers[@]+"${containers[@]}"} || return 0
     for svc in "$@"; do
         container=$(container_of "$file" "$svc")
-        ! wait_db_healthy "$container" || continue
+        [[ " $NOT_HEALTHY " == *" $container "* ]] || continue
         UNHEALTHY_SVCS="${UNHEALTHY_SVCS:+$UNHEALTHY_SVCS }$svc"
         UNHEALTHY_DBS="${UNHEALTHY_DBS:+$UNHEALTHY_DBS }$container"
     done
@@ -117,6 +147,17 @@ depends_on_any() {
     return 1
 }
 
+# blocked_by <compose file path> <service> <services>: which of the space separated
+# <services> it depends on (as depends_on_any), as container names, comma separated.
+# Prints an empty line when none.
+blocked_by() {
+    local dep out=""
+    for dep in $3; do
+        ! depends_on_any "$1" "$2" "$dep" || out="${out:+$out, }$(container_of "$(basename "$1")" "$dep")"
+    done
+    echo "$out"
+}
+
 # up_keeping_databases <compose file>: `up -d` on the file's default services, except
 # that a database container is only created when it is missing and started when it is
 # stopped, never recreated (#233, #406). update.sh leaves a new database image or
@@ -124,8 +165,8 @@ depends_on_any() {
 # Redis (WAIT_ONLY_SERVICES) is brought up like any service, but ahead of the rest.
 # When one of either does not get healthy, the services that depend on it are not started.
 up_keeping_databases() {
-    local file="$1" full="$REPO_ROOT/docker/$1" all svc container
-    local -a kept_dbs=() new_dbs=() wait_only=() with_init=() others=() start_init=() start=() held=()
+    local file="$1" full="$REPO_ROOT/docker/$1" all svc container why
+    local -a kept_dbs=() new_dbs=() wait_only=() with_init=() others=() start_init=() start=()
     UNHEALTHY_DBS=""
     all=$(docker compose -f "$full" config --services) || return 1
     for svc in $all; do
@@ -163,17 +204,13 @@ up_keeping_databases() {
     done
     # What depends on an unhealthy one is left as it is; the rest is started.
     # compose would not hold it back itself: see --no-deps below.
-    for svc in "${with_init[@]}"; do
-        if depends_on_any "$full" "$svc" "$UNHEALTHY_SVCS"; then held+=("$svc")
-        else start_init+=("$svc"); fi
-    done
-    for svc in "${others[@]}"; do
-        if depends_on_any "$full" "$svc" "$UNHEALTHY_SVCS"; then held+=("$svc")
+    for svc in "${with_init[@]}" "${others[@]}"; do
+        why=$(blocked_by "$full" "$svc" "$UNHEALTHY_SVCS")
+        if [ -n "$why" ]; then
+            log_error "Not started: $svc, which depends on $why. Run this again once that is healthy."
+        elif [[ " ${with_init[*]} " == *" $svc "* ]]; then start_init+=("$svc")
         else start+=("$svc"); fi
     done
-    if [ "${#held[@]}" -gt 0 ]; then
-        log_error "Not started, because they depend on $UNHEALTHY_DBS: ${held[*]}. Run this again once it is healthy."
-    fi
     # Init-backed services without --no-deps, so compose runs the init first (their
     # only dependency). Everything else with it, so no database is recreated on the way.
     if [ "${#start_init[@]}" -gt 0 ]; then
