@@ -82,7 +82,7 @@ fi
 
 # 8. All services defined in compose
 for service in prometheus grafana dcgm-exporter node-exporter cadvisor; do
-    if docker compose -f docker/compose.monitoring.yml config | grep -q "^    $service:"; then
+    if docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null | grep -qx "$service"; then
         check_pass "Service defined: $service"
     else
         check_fail "Service not defined: $service"
