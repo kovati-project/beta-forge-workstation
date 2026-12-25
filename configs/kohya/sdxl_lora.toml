@@ -3,7 +3,9 @@ pretrained_model_name_or_path = "/models/checkpoints/sdxl-base/sd_xl_base_1.0.sa
 v_parameterization = false
 
 [dataset_arguments]
-train_data_dir = "/dataset/images/tagged"
+# Kohya folder mode reads only `<repeats>_<name>` subfolders of this directory, for
+# example /dataset/tagged/10_myconcept/. Images placed directly in it are ignored.
+train_data_dir = "/dataset/tagged"
 resolution = "1024,1024"
 batch_size = 2
 enable_bucket = true
