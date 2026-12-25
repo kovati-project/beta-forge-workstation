@@ -5,7 +5,7 @@ to 20 of the [catch-up runbook](adapress-catchup-2026-12.md) ("catch-up" below) 
 same go. It replaces the order of those steps and of the Unreleased upgrade notes in
 `CHANGELOG.md`; both still hold the details.
 
-Written against `main` at `cbedc0d` and the read-only host check of 2026-12-25 16:30 UTC
+Written against `main` at `ac67cdd` and the read-only host check of 2026-12-25 16:30 UTC
 ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75)). **None of it
 has been run on the host.** Run it by hand as `kasemo`, from the checkout, without `sudo`
 unless shown. Read this page on GitHub: the checkout does not have it until step 2.
@@ -94,7 +94,7 @@ grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect no
 ```bash
 git fetch origin
 git log --oneline -5 origin/main
-git diff cbedc0d origin/main -- CHANGELOG.md docker configs scripts \
+git diff ac67cdd origin/main -- CHANGELOG.md docker configs scripts \
   loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml
 ```
 
@@ -353,18 +353,20 @@ lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect 
   an `@`").
 - `http://localhost:9091/rules` on the host lists `GPURowRemapFailure`; the Monitor page
   shows the alert receivers you expect (note #401).
-- On the same page, `BackupLastRunFailed`, `BackupOverdue` and `BackupNoData` are listed and
-  `http://localhost:9091/alerts` shows none of them pending or firing (#583).
+- `http://localhost:9091/rules` also lists `BackupLastRunFailed`, `BackupOverdue` and
+  `BackupNoData`, and `http://localhost:9091/alerts` shows none of them pending or firing (#583).
 - `[DATA]` If `AUTHENTIK_TOKEN` is set, check Admin > Users against the real Authentik (#573,
   [#60](https://github.com/kovati-project/beta-forge-workstation/issues/60)): create a
-  throwaway user, see it under Directory > Users in Authentik, edit its email and name,
-  deactivate it, delete it and see that it is gone. A second create with the same username
-  says why it is refused.
+  throwaway user and see it under Directory > Users in Authentik. Create it again with the same
+  username: that is refused, with the reason. Then edit its email and name, deactivate it,
+  delete it and see that no test account is left in Authentik.
 - Whisper memory: note #403, only if whisper runs.
-- Optional: `ALERT_WEBHOOK_URL` so that alerts reach you (note #132; edit `docker/.env` in
-  place, or recreate with `docker compose -f docker/compose.loadout.yml up -d --force-recreate
-  loadout-manager`, #582), and
-  [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
+- Optional: `ALERT_WEBHOOK_URL` so that alerts reach you (note #132). Edit `docker/.env` in
+  place, so that the running Loadout Manager keeps seeing the file (#582), **and** then always
+  recreate it, or the new value is not used and no alert is sent:
+  `docker compose -f docker/compose.loadout.yml up -d loadout-manager`. Then press **Send test**
+  on the Monitor page.
+- Optional: [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
 
 ### 11. Firewall (catch-up 18)
 
