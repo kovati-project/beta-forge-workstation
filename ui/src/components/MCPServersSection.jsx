@@ -175,6 +175,7 @@ export function MCPServersSection() {
             const isRunning = svc?.status === 'running';
             // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
             const optedOut = svc?.disabled_reason;
+            const reasonId = optedOut ? `${server.name}-opted-out` : undefined;
             const testResult = testResults[server.name];
             const connStr = getConnectionString(server);
 
@@ -191,7 +192,7 @@ export function MCPServersSection() {
                 </div>
 
                 <div className="card-role">Role: {server.role}</div>
-                {optedOut && <div className="card-role">Opted out: {optedOut}</div>}
+                {optedOut && <div className="card-role" id={reasonId}>Opted out: {optedOut}</div>}
 
                 {testResult && (
                   <div className={`test-result ${testResult.success ? 'success' : 'error'}`}>
@@ -220,6 +221,7 @@ export function MCPServersSection() {
                     title={isRunning ? 'Stop' : optedOut || 'Start'}
                     aria-label={`${server.name} running`}
                     aria-pressed={isRunning}
+                    aria-describedby={reasonId}
                   >
                     {isRunning ? '●' : '○'}
                   </button>

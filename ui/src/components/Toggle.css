@@ -7,8 +7,19 @@
   color: var(--text3); /* rendered value: LLMTracesSection's .toggle used to apply to every toggle (#354) */
 }
 
+/* Hidden to the eye only: display: none would take the switch out of the tab
+   order and the accessibility tree. */
 .toggle input {
-  display: none;
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.toggle input:focus-visible + .toggle-track {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .toggle-track {

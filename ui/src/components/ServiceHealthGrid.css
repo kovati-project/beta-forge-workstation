@@ -7,7 +7,7 @@
   padding: 12px;
   flex: 3;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   gap: 10px;
   min-height: 140px;
 }
@@ -65,10 +65,14 @@
   overflow: hidden;
 }
 
+/* Long names wrap, at the hyphens where they can; the tiles of a row stretch alike. */
 .service-tile-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.service-tile-header .dot-status {
+  flex-shrink: 0;
 }
 
 .service-tile-port {
