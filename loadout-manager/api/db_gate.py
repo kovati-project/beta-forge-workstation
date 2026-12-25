@@ -162,3 +162,12 @@ def why_held(containers: List[str]) -> str:
     checks = " ; ".join(f"docker logs {c}" for c in containers)
     return (f"because it depends on {' and '.join(containers)}, not running and healthy "
             f"(check: {checks})")
+
+
+def container_of(compose_dir: Path, compose_file: str, service: str) -> str:
+    """The container name of ``service``, as dependencies() names it."""
+    try:
+        doc = yaml.safe_load((Path(compose_dir) / compose_file).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return service
+    return ((doc.get("services") or {}).get(service) or {}).get("container_name") or service

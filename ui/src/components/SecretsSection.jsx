@@ -33,6 +33,12 @@ export function SecretsSection({ isAppliance }) {
   const failedServices = (result) =>
     (result.services || []).filter((s) => s.status === 'error').map((s) => s.service);
 
+  // Running services left alone because their database or Redis is not ready;
+  // `detail` says which, and how to apply the new value afterwards.
+  const heldBack = (result) =>
+    (result.services || []).filter((s) => s.status === 'held back')
+      .map((s) => `${s.service}: ${s.detail}`);
+
   // Databases a rotation leaves to the operator (#379). Kept across rotations:
   // one that changes no database password must not drop an earlier entry.
   const addByHand = (result) => {
@@ -58,7 +64,11 @@ export function SecretsSection({ isAppliance }) {
       const result = await rotateSecret(key);
       addByHand(result);
       if (result.status !== 'rotated') {
-        setError(`${key} was rotated, but recreating ${failedServices(result).join(', ')} failed. Recreate them manually.`);
+        const failed = failedServices(result);
+        const parts = [`${key} was rotated, but not every service has the new value.`];
+        if (failed.length) parts.push(`Recreating ${failed.join(', ')} failed; recreate manually.`);
+        parts.push(...heldBack(result));
+        setError(parts.join(' '));
       }
       await reload();
     } catch (err) {
@@ -93,6 +103,7 @@ export function SecretsSection({ isAppliance }) {
         const parts = [];
         if (failedKeys.length) parts.push(`not rotated: ${failedKeys.join(', ')}`);
         if (failedServices(result).length) parts.push(`recreate failed: ${failedServices(result).join(', ')}`);
+        parts.push(...heldBack(result));
         setError(`Rotation incomplete (${parts.join('; ')}).`);
       }
       await reload();
