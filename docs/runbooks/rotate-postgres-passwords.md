@@ -22,7 +22,8 @@ A running consumer whose database or Redis does not get healthy within
 the reason and the command to run once that is fixed. Until then it runs with the old
 value. The commands go by what each container is at that moment: no `up` command starts a
 stopped service or creates one that has no container, and where that cannot be told (or
-the container is paused) both are given to choose from. A Redis left stopped has to be
+the container is paused) both are given to choose from. A Redis that they need is the
+exception: without a container it is created and started, and one left stopped has to be
 started afterwards; the response gives the command. A consumer of a Redis that could not
 be recreated, or that still has another
 password than `docker/.env` (also from an earlier rotation), is held back too: recreate

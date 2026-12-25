@@ -150,9 +150,8 @@ def test_what_cannot_be_checked_gets_both_commands(restarting, caplog, answer):
     _fake_host(restarting, redis=answer, authentik_worker="exited")
     assert _hint(_refused(restarting, caplog)) == (
         f"{WHAT} {HOW}: (authentik-redis could not be checked: run `{_up('redis')}` for it if "
-        f"it is running, `{_no_start('redis')}` if it is stopped, neither if it has no "
-        f"container), then `{_up('authentik')}`, then `{_no_start('authentik-worker')}`"
-        f"{_redis_needed()}")
+        f"it is running or has no container, `{_no_start('redis')}` if it is stopped), then "
+        f"`{_up('authentik')}`, then `{_no_start('authentik-worker')}`{_redis_needed()}")
 
 
 def test_nothing_is_named_when_there_is_no_container_at_all(restarting, caplog):
@@ -229,6 +228,9 @@ def _claim_names(source):
                     modules.add(a.asname or a.name)
                 elif (node.module or "").endswith("service_locks") and a.name in _CLAIMING:
                     functions.add(a.asname or a.name)
+        elif isinstance(node, ast.Import):
+            modules.update(a.asname or a.name for a in node.names
+                           if a.name.split(".")[-1] == "service_locks")
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
             constants.update({t.id: node.value.value for t in node.targets
                               if isinstance(t, ast.Name)})
@@ -237,7 +239,12 @@ def _claim_names(source):
         if isinstance(node, ast.Name):
             return node.id in functions
         return (isinstance(node, ast.Attribute) and node.attr in _CLAIMING
-                and isinstance(node.value, ast.Name) and node.value.id in modules)
+                and dotted(node.value) in modules)
+
+    def dotted(node):
+        if isinstance(node, ast.Attribute):
+            return f"{dotted(node.value)}.{node.attr}"
+        return node.id if isinstance(node, ast.Name) else None
 
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and claiming(n.func)]
     called = {id(n.func) for n in calls}
@@ -261,7 +268,10 @@ def _claim_names(source):
     "from .service_locks import claim\nclaim('a purge', 'x')",
     "from .service_locks import claim_when_free as wait\nwait(action='a purge', container='x')",
     "from . import service_locks\nPURGE = 'a purge'\ndef f():\n    service_locks.run(PURGE, 'x', w)",
-], ids=["single quotes", "module alias", "bare import", "keyword", "constant"])
+    "import api.service_locks\napi.service_locks.claim('a purge', 'x')",
+    "import api.service_locks as locks\nlocks.claim('a purge', 'x')",
+], ids=["single quotes", "module alias", "bare import", "keyword", "constant",
+        "dotted import", "dotted import alias"])
 def test_the_claim_names_are_read_however_they_are_written(source):
     assert _claim_names(source) == {"a purge"}
 
@@ -293,6 +303,144 @@ def test_the_action_that_is_held_back_does_not_count_as_in_progress(restarting, 
     _fake_host(restarting, authentik="exited")
     hint = _hint(_refused(restarting, caplog))
     assert "in progress" not in hint and _no_start("authentik") in hint
+
+
+# ── a needed Redis without a container, or stopped with the current password ──
+
+CREATED = "; authentik-redis has no container: its `up -d` creates and starts it"
+
+
+def _redis_is(api, state, password="old", **consumers):
+    """The Redis container in ``state`` (None: no container) for every look at it:
+    its status, its health and, where there is one, its environment."""
+    _fake_host(api, redis=state, **consumers)
+    value = OLD_PASSWORD if password == "old" else NEW_PASSWORD
+
+    def rule(argv):
+        if argv[:2] != ["docker", "inspect"] or argv[-1] != "authentik-redis":
+            return None
+        if state is None:
+            return 1, ["Error: No such object"]
+        if "Config.Env" in argv[-2]:
+            return 0, [json.dumps([f"REDISCLI_AUTH={value}"])]
+        return 0, [f"healthy {'true' if state == 'running' else 'false'} false t"]
+    api.exec.rules.insert(0, rule)
+
+
+@pytest.mark.parametrize("worker, command", [
+    ("running", _up("authentik-worker")),
+    ("exited", _no_start("authentik-worker")),
+])
+def test_a_redis_that_is_needed_and_has_no_container_is_created(restarting, caplog, worker,
+                                                               command):
+    """Without a container it has no old password, so it is not in ``first``."""
+    _redis_is(restarting, None, authentik_worker=worker)
+    r = restarting.client.post("/api/operations/restart-service", json={"service": "authentik"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["message"].endswith(
+        f"; authentik-redis has no container, `{_up('redis')}` creates and starts it")
+
+
+def test_rotation_creates_a_missing_redis_for_consumers_that_run(rotating):
+    """The hint of a rotation, without a Redis in ``first``: `why` has the command."""
+    rotating.env_file.write_text(ENV)
+    _redis_is(rotating, None)
+    r = rotating.client.post("/api/secrets/AUTHENTIK_PG_PASSWORD/rotate")
+    assert r.status_code == 200, r.text
+    detail = next(s for s in r.json()["services"] if s["service"] == "authentik")["detail"]
+    assert f"authentik-redis has no container, `{_up('redis')}` creates and starts it" in detail
+    assert detail.endswith(f"`{_up('redis')} && {_up('authentik')}`")     # said once
+
+
+async def _hint_for(api, monkeypatch, service, first, **states):
+    from api import db_gate
+    monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
+    _fake_host(api, **states)
+    looked = await db_gate.with_states(DOCKER, "compose.auth.yml", service, first)
+    return db_gate.how_to_recreate(DOCKER, "compose.auth.yml", service, looked)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first", [["authentik-redis"], []], ids=["old password", "not in first"])
+async def test_a_missing_redis_is_an_explicit_step(api, monkeypatch, first):
+    hint = await _hint_for(api, monkeypatch, "authentik", first, redis=None,
+                           authentik="exited", authentik_worker=None)
+    assert hint == (f"recreate authentik-redis first and only then authentik {HOW}: "
+                    f"`{_up('redis')} && {_no_start('authentik')}`{CREATED}")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first", [["authentik-redis"], []], ids=["old password", "not in first"])
+async def test_no_redis_is_created_for_what_was_never_deployed(api, monkeypatch, first):
+    hint = await _hint_for(api, monkeypatch, "authentik", first, redis=None, authentik=None,
+                           authentik_worker=None)
+    assert hint == "nothing needs to be run: authentik has no container"
+
+
+@pytest.mark.anyio
+async def test_a_missing_redis_is_created_for_another_that_reads_it(api, monkeypatch):
+    """``service`` is the Redis itself: its readers are what need it."""
+    hint = await _hint_for(api, monkeypatch, "redis", [], redis=None, authentik="exited",
+                           authentik_worker=None)
+    assert hint == (f"recreate authentik-redis on the host (a stopped service stays stopped): "
+                    f"`{_up('redis')}`{CREATED}")
+
+
+# ── a needed Redis that is stopped with the password of docker/.env ──────────
+
+STOPPED_WHY = f"; authentik-redis is stopped, start it with `{START_REDIS}`"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("first", [[], ["authentik-redis"]], ids=["not in first", "old password"])
+async def test_every_needed_redis_that_is_stopped_is_to_be_started(api, monkeypatch, first):
+    hint = await _hint_for(api, monkeypatch, "authentik", first, redis="exited")
+    assert hint.endswith(_start_redis())
+    assert hint.count(START_REDIS) == 1
+    # with its password current it is only started, not recreated
+    assert (_no_start("redis") in hint) == bool(first)
+
+
+def test_a_refusal_for_a_stopped_redis_gives_the_start_command(restarting):
+    """Nothing is recreated for its password, so `why` is all there is."""
+    _redis_is(restarting, "exited", password="current")
+    r = restarting.client.post("/api/operations/restart-service", json={"service": "authentik"})
+    assert r.status_code == 409, r.text
+    message = r.json()["detail"]["message"]
+    assert "because it depends on authentik-redis, not running and healthy" in message
+    assert message.endswith(STOPPED_WHY)
+
+
+@pytest.mark.parametrize("state", ["running", "paused"])
+def test_a_refusal_for_an_unhealthy_redis_that_is_not_stopped_gives_none(restarting, state):
+    _fake_host(restarting, redis=state)
+    restarting.exec.rules.insert(0, lambda a: (0, [UNHEALTHY]) if a[:2] == ["docker", "inspect"]
+                                 and "State.Health" in a[-2] and a[-1] == "authentik-redis"
+                                 else None)
+    restarting.exec.rules.insert(0, lambda a: (0, ['["REDISCLI_AUTH=fake-redis-env-pw"]'])
+                                 if "Config.Env" in a[-2] else None)
+    r = restarting.client.post("/api/operations/restart-service", json={"service": "authentik"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["message"].endswith("(check: docker logs authentik-redis)")
+
+
+def test_update_and_tools_start_give_it_too(stack):
+    stack.env_file.write_text(ENV)
+    _running(stack, "authentik")
+    _redis_is(stack, "exited", password="current")
+    error = next(l for l in _update(stack) if l.startswith("ERROR: authentik: not applied"))
+    assert f"{STOPPED_WHY}. Run the update again once that is fixed." in error
+
+
+def test_a_rotation_says_it_once(rotating):
+    """`why` has the command, so the hint after it does not repeat it."""
+    rotating.env_file.write_text(ENV)
+    _redis_is(rotating, "exited", password="current")
+    r = rotating.client.post("/api/secrets/AUTHENTIK_PG_PASSWORD/rotate")
+    assert r.status_code == 200, r.text
+    detail = next(s for s in r.json()["services"] if s["service"] == "authentik")["detail"]
+    assert STOPPED_WHY in detail and detail.count(START_REDIS) == 1
+    assert detail.endswith(f"`{_up('authentik')}`")
 
 
 # ── the other paths that give the hint ──────────────────────────────────────

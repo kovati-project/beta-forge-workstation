@@ -194,6 +194,12 @@ def _unchecked(container, service, why="could not be checked"):
             f"`{_no_start(service)}` if it is stopped, neither if it has no container)")
 
 
+def _unchecked_redis(why="could not be checked"):
+    """A Redis that something deployed reads is wanted: created where it is missing."""
+    return (f"(authentik-redis {why}: run `{_up_d('redis')}` for it if it is running or has no "
+            f"container, `{_no_start('redis')}` if it is stopped)")
+
+
 def _in_progress(container, service, action):
     return _unchecked(container, service, f"had {action} in progress")
 
@@ -214,18 +220,51 @@ def test_the_hint_takes_no_running_redis_down_when_nothing_can_be_inspected(host
     _uninspectable(host, "authentik-redis", "authentik", "authentik-worker")
     _fail_redis(host)
     detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
-    steps = [_unchecked("authentik-redis", "redis"), _unchecked("authentik", "authentik"),
+    steps = [_unchecked_redis(), _unchecked("authentik", "authentik"),
              _unchecked("authentik-worker", "authentik-worker")]
     assert detail.endswith(", then ".join(steps) + NEEDED_NOTE)
 
 
-def test_a_redis_without_a_container_is_not_in_the_hint(host):
+def test_a_redis_without_a_container_is_created_for_its_stopped_consumer(host):
     _containers(host, authentik="exited")
     host.exec.rules.insert(0, lambda a: (1, ["cannot connect"])
                            if "ps" in a and a[-1] == "redis" else None)
     detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
-    assert detail.endswith(f"recreate authentik on the host (a stopped service stays stopped): "
-                           f"`{_no_start('authentik')}`")
+    assert detail.endswith(
+        f"recreate authentik-redis first and only then authentik on the host, in this order (a "
+        f"stopped service stays stopped): `{_up_d('redis')} && {_no_start('authentik')}`; "
+        f"authentik-redis has no container: its `up -d` creates and starts it")
+
+
+@pytest.mark.parametrize("password", ["current", "old"])
+def test_the_hint_of_a_busy_consumer_names_a_stopped_redis_whatever_its_password(
+        host, busy, password):
+    _containers(host, redis="exited", authentik="running", authentik_worker="running")
+    _redis_keeps(host, "ak-redis-old" if password == "current" else "ak-redis-older")
+    busy("a restart", "authentik")
+    detail = _held_busy(host, "AUTHENTIK_PG_PASSWORD", "authentik", "a restart")
+    assert detail.endswith(START_NOTE)
+    assert (_no_start("redis") in detail) == (password == "old")
+
+
+def test_a_redis_that_is_gone_after_its_recreate_failed_is_created(host):
+    """The `up` removed the old one and failed: the consumers need one all the same."""
+    states = {"redis": "running", "authentik": "running", "authentik_worker": "running"}
+    _containers(host, **states)
+
+    def fail(argv):
+        if argv[:2] == ["docker", "compose"] and "up" in argv and argv[-1] == "redis":
+            host.exec.rules.insert(0, lambda a: (1, ["Error: No such container"])
+                                   if a[:3] == ["docker", "container", "inspect"]
+                                   and a[-1] == "authentik-redis" else None)
+            return 1, ["create failed"]
+    host.exec.rules.insert(0, fail)
+    by = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))
+    assert by["redis"]["status"] == "error"
+    for name in ("authentik", "authentik-worker"):
+        assert _commands_of(by[name]["detail"]) == [
+            _up_d("redis"), _up_d("authentik"), _up_d("authentik-worker")]
+        assert by[name]["detail"].endswith("its `up -d` creates and starts it")
 
 
 # ── the hint for a service that stayed busy ─────────────────────────────────
