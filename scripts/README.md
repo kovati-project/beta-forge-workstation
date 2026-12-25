@@ -116,7 +116,7 @@ Each phase has a pair of scripts. Run them directly to deploy or re-deploy a sin
 | Script | Purpose |
 | ------ | ------- |
 | `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded |
-| `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
+| `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints; print GPU status and active loadout profile |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
 | `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first), `model-add` / `model-remove` |

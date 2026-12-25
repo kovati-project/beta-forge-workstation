@@ -227,7 +227,7 @@ cmd_driver() {
         fi
     fi
     rc=0
-    loadout_stop || rc=$?
+    loadout_stop "?keep_resume=true" || rc=$?   # not the operator's Stop (#406)
     case "$rc" in
         0) ;;
         2) log_warn "Loadout Manager not reachable; relying on compose down and the GPU process check" ;;
