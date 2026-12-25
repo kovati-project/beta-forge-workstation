@@ -19,7 +19,7 @@ check() { if eval "$2"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL
 R="$TMP/repo"; BIN="$TMP/bin"; IN="$TMP/incontainer"; DB="$TMP/db"; LOG="$TMP/argv.log"
 mkdir -p "$R/scripts" "$R/docker" "$R/configs/postgres" "$BIN" "$IN"
 cp "$REAL"/scripts/{init-secrets,healthcheck,predeploy-check}.sh "$R/scripts/"
-cp -r "$REAL/scripts/lib" "$R/scripts/"
+cp -R "$REAL/scripts/lib" "$R/scripts/"
 cp "$REAL"/docker/compose.*.yml "$REAL/docker/.env.example" "$R/docker/"
 
 LF=lfpassword0000000000; N8=n8npassword000000000; DF=difypassword00000000
