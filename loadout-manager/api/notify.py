@@ -58,7 +58,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .activity import log_event
-from .url_mask import request_logged_as
+from .url_mask import misread_userinfo, request_logged_as, requestable
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ def _secret(name: str) -> str:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return f.read().strip()
-        except OSError as e:
+        except (OSError, UnicodeError) as e:
             raise ConfigError(f"{name}_FILE is not readable ({type(e).__name__})")
     return _env(name)
 
@@ -154,6 +154,8 @@ def webhook_config() -> Optional[Dict[str, Any]]:
         parts = None
     if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
         raise ConfigError("ALERT_WEBHOOK_URL is not an http(s):// URL")
+    if not requestable(url):
+        raise ConfigError("ALERT_WEBHOOK_URL is not a valid URL (check the host and port)")
     token = _secret("ALERT_WEBHOOK_BEARER_TOKEN")
     user = _env("ALERT_WEBHOOK_BASIC_USER")
     password = _secret("ALERT_WEBHOOK_BASIC_PASSWORD")
@@ -170,9 +172,12 @@ def webhook_config() -> Optional[Dict[str, Any]]:
         # Credentials are still sent (the operator may be on a private network);
         # the status endpoint shows the scheme so it is visible.
         logger.warning("Alert webhook sends %s credentials over plain http", auth)
-    # For the log: the path or query of a webhook URL is often its token.
-    shown = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}/***"
-    return {"url": url, "shown": shown, "host": parts.hostname, "scheme": parts.scheme,
+    # For the log: the path or query of a webhook URL is often its token. With an
+    # unencoded "/", "?" or "#" in a password, the "host" is a piece of it.
+    hidden = misread_userinfo(url)
+    shown = f"{parts.scheme}://{'***' if hidden else parts.netloc.rpartition('@')[2]}/***"
+    return {"url": url, "shown": shown, "host": "***" if hidden else parts.hostname,
+            "scheme": parts.scheme,
             "token": token, "user": user, "password": password, "auth": auth, "format": fmt}
 
 
@@ -416,6 +421,9 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
             except ConfigError as e:
                 results[name] = {"ok": False, "at": _now(), "error": f"not configured: {e}"}
                 _last[name] = results[name]
+                # a ConfigError names the setting, never its value
+                logger.warning("Alert notification via %s not sent: %s", name, e)
+                log_event("alert_notify", f"{name} notification not sent: {e}")
                 continue
             if cfg is not None:
                 jobs.append((name, make(cfg)))
