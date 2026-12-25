@@ -811,3 +811,43 @@ def test_rollback_of_caddy_recreates_it_with_its_init(stack):
     assert r.status_code == 200, r.text
     (up,) = [c for c in stack.exec.calls if "up" in c]
     assert up[-4:] == ["up", "-d", "--force-recreate", "caddy"] and "--no-deps" not in up
+
+
+# ── #290: an unfinished upgrade-authentik.sh step ────────────────────────────
+
+def _ak_marker(api, release="2025.8.6"):
+    api.env_file.write_text(f"X=1\nAUTHENTIK_TAG=2025.6.4\nAUTHENTIK_UPGRADE_IN_PROGRESS={release}\n")
+
+
+def test_update_does_not_recreate_authentik_while_an_upgrade_step_is_unfinished(stack):
+    _ak_fake(stack)
+    _ak_marker(stack)
+    lines = _post_update(stack)
+    ups = [c[-1] for c in _auth_ups(stack)]
+    assert "authentik" not in ups and "authentik-worker" not in ups
+    assert lines[-1].startswith("Update finished with 1 error(s)")
+    assert "Authentik upgrade to 2025.8.6 is unfinished" in lines[-1]
+    help_line = next(l for l in lines if l.startswith("ERROR: The Authentik upgrade to 2025.8.6"))
+    assert "upgrade-authentik.sh --clear-marker" in help_line
+    assert "caddy" in [c[-1] for c in stack.exec.calls if "up" in c]   # the rest still applies
+    # nothing recorded for a rollback of a service that was not touched
+    assert "compose.auth.yml:authentik" not in (_stored(stack) if stack.record_path.exists() else {})
+
+
+def test_update_applies_authentik_again_once_the_marker_is_gone(stack):
+    _ak_fake(stack)
+    stack.env_file.write_text("X=1\nAUTHENTIK_TAG=2025.8.6\nAUTHENTIK_UPGRADE_IN_PROGRESS=\n")
+    lines = _post_update(stack)
+    assert lines[-1] == "Update complete"
+    assert "authentik" in [c[-1] for c in _auth_ups(stack)]
+
+
+def test_rollback_of_authentik_is_refused_while_an_upgrade_step_is_unfinished(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack)
+    _ak_marker(stack)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 409
+    assert "Authentik upgrade to 2025.8.6 did not finish" in r.json()["detail"]
+    assert not [c for c in stack.exec.calls if "up" in c or c[:2] == ["docker", "tag"]]
+    assert len(_stored(stack)) == 2

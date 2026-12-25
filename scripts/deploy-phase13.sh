@@ -13,6 +13,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/authentik-upgrade.sh
+source "$REPO_ROOT/scripts/lib/authentik-upgrade.sh"  # unfinished-upgrade marker (#290)
 AUTHENTIK_TIMEOUT="${PHASE13_AUTHENTIK_TIMEOUT:-300}"
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
@@ -33,6 +35,16 @@ if [[ ! -f "$ENV_FILE" ]]; then
 fi
 echo "✓ docker/.env present"
 echo ""
+
+# An unfinished scripts/upgrade-authentik.sh step: `compose up` below would
+# recreate authentik on docker/.env's AUTHENTIK_TAG, an older release than the
+# database may already be migrated to (#290). Refuse before touching anything.
+AK_UPGRADE_MARKER=$(authentik_upgrade_marker "$ENV_FILE")
+if [ -n "$AK_UPGRADE_MARKER" ]; then
+    while IFS= read -r line; do echo "ERROR: $line" >&2; done < <(authentik_upgrade_help "$AK_UPGRADE_MARKER")
+    echo "ERROR: Phase 13 stopped before starting the Authentik stack." >&2
+    exit 1
+fi
 
 # Create Authentik storage directories
 echo "Creating Authentik storage..."

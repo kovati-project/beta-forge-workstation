@@ -576,6 +576,20 @@ check "authentik-worker not running: the phase fails (#291)" rc_nonzero
 check "authentik-worker not running: it is named"            out_has 'authentik-worker not running'
 check "the ufw advice points at setup-ufw.sh (#291)"         bash -c '! grep -q "sudo ufw enable" "$0" && grep -q "setup-ufw.sh" "$0"' "$REPO/scripts/deploy-phase13.sh"
 check "PGDATA is not chmod-ed recursively (#291)"            bash -c '! grep -q "chmod -R 755 .*authentik" "$0"' "$REPO/scripts/deploy-phase13.sh"
+# An unfinished upgrade-authentik.sh step (#290): nothing is (re)created, and the
+# same instructions as update.sh / start-all.sh are printed.
+printf 'X=1\nAUTHENTIK_TAG=2025.6.4\nAUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh
+check "upgrade marker set: the phase fails (#290)"           rc_nonzero
+check "upgrade marker set: the help names the release"       err_has 'ERROR: The Authentik upgrade to 2025.8.6 did not finish \(AUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6'
+check "upgrade marker set: the help gives --clear-marker"    err_has 'upgrade-authentik.sh --clear-marker'
+check "upgrade marker set: no compose call at all"           bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"
+check "upgrade marker set: no container is removed"          bash -c '! grep -q "docker rm" "$0"' "$STUB_DOCKER_LOG"
+printf 'X=1\nAUTHENTIK_UPGRADE_IN_PROGRESS=\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh
+check "empty upgrade marker: the phase runs (#290)"          rc_is 0
+check "empty upgrade marker: authentik is started"           log_has "compose -f $REPO/docker/compose.auth.yml up -d"
+printf 'X=1\n' > "$REPO/docker/.env"
 unset STUB_PS
 rm -f "$REPO/docker/.env"
 run_in "$WORK/elsewhere" '' deploy-phase13.sh

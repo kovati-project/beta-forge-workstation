@@ -609,6 +609,34 @@ check "start-all: cannot ensure: says why"                 err_has 'LANGFUSE_SAL
 check "start-all: cannot ensure: the storage stack still starts" up_names '^compose.storage.yml\|'
 seed_env
 
+# ── #290: an unfinished upgrade-authentik.sh step ────────────────────────────
+# AUTHENTIK_UPGRADE_IN_PROGRESS in docker/.env: the database may be partly migrated
+# past AUTHENTIK_TAG, so neither script may (re)create the server or the worker.
+echo "Authentik upgrade marker"
+AK_CONTAINERS="authentik authentik-worker authentik-postgres authentik-redis"
+ak_up_named() { grep -Eq "^compose.auth.yml\|.* ($1)( |\$)" < <(positional up); }
+export -f ak_up_named
+seed_env
+run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="$AK_CONTAINERS" STUB_STATUS_JSON="$NONE"
+check "update: no marker: authentik and the worker are applied"   bash -c 'ak_up_named authentik && ak_up_named authentik-worker'
+printf 'AUTHENTIK_TAG=2025.6.4\nAUTHENTIK_UPGRADE_IN_PROGRESS=2025.8.6\n' >> "$REPO/docker/.env"
+run update.sh STUB_CHANGED="docker/compose.auth.yml" STUB_CONTAINERS="$AK_CONTAINERS" STUB_STATUS_JSON="$NONE"
+check "update: marker: authentik is never named on an up"          bash -c '! ak_up_named authentik'
+check "update: marker: nor the worker"                            bash -c '! ak_up_named authentik-worker'
+check "update: marker: authentik-redis is still applied"          bash -c 'ak_up_named redis'
+check "update: marker: exits non-zero"                            rc_nonzero
+check "update: marker: says what to do"                           bash -c 'grep -q "Authentik upgrade to 2025.8.6 did not finish" "$0" && grep -q "upgrade-authentik.sh --clear-marker" "$0"' "$WORK/err"
+check "update: marker: the run is not recorded as applied"        bash -c '[ ! -s "$0" ] || ! grep -q bbbbbbb2222 "$0"' "$UPDATE_STATE_FILE"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: marker: only Authentik's postgres and redis are started" \
+    bash -c '[ "$(grep "^compose|compose.auth.yml|up|" "$0")" = "compose|compose.auth.yml|up|-d postgres redis" ]' "$STUB_COMPOSE_LOG"
+check "start-all: marker: exits non-zero"                         rc_nonzero
+check "start-all: marker: says what to do"                        err_has 'Authentik upgrade to 2025.8.6 did not finish'
+check "start-all: marker: the other stacks still start"           up_names '^compose.loadout.yml\|'
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: no marker: compose.auth.yml is started whole"   bash -c 'grep -qx "compose|compose.auth.yml|up|-d" "$0"' "$STUB_COMPOSE_LOG"
+
 # ── start-all.sh ──────────────────────────────────────────────────────────────
 echo "start-all.sh"
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""

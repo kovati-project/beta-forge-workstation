@@ -84,6 +84,8 @@ jobs:
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
       # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh
+      # #290: Authentik upgrade steps one release family at a time (stub docker)
+      - run: bash scripts/tests/test-upgrade-authentik.sh
       # #247: SearXNG settings template (json kept, flaky engines off, names exist upstream).
       - run: pip install pyyaml && bash scripts/tests/test-searxng-settings.sh
       # The GPU stacks must still parse, and a bare `up -d` must select no GPU

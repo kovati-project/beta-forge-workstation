@@ -22,6 +22,7 @@ except ImportError:
 
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
+from . import authentik_upgrade  # #290: unfinished upgrade-authentik.sh step
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -412,6 +413,13 @@ async def update_all_services():
                     if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
             todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
             for name, compose_file in todo:
+                if authentik_upgrade.is_authentik(compose_file, _compose_service(name)):
+                    marker = authentik_upgrade.marker(secrets_api.ENV_FILE)
+                    if marker:
+                        # the worker (LOCKSTEP) is skipped with its server
+                        errors.append(f"{name}: not applied, the Authentik upgrade to {marker} is unfinished")
+                        yield _sse("ERROR: " + authentik_upgrade.help_text(marker))
+                        continue
                 if name in SELF_CUTTING:
                     # Recreating Caddy drops the very connection this stream
                     # travels over (the UI reaches the API through Caddy). Run it
@@ -562,6 +570,7 @@ async def rollback_service(service: str) -> Dict:
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Service {service} not found")
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
+    authentik_upgrade.refuse_if_in_progress(secrets_api.ENV_FILE, compose_file, svc)
     if (compose_file, svc) in REPORT_ONLY.values():
         raise HTTPException(
             status_code=409,

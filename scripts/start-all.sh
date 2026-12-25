@@ -34,6 +34,7 @@ source "$REPO_ROOT/scripts/lib/langfuse-salt.sh"       # LANGFUSE_SALT (#197)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
+source "$REPO_ROOT/scripts/lib/authentik-upgrade.sh"    # Authentik upgrade marker (#290)
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -161,36 +162,47 @@ start_service "Monitoring stack (Prometheus, Grafana, DCGM)" "compose.monitoring
 sleep 3
 
 # 3. Authentication (before user-facing services)
-start_service "Authentication (Authentik)" "compose.auth.yml" || exit 1
+# #290: while an upgrade-authentik.sh step is unfinished, the database may be partly
+# migrated past AUTHENTIK_TAG: start only Authentik's database and Redis, never the
+# server or worker from docker/.env, and say what to do. Everything else still starts.
+AK_UPGRADE_MARKER=$(authentik_upgrade_marker "$REPO_ROOT/docker/.env")
+if [ -n "$AK_UPGRADE_MARKER" ]; then
+    log_step "Starting Authentik's database and Redis only..."
+    $COMPOSE -f "$BASE/compose.auth.yml" up -d postgres redis || log_error "Failed to start authentik-postgres / authentik-redis"
+    while IFS= read -r line; do log_error "$line"; done < <(authentik_upgrade_help "$AK_UPGRADE_MARKER")
+    START_FAILED=1
+else
+    start_service "Authentication (Authentik)" "compose.auth.yml" || exit 1
 
-# Wait for Authentik to be healthy (replaces a blind sleep; cold start can take ~60s).
-# Uses the container healthcheck from compose.auth.yml when present, otherwise
-# falls back to an HTTP probe on the published port (9080 -> 9000).
-# Override the timeout with AUTHENTIK_WAIT_TIMEOUT (seconds, default 180).
-AUTHENTIK_WAIT_TIMEOUT="${AUTHENTIK_WAIT_TIMEOUT:-180}"
-AUTHENTIK_WAIT_INTERVAL=5
-log_step "Waiting for Authentik to be healthy (timeout ${AUTHENTIK_WAIT_TIMEOUT}s)..."
-authentik_waited=0
-authentik_ready=false
-while [ "$authentik_waited" -lt "$AUTHENTIK_WAIT_TIMEOUT" ]; do
-    health=$(docker inspect authentik --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' 2>/dev/null || echo "missing")
-    if [ "$health" = "healthy" ]; then
-        authentik_ready=true
-        break
-    elif [ "$health" = "none" ] && curl -sf http://localhost:9080/-/health/ready/ &>/dev/null; then
-        authentik_ready=true
-        break
+    # Wait for Authentik to be healthy (replaces a blind sleep; cold start can take ~60s).
+    # Uses the container healthcheck from compose.auth.yml when present, otherwise
+    # falls back to an HTTP probe on the published port (9080 -> 9000).
+    # Override the timeout with AUTHENTIK_WAIT_TIMEOUT (seconds, default 180).
+    AUTHENTIK_WAIT_TIMEOUT="${AUTHENTIK_WAIT_TIMEOUT:-180}"
+    AUTHENTIK_WAIT_INTERVAL=5
+    log_step "Waiting for Authentik to be healthy (timeout ${AUTHENTIK_WAIT_TIMEOUT}s)..."
+    authentik_waited=0
+    authentik_ready=false
+    while [ "$authentik_waited" -lt "$AUTHENTIK_WAIT_TIMEOUT" ]; do
+        health=$(docker inspect authentik --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' 2>/dev/null || echo "missing")
+        if [ "$health" = "healthy" ]; then
+            authentik_ready=true
+            break
+        elif [ "$health" = "none" ] && curl -sf http://localhost:9080/-/health/ready/ &>/dev/null; then
+            authentik_ready=true
+            break
+        fi
+        log_step "  Authentik not ready yet (status: $health, ${authentik_waited}/${AUTHENTIK_WAIT_TIMEOUT}s)..."
+        sleep "$AUTHENTIK_WAIT_INTERVAL"
+        authentik_waited=$((authentik_waited + AUTHENTIK_WAIT_INTERVAL))
+    done
+    if [ "$authentik_ready" != "true" ]; then
+        log_error "Authentik did not become healthy within ${AUTHENTIK_WAIT_TIMEOUT}s (last status: $health)"
+        log_error "  Inspect with: docker logs authentik --tail 100  (and: docker logs authentik-worker)"
+        exit 1
     fi
-    log_step "  Authentik not ready yet (status: $health, ${authentik_waited}/${AUTHENTIK_WAIT_TIMEOUT}s)..."
-    sleep "$AUTHENTIK_WAIT_INTERVAL"
-    authentik_waited=$((authentik_waited + AUTHENTIK_WAIT_INTERVAL))
-done
-if [ "$authentik_ready" != "true" ]; then
-    log_error "Authentik did not become healthy within ${AUTHENTIK_WAIT_TIMEOUT}s (last status: $health)"
-    log_error "  Inspect with: docker logs authentik --tail 100  (and: docker logs authentik-worker)"
-    exit 1
+    log_step "Authentik is ready"
 fi
-log_step "Authentik is ready"
 
 # 4. Loadout Manager (GPU orchestrator)
 # ai-loadout has a pinned subnet now (#161): an old-subnet network needs a one-time
