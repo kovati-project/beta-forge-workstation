@@ -18,13 +18,33 @@ sshd_ports() {
 # ufw_ssh_rule <port>, with `ufw show added` on stdin, prints:
 #   allowed  an allow or limit rule covers the port (by number, range, list, the
 #            OpenSSH/ssh name, or all ports from a source)
-#   denied   a deny or reject from anywhere comes first (ufw takes the first match)
+#   denied   a deny or reject from anywhere comes first (ufw takes the first
+#            match), also one for a single interface or address of this host
+#            when no allow rule names another interface
 #   none     no rule for it
-# Not counted: outgoing and route rules, udp, source ports, loopback and Docker
-# interfaces, and "all ports" from the Docker subnets (setup-ufw.sh adds that one;
-# it does not let an operator in).
+# It is about an IPv4 operator, and prefers a warning to a false pass. Not
+# counted: outgoing and route rules, udp, source ports, loopback and Docker
+# interfaces, sources that are IPv6 or loopback only, destinations that are not
+# an address of this host, and "all ports" from the Docker subnets (setup-ufw.sh
+# adds that one; it does not let an operator in).
 ufw_ssh_rule() {
-    awk -v port="$1" '
+    local hosts
+    hosts=$(ip -o -4 addr show 2>/dev/null \
+        | awk '$2 !~ /^(lo$|docker|br-|veth|virbr)/ { sub(/\/.*/, "", $4); printf "%s ", $4 }') || true
+    awk -v port="$1" -v hosts="$hosts" '
+        function number(address,    o) {
+            split(address, o, ".")
+            return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+        }
+        # is the destination of a rule, an address or a network, this host?
+        function to_host(spec,    part, size, i) {
+            if (spec !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) return 0
+            size = split(spec, part, "/") == 2 ? 2 ^ (32 - part[2]) : 1
+            for (i = 1; i <= nhosts; i++)
+                if (int(number(host[i]) / size) == int(number(part[1]) / size)) return 1
+            return 0
+        }
+        BEGIN { nhosts = split(hosts, host, " ") }
         function has_port(spec,    n, i, list, range) {
             if (spec ~ /\/udp$/) return 0
             sub(/\/tcp$/, "", spec)
@@ -70,17 +90,21 @@ ufw_ssh_rule() {
             else if (sport) next
             else portless = 1
 
+            if (iface ~ /^(docker|br-)/) next
+            if (dst != "any" && !to_host(dst)) next       # for some other address
             if ($2 == "deny" || $2 == "reject") {
-                if (iface != "" || dst != "any") next
-                if (src == "any") { result = "denied"; exit }
-                denied[src] = 1
+                if (src != "any") denied[src] = 1
+                else if (iface == "" && dst == "any") { result = "denied"; exit }
+                else { scoped = 1; if (iface != "") closed[iface] = 1 }
                 next
             }
             if (src in denied) next
-            if (iface ~ /^(docker|br-)/) next
+            if (src ~ /:/ || src ~ /^127\./) next          # IPv6 or this host only
             if (portless && src ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) next
+            # after a deny for one way in, only a rule for another interface counts
+            if (scoped && (iface == "" || iface in closed)) next
             result = "allowed"; exit
         }
-        END { print (result == "" ? "none" : result) }
+        END { print (result != "" ? result : scoped ? "denied" : "none") }
     '
 }

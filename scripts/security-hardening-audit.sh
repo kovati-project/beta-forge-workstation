@@ -6,6 +6,7 @@
 set -e
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
 cd "$REPO_ROOT"
 
@@ -163,21 +164,21 @@ echo "Authentik Identity Provider:"
 echo ""
 
 # Check if Authentik is running
-if docker ps | grep -q authentik; then
+if container_running authentik; then
     check_pass "Authentik service running"
 else
     check_fail "Authentik service not running"
 fi
 
 # Check Authentik database
-if docker ps | grep -q "authentik-postgres"; then
+if container_running authentik-postgres; then
     check_pass "Authentik PostgreSQL running"
 else
     check_fail "Authentik PostgreSQL not running"
 fi
 
 # Check Authentik Redis
-if docker ps | grep -q "authentik-redis"; then
+if container_running authentik-redis; then
     check_pass "Authentik Redis running"
 else
     check_fail "Authentik Redis not running"

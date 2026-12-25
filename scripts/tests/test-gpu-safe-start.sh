@@ -68,8 +68,12 @@ STORAGE_DIRS="datasets checkpoints unsloth/workspace unsloth/studio notebooks au
     models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai
     outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg"
 for d in $STORAGE_DIRS; do mkdir -p "$WORK/data/$d"; done
-printf '#!/usr/bin/env bash\necho "deploy-ui.sh" >> "$STUB_DOCKER_LOG"\n[ -z "${STUB_FAIL_UI:-}" ]\n' \
-    > "$REPO/scripts/deploy-ui.sh"
+cat > "$REPO/scripts/deploy-ui.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "deploy-ui.sh" >> "$STUB_DOCKER_LOG"
+[ -z "${STUB_LOCK_PROBE:-}" ] || ! ls -l /proc/$$/fd 2>/dev/null | grep -q '\.running\.lock' || echo "$0 $1" >> "$STUB_LOCK_PROBE"
+[ -z "${STUB_FAIL_UI:-}" ]
+EOF
 
 # Every script now ensures MCP_AUTH_TOKEN first (#174): the default temp
 # docker/.env already has one, so only the tests that care change it.
@@ -107,6 +111,7 @@ mkdir -p "$STUB"
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_DOCKER_LOG"
+[ -z "${STUB_LOCK_PROBE:-}" ] || ! ls -l /proc/$$/fd 2>/dev/null | grep -q '\.running\.lock' || echo "$0 $1" >> "$STUB_LOCK_PROBE"
 case "$1" in
   info) exit 0 ;;
   login)
@@ -264,12 +269,21 @@ esac
 exit 0
 EOF
 
+# STUB_LOCK_PROBE=file (git, docker, deploy-ui.sh): a line per call that inherited
+# the update lock. STUB_DAEMON=file: `git pull` leaves a process behind, as git's
+# credential cache does, and records its pid there.
 # git stub: HEAD moves on the second rev-parse (STUB_NO_PULL=1: it does not, as
 # after a manual `git pull`); diff lists STUB_CHANGED; STUB_CATFILE_FAIL=1 makes
 # `cat-file -e` fail (a recorded commit that is gone).
 cat > "$STUB/git" <<'EOF'
 #!/usr/bin/env bash
+[ -z "${STUB_LOCK_PROBE:-}" ] || ! ls -l /proc/$$/fd 2>/dev/null | grep -q '\.running\.lock' || echo "$0 $1" >> "$STUB_LOCK_PROBE"
 case "$1" in
+  pull)
+    if [ -n "${STUB_DAEMON:-}" ]; then
+      command -p sleep 60 > /dev/null 2>&1 &     # the real sleep, not the stub
+      echo $! > "$STUB_DAEMON"
+    fi ;;
   rev-parse)
     if [ "$2" = "--short" ]; then echo "${3:0:7}"; exit 0; fi
     n=$(cat "$STUB_GIT_N" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_GIT_N"
@@ -646,7 +660,33 @@ if command -v flock > /dev/null; then
     check "a second update at the same time is refused"    bash -c '[ "$RC" != 0 ] && grep -q "Another update.sh is running" "$0" && [ ! -s "$STUB_COMPOSE_LOG" ]' "$WORK/err"
     run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE"
     check "...and works once the first is done"            rc_is 0
+
+    # no child gets the lock: a daemon it leaves behind would keep it (#469)
+    : > "$WORK/probe"; rm -f "$WORK/daemon"
+    run update.sh STUB_CHANGED="docker/compose.voice.yml ui/src/x.jsx" STUB_CONTAINERS="piper" \
+        STUB_RUNNING="piper" STUB_STATUS_JSON="$NONE" STUB_LOCK_PROBE="$WORK/probe" STUB_DAEMON="$WORK/daemon"
+    check "lock: the run itself works"                     rc_is 0
+    check "lock: deploy-ui.sh and compose ran"             bash -c 'grep -q "deploy-ui.sh" "$0" && grep -q "compose.voice.yml|up" "$1"' "$STUB_DOCKER_LOG" "$STUB_COMPOSE_LOG"
+    check "lock: no child inherited it"                    bash -c '[ ! -s "$0" ] || { sort -u "$0"; false; }' "$WORK/probe"
+    daemon=$(cat "$WORK/daemon" 2>/dev/null)
+    check "lock: git pull left a process behind"           kill -0 "${daemon:-0}"
+    check "lock: ...which does not hold it"                flock -n "$RECORD.lock" true
+    [ -z "$daemon" ] || kill "$daemon" 2>/dev/null
 fi
+
+# without a lock the run goes on, and says so (#469)
+rm -f "$RECORD.lock"; mkdir "$RECORD.lock"     # a lock file that cannot be opened
+run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE"
+rmdir "$RECORD.lock"
+check "lock file cannot be opened: warns"                  out_has 'running without the update lock'
+check "...and the run goes on"                             rc_is 0
+mkdir -p "$WORK/noflock"      # every tool but flock
+for d in /bin /usr/bin; do ln -sf "$d"/* "$WORK/noflock/" 2>/dev/null; done
+rm -f "$WORK/noflock/flock"
+run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE" \
+    PATH="$STUB:$WORK/noflock"
+check "no flock: warns"                                    out_has 'flock is not installed'
+check "no flock: the run goes on"                          rc_is 0
 
 # #379: when a side of the comparison is missing, say so; never report it as current.
 for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
@@ -1122,6 +1162,15 @@ run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" 
 check "resume: LOADOUT_SWITCH_WAIT=2m in .env: waits for the switch" \
     bash -c '[ "$RC" = 0 ] && [ ! -e "$0" ] && grep -q "is not a number of seconds" "$WORK/err"' "$RESUME"
 seed_env
+# `export` and spaces around `=` are read as compose reads them (#469): a value
+# that is not a number shows it was read
+for line in 'export LOADOUT_SWITCH_WAIT=2m' 'LOADOUT_SWITCH_WAIT = 2m' '  export  LOADOUT_SWITCH_WAIT =2m'; do
+    echo "$line" >> "$REPO/docker/.env"
+    marker inference-huihui-4gpu 1700000000.25
+    run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="" STUB_RUNNING="" STUB_SWITCH_POLLS=2
+    check "resume: '$line' in .env is read"  grep -q "LOADOUT_SWITCH_WAIT='2m' is not a number" "$WORK/err"
+    seed_env
+done
 # The wait itself, on a clock that only the 2 s sleep moves (1 s a call here):
 # the number of sleeps is the number of seconds waited, give or take the real one.
 waits() { # <value> <seconds it must wait>

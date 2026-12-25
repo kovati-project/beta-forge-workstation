@@ -3,6 +3,7 @@
 # Phase 12 validation: Verify voice I/O stack deployment
 
 set -e
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running (exact name)
 
 echo "=== Phase 12 Validation ==="
 echo ""
@@ -29,7 +30,7 @@ echo "Automated checks:"
 echo ""
 
 # 1. Whisper container running
-if docker ps | grep -q whisper; then
+if container_running whisper; then
     check_pass "Whisper container running"
 else
     check_warn "Whisper container not running (it only runs in loadouts that include it; activate inference-4gpu or a huihui loadout)"
@@ -37,7 +38,7 @@ fi
 
 # 2. Piper (Wyoming) and its OpenAI-compatible HTTP adapter running
 for c in piper piper-openai; do
-    if docker ps --format '{{.Names}}' | grep -qx "$c"; then
+    if container_running "$c"; then
         check_pass "$c container running"
     else
         check_fail "$c container not running"
