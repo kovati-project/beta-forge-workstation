@@ -12,6 +12,8 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/jupyter-token.sh"
 #        ensure_jupyter_token || ...          # needs REPO_ROOT
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
 ensure_jupyter_token() {
     local root="${REPO_ROOT:?ensure_jupyter_token needs REPO_ROOT}"
     if bash "$root/scripts/init-secrets.sh" --ensure-jupyter-token; then
@@ -35,9 +37,8 @@ jupyter_token_usable() {
     if [[ -n "${JUPYTER_TOKEN+set}" ]]; then
         token=$JUPYTER_TOKEN
     else
-        token=$(sed -n 's/^JUPYTER_TOKEN=//p' "${REPO_ROOT:?}/docker/.env" 2>/dev/null | tail -n 1)
-        token=${token%% #*}
-        token=$(printf '%s' "$token" | tr -d ' \r"'"'")
+        token=$(env_file_value "${REPO_ROOT:?}/docker/.env" JUPYTER_TOKEN)
+        token=${token// /}
     fi
     [[ -n "$token" && "$token" != changeme ]]
 }

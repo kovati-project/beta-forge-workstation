@@ -11,6 +11,9 @@
 # Usage: source "$REPO_ROOT/scripts/lib/optional-services.sh"
 #        service_disabled langfuse && echo "opted out"
 
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
+
 OPTIONAL_SERVICES="langfuse label-studio mcp-filesystem mcp-fetch mcp-browser openhands"
 
 _read_disabled_services() {
@@ -18,10 +21,8 @@ _read_disabled_services() {
     env_file="${DISABLED_SERVICES_ENV_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/docker/.env}"
     if [[ -n "${DISABLED_SERVICES+set}" ]]; then
         value="$DISABLED_SERVICES"
-    elif [[ -r "$env_file" ]]; then
-        value=$(sed -n 's/^DISABLED_SERVICES=//p' "$env_file" | tail -n 1)
     else
-        value=""
+        value=$(env_file_value "$env_file" DISABLED_SERVICES)
     fi
     # drop a trailing comment, quotes and CR; commas count as spaces
     value="${value%%#*}"

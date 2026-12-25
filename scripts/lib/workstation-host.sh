@@ -8,11 +8,12 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/workstation-host.sh"
 #        echo "Open WebUI: http://${WORKSTATION_HOST}:3000"
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
 if [[ -z "${WORKSTATION_HOST:-}" ]]; then
     _wh_env="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/docker/.env"
-    if [[ -r "$_wh_env" ]]; then
-        WORKSTATION_HOST="$(sed -n 's/^WORKSTATION_HOST=//p' "$_wh_env" | tail -n 1 | tr -d '\r"'"'"' ')"
-    fi
+    WORKSTATION_HOST="$(env_file_value "$_wh_env" WORKSTATION_HOST)"
+    WORKSTATION_HOST="${WORKSTATION_HOST// /}"
     unset _wh_env
 fi
 WORKSTATION_HOST="${WORKSTATION_HOST:-10.10.10.2}"

@@ -40,8 +40,10 @@ case "${1:-}" in
     *) echo "Unknown argument: $1 (usage: $0 [--check])" >&2; exit 2 ;;
 esac
 
-if [ -z "${MINIO_ROOT_PASSWORD:-}" ] && [ -f "$REPO_ROOT/docker/.env" ]; then
-    MINIO_ROOT_PASSWORD="$(grep -E '^MINIO_ROOT_PASSWORD=' "$REPO_ROOT/docker/.env" | tail -n1 | cut -d= -f2-)"
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"   # env_file_value
+if [ -z "${MINIO_ROOT_PASSWORD:-}" ]; then
+    MINIO_ROOT_PASSWORD="$(env_file_value "$REPO_ROOT/docker/.env" MINIO_ROOT_PASSWORD)"
 fi
 if [ -z "${MINIO_ROOT_PASSWORD:-}" ]; then
     echo "ERROR: MINIO_ROOT_PASSWORD is not set and not found in docker/.env" >&2

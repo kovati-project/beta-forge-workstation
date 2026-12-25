@@ -129,7 +129,8 @@ echo "✓ MinIO image built"
 
 # A postgres or qdrant that is already there is only started, never recreated (#233):
 # a changed image or definition is reported with the command to apply it after a
-# backup. A missing one is created. Langfuse waits for a healthy postgres.
+# backup. A missing one is created. Langfuse waits for a healthy postgres, and is not
+# started without one.
 DB_WAIT_TIMEOUT="${DB_WAIT_TIMEOUT:-$PG_TIMEOUT}"
 up_keeping_databases compose.storage.yml
 report_kept_databases compose.storage.yml

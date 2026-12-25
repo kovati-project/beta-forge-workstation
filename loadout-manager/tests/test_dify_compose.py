@@ -290,7 +290,8 @@ def tree(tmp_path):
     (tmp_path / "scripts" / "lib").mkdir(parents=True)
     (tmp_path / "docker").mkdir()
     shutil.copy(REPO / "scripts" / "init-secrets.sh", tmp_path / "scripts")
-    shutil.copy(REPO / "scripts" / "lib" / "workstation-host.sh", tmp_path / "scripts" / "lib")
+    for lib in ("env-file.sh", "workstation-host.sh"):
+        shutil.copy(REPO / "scripts" / "lib" / lib, tmp_path / "scripts" / "lib")
     return tmp_path
 
 
