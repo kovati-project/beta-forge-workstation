@@ -161,7 +161,7 @@ def test_vector_collections_report_qdrant_errors(lm, monkeypatch):
     _mock_client(monkeypatch, vectors, lambda request: httpx.Response(500, text="boom"))
     resp = lm.client.get("/api/vectors/collections")
     assert resp.status_code == 503
-    assert "Qdrant unavailable" in resp.json()["detail"]
+    assert "Qdrant unavailable" in resp.json()["detail"]["message"]
 
 
 def test_credentials_come_from_docker_env_when_not_in_environment(lm, monkeypatch, tmp_path):

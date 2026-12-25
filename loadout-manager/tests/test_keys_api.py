@@ -191,7 +191,7 @@ def test_scope_is_optional_and_validated(lm, keys):
     # Unknown labels are refused (a typo must not silently yield an admin key).
     for bad in ("has space", "read_only", "superuser", "x" * 70):
         r = lm.client.post("/api/keys", json={"name": "b", "scope": bad})
-        assert r.status_code == 400 and "Valid scopes" in r.json()["detail"], bad
+        assert r.status_code == 400 and "Valid scopes" in r.json()["detail"]["message"], bad
     assert lm.client.post("/api/keys", json={"name": "d", "scope": ""}).json()["scope"] is None
 
 

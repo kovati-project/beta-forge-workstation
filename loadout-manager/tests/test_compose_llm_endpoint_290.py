@@ -47,8 +47,8 @@ def test_no_compose_file_publishes_8801():
 
 def test_the_proxy_settings_are_passed_to_loadout_manager():
     env = _env(_service("compose.loadout.yml", "loadout-manager"))
-    assert env["LLM_PROXY_API_KEY"] == "${LLM_PROXY_API_KEY:-}"            # no key unless set
-    assert env["LLM_PROXY_LAN_API_KEY"] == "${LLM_PROXY_LAN_API_KEY:-}"    # LAN via Caddy (#213)
+    # the keys are read from docker/.env per request, not passed in (#429, #213)
+    assert "LLM_PROXY_API_KEY" not in env and "LLM_PROXY_LAN_API_KEY" not in env
     assert env["LLM_PROXY_MAX_BODY_BYTES"] == "${LLM_PROXY_MAX_BODY_BYTES:-16777216}"
     assert env["LLM_PROXY_READ_TIMEOUT"] == "${LLM_PROXY_READ_TIMEOUT:-600}"
     assert "LLM_PROXY_PORT" not in env      # the tools' URL names 8801; keep it fixed

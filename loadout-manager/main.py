@@ -39,6 +39,7 @@ from api import gpu as gpu_api
 from api import custom_loadouts
 from api import assistant as assistant_api
 from api import version as version_api
+from api import errors as api_errors
 from api import hostpath
 from api import whisper_watch
 from api import llm_proxy
@@ -51,6 +52,10 @@ secrets_api.bind_host(sys.modules[__name__])
 llm_proxy.bind_host(sys.modules[__name__])
 
 app = FastAPI(title="Loadout Manager", version=version_api.get_version())
+
+# Every error response has one body shape: {"detail": {"message": ..., "errors": [...]?}}
+# (api/errors.py, #289). Routes keep raising HTTPException with a string.
+api_errors.install(app)
 
 # ── Middleware ───────────────────────────────────────────────────────────────
 
@@ -105,7 +110,7 @@ async def auth_middleware(request: Request, call_next):
             # X-Authentik-Username from any source when enforcement was off.)
             denied = api_access.authenticate_request(request)
             if denied is not None:
-                return HTMLResponse(content="Unauthorized", status_code=401)
+                return denied
         denied = api_access.check_permissions(request)
         if denied is not None:
             return denied
@@ -261,6 +266,9 @@ state = {
     # slot. Not persisted; see _claim_switch().
     "rotating": False,
     "last_switched": None,
+    # Time of the last Stop the operator asked for. start-all.sh drops a loadout
+    # recorded for after a reboot when it changes (#406).
+    "last_stopped": None,
     "running_services": [],
     # Why the last switch or stop did not complete, or None. Not persisted:
     # it describes this process's last attempt, not the stack's state. /status
@@ -286,7 +294,7 @@ SWITCH_PHASES = ("pulling", "stopping", "checking_vram", "starting", "cleaning_u
 # Not persisted. See _claim_maintenance().
 _maintenance: List[str] = []
 
-_PERSISTED_KEYS = ("active_profile", "last_switched", "running_services")
+_PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_services")
 
 
 def save_state() -> None:
@@ -1321,6 +1329,7 @@ def get_status():
         # Step of the switch or stop in progress (SWITCH_PHASES), or null.
         "phase": state["phase"],
         "last_switched": state["last_switched"],
+        "last_stopped": state["last_stopped"],
         "running_services": state["running_services"],
         "last_error": state["last_error"],
         "gpus": telemetry["gpus"],
@@ -1363,12 +1372,16 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
     return {"message": f"Switching to '{profile_name}'", "status": "switching"}
 
 
-def _claim_stop() -> None:
+def _claim_stop(keep_resume: bool = False) -> None:
     """Take the switch slot for a stop, or raise HTTPException(409). Hold it
     while stopping so an activation cannot start its `up` underneath our
-    `down`. The caller must then run do_stop(), which releases it."""
+    `down`. The caller must then run do_stop(), which releases it.
+    Records the time of the Stop unless `keep_resume`."""
     if not _claim_switch():
         raise HTTPException(409, _busy_detail().replace("already ", ""))
+    if not keep_resume:
+        state["last_stopped"] = time.time()
+        save_state()
     state["last_error"] = None
     state["phase"] = "stopping"
 
@@ -1398,11 +1411,13 @@ async def do_stop() -> None:
 
 
 @app.post("/stop")
-async def stop_all(background_tasks: BackgroundTasks):
+async def stop_all(background_tasks: BackgroundTasks, keep_resume: bool = False):
     """Stop all managed services (background task, as /activate is: tearing
     down three stacks can take minutes). Progress and the outcome are in
-    /status and /ws: `switching` with phase "stopping", then `last_error`."""
-    _claim_stop()
+    /status and /ws: `switching` with phase "stopping", then `last_error`.
+    `keep_resume`: a script stopping the GPUs around a reboot, which must not
+    cancel the loadout it recorded to resume afterwards (#406)."""
+    _claim_stop(keep_resume)
     background_tasks.add_task(do_stop)
     return {"message": "Stopping all services", "status": "stopping"}
 

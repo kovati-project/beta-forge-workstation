@@ -89,7 +89,7 @@ def test_patch_refuses_values_other_than_the_two_modes(mode, bad):
     mode.env_file.write_text("KOVATI_OS_MODE=workstation\n")
     r = mode.client.patch("/api/config/KOVATI_OS_MODE", json={"value": bad})
     assert r.status_code == 400
-    assert "workstation, appliance" in r.json()["detail"]
+    assert "workstation, appliance" in r.json()["detail"]["message"]
     assert mode.env_file.read_text() == "KOVATI_OS_MODE=workstation\n"
 
 

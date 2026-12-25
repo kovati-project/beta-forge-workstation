@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/useApp';
 import { DotStatus } from './DotStatus';
 import { ServicesNotice } from './ServicesNotice';
-import { statusColor } from '../utils/statusColor';
+import { statusColor, statusDetail } from '../utils/statusColor';
 import './ServiceHealthGrid.css';
 
 // Service categories for ordering
@@ -69,7 +69,8 @@ export function ServiceHealthGrid() {
             key={name}
             className="service-tile"
             onClick={() => handleServiceClick(name)}
-            aria-label={`${name}: ${service.status || 'unknown'}. Show in Tools`}
+            aria-label={`${name}: ${service.status || 'unknown'}${statusDetail(service) ? ` (${statusDetail(service)})` : ''}. Show in Tools`}
+            title={statusDetail(service) || undefined}
           >
             <div className="service-tile-header">
               <DotStatus status={statusColor(service?.status)} />
@@ -78,6 +79,9 @@ export function ServiceHealthGrid() {
             <div className="service-tile-port">
               {service.port ? `:${service.port}` : '—'}
             </div>
+            {statusDetail(service) && (
+              <div className="service-tile-detail">{statusDetail(service)}</div>
+            )}
           </button>
         ))
       )}

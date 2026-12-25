@@ -27,6 +27,7 @@ except ImportError:
 from .envfile import read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
+from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
 
 router = APIRouter()
 
@@ -336,14 +337,21 @@ async def _functional_status(name: str, status: str, uptime: int):
 
 @router.get("/services")
 async def list_services() -> Dict:
-    """List all managed services with their status."""
+    """List all managed services with their status.
+
+    503 ``{"detail": {"message": ...}}`` when there is no Docker client (until
+    #289 this answered 200 ``{}``, which read as "no services")."""
     result = {}
-    
+
     if not docker_client:
-        return result
-    
+        raise unavailable(DOCKER_UNAVAILABLE)
+
     # One inspect per container: off the event loop (#274).
-    containers = await asyncio.to_thread(docker_client.containers.list, all=True)
+    try:
+        containers = await asyncio.to_thread(docker_client.containers.list, all=True)
+    except (docker.errors.DockerException, OSError) as e:   # requests errors are OSErrors
+        logger.warning("Service list: Docker unavailable: %s", e)
+        raise unavailable(DOCKER_UNAVAILABLE)
     
     _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 

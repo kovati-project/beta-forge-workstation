@@ -15,6 +15,8 @@
 #     `ufw enable`, and enabling is refused unless such a rule is confirmed.
 #     (The repo's historical 10.10.10.0/24 assumption is wrong for this host,
 #     which sits on 192.168.1.0/24 - see docs/validation/TASK-070.)
+#     --apply also refuses when your own SSH client is outside those CIDRs,
+#     through sudo too (see find_operator).
 #   * Idempotent: rules that already exist in `ufw status` are skipped, and the
 #     after.rules block is replaced in place, never duplicated.
 #
@@ -148,6 +150,7 @@ EOF
 # ---------------------------------------------------------------------------
 UFW_ETC_DIR="${UFW_ETC_DIR:-/etc/ufw}"            # where after.rules lives
 SSHD_CONFIG="${SSHD_CONFIG:-/etc/ssh/sshd_config}"
+UFW_PROC_DIR="${UFW_PROC_DIR:-/proc}"             # process tree, to find your SSH session
 UFW_MGMT_CIDRS="${UFW_MGMT_CIDRS:-}"              # comma/space separated
 UFW_DOCKER_SUBNETS="${UFW_DOCKER_SUBNETS:-172.16.0.0/12}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -180,6 +183,15 @@ UFW_READABLE=0
 SSH_RULES_OK=0
 DOCKER_BLOCK_CHANGED=0
 CLIENT_OUTSIDE=0
+REFUSE_WHY=""
+OP_IP=""        # client address from SSH_CONNECTION/SSH_CLIENT, own or an ancestor's
+OP_PORT=""      # the port on this host that session is connected to
+OP_SELF=0       # 1: that session comes from this host (loopback or its own address)
+OP_LIVE=0       # 1: an SSH server process is an ancestor of this one
+OP_MUX=0        # 1: so is a terminal multiplexer (below that SSH server, if any)
+OP_MOSH=0       # 1: so is mosh-server
+OP_IDE=0        # 1: a VS Code terminal, whose server several logins can share
+OUTSIDE_WARNING=""  # warn_outside_peers: repeated at the end of the run
 UFW_RAW=""
 NOTICES=()
 
@@ -233,7 +245,11 @@ Options:
   --allow-client-outside-mgmt
                            proceed with --apply even though the SSH client you
                            are connected from is not inside any management CIDR
-                           (new SSH sessions from there WILL be blocked)
+                           (new SSH sessions from there WILL be blocked). When
+                           the script cannot tell which SSH connection is yours
+                           (tmux, screen, a VS Code terminal, ...) it refuses if
+                           ANY established SSH peer is outside; this flag
+                           overrides that too.
 
 Exit codes: 0 ok, 1 refused/failed (--check: findings), 2 usage error,
             3 --check could not read some state (unverified).
@@ -494,17 +510,98 @@ add_ssh_port() {
     SSH_PORTS+=("$p")
 }
 
+# An address as sshd or ss prints it, in bare form: no brackets, no %zone, and an
+# IPv4-mapped address (::ffff:a.b.c.d) as the IPv4 address it stands for.
+bare_ip() {
+    local ip=$1 v4
+    ip=${ip#\[}; ip=${ip%%\]*}; ip=${ip%%\%*}
+    v4=${ip#::[fF][fF][fF][fF]:}
+    if is_ip4 "$v4"; then ip=$v4; fi
+    printf '%s' "$ip"
+}
+
+is_loopback() {   # ufw never filters loopback
+    if [[ $1 == ::1 ]]; then return 0; fi
+    is_ip4 "$1" && [[ $1 == 127.* ]]
+}
+
+# Record an SSH_CONNECTION ("client cport server sport") or, failing that, an
+# SSH_CLIENT ("client cport sport") value. Anything that does not look like an
+# address is ignored, so nothing else from a process environment is ever shown.
+take_ssh_env() {   # SSH_CONNECTION value, SSH_CLIENT value
+    local ip="" server="" port=""
+    if [[ -n $1 ]]; then
+        read -r ip _ server port _ <<<"$1" || true
+    elif [[ -n $2 ]]; then
+        read -r ip _ port _ <<<"$2" || true
+    fi
+    [[ $ip =~ ^[0-9A-Fa-f:.]+(%[A-Za-z0-9_.-]+)?$ && $ip == *[.:]* ]] || return 0
+    OP_IP=$(bare_ip "$ip")
+    [[ $port =~ ^[0-9]+$ ]] || port=""
+    OP_PORT=$port
+    OP_SELF=0
+    if is_loopback "$OP_IP" || [[ $OP_IP == "$(bare_ip "$server")" ]]; then OP_SELF=1; fi
+}
+
+# sudo strips SSH_CONNECTION, so also look for it up the process tree: the login
+# shell that sshd started still has it (root can read /proc/<pid>/environ, so
+# this works through sudo, `sudo -i` and `su`). The value nearest to sshd wins.
+# It only counts as "you" when the walk reaches an SSH server (OP_LIVE) without
+# passing a terminal multiplexer or mosh: those sessions can be attached from
+# anywhere, and what their shells inherited can be from an earlier login on
+# another network. Reaching sshd does not rule that out: a screen server stays a
+# child of the frontend that started it until that frontend detaches or exits.
+# The same goes for a VS Code Remote terminal (OP_IDE): one server serves every
+# window, and a terminal inherits the SSH_CONNECTION of the login that started
+# the server. It is recognised by what the server puts in a terminal's
+# environment, not by process names (they are "node", "sh", ...); forks built on
+# the same server code (Cursor, code-server) are expected to do the same.
+# `who -m` is no help here: sudo's own pty is not in utmp.
+find_operator() {
+    local pid=$PPID depth=0 comm entry conn client key value
+    take_ssh_env "${SSH_CONNECTION:-}" "${SSH_CLIENT:-}"
+    if [[ ${TERM_PROGRAM:-} == vscode || -n ${VSCODE_IPC_HOOK_CLI+x} ]]; then OP_IDE=1; fi
+    while [[ $pid =~ ^[0-9]+$ ]] && (( pid > 1 && depth < 64 )); do
+        comm=""
+        { read -r comm <"$UFW_PROC_DIR/$pid/comm"; } 2>/dev/null || true
+        case $comm in
+            sshd|sshd-*|dropbear|tailscaled) OP_LIVE=1; return 0 ;;
+            screen|SCREEN|screen-*|tmux|tmux:*|dtach|abduco|zellij) OP_MUX=1 ;;
+            mosh-server) OP_MOSH=1 ;;
+        esac
+        conn=""; client=""
+        {
+            while IFS= read -r -d '' entry; do
+                case $entry in
+                    SSH_CONNECTION=*) conn=${entry#*=} ;;
+                    SSH_CLIENT=*)     client=${entry#*=} ;;
+                    TERM_PROGRAM=vscode|VSCODE_IPC_HOOK_CLI=*) OP_IDE=1 ;;
+                esac
+            done <"$UFW_PROC_DIR/$pid/environ"
+        } 2>/dev/null || true
+        take_ssh_env "$conn" "$client"
+        value=""
+        {
+            while read -r key value; do
+                [[ $key == PPid: ]] && break
+                value=""
+            done <"$UFW_PROC_DIR/$pid/status"
+        } 2>/dev/null || true
+        pid=$value
+        depth=$(( depth + 1 ))
+    done
+    return 0
+}
+
 # Union of every source we can find. Over-allowing an extra SSH port from the
 # management CIDRs is harmless; missing the real one is a lockout.
 detect_ssh_ports() {
     local p line sshd_bin f
     local -a conf_files=()
 
-    # 1. the port this very session is connected to
-    if [[ -n ${SSH_CONNECTION:-} ]]; then
-        read -r _ _ _ p <<<"$SSH_CONNECTION" || true
-        add_ssh_port "${p:-}"
-    fi
+    # 1. the port this very session is connected to (also when sudo hid it)
+    find_operator
+    add_ssh_port "$OP_PORT"
 
     # 2. effective config (root only; resolves Include and defaults)
     sshd_bin=$(command -v sshd 2>/dev/null || true)
@@ -547,66 +644,120 @@ detect_ssh_ports() {
     (( ${#SSH_PORTS[@]} )) || add_ssh_port 22
 }
 
-# IP of the SSH client driving this session, if we are in one. Empty otherwise.
-ssh_client_ip() {
-    local ip=""
-    if [[ -n ${SSH_CONNECTION:-} ]]; then
-        ip=${SSH_CONNECTION%% *}
-    elif [[ -n ${SSH_CLIENT:-} ]]; then
-        ip=${SSH_CLIENT%% *}
-    fi
-    printf '%s' "$ip"
-}
-
-# Peers of established connections to the SSH port(s). Used when SSH_CONNECTION
-# was stripped (typically by sudo) so we cannot tell which one is "us".
+# Remote peers of established connections to the SSH port(s): they decide when we
+# cannot tell which connection is "us", and are named in a warning when we can.
+# Loopback is left out: ufw never filters it.
+# Status 1: ss is missing or failed, so "no peers" would mean nothing.
 ssh_established_peers() {
-    local p peer
-    command -v ss >/dev/null 2>&1 || return 0
+    local p peer out all=""
+    command -v ss >/dev/null 2>&1 || return 1
     for p in "${SSH_PORTS[@]}"; do
-        while IFS= read -r peer; do
-            peer=${peer%:*}
-            peer=${peer#\[}; peer=${peer%\]}
-            peer=${peer#::ffff:}
-            [[ -n $peer ]] && printf '%s\n' "$peer"
-        done < <(ss -Htn state established "( sport = :$p )" 2>/dev/null | awk '{print $NF}' || true)
-    done | sort -u
+        out=$(ss -Htn state established "( sport = :$p )" 2>/dev/null) || return 1
+        all+=$out$'\n'
+    done
+    awk '{print $NF}' <<<"$all" | while IFS= read -r peer; do
+        [[ -n $peer ]] || continue
+        peer=$(bare_ip "${peer%:*}")
+        if ! is_loopback "$peer"; then printf '%s\n' "$peer"; fi
+    done | LC_ALL=C sort -u
 }
 
+in_mgmt() { is_ip4 "$1" && ip_in_any_mgmt "$1"; }
+
+# For an identified client inside the CIDRs: never refuses, but names the other
+# connections that will lose access. In a program several logins share that we do
+# not recognise (VS Code is handled like tmux) the address we read can be an older
+# login's, and one of these is then you.
+warn_outside_peers() {
+    local peers peer outside=""
+    if ! peers=$(ssh_established_peers); then
+        NOTICES+=("could not check for other established SSH connections (ss missing or failed).")
+        return 0
+    fi
+    while IFS= read -r peer; do
+        [[ -z $peer ]] || in_mgmt "$peer" || outside+=" $peer"
+    done <<<"$peers"
+    [[ -n $outside ]] || return 0
+    OUTSIDE_WARNING="other established SSH connection(s) from outside every management CIDR:$outside - each will be cut off or unable to reconnect. One of them can be YOU if this terminal belongs to a program that several logins share (an IDE server): the address above is then an older login's. If so, keep this session open and re-run with that network in --allow-from too."
+    NOTICES+=("$OUTSIDE_WARNING")
+}
+
+# Set CLIENT_OUTSIDE (--apply then refuses) when new SSH sessions from where you
+# are would be blocked, or when we cannot tell and somebody's would be.
 ssh_session_checks() {
-    local client peers peer
-    local -a outside=()
-    client=$(ssh_client_ip)
-    if [[ -n $client ]]; then
-        say "SSH session : you appear to be connected over SSH from $client"
-        if is_ip4 "$client"; then
-            if ip_in_any_mgmt "$client"; then
-                say "               $client is inside a management CIDR - OK"
-            else
-                NOTICES+=("your SSH client $client is NOT inside any management CIDR. Existing sessions survive 'ufw enable' (conntrack), but NEW SSH sessions from $client will be blocked.")
-                CLIENT_OUTSIDE=1
-            fi
+    local peers peer outside=""
+
+    # mosh keeps no SSH connection open, so the established peers cannot speak
+    # for it: the address it was started from is all there is.
+    if (( OP_MOSH && ! OP_SELF )) && [[ -n $OP_IP ]] && ! in_mgmt "$OP_IP"; then
+        say "SSH session : mosh session, started over SSH from $OP_IP"
+        NOTICES+=("this mosh session was started from $OP_IP, which is not inside any management CIDR; new SSH sessions from there will be blocked.")
+        CLIENT_OUTSIDE=1
+        REFUSE_WHY="your mosh session was started from $OP_IP, outside every management CIDR (see warning above). Add its network with --allow-from"
+        return 0
+    fi
+
+    # A plain SSH session with a remote address: that is you, only it can refuse.
+    if (( OP_LIVE && ! OP_SELF && ! OP_MUX && ! OP_MOSH && ! OP_IDE )) && [[ -n $OP_IP ]]; then
+        say "SSH session : you appear to be connected over SSH from $OP_IP"
+        if in_mgmt "$OP_IP"; then
+            say "               $OP_IP is inside a management CIDR - OK"
+            warn_outside_peers
+            return 0
+        fi
+        if is_ip4 "$OP_IP"; then
+            NOTICES+=("your SSH client $OP_IP is NOT inside any management CIDR. Existing sessions survive 'ufw enable' (conntrack), but NEW SSH sessions from $OP_IP will be blocked.")
         else
-            NOTICES+=("your SSH client address '$client' is not IPv4; this script only manages IPv4 allow rules, so new SSH sessions from it will be blocked.")
+            NOTICES+=("your SSH client address '$OP_IP' is not IPv4; this script only manages IPv4 allow rules, so new SSH sessions from it will be blocked.")
+        fi
+        CLIENT_OUTSIDE=1
+        REFUSE_WHY="your SSH client $OP_IP is not inside any management CIDR (see warning above). Add its network with --allow-from"
+        return 0
+    fi
+
+    if ! peers=$(ssh_established_peers); then
+        say "SSH session : could not check the established SSH connections (ss missing or failed)"
+        if (( OP_LIVE || OP_MUX || OP_MOSH || OP_IDE )) || { (( ! OP_SELF )) && [[ -n $OP_IP ]]; }; then
+            NOTICES+=("the check of established SSH connections could not run (ss missing or failed), and this looks like a remote, tmux/screen, mosh or VS Code session.")
             CLIENT_OUTSIDE=1
+            REFUSE_WHY="could not check which SSH connections are established (see warning above). Repair ss or run this from the console"
+        else
+            NOTICES+=("the check of established SSH connections could not run (ss missing or failed); no sign of a remote session here.")
+        fi
+        return 0
+    fi
+    if [[ -n $peers ]]; then
+        local why="cannot tell which SSH connection is yours"
+        if (( OP_IDE )); then why+=" (VS Code terminal: its server can be shared between logins)"; fi
+        say "SSH session : $why; established SSH peers on this host:"
+        while IFS= read -r peer; do
+            if in_mgmt "$peer"; then
+                say "               $peer  (inside management CIDR)"
+            else
+                say "               $peer  (NOT inside any management CIDR)"
+                outside+=" $peer"
+            fi
+        done <<<"$peers"
+        if [[ -n $outside ]]; then
+            NOTICES+=("established SSH peer(s) outside the management CIDRs:$outside - if one of them is you, new sessions from there will be blocked.")
+            CLIENT_OUTSIDE=1
+            REFUSE_WHY="$why, and these established SSH peers are outside every management CIDR:$outside (see warning above). Add their network with --allow-from"
+        elif (( ! OP_SELF )) && [[ -n $OP_IP ]] && ! in_mgmt "$OP_IP"; then
+            NOTICES+=("ignoring SSH_CONNECTION=$OP_IP (outside the management CIDRs): no established SSH connection comes from there, so it is taken to be from an earlier login.")
         fi
         return 0
     fi
 
-    peers=$(ssh_established_peers || true)
-    if [[ -n $peers ]]; then
-        say "SSH session : SSH_CONNECTION not set (sudo strips it?); established SSH peers on this host:"
-        while IFS= read -r peer; do
-            if is_ip4 "$peer" && ip_in_any_mgmt "$peer"; then
-                say "               $peer  (inside management CIDR)"
-            else
-                say "               $peer  (NOT inside any management CIDR)"
-                outside+=("$peer")
-            fi
-        done <<<"$peers"
-        if (( ${#outside[@]} )); then
-            NOTICES+=("established SSH peer(s) outside the management CIDRs: ${outside[*]} - if one of them is you, new sessions from there will be blocked.")
-        fi
+    # No remote SSH connection at all: a console login passes, unless what this
+    # shell knows about SSH says otherwise.
+    if (( ! OP_SELF )) && [[ -n $OP_IP ]] && ! in_mgmt "$OP_IP"; then
+        NOTICES+=("this shell's SSH_CONNECTION says you came from $OP_IP, which is not inside any management CIDR.")
+        CLIENT_OUTSIDE=1
+        REFUSE_WHY="your SSH client $OP_IP is not inside any management CIDR (see warning above). Add its network with --allow-from"
+    elif (( OP_LIVE )) && [[ -z $OP_IP ]]; then
+        NOTICES+=("this is an SSH session, but neither its client address nor any established SSH connection could be read.")
+        CLIENT_OUTSIDE=1
+        REFUSE_WHY="cannot tell where your SSH session comes from (see warning above); run this from the console"
     fi
 }
 
@@ -827,9 +978,10 @@ cmd_status() {
     say "-- SSH --"
     detect_ssh_ports
     say "ssh port(s) detected: ${SSH_PORTS[*]}"
-    local client
-    client=$(ssh_client_ip)
-    [[ -n $client ]] && say "this session's client: $client"
+    if [[ -n $OP_IP ]]; then
+        if (( OP_LIVE && ! OP_MUX && ! OP_MOSH && ! OP_IDE )); then say "this session's client: $OP_IP"
+        else say "SSH_CONNECTION of this shell: $OP_IP (may not be where you are now: tmux, screen, mosh, VS Code, ...)"; fi
+    fi
 
     say ""
     say "-- Docker integration (DOCKER-USER block in $rules) --"
@@ -1139,7 +1291,7 @@ EOF
     done
     if (( CLIENT_OUTSIDE )); then
         if (( APPLY && ! ALLOW_CLIENT_OUTSIDE )); then
-            die "refusing to --apply: your SSH client is not inside any management CIDR (see warning above). Add its network with --allow-from, or pass --allow-client-outside-mgmt if you really intend this."
+            die "refusing to --apply: $REFUSE_WHY, or pass --allow-client-outside-mgmt if you really intend this."
         fi
         (( APPLY )) && warn "continuing because --allow-client-outside-mgmt was given"
         (( APPLY )) || say "(--apply would REFUSE here unless --allow-client-outside-mgmt is given)"
@@ -1201,6 +1353,9 @@ EOF
     else
         run_cmd ufw default deny incoming
     fi
+    say "  note: deny incoming also blocks every host service without a rule here (file"
+    say "        sharing: SMB, NFS, ...). List them with 'sudo ss -ltnup' (TCP and UDP, see"
+    say "        docs/runbooks/ufw-setup.md) and 'ufw allow' them first."
     if (( UFW_READABLE )) && grep -q 'allow (outgoing)' <<<"$UFW_RAW"; then
         say "  [skip] default outgoing already allow"
     else
@@ -1253,6 +1408,11 @@ EOF
         say ""
         say "DRY RUN complete - nothing was changed."
         say "Review the list above, keep a second SSH session open, then re-run with --apply (as root)."
+    fi
+    # again, last: the first copy is far up by now
+    if [[ -n $OUTSIDE_WARNING ]]; then
+        warn "$OUTSIDE_WARNING"
+        warn "keep this session open until you have seen a new SSH login work."
     fi
 }
 

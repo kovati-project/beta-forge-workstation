@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
-import { statusColor, statusLabel } from '../utils/statusColor';
+import { statusColor, statusDetail, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
@@ -269,6 +269,12 @@ function ServiceCardInner({
         <Tag variant={statusColor(service.status)}>
           {statusLabel(service.status)}
         </Tag>
+
+        {statusDetail(service) && (
+          <span className="service-status-detail" title={statusDetail(service)}>
+            {statusDetail(service)}
+          </span>
+        )}
 
         {getServiceUrl(serviceName) && (
           <Btn variant="gray" size="sm" onClick={handleOpen}>

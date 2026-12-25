@@ -768,7 +768,7 @@ tests:
               service: whisper
             exp_annotations:
               summary: "whisper is up but not working"
-              description: "whisper has been degraded for 5 minutes (failed model load, or GPU memory held with no model). See its status on the Dashboard and docker logs whisper."
+              description: "whisper has been degraded for 5 minutes (failed model load, GPU memory held with no model, or no answer). See its status on the Dashboard and docker logs whisper."
 
   - name: loadout_service_degraded_quiet_when_healthy
     interval: 1m

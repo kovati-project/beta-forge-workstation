@@ -6,14 +6,16 @@ import { RefreshButton } from './RefreshButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useSharedServices } from '../hooks/useSharedServices';
 import { copyText } from '../utils/clipboard';
+import { statusColor, statusDetail } from '../utils/statusColor';
 import './OpenAIEndpointsSection.css';
 
 // Since #213 the vLLM ports are bound to 127.0.0.1 on the workstation (vLLM has no
 // API key). LAN clients use one base URL, Caddy's https://ai.local/v1 (loadout-manager's
 // stable LLM endpoint), with the LAN key, and pick the server by model name. The table
 // lists the servers and their loopback address, for use on the workstation itself.
-// whisper-stt (9099) and piper-tts (5000) are loopback only too and are not listed;
-// Open WebUI reaches them by container name.
+// whisper-stt (9099) has no LAN route (SSH tunnel, scripts/whisper-realtime.py); it is
+// listed for its status. piper-tts (5000) is loopback only too; Open WebUI reaches both
+// by container name.
 export const LAN_BASE_URL = 'https://ai.local/v1';
 
 const OPENAI_ENDPOINTS = [
@@ -25,6 +27,7 @@ const OPENAI_ENDPOINTS = [
   { name: 'vllm-huihui-coder', port: 8015, path: '/v1' },
   { name: 'vllm-huihui-fp8', port: 8004, path: '/v1' },
   { name: 'vllm-huihui-coder-fp8', port: 8005, path: '/v1' },
+  { name: 'whisper-stt', port: 9099, path: '/v1/audio' },
 ];
 
 export function OpenAIEndpointsSection() {
@@ -81,19 +84,22 @@ export function OpenAIEndpointsSection() {
             {OPENAI_ENDPOINTS.map((endpoint) => {
               const svc = services[endpoint.name];
               const url = getURL(endpoint);
-              const isRunning = svc?.status === 'running';
+              // The real status (#246): "degraded" used to show as "stopped".
+              const status = svc?.status || 'stopped';
+              const detail = statusDetail(svc);
 
               return (
                 <tr key={endpoint.name}>
                   <td className="service-name">{endpoint.name}</td>
                   <td className="url-cell">{url}</td>
                   <td className="status-cell">
-                    <div className="status-indicator">
-                      <DotStatus status={isRunning ? 'running' : 'stopped'} />
-                      <Tag variant={isRunning ? 'green' : 'gray'}>
-                        {isRunning ? 'running' : 'stopped'}
+                    <div className="status-indicator" title={detail || undefined}>
+                      <DotStatus status={status} />
+                      <Tag variant={statusColor(status)}>
+                        {status.replace(/_/g, ' ')}
                       </Tag>
                     </div>
+                    {detail && <div className="endpoint-status-detail">{detail}</div>}
                   </td>
                   <td>
                     <button

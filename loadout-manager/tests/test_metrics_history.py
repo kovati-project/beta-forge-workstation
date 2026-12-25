@@ -232,25 +232,27 @@ def test_a_gpu_that_is_missing_stays_missing(prom):
 
 # ── Prometheus unavailable ───────────────────────────────────────────────────
 
-def _unavailable(body):
-    assert body["available"] is False
-    assert body["reason"]
-    assert set(body) == {"available", "reason"}          # no half-filled data
-    assert "prom.internal" not in body["reason"]         # no internal URLs to the browser
-    return body["reason"]
+def _unavailable(r):
+    # #289: 503 with the error body (was 200 {"available": false, "reason": ...})
+    assert r.status_code == 503
+    body = r.json()
+    assert set(body) == {"detail"} and set(body["detail"]) == {"message"}   # no half-filled data
+    reason = body["detail"]["message"]
+    assert reason
+    assert "prom.internal" not in reason                 # no internal URLs to the browser
+    return reason
 
 
 @pytest.mark.parametrize("path", ["/api/metrics/gpu/history", "/api/metrics/system/history"])
 def test_prometheus_unreachable(prom, path):
     prom.fail = httpx.ConnectError("name resolution failed")
     r = prom.client.get(path + "?range=4h")
-    assert r.status_code == 200
-    assert "unreachable" in _unavailable(r.json())
+    assert "unreachable" in _unavailable(r)
 
 
 def test_prometheus_timeout(prom):
     prom.fail = httpx.ReadTimeout("slow")
-    assert "timed out" in _unavailable(prom.client.get("/api/metrics/gpu/history").json())
+    assert "timed out" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
 
 
 def test_a_stalled_prometheus_is_cut_off_by_the_overall_timeout(prom, monkeypatch):
@@ -262,18 +264,18 @@ def test_a_stalled_prometheus_is_cut_off_by_the_overall_timeout(prom, monkeypatc
 
     prom.handler = stall
     monkeypatch.setattr(prom.module, "REQUEST_TIMEOUT_S", 0.05)
-    assert "timed out" in _unavailable(prom.client.get("/api/metrics/gpu/history").json())
+    assert "timed out" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
 
 
 def test_prometheus_http_error_with_html_body(prom):
     prom.status = 503
-    assert "503" in _unavailable(prom.client.get("/api/metrics/gpu/history").json())
+    assert "503" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
 
 
 def test_prometheus_query_error_json(prom):
     prom.status = 422
     prom.body = {"status": "error", "errorType": "timeout", "error": "query timed out"}
-    assert "timeout" in _unavailable(prom.client.get("/api/metrics/gpu/history").json())
+    assert "timeout" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
 
 
 @pytest.mark.parametrize("body", [
@@ -283,12 +285,12 @@ def test_prometheus_query_error_json(prom):
 ])
 def test_unexpected_prometheus_shape(prom, body):
     prom.body = body
-    _unavailable(prom.client.get("/api/metrics/gpu/history").json())
+    _unavailable(prom.client.get("/api/metrics/gpu/history"))
 
 
 def test_no_data_at_all_is_unavailable_not_empty_graphs(prom):
     prom.empty = {"DCGM"}
-    reason = _unavailable(prom.client.get("/api/metrics/gpu/history?range=8h").json())
+    reason = _unavailable(prom.client.get("/api/metrics/gpu/history?range=8h"))
     assert "no GPU data" in reason and "8h" in reason
 
 

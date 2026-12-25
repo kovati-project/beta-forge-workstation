@@ -218,7 +218,7 @@ def test_gpu_service_start_is_refused_with_no_active_profile(lm, svc, name):
     svc.install(c)
     r = start(svc.api, name)
     assert r.status_code == 409, r.text
-    assert "/activate" in r.json()["detail"]
+    assert "/activate" in r.json()["detail"]["message"]
     assert c.started == 0
     assert lm.state["switching"] is False
 
@@ -235,8 +235,8 @@ def test_gpu_start_outside_the_active_profile_is_refused(lm, svc):
     svc.install(c)
     r = start(svc.api, "vllm-4gpu")
     assert r.status_code == 409
-    assert "inference-pair-a" in r.json()["detail"]
-    assert "inference-4gpu" in r.json()["detail"]      # names a profile that has it
+    assert "inference-pair-a" in r.json()["detail"]["message"]
+    assert "inference-4gpu" in r.json()["detail"]["message"]      # names a profile that has it
     assert c.started == 0
     assert lm.state["active_profile"] == "inference-pair-a"
     assert lm.state["switching"] is False
@@ -261,7 +261,7 @@ def test_whisper_outside_the_active_loadout_is_refused(lm, svc, active):
     svc.install(c)
     r = start(svc.api, "whisper-stt")
     assert r.status_code == 409, r.text
-    assert "/activate" in r.json()["detail"] and "inference-4gpu" in r.json()["detail"]
+    assert "/activate" in r.json()["detail"]["message"] and "inference-4gpu" in r.json()["detail"]["message"]
     assert c.started == 0
     running = FakeContainer("whisper")
     svc.install(running)
@@ -392,7 +392,7 @@ def test_slot_is_released_when_compose_hangs(lm, svc, monkeypatch):
     monkeypatch.setattr(svc.mod, "COMPOSE_TIMEOUT_S", 0.05)
 
     r = start(svc.api, "vllm-pair-a")
-    assert r.status_code == 500 and "exit 124" in r.json()["detail"]
+    assert r.status_code == 500 and "exit 124" in r.json()["detail"]["message"]
     assert proc.killed
     assert during == [(["starting vllm-pair-a"], False)]    # held while compose ran
     assert lm.main._maintenance == []                       # ...and released after
@@ -542,7 +542,7 @@ def mounts(data, *containers):
 def test_file_inside_a_running_containers_mount_is_refused(api, data):
     mounts(data, FakeContainer("axolotl", mounts=[data.root / "datasets/text"]))
     r = delete(api, "datasets/text/a.jsonl")
-    assert r.status_code == 409 and "axolotl" in r.json()["detail"]
+    assert r.status_code == 409 and "axolotl" in r.json()["detail"]["message"]
     assert (data.root / "datasets/text/a.jsonl").exists()
 
 
@@ -593,7 +593,7 @@ def test_read_only_mount_does_not_hide_a_writable_one(api, data):
            FakeContainer("mcp-filesystem", ro_mounts=[data.root / "datasets"]),
            FakeContainer("axolotl", mounts=[data.root / "datasets/text"]))
     r = delete(api, "datasets/text/a.jsonl")
-    assert r.status_code == 409 and "axolotl" in r.json()["detail"]
+    assert r.status_code == 409 and "axolotl" in r.json()["detail"]["message"]
 
 
 def test_mount_without_rw_flag_counts_as_writable(api, data):
@@ -624,7 +624,7 @@ def test_without_a_docker_client_nothing_is_deleted(api, data):
     data.mp.setattr(data.storage.services_api, "docker_client", None)
     r = delete(api, "datasets/text/a.jsonl")
     assert r.status_code == 503
-    assert r.json()["detail"] == "Cannot check running containers' mounts, refusing to delete"
+    assert r.json()["detail"]["message"] == "Cannot check running containers' mounts, refusing to delete"
     assert (data.root / "datasets/text/a.jsonl").exists()
     assert delete(api, "models/vllm/qwen").status_code == 403      # the static rules first
 

@@ -11,6 +11,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_containers (#291)
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 AGENTIC_TIMEOUT="${PHASE08_TIMEOUT:-120}"
 
 echo "=== Phase 08: Agentic Workflows & MCP Deploy ==="
@@ -38,8 +40,17 @@ echo "[3/4] Starting agentic services..."
 bash "$REPO_ROOT/scripts/init-secrets.sh" --ensure-mcp-token
 # mcp-code-exec is behind the "code-exec" compose profile until the sandbox
 # fixes from the PR #93 review land; ENABLE_MCP_CODE_EXEC=1 opts in.
-SERVICES=(n8n mcp-filesystem mcp-fetch mcp-browser)
+# Opted out (DISABLED_SERVICES): not created, not started, not waited for, as in
+# start-all.sh. A container that already exists is left alone.
+SERVICES=(n8n)
 PROFILE_ARGS=()
+for _c in mcp-filesystem mcp-fetch mcp-browser; do
+    if service_disabled "$_c"; then
+        echo "  -  $_c is in DISABLED_SERVICES; not starting it"
+    else
+        SERVICES+=("$_c")
+    fi
+done
 if [ "${ENABLE_MCP_CODE_EXEC:-0}" = 1 ]; then
     SERVICES+=(mcp-code-exec)
     PROFILE_ARGS=(--profile code-exec)
@@ -86,9 +97,9 @@ echo "=== Deploy complete ==="
 echo ""
 echo "Services deployed (${READY}/${#SERVICES[@]}):"
 echo "  n8n              → http://${WORKSTATION_HOST}:5678"
-echo "  MCP filesystem   → mcp-filesystem:3100/mcp (Docker network only, bearer token)"
-echo "  MCP fetch        → mcp-fetch:3103/mcp (Docker network only, bearer token)"
-echo "  MCP browser      → mcp-browser:3101/mcp (Docker network only, bearer token)"
+service_disabled mcp-filesystem || echo "  MCP filesystem   → mcp-filesystem:3100/mcp (Docker network only, bearer token)"
+service_disabled mcp-fetch      || echo "  MCP fetch        → mcp-fetch:3103/mcp (Docker network only, bearer token)"
+service_disabled mcp-browser    || echo "  MCP browser      → mcp-browser:3101/mcp (Docker network only, bearer token)"
 echo "  MCP code-exec    → mcp-code-exec:3102/mcp (Docker network only, bearer token)"
 echo ""
 echo "Next steps:"

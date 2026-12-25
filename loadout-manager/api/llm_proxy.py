@@ -17,14 +17,15 @@ auth is opt-in.
 
 Auth. Not needed by default on the Docker networks: only containers there can reach
 the listener directly, and they can already reach every vLLM container (which has no
-key either). LLM_PROXY_API_KEY, when set, makes the proxy require
-`Authorization: Bearer <key>` (or X-API-Key). The client's Authorization header is
-never sent on to vLLM.
+key either). LLM_PROXY_API_KEY in docker/.env (read per request, #429), when set,
+makes the proxy require `Authorization: Bearer <key>` (or X-API-Key). The client's
+Authorization header is never sent on to vLLM.
 LAN clients come through Caddy (https://ai.local/v1, #213; the vLLM host ports are
 loopback only). A request from Caddy's address (access.trusted_proxies()) is let in
 with an Authentik identity (forward auth, a browser) or with LLM_PROXY_LAN_API_KEY (or
-LLM_PROXY_API_KEY); without either it is refused, and so is every keyed request while
-neither key is set, because Caddy lets Bearer requests skip forward auth.
+LLM_PROXY_API_KEY), also read per request from docker/.env; without either it is
+refused, and so is every keyed request while neither key is set, because Caddy lets
+Bearer requests skip forward auth.
 
 Routing, per request, from the loadout manager's own state (never from Docker):
   * `model` = MODEL_ALIAS ("kovati-chat") goes to the loadout's primary chat
@@ -65,12 +66,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
+from . import access
+
 try:
     from config import VLLM_URLS
 except ImportError:
     from ..config import VLLM_URLS
-
-from . import access
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,8 @@ OWNED_BY = "kovati"
 EMBED_SERVICES = {"vllm-embed"}
 
 DEFAULT_PORT = 8801
+API_KEY_SETTING = "LLM_PROXY_API_KEY"
+LAN_API_KEY_SETTING = "LLM_PROXY_LAN_API_KEY"     # LAN clients through Caddy (#213)
 DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 DEFAULT_CONNECT_TIMEOUT = 5.0
 # Between two bytes from vLLM, not for the whole answer: a long streamed generation
@@ -290,6 +293,24 @@ async def resolve(model: Optional[str]) -> Tuple[str, str, Optional[str]]:
 app = FastAPI(title="Kovati LLM endpoint", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def _setting(name: str) -> str:
+    """A key from docker/.env, read on each request (cached until the file changes),
+    so it is always the key compose gives OpenHands (#429). A key present in the file
+    wins, even when empty; the environment is the fallback (tests, or a run outside
+    the container)."""
+    try:
+        file_env = access._env_file_values()
+    except OSError:
+        file_env = {}
+    if name in file_env:
+        return file_env[name].strip()
+    return os.environ.get(name, "").strip()
+
+
+def _api_key() -> str:
+    return _setting(API_KEY_SETTING)
+
+
 def _via_caddy(request: Request) -> bool:
     """The request came through Caddy (https://ai.local/v1, #213): the socket peer is
     a trusted proxy address (LOADOUT_TRUSTED_PROXIES, by default exactly Caddy's fixed
@@ -302,8 +323,8 @@ def _keys(request: Request) -> List[str]:
     LLM_PROXY_LAN_API_KEY, the key for desktop clients, or LLM_PROXY_API_KEY; on the
     Docker networks LLM_PROXY_API_KEY only, so the LAN key can be set or rotated
     without touching n8n, Dify and OpenHands."""
-    names = ("LLM_PROXY_LAN_API_KEY", "LLM_PROXY_API_KEY") if _via_caddy(request) else ("LLM_PROXY_API_KEY",)
-    return [k for k in (os.environ.get(n, "").strip() for n in names) if k]
+    names = (LAN_API_KEY_SETTING, API_KEY_SETTING) if _via_caddy(request) else (API_KEY_SETTING,)
+    return [k for k in (_setting(n) for n in names) if k]
 
 
 def _authorized(request: Request) -> bool:
@@ -378,7 +399,7 @@ def _bad_key(request: Request) -> JSONResponse:
     if _via_caddy(request) and not _keys(request):
         return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
                                  "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
-                                 "docker/.env and recreate loadout-manager.", "invalid_api_key")
+                                 "docker/.env.", "invalid_api_key")
     return openai_error(401, "Incorrect API key for the Kovati LLM endpoint (LLM_PROXY_API_KEY).",
                         "invalid_api_key")
 

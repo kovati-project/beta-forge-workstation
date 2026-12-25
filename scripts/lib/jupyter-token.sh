@@ -26,3 +26,18 @@ ensure_jupyter_token() {
     } >&2
     return 1
 }
+
+# jupyter_token_usable: would the jupyterlab service accept the token compose hands it?
+# It refuses an empty one and the old default "changeme". An exported JUPYTER_TOKEN
+# wins over docker/.env, as it does in compose. Needs REPO_ROOT.
+jupyter_token_usable() {
+    local token
+    if [[ -n "${JUPYTER_TOKEN+set}" ]]; then
+        token=$JUPYTER_TOKEN
+    else
+        token=$(sed -n 's/^JUPYTER_TOKEN=//p' "${REPO_ROOT:?}/docker/.env" 2>/dev/null | tail -n 1)
+        token=${token%% #*}
+        token=$(printf '%s' "$token" | tr -d ' \r"'"'")
+    fi
+    [[ -n "$token" && "$token" != changeme ]]
+}

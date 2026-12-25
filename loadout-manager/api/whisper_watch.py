@@ -9,17 +9,33 @@ active loadout includes whisper and no switch is running:
   after the loadout's other services report healthy (_others_ready). It loads
   the model, which whisper unloads again after its own TTL. A failed
   or unfinished one is repeated after voice.PROBE_TTL_SECONDS; a success is not.
+  A connection that drops with no HTTP answer counts as unfinished once; the
+  next drop, on this container start or a later one, is a failed load (a crash
+  during the load does that, one network error does not). Checks that keep
+  running out of time are logged.
 * while /api/ps lists no model, the GPU memory of whisper's processes. A failed
   load leaves about 1.4 GiB behind that the idle unload never frees. It is read
   with nvidia-smi INSIDE the whisper container: the driver only lists processes
   of the caller's PID namespace, so NVML in this container sees none of them.
 
 The verdict goes to the services list (api/voice.py) and to
-loadout_service_degraded on /metrics. Memory that stays held with no model
-loaded is freed by restarting the container: nothing is loaded, so nothing
-working is interrupted. A restart is rate limited and never runs during a
-loadout switch. A failed probe alone restarts nothing: a restart does not fix a
-wrong model name or a card that is full.
+loadout_service_degraded on /metrics. On /metrics an idle whisper counts as
+healthy only once this container start's load check has finished (or a model was
+seen loaded). Until then there is no series, unless it was degraded: that stands,
+also across a restart. A whisper that does not answer /api/ps is degraded for as
+long as it does not answer, and no longer:
+
+* requests that fail: from STARTUP_GRACE_SECONDS after the container started,
+  or after it last answered, whichever comes first. So a crash loop that never
+  answers does not get a new grace time (and a gap in the alert) at each start.
+* requests that time out: after HANG_SECONDS of silence, and only if this
+  container start was healthy before. A first load is never counted.
+
+Memory that stays held with no model loaded is freed by restarting the
+container: nothing is loaded, so nothing working is interrupted. A restart is
+rate limited and never runs during a loadout switch, a secret rotation or
+another operation that recreates containers. A failed probe alone restarts
+nothing: a restart does not fix a wrong model name or a card that is full.
 
 Settings (docker/.env, read on every pass):
   LOADOUT_WHISPER_AUTORESTART   false: detect and alert only
@@ -53,20 +69,39 @@ LOAD_PROBE_TIMEOUT_SECONDS = 180.0
 # memory must stay held this long before it counts.
 LEAK_CONFIRM_SECONDS = 120.0
 DEFAULT_LEAK_GB = 1.0
+# /api/ps loads nothing, so a whisper that leaves it unanswered this long hangs.
+HANG_SECONDS = 300.0
+# Load checks that ran out of time in a row before the log says so.
+UNFINISHED_LOG_AFTER = 3
 # At most one restart per hour and three per day: a restart that did not help
 # (the next load fails the same way) must not turn into a loop.
 RESTART_MIN_INTERVAL_SECONDS = 3600.0
 RESTARTS_PER_DAY = 3
 _DAY = 86400.0
+# A `docker exec` can fail once for reasons of its own.
+MEMORY_READ_ATTEMPTS = 3
 
 _MEMORY_QUERY = ["nvidia-smi", "--query-compute-apps=used_memory", "--format=csv,noheader,nounits"]
 
-# started: State.StartedAt of the container the rest is about. load_tried: when
-# the load probe last ran for it; undecided: it did not finish. leak_since: since
-# when memory has been held with no model. degraded: the last verdict for
-# /metrics, None while unknown.
-_seen: Dict = {"started": None, "load_tried": None, "undecided": False,
-               "leak_since": None, "degraded": None}
+# About one container start; reset when State.StartedAt changes.
+# load_tried: when the load probe last ran; undecided: it gave no verdict.
+# leak_since: since when memory has been held with no model. held_back: why a
+# restart was last withheld, so that is logged once. memory_checked /
+# memory_unread: nvidia-smi was asked about a loaded model / how often it could
+# not answer.
+_PER_START: Dict = {"load_tried": None, "undecided": False, "leak_since": None,
+                    "held_back": None, "memory_checked": False, "memory_unread": 0}
+# About whisper for as long as it stays up in the loadout: a new container
+# start, also each one of a crash loop, keeps these.
+# degraded: the last verdict on the model, None while unknown (only a 1 is kept
+# for a new start). silent_since: since when /api/ps has not answered;
+# unreachable: that silence counts as degraded; hang_logged: it was logged.
+# dropped: the last load probe to end without running out of time lost its
+# connection; unfinished: load probes in a row that ran out of time.
+_CARRIED: Dict = {"degraded": None, "silent_since": None, "unreachable": False,
+                  "hang_logged": False, "dropped": False, "unfinished": 0}
+# started: State.StartedAt of the container _PER_START is about.
+_seen: Dict = {"started": None, **_PER_START, **_CARRIED}
 _restarts: list = []   # monotonic times of automatic restarts
 
 
@@ -74,9 +109,19 @@ def _now() -> float:
     return time.monotonic()  # a seam for tests
 
 
-def _forget(started: Optional[str] = None, degraded: Optional[int] = None) -> None:
-    _seen.update(started=started, load_tried=None, undecided=False, leak_since=None,
-                 degraded=degraded)
+def _forget() -> None:
+    """Whisper is not expected or not up: nothing seen so far still applies."""
+    _seen.update(_PER_START, **_CARRIED, started=None)
+    voice.clear_faults()
+
+
+def _new_start(started: Optional[str]) -> None:
+    """"degraded" stands until the new start has a verdict of its own, so the
+    alert does not resolve just because whisper restarted. "Healthy" does not:
+    the new container may have another model (#445)."""
+    _seen.update(_PER_START, started=started)
+    if _seen["degraded"] != 1:
+        _seen["degraded"] = None
     voice.clear_faults()
 
 
@@ -96,9 +141,10 @@ def _expected() -> bool:
 
 def degraded() -> Dict[str, int]:
     """{container name: 0 or 1} for /metrics; empty while unknown or not expected."""
-    if not _expected() or _seen["degraded"] is None:
+    value = 1 if _seen["unreachable"] else _seen["degraded"]
+    if value is None or not _expected():
         return {}
-    return {voice.WHISPER_SERVICE: _seen["degraded"]}
+    return {voice.WHISPER_SERVICE: value}
 
 
 def _started(container) -> Optional[str]:
@@ -159,6 +205,23 @@ async def _check_memory() -> None:
                                   f"(left by a failed load)")
 
 
+async def _check_memory_visible() -> None:
+    """With a model loaded nvidia-smi must list whisper. When it does not, the
+    leak check reads 0 GiB whatever is held (#445): say so, once per start."""
+    if _seen["memory_checked"] or _leak_threshold() <= 0:
+        return
+    held = await _held_gb()
+    if held is None:    # unreadable: ask again on a later pass before saying so
+        _seen["memory_unread"] += 1
+        if _seen["memory_unread"] < MEMORY_READ_ATTEMPTS:
+            return
+    _seen["memory_checked"] = True
+    if not held:        # an empty list (0), or never readable
+        logger.warning("whisper watch: nvidia-smi in the whisper container shows no GPU memory "
+                       "while a model is loaded, so memory left by a failed load would go "
+                       "unnoticed")
+
+
 def _others_ready() -> bool:
     """False while another service of the active loadout is still starting.
     vLLM aborts its start when GPU memory on its card is released while it
@@ -190,28 +253,94 @@ def _load_check_due() -> bool:
 
 async def _check_load() -> None:
     _seen["load_tried"] = _now()
-    _seen["undecided"] = await voice.load_probe(LOAD_PROBE_TIMEOUT_SECONDS) is None
+    ok, dropped = await voice.load_probe(LOAD_PROBE_TIMEOUT_SECONDS, trust_drop=_seen["dropped"])
+    _seen["undecided"] = ok is None
+    if ok is not None or dropped:
+        _seen["dropped"] = dropped
+    if ok is not None:
+        _seen["unfinished"] = 0
+    elif not dropped:
+        _seen["unfinished"] += 1
+        if _seen["unfinished"] == UNFINISHED_LOG_AFTER:
+            logger.warning("whisper's model load check ran out of time %d times in a row (%.0f s "
+                           "each): the model may never load; see docker logs whisper",
+                           UNFINISHED_LOG_AFTER, LOAD_PROBE_TIMEOUT_SECONDS)
+
+
+def _listen(ps, uptime: float) -> None:
+    """Take one /api/ps question into silent_since and unreachable. `ps` is None
+    when it answered, else voice._models_loaded's verdict."""
+    timed_out = ps == voice.PS_TIMED_OUT
+    if not timed_out and (ps is None or ps[0] is None):  # it answered
+        _seen.update(silent_since=None, unreachable=False, hang_logged=False)
+        return
+    if _seen["silent_since"] is None:
+        _seen["silent_since"] = _now()
+    silent = _now() - _seen["silent_since"]
+    if silent >= HANG_SECONDS and not _seen["hang_logged"]:
+        _seen["hang_logged"] = True
+        logger.warning("whisper has not answered /api/ps for %.0f minutes", silent / 60)
+    if timed_out:
+        # Only for a whisper this start showed healthy: a first load (and
+        # download) must never read as degraded, however long it takes.
+        if silent >= HANG_SECONDS and _seen["degraded"] == 0:
+            _seen["unreachable"] = True
+    elif max(uptime, silent) >= STARTUP_GRACE_SECONDS:
+        _seen["unreachable"] = True
+
+
+def _held_back(reason: str) -> None:
+    """Say why a degraded whisper is left running: once, not every pass."""
+    if _seen["held_back"] != reason:
+        _seen["held_back"] = reason
+        logger.warning("whisper is degraded but not restarted: %s", reason)
+
+
+def _busy(lm, own: Optional[str] = None) -> Optional[str]:
+    """The operation in progress that forbids a restart, or None. `own` is the
+    watch's claim. A switch or stop is refused by _claim_maintenance() itself."""
+    if lm.state["rotating"]:
+        return "a secret rotation is running"
+    return next((f"{label} is running" for label in lm._maintenance if label != own), None)
 
 
 async def _restart_to_free_memory() -> None:
     now = _now()
     _restarts[:] = [t for t in _restarts if now - t < _DAY]
-    if len(_restarts) >= RESTARTS_PER_DAY or (_restarts and now - _restarts[-1] < RESTART_MIN_INTERVAL_SECONDS):
+    if len(_restarts) >= RESTARTS_PER_DAY:
+        _held_back(f"it was already restarted {RESTARTS_PER_DAY} times in the last 24 hours")
+        return
+    if _restarts and now - _restarts[-1] < RESTART_MIN_INTERVAL_SECONDS:
+        _held_back(f"it was restarted less than {RESTART_MIN_INTERVAL_SECONDS / 60:.0f} minutes ago")
         return
     lm = services_api._loadout_main()
     label = "a whisper restart"
+    if not _expected():
+        return
+    # no await between these checks and the claim
+    busy = _busy(lm)
+    if busy:
+        _held_back(busy)
+        return
     # claim_maintenance refuses during a switch or stop, and they refuse while
-    # it is held; no await between the check of the loadout and the claim
-    if not _expected() or not lm._claim_maintenance(label):
+    # it is held
+    if not lm._claim_maintenance(label):
         return
     try:
-        # a pass can outlast a whole switch (the load probe): look again
-        container = await asyncio.to_thread(services_api._sdk_find, voice.WHISPER_SERVICE)
-        if getattr(container, "status", None) != "running" or _started(container) != _seen["started"]:
-            return
         loaded, verdict = await _models()
         if loaded or verdict is not None:
             return  # a load finished or whisper stopped answering: leave it
+        # The last look, with nothing awaited between it and the restart. A pass
+        # can outlast a whole switch (the load probe), the operator may have
+        # stopped or recreated whisper, and our claim does not keep a rotation or
+        # other maintenance from starting.
+        container = await asyncio.to_thread(services_api._sdk_find, voice.WHISPER_SERVICE)
+        busy = _busy(lm, label)
+        if busy:
+            _held_back(busy)
+            return
+        if getattr(container, "status", None) != "running" or _started(container) != _seen["started"]:
+            return
         _restarts.append(now)
         logger.warning("Restarting whisper to free GPU memory left by a failed model load")
         log_event("service", "whisper restarted to free GPU memory left by a failed model load")
@@ -230,25 +359,27 @@ async def check_once() -> None:
     container = await asyncio.to_thread(services_api._sdk_find, voice.WHISPER_SERVICE)
     status = getattr(container, "status", None)
     if status == "restarting":  # crash loop
-        _seen["degraded"] = 1
+        _seen.update(degraded=1, unreachable=False)
         return
     if status != "running":  # stopped or absent: the services list says so
         _forget()
         return
     started = _started(container)
     if started != _seen["started"]:
-        # the last verdict stands until the new start has one of its own, so the
-        # alert does not resolve just because whisper restarted
-        _forget(started, _seen["degraded"])
-    if _uptime(started) < STARTUP_GRACE_SECONDS:
-        return
+        _new_start(started)
+    uptime = _uptime(started)
+    # asked during the grace time too: only a silence is counted then
     loaded, verdict = await _models()
+    _listen(verdict, uptime)
+    if uptime < STARTUP_GRACE_SECONDS:
+        return
     if verdict is None:
         if loaded:  # a load worked: nothing to verify, nothing left behind
-            _seen["leak_since"] = None
+            _seen.update(leak_since=None, undecided=False, dropped=False, unfinished=0)
             voice.set_fault("memory", None)
             if _seen["load_tried"] is None:
                 _seen["load_tried"] = _now()
+            await _check_memory_visible()
         elif _load_check_due() and await asyncio.to_thread(_others_ready):
             await _check_load()  # memory is looked at from the next pass
         else:
@@ -256,9 +387,15 @@ async def check_once() -> None:
         # the verdict the services list shows
         verdict = await voice.probe_whisper()
     ok = verdict[0]  # an undecided one keeps the last value
-    if ok is not None:
-        _seen["degraded"] = 0 if ok else 1
-    if voice.fault("memory") is not None and _autorestart():
+    # not ok without a model fault is an unanswered /api/ps: _listen's business
+    if ok is False and voice.model_fault():
+        _seen["degraded"] = 1
+    # "Idle" proves nothing until this start's load check has finished (#445)
+    elif ok and _seen["load_tried"] is not None and not _seen["undecided"]:
+        _seen["degraded"] = 0
+    if voice.fault("memory") is None:
+        _seen["held_back"] = None   # a later leak is logged anew
+    elif _autorestart():
         await _restart_to_free_memory()
 
 

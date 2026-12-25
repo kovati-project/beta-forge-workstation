@@ -21,7 +21,7 @@ SECRET_PATH = f"/srv/{SECRET}/secret-path"
 def _check(r, status, caplog, detail=None, needle=SECRET):
     assert r.status_code == status, r.text
     if detail is not None:
-        assert r.json()["detail"] == detail
+        assert r.json()["detail"]["message"] == detail
     assert needle not in r.text and needle not in str(r.json().get("detail"))
     assert needle in caplog.text
 
@@ -96,7 +96,7 @@ def test_reload_rejection_text_is_logged_not_returned(am, caplog):
     with caplog.at_level(logging.ERROR, logger="api.operations"):
         r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     _check(r, 502, caplog)
-    detail = r.json()["detail"]
+    detail = r.json()["detail"]["message"]
     assert "rejected the reload (HTTP 400)" in detail and "restored" in detail
     assert am.path.read_text() == am.original
 
@@ -117,7 +117,7 @@ def test_failed_restore_does_not_name_the_config_path(am, monkeypatch, caplog):
     with caplog.at_level(logging.ERROR, logger="api.operations"):
         r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     _check(r, 502, caplog, needle=str(am.path))
-    assert "ALSO failed" in r.json()["detail"] and "No space left" in r.json()["detail"]
+    assert "ALSO failed" in r.json()["detail"]["message"] and "No space left" in r.json()["detail"]["message"]
 
 
 # ── api/storage.py ──────────────────────────────────────────────────────────
@@ -138,7 +138,7 @@ def data(api, monkeypatch, tmp_path):
 def test_path_outside_data_does_not_name_data_dir(data):
     r = data.client.get("/api/storage/list", params={"path": "../.."})
     assert r.status_code == 400
-    assert r.json()["detail"] == "Path is outside the data directory"
+    assert r.json()["detail"]["message"] == "Path is outside the data directory"
     assert SECRET not in r.text
 
 
@@ -157,8 +157,8 @@ def test_mounted_path_delete_names_the_container_not_the_host_path(data, monkeyp
 def test_restore_hint_does_not_name_the_backup_root(api):
     (api.backups / "20261001-020000").mkdir()
     r = api.client.post("/api/backup/restore/20261001-020000")
-    assert r.status_code == 501 and "MANIFEST.txt" in r.json()["detail"]
-    detail = r.json()["detail"]
+    assert r.status_code == 501 and "MANIFEST.txt" in r.json()["detail"]["message"]
+    detail = r.json()["detail"]["message"]
     assert str(api.backups) not in detail and api.backups.as_posix() not in detail
 
 

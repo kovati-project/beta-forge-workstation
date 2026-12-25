@@ -127,14 +127,14 @@ def test_restart_refuses_services_in_a_loadouts_gpu_assignment(dk, name):
     dk.host.add(name, "running")
     r = dk.client.post("/api/operations/restart-service", json={"service": name})
     assert r.status_code == 409
-    assert "GPU service" in r.json()["detail"] and "Activate" in r.json()["detail"]
+    assert "GPU service" in r.json()["detail"]["message"] and "Activate" in r.json()["detail"]["message"]
     assert dk.exec.calls == []
 
 
 def test_restart_refusal_names_the_loadouts_that_use_the_service(dk):
     dk.host.add("kohya", "running")
     detail = dk.client.post("/api/operations/restart-service",
-                            json={"service": "kohya"}).json()["detail"]
+                            json={"service": "kohya"}).json()["detail"]["message"]
     kohya_loadouts = [n for n, p in dk.runtime.load_profiles().items()
                       if "kohya" in (p.get("gpu_assignment") or {})]
     assert kohya_loadouts and all(n in detail for n in kohya_loadouts)
@@ -160,20 +160,20 @@ def test_restart_refuses_a_gpu_service_by_container_name(dk):
 def test_restart_refuses_loadout_manager_itself(dk):
     dk.host.add("loadout-manager", "running")
     r = dk.client.post("/api/operations/restart-service", json={"service": "loadout-manager"})
-    assert r.status_code == 409 and "itself" in r.json()["detail"]
+    assert r.status_code == 409 and "itself" in r.json()["detail"]["message"]
     assert dk.exec.calls == []
 
 
 def test_restart_of_an_undeployed_service_is_409(dk):
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
-    assert r.status_code == 409 and "not deployed" in r.json()["detail"]
+    assert r.status_code == 409 and "not deployed" in r.json()["detail"]["message"]
     assert dk.exec.calls == []
 
 
 def test_restart_with_docker_down_is_503(dk):
     dk.host.error = dk.host.DockerException("socket gone")
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
-    assert r.status_code == 503 and r.json()["detail"] == "Docker not available"
+    assert r.status_code == 503 and r.json()["detail"]["message"] == "Docker not available"
     assert "socket gone" not in r.text
     assert dk.exec.calls == []
 
@@ -183,7 +183,7 @@ def test_restart_reports_a_compose_failure(dk):
     dk.exec.on(lambda a: "--force-recreate" in a, rc=1, lines=["pull access denied for grafana"])
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
     assert r.status_code == 502
-    assert "exit 1" in r.json()["detail"] and "pull access denied" not in r.json()["detail"]
+    assert "exit 1" in r.json()["detail"]["message"] and "pull access denied" not in r.json()["detail"]["message"]
 
 
 def test_restart_reports_a_container_that_did_not_come_up(dk):
@@ -193,7 +193,7 @@ def test_restart_reports_a_container_that_did_not_come_up(dk):
         dk.host.containers["grafana"].status = "restarting"
     dk.exec.on(lambda a: "--force-recreate" in a, effect=crashes)
     r = dk.client.post("/api/operations/restart-service", json={"service": "grafana"})
-    assert r.status_code == 502 and "restarting" in r.json()["detail"]
+    assert r.status_code == 502 and "restarting" in r.json()["detail"]["message"]
 
 
 def test_restart_of_a_profile_gated_service_passes_its_profile(dk):
@@ -226,7 +226,7 @@ def test_services_list_marks_gpu_services(dk):
 def test_system_update_is_501_and_says_where_updates_live(api):
     r = api.client.post("/api/operations/system-update")
     assert r.status_code == 501
-    detail = r.json()["detail"]
+    detail = r.json()["detail"]["message"]
     assert "scripts/update-system.sh" in detail and "/api/stack/update" in detail
     assert api.exec.calls == [] and api.docker.calls == []
 

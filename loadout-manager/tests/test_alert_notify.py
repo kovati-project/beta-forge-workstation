@@ -15,7 +15,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-SECRET_URL = "https://ntfy.example.org/kovati-s3cr3t-topic"
+# A generic endpoint: auto-detection sends it Alertmanager's JSON.
+SECRET_URL = "https://hooks.example.org/kovati-s3cr3t-topic"
+NTFY_URL = "https://ntfy.sh/kovati-s3cr3t-topic"
+DISCORD_URL = "https://discord.com/api/webhooks/123456789/d1sc0rd-s3cr3t-t0ken"
 TOKEN = "tok-abcdef123456"
 SMTP_PASSWORD = "smtp-p4ssw0rd"
 LAN_IP = "192.168.1.50"
@@ -213,6 +216,75 @@ async def test_webhook_text_format_has_ntfy_headers(notify, monkeypatch):
     assert "FIRING critical: GPUHighTemperature (gpu 0)" in req.content.decode()
 
 
+@pytest.mark.parametrize("url,setting,expected", [
+    (SECRET_URL, None, "json"),
+    (NTFY_URL, None, "text"),
+    ("https://ntfy.example.org/topic", None, "text"),         # self-hosted ntfy by name
+    ("https://notntfy.example.org/topic", None, "json"),
+    (DISCORD_URL, None, "discord"),
+    ("https://discordapp.com/api/webhooks/1/t", None, "discord"),
+    ("https://discord.com/channels/1/2", None, "json"),          # not a webhook URL
+    ("https://evil.example.org/api/webhooks/1/t", None, "json"),
+    (SECRET_URL, "ntfy", "text"),
+    (SECRET_URL, "discord", "discord"),
+    (NTFY_URL, "json", "json"),                                 # explicit setting wins
+    (DISCORD_URL, "AUTO", "discord"),
+])
+def test_webhook_format_is_detected_from_the_url(notify, monkeypatch, url, setting, expected):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", url)
+    if setting:
+        monkeypatch.setenv("ALERT_WEBHOOK_FORMAT", setting)
+    assert notify.mod.webhook_config()["format"] == expected
+
+
+@pytest.mark.anyio
+async def test_ntfy_url_alone_sends_text_with_ntfy_headers(notify, monkeypatch):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", NTFY_URL)
+    result = await notify.mod.deliver(_payload(_alert("NodeDown", "warning")))
+    assert result["webhook"]["ok"] is True
+    [req] = notify.net.requests
+    assert str(req.url) == NTFY_URL
+    assert req.headers["title"].startswith("[FIRING:1] NodeDown") and req.headers["priority"] == "3"
+    assert req.content.decode().startswith("FIRING warning: NodeDown")
+
+
+@pytest.mark.anyio
+async def test_discord_url_alone_sends_content_without_mentions(notify, monkeypatch):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", DISCORD_URL)
+    alert = _alert()
+    alert["annotations"]["description"] = "@everyone GPU 0 temperature 91C"
+    notify.net.responses = [204]                                  # what Discord returns
+    result = await notify.mod.deliver(_payload(alert))
+    assert result["webhook"]["ok"] is True
+    [req] = notify.net.requests
+    assert str(req.url) == DISCORD_URL and req.headers["content-type"] == "application/json"
+    body = json.loads(req.content)
+    assert set(body) == {"content", "allowed_mentions"} and body["allowed_mentions"] == {"parse": []}
+    assert body["content"].startswith("**[FIRING:1] GPUHighTemperature**\nFIRING critical: GPUHighTemperature (gpu 0)")
+
+
+def test_discord_content_is_cut_to_the_message_limit(notify):
+    many = [_alert(f"Alert{i:03d}", "critical", gpu=str(i)) for i in range(100)]
+    content = notify.mod.build_discord(many)["content"]
+    assert len(content) == notify.mod.DISCORD_LIMIT and content.endswith("\u2026")
+
+
+def test_channels_endpoint_masks_a_discord_url(notify, monkeypatch):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", DISCORD_URL)
+    r = notify.client.get("/api/alerts/channels")
+    hook = r.json()["channels"]["webhook"]
+    assert (hook["host"], hook["format"]) == ("discord.com", "discord")
+    for secret in ("d1sc0rd-s3cr3t-t0ken", "123456789", "/api/webhooks"):
+        assert secret not in r.text
+
+
+def test_test_endpoint_reaches_discord(notify, monkeypatch):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", DISCORD_URL)
+    r = notify.client.post("/api/alerts/channels/test")
+    assert r.status_code == 200 and r.json()["results"]["webhook"]["ok"] is True
+    assert "TestNotification" in json.loads(notify.net.requests[0].content)["content"]
+
+
 @pytest.mark.anyio
 async def test_secrets_from_files_win_over_env(notify, monkeypatch, tmp_path):
     url_file = tmp_path / "url"
@@ -240,7 +312,7 @@ async def test_unreadable_secret_file_disables_the_channel_loudly(notify, monkey
     ({"ALERT_WEBHOOK_URL": "ftp://x/y"}, "http(s)"),
     ({"ALERT_WEBHOOK_BEARER_TOKEN": "t", "ALERT_WEBHOOK_BASIC_USER": "u", "ALERT_WEBHOOK_BASIC_PASSWORD": "p"}, "not both"),
     ({"ALERT_WEBHOOK_BASIC_USER": "u"}, "together"),
-    ({"ALERT_WEBHOOK_FORMAT": "xml"}, "json or text"),
+    ({"ALERT_WEBHOOK_FORMAT": "xml"}, "must be one of auto, json, text, ntfy, discord"),
 ])
 @pytest.mark.anyio
 async def test_webhook_misconfiguration_is_reported_not_sent(notify, monkeypatch, env, fragment):
@@ -434,7 +506,7 @@ def test_channels_endpoint_reports_state_without_secrets(notify, monkeypatch):
     _email_env(monkeypatch, ALERT_SMTP_USER="u@example.org", ALERT_SMTP_PASSWORD=SMTP_PASSWORD)
     r = notify.client.get("/api/alerts/channels")
     body = r.json()["channels"]
-    assert body["webhook"] == {"enabled": True, "error": None, "last_result": None, "host": "ntfy.example.org",
+    assert body["webhook"] == {"enabled": True, "error": None, "last_result": None, "host": "hooks.example.org",
                                "scheme": "https", "auth": "bearer", "format": "json"}
     assert body["email"]["enabled"] and body["email"]["recipients"] == 2 and body["email"]["auth"] is True
     for secret in (TOKEN, SMTP_PASSWORD, "kovati-s3cr3t-topic", "me@example.org"):

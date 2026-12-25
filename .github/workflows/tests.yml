@@ -85,6 +85,8 @@ jobs:
       - run: bash scripts/tests/test-deploy-all-args.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
+      # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
+      - run: bash scripts/tests/test-phase-leftovers.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
       # deploy-phase11.sh syncs the running container's model and base URL into

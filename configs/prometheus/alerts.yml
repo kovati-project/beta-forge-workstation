@@ -436,4 +436,4 @@ groups:
           component: inference
         annotations:
           summary: "{{ $labels.service }} is up but not working"
-          description: "{{ $labels.service }} has been degraded for 5 minutes (failed model load, or GPU memory held with no model). See its status on the Dashboard and docker logs {{ $labels.service }}."
+          description: "{{ $labels.service }} has been degraded for 5 minutes (failed model load, GPU memory held with no model, or no answer). See its status on the Dashboard and docker logs {{ $labels.service }}."

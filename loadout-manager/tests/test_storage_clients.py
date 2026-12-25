@@ -62,4 +62,4 @@ def test_minio_missing_library_means_no_client(storage, monkeypatch):
 def test_qdrant_detail_refuses_names_that_are_not_collection_names(api, name):
     r = api.client.get("/api/storage/detail", params={"type": "qdrant", "name": name})
     assert r.status_code == 400
-    assert "collection name" in r.json()["detail"]
+    assert "collection name" in r.json()["detail"]["message"]

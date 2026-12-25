@@ -5,6 +5,7 @@
 set -e
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
 cd "$REPO_ROOT"
 
@@ -188,12 +189,15 @@ else
     check_warn "SSH password auth enabled (consider disabling)"
 fi
 
-# 3. SSH port restricted
-if sudo ufw show added 2>/dev/null | grep -q "22"; then
-    check_pass "SSH firewall rule configured"
-else
-    check_warn "SSH firewall rule not found"
-fi
+# 3. SSH port restricted: a rule for the port sshd uses (#455)
+UFW_ADDED=$(sudo ufw show added 2>/dev/null || true)
+for port in $(sshd_ports); do
+    case $(ufw_ssh_rule "$port" <<<"$UFW_ADDED") in
+        allowed) check_pass "SSH firewall rule configured (port $port)" ;;
+        denied)  check_warn "SSH port $port is denied by a ufw rule that comes before any allow rule" ;;
+        *)       check_warn "SSH firewall rule not found for port $port" ;;
+    esac
+done
 
 echo ""
 

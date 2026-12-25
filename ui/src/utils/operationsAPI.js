@@ -4,7 +4,7 @@
  */
 
 import { withBase } from './basePath.js';
-import { errorDetail } from './apiErrors';
+import { errorDetail, unavailableFrom } from './apiErrors';
 import { readSSE } from './sse';
 
 // A streamed action (backup, image update) answers 200 once it starts; whether it
@@ -27,7 +27,12 @@ export const operationsAPI = {
 
   async getServices() {
     const res = await fetch('/api/operations/services');
-    if (!res.ok) throw new Error(`Services: ${res.status}`);
+    if (!res.ok) {
+      // 503 when Docker cannot be queried (#289; was 200 {available: false}).
+      const down = await unavailableFrom(res, { services: [] });
+      if (down) return down;
+      throw new Error(`Services: ${res.status}`);
+    }
     return res.json();
   },
 
@@ -69,7 +74,12 @@ export const operationsAPI = {
     url.searchParams.set('limit', limit);
 
     const res = await fetch(url);
-    if (!res.ok) throw new Error(await errorDetail(res, `Logs: ${res.status}`));
+    if (!res.ok) {
+      // 503 when Docker cannot be queried or the container does not exist.
+      const down = await unavailableFrom(res, { logs: [] });
+      if (down) return down;
+      throw new Error(await errorDetail(res, `Logs: ${res.status}`));
+    }
     return res.json();
   },
 };

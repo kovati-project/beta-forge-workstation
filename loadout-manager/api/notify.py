@@ -1,4 +1,4 @@
-"""Outbound alert notifications: email and an authenticated webhook.
+"""Outbound alert notifications: a webhook (the default receiver) and email.
 
 Alertmanager already posts every notification to ``POST /api/alerts/webhook``
 (api/alerts.py), which records it in the in-app history. This module forwards the
@@ -19,12 +19,15 @@ Channels (all settings are process environment; a secret may instead be given as
 ``<NAME>_FILE``, the path of a file holding it, which wins over ``<NAME>``):
 
   webhook   ALERT_WEBHOOK_URL            http(s) endpoint, receives a POST (secret: ntfy topics
-                                         and similar are the only access control)
+                                         and Discord webhook URLs are the only access control).
+                                         The default receiver: this one setting is enough
+                                         for ntfy or Discord.
             ALERT_WEBHOOK_BEARER_TOKEN   -> ``Authorization: Bearer <token>``
             ALERT_WEBHOOK_BASIC_USER / ALERT_WEBHOOK_BASIC_PASSWORD -> HTTP Basic
-            ALERT_WEBHOOK_FORMAT         ``json`` (default: Alertmanager's webhook JSON) or
-                                         ``text`` (plain message plus Title/Priority/Tags
-                                         headers, what ntfy renders nicely)
+            ALERT_WEBHOOK_FORMAT         ``auto`` (default, see webhook_format()), ``json``
+                                         (Alertmanager's webhook JSON), ``text`` or ``ntfy``
+                                         (plain message plus Title/Priority headers, what
+                                         ntfy renders) or ``discord`` (JSON ``content``)
   email     ALERT_EMAIL_TO               comma-separated recipients
             ALERT_SMTP_HOST, ALERT_SMTP_PORT (default 587)
             ALERT_SMTP_SECURITY          ``starttls`` (default), ``ssl`` or ``none``
@@ -115,6 +118,29 @@ def send_resolved() -> bool:
     return True if not raw else raw in _TRUE
 
 
+WEBHOOK_FORMATS = ("auto", "json", "text", "ntfy", "discord")
+_DISCORD_HOSTS = {"discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"}
+DISCORD_LIMIT = 2000   # characters in a Discord message's content
+
+
+def webhook_format(setting: str, host: str, path: str) -> str:
+    """The payload format actually sent: ``json``, ``text`` or ``discord``.
+
+    ``auto`` picks ``discord`` for a Discord webhook URL (discord.com/api/webhooks/...),
+    ``text`` for ntfy.sh or a host whose first label is ``ntfy`` (ntfy.example.org),
+    and ``json`` for anything else. ``ntfy`` is another name for ``text``."""
+    if setting == "ntfy":
+        return "text"
+    if setting != "auto":
+        return setting
+    host = host.lower()
+    if host in _DISCORD_HOSTS and path.startswith("/api/webhooks/"):
+        return "discord"
+    if host == "ntfy.sh" or host.split(".", 1)[0] == "ntfy":
+        return "text"
+    return "json"
+
+
 def webhook_config() -> Optional[Dict[str, Any]]:
     """None when the webhook channel is off; a dict when on; ConfigError when
     it is half-configured."""
@@ -131,9 +157,10 @@ def webhook_config() -> Optional[Dict[str, Any]]:
         raise ConfigError("set either ALERT_WEBHOOK_BEARER_TOKEN or ALERT_WEBHOOK_BASIC_USER/PASSWORD, not both")
     if bool(user) != bool(password):
         raise ConfigError("ALERT_WEBHOOK_BASIC_USER and ALERT_WEBHOOK_BASIC_PASSWORD must be set together")
-    fmt = (_env("ALERT_WEBHOOK_FORMAT") or "json").lower()
-    if fmt not in ("json", "text"):
-        raise ConfigError("ALERT_WEBHOOK_FORMAT must be json or text")
+    setting = (_env("ALERT_WEBHOOK_FORMAT") or "auto").lower()
+    if setting not in WEBHOOK_FORMATS:
+        raise ConfigError("ALERT_WEBHOOK_FORMAT must be one of " + ", ".join(WEBHOOK_FORMATS))
+    fmt = webhook_format(setting, parts.hostname, parts.path)
     auth = "bearer" if token else "basic" if user else "none"
     if auth != "none" and parts.scheme == "http":
         # Credentials are still sent (the operator may be on a private network);
@@ -247,6 +274,16 @@ def build_text(alerts: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def build_discord(alerts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """A Discord webhook message: the title in bold, then one line per alert, cut
+    to Discord's 2000-character limit. Mentions are disabled so alert text can
+    never ping @everyone or a role."""
+    content = f"**{build_title(alerts)}**\n{build_text(alerts)}"
+    if len(content) > DISCORD_LIMIT:
+        content = content[:DISCORD_LIMIT - 1] + "\u2026"
+    return {"content": content, "allowed_mentions": {"parse": []}}
+
+
 def build_json(payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> Dict[str, Any]:
     body = dict(payload)
     body["alerts"] = alerts
@@ -273,6 +310,8 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
         headers.update({"Title": build_title(alerts).encode("ascii", "replace").decode(),
                         "Priority": priority, "Content-Type": "text/plain; charset=utf-8"})
         kwargs = {"content": build_text(alerts).encode("utf-8")}
+    elif cfg["format"] == "discord":
+        kwargs = {"json": build_discord(alerts)}
     else:
         kwargs = {"json": build_json(payload, alerts)}
     if cfg["auth"] == "bearer":

@@ -230,7 +230,7 @@ def test_adopted_stack_is_not_refused_as_insufficient_vram(lm):
     # not by the VRAM gate counting vllm-4gpu's memory as unmanaged.
     r = lm.activate(HUIHUI)
     assert r.status_code == 409
-    assert "incompatible" in r.json()["detail"], r.text
+    assert "incompatible" in r.json()["detail"]["message"], r.text
     # Restarting the adopted profile passes the VRAM gate.
     r = lm.activate("inference-4gpu")
     assert r.status_code == 200, r.text

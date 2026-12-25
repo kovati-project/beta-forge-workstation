@@ -29,7 +29,16 @@
   single admin host `192.168.1.50`.
 - If you run over SSH, run from a host **inside** those CIDRs. The script prints
   your client IP and refuses `--apply` if it is outside (override:
-  `--allow-client-outside-mgmt`).
+  `--allow-client-outside-mgmt`). See [the lockout guard](#the-lockout-guard).
+- **Default deny blocks every host service that gets no rule**, not only the ones
+  the script knows: file sharing (SMB, NFS), mDNS, anything you installed on the
+  host yourself. List what listens and add your own `ufw allow` rules **before**
+  `--apply`:
+
+  ```bash
+  sudo ss -ltnup | grep -vE '127\.0\.0\.|docker-proxy'
+  sudo ufw allow from 192.168.1.0/24 to any port 445 proto tcp   # example: SMB
+  ```
 
 ## Procedure
 
@@ -54,6 +63,39 @@ sudo scripts/setup-ufw.sh --status
 ```
 
 Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.168.2.50`.
+
+### The lockout guard
+
+`sudo` removes `SSH_CONNECTION`, so the script also reads it from the processes
+above it (up to the SSH server, through `sudo -i` and `su` too).
+
+- **A plain SSH session** (`ssh`, then `sudo bash scripts/setup-ufw.sh`): `--apply`
+  is refused when your address is outside every CIDR. When it is inside, other
+  established SSH connections from outside are named in a warning (preview and
+  `--apply`, at the top and again at the end) but do not stop the run.
+- **A VS Code terminal** (Remote-SSH; forks such as Cursor are expected to behave
+  the same): one server serves every window, so a terminal can carry the address of an earlier login. It is
+  treated like tmux: `--apply` is refused while **any** established SSH connection is
+  outside the CIDRs, and goes ahead when all are inside. Recognised by
+  `VSCODE_IPC_HOOK_CLI` or `TERM_PROGRAM=vscode` in the environment.
+- **tmux, screen, dtach, abduco, zellij**, `ssh localhost`, or a console: the address
+  a shell carries there can be from an earlier login, so the script looks at every
+  established SSH connection instead and refuses when **any** of them is outside,
+  naming them. With no SSH connection at all (console/BMC) it goes ahead, unless the
+  shell's own `SSH_CONNECTION` is an outside address.
+- **mosh**: refused when the session was started from outside the CIDRs; otherwise
+  judged like tmux.
+- **`ss` missing or failing**: a plain SSH session from inside gets a warning and
+  goes ahead (your own address is known). Where the connections would have decided
+  (tmux, screen, mosh, VS Code, `ssh localhost`, a leftover `SSH_CONNECTION`) it is
+  refused. A plain console gets a warning.
+
+A container that connects to the host over SSH (Docker subnets, `172.16.0.0/12`)
+counts as an outside connection, although the Docker-subnet rule would let it in.
+
+A refusal changes nothing. Add the network with `--allow-from`, or pass
+`--allow-client-outside-mgmt` if the named address is not yours (or you accept that
+it cannot open new SSH sessions).
 
 ### What `--apply` does, in order
 
@@ -133,7 +175,18 @@ If locked out of SSH: use the console/BMC, then `sudo ufw disable`.
 ## Known limits / not verified
 
 - IPv4 only. Docker does not publish IPv6 by default and the DOCKER-USER block does
-  not touch `ip6tables`.
+  not touch `ip6tables`. An SSH client on IPv6 counts as outside the CIDRs.
+- **Other IDE servers** that several logins share (JetBrains Gateway, for example)
+  are not recognised: a terminal there may carry an older login's address, and
+  `--apply` then only warns, naming your connection among the others. `--apply` does
+  not pause, so read the preview run first, or apply from a plain `ssh` session.
+- **An IDE opened in a browser** (code-server, VS Code tunnels) has no SSH connection
+  of its own, so the guard cannot see where your browser is. Apply over `ssh` or from
+  the console.
+- The lockout guard can also be wrong about where you are with mosh from inside tmux
+  or screen or after it has moved to another network, and with a way in that is not a
+  direct SSH connection (a VPN's own SSH server, a tunnel that ends on this host).
+  Keep the console/BMC at hand.
 - The DOCKER-USER block follows the ufw-docker pattern but was **not exercised
   against a live Docker + UFW stack**. After `ufw reload` the jump into
   `ufw-mgmt-docker` may appear more than once in `DOCKER-USER`; this is harmless.

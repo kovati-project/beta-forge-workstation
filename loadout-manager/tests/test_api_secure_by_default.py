@@ -272,7 +272,7 @@ ADMIN_ONLY = [
 def test_non_admin_forward_auth_user_is_refused(lm, enforce, method, path):
     r = _client(lm, CADDY_IP).request(method, path, headers=ALICE)
     assert r.status_code == 403, (method, path, r.status_code)
-    assert "admin" in r.json()["detail"].lower()
+    assert "admin" in r.json()["detail"]["message"].lower()
 
 
 @pytest.mark.parametrize("method,path", ADMIN_ONLY)
