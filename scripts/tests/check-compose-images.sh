@@ -5,9 +5,10 @@
 # nothing is downloaded). ${VAR:-default} references are resolved to their
 # default. Services with a build: key (loadout-manager, minio, the MCP servers)
 # are built locally rather than pulled, so their images are skipped; the base
-# images their Dockerfiles start FROM (every Dockerfile under COMPOSE_DIR) are
-# checked instead, with ARG defaults substituted (#290). FROM scratch and FROM
-# an earlier build stage are not images and are skipped.
+# images their Dockerfiles start FROM (every Dockerfile under COMPOSE_DIR, and
+# those of ../loadout-manager, the one build context outside it) are checked
+# instead, with ARG defaults substituted (#290). FROM scratch and FROM an earlier
+# build stage are not images and are skipped.
 #
 # An image must have a linux/amd64 build: the workstation is x86_64, and a registry can
 # replace a multi-arch tag with an arm64-only one (ghcr.io/goauthentik/server:2025.2.4).
@@ -78,7 +79,16 @@ list_images() {
         | sed -E 's/["'"'"']//g; s/\s+#.*$//' \
         | sed -E 's/\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}/\1/g'
 }
-# One image per FROM line of every Dockerfile under COMPOSE_DIR. ${ARG} and
+# NUL-separated paths of the Dockerfiles to read. loadout-manager is not searched
+# below its top level: a .venv or node_modules there is not ours to check.
+list_dockerfiles() {
+    local names=( \( -name Dockerfile -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \) )
+    find "$COMPOSE_DIR" -type f "${names[@]}" -print0
+    if [ -d "$COMPOSE_DIR/../loadout-manager" ]; then
+        find "$COMPOSE_DIR/../loadout-manager" -maxdepth 1 -type f "${names[@]}" -print0
+    fi
+}
+# One image per FROM line of every listed Dockerfile. ${ARG} and
 # ${ARG:-x} are replaced with the ARG's default from the same file; stage names
 # (FROM x AS build ... FROM build) and scratch are not images.
 list_base_images() {
@@ -103,7 +113,7 @@ list_base_images() {
                 if (toupper($(i + 1)) == "AS") stage[$(i + 2)] = 1
             }
         ' "$f"
-    done < <(find "$COMPOSE_DIR" -type f \( -name Dockerfile -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \) -print0)
+    done < <(list_dockerfiles)
 }
 mapfile -t BUILT < <(list_images | awk '$1 == 1 { print $2 }' | sort -u)
 mapfile -t IMAGES < <({ list_images | awk '$1 == 0 { print $2 }'; list_base_images; } | sort -u)

@@ -42,6 +42,8 @@ scripts/.deployed-commit
 
 # Last commit update.sh applied without failures (retry state)
 scripts/.last-applied-commit
+# What update.sh found running, for the retry of a failed run
+scripts/.last-applied-commit.running*
 
 # Loadout stopped for a driver update, re-activated by start-all.sh
 scripts/.resume-loadout

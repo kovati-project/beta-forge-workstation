@@ -8,6 +8,7 @@ or how much memory a failed load holds there (host check; see the PR).
 """
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 
 import httpx
@@ -42,7 +43,7 @@ def watch(api, lm, probe, monkeypatch):
     monkeypatch.setattr(access, "ENV_FILE", api.env_file)  # in the container both are /compose/.env
     for key in ("load", "memory"):
         monkeypatch.setitem(probe.voice._fault, key, None)
-    for key in ("started", "load_tried", "undecided", "leak_since", "degraded"):
+    for key in list(whisper_watch._seen):
         monkeypatch.setitem(whisper_watch._seen, key, None)
     monkeypatch.setattr(whisper_watch, "_restarts", [])
     monkeypatch.setattr(whisper_watch, "_now", lambda: probe.clock["t"])
@@ -128,7 +129,7 @@ def test_a_real_transcription_clears_the_fault(watch):
 def test_a_load_that_is_still_running_is_not_a_failure_nor_retried_at_once(watch):
     watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
     watch.run(watch.probe.voice.PROBE_TTL_SECONDS - 30)
-    assert watch.metric() == HEALTHY and len(watch.probe.posts()) == 1
+    assert watch.metric() == [] and len(watch.probe.posts()) == 1     # unknown, no alert
     watch.run(60)
     assert len(watch.probe.posts()) == 2
 
@@ -206,7 +207,8 @@ def test_memory_of_a_loaded_model_is_not_a_leak(watch):
     watch.probe.routes["/api/ps"] = LOADED
     watch.memory["out"] = ["1900"]
     watch.run(600)
-    assert watch.container.restarts == 0 and watch.queries() == [] and watch.metric() == HEALTHY
+    assert watch.container.restarts == 0 and watch.metric() == HEALTHY
+    assert len(watch.queries()) == 1     # only to see that nvidia-smi can see it (#445)
 
 
 def test_a_passing_hold_resets_the_clock(watch):
@@ -313,3 +315,267 @@ def test_leaving_the_loadout_forgets_the_fault(watch):
     watch.lm.state["active_profile"] = None
     watch.run()
     assert watch.probe.voice.fault("load") is None and watch.module._seen["degraded"] is None
+
+
+# -- follow-ups of the review (#445) -----------------------------------------
+
+def _with_vllm(watch, monkeypatch, health="unhealthy"):
+    """A second loadout service whose health the test can change."""
+    from api import services
+    vllm = Whisper()
+    vllm.attrs = {"State": {"Health": {"Status": health}}}
+    monkeypatch.setattr(services, "_sdk_find",
+                        lambda name: watch.container if name == "whisper" else vllm)
+    return vllm
+
+
+def _healthy(vllm):
+    vllm.attrs = {"State": {"Health": {"Status": "healthy"}}}
+
+
+def _new_start(watch, at="2026-05-05T00:00:00Z"):
+    watch.container.attrs = {"State": {"StartedAt": at}}
+
+
+def test_nothing_reads_healthy_before_the_load_was_checked(watch, monkeypatch):
+    """A wrong WHISPER_MODEL used to show healthy for as long as another
+    service of the loadout stayed unhealthy."""
+    vllm = _with_vllm(watch, monkeypatch)
+    watch.probe.routes["/v1/audio/transcriptions"] = FAILED
+    watch.run(1800)
+    assert watch.metric() == [] and watch.probe.posts() == []
+    _healthy(vllm)
+    watch.run()
+    assert watch.metric() == DEGRADED
+
+
+def test_degraded_outlasts_a_restart_until_the_load_was_checked(watch, monkeypatch):
+    vllm = _with_vllm(watch, monkeypatch, "healthy")
+    watch.probe.routes["/v1/audio/transcriptions"] = FAILED
+    watch.run()
+    assert watch.metric() == DEGRADED
+    _new_start(watch)
+    vllm.attrs = {"State": {"Health": {"Status": "unhealthy"}}}
+    watch.run(2 * watch.probe.voice.PROBE_TTL_SECONDS)   # past every cached outcome
+    assert watch.metric() == DEGRADED
+    _healthy(vllm)
+    watch.probe.routes["/v1/audio/transcriptions"] = OK
+    watch.run()
+    assert watch.metric() == HEALTHY
+
+
+def test_a_loaded_model_is_proof_enough(watch, monkeypatch):
+    _with_vllm(watch, monkeypatch)
+    watch.probe.routes["/api/ps"] = LOADED
+    watch.run()
+    assert watch.metric() == HEALTHY
+
+
+def test_an_unfinished_load_check_does_not_clear_a_fault(watch):
+    watch.probe.routes["/v1/audio/transcriptions"] = FAILED
+    watch.run()
+    _new_start(watch)
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    watch.later(60)
+    watch.run(60)
+    assert watch.metric() == DEGRADED
+    watch.probe.routes["/api/ps"] = LOADED              # it did load after all
+    watch.probe.routes["/v1/audio/transcriptions"] = OK
+    watch.later(watch.probe.voice.PROBE_TTL_SECONDS)    # past the old failed outcome
+    assert watch.metric() == HEALTHY
+    posts = len(watch.probe.posts())
+    watch.probe.routes["/api/ps"] = IDLE
+    watch.later(2 * watch.probe.voice.PROBE_TTL_SECONDS)
+    assert len(watch.probe.posts()) == posts and watch.metric() == HEALTHY
+
+
+def _not_restarted(caplog):
+    return [r.getMessage() for r in caplog.records
+            if "degraded but not restarted" in r.getMessage()]
+
+
+def test_a_restart_the_limit_suppresses_is_logged_once(watch, caplog):
+    watch.memory["out"] = [LEAKED]
+    with caplog.at_level(logging.WARNING):
+        watch.run(3000)
+    assert watch.container.restarts == 1
+    (line,) = _not_restarted(caplog)
+    assert "less than 60 minutes ago" in line
+    watch.run(900)                                      # the second restart
+    watch.run(3600)                                     # the third
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        watch.run(3 * 3600)
+    assert watch.container.restarts == 3
+    (line,) = _not_restarted(caplog)
+    assert "3 times in the last 24 hours" in line
+
+
+def _hold(watch, what):
+    if what == "rotation":
+        watch.lm.state["rotating"] = True
+    else:
+        watch.lm.main._maintenance.append(what)
+
+
+def _free(watch):
+    watch.lm.state["rotating"] = False
+    watch.lm.main._maintenance.clear()
+
+
+@pytest.mark.parametrize("what,says", [("rotation", "a secret rotation is running"),
+                                       ("a config update", "a config update is running")])
+def test_no_restart_during_maintenance_or_rotation(watch, caplog, what, says):
+    _hold(watch, what)
+    watch.memory["out"] = [LEAKED]
+    with caplog.at_level(logging.WARNING):
+        watch.run(600)
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+    (line,) = _not_restarted(caplog)
+    assert says in line
+    _free(watch)
+    watch.later(30)
+    assert watch.container.restarts == 1
+
+
+def _during_the_last_check(watch, monkeypatch, act):
+    """Run `act` while the restart, its claim held, asks whisper once more."""
+    real = watch.module._models
+
+    async def models():
+        result = await real()
+        if "a whisper restart" in watch.lm.main._maintenance:
+            act()
+        return result
+    monkeypatch.setattr(watch.module, "_models", models)
+
+
+@pytest.mark.parametrize("act", [
+    lambda w: setattr(w.container, "status", "exited"),           # the operator stops it
+    lambda w: _new_start(w),                                      # or recreates it
+    lambda w: w.lm.main._maintenance.append("stopping whisper-stt"),
+    lambda w: w.lm.state.update(rotating=True),
+], ids=["stopped", "recreated", "maintenance", "rotation"])
+def test_what_changes_right_before_the_restart_stops_it(watch, monkeypatch, act):
+    _during_the_last_check(watch, monkeypatch, lambda: act(watch))
+    watch.memory["out"] = [LEAKED]
+    watch.run(150)
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+    assert "a whisper restart" not in watch.lm.main._maintenance
+
+
+@pytest.mark.parametrize("out,rc,asked", [([], 0, 1), (["[N/A]"], 0, 3), (["not found"], 127, 3)])
+def test_a_memory_check_that_sees_nothing_is_logged_once(watch, caplog, out, rc, asked):
+    watch.probe.routes["/api/ps"] = LOADED
+    watch.memory.update(out=out, rc=rc)
+    with caplog.at_level(logging.WARNING):
+        watch.run(600)
+    lines = [r for r in caplog.records if "while a model is loaded" in r.getMessage()]
+    assert len(lines) == 1 and len(watch.queries()) == asked
+
+
+def test_a_memory_check_that_sees_the_model_is_quiet(watch, caplog):
+    watch.probe.routes["/api/ps"] = LOADED
+    watch.memory["out"] = ["1900"]
+    with caplog.at_level(logging.WARNING):
+        watch.run(600)
+    assert "while a model is loaded" not in caplog.text
+
+
+# -- findings of the re-review of #450 ---------------------------------------
+
+def test_a_new_start_does_not_inherit_healthy(watch, monkeypatch):
+    """Healthy, then recreated with a wrong WHISPER_MODEL while vLLM is
+    unhealthy: the old 0 must not stand for the unchecked new container."""
+    vllm = _with_vllm(watch, monkeypatch, "healthy")
+    watch.run()
+    assert watch.metric() == HEALTHY
+    _new_start(watch)
+    vllm.attrs = {"State": {"Health": {"Status": "unhealthy"}}}
+    watch.probe.routes["/v1/audio/transcriptions"] = FAILED
+    watch.run(1800)
+    assert watch.metric() == []
+    _healthy(vllm)
+    watch.run()
+    assert watch.metric() == DEGRADED
+
+
+def test_a_slow_first_load_is_unknown_until_it_finishes(watch):
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    for _ in range(10):
+        watch.later(30)
+        assert watch.metric() == []                     # neither healthy nor an alert
+    watch.probe.routes["/v1/audio/transcriptions"] = OK
+    watch.later(watch.probe.voice.PROBE_TTL_SECONDS)
+    assert watch.metric() == HEALTHY
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.Response(500, text="boom")])
+def test_a_passing_ps_error_does_not_stick_after_an_unfinished_check(watch, error):
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    watch.run()
+    watch.probe.routes["/api/ps"] = error
+    watch.later(30)
+    assert watch.metric() == DEGRADED                   # reported while it lasts
+    watch.probe.routes["/api/ps"] = IDLE
+    watch.later(30)
+    assert watch.metric() == []
+
+
+def test_a_cached_ps_error_does_not_stick_either(watch):
+    """The services list asked during the outage; the watch gets that answer
+    from the cache although /api/ps answers again."""
+    watch.probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    watch.run()
+    watch.probe.clock["t"] += 30
+    watch.probe.routes["/api/ps"] = httpx.ConnectError("refused")
+    asyncio.run(watch.probe.voice.probe_whisper())
+    watch.probe.routes["/api/ps"] = IDLE
+    watch.run()
+    watch.later(30)
+    assert watch.metric() == []
+
+
+def test_an_unanswered_ps_is_not_carried_to_the_next_start(watch, monkeypatch):
+    vllm = _with_vllm(watch, monkeypatch, "healthy")
+    watch.run()
+    watch.probe.routes["/api/ps"] = httpx.ConnectError("refused")
+    watch.later(30)
+    assert watch.metric() == DEGRADED
+    _new_start(watch)
+    vllm.attrs = {"State": {"Health": {"Status": "starting"}}}
+    watch.probe.routes["/api/ps"] = IDLE
+    watch.run(900)
+    assert watch.metric() == []
+
+
+def test_an_unanswered_ps_clears_when_whisper_answers_again(watch):
+    watch.run()
+    watch.probe.routes["/api/ps"] = httpx.ConnectError("refused")
+    watch.run(600)
+    assert watch.metric() == DEGRADED
+    watch.probe.routes["/api/ps"] = IDLE
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+
+
+def test_a_second_leak_on_the_same_start_is_logged_again(watch, caplog):
+    watch.lm.state["rotating"] = True
+    watch.memory["out"] = [LEAKED]
+    with caplog.at_level(logging.WARNING):
+        watch.run(600)
+        watch.memory["out"] = [CONTEXT_ONLY]
+        watch.later(30)
+        watch.memory["out"] = [LEAKED]
+        watch.run(600)
+    assert len(_not_restarted(caplog)) == 2
+
+
+def test_one_failed_memory_query_does_not_use_up_the_check(watch, caplog):
+    watch.probe.routes["/api/ps"] = LOADED
+    watch.memory.update(out=["Error response from daemon"], rc=1)
+    with caplog.at_level(logging.WARNING):
+        watch.run()
+        watch.memory.update(out=["1900"], rc=0)
+        watch.run(600)
+    assert "while a model is loaded" not in caplog.text and len(watch.queries()) == 2

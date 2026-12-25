@@ -188,8 +188,9 @@ curl -s http://localhost:9099/api/ps
 A wrong `WHISPER_MODEL` in `docker/.env` or a full GPU needs fixing first; then
 `docker restart whisper`. loadout-manager restarts whisper by itself only to free
 memory held with no model loaded (at most hourly, three times a day, never during
-a loadout switch); `LOADOUT_WHISPER_AUTORESTART=false` in `docker/.env` turns
-that off. If it reports degraded although transcriptions work, the second command
+a loadout switch, a secret rotation or maintenance); when it holds back, its log
+says why (`degraded but not restarted: ...`). `LOADOUT_WHISPER_AUTORESTART=false`
+in `docker/.env` turns the restart off. If it reports degraded although transcriptions work, the second command
 shows what an idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.
 
 ### NVLink Issues
@@ -429,7 +430,7 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 
 ### Can't Reach Services from Host/Jumpbox
 
-**Symptom:** `curl http://localhost:3000` works but `curl http://ai.local/webui` fails
+**Symptom:** `curl http://localhost:3000` works but `curl -k https://webui.ai.local/` fails
 
 **Diagnosis:**
 ```bash
@@ -437,14 +438,14 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 docker port <service-name>
 
 # Check if DNS resolves
-nslookup ai.local
-dig ai.local
+nslookup webui.ai.local
+dig webui.ai.local
 
 # Test the host directly (WORKSTATION_HOST from docker/.env)
 curl http://<WORKSTATION_HOST>:3000
 
 # Test via Caddy proxy (if set up)
-curl -k https://ai.local/webui
+curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/caddy-subpaths.md)
 ```
 
 **Fixes:**
@@ -741,7 +742,7 @@ curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is M
    ```bash
    # In Authentik UI (http://localhost:9080, or https://auth.ai.local)
    # Admin → Providers → Create new OAuth2 provider
-   # Set redirect URI to: https://ai.local/webui
+   # Set the redirect URI the app expects (Open WebUI: https://webui.ai.local/oauth/oidc/callback)
    # Copy Client ID and Client Secret
    # Then add to application
    ```

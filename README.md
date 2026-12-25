@@ -2,7 +2,7 @@
 
 Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX A5500 (96GB NVLink VRAM).
 
-**Access:** `kasemo@<WORKSTATION_HOST>` (via jumpbox `10.10.10.1`); the host address is set once in `docker/.env`, see [Changing the workstation host](#changing-the-workstation-host)
+**Access:** `kasemo@<WORKSTATION_HOST>`; the host address is set once in `docker/.env`, see [Changing the workstation host](#changing-the-workstation-host)
 
 **Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md); a running host reports it at `GET /api/version`
 
