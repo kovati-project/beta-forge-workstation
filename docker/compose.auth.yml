@@ -73,7 +73,11 @@ services:
 
   # ── Authentik: Identity Provider with OAuth2/OIDC/LDAP ─────────────────
   authentik:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2025.2.4}
+    # Docker Hub, upstream's second registry: on ghcr.io the 2025.2.4 tag now holds only
+    # an arm64 image, which cannot start on x86_64 (exec format error). Same build, same
+    # digest as ghcr.io had. Docker Hub gets no releases after 2025.6; for a newer
+    # AUTHENTIK_TAG go back to ghcr.io/goauthentik/server, here and in the worker.
+    image: beryju/authentik:${AUTHENTIK_TAG:-2025.2.4}
     container_name: authentik
     restart: unless-stopped
     security_opt:
@@ -120,7 +124,7 @@ services:
 
   # ── Authentik worker (background tasks) ────────────────────────────────
   authentik-worker:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_TAG:-2025.2.4}
+    image: beryju/authentik:${AUTHENTIK_TAG:-2025.2.4}
     container_name: authentik-worker
     restart: unless-stopped
     security_opt:
