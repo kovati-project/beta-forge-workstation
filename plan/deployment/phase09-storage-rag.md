@@ -114,7 +114,7 @@ ssh kasemo@10.10.10.2 "python3 -m venv ~/.local/share/beta-forge/ingest-venv && 
 ssh kasemo@10.10.10.2 "cd ~/ai-workstation && ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py"
 ```
 
-The script chunks and embeds the files in those three directories into the collection of the same name via `nomic-embed-text` (vLLM `vllm-embed`, :8003): `.pdf`, `.md`, `.txt`, `.html` in `research`, source files and `.md` in `code`, `.md` and `.txt` in `security`. PDF text is extracted with `pypdf`; scanned PDFs without a text layer are skipped. Re-running is safe: point IDs come from the file path and chunk number, so a file's chunks are replaced, not duplicated. Chunks of a file that was since deleted or renamed stay in the collection.
+The script chunks and embeds the files in those three directories into the collection of the same name via `nomic-embed-text` (vLLM `vllm-embed`, :8003): `.pdf`, `.md`, `.txt`, `.html` in `research`, source files and `.md` in `code`, `.md` and `.txt` in `security`. PDF text is extracted with `pypdf`; scanned PDFs without a text layer are skipped. A file that is read but has no text any more (emptied, or a PDF replaced by a scan) has its earlier chunks removed; a file that cannot be read keeps them. Re-running is safe: point IDs come from the file path and chunk number, so a file's chunks are replaced, not duplicated. Chunks of a file that was since deleted or renamed stay in the collection.
 
 To ingest single files, into the `documents` collection unless `--collection` says otherwise:
 ```bash

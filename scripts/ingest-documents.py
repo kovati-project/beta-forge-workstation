@@ -87,6 +87,16 @@ def point_id(source: str, chunk_index: int) -> str:
     """Same file and chunk number, same ID: a re-run overwrites the point."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{source}#{chunk_index}"))
 
+def delete_chunks(client, collection: str, source: str, first_index: int = 0):
+    """Delete this source's points from chunk number first_index on."""
+    client.delete(
+        collection_name=collection,
+        points_selector=FilterSelector(filter=Filter(must=[
+            FieldCondition(key="source", match=MatchValue(value=source)),
+            FieldCondition(key="chunk_index", range=Range(gte=first_index)),
+        ])),
+    )
+
 def ingest_file(filepath: Path, collection: str) -> int:
     """Ingest one file into Qdrant; returns the number of chunks (0: no text)."""
     client = QdrantClient(url=QDRANT_URL)
@@ -101,7 +111,12 @@ def ingest_file(filepath: Path, collection: str) -> int:
         raise IngestError(f"reading {filepath}: {e}")
 
     if not text.strip():
-        print(f"  SKIP no text in: {filepath}")
+        # Read fine, so the file really has no text now: its old chunks are stale.
+        try:
+            delete_chunks(client, collection, source)
+        except Exception as e:
+            raise IngestError(f"writing to Qdrant: {e}")
+        print(f"  SKIP no text in: {filepath} (any earlier chunks of it removed from '{collection}')")
         return 0
 
     chunks = chunk_text(text)
@@ -130,13 +145,7 @@ def ingest_file(filepath: Path, collection: str) -> int:
         try:
             client.upsert(collection_name=collection, points=points)
             # The file may have shrunk: drop its chunks past the new end.
-            client.delete(
-                collection_name=collection,
-                points_selector=FilterSelector(filter=Filter(must=[
-                    FieldCondition(key="source", match=MatchValue(value=source)),
-                    FieldCondition(key="chunk_index", range=Range(gte=len(chunks))),
-                ])),
-            )
+            delete_chunks(client, collection, source, len(chunks))
         except Exception as e:
             raise IngestError(f"writing to Qdrant: {e}")
 

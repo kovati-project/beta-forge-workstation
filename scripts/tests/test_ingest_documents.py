@@ -139,6 +139,35 @@ class IngestTest(unittest.TestCase):
         self.run_main(long)
         self.assertEqual(self.store.count("documents"), 2)
 
+    def test_file_emptied_since_last_run_loses_its_chunks_only(self):
+        path = self.write("a.md", "word " * 1000)
+        self.run_main(path, self.write("b.md", "other"))
+        self.write("a.md", "")
+        rc, out = self.run_main(path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("earlier chunks of it removed", out)
+        self.assertEqual([p.payload["filename"] for p in self.store.data["documents"].values()],
+                         ["b.md"])
+
+    def test_pdf_that_lost_its_text_layer_loses_its_chunks(self):
+        path = self.write("a.pdf", "%PDF-1.7")
+        for pages, count in ((("text",), 1), (("", None), 0)):
+            with mock.patch.dict(sys.modules, {"pypdf": pypdf_stub(*pages)}):
+                self.run_main(path)
+            self.assertEqual(self.store.count("documents"), count)
+
+    def test_read_error_keeps_the_old_chunks(self):
+        path = self.write("a.pdf", "%PDF-1.7")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf_stub("text")}):
+            self.run_main(path)
+        broken = types.ModuleType("pypdf")
+        broken.PdfReader = mock.Mock(side_effect=ValueError("corrupt"))
+        for module in (broken, None):  # unreadable file; pypdf missing
+            with mock.patch.dict(sys.modules, {"pypdf": module}):
+                rc, out = self.run_main(path)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.store.count("documents"), 1, out)
+
     def test_named_file_not_ingested_exits_1(self):
         for path in (str(self.dir / "missing.md"), self.write("empty.md", "")):
             rc, out = self.run_main(path)
