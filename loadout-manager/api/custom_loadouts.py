@@ -25,6 +25,7 @@ started anything else would leave it holding VRAM behind the manager's back.
 
 import copy
 import logging
+import math
 import os
 import re
 import threading
@@ -153,6 +154,13 @@ def _gpu_union(services: Sequence[str], catalog: Dict[str, Dict]) -> Set[str]:
     return {g for s in services for g in (catalog.get(s) or {}).get("gpus", [])}
 
 
+def _listed(spec, key: str) -> List[str]:
+    """The strings under ``key`` of a stored spec; [] for a hand-edited entry
+    that is not a mapping or whose value is not a list."""
+    value = spec.get(key) if isinstance(spec, dict) else None
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
 def _profile_gpus(p: Dict) -> Set[str]:
     """Every GPU a (built-in or normalized) profile touches."""
     gpus = {str(g) for g in p.get("exclusive_gpus") or []}
@@ -231,7 +239,9 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
 
     vram = spec.get("vram_required_gb")
     if union:
-        if isinstance(vram, bool) or not isinstance(vram, (int, float)) or vram <= 0:
+        # NaN compares False with everything, so it would pass the checks below.
+        if isinstance(vram, bool) or not isinstance(vram, (int, float)) or vram <= 0 \
+                or (isinstance(vram, float) and not math.isfinite(vram)):
             errors.append("vram_required_gb must be a positive number for a loadout "
                           "that uses GPUs")
         elif exclusive_set and vram > CARD_VRAM_GB * len(exclusive_set):
@@ -254,7 +264,7 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
         errors.append(f"incompatible_with names unknown loadout(s) {unknown_refs}")
 
     accent = spec.get("accent")
-    if accent is not None and accent not in ACCENTS:
+    if accent is not None and (not isinstance(accent, str) or accent not in ACCENTS):
         errors.append(f"accent must be one of {sorted(ACCENTS)}")
 
     if errors:
@@ -357,8 +367,7 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         logger.error(f"Custom loadouts not loaded: cannot read compose files: {e}")
         skipped["(custom loadouts)"] = f"cannot read the compose files: {e}"
         return merged
-    others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
-                             if isinstance(s, str)], catalog)
+    others = {n: _gpu_union(_listed(sp, "services"), catalog)
               for n, sp in specs.items() if n not in builtins}
     for name, spec in specs.items():
         try:
@@ -377,7 +386,7 @@ def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
     except Exception:
         return []
     return sorted(n for n, sp in specs.items()
-                  if n != name and name in ((sp or {}).get("incompatible_with") or []))
+                  if n != name and name in _listed(sp, "incompatible_with"))
 
 
 def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
@@ -402,8 +411,7 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
             raise KeyError(name)
         catalog = compose_catalog(compose_dir, files)
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
-        others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
-                                 if isinstance(s, str)], catalog)
+        others = {n: _gpu_union(_listed(sp, "services"), catalog)
                   for n, sp in specs.items() if n != name}
         profile, warnings = normalize(name, clean, builtins, catalog, others)
         specs[name] = clean
