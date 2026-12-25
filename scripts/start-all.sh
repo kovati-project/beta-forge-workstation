@@ -35,6 +35,10 @@ source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174)
 source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.training.yml has no default)
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
+source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#385)
+
+unknown_disabled=$(unknown_disabled_services)
+[ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -176,7 +180,9 @@ up_keeping_databases() {
     local -a kept_dbs=() new_dbs=() with_init=() others=()
     all=$($COMPOSE -f "$full" config --services) || return 1
     for svc in $all; do
-        if is_db_service "$file" "$svc"; then
+        if service_disabled "$svc"; then
+            log_step "  $svc is in DISABLED_SERVICES; not starting it."
+        elif is_db_service "$file" "$svc"; then
             if container_exists "$(container_of "$file" "$svc")"; then kept_dbs+=("$svc")
             else new_dbs+=("$svc"); fi
         elif [[ "$svc" == *-init-permissions ]] && grep -qx -- "${svc%-init-permissions}" <<< "$all"; then
@@ -407,7 +413,9 @@ fi
 
 # 7. Training support services that do not use a GPU. Kohya, JupyterLab and the
 # trainers sit behind compose profiles and run only inside a training loadout.
-if [ -f "$BASE/compose.training.yml" ]; then
+if service_disabled label-studio; then
+    log_step "Label Studio is in DISABLED_SERVICES; not starting it."
+elif [ -f "$BASE/compose.training.yml" ]; then
     log_step "Starting Label Studio (CPU)..."
     $COMPOSE -f "$BASE/compose.training.yml" up -d label-studio || log_error "Label Studio failed to start (optional)"
     sleep 3
@@ -421,15 +429,28 @@ log_step "Starting agentic services (n8n, MCP servers)..."
 # A failure here is reported and makes the final exit non-zero (#188), but the
 # remaining stacks are still started: n8n and the MCP servers are not a
 # prerequisite of the web UI, codegen or voice.
-if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d n8n mcp-filesystem mcp-fetch mcp-browser; then
+agentic_services="n8n"
+for svc in mcp-filesystem mcp-fetch mcp-browser; do
+    if service_disabled "$svc"; then
+        log_step "  $svc is in DISABLED_SERVICES; not starting it."
+    else
+        agentic_services="$agentic_services $svc"
+    fi
+done
+# shellcheck disable=SC2086  # one word per service
+if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d $agentic_services; then
     log_error "Agentic services (n8n, MCP servers) failed to start; continuing with the other stacks"
     log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
     AGENTIC_FAILED=1
     START_FAILED=1
 fi
-log_step "Starting code generation services (OpenHands)..."
-$COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
-sleep 3
+if service_disabled openhands; then
+    log_step "OpenHands is in DISABLED_SERVICES; not starting it."
+else
+    log_step "Starting code generation services (OpenHands)..."
+    $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
+    sleep 3
+fi
 
 # 10. Start voice services
 # Piper is CPU, so it is always on. Whisper (speech-to-text) uses GPU memory, so
