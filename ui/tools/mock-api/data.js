@@ -536,7 +536,8 @@ export const adminLogs = () => ({
     { timestamp: '2026-11-29T07:59:00Z', user: 'guest', event: 'login_failed', ip: '10.8.0.9', application: null },
   ],
 });
-export const noToken = (extra) => ({ available: false, reason: 'AUTHENTIK_TOKEN is not configured (set it under Settings)', ...extra });
+// The 503 message of the Authentik views without a token (api/admin.py _NO_TOKEN).
+export const NO_TOKEN = 'AUTHENTIK_TOKEN is not configured (set it under Settings)';
 
 // ── operations (api/operations.py) ──────────────────────────────────────────
 
@@ -556,9 +557,8 @@ export const opsServices = () => ({
     { name: 'vllm-pair-a', container: 'vllm-pair-a', compose_file: 'compose.inference.yml', port: 8000, ports: [8000], profiles: ['pair-a'], gpu: true, status: 'not_deployed' },
   ],
 });
-export const opsServicesNoDocker = () => ({
-  available: false, reason: 'Docker daemon unavailable: permission denied', services: [], total: 40, running: 0, timestamp: '2026-11-29T11:00:00',
-});
+// The 503 message when Docker cannot be queried (api/errors.py DOCKER_UNAVAILABLE).
+export const DOCKER_UNAVAILABLE = 'Docker cannot be queried; see the loadout-manager log';
 export const opsDiagnostics = () => ({
   overall: 'pass', timestamp: '2026-11-29T11:00:00',
   diagnostics: [
@@ -580,9 +580,6 @@ export const opsLogs = (service = 'loadout-manager') => ({
     { timestamp: '2026-11-29T10:59:00.000Z', level: 'INFO', message: 'GET /status 200' },
     { timestamp: '2026-11-29T10:58:00.000Z', level: 'ERROR', message: 'Prometheus unreachable' },
   ],
-});
-export const opsLogsMissing = (service = 'loadout-manager') => ({
-  service, container: service, logs: [], total: 0, available: false, reason: `container ${service} does not exist on this host`,
 });
 
 // ── voice (api/voice.py) ────────────────────────────────────────────────────

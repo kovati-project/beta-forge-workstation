@@ -16,7 +16,7 @@ export const PAGES = [
   {
     id: 'Tools', route: '/tools', title: 'Tools',
     normal: [/Service Catalog/, /Text Inference/, /vllm-4gpu/, /mcp-filesystem/],
-    unavailable: [/No services in this group/, /Unavailable: services.*cannot reach Docker/],
+    unavailable: [/Unavailable: services.*Docker cannot be queried/, /Services could not be loaded/],
     failed: [/Unavailable: services/, /Services could not be loaded/],
   },
   {

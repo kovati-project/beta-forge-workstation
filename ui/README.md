@@ -29,7 +29,7 @@ const api = createMockApi({ mode: 'normal', overrides: { 'GET /api/alerts': () =
 globalThis.fetch = api.fetch;          // api.calls, api.callsTo(path), api.unmocked
 ```
 
-Modes: `normal`; `unavailable` (the `{"available": false, "reason": ...}` answers and empty lists the real API gives when Prometheus, Docker or Authentik are unreachable); `network` (connection refused), `401`, `500` (every request fails). A request to a path the backend does not serve gets the backend's 404 and is listed in `api.unmocked`.
+Modes: `normal`; `unavailable` (the answers the real API gives when Prometheus, Docker or Authentik are unreachable: 503 `{"detail": {"message": ...}}` where the API answers 503 since #289, else empty lists and the `available: false` fields of larger answers); `network` (connection refused), `401`, `500` (every request fails). A request to a path the backend does not serve gets the backend's 404 and is listed in `api.unmocked`.
 
 When a backend route changes shape, change it in `data.js`; the page tests then show which components depended on the old shape. Do not invent shapes: read the route.
 

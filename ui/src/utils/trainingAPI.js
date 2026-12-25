@@ -1,5 +1,5 @@
 // Training API utilities
-import { errorDetail } from './apiErrors';
+import { errorDetail, formatDetail } from './apiErrors';
 
 // The training API does not run jobs yet: /api/training/start, /stop and /export
 // answer 501 (loadout-manager/api/training.py). Until they exist the workflows keep
@@ -74,7 +74,7 @@ export async function getStorageList(path) {
       return { files: data.files || [], path: data.path ?? path, error: null };
     }
     const body = await response.json().catch(() => null);
-    return { files: [], path, error: body?.detail || `HTTP ${response.status}` };
+    return { files: [], path, error: formatDetail(body?.detail) || `HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to list storage:', error);
     return { files: [], path, error: error.message };

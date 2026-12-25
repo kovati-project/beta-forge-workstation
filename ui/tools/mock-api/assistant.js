@@ -5,7 +5,7 @@
 
 import { isHosted } from '../../src/utils/assistantProviders.js';
 
-const fail = (status, detail) => ({ __reply: true, status, body: { detail } });
+const fail = (status, message) => ({ __reply: true, status, body: { detail: { message } } });
 
 const MANAGED = ['axolotl', 'comfyui', 'vllm-4gpu', 'vllm-embed', 'vllm-pair-a'];
 const NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/;

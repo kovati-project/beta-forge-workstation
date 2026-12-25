@@ -1,4 +1,5 @@
 // Expose API utilities
+import { formatDetail } from './apiErrors.js';
 
 // GET /api/keys answers {keys: [...], count}. Resolves to that, or
 // { keys: [], error } when it could not be read.
@@ -7,7 +8,7 @@ export async function getAPIKeys() {
     const response = await fetch('/api/keys');
     if (response.ok) return await response.json();
     const body = await response.json().catch(() => null);
-    return { keys: [], error: body?.detail || `GET /api/keys: HTTP ${response.status}` };
+    return { keys: [], error: formatDetail(body?.detail) || `GET /api/keys: HTTP ${response.status}` };
   } catch (error) {
     console.error('Failed to fetch API keys:', error);
     return { keys: [], error: error.message || 'could not reach the API' };
@@ -27,7 +28,7 @@ export async function createAPIKey(name, scope) {
     });
     if (response.ok) return await response.json();
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail || 'Failed to create key');
+    throw new Error(formatDetail(body?.detail) || 'Failed to create key');
   } catch (error) {
     console.error('Failed to create API key:', error);
     throw error;
@@ -51,7 +52,7 @@ export async function testMCP(name) {
     const response = await fetch(`/api/mcp/test?name=${encodeURIComponent(name)}`, { method: 'POST' });
     if (response.ok) return await response.json();
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail || 'Connection failed');
+    throw new Error(formatDetail(body?.detail) || 'Connection failed');
   } catch (error) {
     console.error('MCP test failed:', error);
     throw error;
@@ -79,7 +80,7 @@ export async function toggleMCPService(name, enabled) {
     });
     if (response.ok) return await response.json();
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail || `Failed to ${endpoint} ${name}`);
+    throw new Error(formatDetail(body?.detail) || `Failed to ${endpoint} ${name}`);
   } catch (error) {
     console.error('Failed to toggle MCP service:', error);
     throw error;

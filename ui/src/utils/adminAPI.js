@@ -3,7 +3,7 @@
  * Wrapper for Authentik and security management endpoints
  */
 
-import { errorDetail } from './apiErrors';
+import { errorDetail, formatDetail } from './apiErrors';
 
 export const adminAPI = {
   // GET /api/admin/status answers 200 {authentik: 'ready'} or 503 with
@@ -19,12 +19,14 @@ export const adminAPI = {
       return detail;
     }
     throw new Error(
-      typeof detail === 'string' ? detail : `Admin status: HTTP ${res.status}`
+      formatDetail(detail) || `Admin status: HTTP ${res.status}`
     );
   },
 
-  // GET /api/admin/users and /groups answer 200 {available: false, reason, users: []}
-  // when there is no Authentik token; a failure (401 with enforcement on, 502) throws.
+  // GET /api/admin/users, /groups, /oauth2-apps and /auth-logs answer 503 when
+  // there is no Authentik token or Authentik cannot be read (#289; older servers
+  // answered 200 {available: false, reason}). Every failure throws with the API's
+  // message, which the panel shows as "Unavailable: <message>".
   async listUsers() {
     const res = await fetch('/api/admin/users');
     if (!res.ok) throw new Error(await errorDetail(res, `Users: HTTP ${res.status}`));

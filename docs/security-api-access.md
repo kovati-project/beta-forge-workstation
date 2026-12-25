@@ -401,6 +401,83 @@ Accepted: IP literals, names without a dot (`localhost`, `loadout-manager`),
 another DNS name (a tailnet name, a corporate domain), add it there or you will
 see `400 Host ... is not allowed`.
 
+## Error responses (#289)
+
+Every error response of the API, whatever its status, has one body:
+
+```json
+{"detail": {"message": "AlertManager config not found; see the loadout-manager log"}}
+{"detail": {"message": "Invalid Alertmanager config; nothing was written",
+            "errors": ["route.receiver 'nope' is not a defined receiver"]}}
+```
+
+* `message` is always there. It is fixed text chosen by the route: it never
+  carries a path inside the container or on the host, an exception's text, or an
+  upstream service's reply (#364/#367); those go to the loadout-manager log.
+* `errors` is there only when there is a list of separate problems: request
+  validation (422, FastAPI's `{loc, msg, type}` items; `message` is then
+  `"field: problem; ..."`), a custom loadout (`POST/PUT /loadouts`) and the
+  Alertmanager routing (`PATCH /api/operations/alert-routing`).
+* A few routes add their own fields next to `message` so a client can branch
+  without parsing text: `GET /api/admin/status` (`authentik`, `url`) and
+  `GET /api/voice/status` (`whisper`, `piper`, `whisper_reason`).
+* The access layer's own answers (400 Host not allowed, 403 Origin / CSRF /
+  admin only / read-only key, 401 with `WWW-Authenticate: Bearer`) use the same
+  body. In appliance mode the 401 used to be the plain text `Unauthorized`.
+* An unexpected exception is a 500 with the message
+  `Internal server error; see the loadout-manager log`.
+
+Route code keeps raising `HTTPException(status, "text")`; the exception
+handlers in `loadout-manager/api/errors.py` give every error this shape.
+
+**For API consumers.** Until #289 `detail` was usually a string (and a raw list
+for validation errors). Read `detail.message`; to support both versions, use
+`detail.message` when `detail` is an object and `detail` itself when it is a
+string. Status codes did not change, except the 200 → 503 below.
+
+### "Cannot be read right now" is 503
+
+Routes that report on another service answer **503** with the body above when
+that service cannot be read. Until #289 they answered 200
+`{"available": false, "reason": ...}`, which a script could mistake for data:
+
+| Route | 503 when |
+|---|---|
+| `GET /api/services` | there is no Docker client or Docker does not answer (was 200 `{}`) |
+| `GET /api/operations/services` | Docker cannot be queried |
+| `GET /api/operations/logs` | Docker cannot be queried, or the service's container does not exist |
+| `GET /api/metrics/containers` | Prometheus cannot be queried |
+| `GET /api/metrics/gpu/history`, `GET /api/metrics/system/history` | Prometheus is unreachable, times out, fails the query, or has no data for the range |
+| `GET /api/traces` | Langfuse keys are missing or rejected, or Langfuse is unreachable |
+| `GET /api/admin/users`, `/api/admin/groups`, `/api/admin/oauth2-apps`, `/api/admin/auth-logs` | `AUTHENTIK_TOKEN` is not set, or Authentik refuses or cannot be reached |
+
+When Docker is the source the message is fixed (`Docker cannot be queried; see
+the loadout-manager log`): Docker's own error can name its socket path.
+Successful answers of these routes still carry `"available": true` for older
+clients.
+
+Not changed: fields that say one part of a larger answer is missing stay as they
+are (`/status` `gpu_telemetry.available`, `GET /api/metrics/gpu` `available`,
+`GET /api/network` `routes_available` and `interfaces.available`), and so does
+`GET /api/training/status`, whose `available: false` means "this API does not
+track training jobs", not an outage. `GET /api/auth/users` (Settings > Auth) is
+left as it was: that API is being removed (#288).
+
+### Alert routing: one shape, secrets masked
+
+`GET /api/operations/alert-routing` returns `{route, receivers, inhibit_rules,
+config_path}`, and `PATCH` accepts the same body (`config_path` is ignored), so
+GET → PATCH of the unchanged body → GET gives the same answer. Until #289 GET
+returned only receiver names. Receivers are full objects, so their credentials
+are masked: the value of every `url`, `api_url`, `webhook_url`,
+`auth_password`, `auth_secret`, `password`, `api_key`, `routing_key`,
+`service_key`, `token`, `user_key`, `bot_token`, `bearer_token`,
+`credentials`, `client_secret`, `secret_key` and `api_secret` key reads
+`••••••`. On PATCH a masked value is replaced by the stored one at the same place
+(receiver matched by name, then by position); a mask with nothing stored behind
+it is a 422. Send a real value to change a secret. `*_file` keys (paths
+Alertmanager reads) are not masked; the `global` section is never returned.
+
 ## Settings
 
 | Variable | Default | Meaning |
