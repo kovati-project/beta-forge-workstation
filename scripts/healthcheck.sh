@@ -578,13 +578,14 @@ if command -v nvidia-smi &>/dev/null; then
         WARNINGS=$(( WARNINGS + 1 ))
     fi
 
-    # Check for ECC errors
-    if command -v nvidia-smi &>/dev/null; then
-        ecc_errors=$(nvidia-smi -q -d ECC 2>/dev/null | grep -c "1 error" || true)
-        if [ "$ecc_errors" -gt 0 ]; then
-            echo -e "    ${RED}⚠ ECC errors detected${NC}"
-            WARNINGS=$(( WARNINGS + 1 ))
-        fi
+    # Uncorrected ECC errors since the driver loaded: the count the
+    # GPUECCDoublebitError alert uses. A card with ECC off answers [N/A].
+    ecc_gpus=$(nvidia-smi --query-gpu=index,ecc.errors.uncorrected.volatile.total \
+        --format=csv,noheader 2>/dev/null | \
+        awk -F', *' '$2 ~ /^[0-9]+$/ && $2 > 0 { printf "%sGPU%s: %s", sep, $1, $2; sep = ", " }' || true)
+    if [ -n "$ecc_gpus" ]; then
+        echo -e "  ${RED}⚠${NC} Uncorrected ECC errors (${ecc_gpus}): stop the workloads and reboot. If they come back, suspect the card; details: nvidia-smi -q -d ECC,ROW_REMAPPER"
+        WARNINGS=$(( WARNINGS + 1 ))
     fi
 else
     echo -e "  ${YELLOW}◇${NC} nvidia-smi not available"
