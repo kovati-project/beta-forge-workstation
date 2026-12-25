@@ -815,3 +815,125 @@ tests:
             exp_annotations:
               summary: "piper is up but not working"
               description: "piper has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs piper."
+
+  # ── Nightly backup (#578) ────────────────────────────────────────────────────
+  - name: backup_healthy_is_quiet
+    interval: 1m
+    input_series:
+      - series: 'loadout_backup_data_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+      - series: 'loadout_backup_last_run_success{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+      - series: 'loadout_backup_last_success_age_seconds{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '3600+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: BackupLastRunFailed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: BackupOverdue
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: BackupNoData
+        exp_alerts: []
+
+  - name: backup_last_run_failed
+    interval: 1m
+    input_series:
+      - series: 'loadout_backup_data_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x10'
+      - series: 'loadout_backup_last_run_success{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x10'
+      - series: 'loadout_backup_last_success_age_seconds{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '3600+60x10'
+    alert_rule_test:
+      - eval_time: 3m   # before `for: 5m` has elapsed
+        alertname: BackupLastRunFailed
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BackupLastRunFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: backup
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "Last backup failed"
+              description: "The last finished backup run failed or died before the end. See its MANIFEST.txt under /data/backups and `journalctl -u ai-workstation-backup`."
+      - eval_time: 7m   # one failure after a recent success is not overdue
+        alertname: BackupOverdue
+        exp_alerts: []
+
+  # The age passes 93600 s (26 h) after minute 10; `for: 5m` then has to elapse.
+  - name: backup_overdue_after_26_hours
+    interval: 1m
+    input_series:
+      - series: 'loadout_backup_data_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+      - series: 'loadout_backup_last_run_success{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+      - series: 'loadout_backup_last_success_age_seconds{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '93000+60x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: BackupOverdue
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BackupOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: backup
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No successful backup for more than 26 hours"
+              description: "No backup run has succeeded in the last 26 hours. Check the timer (`systemctl list-timers ai-workstation-backup.timer`) and `journalctl -u ai-workstation-backup`."
+
+  - name: backup_never_succeeded_is_overdue
+    interval: 1m
+    input_series:
+      - series: 'loadout_backup_data_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x10'
+      - series: 'loadout_backup_last_run_success{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BackupOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: backup
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No successful backup for more than 26 hours"
+              description: "No backup run has succeeded in the last 26 hours. Check the timer (`systemctl list-timers ai-workstation-backup.timer`) and `journalctl -u ai-workstation-backup`."
+
+  - name: backup_no_data_is_not_a_pass
+    interval: 1m
+    input_series:
+      - series: 'loadout_backup_data_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BackupNoData
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BackupNoData
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: backup
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No backup data to read"
+              description: "loadout-manager found no finished backup run under /data/backups, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh) or check the loadout-manager log."
+      - eval_time: 20m
+        alertname: BackupOverdue
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BackupLastRunFailed
+        exp_alerts: []

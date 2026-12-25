@@ -247,6 +247,9 @@ BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
 ```
 
 Systemd units (installed by `deploy-all.sh` phase 14) run a daily backup automatically (03:30).
+A failed run, no successful run for more than 26 hours, or no run to read raises a Prometheus
+alert and shows on Settings → Backups; `healthcheck.sh` reports these and a stopped timer (see
+[Backup alerts](docs/troubleshooting-runbook.md#backup-alerts-failed-overdue-or-no-data)).
 
 The Prometheus TSDB is not archived by default — it is the bulk of every nightly backup and a tar
 of a live TSDB is not crash-consistent; `BACKUP_PROMETHEUS=1` archives it anyway. Optional
