@@ -29,17 +29,15 @@ in one decision:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MAX_RUNTIME_MINUTES` | 120 | Wall-clock limit per task |
-| `MAX_STEERS` | 8 | Corrective messages per task |
-| `REVIEW_SECONDS` | 180 | A review is due this often while the agent is working |
-| `IDLE_REVIEW_SECONDS` | 600 | A review is due after this long with no agent activity |
-| `POLL_SECONDS` | 15 | How often events are fetched |
-| `MAX_REVIEWS` | 40 | Reviews per task, in either mode |
-| `MAX_ESCALATIONS` | 1 | Cloud restarts per task (Bedrock mode only) |
+| `OVERSEER_MAX_RUNTIME_MINUTES` | 120 | Wall-clock limit per task |
+| `OVERSEER_MAX_STEERS` | 8 | Corrective messages per task |
+| `OVERSEER_REVIEW_SECONDS` | 180 | A review is due this often while the agent is working |
+| `OVERSEER_IDLE_REVIEW_SECONDS` | 600 | A review is due after this long with no agent activity |
+| `OVERSEER_POLL_SECONDS` | 15 | How often events are fetched |
+| `OVERSEER_MAX_REVIEWS` | 40 | Reviews per task, in either mode |
+| `OVERSEER_MAX_ESCALATIONS` | 1 | Cloud restarts per task (Bedrock mode only) |
 
-These are the overseer's own environment variables. `docker/.env` does not set
-them: to change one, add it to the `openhands-overseer` service's `environment:`
-in `docker/compose.codegen.yml` and recreate the container.
+To change one, set it in `docker/.env` and run `bash scripts/deploy-phase11.sh`.
 
 A review is also due immediately when the agent stops, finishes, errors or
 asks a question, after three failed commands or edits in a row, or when a
@@ -79,6 +77,9 @@ stops it.
 4. **Restarts.** Once step 2 has run, `start-all.sh` (and so a reboot) starts the
    overseer again under the same conditions as step 2, and `update.sh` rebuilds
    its image when `overseer/` changes. Tasks that were under way are resumed.
+5. **Turn it off.** Remove `OVERSEER_API_TOKEN` from `docker/.env`, then
+   `docker rm -f openhands-overseer`. Do both: without the token a container that
+   is still there cannot start again, and with it the next boot brings it back.
 
 ## Access
 

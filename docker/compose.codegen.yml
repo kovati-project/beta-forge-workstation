@@ -131,6 +131,14 @@ services:
       - ESCALATION_LLM_MODEL=${ESCALATION_LLM_MODEL:-}
       # Must match LLM_API_KEY above; restored after an escalated run starts.
       - LOCAL_LLM_API_KEY=${LLM_PROXY_API_KEY:-local-llm}
+      # Limits per task (docs/runbooks/openhands-overseer.md)
+      - MAX_RUNTIME_MINUTES=${OVERSEER_MAX_RUNTIME_MINUTES:-120}
+      - MAX_STEERS=${OVERSEER_MAX_STEERS:-8}
+      - MAX_REVIEWS=${OVERSEER_MAX_REVIEWS:-40}
+      - MAX_ESCALATIONS=${OVERSEER_MAX_ESCALATIONS:-1}
+      - REVIEW_SECONDS=${OVERSEER_REVIEW_SECONDS:-180}
+      - IDLE_REVIEW_SECONDS=${OVERSEER_IDLE_REVIEW_SECONDS:-600}
+      - POLL_SECONDS=${OVERSEER_POLL_SECONDS:-15}
 
 networks:
   default:
