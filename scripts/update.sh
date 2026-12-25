@@ -267,9 +267,18 @@ fi
 STATE_FILE="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
 RUN_FILE="$STATE_FILE.running"   # "<compose file> <service> [off]" lines
 # One update at a time: two would pull over each other and mix up the record.
-if command -v flock >/dev/null && { exec 9>>"$RUN_FILE.lock"; } 2>/dev/null; then
+if ! command -v flock >/dev/null; then
+    warn "flock is not installed: running without the update lock. Do not start a second update.sh meanwhile."
+elif ! { exec 9>>"$RUN_FILE.lock"; } 2>/dev/null; then
+    warn "cannot open $RUN_FILE.lock: running without the update lock. Do not start a second update.sh meanwhile."
+else
     flock -n 9 || { err "Another update.sh is running (lock: $RUN_FILE.lock). Nothing was changed."; exit 1; }
 fi
+# The rest of the script runs with descriptor 9 closed (the `9>&-` at the end).
+# Bash keeps a close-on-exec copy, so the lock is still held, but no child gets
+# it: a daemon left behind by git (credential cache, auto gc, fsmonitor), a
+# docker credential helper or npm would otherwise keep the lock (#469).
+{
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
 # short after the pull (power loss, Ctrl-C, set -e) then still leaves the
@@ -729,3 +738,4 @@ echo ""
 print_manual
 echo "  UI:   http://${WORKSTATION_HOST}:8800"
 echo ""
+} 9>&-

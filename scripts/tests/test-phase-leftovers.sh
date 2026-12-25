@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Test harness for #455: phase 07/08/13 leftovers.
-#   phase 08      DISABLED_SERVICES is honoured by deploy and validate
+# Test harness for #455 and #469: deploy and validate leftovers.
+#   phase 08, 11  DISABLED_SERVICES is honoured by deploy and validate
 #   phase 13      the SSH rule check looks at the port sshd uses and at the rules,
-#                 not for "22" anywhere in the output
+#                 not for "22" anywhere in the output, and says when it cannot
+#   validate      containers are matched by their exact name
 #   phase 07      validate does not require a JupyterLab that deploy does not
 #                 start; a pre-/jupyter container is named at once
 #   wait-helpers  a hanging probe counts towards the limit
 #
-# The scripts run in a throwaway repo against stub `docker`, `curl`, `sudo` and
-# `sleep`. Nothing touches Docker, the network or the firewall.
+# The scripts run in a throwaway repo against stub `docker`, `curl`, `sudo`, `ip`
+# and `sleep`. Nothing touches Docker, the network or the firewall.
 #
 # Usage: bash scripts/tests/test-phase-leftovers.sh      (exit 0 = all passed)
 
@@ -37,7 +38,8 @@ log_lacks() { ! grep -Eq -- "$1" "$LOG"; }
 # ── throwaway repo ────────────────────────────────────────────────────────────
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/loadout-manager"
-for s in deploy-phase07 deploy-phase08 validate-phase07 validate-phase08 validate-phase13; do
+for s in deploy-phase07 deploy-phase08 deploy-phase11 validate-phase07 validate-phase08 \
+         validate-phase11 validate-phase12 validate-phase13 security-hardening-audit setup-ufw; do
     cp "$ROOT/scripts/$s.sh" "$REPO/scripts/"
 done
 sed -i "s#/data/#$WORK/data/#g" "$REPO"/scripts/deploy-phase0*.sh
@@ -93,17 +95,25 @@ status=200
 (( fail && status == 404 )) && exit 22
 exit 0
 STUBEOF
-# sudo: answers the three reads of validate-phase13, logs and ignores the rest
+# sudo: answers the reads of validate-phase13, logs and ignores the rest.
+# STUB_SUDO_REFUSE=1: `sudo -n` finds no cached credentials and fails.
 cat > "$STUB/sudo" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "sudo $*" >> "$LOG"
+[[ -z "${STUB_SUDO_REFUSE:-}" ]] || { echo "sudo: a password is required" >&2; exit 1; }
 [[ "$1" == -n ]] && shift
 case "$*" in
+  "ufw status") echo "Status: active" ;;
   "ufw show added") printf "Added user rules (see 'ufw status' for running firewall):\n%b\n" "${STUB_UFW:-(None)}" ;;
   "ss -Hltnp") printf '%b' "${STUB_SS:-}" ;;
   "sshd -T") printf '%b' "${STUB_SSHD_T:-}" ;;
 esac
 exit 0
+STUBEOF
+# ip: this host has one LAN address; STUB_IP replaces the list
+cat > "$STUB/ip" <<'STUBEOF'
+#!/usr/bin/env bash
+printf '%b' "${STUB_IP:-1: lo    inet 127.0.0.1/8 scope host lo\n2: eno1    inet 192.168.1.103/24 brd 192.168.1.255 scope global eno1\n3: docker0    inet 172.17.0.1/16 scope global docker0\n}"
 STUBEOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
 chmod +x "$STUB"/*
@@ -187,7 +197,88 @@ printf '# Port 22\nPort 2200\n' > "$WORK/sshd_config"
 run validate-phase13.sh STUB_UFW='ufw allow 2200/tcp' STUB_SS=''
 check "no sshd -T either: the config files"        says '✓ SSH firewall rule configured (port 2200)'
 rm -f "$WORK/sshd_config"
-check "the firewall is only read"                  bash -c '! grep -Ev "^(curl|docker) |^sudo (ufw (status|show added)|-n ss -Hltnp|-n sshd -T)$" "$0"' "$LOG"
+check "the firewall is only read, never asking for a password" \
+    bash -c '! grep -Ev "^(curl|docker) |^sudo -n (ufw (status|show added)|ss -Hltnp|sshd -T)$" "$0"' "$LOG"
+
+# rules that let no IPv4 operator in (#469)
+ssh_rule "an IPv6-only source, all ports"          none    22 'ufw allow from fe80::/10'
+ssh_rule "an IPv6-only source, the port"           none    22 'ufw allow from 2001:db8::/32 to any port 22'
+ssh_rule "from this host only"                     none    22 'ufw allow from 127.0.0.1'
+ssh_rule "from the loopback network"               none    22 'ufw limit from 127.0.0.0/8 to any port 22'
+ssh_rule "to a multicast address"                  none    22 'ufw allow to 224.0.0.251'
+ssh_rule "to another host's address"               none    22 'ufw allow to 10.9.9.9 port 22'
+ssh_rule "to the Docker bridge only"               none    22 'ufw allow to 172.17.0.1 port 22'
+ssh_rule "to this host's address"                  allowed 22 'ufw allow from 10.1.0.0/24 to 192.168.1.103 port 22'
+ssh_rule "to this host's network"                  allowed 22 'ufw allow to 192.168.1.0/24 port 22'
+ssh_rule "an interface deny before the allow"      denied  22 'ufw deny in on eno1 to any port 22\nufw allow 22/tcp'
+ssh_rule "...of all ports"                         denied  22 'ufw deny in on eno1\nufw allow from 10.1.0.0/24 to any port 22'
+ssh_rule "...the same interface allowed later"     denied  22 'ufw deny in on eno1 to any port 22\nufw allow in on eno1 to any port 22'
+ssh_rule "...another interface allowed by name"    allowed 22 'ufw deny in on eno1 to any port 22\nufw allow in on tailscale0 to any port 22'
+ssh_rule "a deny to this address before the allow" denied  22 'ufw deny to 192.168.1.103 port 22\nufw limit 22/tcp'
+ssh_rule "a deny to another address"               allowed 22 'ufw deny to 10.9.9.9 port 22\nufw allow 22/tcp'
+ssh_rule "a deny on a Docker interface"            allowed 22 'ufw deny in on docker0 to any port 22\nufw allow 22/tcp'
+ssh_rule "an interface deny after the allow"       allowed 22 'ufw allow 22/tcp\nufw deny in on eno1 to any port 22'
+
+# what setup-ufw.sh itself writes must pass: the commands of its dry run
+mkdir -p "$WORK/ufwbin" "$WORK/ufw-etc"
+for c in ufw ss sudo; do printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/ufwbin/$c"; done
+chmod +x "$WORK/ufwbin"/*
+setup_ufw_rules_pass() { # setup_ufw_rules_pass <port> <setup-ufw.sh args...>
+    local port=$1 rules
+    shift
+    rules=$(env -u SSH_CONNECTION -u SSH_CLIENT PATH="$WORK/ufwbin:$PATH" UFW_ETC_DIR="$WORK/ufw-etc" \
+            SSHD_CONFIG="$WORK/sshd_config" bash "$REPO/scripts/setup-ufw.sh" "$@" 2>&1 \
+            | sed -n 's/^ *\[dry-run\] \(ufw allow .*\)/\1/p')
+    OUT=$rules
+    [[ -n "$rules" ]] && [[ "$(PATH="$STUB:$PATH" bash -c 'source "$0"; ufw_ssh_rule "$1"' \
+        "$ROOT/scripts/lib/ssh-access.sh" "$port" <<<"$rules")" == allowed ]]
+}
+rm -f "$WORK/sshd_config"
+check "setup-ufw.sh: a management network"          setup_ufw_rules_pass 22 --allow-from 192.168.1.0/24
+check "setup-ufw.sh: with --docker-user"            setup_ufw_rules_pass 22 --allow-from 192.168.1.0/24 --docker-user
+check "setup-ufw.sh: one admin host"                setup_ufw_rules_pass 22 --allow-from 192.168.1.50
+check "setup-ufw.sh: a network in 172.16.0.0/12"    setup_ufw_rules_pass 22 --allow-from 172.20.0.0/24 --no-docker-subnets
+check "setup-ufw.sh: another SSH port"              setup_ufw_rules_pass 2222 --allow-from 10.1.0.0/24 --allow-from 10.2.0.7 --ssh-port 2222
+
+# sudo refused: not being able to read is not "not there" (#469)
+run validate-phase13.sh STUB_SUDO_REFUSE=1
+check "sudo refused: the rules could not be read"   says 'SSH firewall rule not checked: the ufw rules could not be read'
+check "...not: not found"                           lacks 'SSH firewall rule not found'
+check "...and the status likewise"                  says 'UFW status could not be read'
+check "...not: not enabled"                         lacks 'UFW firewall not enabled'
+check "...no sudo call that can prompt"             log_lacks '^sudo [^-]'
+
+# ── phase 11: DISABLED_SERVICES ───────────────────────────────────────────────
+echo "phase 11 and DISABLED_SERVICES"
+run deploy-phase11.sh DISABLED_SERVICES=openhands
+check "deploy: openhands opted out: exits 0"        rc_is 0
+check "deploy: it is not started"                   log_lacks 'compose .* up '
+check "deploy: ...and says so"                      says 'openhands is in DISABLED_SERVICES; not starting it'
+run deploy-phase11.sh
+check "deploy: otherwise it is"                     log_has 'up -d openhands$'
+run validate-phase11.sh DISABLED_SERVICES=openhands
+check "validate: opted out and not there: not checked" lacks 'OpenHands container'
+check "validate: ...nor its port"                   lacks 'OpenHands responding'
+run validate-phase11.sh DISABLED_SERVICES=openhands STUB_PS=openhands
+check "validate: opted out but running: checked"    says '✓ OpenHands container running'
+
+# ── exact container names ─────────────────────────────────────────────────────
+echo "exact container names"
+run validate-phase11.sh STUB_PS=openhands-runtime-abc123
+check "phase 11: a sandbox container is not OpenHands" says '✗ OpenHands container not running'
+run validate-phase12.sh STUB_PS=whisper-watch
+check "phase 12: another name is not Whisper"       says 'Whisper container not running'
+run validate-phase12.sh STUB_PS=whisper
+check "phase 12: whisper is"                        says '✓ Whisper container running'
+for s in validate-phase13.sh security-hardening-audit.sh; do
+    run "$s" STUB_PS="authentik-postgres authentik-redis authentik-worker"
+    check "$s: postgres and redis alone are not the Authentik server" \
+        bash -c '! grep -Eq "✓ Authentik (server|service) running" <<<"$0"' "$OUT"
+    check "$s: ...they count for themselves"        says '✓ Authentik PostgreSQL running'
+    run "$s" STUB_PS=authentik
+    check "$s: the server alone is found"           bash -c 'grep -Eq "✓ Authentik (server|service) running" <<<"$0"' "$OUT"
+    check "$s: ...and it is not its database"       says '✗ Authentik PostgreSQL not running'
+done
 
 # ── phase 07: JupyterLab that is not started on purpose ───────────────────────
 echo "phase 07 JupyterLab"

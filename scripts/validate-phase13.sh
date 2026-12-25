@@ -5,6 +5,7 @@
 set -e
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
 cd "$REPO_ROOT"
@@ -34,21 +35,21 @@ echo "Authentik Services:"
 echo ""
 
 # 1. Authentik container running
-if docker ps | grep -q "authentik"; then
+if container_running authentik; then
     check_pass "Authentik server running"
 else
     check_fail "Authentik server not running"
 fi
 
 # 2. PostgreSQL running
-if docker ps | grep -q "authentik-postgres"; then
+if container_running authentik-postgres; then
     check_pass "Authentik PostgreSQL running"
 else
     check_fail "Authentik PostgreSQL not running"
 fi
 
 # 3. Redis running
-if docker ps | grep -q "authentik-redis"; then
+if container_running authentik-redis; then
     check_pass "Authentik Redis running"
 else
     check_fail "Authentik Redis not running"
@@ -175,11 +176,15 @@ echo "Host Security:"
 echo ""
 
 # 1. UFW firewall status
-if sudo ufw status 2>/dev/null | grep -q "Status: active"; then
+# sudo -n: never stop at a password prompt; "cannot read" is not "not there" (#469).
+# Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
+UFW_ADVICE="do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user"
+if ! UFW_STATUS=$(sudo -n ufw status 2>/dev/null); then
+    check_warn "UFW status could not be read (sudo refused, or ufw missing; run 'sudo -v' first). If it is not enabled, $UFW_ADVICE"
+elif [[ $UFW_STATUS == *"Status: active"* ]]; then
     check_pass "UFW firewall enabled"
 else
-    # Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
-    check_warn "UFW firewall not enabled (do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user)"
+    check_warn "UFW firewall not enabled ($UFW_ADVICE)"
 fi
 
 # 2. SSH key-only auth
@@ -190,14 +195,17 @@ else
 fi
 
 # 3. SSH port restricted: a rule for the port sshd uses (#455)
-UFW_ADDED=$(sudo ufw show added 2>/dev/null || true)
-for port in $(sshd_ports); do
-    case $(ufw_ssh_rule "$port" <<<"$UFW_ADDED") in
-        allowed) check_pass "SSH firewall rule configured (port $port)" ;;
-        denied)  check_warn "SSH port $port is denied by a ufw rule that comes before any allow rule" ;;
-        *)       check_warn "SSH firewall rule not found for port $port" ;;
-    esac
-done
+if UFW_ADDED=$(sudo -n ufw show added 2>/dev/null); then
+    for port in $(sshd_ports); do
+        case $(ufw_ssh_rule "$port" <<<"$UFW_ADDED") in
+            allowed) check_pass "SSH firewall rule configured (port $port)" ;;
+            denied)  check_warn "SSH port $port is denied by a ufw rule that comes before any allow rule" ;;
+            *)       check_warn "SSH firewall rule not found for port $port" ;;
+        esac
+    done
+else
+    check_warn "SSH firewall rule not checked: the ufw rules could not be read (run 'sudo -v' first)"
+fi
 
 echo ""
 

@@ -9,6 +9,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 
@@ -56,45 +58,50 @@ sudo chmod 755 /data/openhands /data/code-cache
 echo "✓ Directories created"
 echo ""
 
-# Start OpenHands service
-echo "Starting OpenHands..."
-remove_orphan openhands ai-codegen
-docker compose -f docker/compose.codegen.yml up -d openhands
-echo "✓ OpenHands container started"
-echo ""
-
-# Wait for OpenHands to be ready
-echo "Waiting for OpenHands to initialize..."
-for i in {1..30}; do
-    if curl -sf http://localhost:3003 > /dev/null 2>&1; then
-        break
-    fi
-    if [ $i -eq 30 ]; then
-        echo "WARNING: OpenHands still initializing (might take a moment)"
-    fi
-    sleep 1
-done
-
-# Verify OpenHands is responding
-echo ""
-echo "Verifying services..."
-if curl -sf http://localhost:3003 > /dev/null 2>&1; then
-    echo "✓ OpenHands responding on :3003"
+# Opted out (DISABLED_SERVICES): not created, not started, not waited for, as in
+# start-all.sh. A container that already exists is left alone.
+if service_disabled openhands; then
+    echo "-  openhands is in DISABLED_SERVICES; not starting it"
 else
-    echo "⊘ OpenHands initializing (might need more time)"
-fi
+    # Start OpenHands service
+    echo "Starting OpenHands..."
+    remove_orphan openhands ai-codegen
+    docker compose -f docker/compose.codegen.yml up -d openhands
+    echo "✓ OpenHands container started"
+    echo ""
 
-# OpenHands keeps its own saved settings in /data/openhands/state, and those
-# win over the LLM_* env vars after the first start. Sync model and base URL
-# into them, as the running container has them: compose.codegen.yml's defaults,
-# or OPENHANDS_LLM_MODEL / OPENHANDS_LLM_BASE_URL from docker/.env (#383).
-# Posting without llm_api_key keeps the stored key.
-WANT_MODEL=$(docker exec openhands printenv LLM_MODEL || true)
-WANT_URL=$(docker exec openhands printenv LLM_BASE_URL || true)
-if [ -z "$WANT_MODEL" ] || [ -z "$WANT_URL" ]; then
-    echo "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
-elif SETTINGS=$(curl -sf http://localhost:3003/api/settings); then
-    BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
+    # Wait for OpenHands to be ready
+    echo "Waiting for OpenHands to initialize..."
+    for i in {1..30}; do
+        if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+            break
+        fi
+        if [ $i -eq 30 ]; then
+            echo "WARNING: OpenHands still initializing (might take a moment)"
+        fi
+        sleep 1
+    done
+
+    # Verify OpenHands is responding
+    echo ""
+    echo "Verifying services..."
+    if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+        echo "✓ OpenHands responding on :3003"
+    else
+        echo "⊘ OpenHands initializing (might need more time)"
+    fi
+
+    # OpenHands keeps its own saved settings in /data/openhands/state, and those
+    # win over the LLM_* env vars after the first start. Sync model and base URL
+    # into them, as the running container has them: compose.codegen.yml's defaults,
+    # or OPENHANDS_LLM_MODEL / OPENHANDS_LLM_BASE_URL from docker/.env (#383).
+    # Posting without llm_api_key keeps the stored key.
+    WANT_MODEL=$(docker exec openhands printenv LLM_MODEL || true)
+    WANT_URL=$(docker exec openhands printenv LLM_BASE_URL || true)
+    if [ -z "$WANT_MODEL" ] || [ -z "$WANT_URL" ]; then
+        echo "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
+    elif SETTINGS=$(curl -sf http://localhost:3003/api/settings); then
+        BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
 import json, os, sys
 s = json.load(sys.stdin)
 want = {"llm_model": os.environ["WANT_MODEL"], "llm_base_url": os.environ["WANT_URL"]}
@@ -104,12 +111,13 @@ s.update(want)
 drop = {"llm_api_key_set", "search_api_key_set", "provider_tokens_set", "secrets_store", "email", "email_verified"}
 print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}))
 ' <<< "$SETTINGS")
-    if [ -n "$BODY" ]; then
-        curl -sf -X POST http://localhost:3003/api/settings -H 'Content-Type: application/json' -d "$BODY" > /dev/null \
-            && echo "✓ OpenHands saved settings now use $WANT_MODEL via $WANT_URL" \
-            || echo "WARNING: could not update OpenHands settings to $WANT_MODEL via $WANT_URL"
-    else
-        echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
+        if [ -n "$BODY" ]; then
+            curl -sf -X POST http://localhost:3003/api/settings -H 'Content-Type: application/json' -d "$BODY" > /dev/null \
+                && echo "✓ OpenHands saved settings now use $WANT_MODEL via $WANT_URL" \
+                || echo "WARNING: could not update OpenHands settings to $WANT_MODEL via $WANT_URL"
+        else
+            echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
+        fi
     fi
 fi
 
