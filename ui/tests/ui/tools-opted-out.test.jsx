@@ -22,11 +22,9 @@ describe('Opted-out services', () => {
       openhands: row('stopped', REASON), searxng: row('stopped'),
     });
     expect(toggle(container, 'openhands').disabled).toBe(true);
-    expect(toggle(container, 'openhands').closest('label').title).toBe(REASON);
     expect(card(container, 'openhands').textContent).toMatch(/OPTED OUT/);
     expect(toggle(container, 'searxng').disabled).toBe(false);
     expect(card(container, 'searxng').textContent).not.toMatch(/OPTED OUT/);
-
   });
 
   // A disabled control takes no focus and a title is mouse only: the reason is

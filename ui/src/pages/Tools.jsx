@@ -4,6 +4,7 @@ import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { displayGroups } from '../utils/serviceRegistry';
 import { errorDetail } from '../utils/apiErrors';
+import { withService } from '../utils/serviceActions';
 import { PageHeader } from '../components/PageHeader';
 import './Tools.css';
 
@@ -15,19 +16,17 @@ export function Tools() {
   const [error, setError] = useState(null);
 
   const handleToggleService = useCallback(
-    async (serviceName, shouldStart) => {
+    (serviceName, shouldStart) => withService(serviceName, async (send) => {
       const action = shouldStart ? 'start' : 'stop';
 
       // Optimistic: the reducer shows 'starting' / 'stopping' for this service
       // until the action ends, whatever a poll answers meanwhile, and touches
       // no other service, so two quick toggles do not overwrite each other (#287).
+      // It also keeps the card busy when it is remounted meanwhile.
       serviceActionStarted(serviceName, shouldStart ? 'starting' : 'stopping');
 
       try {
-        const response = await fetch(
-          `/api/services/${serviceName}/${action}`,
-          { method: 'POST' }
-        );
+        const response = await send(action);
 
         if (!response.ok) {
           // GPU services are refused (409) outside the active loadout; the
@@ -44,7 +43,7 @@ export function Tools() {
         await refreshServices();
         serviceActionEnded(serviceName);
       }
-    },
+    }),
     [serviceActionStarted, serviceActionEnded, refreshServices]
   );
 

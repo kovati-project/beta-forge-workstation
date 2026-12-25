@@ -188,6 +188,7 @@ function ServiceCardInner({
   service,
   onToggleService,
   isManaged,
+  pending,
 }) {
   // Opened from a Dashboard tile (#/tools?focus=<name>): this card starts
   // expanded and is scrolled into view. Under the HashRouter the query is part
@@ -196,9 +197,11 @@ function ServiceCardInner({
   const [searchParams] = useSearchParams();
   const focused = searchParams.get('focus') === serviceName;
   const [expanded, setExpanded] = useState(focused);
-  const [toggling, setToggling] = useState(false);
-  // Set by a start/stop, cleared when focus leaves the switch: an opted-out
-  // service is unavailable once stopped, and the switch must still keep focus.
+  // A start/stop in flight is app state, so a remounted card is still busy.
+  const toggling = Boolean(pending);
+  // Set when the switch has focus during a start/stop, cleared when focus leaves
+  // it: an opted-out service is unavailable once stopped, and the switch must
+  // still keep focus.
   const [holdFocus, setHoldFocus] = useState(false);
   const { confirm } = useDialogs();
   const cardRef = useRef(null);
@@ -215,6 +218,9 @@ function ServiceCardInner({
   }, [focused]);
 
   const handleToggle = async (checked) => {
+    // A label click does not focus the switch in Safari and macOS Firefox. Read
+    // before the dialog takes the focus.
+    const hadFocus = cardRef.current?.querySelector('input[role="switch"]') === document.activeElement;
     // Starting is harmless; stopping takes the service away from everyone using it.
     if (!checked && !(await confirm({
       title: `Stop ${serviceName}?`,
@@ -224,13 +230,13 @@ function ServiceCardInner({
     }))) {
       return;
     }
-    setToggling(true);
-    setHoldFocus(true);
-    try {
-      await onToggleService(serviceName, checked);
-    } finally {
-      setToggling(false);
-    }
+    if (hadFocus) setHoldFocus(true);
+    await onToggleService(serviceName, checked);
+  };
+
+  // A remounted card: focus can reach the switch while the request still runs.
+  const handleToggleFocus = () => {
+    if (toggling) setHoldFocus(true);
   };
 
   const handleToggleBlur = (e) => {
@@ -315,8 +321,8 @@ function ServiceCardInner({
               keepFocus={toggling || holdFocus}
               busy={toggling}
               onChange={handleToggle}
+              onFocus={handleToggleFocus}
               onBlur={handleToggleBlur}
-              title={isManaged ? `Managed by loadout ${service.managed_by_loadout}` : service.disabled_reason || ''}
               aria-label={`${serviceName} running`}
               aria-describedby={[reasonId, managedId].filter(Boolean).join(' ') || undefined}
             />
