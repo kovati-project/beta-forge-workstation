@@ -204,9 +204,20 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/ap
 # systemctl: a no-op that records its arguments in $WORK/systemctl.log.
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
-# dpkg-query (update-system.sh driver): STUB_DPKG = "<status> <package>" lines,
-# separated by ";" (default: nothing installed).
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_DPKG:-}" | tr ";" "\\n"\n' > "$STUB/dpkg-query"
+# dpkg-query (update-system.sh driver): STUB_DPKG = "<status> <package>" entries,
+# separated by ";" (default: nothing installed). Like the real one, it lists only
+# the packages that match a name pattern it was given.
+cat > "$STUB/dpkg-query" <<'DPKGEOF'
+#!/usr/bin/env bash
+pats=()
+for a in "$@"; do case "$a" in -*) ;; *) pats+=("$a") ;; esac; done
+printf '%s\n' "${STUB_DPKG:-}" | tr ';' '\n' | while read -r st name; do
+    for p in "${pats[@]}"; do
+        # shellcheck disable=SC2053  # $p is a glob, as for dpkg-query
+        if [[ "$name" == $p ]]; then printf '%s  %s\n' "$st" "$name"; break; fi
+    done
+done
+DPKGEOF
 chmod +x "$STUB"/*
 # No loaded module and no GPUs unless a test says so: never the host's.
 export NVIDIA_PROC_VERSION="$WORK/no-proc-version" NVIDIA_PCI_DIR="$WORK/no-pci"
@@ -788,6 +799,38 @@ driver_run "$OLDER" "$BOTH" "$PROC_CLOSED"
 check "flavour: both installed: the loaded module decides"   installs nvidia-driver-590
 driver_run "$OLDER" "$BOTH" --open
 check "flavour: both installed: --open decides"              installs nvidia-driver-590-open
+
+# A failed DKMS build on a new kernel: unpacked and half-configured, no module.
+driver_run "$OLDER" "STUB_DPKG=iF  nvidia-dkms-580-open;iU  nvidia-driver-580-open"
+check "half-installed: a failed DKMS build stays open"       installs nvidia-driver-590-open
+check "half-installed: ...and is reported as open"           out_has 'Installed driver flavour: open'
+for st in iU iF iH iW it iHR; do
+    driver_run "$OLDER" "STUB_DPKG=$st  nvidia-driver-580-open"
+    check "dpkg state $st counts as installed"               installs nvidia-driver-590-open
+done
+
+OPEN_MODS="ii  linux-modules-nvidia-580-server-open-7.0.0-44-generic;ii  linux-modules-nvidia-580-server-open-generic"
+driver_run "$OLDER" "STUB_DPKG=$OPEN_MODS"
+check "only open linux-modules: stays open (and -server)"    installs nvidia-driver-590-server-open
+run_in "$REPO" 'yes\n' update-system.sh driver latest --proprietary "$OLDER" "STUB_DPKG=$OPEN_MODS"
+check "only open linux-modules: the branch is read too"      installs nvidia-driver-580-server
+MIXED_MODS="STUB_DPKG=ii  linux-modules-nvidia-580-7.0.0-43-generic;ii  linux-modules-nvidia-580-open-7.0.0-44-generic"
+driver_run "$OLDER" "$MIXED_MODS"
+check "open and closed linux-modules only: asks for a flag"  refused
+check "open and closed linux-modules only: ...says so"       err_has 'pass --open or --proprietary'
+driver_run "$OLDER" "$MIXED_MODS" "$PROC_CLOSED"
+check "linux-modules never override the loaded module"       installs nvidia-driver-590
+
+# GTX 1080 (Pascal): the open modules do not support it.
+pci pascal 0000:41:00.0 0x10de 0x1b80 0x030000
+PASCAL="NVIDIA_PCI_DIR=$WORK/pci/pascal"
+driver_run "$PASCAL" "$HAS_CLOSED" --open
+check "--open on a pre-Turing GPU: warns, names it"          out_has '0000:41:00.0 \[10de:1b80\]'
+check "--open on a pre-Turing GPU: says why"                 out_has 'support Turing and newer only'
+driver_run "$PASCAL" "$HAS_CLOSED"
+check "pre-Turing kept proprietary: no such warning"         bash -c '! grep -q "Turing" "$0"' "$WORK/out"
+driver_run "$OLDER" "$HAS_CLOSED" --open
+check "--open on Turing or newer: no such warning"           bash -c '! grep -q "Turing" "$0"' "$WORK/out"
 
 driver_run "$OLDER" "$HAS_CLOSED" --open
 check "--open: switches a proprietary driver"                installs nvidia-driver-590-open

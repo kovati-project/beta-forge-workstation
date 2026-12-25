@@ -152,9 +152,10 @@ NVIDIA_PCI_DIR="${NVIDIA_PCI_DIR:-/sys/bus/pci/devices}"
 #   NV_BRANCH   highest installed branch of that flavour, or ""
 #   NV_SERVER   "-server" if that package is a server build, else ""
 # The nvidia-driver-* (or nvidia-open) metapackages decide; a headless install
-# has only dkms/headless packages; the loaded module is the last resort and
-# breaks a tie. linux-modules-nvidia-* is not looked at: old kernels' modules of
-# the other flavour stay installed after a change.
+# has only dkms/headless packages; then the loaded module, which also breaks a
+# tie. linux-modules-nvidia-* counts only when there is nothing else and one of
+# them is -open: old kernels' modules of the other flavour stay installed after
+# a change, so with both it is "mixed".
 nvidia_detect_installed() {
     local installed names="" tier name line
     local open_re='-open(-dkms)?$|^nvidia-open(-[0-9]+)?$'
@@ -167,15 +168,26 @@ nvidia_detect_installed() {
         esac
     fi
 
-    # Second status letter "i" = installed (also when held); "rc" leftovers are not.
-    installed=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'nvidia-*' 2>/dev/null \
-        | awk '$1 ~ /^.i/ {print $2}')
+    # Second status letter: every state with files on disk, so a half-done install
+    # (a failed DKMS build leaves iF / iU) still counts. Not "n" (not installed)
+    # or "c" (only config files left).
+    installed=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'nvidia-*' 'linux-modules-nvidia-*' 2>/dev/null \
+        | awk '$1 ~ /^.[iUFHWt]/ {print $2}')
     for tier in \
         '^nvidia-(driver-[0-9]+(-server)?(-open)?|open(-[0-9]+)?)$' \
         '^nvidia-((headless(-no-dkms)?|dkms)-[0-9]+(-server)?(-open)?|kernel(-open)?-dkms)$'; do
         names=$(grep -E -- "$tier" <<< "$installed")
         [ -z "$names" ] || break
     done
+    if [ -z "$names" ] && [ -z "$NV_LOADED" ]; then
+        names=$(grep -E '^linux-modules-nvidia-' <<< "$installed")
+        if grep -Eq -- '-open-' <<< "$names"; then
+            # Drop the kernel suffix, so these read like the other packages.
+            names=$(sed -E 's/-open-.*/-open/' <<< "$names" | LC_ALL=C sort -u)
+        else
+            names=""
+        fi
+    fi
 
     if [ -z "$names" ]; then
         NV_FLAVOUR=$NV_LOADED
@@ -203,8 +215,9 @@ nvidia_detect_installed() {
     done
 }
 
-# NVIDIA GPUs in the machine: NV_GPU_COUNT, and in NV_OPEN_ONLY_GPUS those that
-# only the open modules drive. Read from PCI IDs in sysfs, so it works when the
+# NVIDIA GPUs in the machine: NV_GPU_COUNT, in NV_OPEN_ONLY_GPUS those that
+# only the open modules drive, and in NV_PRE_TURING_GPUS those they do not
+# support (IDs below 0x1E00). Read from PCI IDs in sysfs, so it works when the
 # driver does not (the proprietary one does not even bring a Blackwell card up
 # for nvidia-smi). Blackwell and newer device IDs are 0x2900 and up; older GPUs
 # end below that. (Grace Hopper also needs open, but is ARM-only: not covered.)
@@ -212,6 +225,7 @@ nvidia_scan_gpus() {
     local dev vendor class id
     NV_GPU_COUNT=0
     NV_OPEN_ONLY_GPUS=()
+    NV_PRE_TURING_GPUS=()
     for dev in "$NVIDIA_PCI_DIR"/*; do
         read -r vendor 2>/dev/null < "$dev/vendor" || continue
         [ "$vendor" = 0x10de ] || continue
@@ -221,6 +235,7 @@ nvidia_scan_gpus() {
         [[ "$id" =~ ^0x[0-9a-fA-F]+$ ]] || continue
         NV_GPU_COUNT=$((NV_GPU_COUNT + 1))
         (( id < 0x2900 )) || NV_OPEN_ONLY_GPUS+=("${dev##*/} [10de:${id#0x}]")
+        (( id >= 0x1E00 )) || NV_PRE_TURING_GPUS+=("${dev##*/} [10de:${id#0x}]")
     done
 }
 
@@ -324,6 +339,10 @@ cmd_driver() {
             log_warn "NO NVIDIA GPU FOUND in $NVIDIA_PCI_DIR: cannot check that the proprietary modules support your GPUs."
             log_warn "Blackwell (RTX 50xx, RTX PRO Blackwell, B-series) and newer need --open."
         fi
+    fi
+    if [ "$flavour" = open ] && [ ${#NV_PRE_TURING_GPUS[@]} -gt 0 ]; then
+        log_warn "The open kernel modules support Turing and newer only; these GPUs will not work with them:"
+        log_warn "  ${NV_PRE_TURING_GPUS[*]}"
     fi
     if [ -n "$NV_LOADED" ] && [ -n "$NV_FLAVOUR" ] && [ "$NV_LOADED" != "$NV_FLAVOUR" ]; then
         log_warn "The loaded module is $NV_LOADED but the installed packages are $NV_FLAVOUR (no reboot since a change?)"
