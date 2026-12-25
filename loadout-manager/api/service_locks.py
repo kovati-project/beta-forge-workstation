@@ -74,6 +74,12 @@ def current(container: str) -> Optional[str]:
     return held_by[1] if held_by else None
 
 
+def same_claim(one: str, other: str) -> bool:
+    """Whether one claim() holds both containers."""
+    held_by = _claims.get(one)
+    return held_by is not None and _claims.get(other, (None, None))[0] is held_by[0]
+
+
 def claim(action: str, *containers: str, name: Optional[str] = None) -> Callable[[], None]:
     """Claim every container, or none of them: 409 when one is busy, naming it
     (``name`` if given) and what is running. Returns the release function.
