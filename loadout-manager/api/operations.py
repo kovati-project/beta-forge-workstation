@@ -41,9 +41,10 @@ from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
+# _mask_url is not used here; the tests call it as operations._mask_url
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
                             mask_url as _mask_url, mask_value as _mask_value,
-                            receiver_values as _receiver_values, secret_kind as _secret_kind)
+                            receiver_values as _receiver_values, child_kind as _child_kind)
 from .url_mask import misread_userinfo
 
 router = APIRouter(tags=["operations"])
@@ -585,8 +586,9 @@ class AlertRoutingUpdate(BaseModel):
 #
 # * a value under a key that names a secret (token, secret, password, key,
 #   credential: api_key, bot_token, app_token, token_id, alert_source_token,
-#   auth_password, credentials, client_secret, ...) and every string of
-#   http_headers' `values` and `secrets` lists becomes RECEIVER_SECRET_MASK;
+#   auth_password, credentials, client_secret, ...), every value of http_headers'
+#   `values` and `secrets` lists and every value in proxy_connect_header and
+#   oauth2.endpoint_params, numbers included, becomes RECEIVER_SECRET_MASK;
 # * a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
 #   userinfo, a path, a query or a fragment keeps only scheme://host[:port] and
 #   becomes `https://host/••••••` (ntfy topics, Slack/Discord/Teams webhook
@@ -646,7 +648,9 @@ def _match_list(new: list, old: Any, kind: Optional[str]) -> List[Any]:
         masked = [(p, k, v) for p, k, v in _receiver_values(n, kind) if RECEIVER_SECRET_MASK[0] in v]
         same = [] if _typed_misread(n, kind) else [j for j, s in enumerate(shown) if s == dump(look(n))]
         # The different real values that n's masked ones are shown for.
-        sources = {dump([_at(o, p) for p, _, _ in masked]) for o in old
+        # (numbers as written: the secrets 007 and 7 are two)
+        written = lambda x: getattr(x, "written", x)    # noqa: E731
+        sources = {dump([written(_at(o, p)) for p, _, _ in masked]) for o in old
                    if all(_mask_value(k, _at(o, p)) == _mask_value(k, v) for p, k, v in masked)}
         match = None
         if len(sources) <= 1:
@@ -671,7 +675,8 @@ def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problem
                 return new
         if kind is None or RECEIVER_SECRET_MASK[0] not in new:
             return new
-        if isinstance(old, str) and old and (_is_mask(new) or _mask_url(old) == new):
+        stored = old not in (None, "") and not isinstance(old, (bool, dict, list))  # or a number
+        if stored and (_is_mask(new) or _mask_value(kind, old) == new):
             return old
         problems.append(f"{path} is masked but cannot be matched to a stored value: its entry was "
                         "edited, or nothing is stored there, or several entries have URLs or "
@@ -681,7 +686,7 @@ def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problem
         return new
     if isinstance(new, dict):
         return {k: _restore_secrets(v, old.get(k) if isinstance(old, dict) else None,
-                                    _secret_kind(k), f"{path}.{k}", problems)
+                                    _child_kind(kind, k), f"{path}.{k}", problems)
                 for k, v in new.items()}
     if isinstance(new, list):
         return [_restore_secrets(v, o, kind, f"{path}[{i}]", problems)
@@ -694,12 +699,15 @@ def _restore_receivers(new: Any, stored: Any) -> Tuple[Any, List[str]]:
     the same name."""
     if not isinstance(new, list):
         return new, []
-    by_name = {r.get("name"): r for r in (stored or []) if isinstance(r, dict)}
+    # a stored file may be broken: what cannot be matched by name matches nothing
+    by_name = {r["name"]: r for r in (stored if isinstance(stored, list) else [])
+               if isinstance(r, dict) and isinstance(r.get("name"), str)}
     problems: List[str] = []
     out = []
     for i, r in enumerate(new):
         name = r.get("name") if isinstance(r, dict) else None
-        out.append(_restore_secrets(r, by_name.get(name), None, f"receivers[{i}]", problems))
+        old = by_name.get(name) if isinstance(name, str) else None
+        out.append(_restore_secrets(r, old, None, f"receivers[{i}]", problems))
     return out, problems
 
 
@@ -727,7 +735,7 @@ async def get_alert_routing():
         raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
         with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = yaml.safe_load(f) or {}
+            config = receiver_mask.load_config(f) or {}
         return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
     except Exception as e:
         logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
@@ -849,9 +857,9 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         try:
             with open(ALERTMANAGER_CONFIG, "r") as f:
                 original = f.read()
-            config = yaml.safe_load(original) or {}
-            stored = yaml.safe_load(original) or {}     # as it was, for the scrub
-        except (OSError, yaml.YAMLError) as e:
+            config = receiver_mask.load_config(original) or {}
+            stored = receiver_mask.load_config(original) or {}      # as it was, for the scrub
+        except Exception as e:      # any: a ValueError's traceback would quote the value
             logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
             raise HTTPException(status_code=500, detail="Failed to read the current Alertmanager config; see the loadout-manager log")
         if not isinstance(config, dict):
@@ -873,7 +881,7 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
             raise HTTPException(status_code=422, detail={"message": "Invalid Alertmanager config; nothing was written",
                                                          "errors": problems})
         try:
-            new_text = yaml.safe_dump(config, default_flow_style=False, allow_unicode=True, sort_keys=False)
+            new_text = receiver_mask.dump_config(config)
         except yaml.YAMLError as e:
             raise HTTPException(status_code=422, detail=f"Config cannot be serialized as YAML: {e}")
 

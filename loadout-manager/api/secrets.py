@@ -312,6 +312,11 @@ def _blank_url_credentials(m: re.Match) -> str:
     return "://".join(parts)
 
 
+def _sub(pattern: "re.Pattern", repl, text):
+    """pattern.sub(repl, text), for a str or a traced.Traced."""
+    return pattern.sub(repl, text) if isinstance(text, str) else text.sub(pattern, repl)
+
+
 def redactor() -> Callable[[str], str]:
     """redact() with the secret values read once, for many lines in a row."""
     forms, fragments = set(), set()
@@ -328,13 +333,15 @@ def redactor() -> Callable[[str], str]:
         unset = re.compile(rf'(The \\?")(?:{names})(\\?" variable)')
 
     def apply(text: str) -> str:
+        # also given a traced.Traced (receiver_mask): change ``text`` only
+        # with replace() and _sub()
         for form in ordered:
             text = text.replace(form, "***")
         if unset:
-            text = unset.sub(r"\1***\2", text)
-        text = _URL.sub(_blank_url_credentials, text)
-        text = _SIGNATURE_PARAM.sub(r"\1***", text)
-        return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
+            text = _sub(unset, r"\1***\2", text)
+        text = _sub(_URL, _blank_url_credentials, text)
+        text = _sub(_SIGNATURE_PARAM, r"\1***", text)
+        return _sub(_YAML_VALUE, _blank_value, _sub(_NAMED_VALUE, _blank_value, text))
 
     return apply
 
@@ -354,9 +361,14 @@ _redactor_cache = FileCache()       # a log stream asks once per line
 LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d) ")
 
 
+def cached_redactor() -> Callable[[str], str]:
+    """redactor(), kept while docker/.env is unchanged."""
+    return _redactor_cache.get([ENV_FILE], redactor)
+
+
 def redact_log(text: str) -> str:
     """redact() line by line, keeping line endings and docker timestamps."""
-    apply = _redactor_cache.get([ENV_FILE], redactor)
+    apply = cached_redactor()
     lines = []
     for line in text.splitlines(keepends=True):
         stamp = LOG_STAMP.match(line)
