@@ -3,12 +3,14 @@
 Which lines are assignments follows scripts/lib/env-file.sh, the reader of the
 host scripts: a UTF-8 BOM at the start of the file is not part of the first
 name, and a line inside a quoted value over several lines is not an assignment.
+The values are compose's (read_env), except where the API has to agree with the
+host scripts rather than compose (shell_value).
 """
 
 import os
 import re
 from pathlib import Path
-from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
@@ -47,6 +49,13 @@ _CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}") for q in "\"'"}
 _AFTER_QUOTE = re.compile(
     rf"{_WS}*(?:#.*|(?:export{_WS}+)?[\w.\[\]-]+{_WS}*(?:[=:].*)?)?")
 _EXPORT = re.compile(rf"^export{_WS}+")
+_SPACE = " \t\n\r\f\v"    # [[:space:]] in the C locale, as env-file.sh has it
+
+
+def _key_pattern(key: str) -> "re.Pattern[str]":
+    """env_file_key_pattern in env-file.sh: the start of a line that assigns
+    ``key``, up to and including the ``=``; group 1 is what precedes the key."""
+    return re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
 
 
 class _Entry(NamedTuple):
@@ -98,10 +107,17 @@ def _entries(lines: List[str]) -> _Parsed:
     return _Parsed(entries, unterminated, junk)
 
 
-def read_text(path: Path) -> str:
+def read_text(path: Path, errors: str = "strict") -> str:
     """The file as it is on disk, line endings and BOM included."""
-    with open(path, encoding="utf-8", newline="") as f:
+    with open(path, encoding="utf-8", errors=errors, newline="") as f:
         return f.read()
+
+
+def _assignment_lines(content: str) -> Iterator[str]:
+    """The lines of ``content`` that can assign something: without the BOM, and
+    without the later lines of a quoted value over several lines."""
+    lines = content.removeprefix(_BOM).split("\n")
+    return (lines[entry.first] for entry in _entries(lines).entries)
 
 
 def read_env(path: Path) -> Dict[str, str]:
@@ -114,12 +130,32 @@ def read_env(path: Path) -> Dict[str, str]:
     if not path.exists():
         return {}
     env = {}
-    lines = read_text(path).removeprefix(_BOM).split("\n")
-    for entry in _entries(lines).entries:
-        pair = _pair(lines[entry.first])
+    for line in _assignment_lines(read_text(path)):
+        pair = _pair(line)
         if pair:
             env[pair[0]] = pair[1]
     return env
+
+
+def shell_value(path: Path, key: str) -> str:
+    """The value of ``key`` as the host scripts read it: what env_file_value in
+    env-file.sh prints. Not compose's (read_env): a quoted value ends at the
+    first quote of its kind, and no escape or ``$$`` is resolved. "" for a
+    missing key or a path that is not a file; raises OSError for a file that
+    cannot be read. Bytes that are not UTF-8 do not stop the read."""
+    if not path.is_file():
+        return ""
+    assigns = _key_pattern(key)
+    value = ""
+    for line in _assignment_lines(read_text(path, errors="replace")):
+        m = assigns.match(line)
+        if m:
+            value = line[m.end():]
+    value = value.removesuffix("\r").lstrip(_SPACE)
+    quote = value[:1]
+    if quote in _QUOTED and quote in value[1:]:
+        return value[1:value.index(quote, 1)]
+    return value.split(" #", 1)[0].rstrip(_SPACE)
 
 
 def _pair(line: str) -> Optional[Tuple[str, str]]:
@@ -237,7 +273,7 @@ def _updated(content: str, values: Dict[str, str]) -> str:
                 f"break, an unclosed quote, text after a closing quote or a second assignment). Nothing "
                 f"was written.")
         # indentation and `export ` are kept: compose reads those lines too
-        assigns = re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
+        assigns = _key_pattern(key)
         entries = _entries(lines).entries
         targets = [(entry, m) for entry in entries
                    if entry.names[:1] == (key,) and (m := assigns.match(lines[entry.first]))]

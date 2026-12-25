@@ -9,73 +9,22 @@ exported in a host shell is not visible here. Stopping is always allowed.
 import logging
 import re
 from pathlib import Path
-from typing import FrozenSet, List, Optional, Set
+from typing import FrozenSet, Optional
 
 from fastapi import HTTPException
 
+from .envfile import shell_value
+
 logger = logging.getLogger(__name__)
-
-# Both as in scripts/lib/env-file.sh, whose reader this follows. Not
-# envfile.read_env: it misses `export<TAB>KEY`, and it reads an assignment inside
-# another key's quoted value over several lines; a miss here starts the service.
-_ASSIGNMENT = re.compile(r"\s*(?:export\s+)?DISABLED_SERVICES\s*=(.*)", re.ASCII)
-_ANY_ASSIGNMENT = re.compile(r"\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*[=:]\s*", re.ASCII)
-_CLOSING = {q: re.compile(rf"[^{q}\\]*(?:\\.[^{q}\\]*)*{q}") for q in "\"'"}
-
-
-def _inside_quoted_values(lines: List[str]) -> Set[int]:
-    """The indexes of the lines inside a quoted value over several lines, which are
-    no assignments (env_file_sed_skip). A quote that is never closed hides
-    nothing. After a closing quote compose reads on, so another may open there."""
-    hidden: Set[int] = set()
-    quote, first = "", None
-    for index, line in enumerate(lines):
-        while True:
-            if not quote:
-                assigned = _ANY_ASSIGNMENT.match(line)
-                if not assigned:
-                    break
-                line = line[assigned.end():]
-                if line[:1] not in _CLOSING:
-                    break
-                quote, line = line[0], line[1:]
-            closing = _CLOSING[quote].match(line)
-            if not closing:
-                break
-            line, quote = line[closing.end():], ""
-        if quote:
-            first = index + 1 if first is None else first
-        elif first is not None:
-            hidden.update(range(first, index + 1))
-            first = None
-    return hidden
 
 
 def disabled_services(env_file: Path) -> FrozenSet[str]:
     """The compose service names listed in DISABLED_SERVICES, parsed as
-    env_file_value and _read_disabled_services do: a BOM is dropped and lines
-    inside another value over several lines are passed over; the last assignment
-    wins; a quoted value is what is between the quotes, an unquoted one ends at
-    " #"; then anything from a "#" on is dropped, as are quotes and CRs; commas
-    count as spaces. Empty without a file. Raises OSError for one that cannot be
-    read."""
-    env_file = Path(env_file)
-    if not env_file.is_file():
-        return frozenset()
-    text = env_file.read_bytes().removeprefix(b"\xef\xbb\xbf").decode("utf-8", errors="replace")
-    lines = text.split("\n")
-    hidden = _inside_quoted_values(lines)
-    value = ""
-    for index, line in enumerate(lines):
-        assigned = _ASSIGNMENT.match(line)
-        if assigned and index not in hidden:
-            value = assigned[1]
-    value = value.removesuffix("\r").lstrip(" \t\n\r\f\v")
-    quote = value[:1]
-    if quote in ('"', "'") and quote in value[1:]:
-        value = value[1:value.index(quote, 1)]
-    else:
-        value = value.split(" #", 1)[0].rstrip()
+    _read_disabled_services does (not envfile.read_env, whose value is
+    compose's): from env_file_value's value anything from a "#" on is dropped, as
+    are quotes and CRs; commas count as spaces. Empty without a file. Raises
+    OSError for one that cannot be read."""
+    value = shell_value(Path(env_file), "DISABLED_SERVICES")
     value = re.sub("[\r\"']", "", value.split("#", 1)[0])
     return frozenset(value.replace(",", " ").split())
 
