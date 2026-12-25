@@ -365,10 +365,11 @@ def left_out_now(services: List[str]) -> set:
     return set(disabled) & set(services)
 
 
-def _running_containers(timeout: int = 15) -> Optional[set]:
-    """Names of the running containers, or None when docker cannot say. Blocking."""
+def _running_containers(timeout: int = 15, *filters: str) -> Optional[set]:
+    """Names of the containers `docker ps` lists (restarting ones included, unless
+    `filters` says otherwise), or None when docker cannot say. Blocking."""
     try:
-        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
+        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}", *filters],
                              capture_output=True, text=True, timeout=timeout)
     except Exception as e:
         logger.warning(f"docker ps failed: {e}")
@@ -376,19 +377,37 @@ def _running_containers(timeout: int = 15) -> Optional[set]:
     return set(out.stdout.split()) if out.returncode == 0 else None
 
 
+# After docker failed to answer for skipped_now(), it is not asked again for this
+# long: each try can take the whole timeout, on every /status and broadcast.
+SKIPPED_PS_RETRY_S = 30
+_skipped_ps_failed_at: Optional[float] = None
+
+
 def _running_for_skipped() -> Optional[set]:
     """What skipped_now() needs: docker is asked only if something was left out,
-    as this is on the path of every /status. Blocking."""
-    return _running_containers(timeout=5) if state["skipped_services"] else None
+    as this is on the path of every /status. A crash-looping (restarting)
+    service is not running here: it has not been started. Blocking."""
+    global _skipped_ps_failed_at
+    if not state["skipped_services"]:
+        return None
+    if (_skipped_ps_failed_at is not None
+            and time.monotonic() - _skipped_ps_failed_at < SKIPPED_PS_RETRY_S):
+        return None
+    running = _running_containers(5, "--filter", "status=running")
+    _skipped_ps_failed_at = time.monotonic() if running is None else None
+    return running
 
 
-def skipped_now(running: Optional[set]) -> List[Dict]:
+def skipped_now(running: Optional[set], record: Optional[List[Dict]] = None) -> List[Dict]:
     """What to report as left out of the active loadout. The record is from when
     it was started; since then the service may have been started (dropped here;
     back if it stops) or DISABLED_SERVICES changed (the reason follows the list
     as it is now; kept as recorded while docker/.env cannot be read). `running`:
-    the running containers, None when unknown."""
-    skipped = [e for e in state["skipped_services"] if e["service"] not in (running or ())]
+    the running containers, None when unknown. `record`: the caller's copy of
+    state["skipped_services"]."""
+    if record is None:
+        record = state["skipped_services"]
+    skipped = [e for e in record if e["service"] not in (running or ())]
     if not skipped:
         return []
     disabled = _disabled_services()
@@ -1451,19 +1470,23 @@ def get_status():
     when NVML could not be read; `gpus` is then [] because there is no data,
     not because the hardware is idle.
     """
+    # docker and NVML first, then one copy of the state: a switch that ends
+    # while they answer must not leave the reply half before and half after it.
+    running = _running_for_skipped()
     telemetry = get_gpu_telemetry(cached=True)
+    now = dict(state)
     return {
-        "active_profile": state["active_profile"],
-        "switching": state["switching"],
+        "active_profile": now["active_profile"],
+        "switching": now["switching"],
         # Step of the switch or stop in progress (SWITCH_PHASES), or null.
-        "phase": state["phase"],
-        "last_switched": state["last_switched"],
-        "last_stopped": state["last_stopped"],
-        "running_services": state["running_services"],
+        "phase": now["phase"],
+        "last_switched": now["last_switched"],
+        "last_stopped": now["last_stopped"],
+        "running_services": now["running_services"],
         # [{service, reason}] the active loadout was started without and that
         # are still not running.
-        "skipped_services": skipped_now(_running_for_skipped()),
-        "last_error": state["last_error"],
+        "skipped_services": skipped_now(running, now["skipped_services"]),
+        "last_error": now["last_error"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
@@ -1683,13 +1706,15 @@ class _AssistantOps:
                 for n, p in list_loadouts().items()]
 
     def status(self) -> Dict:
+        running = _running_for_skipped()
         telemetry = get_gpu_telemetry(cached=True)
+        now = dict(state)                              # as in get_status()
         return {
-            "active_loadout": state["active_profile"],
-            "switching": state["switching"],
-            "skipped_services": [e["service"]
-                                 for e in skipped_now(_running_for_skipped())],
-            "last_error": self._outbound(state["last_error"]),
+            "active_loadout": now["active_profile"],
+            "switching": now["switching"],
+            "skipped_services": [e["service"] for e in
+                                 skipped_now(running, now["skipped_services"])],
+            "last_error": self._outbound(now["last_error"]),
             "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
                       "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
             "gpu_telemetry_available": telemetry["available"],

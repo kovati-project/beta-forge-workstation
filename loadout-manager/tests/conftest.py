@@ -513,6 +513,7 @@ def lm(main_module, monkeypatch, tmp_path):
                       skipped_services=[])
     main._maintenance.clear()
     main._ws_clients.clear()
+    monkeypatch.setattr(main, "_skipped_ps_failed_at", None)
 
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
