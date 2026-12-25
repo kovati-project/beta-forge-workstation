@@ -35,9 +35,10 @@ fsdp_config:
   fsdp_state_dict_type: FULL_STATE_DICT
   fsdp_sharding_strategy: FULL_SHARD
 
-activation_checkpointing:
-  enabled: true
-  reentrant: false
+# The pinned image (axolotl 0.5) ignores the newer `activation_checkpointing`.
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
 
 datasets:
   # /data/datasets/text is mounted at /workspace/datasets, so the host path
@@ -54,6 +55,9 @@ val_set_size: 0.02
 output_dir: /workspace/outputs/smoke-test-001
 sequence_len: 2048   # Short for fast smoke test
 sample_packing: true
+# Needed with sample_packing: without it, samples packed into one sequence also attend
+# to each other. The pinned image includes flash-attn.
+flash_attention: true
 
 micro_batch_size: 1
 gradient_accumulation_steps: 2

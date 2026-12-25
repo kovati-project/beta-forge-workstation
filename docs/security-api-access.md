@@ -94,7 +94,11 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * user management is all under `/api/admin/users` (list, create, edit, delete,
   and `POST /api/admin/users/{id}/promote|demote`), so the `/api/admin` prefix
   above covers it. The `/api/auth/users` routes Settings > Auth used were removed
-  in #288 and answer 404; `GET /api/auth/status` stays open (see above),
+  in #288 and answer 404; `GET /api/auth/status` stays open (see above).
+  `DELETE /api/admin/users/{id}` also refuses (409), even for an admin, the only
+  active admin and (#607) any account whose Authentik `type` is not `internal` or
+  `external`: service accounts, or a type that is missing or unknown. Delete
+  those in Authentik,
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
   configs and their keys, activating a config, probing URLs, and chat, whose
   tools edit loadouts without a confirmation step),

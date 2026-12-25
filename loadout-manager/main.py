@@ -8,7 +8,7 @@ Extends with Kovati OS backend API for all frontend operations.
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+import signal
 import subprocess
 import yaml
 import asyncio
@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api.ui_files import UIFiles
 from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
@@ -1039,14 +1040,58 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
     return await asyncio.to_thread(_gate_telemetry, profile)
 
 
+def _run_in_group(cmd: List[str], *, timeout: Optional[float] = None,
+                  capture_output: bool = False, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run for `docker compose`, in a session of its own. On timeout
+    subprocess.run kills the `docker` CLI alone and leaves the compose plugin
+    under it running: an `up` given up on could go on starting containers, also
+    after the cleanup's `down`. Here the whole group is stopped before
+    TimeoutExpired is raised.
+
+    Only _run_blocking calls this; it asks the docker/.env gate first."""
+    if capture_output:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    with subprocess.Popen(cmd, start_new_session=True, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            # Unset returncode: not reaped, so the group id is still this
+            # command's, also when the CLI exited and only the plugin is left.
+            if proc.returncode is None:
+                _stop_group(proc)
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def _stop_group(proc) -> None:
+    """secrets_api.stop_process for the Popen of _run_in_group: SIGTERM to the
+    group, then SIGKILL."""
+    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+        secrets_api._signal_group(proc, sig)
+        try:
+            # reads both pipes to their end: whoever held one is gone then
+            proc.communicate(timeout=secrets_api.STOP_GRACE)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        except UnicodeDecodeError:  # cut inside a character; all of it was read
+            return
+    logger.warning("A command did not exit after SIGKILL")
+
+
 async def _run_blocking(*args, **kwargs):
-    """subprocess.run in a worker thread. docker compose calls take up to
+    """_run_in_group in a worker thread. docker compose calls take up to
     minutes; on the event loop they would stall /status, /health and /ws.
     Only for `docker compose`: its env= is filled in by secrets_api.compose_env.
-    Raises EnvPendingError for a command start_process would refuse too."""
+    Raises EnvPendingError for a command start_process would refuse too.
+
+    Cancelling the caller does not stop the command, on purpose: a switch gives
+    up its slot as the cancellation goes up, and an `up` or `down` cut off half
+    way would leave containers the recorded state says nothing about. Only the
+    command's own timeout stops it."""
     secrets_api.refuse_if_env_pending(args[0])
     kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
-    return await asyncio.to_thread(subprocess.run, *args, **kwargs)
+    return await asyncio.to_thread(_run_in_group, *args, **kwargs)
 
 
 LEGACY_WHISPER_PROJECT = "ai-voice"
@@ -1744,6 +1789,8 @@ def loadout_catalog():
 @app.post("/loadouts", status_code=201)
 def create_loadout(body: Dict):
     name = body.get("name")
+    if not isinstance(name, str):
+        name = None     # a list or object is unhashable; refuse it as a bad name (422)
     spec = {k: v for k, v in body.items() if k != "name"}
     return _write_loadout("create", name, spec, actor="user")
 
@@ -2466,7 +2513,7 @@ async def _stop_llm_proxy():
 STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
 if (STATIC_DIR / "index.html").exists():
     api_access.STATIC_DIR = STATIC_DIR   # these files stay readable without credentials
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    app.mount("/", UIFiles(directory=str(STATIC_DIR), html=True), name="static")
     logger.info(f"Serving React UI from {STATIC_DIR}")
 else:
     # React build not present — serve a minimal redirect page

@@ -6,6 +6,7 @@ import { apiError, busyText } from '../utils/apiErrors';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { Tag } from './Tag';
+import { switchPhaseText } from '../utils/switchPhase';
 import './ActiveLoadoutBanner.css';
 
 function formatTimeSince(timestamp) {
@@ -25,16 +26,6 @@ function formatTimeSince(timestamp) {
   }
   return `${days}d ago`;
 }
-
-// /status `phase` (loadout-manager SWITCH_PHASES): the step a switch or stop is on.
-const PHASE_TEXT = {
-  pulling: 'downloading images (the running loadout keeps serving)',
-  stopping: 'stopping services',
-  checking_vram: 'checking free VRAM',
-  starting: 'starting services',
-  cleaning_up: 'start failed: stopping what was started',
-  rolling_back: 'start failed: restarting the previous loadout',
-};
 
 export function ActiveLoadoutBanner() {
   const navigate = useNavigate();
@@ -84,7 +75,7 @@ export function ActiveLoadoutBanner() {
             </span>
           </div>
           <div className="loadout-switching-desc">
-            {PHASE_TEXT[state.phase] || 'stopping services → draining VRAM → starting services'}
+            {switchPhaseText(state.phase, { loadoutRunning: Boolean(state.activeProfile) })}
           </div>
           <div className="loadout-progress-bar">
             <div className="loadout-progress-fill"></div>

@@ -155,7 +155,8 @@ export function LoadoutAssistant({ onChanged }) {
               {config.configs.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
             </select>
           )}
-          <Btn variant="gray" size="sm" onClick={() => setShowSettings((s) => !s)}>
+          {/* The settings are built from the config: without it there is nothing to open. */}
+          <Btn variant="gray" size="sm" disabled={!config} onClick={() => setShowSettings((s) => !s)}>
             {showSettings ? 'Close' : 'Configs'}
           </Btn>
         </div>
