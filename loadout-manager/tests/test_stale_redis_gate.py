@@ -188,6 +188,21 @@ def test_the_hint_keeps_a_service_that_could_not_be_checked(restarting, failure)
     message = _refused(_restart(restarting, "dify-api"))
     assert "dify-api, dify-worker, dify-beat and dify-plugin-daemon on the host" in message
     assert "(dify-beat could not be checked: run `" in message
+    assert message.count("could not be checked") == 1
+
+
+def test_the_hint_has_no_note_when_every_service_was_checked(restarting):
+    _redis_has(restarting, OLD_PASSWORD, "dify-redis")
+    assert "could not be checked" not in _refused(_restart(restarting, "dify-api"))
+
+
+def test_the_service_asked_for_gets_both_commands_when_it_cannot_be_checked(restarting):
+    """As any other: its `up -d` alone would start it if it had been stopped."""
+    _status(restarting, "dify-api", (1, "timed out"))
+    _redis_has(restarting, OLD_PASSWORD, "dify-redis")
+    message = _refused(_restart(restarting, "dify-api"))
+    assert "(dify-api could not be checked: run `" in message
+    assert message.count("could not be checked") == 1
 
 
 def test_following_the_hint_works(restarting):

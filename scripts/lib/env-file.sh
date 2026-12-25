@@ -7,6 +7,7 @@
 #   - the last assignment of KEY wins, as in compose
 #   - `export KEY=`, indentation and spaces around `=` are accepted
 #   - a quoted value is what is between the quotes; anything after them is dropped
+#   - whitespace is what compose skips, NEL, NBSP and other Unicode spaces too (_ENV_SPACE)
 #   - an unquoted value ends before a ` # comment` and has no surrounding space. Only a
 #     space starts one: `a#b` and `a<TAB>#b` keep their `#`, and so does `KEY= # text`,
 #     which has no value before the ` #`
@@ -19,7 +20,8 @@
 #   - `$` expansion and backslash escapes (a value on one line ends at the first quote of
 #     its kind)
 #   - a value over several lines: only its first line is returned, opening quote included
-#   - `KEY: value`, and a name with a dot or dash (KEY is a plain variable name)
+#   - `KEY: value`, and a name with a dot, a dash, whitespace or a letter outside ASCII (KEY
+#     is a plain variable name); their quoted values are followed all the same
 #   - a second assignment on a line (`A="x" B=y`, which compose accepts): B is not read.
 #     env_file_value warns on stderr, naming only the key, when compose would take that
 #     one for the key asked for
@@ -44,12 +46,21 @@ if [[ -z "${_ENV_CALLER_HAS+x}" ]]; then
     [[ $- == *i* ]] || export _ENV_CALLER_HAS
 fi
 
+# The whitespace compose skips, as alternatives of an extended regex, in whole UTF-8
+# characters (for sed and bash under LC_ALL=C). _ENV_GAP: before and after a separator
+# and at the end of a name (ASCII, NEL, NBSP). _ENV_SPACE: before a statement and at the
+# end of an unquoted value, where the other Unicode spaces count too.
+_ENV_GAP=$'[[:space:]]|\xc2\x85|\xc2\xa0'
+_ENV_SPACE=$_ENV_GAP$'|\xe1\x9a\x80|\xe2\x80[\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80'
+
 # env_file_key_pattern KEY: extended regex for the start of a line that assigns KEY,
 # up to and including the `=`. For the code that rewrites or removes such lines; with
 # env_file_sed_skip in front, sed finds the same ones the reader does. KEY is a plain
 # variable name, or, to list every assignment, a parenthesised regex for one: it is then
-# the second group.
-env_file_key_pattern() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]*=' "$1"; }
+# the fourth group. It holds `|`, so it cannot go inside a `s|...|`.
+env_file_key_pattern() {
+    printf '^(%s)*(export[[:space:]]+(%s)*)?%s(%s)*=' "$_ENV_SPACE" "$_ENV_GAP" "$1" "$_ENV_GAP"
+}
 
 # _env_file_line LINE: follows the assignments of an env file over one line. Call it for
 # every line in order, under LC_ALL=C and with any BOM removed from the first. The caller
@@ -62,14 +73,23 @@ env_file_key_pattern() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]
 # A caller that also declares _env_collect=1 and the array _env_pairs gets appended to it,
 # for each assignment LINE makes, the name and what follows its separator.
 _env_file_line() {
-    local line=$1 assign closes name
+    local line=$1 assign exported closes name c inner sep rest
     # `KEY: value` and dotted, dashed or bracketed names (`a.b`, `A[0]`, `1A`) are not
-    # read, but compose takes them: their quoted values must be followed too.
-    assign='^[[:space:]]*(export[[:space:]]+)?([][A-Za-z0-9_.-]+)[[:space:]]*[=:][[:space:]]*'
+    # read, but compose takes them: their quoted values must be followed too. So must
+    # those of a name with a letter outside ASCII (here: any character above it but NEL
+    # and NBSP) or a tab or other whitespace but a space inside. `export` is tried first,
+    # as a part of its own.
+    c=$'([][A-Za-z0-9_.-]|[\x80-\xc1\xc3-\xff]|\xc2[\x80-\x84\x86-\x9f\xa1-\xff])'
+    inner=$'([\t\v\f\r]|\xc2\x85|\xc2\xa0)'
+    sep=$'[ \t\f\r]'       # after `export`
+    rest="($c+($inner+$c+)*)($_ENV_GAP)*[=:]($_ENV_GAP)*"
+    exported="^export$sep+($_ENV_GAP)*$rest"
+    assign="^($_ENV_GAP)*$rest"      # a first group too: the name is the second in both
     _env_names=${_env_quote:+$_env_key}
     while true; do
         if [[ -z "$_env_quote" ]]; then
-            [[ "$line" =~ $assign ]] || return 0
+            [[ ! "$line" =~ ^($_ENV_SPACE)+ ]] || line=${line:${#BASH_REMATCH[0]}}
+            [[ "$line" =~ $exported || "$line" =~ $assign ]] || return 0
             name=${BASH_REMATCH[2]}
             line=${line:${#BASH_REMATCH[0]}}
             _env_names+=${_env_names:+ }$name
@@ -507,9 +527,9 @@ env_file_value() {
 # _env_file_parse TEXT: prints the value of an assignment from what follows its `=`. The
 # caller sets LC_ALL=C.
 _env_file_parse() {
-    local value=$1 quote
+    local value=$1 quote tail
     value=${value%$'\r'}
-    value=${value#"${value%%[![:space:]]*}"}
+    [[ ! "$value" =~ ^($_ENV_GAP)+ ]] || value=${value:${#BASH_REMATCH[0]}}
     case "$value" in
         \"*\"*|\'*\'*)
             quote=${value:0:1}
@@ -517,7 +537,11 @@ _env_file_parse() {
             value=${value%%"$quote"*} ;;
         *)
             value=${value%% #*}
-            value=${value%"${value##*[![:space:]]}"} ;;
+            # on the last bytes only: over a whole value the regex is tried from every
+            # position, which takes quadratic time on a long run of spaces
+            while tail=${value:${#value}>64?${#value}-64:0}; [[ "$tail" =~ ($_ENV_SPACE)+$ ]]; do
+                value=${value:0:${#value}-${#BASH_REMATCH[0]}}
+            done ;;
     esac
     printf '%s' "$value"
 }
