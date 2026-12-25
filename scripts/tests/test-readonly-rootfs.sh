@@ -137,6 +137,11 @@ read_only_root() {   # <container>
     [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$1")" = true ]
 }
 
+# everything the container can write to, for the CI log
+writable() {   # <container>
+    docker inspect -f '{{range .Mounts}}{{if .RW}}{{.Type}}:{{.Destination}} {{end}}{{end}}{{range $path, $opts := .HostConfig.Tmpfs}}tmpfs:{{$path}} {{end}}' "$1"
+}
+
 # as root, so that only the mount can refuse the write
 root_write_fails() {   # <container>
     local out
@@ -155,7 +160,9 @@ no_read_only_errors() {   # <container>
 
 docker network create ai-workstation > /dev/null || exit 1
 docker network create --subnet 172.29.250.0/24 ai-loadout > /dev/null || exit 1
-# ai-auth is created by compose.auth.yml
+# compose.auth.yml creates ai-auth only for the Authentik server and worker, which
+# are not started here; compose.caddy.yml needs it.
+docker network create ai-auth > /dev/null || exit 1
 sudo mkdir -p /data/authentik/postgres /data/authentik/redis /data/minio \
     /data/loadout-manager/alertmanager /data/caddy/certs /var/log/caddy || exit 1
 sudo install -m 0644 "$REPO_ROOT/configs/caddy/Caddyfile.security" /data/caddy/Caddyfile || exit 1
@@ -191,6 +198,7 @@ start caddy up -d caddy
 for entry in "${LONG_RUNNING[@]}"; do
     read -r file service container <<< "$entry"
     echo "--- $container"
+    echo "      writable: $(writable "$container")"
     check "$container: up" wait_up "$container"
     check "$container: root filesystem is read-only" read_only_root "$container"
     check "$container: a write to / fails" root_write_fails "$container"
@@ -370,6 +378,12 @@ searxng_search() {
     curl -sf --max-time 60 'http://127.0.0.1:8080/search?q=kovati&format=json' | jq -e '.query == "kovati"'
 }
 check "searxng: answers a JSON search" searxng_search
+# declared by the image, so writable without a line in the compose file
+searxng_cache_is_volume() {
+    docker inspect -f '{{range .Mounts}}{{println .Type .Destination}}{{end}}' searxng \
+        | grep -x 'volume /var/cache/searxng'
+}
+check "searxng: /var/cache/searxng is a volume" searxng_cache_is_volume
 
 check "piper-openai: /health reaches the Wyoming port" wait_http http://127.0.0.1:5000/health
 
