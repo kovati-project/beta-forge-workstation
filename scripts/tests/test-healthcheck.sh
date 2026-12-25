@@ -30,15 +30,18 @@ mkdir -p "$STUB"
 #   STUB_STATUS_JSON=...      body of GET :8800/status
 #   STUB_STATUS_DOWN=1        :8800/status fails (connection refused)
 #   STUB_DOWN_PORTS="a b"     every request to these localhost ports fails (000)
+#   STUB_N8N, STUB_WEBUI, STUB_DIFY   body of the app's setup status (default: claimed)
+#   STUB_SCHEDULE_CODE=200    status of GET :8800/schedule without a key (default 401)
 #   STUB_CURL_LOG=file        every requested URL is appended here
 # Everything else answers 200.
 cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
-url="" want_code=0
+url="" want_code=0 to_file=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -w) want_code=1; shift 2 ;;
-    -o|-X|-H|--max-time) shift 2 ;;
+    -o) to_file=1; shift 2 ;;
+    -X|-H|--max-time) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -53,6 +56,14 @@ case "$url" in
     if [ -n "${STUB_STATUS_DOWN:-}" ]; then exit 7; fi
     printf '%s' "${STUB_STATUS_JSON:-}"; exit 0 ;;
 esac
+case "$url" in
+  *:5678/rest/settings)     body=${STUB_N8N-'{"data":{"userManagement":{"showSetupOnFirstLoad":false}}}'} ;;
+  *:3000/api/config)        body=${STUB_WEBUI-'{"status":true,"name":"Open WebUI"}'} ;;
+  *:5001/console/api/setup) body=${STUB_DIFY-'{"step":"finished","setup_at":"2026-12-25T00:00:00"}'} ;;
+  *:8800/schedule)          printf '%s' "${STUB_SCHEDULE_CODE:-401}"; exit 0 ;;
+  *) body="" ;;
+esac
+[ "$to_file" = 1 ] || [ -z "$body" ] || printf '%s\n' "$body"
 [ "$want_code" = 1 ] && printf 200
 exit 0
 STUBEOF
@@ -271,6 +282,48 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
     STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
 rc=$?
 check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
+
+# 14. Apps without an owner, and a Loadout API without a key (#579): warnings
+echo "owner accounts and API access"
+APPS="$HUIHUI_RUN n8n open-webui dify-api dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy loadout-manager"
+hc_apps() { run_hc STUB_RUNNING="$APPS" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; }
+hc_apps
+rc=$?
+check "all claimed: exit 0" test "$rc" -eq 0
+for a in "n8n has an owner" "Open WebUI has an owner" "Dify has an owner" "API needs a key"; do
+    check "all claimed: $a" said "$a"
+done
+check "all claimed: only the deploy-stamp warning at most" bash -c '! grep -qE "([2-9]|[0-9]{2,}) warning" "$0"' "$WORK/out"
+check "all claimed: no fix line" bash -c '! grep -q "fix: docs/troubleshooting" "$0"' "$WORK/out"
+
+hc_apps STUB_N8N='{"data": {"userManagement": {"showSetupOnFirstLoad": true}}}' \
+    STUB_WEBUI='{"onboarding":true,"status":true}' STUB_DIFY='{"step":"not_started","setup_at":null}' STUB_SCHEDULE_CODE=200
+rc=$?
+check "unclaimed: a warning, still exit 0" test "$rc" -eq 0
+for a in n8n "Open WebUI" Dify; do check "unclaimed: $a named" said "$a: has no owner account yet"; done
+check "open API: named" said "API: answers without a key"
+check "unclaimed: points to the fix" said "fix: docs/troubleshooting-runbook.md"
+check "unclaimed: repeated at the end" \
+    bash -c 'tail -n 6 "$0" | grep -q "anyone who reaches it: n8n, Open WebUI, Dify, Loadout Manager API"' "$WORK/out"
+section=$(sed -n 's/^FIRST_OWNER_DOC=.*, \\"\(.*\)\\""$/\1/p' "$HERE/../lib/first-owner.sh")
+check "the section it points to exists" grep -qix "### $section" "$HERE/../../docs/troubleshooting-runbook.md"
+
+hc_apps STUB_N8N='<html>starting</html>' STUB_WEBUI='{}' STUB_DIFY='' STUB_SCHEDULE_CODE=500
+for a in n8n "Open WebUI" Dify; do check "unexpected answer: $a is unknown, not fine" said "$a: cannot tell"; done
+check "unexpected answer: the API is unknown, not fine" said "API: cannot tell whether it needs a key (HTTP 500"
+check "unexpected answer: not reported as open" bash -c '! grep -q "Open to anyone" "$0"' "$WORK/out"
+
+hc_apps STUB_DOWN_PORTS="5678 3000 5001 8800"
+for a in n8n "Open WebUI" Dify "Loadout Manager API"; do
+    check "unreachable: $a is unknown, not fine" said "$a: cannot tell .*HTTP 000"
+done
+
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+check "not running: skipped" said "Dify (not running)"
+check "not running: not asked" not_probed "rest/settings\|api/config\|console/api/setup\|8800/schedule"
+# the route it asks must be one that needs a key
+check "GET /schedule is not an open route" bash -c 'o=$(sed -n "/^OPEN_PATHS/,/^BOOTSTRAP_PATH/p" "$0"); [ -n "$o" ] && ! grep -q "\"/schedule\"" <<<"$o"' \
+    "$HERE/../../loadout-manager/api/access.py"
 
 # A write of docker/.env that did not finish (#561): the scripts that start stacks refuse,
 # so the check says why services may be down. A copy of the scripts, with a fake docker/.env.
