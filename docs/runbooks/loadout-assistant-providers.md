@@ -1,8 +1,9 @@
 # Loadout assistant: providers and saved configs
 
 The Loadout page's assistant can use three kinds of model backend, kept as
-named configs of which one is active (Control Panel: Loadout > assistant >
-Configs, and the picker next to it). The tool loop, the Confirm step for
+named configs of which one is active. In the UI: **Loadout** page, **Loadout
+assistant** panel, **Configs** button. With two or more configs, a picker next
+to the button sets the active one. The tool loop, the Confirm step for
 switching or stopping, and self-protection are the same for all of them.
 
 | Provider | Talks to | Credentials |
@@ -22,17 +23,23 @@ read the new shape and would fall back to its defaults; to roll back, restore
 `assistant.json.v1.bak` over `assistant.json` (it holds only the config as it was
 before, so later edits are lost).
 
-* One config is active; the picker in the assistant header switches it. Create,
-  edit, Test and Delete are in the Configs panel. The active config cannot be
+* To add one, pick **+ New config…** under **Saved config**, then **Create**.
+  Creating does not activate it: choose it in the picker afterwards. **Save**,
+  **Test** and **Delete** are in the same panel. The active config cannot be
   deleted.
+* A base URL is requested from inside the loadout-manager container, so
+  `localhost` there is the container itself. Use a container name (for example
+  `http://vllm-4gpu:8000/v1`), a LAN address, or `host.docker.internal` for a
+  server on the workstation that listens beyond loopback.
 * API keys are write-only: nothing the API returns contains one, and an empty
   key field means "keep the stored key". A stored key belongs to the endpoint it
   was saved for: changing the provider, base URL, Bedrock region or Bedrock
   authentication removes it, so a key is never sent somewhere you did not enter
   it for.
-* Test sends nothing that is saved. For OpenAI-compatible and Anthropic it lists
-  the models. For Bedrock it sends one short message to the configured model
-  (there is no cheap probe on the runtime endpoint), which uses a few tokens.
+* Test saves nothing, and tries the form as it is filled in. For
+  OpenAI-compatible and Anthropic it lists the models. For Bedrock it sends one
+  short message to the configured model (there is no cheap probe on the runtime
+  endpoint), which uses a few tokens.
 * API: `GET /api/assistant/config` (active, plus `configs`),
   `POST /api/assistant/configs`, `PUT|DELETE /api/assistant/configs/{name}`,
   `POST /api/assistant/configs/{name}/activate` and `/test`. Writes are admin
@@ -53,29 +60,45 @@ applies), and it is not sent the hosted-provider data notice or error stripping.
 
 ## Bedrock
 
-* **Region**: an AWS region name; the endpoint follows from it.
+* **Region**: an AWS region name; the endpoint follows from it (`cn-` regions
+  use `amazonaws.com.cn`).
 * **Model**: a model ID, inference profile ID or ARN you have access to. There is
   no default, and Bedrock needs one before chat or Test works. Newer models are
   usually only reachable through an inference profile ID (for example one
   starting with `us.` or `eu.`).
-* **Bedrock API key**: paste the key; it is sent as a bearer token.
-* **AWS credentials**: nothing to enter. The loadout-manager container needs
-  credentials from the standard chain: `AWS_ACCESS_KEY_ID` /
-  `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`) in its environment, a mounted
-  `~/.aws`, or an instance/task role. Requests are signed with SigV4 by
-  `boto3`, which is imported only when this mode is used. The chain can ask the
-  EC2 instance-metadata service; set `AWS_EC2_METADATA_DISABLED=true` on a host
-  that has none. The credentials need `bedrock:InvokeModel` on the model.
+* **Authentication**: choose one of the two below. The form starts on AWS
+  credentials.
+* **Bedrock API key**: paste the key; it is sent as a bearer token. This needs no
+  change to the container.
+* **AWS credentials**: nothing to enter in the form, but
+  `docker/compose.loadout.yml` gives the container none: it passes no `AWS_*`
+  variable and mounts no `~/.aws`. Setting them in `docker/.env` or in your shell
+  is not enough. Add one of these to the `loadout-manager` service:
+  * under `environment:`, `AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}`,
+    `AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}` and, for temporary
+    credentials, `AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}`, with the values in
+    `docker/.env`;
+  * under `volumes:`, the host's `.aws` directory on `/root/.aws:ro`.
 
-Neither credentials mode is deployed or tested against AWS by CI: the unit tests
-use mocked HTTP.
+  Then recreate the container with `bash scripts/deploy-ui.sh --docker-only`. The
+  deploy scripts use only this compose file, so put the change in the file in the
+  repository, not in an override file. That is a local change in the checkout:
+  `git pull` refuses to overwrite it when the file changes upstream. An instance role is the third source in
+  the standard chain. The chain can ask the EC2 instance-metadata service; on a
+  host that has none, `AWS_EC2_METADATA_DISABLED=true` turns that off (also under
+  `environment:`). Requests are signed with SigV4 by `boto3`, which is imported
+  only when this mode is used. The credentials need `bedrock:InvokeModel` on the
+  model.
+
+No CI test calls AWS in either mode: the unit tests use mocked HTTP.
 
 ## What a hosted provider sees
 
 The assistant sends the conversation and the results of its tools: loadout
-names, descriptions, services, GPU status, and the first line of the last switch
-error. No secrets, no container logs. The UI says so whenever a hosted config is
-active or being edited. Do not put sensitive text in a loadout description.
+names, descriptions, services, VRAM figures, GPU status, and the first line of
+the last switch error. No secrets, no container logs. The UI says so whenever a
+hosted config is active or being edited. Do not put sensitive text in a loadout
+description.
 
 ## Switching
 
