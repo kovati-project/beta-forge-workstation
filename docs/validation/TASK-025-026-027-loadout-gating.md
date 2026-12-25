@@ -43,8 +43,10 @@ Notes on the open and changed items:
   VRAM gate now counts it (`_check_vram`, `shared`).
 - **GiB labels.** No effect on the gate. It compares NVML figures, which are GiB, with numbers
   it treats as GiB too. On a GPU whose services are all vLLM (whisper aside) it asks for
-  `--gpu-memory-utilization` x that GPU's total memory, plus whisper's fixed share there. On
-  the other `exclusive_gpus` it asks for an even share of `vram_required_gb`, less the driver
+  `--gpu-memory-utilization` x that GPU's total memory, plus whisper's fixed share there. That
+  needs a readable number: with a `${VAR}` value or an unreadable compose file
+  (`_vllm_gpu_fractions`), the GPU is treated like the others. On the other `exclusive_gpus` it
+  asks for an even share of `vram_required_gb`, less the driver
   reserve (`_gpu_needs`). Only the `_gb` names are imprecise.
 - **What changed since the 2026-11-14 fix section at the end.** A switch that fails after
   teardown (VRAM refusal or failed `up`) now starts the previous profile again (#341), so the
@@ -65,9 +67,13 @@ Notes on the open and changed items:
   - A `docker/.env` write is unfinished by the time of the rollback.
   - An unexpected error outside the handled start failures: no rollback, and the state records
     nothing as running.
+  - The Loadout Manager restarts or dies mid-switch: nothing is rolled back. Once teardown is
+    done the saved state records nothing running (before that, still the previous profile). At
+    start it may adopt a loadout whose services are running (`reconcile_state`).
 
-  A rollback that is attempted can itself fail; `last_error` then says so. One that succeeds
-  leaves out services that are in `DISABLED_SERVICES` by then.
+  A rollback that is attempted can itself fail; `last_error` then says so. It leaves out the
+  services in `DISABLED_SERVICES` as read when the switch began; if that read failed, it leaves
+  out every optional service.
 - **Profiles.** `inference-small` no longer exists (vLLM migration, on main since #106). There
   are 13 built-in profiles now, not 11: see `loadout-manager/profiles.yaml`.
 - **UI.** `ui/src/components/ProfileGrid.jsx` 136-141 decides incompatibility, symmetrically,

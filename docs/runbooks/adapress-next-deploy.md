@@ -18,7 +18,7 @@ the output anywhere). **STOP** means do not go on until it is explained.
 | [A](#a-now-without-waiting-for-the-deploy) | n8n owner, API key, backup timer | nothing |
 | [B](#b-before-the-window) | checks and decisions | nothing |
 | [C](#c-the-window) | backup, update, OpenHands, vLLM | see [What restarts](#what-restarts) |
-| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless step 10's optional webhook recreates `loadout-manager` |
+| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless you take step 10's options: the webhook recreates `loadout-manager`, catch-up 15b restarts and recreates the MCP servers |
 
 ## A. Now, without waiting for the deploy
 
@@ -372,11 +372,14 @@ lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect 
 
   The recreate interrupts the Loadout Manager until the container is healthy again (see
   `docker ps`): the UI and API on port 8800 (`https://ai.local/loadout/`) and the LLM address
-  on port 8801 (also behind `https://ai.local/v1`). Meanwhile the page does not load, an open
+  on internal port 8801 (exposed, not published; also behind `https://ai.local/v1`). Meanwhile
+  the page does not load, an open
   one shows `Backend unreachable`, and model requests through that address (LAN clients, n8n,
   Dify, OpenHands) fail; a reply still streaming is cut off. The vLLM containers are not
-  restarted. So do it when no loadout switch, OpenHands task or n8n execution is running.
-  Once it is healthy, press **Send test** on the Monitor page.
+  restarted. A model download from the UI is cut off and stays listed as incomplete until
+  resumed. A backup started from the UI carries on in its helper container, but the page loses
+  its output. So do it when no loadout switch, model download, OpenHands task or n8n execution
+  is running. Once it is healthy, press **Send test** on the Monitor page.
 - Optional: [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
 
 ### 11. Firewall (catch-up 18)
@@ -453,6 +456,7 @@ Then:
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
 | Step 10, only with `ALERT_WEBHOOK_URL` | `loadout-manager` | UI, API and `/v1` away until it is healthy |
+| Step 10, only with catch-up 15b | `mcp-filesystem`, `mcp-browser`, `mcp-fetch`, and `mcp-code-exec` if you run it | restarted, then recreated; clients reconnect |
 | Not touched | the databases, `qdrant`, `minio`, Open WebUI | their definitions do not change in this range |
 
 ## Rollback
