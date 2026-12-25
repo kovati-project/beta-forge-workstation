@@ -117,6 +117,9 @@ else
     echo "  none"
 fi
 
+# DISABLED_SERVICES comes from the same env file, not the checkout's docker/.env.
+# shellcheck disable=SC2034  # read by lib/optional-services.sh
+DISABLED_SERVICES_ENV_FILE="$ENV_FILE"
 # shellcheck source=lib/db-roles.sh
 source "$REPO_ROOT/scripts/lib/db-roles.sh"
 echo

@@ -187,6 +187,30 @@ check "disabled langfuse: predeploy exit 0"   '[ "$rc" = 0 ] && said "STALE +pos
 run healthcheck.sh DISABLED_SERVICES=langfuse
 check "disabled langfuse: healthcheck warns"  'said "⚠.*DB role langfuse" && ! said "✗.*DB role langfuse"'
 
+echo "-- opted out by a line in the env file, nothing exported"
+# run_unexported SCRIPT [-- args]: as run, with DISABLED_SERVICES unset
+run_unexported() {
+    local script=$1; shift
+    [ $# -eq 0 ] || shift
+    out="$(env -u DISABLED_SERVICES PATH="$BIN:$PATH" STUB_LOG="$LOG" STUB_DB="$DB" STUB_INCONTAINER="$IN" \
+           STUB_RUNNING="postgres dify-db" WORKSTATION_HOST=test.invalid bash "$R/scripts/$script" "$@" 2>&1)"; rc=$?
+}
+roles stale ok ok ok
+cp "$R/docker/.env" "$TMP/other.env"
+echo DISABLED_SERVICES=langfuse >> "$TMP/other.env"
+run_unexported predeploy-check.sh -- --env-file "$TMP/other.env"
+check "--env-file opts out: predeploy exit 0"      '[ "$rc" = 0 ] && said "STALE +postgres/langfuse.*no service uses it"'
+echo DISABLED_SERVICES=langfuse >> "$R/docker/.env"
+run_unexported predeploy-check.sh
+check "docker/.env opts out: predeploy exit 0"     '[ "$rc" = 0 ] && said "STALE +postgres/langfuse.*no service uses it"'
+run_unexported healthcheck.sh
+check "docker/.env opts out: healthcheck warns"    'said "⚠.*DB role langfuse" && ! said "✗.*DB role langfuse"'
+write_env
+cp "$R/docker/.env" "$TMP/other.env"
+echo DISABLED_SERVICES=langfuse >> "$R/docker/.env"
+run_unexported predeploy-check.sh -- --env-file "$TMP/other.env"
+check "--env-file wins over docker/.env"           '[ "$rc" = 1 ] && ! said "no service uses it"'
+
 echo "-- nothing is changed without a saved hash"
 roles stale stale ok ok
 sync_roles STUB_HASH_FAIL=1
