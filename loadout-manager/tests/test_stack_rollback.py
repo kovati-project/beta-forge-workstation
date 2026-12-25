@@ -444,7 +444,7 @@ def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
     import asyncio
     gate = {}
 
-    async def fake_apply(name, compose_file):
+    async def fake_apply(name, compose_file, report=None):
         if name == "caddy":
             await gate["ev"].wait()
         return ([f"✓ {name} is up to date"], None)

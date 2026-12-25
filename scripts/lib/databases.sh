@@ -27,7 +27,7 @@
 #                         its database is down and nothing running needs it.
 
 # Database containers, as <compose file>:<compose service>.
-# Keep in step with REPORT_ONLY in loadout-manager/api/stack.py (a test checks it).
+# Keep in step with REPORT_ONLY in loadout-manager/api/db_gate.py (a test checks it).
 # The systemd unit stops these files' stacks with `stop`, not `down` (tests check it).
 DB_SERVICES=" compose.storage.yml:postgres compose.storage.yml:qdrant \
  compose.auth.yml:postgres compose.agentic.yml:dify-db "
