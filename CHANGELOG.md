@@ -12,6 +12,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Changed
 
+- The NVLink link count that `deploy-phase02.sh --post-reboot` ran inline (step 3) is now its own read-only script, `scripts/check-nvlink.sh`, with `--help`. It checks every GPU nvidia-smi lists for 4 active links (`--links N` for another count) and exits 0 when all are up, 1 when a link is down or a GPU's status cannot be read, and 2 when nvidia-smi is missing, fails or lists no GPU, saying which. `deploy-phase02.sh` runs it and, as before, does not stop on a down link; it now warns instead of reporting the count as passed. Step 7 still installs the bandwidth test `/opt/scripts/validate-nvlink.py` unchanged. Covered by `scripts/tests/test-check-nvlink.sh` against a stub nvidia-smi.
 - Admin > Users no longer deletes Authentik service accounts (accounts used by apps), because that can break an app's sign-in (#607). The table marks them and offers no Delete, and `DELETE /api/admin/users/{id}` answers 409. An account whose type Authentik does not report, or reports as something unknown, is treated the same way. Delete such accounts in Authentik itself.
 ### Added
 
