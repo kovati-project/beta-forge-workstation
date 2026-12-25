@@ -29,7 +29,7 @@ export function HelpExpose() {
 
       <Panel title="OpenAI-Compatible Endpoints">
         <div className="help-body">
-          <p>All inference services expose an OpenAI-compatible <span className="help-code">/v1</span> API. Any client that supports the OpenAI SDK can connect — just change the base URL and (optionally) the API key.</p>
+          <p>All inference services expose an OpenAI-compatible <span className="help-code">/v1</span> API. Their ports are bound to the workstation&apos;s loopback (127.0.0.1): from another machine, use one base URL, <span className="help-code">https://ai.local/v1</span>, with the API key <span className="help-code">LLM_PROXY_LAN_API_KEY</span> from <span className="help-code">docker/.env</span>, and pick the server with the model name (<span className="help-code">kovati-chat</span> is always the active loadout&apos;s chat model; embeddings work the same way). The ports below answer on the workstation itself.</p>
           <table className="help-table" style={{marginTop: 8}}>
             <thead>
               <tr>
@@ -51,7 +51,7 @@ export function HelpExpose() {
             </tbody>
           </table>
           <div className="help-tip" style={{marginTop: 10}}>
-            <strong>How to connect:</strong> Click the copy icon next to any endpoint to copy its full URL (<span className="help-code">http://&lt;ip&gt;:&lt;port&gt;/v1</span>). Paste this as the <span className="help-code">base_url</span> in your client. The status indicator shows whether the service is currently running.
+            <strong>How to connect:</strong> Click the copy icon next to the LAN base URL and paste it as the <span className="help-code">base_url</span> in your client, with the key as its API key. The client must resolve <span className="help-code">ai.local</span> and trust Caddy&apos;s certificate. The status indicator shows whether each server is running; only the active loadout&apos;s models answer.
           </div>
         </div>
       </Panel>

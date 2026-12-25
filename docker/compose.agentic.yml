@@ -15,8 +15,10 @@ services:
     # The image runs as `node` (1000), so it needs no capabilities (#68).
     cap_drop:
       - ALL
+    # Loopback only (#474): the LAN goes through Caddy (https://ai.local/n8n/, Authentik).
+    # Host scripts use localhost:5678; containers use http://n8n:5678.
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     volumes:
       - /data/n8n:/home/node/.n8n
       - /data/n8n-files:/files
@@ -34,11 +36,13 @@ services:
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
       # Served behind Caddy at https://ai.local/n8n/ (prefix stripped by Caddy; n8n
-      # writes it into the page it serves). Direct :5678 keeps working.
+      # writes it into the page it serves).
       - N8N_PATH=/n8n/
       - N8N_EDITOR_BASE_URL=https://ai.local/n8n/
-      # Browser-facing URLs use WORKSTATION_HOST from docker/.env (#51)
-      - WEBHOOK_URL=http://${WORKSTATION_HOST:-10.10.10.2}:5678/
+      # The webhook URLs n8n shows. They go through Caddy, so they sit behind Authentik
+      # forward auth: a signed-in browser can call them, an outside system cannot
+      # (docs/runbooks/caddy-subpaths.md). Containers call http://n8n:5678/webhook/...
+      - WEBHOOK_URL=https://ai.local/n8n/
       - DB_TYPE=sqlite
       # Code node runs in a task runner (a child process in this container), not in
       # the n8n main process. n8n deprecated running without runners and turns them

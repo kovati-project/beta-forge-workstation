@@ -167,8 +167,8 @@ These steps cannot be automated — visit each URL after `deploy-all.sh` complet
 | Service | URL | Action |
 | ------- | --- | ------ |
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
-| n8n | `http://<WORKSTATION_HOST>:5678` | Complete first-run owner setup |
-| Langfuse | `https://langfuse.ai.local` | Create admin account (needs the hosts entry, see the main README) |
+| n8n | `https://ai.local/n8n/` | Complete first-run owner setup at once (needs the hosts entry, see the main README) |
+| Langfuse | `https://langfuse.ai.local` | Create the first account; sign-up is off by default ([how](../docs/runbooks/caddy-subpaths.md#langfuse-accounts)) |
 | Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
 
 ---

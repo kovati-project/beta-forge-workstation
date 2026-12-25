@@ -7,7 +7,7 @@
 			{
 				"id": "qwen3.8-27b",
 				"name": "Qwen3.8 27B (workstation)",
-				"url": "http://kovati.lan:8002/v1",
+				"url": "https://ai.local/v1",
 				"toolCalling": true,
 				"vision": false,
 				"contextWindow": 262144,

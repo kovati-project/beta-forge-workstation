@@ -63,16 +63,9 @@ export function displayGroups(services) {
 // this table and configs/caddy/Caddyfile.security in step.
 // No entry = no Open button (ServiceCard): rembg, piper-tts, searxng, qdrant and postgres
 // are bound to 127.0.0.1 since #257 and Caddy does not serve them, so a {host}:port link
-// would be dead from a LAN browser (#304).
+// would be dead from a LAN browser (#304). The same holds for the vLLM servers and
+// whisper-stt since #213 (APIs without a page; LAN clients use https://ai.local/v1).
 export const SERVICE_URLS = {
-  'vllm-pair-a': 'http://{host}:8000',
-  'vllm-pair-b': 'http://{host}:8001',
-  'vllm-4gpu': 'http://{host}:8002',
-  'vllm-embed': 'http://{host}:8003',
-  'vllm-huihui': 'http://{host}:8014',
-  'vllm-huihui-coder': 'http://{host}:8015',
-  'vllm-huihui-fp8': 'http://{host}:8004',
-  'vllm-huihui-coder-fp8': 'http://{host}:8005',
   'comfyui': 'https://comfyui.ai.local/',          // own Caddy host; port 8188 is loopback only (#213)
   'invokeai': 'https://invokeai.ai.local/',          // own Caddy host; port 9090 is loopback only (#213)
   'kohya': 'https://kohya.ai.local/',                // own Caddy host; port 7860 is loopback only (#213)
@@ -83,7 +76,6 @@ export const SERVICE_URLS = {
   'n8n': 'https://ai.local/n8n/',                     // N8N_PATH=/n8n/ (direct: :5678)
   'dify': 'https://dify.ai.local/',                   // cannot run under a prefix; own Caddy host
   'openhands': 'https://openhands.ai.local/',         // cannot run under a prefix; own Caddy host
-  'whisper-stt': 'http://{host}:9099',
   'open-webui': 'https://webui.ai.local/',            // cannot run under a prefix; own Caddy host
   'minio': 'https://ai.local/minio/',                 // the console; :9000 is the S3 API and Caddy does not proxy it
   'minio-console': 'https://ai.local/minio/',         // MINIO_BROWSER_REDIRECT_URL (direct: :9001)

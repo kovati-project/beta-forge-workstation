@@ -125,7 +125,7 @@ describe('copy on plain HTTP', () => {
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
     document.execCommand = vi.fn(() => true);
     const { container, api } = await renderPage('/expose');
-    await click(api, button(container, 'Copy vllm-4gpu URL'));
+    await click(api, button(container, 'Copy LAN base URL'));
     expect(document.execCommand).toHaveBeenCalledWith('copy');
     expect(pageText(container)).toMatch(/✓ copied/);
   });
@@ -134,9 +134,9 @@ describe('copy on plain HTTP', () => {
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
     document.execCommand = vi.fn(() => false);
     const { container, api } = await renderPage('/expose');
-    await click(api, button(container, 'Copy vllm-4gpu URL'));
+    await click(api, button(container, 'Copy LAN base URL'));
     expect(pageText(container)).not.toMatch(/✓ copied/);
-    expect(pageText(document.body)).toMatch(/Could not copy http:\/\/[^ ]+:8002\/v1/);
+    expect(pageText(document.body)).toMatch(/Could not copy https:\/\/ai\.local\/v1/);
   });
 });
 

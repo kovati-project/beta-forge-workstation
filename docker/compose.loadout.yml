@@ -16,8 +16,9 @@ services:
       - "8800:8800"
     # The stable LLM address (#290, api/llm_proxy.py): http://loadout-manager:8801/v1,
     # model kovati-chat, forwarded to the active loadout's vLLM server. NOT published:
-    # only containers on ai-workstation / ai-loadout (n8n, Dify, OpenHands) reach it,
-    # never the LAN. Do not add it to `ports:` (tests/test_compose_llm_endpoint_290.py).
+    # only containers on ai-workstation / ai-loadout (n8n, Dify, OpenHands) reach it
+    # directly; the LAN reaches it only through Caddy, https://ai.local/v1 (#213).
+    # Do not add it to `ports:` (tests/test_compose_llm_endpoint_290.py).
     expose:
       - "8801"
     volumes:
@@ -119,7 +120,8 @@ services:
       - LOADOUT_LANGFUSE_URL=http://langfuse:3000
       - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
       - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
-      # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000
+      # api/voice.py. Integration note: #90 used host.docker.internal:9099/:5000 (both
+      # loopback only now, #213/#257, so that would no longer work)
       # because this container was only on ai-loadout; with #82 it is also on
       # ai-workstation (where whisper, in the loadouts that include it, and compose.voice.yml's piper run), so it reaches
       # the voice services by container name and container port, like #87 does for Qdrant etc.
@@ -134,9 +136,11 @@ services:
       - MCP_HOST=mcp-{name}
       # Stable LLM address on :8801 (#290, api/llm_proxy.py, docker/.env.example).
       # LLM_PROXY_API_KEY empty = no key (the port is on the Docker networks only);
-      # set, clients must send it as a Bearer token. Not passed in (#429): the
-      # proxy reads it from the mounted docker/.env on each request, the same
-      # value compose gives OpenHands, so the two cannot disagree after a change.
+      # set, clients must send it as a Bearer token. LLM_PROXY_LAN_API_KEY is the key
+      # for LAN clients through Caddy (https://ai.local/v1, #213); with neither set
+      # the LAN gets nothing but an Authentik browser session. Neither is passed in
+      # (#429): the proxy reads both from the mounted docker/.env on each request, the
+      # same value compose gives OpenHands, so the two cannot disagree after a change.
       # Body limit in bytes and the longest wait for the next byte from vLLM, in seconds.
       - LLM_PROXY_MAX_BODY_BYTES=${LLM_PROXY_MAX_BODY_BYTES:-16777216}
       - LLM_PROXY_READ_TIMEOUT=${LLM_PROXY_READ_TIMEOUT:-600}
