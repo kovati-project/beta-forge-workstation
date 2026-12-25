@@ -264,6 +264,15 @@ check_env_write() {
 # reads their manifests), and the timer from systemctl. A failed or overdue backup and a
 # stopped timer are failures; anything that cannot be told is a warning, never a pass.
 check_backups() {
+    # "20 min", "5 h": rounded down, but hours round up once over the limit, so an
+    # overdue age never reads "26 h (limit 26 h)"
+    backup_age() {
+        if [ "$1" -lt 60 ]; then echo "under 1 min"
+        elif [ "$1" -lt 3600 ]; then echo "$(( $1 / 60 )) min"
+        elif [ "$1" -gt "$overdue_after" ]; then echo "$(( ($1 + 3599) / 3600 )) h"
+        else echo "$(( $1 / 3600 )) h"
+        fi
+    }
     local metrics data ok age success_age load state
     local timer=ai-workstation-backup.timer overdue_after=$(( 26 * 3600 ))   # as alerts.yml
     local journal="journalctl -u ai-workstation-backup"
@@ -283,20 +292,20 @@ check_backups() {
         WARNINGS=$(( WARNINGS + 1 ))
     else
         if [ "$ok" = 1 ]; then
-            echo -e "  ${GREEN}✓${NC} Last backup succeeded ($(( age / 3600 )) h ago)"
+            echo -e "  ${GREEN}✓${NC} Last backup succeeded ($(backup_age "$age") ago)"
             HEALTHY=$(( HEALTHY + 1 ))
         else
-            echo -e "  ${RED}✗${NC} Last backup failed ($(( age / 3600 )) h ago): see its MANIFEST.txt and $journal"
+            echo -e "  ${RED}✗${NC} Last backup failed ($(backup_age "$age") ago): see its MANIFEST.txt and $journal"
             UNHEALTHY=$(( UNHEALTHY + 1 ))
         fi
         if [ -z "$success_age" ]; then
             echo -e "  ${RED}✗${NC} Backup overdue: no run has succeeded"
             UNHEALTHY=$(( UNHEALTHY + 1 ))
         elif [ "$success_age" -gt "$overdue_after" ]; then
-            echo -e "  ${RED}✗${NC} Backup overdue: last successful run $(( success_age / 3600 )) h ago (limit 26 h)"
+            echo -e "  ${RED}✗${NC} Backup overdue: last successful run $(backup_age "$success_age") ago (limit 26 h)"
             UNHEALTHY=$(( UNHEALTHY + 1 ))
         elif [ "$ok" != 1 ]; then
-            echo "    last successful run $(( success_age / 3600 )) h ago"
+            echo "    last successful run $(backup_age "$success_age") ago"
         fi
     fi
 

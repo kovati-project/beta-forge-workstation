@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { getTraces } from '../utils/monitorAPI';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LLMTracesSection.css';
 
 export const TRACE_FILTER_DEBOUNCE_MS = 300;
@@ -18,18 +19,26 @@ export function LLMTracesSection() {
   // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
   // a newer request aborts the older one so a slow answer cannot replace a newer
   // list, and the list on screen stays while the next one loads (#287).
+  // "Unavailable" after a filter change answers the user, so it is an alert, read
+  // again on a repeat; on the first load it is page content.
+  const failed = useDeliveredFailure();
+  const { deliver, forget } = failed;
   const firstLoad = useRef(true);
   useEffect(() => {
     const controller = new AbortController();
-    const wait = firstLoad.current ? 0 : TRACE_FILTER_DEBOUNCE_MS;
+    const asked = !firstLoad.current;
+    const wait = asked ? TRACE_FILTER_DEBOUNCE_MS : 0;
     firstLoad.current = false;
     const timer = setTimeout(async () => {
       try {
         const data = await getTraces(filters, { signal: controller.signal });
         if (controller.signal.aborted) return;
+        const down = data.available === false;
         setTraces(data.traces || []);
-        setUnavailable(data.available === false ? data.reason || 'Langfuse is unavailable' : null);
+        setUnavailable(down ? data.reason || 'Langfuse is unavailable' : null);
         setLoading(false);
+        if (down && asked) deliver('traces');
+        else forget();
       } catch {
         // aborted: a newer request (or unmount) replaced this one
       }
@@ -38,7 +47,7 @@ export function LLMTracesSection() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [filters]);
+  }, [filters, deliver, forget]);
 
   const getLatencyColor = (latency) => {
     if (latency < 2) return '--cyan';
@@ -83,7 +92,9 @@ export function LLMTracesSection() {
       {loading && traces.length === 0 ? (
         <div className="loading">Loading traces...</div>
       ) : unavailable ? (
-        <div className="empty">Traces unavailable: {unavailable}</div>
+        <div key={failed.key('traces')} className="empty" role={failed.role('traces')}>
+          Traces unavailable: {unavailable}
+        </div>
       ) : traces.length === 0 ? (
         <div className="empty">No traces found</div>
       ) : (

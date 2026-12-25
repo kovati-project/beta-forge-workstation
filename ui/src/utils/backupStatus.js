@@ -23,6 +23,14 @@ export function backupState(backup) {
     }
     return { kind: 'success', icon: '✓', label: 'success', title: undefined };
   }
+  if (status === 'unreadable') {
+    return {
+      kind: 'unreadable',
+      icon: '✗',
+      label: 'unreadable',
+      title: 'The run could not be read: see the loadout-manager log',
+    };
+  }
   if (status === 'incomplete') {
     return {
       kind: 'incomplete',
@@ -41,11 +49,15 @@ export function backupState(backup) {
 
 const HOUR = 3600;
 
-// "5 hours", "3 days": how long ago, rounded down.
-function duration(seconds) {
-  const hours = Math.floor(seconds / HOUR);
-  if (hours < 48) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
-  return `${Math.floor(hours / 24)} days`;
+const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+
+// "20 minutes", "5 hours", "3 days": how long ago, rounded down. Hours round up once
+// past `limit`, so an age over the limit never reads as the limit itself.
+function duration(seconds, limit = Infinity) {
+  if (seconds < 60) return 'less than a minute';
+  if (seconds < HOUR) return count(Math.floor(seconds / 60), 'minute');
+  if (seconds >= 48 * HOUR) return count(Math.floor(seconds / (24 * HOUR)), 'day');
+  return count((seconds > limit ? Math.ceil : Math.floor)(seconds / HOUR), 'hour');
 }
 
 // What is wrong with the backups, from GET /api/backup/config's `health` (the verdict the
@@ -65,7 +77,7 @@ export function backupProblems(health) {
     problems.push({
       key: 'failed',
       title: 'Backup failed',
-      text: `The last finished run, ${duration(health.last_run_age_seconds)} ago, did not succeed. See its MANIFEST.txt.`,
+      text: `The last finished run, ${duration(health.last_run_age_seconds, health.overdue_after_seconds)} ago, did not succeed. See its MANIFEST.txt.`,
     });
   }
   if (health.overdue) {
@@ -75,7 +87,7 @@ export function backupProblems(health) {
       title: 'Backup overdue',
       text: health.last_success_age_seconds === null
         ? 'No backup run has succeeded.'
-        : `The last successful run was ${duration(health.last_success_age_seconds)} ago; the limit is ${limit}.`,
+        : `The last successful run was ${duration(health.last_success_age_seconds, health.overdue_after_seconds)} ago; the limit is ${limit}.`,
     });
   }
   return problems;
@@ -106,6 +118,9 @@ export function backupResultNotice(run) {
       text: `Backup completed with ${skipped.length} skipped (not backed up):`,
       items: skipped,
     };
+  }
+  if (st.kind === 'unreadable') {
+    return { tone: 'warn', text: `Backup finished, but its run could not be read. ${seeManifest}`, items: [] };
   }
   if (st.kind === 'incomplete') {
     return { tone: 'warn', text: `Backup finished, but its run has no manifest yet. ${seeManifest}`, items: [] };

@@ -1083,6 +1083,40 @@ printf 'x' > "$E.bak-new-old111"; touch -d '1 hour ago' "$E.bak-new-old111"
 rc=0; bash -c 'source "$1/env-file.sh"; env_file_pending "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
 is "env_file_pending: an equal copy is not pending, nothing removed, silent" "1 2 0" "$rc $(leftovers) $(size_of "$TMP/out")"
 
+# a last line that is only `export`, with no line break: compose takes the file as it is,
+# but rejects it once a line follows ("key cannot be empty")
+rm -f "$E".bak-*
+want=$'A=1\nLANGFUSE_SALT=<new>\nx'
+for row in 'A=1\nexport' 'A=1\n  export' 'A=1\n\xc2\xa0\xe3\x80\x80export'; do
+    # shellcheck disable=SC2059
+    printf "$row" > "$E"
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "a bare export at the end ($row) is dropped when a line is added" "$want" \
+        "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E"; printf x)"
+done
+want=$'LANGFUSE_SALT=<new>\nx'
+for row in 'export' '\xEF\xBB\xBFexport'; do
+    # shellcheck disable=SC2059
+    printf "$row" > "$E"
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "...also when it is all there is ($row)" "$want" "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E"; printf x)"
+done
+for row in 'A=my export' 'A=1\n# export' 'A=1\nexport B' 'A=1\nreexport'; do
+    # shellcheck disable=SC2059
+    printf "$row" > "$E"
+    want=$(cat "$E")$'\nLANGFUSE_SALT=<new>\nx'
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "a last line that is more than export ($row) is kept" "$want" "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E"; printf x)"
+done
+
+# an empty key after a non-breaking or other Unicode space is filled, not added again
+for space in "$nbsp" "$wide" "export $nbsp"; do
+    printf 'A=1\n%sLANGFUSE_SALT=\n' "$space" > "$E"
+    want=$(printf 'A=1\n%sLANGFUSE_SALT=<new>\n' "$space")
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "an empty key after a Unicode space is filled in place" "$want" "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E")"
+done
+
 # a killed run leaves temporary files with secrets; no run can restore from them
 rm -f "$E".bak-*
 printf 'A=fake-a\n' > "$E"

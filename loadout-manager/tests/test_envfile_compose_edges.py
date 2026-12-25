@@ -111,6 +111,32 @@ def test_a_key_with_such_a_space_is_rewritten_in_place(tmp_path, line):
     assert _shell(path, "K") == "2:new"
 
 
+# compose reads a file that ends in `export` without a line break, and rejects it
+# ("key cannot be empty") once one follows
+@pytest.mark.parametrize("before, after", [
+    ("A=1\nexport", "A=1\nK=new\nL=2\n"),
+    ("A=1\r\n  export", "A=1\r\nK=new\r\nL=2\r\n"),
+    ("A=1\n\xa0\u3000export", "A=1\nK=new\nL=2\n"),
+    ("export", "K=new\nL=2\n"),
+    ("\ufeffexport", "\ufeffK=new\nL=2\n"),
+    ("A=my export", "A=my export\nK=new\nL=2\n"),
+    ("A=1\n# export", "A=1\n# export\nK=new\nL=2\n"),
+    ("A=1\nexport B", "A=1\nexport B\nK=new\nL=2\n"),
+])
+def test_a_bare_export_at_the_end_is_dropped_when_a_line_is_added(tmp_path, before, after):
+    from api import envfile
+    path = _file(tmp_path, before)
+    envfile.set_env_values(path, {"K": "new", "L": "2"})
+    assert path.read_bytes() == after.encode()
+
+
+def test_a_bare_export_at_the_end_stays_when_no_line_is_added(tmp_path):
+    from api import envfile
+    path = _file(tmp_path, "K=old\nexport")
+    envfile.set_env_values(path, {"K": "new"})
+    assert path.read_bytes() == b"K=new\nexport"
+
+
 @pytest.mark.parametrize("line, quoted", [
     ("DB_PASSWORD=\u2003fakesecret", ["fakesecret", "\u2003fakesecret"]),
     ("DB_PASSWORD=fakesecret\x1c", ["fakesecret", "fakesecret\x1c"]),

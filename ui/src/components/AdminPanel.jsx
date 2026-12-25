@@ -113,6 +113,11 @@ export function AdminPanel() {
   const [createdKey, setCreatedKey] = useState(null);
   const [keyFormError, setKeyFormError] = useState(null);
   const [keyFormBusy, setKeyFormBusy] = useState(false);
+  // An alert, read again on a repeat; coming back to the tab does not repeat it.
+  const failKeyForm = (text) => {
+    setKeyFormError(text);
+    failed.deliver('keyForm');
+  };
 
   // On mount and on Refresh; an answer that arrives after the page was left,
   // or after a newer load started, is dropped (#287).
@@ -237,7 +242,7 @@ export function AdminPanel() {
   const handleGenerateKey = async (e) => {
     e.preventDefault();
     if (!newKeyName.trim()) {
-      setKeyFormError('Key name is required');
+      failKeyForm('Key name is required');
       return;
     }
     setKeyFormBusy(true);
@@ -253,7 +258,7 @@ export function AdminPanel() {
       }]);
       setNewKeyName('');
     } catch (err) {
-      setKeyFormError(err.message);
+      failKeyForm(err.message);
     } finally {
       setKeyFormBusy(false);
     }
@@ -278,12 +283,17 @@ export function AdminPanel() {
   const authentikState = AUTHENTIK_STATES[status?.authentik]
     || { label: `● ${status?.authentik || 'Unknown'}`, cls: 'error' };
 
+  // A tile a Refresh found unavailable is an alert, read again on a repeat;
+  // one there when the page opened is page content.
+  const tileKey = (name, reason) => `${name}-${reason ? failed.key('overview') : 0}`;
+  const tileRole = (reason) => (reason ? failed.role('overview') : undefined);
+
   const renderOverview = () => (
     <div className="admin-section">
       <h2>System Overview</h2>
       
       <div className="status-grid">
-        <div className="status-card">
+        <div className="status-card" key={tileKey('status', statusReason)} role={tileRole(statusReason)}>
           <h3>Authentication Service</h3>
           <div className={`status-indicator ${statusReason ? 'error' : authentikState.cls}`}>
             {statusReason ? '● Unavailable' : authentikState.label}
@@ -293,19 +303,19 @@ export function AdminPanel() {
           </p>
         </div>
 
-        <div className="status-card">
+        <div className="status-card" key={tileKey('users', usersReason)} role={tileRole(usersReason)}>
           <h3>Active Users</h3>
           <div className="status-value">{usersReason ? '—' : users.length}</div>
           <p className="status-detail">{usersReason ? `Unavailable: ${usersReason}` : 'Registered accounts'}</p>
         </div>
 
-        <div className="status-card">
+        <div className="status-card" key={tileKey('apps', appsReason)} role={tileRole(appsReason)}>
           <h3>OAuth2 Applications</h3>
           <div className="status-value">{appsReason ? '—' : apps.length}</div>
           <p className="status-detail">{appsReason ? `Unavailable: ${appsReason}` : 'Configured apps'}</p>
         </div>
 
-        <div className="status-card">
+        <div className="status-card" key={tileKey('logs', logsReason)} role={tileRole(logsReason)}>
           <h3>Recent Auth Events</h3>
           <div className="status-value">{logsReason ? '—' : logs.length}</div>
           <p className="status-detail">{logsReason ? `Unavailable: ${logsReason}` : 'Latest from Authentik'}</p>
@@ -490,7 +500,7 @@ export function AdminPanel() {
 
       <form className="create-form" onSubmit={handleGenerateKey}>
         <h3>Generate New Key</h3>
-        {keyFormError && <div className="form-error">{keyFormError}</div>}
+        {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className="form-error">{keyFormError}</div>}
         {createdKey && (
           <div className="key-reveal">
             <p>Key generated — copy it now, it will not be shown again:</p>

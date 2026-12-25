@@ -104,6 +104,18 @@ def test_missing_per_server_mcp_tokens_do_not_reopen_the_wizard(api, monkeypatch
     assert "✓ Secrets" in api.client.post("/api/setup/validate").text
 
 
+def test_missing_unsloth_passwords_do_not_reopen_the_wizard(api, monkeypatch):
+    """#137: a host that does not use Unsloth has no reason to set them."""
+    from config import GENERATED_SECRETS
+    unsloth = {"UNSLOTH_STUDIO_PASSWORD", "UNSLOTH_JUPYTER_PASSWORD"}
+    assert unsloth <= set(GENERATED_SECRETS)        # the wizard still generates them
+    _script_configured(api, monkeypatch)
+    api.env_file.write_text("".join(f"{k}=v-{k}\n" for k in GENERATED_SECRETS if k not in unsloth))
+    r = api.client.get("/api/setup/status").json()
+    assert r["complete"] is True and r["source"] == "derived"
+    assert "✓ Secrets" in api.client.post("/api/setup/validate").text
+
+
 def test_status_false_with_secrets_but_no_profile(api, monkeypatch):
     _script_configured(api, monkeypatch, profile=False)
     assert api.client.get("/api/setup/status").json()["complete"] is False

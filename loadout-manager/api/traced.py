@@ -99,6 +99,12 @@ class Traced:
                     cursor = found + len(part)
         return out
 
+    def blank(self, gone: List[bool]) -> "Traced":
+        """With "***" for each run of the characters ``gone`` is true for,
+        together with any "***" beside it."""
+        return self.edit((start, end, "***")
+                         for masked, start, end in _runs(self.at, gone) if masked)
+
     def shown(self, limit: Optional[int] = None) -> str:
         """The text, or its first ``limit`` characters, without what is hidden:
         "***" for each run of it, together with any "***" beside it."""
@@ -106,12 +112,16 @@ class Traced:
         gone = [p >= 0 and bool(self.hidden[p]) for p in at]
         if True not in gone:
             return text
-        out = []
-        for masked, run in groupby(range(len(text)), lambda i: gone[i] or at[i] == STARS):
-            run = list(run)
-            out.append("***" if masked and any(gone[i] for i in run)
-                       else text[run[0]:run[-1] + 1])
-        return "".join(out)
+        return "".join("***" if masked else text[start:end]
+                       for masked, start, end in _runs(at, gone))
+
+
+def _runs(at: List[int], gone: List[bool]) -> Iterable[Tuple[bool, int, int]]:
+    """(to be masked, start, end) of the stretches of a text: to be masked are
+    those of ``gone`` characters and of "***" that hold a gone one."""
+    for masked, run in groupby(range(len(at)), lambda i: gone[i] or at[i] == STARS):
+        run = list(run)
+        yield masked and any(gone[i] for i in run), run[0], run[-1] + 1
 
 
 def _find(old: str, part: str, cursor: int, host: bool, last: bool) -> int:
