@@ -299,7 +299,7 @@ describe('after other actions', () => {
     expect(alerts(container)).toEqual([]);
   });
 
-  it('Models: a later background refresh with another reason is not an alert', async () => {
+  it('Models: the list reload after Register is an alert, with a new reason too', async () => {
     const state = { down: false, reason: 'first reason' };
     const path = '/api/models/vllm/local';
     const { container, api } = await renderPage('/resources?tab=models', {
@@ -311,12 +311,13 @@ describe('after other actions', () => {
     await confirmIfAsked(api);
     const [alert] = alerts(section);
     state.reason = 'second reason';
-    // registering a local model reloads the list without the user asking for it
+    // registering a local model reloads the list: the user's action (#562 review)
     await click(api, within(container).getAllByRole('button', { name: 'Register' })[0]);
     await act(() => new Promise((r) => setTimeout(r, 150)));
-    expect(alert.textContent).not.toContain('second reason');
-    expect(announced(section).map((el) => el.getAttribute('role'))).toEqual(['status']);
-    expect(section.querySelector('[role="status"]').textContent).toContain('second reason');
+    const [next] = alerts(section);
+    expect(next).not.toBe(alert);
+    expect(next.textContent).toContain('second reason');
+    expect(announced(section)).toEqual([next]);
   });
 
   it('Models: a list refresh that fails after Load', async () => {
