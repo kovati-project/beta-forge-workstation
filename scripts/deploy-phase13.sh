@@ -204,11 +204,15 @@ echo ""
 
 # Firewall: scripts/setup-ufw.sh adds the SSH allow rules before it enables UFW
 # (no lockout), and is a dry run unless --apply is given.
-echo "Firewall Setup:"
+echo "Firewall Setup (docs/runbooks/ufw-setup.md; keep a second SSH session open):"
 echo ""
 # --docker-user: without it UFW does not filter the ports Docker publishes.
 echo "  bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user            # dry run: prints the rules"
 echo "  sudo bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user --apply"
+echo "  sudo bash scripts/setup-ufw.sh --check --allow-from <your management CIDR>"
+echo ""
+echo "  Default deny also blocks host services the script has no rule for (file sharing:"
+echo "  SMB, NFS, ...): 'ufw allow' those before --apply."
 echo ""
 
 echo ""
@@ -229,7 +233,7 @@ echo "   Log in with your credentials"
 echo ""
 echo "2. Configure Applications in Authentik:"
 echo "   Admin → Applications → Create:"
-echo "   - Open WebUI (OAuth2/OIDC, launch URL: https://ai.local/webui)"
+echo "   - Open WebUI (OAuth2/OIDC, launch URL: https://webui.ai.local/)"
 echo "   - Grafana (OAuth2/OIDC, launch URL: https://ai.local/grafana)"
 echo "   - n8n (OAuth2/OIDC, launch URL: https://ai.local/n8n)"
 echo "   - JupyterLab (OAuth2/OIDC, launch URL: https://ai.local/jupyter)"
