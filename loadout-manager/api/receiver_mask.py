@@ -10,7 +10,7 @@ docker/.env that secrets.redact knows.
 import logging
 import re
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -23,11 +23,63 @@ logger = logging.getLogger(__name__)
 RECEIVER_SECRET_MASK = "••••••"
 _SECRET_KEY = re.compile(r"token|secret|passw|credential|key", re.IGNORECASE)
 _SECRET_LIST_KEYS = frozenset({"values"})      # http_headers.<name>.values
+# maps with names of the user's choosing, so every value in them counts
+_SECRET_MAP_KEYS = frozenset({"proxy_connect_header", "endpoint_params"})
 
 
+# ── Reading and writing the config ───────────────────────────────────────────
+# Alertmanager (Go) reads an unquoted number or date into a string field as it
+# is written: the password 007 is "007", not 7. So the text is kept, to search
+# logs for it and to save it again unchanged.
+class _WrittenInt(int):
+    written: str
+
+
+class _WrittenFloat(float):
+    written: str
+
+
+class _ConfigLoader(yaml.SafeLoader):
+    """safe_load, but a number keeps its text and a date stays text."""
+
+
+class _ConfigDumper(yaml.SafeDumper):
+    """safe_dump, writing the numbers _ConfigLoader read as they were."""
+
+
+def _keep_text(tag: str, cls: type, construct: Callable) -> None:
+    def build(loader, node):
+        value = cls(construct(loader, node))
+        value.written = loader.construct_scalar(node)
+        return value
+
+    _ConfigLoader.add_constructor(tag, build)
+    _ConfigDumper.add_representer(cls, lambda dumper, v: dumper.represent_scalar(tag, v.written))
+
+
+_keep_text("tag:yaml.org,2002:int", _WrittenInt, yaml.SafeLoader.construct_yaml_int)
+_keep_text("tag:yaml.org,2002:float", _WrittenFloat, yaml.SafeLoader.construct_yaml_float)
+_ConfigLoader.add_constructor("tag:yaml.org,2002:timestamp", yaml.SafeLoader.construct_yaml_str)
+
+
+def load_config(source: Any) -> Any:
+    """The Alertmanager config from text or a file. Besides YAMLError this
+    raises ValueError, KeyError and others, whose messages quote the value."""
+    return yaml.load(source, Loader=_ConfigLoader)      # a SafeLoader
+
+
+def dump_config(config: Any) -> str:
+    return yaml.dump(config, Dumper=_ConfigDumper, default_flow_style=False,
+                     allow_unicode=True, sort_keys=False)
+
+
+# ── What is a secret ─────────────────────────────────────────────────────────
 def secret_kind(key: Any) -> Optional[str]:
-    """'url', 'secret' or None for a key inside a receiver."""
+    """'url', 'secret', 'secret_map' (every value in it is one) or None for a
+    key inside a receiver."""
     k = str(key).lower()
+    if k in _SECRET_MAP_KEYS:
+        return "secret_map"
     if k.endswith("_file") or k.endswith("_files") or k == "files":
         return None
     if "url" in k:
@@ -58,38 +110,51 @@ def mask_url(value: str) -> str:
     return value
 
 
+def child_kind(kind: Optional[str], key: Any) -> Optional[str]:
+    """The kind of ``key``'s value inside a mapping of ``kind``."""
+    return "secret" if kind == "secret_map" else secret_kind(key)
+
+
 def mask_value(kind: Optional[str], value: Any) -> Any:
-    if kind is None:
-        return mask_secrets(value)
-    if isinstance(value, str):
-        if kind == "url":
-            return mask_url(value)
-        return RECEIVER_SECRET_MASK if value else value
+    """``value`` of ``kind`` as alert routing shows it. A number is a secret like
+    any text; null, a boolean and "" hold none."""
+    if kind is None or isinstance(value, dict):
+        return mask_secrets(value, kind)
     if isinstance(value, list):
         return [mask_value(kind, v) for v in value]
-    return mask_secrets(value)
+    if value is None or isinstance(value, bool) or value == "":
+        return value
+    if kind == "url" and isinstance(value, str):
+        return mask_url(value)
+    return RECEIVER_SECRET_MASK
 
 
-def mask_secrets(node: Any) -> Any:
+def mask_secrets(node: Any, kind: Optional[str] = None) -> Any:
     """A copy of ``node`` with every credential masked (see above)."""
     if isinstance(node, dict):
-        return {k: mask_value(secret_kind(k), v) for k, v in node.items()}
+        return {k: mask_value(child_kind(kind, k), v) for k, v in node.items()}
     if isinstance(node, list):
-        return [mask_secrets(v) for v in node]
+        return [mask_secrets(v, kind) for v in node]
     return node
 
 
+def _written(value: Any) -> str:
+    """A scalar as the config writes it."""
+    if isinstance(value, bytes):            # !!binary
+        return value.decode(errors="replace")
+    return getattr(value, "written", None) or str(value)
+
+
 def receiver_values(node: Any, kind: Optional[str] = None, path: tuple = ()):
-    """(path, kind, value) of every URL and secret in ``node``."""
-    if isinstance(node, str):
-        if kind is not None:
-            yield path, kind, node
-    elif isinstance(node, dict):
+    """(path, kind, text) of every URL and secret in ``node``."""
+    if isinstance(node, dict):
         for k, v in node.items():
-            yield from receiver_values(v, secret_kind(k), path + (k,))
+            yield from receiver_values(v, child_kind(kind, k), path + (k,))
     elif isinstance(node, list):
         for i, v in enumerate(node):
             yield from receiver_values(v, kind, path + (i,))
+    elif kind is not None and node is not None and not isinstance(node, bool):
+        yield path, kind, _written(node)
 
 
 # ── Taking them out of text ──────────────────────────────────────────────────
@@ -97,7 +162,39 @@ _ERROR_CHARS = 300          # of Alertmanager's text, in the loadout-manager log
 _SCAN_CHARS = 100_000       # of it, searched
 _URL_IN_TEXT = re.compile(r"""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>`\\]+""")
 _YAML_QUOTED = re.compile(r"(!!\w+ )`[^`]*`")       # Go: the start of the value
-_TOKEN_CHARS = 16           # a last path segment this long may be a token
+_TOKEN_CHARS = 16           # a word this long may be a token
+# Alertmanager's integration keys: long machine-made text, or a placeholder
+_KEY_FIELDS = frozenset({"routing_key", "service_key", "api_key", "user_key"})
+# query parameters whose value is searched for whatever it looks like
+_SECRET_PARAM = re.compile(r"token|secret|pass|pwd|credential|key|auth|sig", re.IGNORECASE)
+# a header value, whose credential may be quoted without its scheme
+_CREDENTIAL = re.compile(r"(?:basic|bearer|token|apikey)\s+(\S{8,})", re.IGNORECASE)
+
+
+def _looks_secret(word: str) -> bool:
+    return len(word) >= _TOKEN_CHARS or any(c.isdigit() for c in word)
+
+
+def _plain_words(url: str) -> set:
+    """The user name, query values and fragment of ``url`` that do not look
+    secret, and so are not searched for on their own: blanking "high", "true" or
+    "alert" everywhere would make the log unreadable. A password, and the value
+    of a parameter named like a secret, are searched for all the same."""
+    if misread_userinfo(url):       # what looks like a query is part of a password
+        return set()
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return set()
+    user, _, password = parts.netloc.rpartition("@")[0].partition(":")
+    plain, secret = {user, parts.fragment}, {password}
+    for item in parts.query.split("&"):
+        name, equals, value = item.partition("=")
+        if not equals:
+            plain.add(item)
+        else:
+            (secret if _SECRET_PARAM.search(unquote(name)) else plain).add(value)
+    return {w for w in plain - secret if not _looks_secret(w)}
 
 
 def _secrets_in(config: Any):
@@ -111,20 +208,33 @@ def _secrets_in(config: Any):
     word does not: the default receiver ends in "/webhook", and blanking that
     word everywhere would make Alertmanager's messages unreadable. A path of
     one segment is the whole path, so it is searched for whatever it looks like
-    (an ntfy topic)."""
+    (an ntfy topic).
+
+    The same test, a digit or 16 characters, applies to a user name, a query
+    value and a fragment (_plain_words) and to the integration keys of
+    _KEY_FIELDS ("routing_key: critical" is not blanked). Every other secret
+    field is blanked whatever it looks like."""
     whole: Dict[str, str] = {}
     parts: set = set()
-    for _, kind, value in receiver_values(config):
+    for path, kind, value in receiver_values(config):
         if RECEIVER_SECRET_MASK[0] in value:
             continue
         if kind != "url":
-            for text in (value, *value.splitlines()):
+            name = next((str(s).lower() for s in reversed(path) if isinstance(s, str)), "")
+            if name in _KEY_FIELDS and not _looks_secret(value.strip()):
+                continue
+            texts = [value, *value.splitlines()]
+            credential = _CREDENTIAL.fullmatch(value.strip())
+            if credential:
+                texts.append(credential[1])
+            for text in texts:
                 whole.update((form, "***") for form in echo_forms(text.strip()))
             continue
         shown = mask_url(value)
         if shown != value:
             whole.update((form, shown) for form in echo_forms(value))
-        found = url_secrets(value)
+        plain = _plain_words(value)
+        found = [s for s in url_secrets(value) if s not in plain]
         try:
             path = urlsplit(value).path
         except ValueError:
@@ -133,7 +243,7 @@ def _secrets_in(config: Any):
         if segments:
             last = segments[-1]
             found.append(path.strip("/"))
-            if len(last) >= _TOKEN_CHARS or any(c.isdigit() for c in last):
+            if _looks_secret(last):
                 found.append(last)
             found += [s for s in segments if len(s) >= 6 and any(c.isdigit() for c in s)]
         for part in found:
@@ -193,13 +303,12 @@ _config_scrubber = FileCache()      # a log stream asks once per line
 def _load_scrubber(config_path: str) -> Callable[[str], str]:
     try:
         with open(config_path, "r") as f:
-            config = yaml.safe_load(f)
-    except (OSError, ValueError, yaml.YAMLError) as e:
-        # no message: a parse error quotes the line it failed on
+            return scrubber(load_config(f))
+    except Exception as e:      # see load_config for what it raises
+        # no message: a parse error quotes the line or value it failed on
         logger.warning("Alertmanager config not readable (%s): only URLs are masked in its log",
                        type(e).__name__)
-        config = None
-    return scrubber(config)
+        return scrubber(None)
 
 
 def log_redactor(container: Optional[str], config_path: str) -> Callable[[str], str]:

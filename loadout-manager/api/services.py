@@ -664,6 +664,10 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     return {"logs": _log_lines(logs)}
 
 
+# A stream holds an unfinished line back until its newline, so that a secret cut
+# in two by the chunking is still found. A longer one is sent in pieces.
+MAX_HELD_LOG_BYTES = 64 * 1024
+
 # Each open log stream parks one worker thread in a blocking Docker read for as
 # long as it is open, even on an idle container. On the default executor (about
 # 32 threads, shared by every asyncio.to_thread in the app) a few browser tabs
@@ -711,6 +715,9 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
     unboundedly). On client disconnect or cancellation the docker stream is
     closed, which unblocks and ends the worker thread. At most MAX_LOG_STREAMS
     streams are open at once; more get 429.
+
+    Only whole lines are redacted and sent (see MAX_HELD_LOG_BYTES): Docker need
+    not end a chunk where a line ends.
     """
     from fastapi.responses import StreamingResponse
 
@@ -736,15 +743,31 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         pending = None
         job = None            # the concurrent future of the thread call in flight
 
+        held = bytearray()    # the unfinished line
+
         def next_line(it):
-            """The next chunk's lines, redacted and split as for GET /logs (the UI
+            """The next whole lines, redacted and split as for GET /logs (the UI
             compares the two); blocking, so it runs in the pool."""
-            chunk = next(it, _end)
-            if chunk is _end:
-                return _end
+            while True:
+                chunk = next(it, _end)
+                if chunk is _end:
+                    if not held:
+                        return _end
+                    cut = len(held)         # the last line has no newline
+                    break
+                held.extend(chunk)
+                newline = chunk.rfind(b"\n")
+                if newline >= 0:
+                    cut = len(held) - len(chunk) + newline + 1
+                    break
+                if len(held) > MAX_HELD_LOG_BYTES:
+                    cut = len(held)
+                    break
+            text = held[:cut].decode('utf-8', errors='ignore')
+            del held[:cut]
             # no strip(): "<timestamp> " (an empty line) must keep its space, or
             # the timestamp is not recognised and can be redacted (#480)
-            return _log_lines(_redact_logs_of(name, chunk.decode('utf-8', errors='ignore')))
+            return _log_lines(_redact_logs_of(name, text))
 
         try:
             job = _log_stream_pool.submit(

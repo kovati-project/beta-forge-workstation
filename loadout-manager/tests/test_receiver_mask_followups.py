@@ -1,0 +1,319 @@
+"""Follow-ups to the masking of receiver secrets (#530, #536): numbers, header
+and OAuth2 parameter maps, words that must not be blanked, a config that cannot
+be read, and the live log stream. All values here are fake; the secrets carry
+"9f3a" or are the digit runs 7351 / 8642."""
+
+import logging
+
+import pytest
+import yaml
+
+from test_logs_and_storage_summary import (  # noqa: F401
+    _no_leaked_stream_slots, _wait_streams_drained)
+from test_mutating_endpoints import am  # noqa: F401  (fixture)
+from test_service_gates_and_storage_delete import FakeContainer
+
+URL = "/api/operations/alert-routing"
+ROUTE = {"receiver": "r"}
+
+# Written as YAML: how a number is written is part of what is tested
+NUMBERS = """\
+global:
+  smtp_auth_password: 73519246
+route:
+  receiver: r
+receivers:
+- name: r
+  pagerduty_configs:
+  - routing_key: 007351
+    service_key: 86420.50
+  webhook_configs:
+  - url: http://gw.example.com/
+    max_alerts: 5
+    send_resolved: true
+    http_config:
+      basic_auth:
+        username: u
+        password: 7351:8642
+      http_headers:
+        X-Api:
+          values: [86427351]
+time_intervals:
+- name: office
+  time_intervals:
+  - times:
+    - start_time: 09:00
+      end_time: 17:00
+"""
+NUMBER_TEXTS = ["73519246", "007351", "86420.50", "7351:8642", "86427351"]
+
+
+def test_numbers_are_masked_in_alert_routing(am):
+    am.path.write_text(NUMBERS)
+    r = am.client.get(URL)
+    assert r.status_code == 200, r.text
+    receiver = r.json()["receivers"][0]
+    assert receiver["pagerduty_configs"][0] == {"routing_key": "••••••", "service_key": "••••••"}
+    hook = receiver["webhook_configs"][0]
+    assert hook["max_alerts"] == 5 and hook["send_resolved"] is True      # not secrets
+    assert hook["http_config"]["basic_auth"]["password"] == "••••••"
+    assert hook["http_config"]["http_headers"]["X-Api"]["values"] == ["••••••"]
+
+
+def test_numbers_are_blanked_in_the_log_as_written(api, tmp_path):
+    from api import receiver_mask
+    path = tmp_path / "alertmanager.yml"
+    path.write_text(NUMBERS)
+    redact = receiver_mask.log_redactor("alertmanager", str(path))
+    for text in NUMBER_TEXTS:
+        assert redact(f"auth failed for {text} REASON\n") == "auth failed for *** REASON\n"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_patch_saves_numbers_as_they_were_written(am, changed):
+    am.path.write_text(NUMBERS)
+    body = am.client.get(URL).json()
+    if changed:                         # an entry added: matched by look, not place
+        body["receivers"][0]["webhook_configs"].insert(0, {"url": "http://new.example.com/"})
+    r = am.client.patch(URL, json=body)
+    assert r.status_code == 200, r.text
+    saved = am.path.read_text()
+    for line in ("smtp_auth_password: 73519246\n", "routing_key: 007351\n",
+                 "service_key: 86420.50\n", "password: 7351:8642\n", "- 86427351\n",
+                 "start_time: 09:00\n", "end_time: 17:00\n", "max_alerts: 5\n"):
+        assert line in saved, saved
+
+
+def test_a_new_number_replaces_a_stored_one(am):
+    am.path.write_text(NUMBERS)
+    body = am.client.get(URL).json()
+    body["receivers"][0]["pagerduty_configs"][0]["routing_key"] = 99887766
+    assert am.client.patch(URL, json=body).status_code == 200
+    saved = yaml.safe_load(am.path.read_text())["receivers"][0]["pagerduty_configs"][0]
+    assert saved["routing_key"] == 99887766 and saved["service_key"] == 86420.5
+
+
+# ── proxy_connect_header and oauth2.endpoint_params ──────────────────────────
+PROXY = "Basic ZmFrZTpwcm94eS05ZjNh"
+MAPS = {
+    "route": ROUTE,
+    "receivers": [{"name": "r", "webhook_configs": [{
+        "url": "http://gw.example.com/",
+        "http_config": {
+            "proxy_connect_header": {"Proxy-Authorization": [PROXY], "X-Extra": ["extra-9f3a"]},
+            "oauth2": {
+                "client_id": "workstation",
+                "endpoint_params": {"audience": "aud-9f3a", "assertion": "assert-9f3a"},
+                "proxy_connect_header": {"X-Token-Proxy": ["oauthproxy-9f3a"]},
+            },
+        },
+    }]}],
+}
+MAP_SECRETS = [PROXY, PROXY.split()[1], "extra-9f3a", "aud-9f3a", "assert-9f3a", "oauthproxy-9f3a"]
+
+
+def _http_config(path):
+    return yaml.safe_load(path.read_text())["receivers"][0]["webhook_configs"][0]["http_config"]
+
+
+def test_header_and_parameter_maps_are_masked_and_round_trip(am):
+    am.path.write_text(yaml.safe_dump(MAPS))
+    body = am.client.get(URL).json()
+    assert "9f3a" not in str(body) and "ZmFrZT" not in str(body)
+    hc = body["receivers"][0]["webhook_configs"][0]["http_config"]
+    assert hc["proxy_connect_header"]["Proxy-Authorization"] == ["••••••"]
+    assert hc["oauth2"]["endpoint_params"] == {"audience": "••••••", "assertion": "••••••"}
+    assert hc["oauth2"]["client_id"] == "workstation"
+
+    assert am.client.patch(URL, json=body).status_code == 200
+    assert _http_config(am.path) == MAPS["receivers"][0]["webhook_configs"][0]["http_config"]
+
+    hc["oauth2"]["endpoint_params"]["audience"] = "other"       # one edited, the rest kept
+    assert am.client.patch(URL, json=body).status_code == 200
+    saved = _http_config(am.path)
+    assert saved["oauth2"]["endpoint_params"] == {"audience": "other", "assertion": "assert-9f3a"}
+    assert saved["proxy_connect_header"]["Proxy-Authorization"] == [PROXY]
+
+
+def test_a_renamed_parameter_cannot_take_a_masked_value(am):
+    am.path.write_text(yaml.safe_dump(MAPS))
+    body = am.client.get(URL).json()
+    params = body["receivers"][0]["webhook_configs"][0]["http_config"]["oauth2"]["endpoint_params"]
+    params["renamed"] = params.pop("audience")
+    before = am.path.read_text()
+    r = am.client.patch(URL, json=body)
+    assert r.status_code == 422 and "endpoint_params.renamed" in r.text
+    assert am.path.read_text() == before
+
+
+@pytest.mark.parametrize("secret", MAP_SECRETS)
+def test_header_and_parameter_maps_are_blanked_in_logs(api, secret):
+    from api import receiver_mask
+    scrubbed = receiver_mask.scrubber(MAPS)(f"proxy said {secret} REASON")
+    assert scrubbed == "proxy said *** REASON"
+    assert secret not in receiver_mask.scrub_error(f"bad {secret}", MAPS)
+
+
+# ── Words that must stay ─────────────────────────────────────────────────────
+PLAIN = {"receivers": [{
+    "name": "r",
+    "pagerduty_configs": [{"routing_key": "critical"}],
+    "opsgenie_configs": [{"api_key": "changeme"}],
+    "webhook_configs": [
+        {"url": "https://alert@gw.example.com/api/v1/notify?priority=high&send=true&title#warning"}],
+}]}
+
+
+def test_ordinary_words_are_not_blanked(api):
+    from api import receiver_mask
+    scrub = receiver_mask.scrubber(PLAIN)
+    line = ("severity=critical priority high: connection refused true alert; "
+            "changeme title warning")
+    assert scrub(line) == line
+    url = PLAIN["receivers"][0]["webhook_configs"][0]["url"]        # the URL still goes
+    assert scrub(f"Post {url}: 404") == "Post https://gw.example.com/•••••• 404"
+
+
+@pytest.mark.parametrize("receiver,secret", [
+    ({"pagerduty_configs": [{"routing_key": "r0uting"}]}, "r0uting"),           # a digit
+    ({"pagerduty_configs": [{"routing_key": "abcdefghijklmnop"}]}, "abcdefghijklmnop"),   # long
+    ({"email_configs": [{"auth_password": "critical"}]}, "critical"),     # any password
+    ({"slack_configs": [{"bot_token": "sesame"}]}, "sesame"),             # any token
+    ({"webhook_configs": [{"url": "https://u:sesame@gw.example.com/"}]}, "sesame"),
+    ({"webhook_configs": [{"url": "https://same:same@gw.example.com/"}]}, "same"),
+    ({"webhook_configs": [{"url": "https://gw.example.com/?token=sesame"}]}, "sesame"),
+    ({"webhook_configs": [{"url": "https://gw.example.com/?p=1&api_key=sesame"}]}, "sesame"),
+    ({"webhook_configs": [{"url": "https://gw.example.com/?auth=sesame"}]}, "sesame"),
+    ({"webhook_configs": [{"url": "https://gw.example.com/?q=qu3ry"}]}, "qu3ry"),
+    ({"webhook_configs": [{"url": "https://t0ken@gw.example.com/"}]}, "t0ken"),
+    # an unencoded "?" or "#" in a password: what looks like a query is part of it
+    ({"webhook_configs": [{"url": "http://john.doe:1234/pa?ss@vllm.lan/v1"}]}, "john.doe"),
+])
+def test_real_secrets_are_still_blanked(api, receiver, secret):
+    from api import receiver_mask
+    scrub = receiver_mask.scrubber({"receivers": [{"name": "r", **receiver}]})
+    assert scrub(f"refused {secret} REASON") == "refused *** REASON"
+
+
+# ── A config that cannot be read ─────────────────────────────────────────────
+# PyYAML raises more than YAMLError, and several of those messages quote a value.
+BROKEN = [
+    b"a: !!int fake-9f3a\n",            # ValueError
+    b"a: !!float fake-9f3a\n",          # ValueError
+    b"a: !!bool fake-9f3a\n",           # KeyError
+    b"a: !!timestamp fake-9f3a\n",      # text now: parses
+    b"password: fake-9f3a\n\xff\n",     # UnicodeDecodeError
+    b'password: "fake-9f3a" oops\n',    # YAMLError
+]
+UNREADABLE = [doc for doc in BROKEN if b"timestamp" not in doc]
+
+
+@pytest.mark.parametrize("doc", UNREADABLE)
+def test_a_patch_over_an_unreadable_config_is_a_clean_500(am, caplog, doc):
+    am.path.write_bytes(doc)
+    with caplog.at_level(logging.DEBUG):
+        for body in ({"route": ROUTE}, {"receivers": [{"name": "r"}]}):
+            r = am.client.patch(URL, json=body)         # raises if the route does
+            assert r.status_code == 500
+            assert r.json()["detail"]["message"].startswith("Failed to read")
+            assert "9f3a" not in r.text
+        assert am.client.get(URL).status_code == 500
+    assert "Failed to read the Alertmanager config" in caplog.text
+    assert "9f3a" not in caplog.text and "Traceback" not in caplog.text
+    assert am.path.read_bytes() == doc and am.fake.calls == []
+
+
+@pytest.mark.parametrize("doc", BROKEN)
+def test_the_log_view_survives_any_config(api, tmp_path, caplog, doc):
+    from api import receiver_mask
+    path = tmp_path / "alertmanager.yml"
+    path.write_bytes(doc)
+    with caplog.at_level(logging.DEBUG):
+        redact = receiver_mask.log_redactor("alertmanager", str(path))
+        assert redact("get https://h.example.com/tok-9f3a REASON\n") == (
+            "get https://h.example.com/•••••• REASON\n")
+    assert "9f3a" not in caplog.text
+
+
+@pytest.mark.parametrize("receivers", ["5", "[{name: [x]}]", "nonsense"])
+def test_new_receivers_can_replace_broken_ones(am, receivers):
+    am.path.write_text(f"route: {{receiver: r}}\nreceivers: {receivers}\n")
+    r = am.client.patch(URL, json={"receivers": [{"name": "r"}]})
+    assert r.status_code == 200, r.text
+    assert yaml.safe_load(am.path.read_text())["receivers"] == [{"name": "r"}]
+
+
+# ── The live stream ──────────────────────────────────────────────────────────
+SLACK = "https://hooks.slack.example/services/T000/B000/XyZslack9f3a"
+STAMP = "2026-12-25T10:00:00.123456789Z "
+
+
+class Chunks(FakeContainer):
+    """A container whose log stream yields ``chunks()``."""
+
+    def __init__(self, chunks):
+        super().__init__("alertmanager", "exited")
+        self.chunks = chunks
+
+    def start(self):
+        self.status = "exited"
+
+    def logs(self, **kw):
+        return self.chunks()
+
+
+@pytest.fixture
+def stream(api, monkeypatch, tmp_path):
+    """stream(chunks): the data lines of GET /logs/stream."""
+    from api import operations, services
+    path = tmp_path / "alertmanager.yml"
+    path.write_text(yaml.safe_dump({"receivers": [{"name": "r", "slack_configs": [{"api_url": SLACK}]}]}))
+    monkeypatch.setattr(operations, "ALERTMANAGER_CONFIG", str(path))
+
+    def run(chunks):
+        monkeypatch.setattr(services, "_get_container", lambda name: Chunks(chunks))
+        r = api.client.get("/api/services/alertmanager/logs/stream")
+        assert r.status_code == 200
+        _wait_streams_drained()
+        return [e[len("data: "):] for e in r.text.split("\n\n") if e]
+
+    run.config = path
+    return run
+
+
+@pytest.mark.parametrize("piece", ["XyZslack9f3a", "services/T000", "https://hooks", "com/"])
+def test_a_url_split_across_chunks_is_masked(stream, piece):
+    line = f"{STAMP}Post {SLACK}: REASON\n".encode()
+    at = max(line.find(piece.encode()), 0) + 4
+    lines = stream(lambda: iter([line[:at], line[at:]]))
+    assert lines == [f"{STAMP}Post https://hooks.slack.example/•••••• REASON"]
+
+
+def test_one_byte_chunks_give_whole_lines(stream):         # as for a tty container
+    text = f"{STAMP}é path /services/T000/B000/XyZslack9f3a\n{STAMP}last, no newline".encode()
+    lines = stream(lambda: (text[i:i + 1] for i in range(len(text))))
+    assert lines == [f"{STAMP}é path /***", f"{STAMP}last, no newline"]
+
+
+def test_lines_that_share_a_chunk_are_not_held(stream):
+    lines = stream(lambda: iter([b"one\ntwo\nthr", b"ee\n"]))
+    assert lines == ["one", "two", "three"]
+
+
+def test_an_endless_line_is_sent_in_pieces(stream, monkeypatch):
+    from api import services
+    monkeypatch.setattr(services, "MAX_HELD_LOG_BYTES", 10)
+    lines = stream(lambda: iter([b"0123456", b"789abc", b"def\n"]))
+    assert lines == ["0123456789abc", "def"]
+
+
+def test_a_config_changed_during_a_stream_is_picked_up(stream):
+    new = {"receivers": [{"name": "r", "pagerduty_configs": [{"routing_key": "added-9f3a"}]}]}
+
+    def chunks():
+        yield b"first added-9f3a\n"                     # not a secret yet
+        stream.config.write_text(yaml.safe_dump(new))
+        yield b"then added-"                            # and split over the change
+        yield b"9f3a\n"
+
+    assert stream(chunks) == ["first added-9f3a", "then ***"]

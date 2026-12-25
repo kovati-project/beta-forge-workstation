@@ -520,8 +520,9 @@ are masked:
 * the value under any key that names a secret (`token`, `secret`, `password`,
   `key`, `credential` anywhere in the name: `api_key`, `bot_token`,
   `app_token`, `token_id`, `alert_source_token`, `auth_password`,
-  `credentials`, `client_secret`, ...), and every string of the `values` and
-  `secrets` lists of `http_headers`, reads `••••••`;
+  `credentials`, `client_secret`, ...), every value of the `values` and
+  `secrets` lists of `http_headers`, and every value in `proxy_connect_header`
+  and `oauth2.endpoint_params`, numbers included, reads `••••••`;
 * a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
   userinfo, a path, a query or a fragment keeps only scheme, host and port:
   `https://ntfy.sh/••••••`, `http://proxy.example:3128/••••••`. Where a
