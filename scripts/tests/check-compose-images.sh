@@ -163,12 +163,7 @@ for img in "${BUILT[@]}"; do echo "skip    $img (built locally)"; done
 for img in "${IMAGES[@]}"; do
     if [[ "$img" == *'$'* ]]; then echo "FAIL    $img (unresolved variable)"; fail=1; continue; fi
 
-    # name:tag@sha256:... is pulled by the digest alone. `manifest inspect` on the
-    # full reference fetches by tag and fails once the tag has moved on, though the
-    # pinned digest still pulls, so look up name@digest instead.
-    ref=$img
-    if [[ "$img" == *@sha256:* ]]; then ref="$(image_repo "$img")@${img#*@}"; fi
-    if out=$(docker manifest inspect "$ref" 2>&1 >/dev/null); then
+    if out=$(docker manifest inspect "$img" 2>&1 >/dev/null); then
         if [ -n "${KNOWN_BROKEN[$img]:-}" ]; then
             echo "STALE   $img resolves again; remove it from KNOWN_BROKEN (${KNOWN_BROKEN[$img]})"
             fail=1
