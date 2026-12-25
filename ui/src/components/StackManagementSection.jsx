@@ -5,6 +5,7 @@ import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
@@ -47,6 +48,13 @@ export function StackManagementSection({ isAppliance }) {
     setLoading(false);
   });
 
+  // A reload that replaces the table with "Unavailable" says so.
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('images');
+  };
+
   const handleUpdateAll = async () => {
     if (updating) return;
     if (!(await confirm({
@@ -81,6 +89,7 @@ export function StackManagementSection({ isAppliance }) {
 
       // Reload images, whatever the outcome: some services may have been updated
       await reload();
+      failed.deliver('images');
     } catch (err) {
       if (isBusyRefusal(err)) {
         setBusy(busyText(err));
@@ -109,7 +118,7 @@ export function StackManagementSection({ isAppliance }) {
       text = `Rollback failed: ${namingService(name, failure.message)}`;
     }
     setRollbackResults((prev) => [...prev, { id, tone, text: text + lateNote(outcome, late) }]);
-    if (!failure) await reload();
+    if (!failure) await reloadAndTell();
   });
   const rollingBack = (serviceName) => isPageActionRunning(rollbacks, 'rollback', serviceName);
 
@@ -179,7 +188,7 @@ export function StackManagementSection({ isAppliance }) {
         {updating ? '⟳ Updating images...' : 'Update Images'}
       </button>
       {' '}
-      <RefreshButton onClick={reload} refreshing={refreshing} disabled={updating} what="image list" />
+      <RefreshButton onClick={reloadAndTell} refreshing={refreshing} disabled={updating} what="image list" />
 
       {updateLines.length > 0 && (
         <div className="update-progress">
@@ -187,7 +196,7 @@ export function StackManagementSection({ isAppliance }) {
         </div>
       )}
 
-      {imagesError && <Unavailable what="image list" reason={imagesError} />}
+      {imagesError && <Unavailable key={failed.key('images')} role={failed.role('images')} what="image list" reason={imagesError} />}
 
       {!imagesError && (
       <table className="stack-table">
