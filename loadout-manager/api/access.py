@@ -476,7 +476,7 @@ def webhook_authorized(request: HTTPConnection) -> bool:
     """Whether a POST to the Alertmanager webhook carries the shared secret.
 
     Alertmanager sends ``Authorization: Bearer <token>`` (http_config in
-    configs/prometheus/alertmanager.yml). With no token configured the webhook
+    configs/alertmanager/alertmanager.yml). With no token configured the webhook
     stays open, as before, so an upgrade cannot silently drop alerts on a host
     whose docker/.env predates the setting; startup logs a warning then.
     Independent of LOADOUT_REQUIRE_AUTH: the webhook cannot present an API key."""

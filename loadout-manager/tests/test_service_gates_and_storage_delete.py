@@ -461,7 +461,7 @@ def data(api, monkeypatch, tmp_path):
     (root / "loadout-manager/state.json").write_text("{}")
     (root / "backups/run1/dump.sql").write_text("x")
     monkeypatch.setattr(storage, "DATA_DIR", root)
-    monkeypatch.setattr(storage.services_api, "docker_client", None)
+    monkeypatch.setattr(storage.services_api, "docker_client", FakeDockerClient())
     return SimpleNamespace(root=root, storage=storage, mp=monkeypatch)
 
 
@@ -618,10 +618,15 @@ def test_unreadable_docker_state_fails_closed(api, data):
     assert (data.root / "datasets/text/a.jsonl").exists()
 
 
-def test_without_docker_the_static_rules_still_apply(api, data):
-    assert data.storage.services_api.docker_client is None
-    assert delete(api, "models/vllm/qwen").status_code == 403
-    assert delete(api, "datasets/text/a.jsonl").status_code == 200
+def test_without_a_docker_client_nothing_is_deleted(api, data):
+    """Docker unreachable when the manager started: what running containers use
+    is unknown, not "nothing" (#440, as #420 for models)."""
+    data.mp.setattr(data.storage.services_api, "docker_client", None)
+    r = delete(api, "datasets/text/a.jsonl")
+    assert r.status_code == 503
+    assert r.json()["detail"] == "Cannot check running containers' mounts, refusing to delete"
+    assert (data.root / "datasets/text/a.jsonl").exists()
+    assert delete(api, "models/vllm/qwen").status_code == 403      # the static rules first
 
 
 def test_first_start_of_minio_runs_its_init_container(lm, svc, monkeypatch):
@@ -640,3 +645,20 @@ def test_first_start_of_minio_runs_its_init_container(lm, svc, monkeypatch):
     r = start(svc.api, "minio")
     assert r.status_code == 200, r.text
     assert seen == [("compose.storage.yml", ("up", "-d", "minio"), None)]
+
+
+# ── required secrets (#440) ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("line,missing", [
+    ('POSTGRES_ADMIN_PASSWORD=""', True),
+    ("POSTGRES_ADMIN_PASSWORD=''", True),
+    ('POSTGRES_ADMIN_PASSWORD="" # not set yet', True),
+    ('POSTGRES_ADMIN_PASSWORD="s3cret"', False),
+    ("export POSTGRES_ADMIN_PASSWORD=s3cret", False),
+])
+def test_required_secrets_are_read_as_compose_reads_them(monkeypatch, tmp_path, line, missing):
+    from api import services
+    env = tmp_path / ".env"
+    env.write_text(line + "\n")
+    monkeypatch.setattr(services, "_ENV_FILE", env)
+    assert services._missing_secrets("postgres") == (["POSTGRES_ADMIN_PASSWORD"] if missing else [])
