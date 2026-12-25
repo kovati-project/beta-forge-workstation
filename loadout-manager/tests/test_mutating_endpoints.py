@@ -566,7 +566,11 @@ def test_alertmanager_config_is_mounted_where_the_api_reads_it():
     mount = "../configs/prometheus:/configs/prometheus"
     assert mount in vols                                     # read-write, that one directory
     assert not any(isinstance(v, str) and v.startswith("../configs") and v != mount for v in vols)
-    assert operations.ALERTMANAGER_CONFIG.startswith("/configs/prometheus/")
+    # The default, not the running value: conftest points ALERTMANAGER_CONFIG
+    # at the session's scratch dir so tests never read the host's (#289).
+    src = Path(operations.__file__).read_text(encoding="utf-8")
+    default = re.search(r'ALERTMANAGER_CONFIG = os\.getenv\(\s*"ALERTMANAGER_CONFIG",\s*"([^"]+)"', src)
+    assert default and default.group(1).startswith("/configs/prometheus/")
     assert (REPO / "configs/prometheus/alertmanager.yml").is_file()
 
 
