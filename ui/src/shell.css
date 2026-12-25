@@ -83,7 +83,8 @@
   align-items: center;
   font-size: var(--fs-base);
   color: var(--text2);
-  transition: all 0.15s ease;
+  /* Not `all`: that includes visibility, and links stayed painted after the drawer closed. */
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
   user-select: none;
 }
 
@@ -226,6 +227,23 @@
   background-color: var(--bg);
 }
 
+/* Controls of the narrow-screen drawer; not shown on wider screens. */
+.topbar-menu,
+.sidebar-close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 36px;
+  min-height: 36px;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+
 /* Responsive adjustments */
 
 @media (max-width: 1920px) {
@@ -235,54 +253,68 @@
 }
 
 @media (max-width: 768px) {
-  .shell {
-    flex-direction: column;
-  }
-
+  /* The sidebar is a drawer over the page, opened from the top bar. Hidden with
+     visibility, so its links are out of the tab order while it is closed. */
   .sidebar {
-    width: 100%;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-    flex-direction: row;
-    padding: 8px;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 901;
+    width: min(260px, 80vw);
+    visibility: hidden;
+    /* Keeps a focused link clear of the sticky close button. */
+    scroll-padding-top: 52px;
   }
 
-  .sidebar-logo {
-    border-bottom: none;
-    border-right: 1px solid var(--border);
-    padding: 8px;
-    margin-right: 8px;
+  .sidebar.open {
+    visibility: visible;
+  }
+
+  /* On a short screen the whole drawer scrolls, not the link list inside it. */
+  .sidebar-nav {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .sidebar-help {
+    margin-top: auto;
+  }
+
+  .sidebar-logo,
+  .sidebar-help,
+  .sidebar-footer {
     flex-shrink: 0;
   }
 
-  .sidebar-nav {
-    flex: 1;
-    padding: 0;
+  .sidebar-nav-item {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .sidebar-close {
     display: flex;
-    gap: 8px;
-    overflow-x: auto;
-    overflow-y: hidden;
+    /* Stays in reach while a short screen scrolls the drawer. The negative margin
+       lets the logo start at the top, beside it. */
+    position: sticky;
+    top: 8px;
+    z-index: 1;
+    flex-shrink: 0;
+    align-self: flex-end;
+    margin: 8px 8px -44px 0;
+    background-color: var(--surface);
   }
 
-  .sidebar-section {
+  .sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: var(--black-a60);
+  }
+
+  .topbar-menu {
     display: flex;
-    margin: 0;
-    padding: 0;
-    gap: 4px;
-  }
-
-  .sidebar-section-header {
-    display: none;
-  }
-
-  .sidebar-footer {
-    border-top: none;
-    border-left: 1px solid var(--border);
-    padding: 8px;
-    margin-left: auto;
-    flex-direction: row;
-    gap: 8px;
+    padding: 0 8px;
   }
 
   /* The badges and clock take a second row when they do not fit beside the

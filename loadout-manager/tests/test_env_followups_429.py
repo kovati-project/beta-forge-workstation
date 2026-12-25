@@ -81,6 +81,18 @@ def test_no_second_quote_strip_is_left():
         assert ".strip('\"').strip(\"'\")" not in text, rel
 
 
+# ── database wait settings (#517 follow-up) ─────────────────────────────────
+
+def test_the_database_wait_settings_reach_the_manager(main_module):
+    from api import db_gate
+    env = _manager_environment()
+    example = (DOCKER / ".env.example").read_text(encoding="utf-8")
+    for name, default in (("DB_WAIT_TIMEOUT", db_gate.DEFAULT_WAIT_TIMEOUT),
+                          ("DB_STABLE_INTERVAL", db_gate.DEFAULT_STABLE_INTERVAL)):
+        assert env[name] == f"${{{name}:-{default}}}"
+        assert f"\n# {name}={default}\n" in example
+
+
 # ── 2. WORKSTATION_HOST from docker/.env ────────────────────────────────────
 
 def test_workstation_host_is_not_passed_into_the_manager():

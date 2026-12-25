@@ -62,6 +62,11 @@ services:
       - COMPOSE_DIR=/compose
       - ENV_FILE=/compose/.env
       - LOADOUT_SCHEDULE_TZ=${LOADOUT_SCHEDULE_TZ:-}
+      # api/db_gate.py: how long the API waits for a database or Redis before it
+      # applies what depends on it, and the gap between the two checks of one
+      # without a healthcheck. Same defaults as scripts/lib/databases.sh.
+      - DB_WAIT_TIMEOUT=${DB_WAIT_TIMEOUT:-180}
+      - DB_STABLE_INTERVAL=${DB_STABLE_INTERVAL:-5}
       # Host path of the repo checkout (#281); the deploy scripts export REPO_ROOT.
       # The manager replaces it with the real source of its /compose mount at start
       # (api/hostpath.py), so a plain `up -d` from another location works too (#379).

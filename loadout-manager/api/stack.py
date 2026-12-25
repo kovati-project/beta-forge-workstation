@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 from datetime import datetime
-from typing import AsyncIterator, Dict, List, Optional, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from fastapi.responses import StreamingResponse
 import docker
@@ -261,9 +261,11 @@ def _apply_rank(name: str) -> int:
     return 1 + APPLY_LAST.index(name) if name in APPLY_LAST else 0
 
 
-async def _apply_service(name: str, compose_file: str):
+async def _apply_service(name: str, compose_file: str,
+                         report: Optional[Callable[[str], None]] = None):
     """Recreate one service if its image changed (only if it is running, and only
-    once the databases and Redis it depends on are healthy: db_gate).
+    once the databases and Redis it depends on are healthy: db_gate, which gives
+    ``report`` its progress lines while it waits).
     Returns (stream lines, error text or None)."""
     svc = _compose_service(name)
     rc, out = await secrets_api._run(
@@ -273,7 +275,7 @@ async def _apply_service(name: str, compose_file: str):
                 f"{name}: could not check whether it is running")
     if not out:
         return [], None  # stopped: left stopped, it starts on the new image
-    blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc)
+    blocked = await db_gate.unhealthy_dependencies(secrets_api.COMPOSE_DIR, compose_file, svc, report)
     if blocked:
         return ([f"ERROR: {name}: not applied, {db_gate.why_held(blocked)}. "
                  f"Run the update again once that is fixed."],
@@ -290,6 +292,24 @@ async def _apply_service(name: str, compose_file: str):
     if note:
         lines.append(note)
     return lines, None
+
+
+async def _apply_reporting(name: str, compose_file: str, result: Dict) -> AsyncIterator[str]:
+    """_apply_service, yielding its progress lines while it runs; what it returns
+    goes to result["msgs"] and result["err"]. Close it (aclosing) so that a client
+    that goes away ends the apply before the stack lock is released."""
+    lines: asyncio.Queue = asyncio.Queue()
+    task = asyncio.ensure_future(_apply_service(name, compose_file, lines.put_nowait))
+    task.add_done_callback(lambda _: lines.put_nowait(None))
+    try:
+        while (line := await lines.get()) is not None:
+            yield line
+        result["msgs"], result["err"] = task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
@@ -422,7 +442,8 @@ async def update_all_services():
        the same image. Database containers (REPORT_ONLY) are never recreated by
        the update, only reported when their image or definition is behind. A
        service whose database or Redis is not running and healthy (after up to
-       DB_WAIT_TIMEOUT seconds) is left as it is and named as an error. GPU and profile services are
+       DB_WAIT_TIMEOUT seconds, with progress lines while it waits) is left as it is
+       and named as an error. GPU and profile services are
        skipped with a message: the loadout brings them up, so activate the
        current loadout again to move them onto the new images.
 
@@ -487,7 +508,11 @@ async def update_all_services():
                                        "the apply continues detached", name)
                         raise
                 else:
-                    msgs, err = await _apply_service(name, compose_file)
+                    result: Dict = {}
+                    async with contextlib.aclosing(_apply_reporting(name, compose_file, result)) as progress:
+                        async for line in progress:
+                            yield _sse(line)
+                    msgs, err = result["msgs"], result["err"]
                 for m in msgs:
                     yield _sse(m)
                 if err:
@@ -498,7 +523,11 @@ async def update_all_services():
                         # companion alone would split them across two versions
                         yield _sse(f"Skipped {companion}: {name} was not applied, and both must run the same image")
                         continue
-                    c_msgs, c_err = await _apply_service(companion, compose_file)
+                    result = {}
+                    async with contextlib.aclosing(_apply_reporting(companion, compose_file, result)) as progress:
+                        async for line in progress:
+                            yield _sse(line)
+                    c_msgs, c_err = result["msgs"], result["err"]
                     for m in c_msgs:
                         yield _sse(m)
                     if c_err:

@@ -178,7 +178,7 @@ def test_caddy_apply_finishes_even_if_the_client_disconnects_mid_apply(stack, mo
     import asyncio
     finished = []
 
-    async def fake_apply(name, compose_file):
+    async def fake_apply(name, compose_file, report=None):
         if name == "caddy":
             await gate.wait()
             finished.append(name)
