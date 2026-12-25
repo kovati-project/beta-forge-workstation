@@ -302,7 +302,10 @@ elif [ "$LOADOUT_ACTIVE_PROFILE" = "idle" ]; then
 else
     up_svcs="" down_svcs=""
     for svc in $LOADOUT_RUNNING_SERVICES; do
-        if container_running "$svc"; then up_svcs="$up_svcs $svc"; else down_svcs="$down_svcs $svc"; fi
+        if container_running "$svc"; then up_svcs="$up_svcs $svc"
+        # opted out since the loadout started (DISABLED_SERVICES): stays down
+        elif service_disabled "$svc"; then log_step "  $svc is in DISABLED_SERVICES; not starting it."
+        else down_svcs="$down_svcs $svc"; fi
     done
     if [ -z "$up_svcs" ]; then
         # Nothing of the loadout is up (the normal case at boot): have the

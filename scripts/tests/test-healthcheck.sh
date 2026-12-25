@@ -259,6 +259,19 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVI
 rc=$?
 check "disabled but running: still shown as checked" bash -c '[ "$1" -eq 0 ] && ! grep -q "(disabled)" "$2"' _ "$rc" "$WORK/out"
 
+# A service of the loadout that was opted out after it started is only required
+# while it runs.
+run_hc STUB_RUNNING="$ALWAYS_ON vllm-huihui-coder-fp8 vllm-embed" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
+rc=$?
+check "opted-out loadout service, not running: exit 0" test "$rc" -eq 0
+check "opted-out loadout service: says so" said "vllm-huihui-fp8 (disabled)"
+check "opted-out loadout service: not probed" not_probed "localhost:8004"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
+rc=$?
+check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

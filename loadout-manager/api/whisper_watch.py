@@ -156,8 +156,9 @@ def _new_start(started: Optional[str]) -> None:
 
 
 def _expected() -> bool:
-    """True while the active loadout includes whisper and no switch is running.
-    False when that cannot be told: nothing is probed or restarted then."""
+    """True while the active loadout includes whisper, the host has not opted
+    out of it and no switch is running. False when that cannot be told: nothing
+    is probed or restarted then."""
     lm = services_api._loadout_main()
     if lm is None or lm.state["switching"] or not lm.state["active_profile"]:
         return False
@@ -166,7 +167,9 @@ def _expected() -> bool:
     except Exception as e:
         logger.warning("whisper watch: cannot read profiles: %s", e)
         return False
-    return voice.WHISPER_SERVICE in ((profile or {}).get("services") or [])
+    services = (profile or {}).get("services") or []
+    return (voice.WHISPER_SERVICE in services
+            and voice.WHISPER_SERVICE not in lm.left_out_now(services))
 
 
 def degraded() -> Dict[str, int]:
