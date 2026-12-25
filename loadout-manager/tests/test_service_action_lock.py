@@ -106,6 +106,7 @@ async def test_second_action_on_a_busy_service_is_409(svc, async_client, parked,
         assert two.status_code == 409, two.text
         assert message(two) == (f"n8n is busy: a {first} is in progress. "
                                 f"Try again when it has finished.")
+        assert two.json()["detail"]["code"] == "busy"
         c.release.set()
         assert (await one).status_code == 200
         # released on success, and before the answer is sent
@@ -221,7 +222,7 @@ async def test_several_services_are_claimed_together_or_not_at_all():
     release = service_locks.claim("a stop", "authentik-worker")
     with pytest.raises(HTTPException) as refused:
         service_locks.claim("a rollback", "authentik", "authentik-worker")
-    assert refused.value.detail.startswith("authentik-worker is busy: a stop")
+    assert refused.value.detail["message"].startswith("authentik-worker is busy: a stop")
     assert service_locks.current("authentik") is None
     release()
 
@@ -288,8 +289,8 @@ async def test_start_holds_the_service_while_it_waits_for_the_database(
     async def unhealthy(*a, **k):
         waiting.set()
         await release.wait()
-        return ["postgres"]
-    monkeypatch.setattr(db_gate, "unhealthy_dependencies", unhealthy)
+        return db_gate.Held(db_gate.why_held(["postgres"]), [], ["postgres"])
+    monkeypatch.setattr(db_gate, "held_back", unhealthy)
     async with async_client as client:
         one = asyncio.ensure_future(post(client, "n8n", "start"))
         await asyncio.wait_for(waiting.wait(), 5)
@@ -392,7 +393,7 @@ async def test_a_cancelled_stack_update_releases_the_service(api, monkeypatch):
     async def never(*a, **k):
         waiting.set()
         await asyncio.Event().wait()
-    monkeypatch.setattr(db_gate, "unhealthy_dependencies", never)
+    monkeypatch.setattr(db_gate, "held_back", never)
     api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])
     progress = stack._apply_reporting("n8n", "compose.agentic.yml", {})
     reading = asyncio.ensure_future(progress.__anext__())
@@ -415,7 +416,7 @@ async def test_rollback_of_a_busy_service_or_companion_is_409(api, monkeypatch):
         with pytest.raises(HTTPException) as refused:
             await stack.rollback_service("authentik")
         assert refused.value.status_code == 409
-        assert refused.value.detail.startswith(f"{busy} is busy: a restart")
+        assert refused.value.detail["message"].startswith(f"{busy} is busy: a restart")
         assert api.exec.calls == []
         assert not stack._stack_lock.locked() and not api.secrets._main()._maintenance
         release()
@@ -491,7 +492,7 @@ async def test_recreate_after_a_change_holds_back_a_service_that_stays_busy(api,
 
 async def test_a_busy_consumer_of_a_stale_redis_is_told_to_recreate_redis_first(api, monkeypatch):
     """#534's order also in the message for a service that stayed busy."""
-    from api import service_locks
+    from api import db_gate, service_locks
     release = service_locks.claim("a stop", "authentik")
 
     async def sleep(seconds):
@@ -500,7 +501,7 @@ async def test_a_busy_consumer_of_a_stale_redis_is_told_to_recreate_redis_first(
     async def old_password(container):
         return container == "authentik-redis"
     monkeypatch.setattr(service_locks, "_sleep", sleep)
-    monkeypatch.setattr(api.secrets, "_has_old_password", old_password)
+    monkeypatch.setattr(db_gate, "has_old_password", old_password)
     (result,) = await api.secrets.recreate_consumers([("compose.auth.yml", "authentik", None)])
     assert result["status"] == api.secrets.HELD_BACK
     assert "a stop was still in progress on it" in result["detail"]

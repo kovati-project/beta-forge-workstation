@@ -31,6 +31,7 @@ describe('Operations actions refused for a non-admin', () => {
   });
 
   it('Restart shows the server\'s reason', async () => {
-    expect(await refused('/api/operations/restart-service', [/^Services/, 'Restart'])).toBe(detail);
+    // named, since several restart outcomes can be shown together
+    expect(await refused('/api/operations/restart-service', [/^Services/, 'Restart'])).toMatch(new RegExp(`^[\\w-]+: ${detail.replace('.', '\\.')}$`));
   });
 });

@@ -1,5 +1,5 @@
 // Settings API utilities
-import { errorDetail } from './apiErrors';
+import { apiError, errorDetail } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
 
 export async function getSecrets() {
@@ -90,13 +90,14 @@ export async function updateAllServices() {
 }
 
 // `onProgress` gets a line while the rollback waits for a database.
-export async function rollbackService(serviceName, onProgress) {
+export async function rollbackService(serviceName, onProgress, signal) {
   try {
     const response = await fetchWithProgress(`/api/stack/rollback/${encodeURIComponent(serviceName)}`, {
       method: 'POST',
+      signal,
     }, onProgress);
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Rollback failed: HTTP ${response.status}`));
+    throw await apiError(response, `Rollback failed: HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rollback service:', error);
     throw error;
