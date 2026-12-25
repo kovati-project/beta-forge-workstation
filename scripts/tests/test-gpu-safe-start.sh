@@ -521,7 +521,7 @@ boot_parity() {
     for file in agentic training voice studio codegen; do
         named=$(positional up | awk -F'|' -v f="compose.$file.yml" '$1==f{print $2}' | tr ' ' '\n' | grep . | LC_ALL=C sort -u)
         listed=$(for svc in $(awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  [A-Za-z0-9_-]+:[[:space:]]*$/{gsub(/[: ]/,"");print}' "$REPO/docker/compose.$file.yml"); do
-            ( source "$REPO/scripts/lib/boot-services.sh"; boot_starts "compose.$file.yml" "$svc" ) && echo "$svc"
+            ( export REPO_ROOT="$REPO"; source "$REPO/scripts/lib/boot-services.sh"; boot_starts "compose.$file.yml" "$svc" ) && echo "$svc"
         done | LC_ALL=C sort -u)
         [ "$named" = "$listed" ] || { echo "compose.$file.yml: start-all ups [$named], boot_starts says [$listed]"; return 1; }
     done
