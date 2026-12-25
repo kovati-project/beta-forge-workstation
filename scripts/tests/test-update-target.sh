@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Test harness for #384: update.sh --to <tag|commit>.
+#
+# Real git (an "origin" repository and a clone of it, both temporary) with stub
+# `docker` and `curl`: the ref handling is what is under test, so git is not
+# stubbed. Nothing touches Docker, the network, /data or this repository.
+#
+# Usage: bash scripts/tests/test-update-target.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL_ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; fi
+}
+
+# Keep the user's and the system's git config out (signing, hooks, pull.rebase).
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+
+# ── stubs ─────────────────────────────────────────────────────────────────────
+STUB="$WORK/bin"
+mkdir -p "$STUB"
+# docker: one existing service (piper) in compose.voice.yml; STUB_UP_FAIL=1 makes `up` fail.
+cat > "$STUB/docker" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_DOCKER_LOG"
+case "$*" in
+  "ps -a "*) echo piper ;;
+  compose*" config --services") echo piper ;;
+  compose*" up "*) [ -z "${STUB_UP_FAIL:-}" ] || exit 1 ;;
+esac
+exit 0
+STUBEOF
+printf '#!/usr/bin/env bash\nexit 7\n' > "$STUB/curl"
+chmod +x "$STUB"/*
+
+# ── origin with three commits, and a host clone at the first ──────────────────
+ORIGIN="$WORK/origin"
+HOST="$WORK/host"
+git init -q -b main "$ORIGIN"
+mkdir -p "$ORIGIN/scripts/lib" "$ORIGIN/docker"
+cp "$REAL_ROOT"/scripts/update.sh "$REAL_ROOT"/scripts/init-secrets.sh "$ORIGIN/scripts/"
+cp "$REAL_ROOT"/scripts/lib/*.sh "$ORIGIN/scripts/lib/"
+printf 'docker/.env\nscripts/.last-applied-commit\n' > "$ORIGIN/.gitignore"
+# commit_voice <n>: a change to compose.voice.yml, so each step has something to apply
+commit_voice() {
+    printf 'services:\n  piper:\n    image: piper:%s\n' "$1" > "$ORIGIN/docker/compose.voice.yml"
+    git -C "$ORIGIN" add -A
+    git -C "$ORIGIN" commit -qm "v$1"
+}
+commit_voice 1
+git clone -q "$ORIGIN" "$HOST"
+printf 'MCP_AUTH_TOKEN=tok-test\n' > "$HOST/docker/.env"
+# committed after the clone: the host only gets these by fetching
+commit_voice 2; C2=$(git -C "$ORIGIN" rev-parse HEAD); git -C "$ORIGIN" tag -a -m two v0.2
+commit_voice 3; C3=$(git -C "$ORIGIN" rev-parse HEAD)
+C1=$(git -C "$ORIGIN" rev-parse "$C2~1")
+# a commit on another line, reachable only through a tag
+git -C "$ORIGIN" checkout -q -b side "$C1"; commit_voice 9; git -C "$ORIGIN" tag other
+git -C "$ORIGIN" checkout -q main
+
+export STUB_DOCKER_LOG="$WORK/docker.log"
+STATE="$HOST/scripts/.last-applied-commit"
+RC=0
+# run [VAR=value ...] [-- arg ...]: update.sh in the host clone.
+run() {
+    local -a envs=()
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    [ $# -eq 0 ] || shift
+    : > "$STUB_DOCKER_LOG"
+    RC=0
+    env PATH="$STUB:$PATH" UPDATE_STATE_FILE="$STATE" N8N_CONFIG_FILE="$WORK/n8n-config" \
+        SYSTEMD_UNIT_FILE="$WORK/no-unit" LOADOUT_STATE_FILE="$WORK/no-state" ${envs[@]+"${envs[@]}"} \
+        bash "$HOST/scripts/update.sh" "$@" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
+}
+head_is()  { [ "$(git -C "$HOST" rev-parse HEAD)" = "$1" ]; }
+state_is() { [ "$(cat "$STATE" 2>/dev/null)" = "$1" ]; }
+out_has()  { grep -Eq -- "$1" "$WORK/out" "$WORK/err"; }
+err_has()  { grep -Eq -- "$1" "$WORK/err"; }
+applied()  { grep -q 'compose.voice.yml up -d' "$STUB_DOCKER_LOG"; }
+refused()  { [ "$RC" != 0 ] && head_is "$1" && ! [ -s "$STUB_DOCKER_LOG" ] && [ ! -e "$STATE" ]; }
+
+echo "update.sh --to: refusals change nothing"
+run -- --to v9.9
+check "unknown ref: refused"                     refused "$C1"
+check "unknown ref: says so"                     err_has "Unknown ref 'v9.9'"
+git -C "$HOST" fetch -q; git -C "$HOST" reset -q --hard "$C2"
+run -- --to other
+check "diverged target: refused"                 refused "$C2"
+check "diverged target: says why"                err_has 'not a descendant of HEAD'
+run -- --to "$C1"
+check "older target: refused (no downgrade)"     refused "$C2"
+git -C "$HOST" checkout -q --detach "$C1"
+run -- --to "$C3"
+check "detached HEAD: refused"                   refused "$C1"
+check "detached HEAD: says how to fix it"        err_has 'HEAD is detached.*git checkout main'
+git -C "$HOST" checkout -q main; git -C "$HOST" reset -q --hard "$C1"
+for bad in "--to" "--to=" "--too v0.2" "v0.2"; do
+    # shellcheck disable=SC2086
+    run -- $bad
+    check "bad arguments '$bad': refused, nothing pulled" refused "$C1"
+done
+run -- --to -x
+check "a ref starting with '-' is refused"       refused "$C1"
+run -- --help
+check "--help: prints usage, changes nothing"    bash -c '[ "$0" = 0 ] && grep -q "^Usage:" "$1"' "$RC" "$WORK/out"
+check "--help: nothing ran"                      head_is "$C1"
+
+echo "update.sh --to: fast-forward"
+run -- --to v0.2
+check "tag not fetched yet: exits 0"             test "$RC" = 0
+check "tag: HEAD is the tagged commit, not the newest" head_is "$C2"
+check "tag: still on the branch"                 test "$(git -C "$HOST" symbolic-ref --short HEAD)" = main
+check "tag: the change is applied"               applied
+check "tag: recorded as applied"                 state_is "$C2"
+run -- --to v0.2
+check "same target again: already up to date"    out_has 'Already up to date'
+run -- --to="$C3"
+check "--to=<commit>: HEAD moves there"          head_is "$C3"
+check "--to=<commit>: recorded"                  state_is "$C3"
+
+echo "update.sh --to: the retry record (#188)"
+git -C "$HOST" reset -q --hard "$C1"; rm -f "$STATE"
+run STUB_UP_FAIL=1 -- --to v0.2
+check "failed run: exits non-zero"               test "$RC" != 0
+check "failed run: not recorded as applied"      state_is "$C1"
+check "failed run: the retry advice keeps the pin" out_has "scripts/update.sh --to ${C2:0:7} again"
+run -- --to v0.2
+check "retry: applies the failed change again"   applied
+check "retry: says so"                           out_has 'did not finish cleanly|retrying everything since'
+check "retry: now recorded"                      state_is "$C2"
+
+echo "update.sh without --to is unchanged"
+run
+check "plain run: pulls the newest"              head_is "$C3"
+check "plain run: recorded"                      state_is "$C3"
+git -C "$HOST" reset -q --hard "$C1"; rm -f "$STATE"
+run STUB_UP_FAIL=1
+check "plain failed run: advice names no target" out_has 'run scripts/update.sh again'
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[[ "$FAILS" -eq 0 ]]
