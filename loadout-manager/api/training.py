@@ -6,6 +6,7 @@ answer 501 with what to do instead. Training happens in the training
 containers (compose.training.yml), which a training loadout starts.
 """
 
+import logging
 from typing import Dict
 from fastapi import APIRouter, HTTPException
 
@@ -16,6 +17,7 @@ except ImportError:
 
 from . import runtime
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 TRAINING_LOADOUTS = "training-lora-text (Axolotl), training-lora-image (Kohya), training-unsloth (Unsloth)"
@@ -44,7 +46,10 @@ async def get_training_status() -> Dict:
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
-        return {**base, "containers": {}, "reason": f"{base['reason']} (Docker: {e})"}
+        # Docker's text can name the socket path, and this route is open (#434).
+        logger.warning("Training status: %s", e)
+        return {**base, "containers": {},
+                "reason": f"{base['reason']} (Docker cannot be queried; see the loadout-manager log)"}
     containers = {e.value: runtime.NOT_DEPLOYED if e.value not in states else states[e.value]["status"]
                   for e in TrainingEngine}
     return {**base, "containers": containers}
