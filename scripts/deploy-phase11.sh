@@ -86,11 +86,14 @@ fi
 
 # OpenHands keeps its own saved settings in /data/openhands/state, and those
 # win over the LLM_* env vars after the first start. Sync model and base URL
-# from compose.codegen.yml into them. Posting without llm_api_key keeps the
-# stored key.
-WANT_MODEL=$(grep -oP 'LLM_MODEL=\K\S+' docker/compose.codegen.yml)
-WANT_URL=$(grep -oP 'LLM_BASE_URL=\K\S+' docker/compose.codegen.yml)
-if SETTINGS=$(curl -sf http://localhost:3003/api/settings); then
+# into them, as the running container has them: compose.codegen.yml's defaults,
+# or OPENHANDS_LLM_MODEL / OPENHANDS_LLM_BASE_URL from docker/.env (#383).
+# Posting without llm_api_key keeps the stored key.
+WANT_MODEL=$(docker exec openhands printenv LLM_MODEL || true)
+WANT_URL=$(docker exec openhands printenv LLM_BASE_URL || true)
+if [ -z "$WANT_MODEL" ] || [ -z "$WANT_URL" ]; then
+    echo "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
+elif SETTINGS=$(curl -sf http://localhost:3003/api/settings); then
     BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
 import json, os, sys
 s = json.load(sys.stdin)
