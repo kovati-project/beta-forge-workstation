@@ -8,7 +8,8 @@ export function BackupRunOutput({ running, lines, notice }) {
   return (
     <div className="backup-run" data-testid="backup-run">
       {notice && (
-        <div className={`notice-banner backup-run-result${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`} role="status">
+        <div className={`notice-banner backup-run-result${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`}
+             role={notice.tone === 'fail' ? 'alert' : 'status'}>
           {notice.text}
           {notice.items?.length > 0 && (
             <ul className="notice-list">

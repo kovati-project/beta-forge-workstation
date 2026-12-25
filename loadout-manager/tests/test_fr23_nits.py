@@ -80,6 +80,7 @@ def test_rotation_refused_while_switching(seeded, lm, path):
     finally:
         lm.state["switching"] = False
     assert r.status_code == 409 and "switch" in r.json()["detail"]["message"]
+    assert r.json()["detail"]["code"] == "busy"
     assert seeded.env_file.read_text() == before
     assert _alters(seeded) == [] and seeded.exec.find("up") == []
 
@@ -120,6 +121,7 @@ def test_switch_is_refused_while_a_rotation_runs(seeded, lm):
     assert seen["claim"] is False and seen["rotating"] is True
     assert seen["activate"].status_code == 409
     assert "rotation" in seen["activate"].json()["detail"]["message"]
+    assert seen["activate"].json()["detail"]["code"] == "busy"
     assert lm.state["rotating"] is False and lm.state["switching"] is False
 
 
@@ -129,6 +131,7 @@ def test_stop_is_refused_while_a_rotation_runs(seeded, lm):
                    effect=lambda a: seen.setdefault("stop", seeded.client.post("/stop")))
     assert seeded.client.post("/api/secrets/rotate-all").status_code == 200
     assert seen["stop"].status_code == 409
+    assert seen["stop"].json()["detail"]["code"] == "busy"
 
 
 def test_a_second_rotation_is_refused_not_queued(seeded, lm):
@@ -139,6 +142,7 @@ def test_a_second_rotation_is_refused_not_queued(seeded, lm):
     assert seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate").status_code == 200
     assert seen["second"].status_code == 409
     assert "already in progress" in seen["second"].json()["detail"]["message"]
+    assert seen["second"].json()["detail"]["code"] == "busy"
 
 
 def test_rotation_releases_the_slot_after_a_failure(seeded, lm):

@@ -101,7 +101,6 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
 
 log()  { echo -e "${GREEN}[✓]${NC} $*"; }
 warn() { echo -e "${YELLOW}[!]${NC} $*"; }
@@ -114,6 +113,7 @@ ENV_FILE="docker/.env"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"   # env_file_value
+cd "$REPO_ROOT"   # after env-file.sh, which notes whether the caller passed OLDPWD
 
 # ── Arguments ─────────────────────────────────────────────────────────────────
 FORCE=0
@@ -381,13 +381,16 @@ ensure_webhook_token() {
         # Present but empty: fill it in. Write through the same inode (cat >), not
         # mv/sed -i: loadout-manager bind-mounts this single file.
         local tmp
-        tmp=$(umask 077; mktemp)
-        LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|" "$ENV_FILE" > "$tmp"
-        cat "$tmp" > "$ENV_FILE"
+        tmp=$(umask 077; mktemp) || return 1
+        if ! LC_ALL=C sed -E "$(env_file_sed_skip "$ENV_FILE")s|(${assigns}).*\$|\1${token}|" "$ENV_FILE" > "$tmp" \
+                || ! cat "$tmp" > "$ENV_FILE"; then
+            rm -f "$tmp"
+            return 1
+        fi
         rm -f "$tmp"
     else
-        [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE"
-        printf '%s=%s\n' "$key" "$token" >> "$ENV_FILE"
+        [[ -z "$(tail -c1 "$ENV_FILE")" ]] || printf '\n' >> "$ENV_FILE" || return 1
+        printf '%s=%s\n' "$key" "$token" >> "$ENV_FILE" || return 1
     fi
     log "$key generated and written to $ENV_FILE"
     warn "Recreate alertmanager to pick it up:"
@@ -417,7 +420,7 @@ ensure_langfuse_salt() {
     local salt content assigns
     salt=$(openssl rand -hex 32) || return 1
     [[ -n "$salt" ]] || return 1
-    content="$(cat "$ENV_FILE"; printf x)"
+    content="$(cat "$ENV_FILE" && printf x)" || return 1
     content="${content%x}"
     assigns=$(env_file_key_pattern LANGFUSE_SALT)
     if [[ "$how" == fill ]]; then
@@ -427,7 +430,7 @@ ensure_langfuse_salt() {
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="LANGFUSE_SALT=${salt}"$'\n'
     fi
-    printf '%s' "$content" > "$ENV_FILE"
+    printf '%s' "$content" > "$ENV_FILE" || return 1
     log "LANGFUSE_SALT generated and written to $ENV_FILE"
     warn "Recreate langfuse to use it: docker compose -f docker/compose.storage.yml up -d --force-recreate langfuse"
 }
@@ -452,7 +455,7 @@ ensure_mcp_token() {
     # failed openssl must never write an empty token (or touch docker/.env at all).
     token=$(openssl rand -hex 32) || return 1
     [[ -n "$token" ]] || return 1
-    content="$(cat "$ENV_FILE"; printf x)"
+    content="$(cat "$ENV_FILE" && printf x)" || return 1
     content="${content%x}"
     assigns=$(env_file_key_pattern MCP_AUTH_TOKEN)
     if [[ "$how" == fill ]]; then
@@ -462,7 +465,7 @@ ensure_mcp_token() {
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="MCP_AUTH_TOKEN=${token}"$'\n'
     fi
-    printf '%s' "$content" > "$ENV_FILE"
+    printf '%s' "$content" > "$ENV_FILE" || return 1
     log "MCP_AUTH_TOKEN generated and written to $ENV_FILE"
     warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
 }
@@ -484,7 +487,7 @@ ensure_hex_keys() {
         how=$(write_mode "$name") || return $?
         value=$(openssl rand -hex "${HEX_KEY_BYTES:-32}") || return 1
         [[ -n "$value" ]] || return 1
-        content="$(cat "$ENV_FILE"; printf x)"
+        content="$(cat "$ENV_FILE" && printf x)" || return 1
         content="${content%x}"
         assigns=$(env_file_key_pattern "$name")
         if [[ "$how" == fill ]]; then
@@ -559,7 +562,7 @@ ensure_jupyter_token() {
     local token content assigns
     token=$(openssl rand -hex 16) || return 1
     [[ -n "$token" ]] || return 1
-    content="$(cat "$ENV_FILE"; printf x)"
+    content="$(cat "$ENV_FILE" && printf x)" || return 1
     content="${content%x}"
     assigns=$(env_file_key_pattern JUPYTER_TOKEN)
     if [[ "$how" == fill ]]; then
@@ -569,7 +572,7 @@ ensure_jupyter_token() {
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="JUPYTER_TOKEN=${token}"$'\n'
     fi
-    printf '%s' "$content" > "$ENV_FILE"
+    printf '%s' "$content" > "$ENV_FILE" || return 1
     log "JUPYTER_TOKEN generated and written to $ENV_FILE"
     warn "The JupyterLab login token changed; recreate jupyterlab to use it (a loadout switch does that)."
 }
@@ -596,7 +599,7 @@ ensure_webui_admin() {
     local pw content email assigns
     pw=$(openssl rand -hex 16) || return 1
     [[ -n "$pw" ]] || return 1
-    content="$(cat "$ENV_FILE"; printf x)"
+    content="$(cat "$ENV_FILE" && printf x)" || return 1
     content="${content%x}"
     assigns=$(env_file_key_pattern WEBUI_ADMIN_PASSWORD)
     if [[ "$how" == fill ]]; then
@@ -606,7 +609,7 @@ ensure_webui_admin() {
         [[ -z "$content" || "$content" == *$'\n' ]] || content+=$'\n'
         content+="WEBUI_ADMIN_PASSWORD=${pw}"$'\n'
     fi
-    printf '%s' "$content" > "$ENV_FILE"
+    printf '%s' "$content" > "$ENV_FILE" || return 1
     email="$(read_env_value "$ENV_FILE" WEBUI_ADMIN_EMAIL)"
     log "WEBUI_ADMIN_PASSWORD generated and written to $ENV_FILE"
     warn "Open WebUI creates this admin (${email:-admin@kovati.local}) the next time open-webui starts, if it has no users;"
