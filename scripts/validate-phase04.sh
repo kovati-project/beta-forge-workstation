@@ -25,6 +25,13 @@ warn() {
     WARN=$((WARN + 1))
 }
 
+# The device IDs compose reserved for ComfyUI must be GPU 0 and nothing else.
+comfyui_on_gpu0() {
+    local ids
+    ids=$(docker inspect --format '{{range .HostConfig.DeviceRequests}}{{range .DeviceIDs}}{{println .}}{{end}}{{end}}' comfyui) || return 1
+    [[ "$ids" == 0 ]]
+}
+
 echo "=== Phase 04 Validation ==="
 echo ""
 
@@ -38,7 +45,7 @@ else
     warn "ComfyUI is not running (activate the image-studio loadout, then run this again)"
 fi
 check "Rembg container running"        "container_running rembg"
-check "Rembg API responding"           "curl -sf http://localhost:8190/ 2>/dev/null || true"
+check "Rembg API responding"           "curl -sf -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
 check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/upscale_models/"
 
 # Models
@@ -49,7 +56,7 @@ check "At least one ComfyUI checkpoint exists"  "output_has '.' ls /data/models/
 if (( COMFYUI )); then
     check "ComfyUI Manager installed"  "docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager"
     echo ""
-    check "ComfyUI assigned to GPU0"   "output_has '\"0\"' docker inspect comfyui"
+    check "ComfyUI assigned to GPU0"   "comfyui_on_gpu0"
 fi
 
 # InvokeAI should NOT be running

@@ -9,6 +9,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
 cd "$REPO_ROOT"
 
@@ -77,17 +79,52 @@ echo ""
 echo "Network Segmentation:"
 echo ""
 
-NETWORKS_OK=0
-for net in ai-inference ai-training ai-storage ai-monitoring ai-agents ai-auth; do
-    if docker network ls | grep -q "$net"; then
-        NETWORKS_OK=$(( NETWORKS_OK + 1 ))
-    fi
-done
-
-if [ "$NETWORKS_OK" -eq 6 ]; then
-    check_pass "All security networks created (6/6)"
+if ! NET_NAMES=$(docker network ls --format '{{.Name}}' 2>/dev/null); then
+    check_fail "Docker networks not checked: cannot query docker"
 else
-    check_fail "Missing networks: $((6 - NETWORKS_OK)) not found"
+    MISSING=()
+    for net in "${PHASE13_NETWORKS[@]}"; do
+        network_listed "$net" "$NET_NAMES" || MISSING+=("$net")
+    done
+    if [ "${#MISSING[@]}" -eq 0 ]; then
+        check_pass "All required networks exist (${#PHASE13_NETWORKS[@]}/${#PHASE13_NETWORKS[@]})"
+    else
+        check_fail "Missing networks: ${MISSING[*]}"
+    fi
+
+    # Isolation: the database networks must have no route outside.
+    ISOLATED=()
+    for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
+        # A missing one is already reported above.
+        if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
+    done
+    DIFY_FOUND=()
+    DIFY_ABSENT=()
+    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
+        if ! names=$(dify_network_names "$key"); then
+            check_fail "Network '$key' not checked: cannot query docker"
+        elif [ -z "$names" ]; then
+            DIFY_ABSENT+=("$key")
+        else
+            DIFY_FOUND+=("$key")
+            while IFS= read -r net; do ISOLATED+=("$net"); done <<< "$names"
+        fi
+    done
+    # Neither network: no Dify. One without the other: Dify is only partly there.
+    for key in "${DIFY_ABSENT[@]}"; do
+        if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
+            echo "Network '$key' not present (Dify not deployed): not checked"
+        else
+            check_fail "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
+        fi
+    done
+    for net in "${ISOLATED[@]}"; do
+        if [ "$(network_internal "$net")" = "true" ]; then
+            check_pass "Network '$net' is internal"
+        else
+            check_fail "Network '$net' is not confirmed internal (compose defines it with internal: true)"
+        fi
+    done
 fi
 
 echo ""

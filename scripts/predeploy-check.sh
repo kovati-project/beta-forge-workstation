@@ -20,6 +20,9 @@
 # the env file (#475): STALE means the role does not accept it (init.sql only runs
 # on an empty volume), and a recreated consumer would fail to connect.
 #
+# It lists apps that still wait for their first user, and says so when the Loadout
+# Manager API answers without a key (#579), with the runbook section that fixes each.
+#
 # It reports an unfinished write of the env file (FILE.bak-write-*): the deploy
 # scripts start nothing until that is resolved.
 #
@@ -43,7 +46,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --env-file) ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,33p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,36p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -159,6 +162,19 @@ while read -r container _ role key consumer <&3; do
 done 3<<<"$DB_ROLE_ROWS"
 if [[ $stale == 1 ]]; then
     echo "  fix: bash scripts/init-secrets.sh --sync-db-role-passwords (docs/troubleshooting-runbook.md)"
+fi
+
+# shellcheck source=lib/first-owner.sh
+source "$REPO_ROOT/scripts/lib/first-owner.sh"
+echo
+echo "Owner accounts and API access (does not change the exit status):"
+unclaimed=0
+while IFS='|' read -r state name note <&3; do
+    [[ "$state" != open ]] || { unclaimed=1; state=OPEN; }
+    printf '  %-8s %s\n' "$state" "$name: $note"
+done 3< <(first_owner_rows)
+if [[ $unclaimed == 1 ]]; then
+    echo "  fix: $FIRST_OWNER_DOC"
 fi
 
 exit "$bad"

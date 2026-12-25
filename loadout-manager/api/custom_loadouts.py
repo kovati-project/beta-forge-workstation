@@ -161,6 +161,43 @@ def _listed(spec, key: str) -> List[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
+def _others(specs: Dict, catalog: Dict[str, Dict], skip) -> Dict[str, Set[str]]:
+    """GPU sets of the stored loadouts other than the names in ``skip``. An entry
+    whose name is not text is left out: nothing could sort or serve its name."""
+    return {n: _gpu_union(_listed(sp, "services"), catalog)
+            for n, sp in specs.items()
+            if isinstance(n, str) and _encodable(n) and n not in skip}
+
+
+def _encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:       # a lone surrogate, which JSON and YAML allow
+        return False
+    return True
+
+
+def _all_encodable(*values) -> bool:
+    """Whether every string in ``values``, however nested, can be sent as UTF-8."""
+    stack, seen = list(values), set()
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            if not _encodable(value):
+                return False
+        elif isinstance(value, (dict, list, tuple, set)) and id(value) not in seen:
+            seen.add(id(value))      # YAML anchors can make a value contain itself
+            stack.extend(value)
+            if isinstance(value, dict):
+                stack.extend(value.values())
+    return True
+
+
+def _label(value) -> str:
+    """``value`` as text that a response can always carry."""
+    return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _profile_gpus(p: Dict) -> Set[str]:
     """Every GPU a (built-in or normalized) profile touches."""
     gpus = {str(g) for g in p.get("exclusive_gpus") or []}
@@ -181,14 +218,17 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
     warnings: List[str] = []
     others = others or {}
 
-    if not isinstance(name, str) or not NAME_RE.match(name):
+    # First: the messages below quote the input, and the response must encode.
+    if not _all_encodable(name, spec):
+        raise LoadoutError(["text must be valid UTF-8 (it has a lone surrogate)"])
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         errors.append("name must be 3-48 characters of a-z, 0-9 and '-', "
                       "starting and ending with a letter or digit")
     elif name in builtins:
         errors.append(f"'{name}' is a built-in loadout (profiles.yaml) and is read-only")
     if not isinstance(spec, dict):
         raise LoadoutError(errors + ["spec must be an object"])
-    unknown = sorted(set(spec) - SPEC_KEYS)
+    unknown = sorted(set(spec) - SPEC_KEYS, key=str)
     if unknown:
         errors.append(f"unknown field(s) {unknown}; allowed: {sorted(SPEC_KEYS)} "
                       f"(compose_files and gpu_assignment are derived from compose)")
@@ -245,9 +285,12 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
             errors.append("vram_required_gb must be a positive number for a loadout "
                           "that uses GPUs")
         elif exclusive_set and vram > CARD_VRAM_GB * len(exclusive_set):
-            errors.append(f"vram_required_gb {vram:g} exceeds the "
+            # An integer can be too large for :g, and a refused GPU index need
+            # not be a number.
+            shown = f"{vram:g}" if vram < 1e15 else "(too large)"
+            errors.append(f"vram_required_gb {shown} exceeds the "
                           f"{CARD_VRAM_GB * len(exclusive_set):g} GB of GPUs "
-                          f"{sorted(exclusive_set, key=int)}")
+                          f"{sorted(exclusive_set, key=lambda g: (len(g), g))}")
     else:
         if vram not in (None, 0):
             errors.append("vram_required_gb must be 0 or absent for a loadout "
@@ -367,14 +410,13 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         logger.error(f"Custom loadouts not loaded: cannot read compose files: {e}")
         skipped["(custom loadouts)"] = f"cannot read the compose files: {e}"
         return merged
-    others = {n: _gpu_union(_listed(sp, "services"), catalog)
-              for n, sp in specs.items() if n not in builtins}
+    others = _others(specs, catalog, builtins)
     for name, spec in specs.items():
         try:
             merged[name], _ = normalize(name, spec, builtins, catalog, others)
-        except LoadoutError as e:
-            logger.warning(f"Skipping custom loadout '{name}': {e}")
-            skipped[name] = str(e)
+        except Exception as e:  # whatever a hand edit does, it costs only its own entry
+            logger.warning(f"Skipping custom loadout '{_label(name)}': {_label(e)}")
+            skipped[_label(name)] = _label(e)
     return merged
 
 
@@ -385,7 +427,7 @@ def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
         specs = load_specs(path)
     except Exception:
         return []
-    return sorted(n for n, sp in specs.items()
+    return sorted(_label(n) for n, sp in specs.items()
                   if n != name and name in _listed(sp, "incompatible_with"))
 
 
@@ -411,8 +453,7 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
             raise KeyError(name)
         catalog = compose_catalog(compose_dir, files)
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
-        others = {n: _gpu_union(_listed(sp, "services"), catalog)
-                  for n, sp in specs.items() if n != name}
+        others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)
         specs[name] = clean
         _save_specs(specs, path)

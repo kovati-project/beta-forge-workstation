@@ -1,6 +1,6 @@
 # Phase 14 — Operations Runbook: Troubleshooting Guide
 
-[← Security Hardening](../steps/13-security-hardening.md) | [↑ Project Plan](../PROJECT_PLAN.md)
+[← Security Hardening](../plan/steps/13-security-hardening.md) | [↑ Project Plan](../plan/PROJECT_PLAN.md)
 
 ---
 
@@ -8,7 +8,7 @@
 
 **Before troubleshooting anything:**
 1. Run `bash scripts/healthcheck.sh` to identify failing services
-2. Run `bash scripts/backup.sh` to preserve state before changes
+2. Run `sudo bash scripts/backup.sh` to preserve state before changes (`/data/backups` is root-only)
 3. Check Grafana dashboards for temperature/performance anomalies
 4. Review `docker logs <container>` for error messages
 
@@ -25,21 +25,23 @@
 # Check Docker is running
 docker info
 
-# Check specific compose file
-docker compose -f docker/compose.storage.yml config
+# Check specific compose file (--quiet: without it every secret is printed)
+docker compose -f docker/compose.storage.yml config --quiet
 
-# Watch startup in detail (remove 'set -e' from start-all.sh temporarily)
-bash -x scripts/start-all.sh 2>&1 | head -100
+# Keep the whole startup output. Do not use `bash -x`: the trace prints secrets
+# from docker/.env
+bash scripts/start-all.sh 2>&1 | tee /tmp/start-all.log
+journalctl -u ai-workstation -n 100 --no-pager   # the start at boot
 ```
 
 **Common Causes & Fixes:**
 
 | Error | Cause | Fix |
 |-------|-------|-----|
-| `Cannot connect to Docker` | Docker daemon not running | `sudo systemctl start docker` |
+| `Docker is not running` | Docker daemon not running | `sudo systemctl start docker` |
 | `file not found` | Compose file missing | Check `docker/` directory exists |
-| `port already in use` | Service already running or port conflict | `docker ps -a` and `docker rm <id>` |
-| `image not found` | Image pull failed (network) | `docker pull <image>` manually |
+| `port already in use` | Service already running or port conflict | Find the holder: `docker ps --filter publish=<port>`, else `sudo ss -ltnp`; stop that one (`docker stop <name>`) |
+| `image not found` | Image pull failed (network) | `docker pull <image>` manually; MinIO, the MCP servers and Loadout Manager are built here: `docker compose -f docker/compose.<stack>.yml build <service>` |
 
 ### Services Start But Don't Respond
 
@@ -64,42 +66,44 @@ curl -v http://localhost:<port>
 
 **Authentik stuck on startup:**
 ```bash
-docker logs authentik | tail -50
+docker logs --tail 50 authentik
 
 # Look for:
-# - "psycopg2.OperationalError" → PostgreSQL not running
+# - "OperationalError" → PostgreSQL not running
 # - "Connection refused" → Redis not running
-# - "Schema migration failed" → Database corruption (nuclear option: delete volume)
+# - Migration errors → delete nothing: /data/authentik/postgres holds every
+#   account. Restore it from a backup: see "Docker Volume Corruption" below
 
-# Fix: Start dependencies first
-docker compose -f docker/compose.auth.yml up -d postgres redis
-sleep 10
-docker compose -f docker/compose.auth.yml up -d
+# Fix: start what is not running (--no-recreate leaves the database container as
+# it is; authentik waits for PostgreSQL and Redis to be healthy)
+docker compose -f docker/compose.auth.yml up -d --no-recreate
 ```
 
 **Loadout Manager won't start:**
 ```bash
-docker logs loadout-manager | tail -50
+docker logs --tail 50 loadout-manager
 
 # Look for:
-# - "Docker socket not found" → Docker socket not mounted
-# - "Permission denied" → User doesn't have Docker access
+# - "Docker client not available" / "Docker unavailable" → no access to the Docker socket
+# - Compose refuses to create it while docker/.env is missing (scripts/init-secrets.sh)
 
-# Fix: Check user is in docker group
-groups $USER | grep docker
-# If not: sudo usermod -aG docker $USER && newgrp docker
+# Fix: the container runs as root and gets the socket from compose.loadout.yml
+# (your user's groups do not matter to it). Check the mount and recreate it
+docker inspect loadout-manager | grep docker.sock
+docker compose -f docker/compose.loadout.yml up -d --force-recreate loadout-manager
 ```
 
 **Open WebUI shows 502 Bad Gateway:**
 ```bash
-docker logs open-webui | tail -50
+docker logs --tail 50 open-webui
 
-# Likely cause: Cannot reach backend services (vLLM, Loadout Manager)
-# Check they're running: docker ps | grep -E 'vllm|loadout'
+# A 502 on https://webui.ai.local/ means Caddy cannot reach Open WebUI: check that
+# it runs (a first start takes a while)
+docker ps | grep open-webui
 
-# If no vLLM container is running, activate a loadout. The GPU services sit
-# behind compose profiles (#156), so a bare `up -d` on compose.inference.yml
-# starts nothing:
+# No models to choose from is something else: no vLLM server is running
+# (docker ps | grep vllm). Activate a loadout. The GPU services sit behind
+# compose profiles (#156), so a bare `up -d` on compose.inference.yml starts nothing:
 curl -X POST http://localhost:8800/activate/inference-4gpu
 # (with LOADOUT_REQUIRE_AUTH=true add -H "Authorization: Bearer $LOADOUT_API_KEY"
 #  (-H "X-API-Key: ..." works too) to every /activate and /stop call below; the key
@@ -170,6 +174,21 @@ GRANT CREATE ON DATABASE langfuse TO langfuse;
 To replace the passwords themselves (not just re-align them), use
 [rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
 
+### An App Has No Owner, or the API Needs No Key
+
+`healthcheck.sh` and `predeploy-check.sh` warn about this. The first person to open such an app
+becomes its owner, so do these at once:
+
+| Reported | Fix |
+|---|---|
+| n8n | Open `https://ai.local/n8n/` and create the owner account |
+| Open WebUI | Open `https://webui.ai.local` and create the admin account, or run `bash scripts/init-secrets.sh --ensure-webui-admin` and recreate `open-webui` |
+| Dify | Open `https://dify.ai.local/install` and create the admin account |
+| Loadout Manager API | [Create the first key](security-api-access.md#first-key-and-lockout-safety), store it, then set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. No restart is needed |
+
+**"cannot tell":** the app answered with something else, for example while it starts. Run the check
+again after a minute. If it stays, open the app and look: an update may have changed its answer.
+
 ---
 
 ### A `docker/.env` Write Did Not Finish
@@ -212,34 +231,35 @@ curl http://localhost:8800/status | jq '.running_services'
 
 **Recovery Steps:**
 
-1. **Stop all GPU-using services**
+1. **Identify which service caused OOM** (before stopping anything: stopping
+   removes the containers, and their logs with them)
    ```bash
-   curl -X POST http://localhost:8800/stop  # Stop all loadout services
-   sleep 5
-   # Stop training if running (--profile '*': the trainers are profiled, a plain
-   # `down` would skip them; this also stops label-studio)
-   docker compose -f docker/compose.training.yml --profile '*' down
+   docker logs <service> 2>&1 | grep -i "cuda\|out of memory" | tail -10
    ```
 
-2. **Verify VRAM is released**
+2. **Stop all GPU-using services**
+   ```bash
+   curl -s http://localhost:8800/status | jq -r .active_profile   # note it: /stop clears it
+   # Stops the inference, training and studio stacks (label-studio too; it is back with
+   # `docker compose -f docker/compose.training.yml up -d label-studio`)
+   curl -X POST http://localhost:8800/stop
+   # The stop runs in the background: repeat until "switching" is false and
+   # "last_error" is null
+   curl -s http://localhost:8800/status | jq '{switching, last_error}'
+   ```
+
+3. **Verify VRAM is released**
    ```bash
    nvidia-smi --query-gpu=memory.used --format=csv,noheader
    # Should show <1000 MB on all GPUs
    ```
 
-3. **Identify which service caused OOM**
-   ```bash
-   docker logs <service> | grep -i "cuda\|out of memory" | tail -10
-   ```
-
 4. **Fix and restart**
 
    **If a single service OOM'd:** (often just needs the loadout re-activated,
-   which recreates every service of the active profile and reloads its models)
+   which recreates every service of the profile and reloads its models)
    ```bash
-   curl -X POST http://localhost:8800/stop
-   sleep 10
-   curl -X POST http://localhost:8800/activate/<active-profile>   # see GET /status
+   curl -X POST http://localhost:8800/activate/<active-profile>   # the one noted in step 2
    ```
 
    **If vLLM OOM:** Model too large for GPU pair
@@ -249,11 +269,11 @@ curl http://localhost:8800/status | jq '.running_services'
    curl -X POST http://localhost:8800/activate/<active-profile>
 
    # Option B: Reduce GPU memory utilization
-   # Edit docker/compose.inference.yml, change the service's flag:
-   # --gpu-memory-utilization 0.92  →  --gpu-memory-utilization 0.75
-   # (the loadout VRAM gate reads this value from the compose file too), then
-   # recreate through the loadout so the profile is applied:
-   curl -X POST http://localhost:8800/stop
+   # Edit docker/compose.inference.yml, lower the service's flag, for example:
+   # --gpu-memory-utilization 0.92  →  --gpu-memory-utilization 0.85
+   # (the loadout VRAM gate reads this value from the compose file too; less memory
+   # also means less KV cache, so --max-model-len may have to come down with it),
+   # then recreate through the loadout so the profile is applied:
    curl -X POST http://localhost:8800/activate/<active-profile>
    ```
 
@@ -273,8 +293,11 @@ curl -s http://localhost:9099/api/ps
 downloads, and still after the load failed (read from the server's source). Only a
 transcription that works shows that.
 
-A wrong `WHISPER_MODEL` in `docker/.env` or a full GPU needs fixing first; then
-`docker restart whisper`. loadout-manager restarts whisper by itself only to free
+A wrong `WHISPER_MODEL` in `docker/.env` or a full GPU needs fixing first. After a
+changed `docker/.env`, recreate the container, while the active loadout includes
+whisper (`docker restart` keeps the old values):
+`docker compose -f docker/compose.inference.yml up -d whisper`. After only freeing
+the GPU, `docker restart whisper` is enough. loadout-manager restarts whisper by itself only to free
 GPU memory that stays held for two minutes after a failed load, or with nothing
 listed (at most hourly, three times a day, never during a loadout switch, a secret
 rotation or maintenance). It does not restart while its own check transcription is
@@ -344,12 +367,11 @@ Neither is probed during a loadout switch, a secret rotation or other maintenanc
 nvidia-smi nvlink --status -i 0
 
 # Check for link errors
-nvidia-smi nvlink --get-counters -i 0 | grep -i error
+nvidia-smi nvlink --errorcounters -i 0
 
-# Test NCCL connectivity
-python3 -c "
+# Check which GPUs a running vLLM service sees (torch is in the images, not on the host)
+docker exec <vllm-container> python3 -c "
 import torch
-from torch.distributed import init_process_group
 print(f'GPUs: {torch.cuda.device_count()}')
 for i in range(torch.cuda.device_count()):
     print(f'GPU {i}: {torch.cuda.get_device_name(i)}')
@@ -361,19 +383,18 @@ for i in range(torch.cuda.device_count()):
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `NCCL operation timed out` | NVLink disabled in BIOS | Check motherboard BIOS: NVLink Settings = Enabled |
-| `NCCL backend not available` | NCCL library missing | `apt install libnccl2` (requires NVIDIA repos) |
+| `NCCL backend not available` | NCCL comes with the image, not from the host | Check for an image tag override in `docker/.env` (`VLLM_TAG`, `AXOLOTL_TAG`, `UNSLOTH_TAG`) |
 | `Link 0: Down` | Hardware failure or power issue | Power cycle: unplug PSU for 30s, reconnect |
-| `Link CRC errors` | Thermal throttling | Check temperatures: `nvidia-smi` should show <80°C |
+| `Link CRC errors` | Thermal throttling | Check for throttling (see GPU Temperature Issues below) |
 
 **Nuclear option (if NVLink completely broken):**
 ```bash
-# Disable NVLink, use PCIe P2P instead (much slower).
-# The compose files already set `NCCL_P2P_LEVEL=NVL` in each GPU service's
-# environment (docker/compose.inference.yml, and docker/compose.training.yml for
-# axolotl and unsloth). Change that existing line from NVL to PIX for the
-# service(s) in the active profile (an `export` in your shell does not reach
-# containers), then re-activate the loadout:
-curl -X POST http://localhost:8800/stop
+# Keep NCCL off NVLink: no peer-to-peer, traffic goes through host memory (much
+# slower). Add `- NCCL_P2P_DISABLE=1` to the `environment:` of the service(s) in the
+# active profile (docker/compose.inference.yml; docker/compose.training.yml for
+# axolotl and unsloth). Changing the NCCL_P2P_LEVEL=NVL set there to PIX would not
+# do it: PIX still allows NVLink. An `export` in your shell does not reach
+# containers. Then re-activate the loadout:
 curl -X POST http://localhost:8800/activate/<active-profile>
 ```
 
@@ -386,8 +407,8 @@ curl -X POST http://localhost:8800/activate/<active-profile>
 # Check temperatures
 nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader
 
-# Check for throttling
-nvidia-smi --query-gpu=index,clocks_throttle_reasons.all --format=csv,noheader
+# Check for throttling ("Active" = clocks cut because of heat)
+nvidia-smi --query-gpu=index,clocks_throttle_reasons.sw_thermal_slowdown,clocks_throttle_reasons.hw_thermal_slowdown --format=csv,noheader
 
 # Check fan speeds (A5500 has active cooling)
 nvidia-smi --query-gpu=index,fan.speed --format=csv,noheader
@@ -414,11 +435,11 @@ nvidia-smi --query-gpu=index,fan.speed --format=csv,noheader
 
 4. **Resume when cool**
    ```bash
-   # Wait 30 minutes with system off
-   # Power on and verify temps <70°C idle
-   sudo poweroff
-   # (power on manually)
+   # Wait 30 minutes with system off (step 2 shut it down)
+   # Power on manually and verify temps <70°C idle
    bash scripts/start-all.sh
+   # Step 1 stopped the loadout, so the GPUs stay idle until you activate one
+   curl -X POST http://localhost:8800/activate/<profile>
    ```
 
 ---
@@ -443,31 +464,62 @@ du -sh /data/outputs/
 du -sh /data/checkpoints/
 ```
 
-**Quick Fixes (safe, reversible):**
+**Quick Fixes:**
 
 ```bash
-# Remove old Docker build caches
-docker system prune -f --all
+# Nothing in use is removed: the Docker build cache, and untagged images (among
+# them the previous images a stack update can be rolled back to)
+docker builder prune -f
+docker image prune -f
 
-# Clear image generation outputs (safest, most storage)
-rm -rf /data/outputs/comfyui/*
-rm -rf /data/outputs/inference/*
-
-# Remove old training checkpoints (>30 days)
-find /data/checkpoints -name "*.bin" -o -name "*.pt" | xargs -I {} ls -l {} | awk '{print $6, $7, $8, $9}' | awk '$1 < "'$(date -d '30 days ago' +%s)'" {print $4}' | xargs rm
+# Intermediate training checkpoints (checkpoint-<step> directories) not changed for
+# 30 days. A run that never finished has nothing else. List them first
+sudo find /data/checkpoints -type d -name 'checkpoint-*' -prune -mtime +30 -print
 ```
+
+These delete for good. Run one only after you have read the list above, or copied the images
+you want to keep:
+
+```bash
+# The checkpoints listed above (sudo: training containers write as root)
+sudo find /data/checkpoints -type d -name 'checkpoint-*' -prune -mtime +30 -exec rm -rf {} +
+```
+
+```bash
+# All images ComfyUI generated (delete InvokeAI images in its UI: its database lists them)
+rm -rf /data/outputs/comfyui/*
+```
+
+Do not run `docker system prune`: it also removes stopped containers, the stopped
+databases included. `docker image prune -a` removes every image without a
+container, among them those of the loadouts that are not active (many GB to pull
+again).
 
 **Medium-term Fixes:**
 
 ```bash
-# Move old models to MinIO for long-term storage
-mc cp /data/models/vllm/old-model/ local/models/archive/
+# vLLM model directories you no longer use. Delete only what you can download or
+# rebuild again, and nothing that a slot link (current, current-b, large),
+# docker/compose.inference.yml or configs/axolotl/ points to
+du -sh /data/models/vllm/*
+ls -l /data/models/vllm
+# (copying models into MinIO frees nothing: it keeps its data in /data/minio)
+```
 
-# Clean up unused Docker images
-docker image prune -a -f
+```bash
+# Delete one of them for good
+MODEL=<unused-model>
+sudo rm -rf "/data/models/vllm/${MODEL:?}"
+```
 
-# Delete local LoRA adapters not used in 90 days
-find /data/models/comfyui/loras -mtime +90 -delete
+```bash
+# Remove single Docker images you no longer need
+docker image ls
+docker rmi <image>:<tag>
+
+# LoRA adapters not changed for 90 days. These are your adapters, and old does not
+# mean unused: list them, then delete by name
+find /data/models/comfyui/loras -type f -mtime +90
 ```
 
 **Long-term (Hardware):**
@@ -481,34 +533,95 @@ find /data/models/comfyui/loras -mtime +90 -delete
 
 **Diagnosis:**
 ```bash
-# Check volume integrity
+# Check volume integrity (names carry the compose project: ai-storage_postgres-data,
+# ai-webui_open-webui-data, ...)
+docker volume ls
 docker volume inspect <volume-name>
 
 # Try to inspect the actual files
-docker run --rm -v <volume-name>:/data alpine ls -la /data | head -20
+docker run --rm -v <volume-name>:/data:ro alpine ls -la /data | head -20
 
-# Check filesystem
-docker run --rm -v <volume-name>:/data alpine fsck -n /dev/mapper/docker-...
+# Check filesystem: a volume is a directory on the host's disk, so look for disk
+# errors in the kernel log (never fsck a mounted filesystem)
+sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 ```
 
-**Fix (if corrupted):**
+**Fix (if corrupted):** restore it from a backup. This block only looks and copies:
 
 ```bash
-# Backup the volume first
-docker run --rm -v <volume-name>:/source -v /data/backups:/backup \
-  alpine tar czf /backup/corrupted-volume.tar.gz -C /source .
+# The volume, with the full name that docker volume ls shows
+V=<volume-name>
 
-# Delete the volume
-docker volume rm <volume-name>
+# 1. Stop every container that uses it. Several can: init containers, API and worker
+docker ps -a --filter volume="${V:?}"
+docker ps -q --filter volume="${V:?}" | xargs -r docker stop
 
-# Recreate it
-docker volume create <volume-name>
+# 2. Keep a copy of the volume as it is (it holds the data: root only)
+docker volume inspect "${V:?}" >/dev/null &&
+  docker run --rm -e V="$V" -v "$V":/source:ro -v /data/backups:/backup alpine \
+    sh -c 'umask 077; tar czf "/backup/corrupted-$V-$(date +%Y%m%d-%H%M%S).tar.gz" -C /source .' &&
+  echo copied
 
-# Restart the service (name the stack's compose file and the service; for a GPU
-# service (vLLM, Kohya, ComfyUI, trainers) re-activate its loadout instead:
-# curl -X POST http://localhost:8800/activate/<active-profile>)
-docker compose -f docker/compose.<stack>.yml up -d --force-recreate <service>
+# 3. Find the last good run that has the archive of this volume (open-webui.tar.gz,
+#    qdrant.tar.gz, ...)
+sudo sh -c 'ls -l /data/backups/*/*.tar.gz'
 ```
+
+```bash
+# The folder name of the run, and the archive name without .tar.gz. Check that it reads
+RUN=<run>
+ARCHIVE=<archive>
+docker run --rm -v "/data/backups/${RUN:?}":/source:ro alpine \
+  tar tzf "/source/${ARCHIVE:?}.tar.gz" >/dev/null && echo readable
+```
+
+Go on, in the same terminal, only if you saw `copied` and `readable`. Step 4 destroys the data in
+the volume. It stops at the first command that fails:
+
+```bash
+# 4. Remove the containers that hold the volume, then replace the volume
+: "${V:?}" "${RUN:?}" "${ARCHIVE:?}" &&
+  docker ps -aq --filter volume="$V" | xargs -r docker rm &&
+  { ! docker volume inspect "$V" >/dev/null 2>&1 || docker volume rm "$V"; } &&
+  docker volume create "$V" &&
+  docker run --rm -v "$V":/target -v "/data/backups/$RUN":/source:ro alpine \
+    tar xzf "/source/$ARCHIVE.tar.gz" -C /target &&
+  echo restored
+```
+
+Only if you saw `restored`, start the services again (otherwise fix the cause and repeat step 4).
+Name the ones that step 1 listed, without the `...-init-permissions` ones: a bare `up -d` can also
+start services that are off on purpose.
+
+```bash
+# 5. For a GPU service (vLLM, Kohya, ComfyUI, InvokeAI, trainers) re-activate its loadout
+#    instead: curl -X POST http://localhost:8800/activate/<active-profile>
+docker compose -f docker/compose.<stack>.yml up -d --no-recreate <service> <service>
+```
+
+**Without a usable archive:** after steps 1 and 2, this replaces step 4 and leaves the volume
+empty. Everything in it is gone except for the copy from step 2. Go on with step 5 only if you saw
+`emptied`:
+
+```bash
+: "${V:?}" &&
+  docker ps -aq --filter volume="$V" | xargs -r docker rm &&
+  docker volume rm "$V" &&
+  docker volume create "$V" &&
+  echo emptied
+```
+
+**PostgreSQL volumes** (`postgres-data`, `dify-db-data`): the archive is a copy of a running
+database, and such a copy does not always start. If it doesn't, use the `.sql.gz` dump of the same
+run: stop the services that use the database (Langfuse for `postgres-data`, Dify for
+`dify-db-data`), empty the volume as above, start only the database, load the dump as that run's
+`MANIFEST.txt` shows, then start the others.
+
+**Directories under `/data`** (Authentik's database, n8n and others are not volumes): stop the
+containers that use the directory and move it aside (`sudo mv /data/<dir> /data/<dir>.damaged`)
+before you run the restore command from `MANIFEST.txt`. Unpacking over the damaged files mixes
+the two. The `minio` archive leaves out the `backups` and `models` buckets: move those two back
+from `/data/minio.damaged`.
 
 ---
 
@@ -526,11 +639,13 @@ docker network ls
 # Verify service is on required networks
 docker inspect <container> | grep -A 5 '"Networks"'
 
-# Test connectivity from another container
-docker run --net ai-inference --rm alpine ping <service-name>
+# Test connectivity from another container. The services share the ai-workstation
+# network (ai-inference, ai-storage, ... are compose project names, not networks);
+# the exceptions are listed under "Service not on correct network" below
+docker run --net ai-workstation --rm alpine ping -c 3 <service-name>
 
 # Check DNS resolution
-docker run --net ai-inference --rm alpine nslookup <service-name>
+docker run --net ai-workstation --rm alpine nslookup <service-name>
 ```
 
 **Fixes:**
@@ -538,14 +653,23 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 1. **Service not on correct network**
    ```bash
    # Check docker-compose file has correct networks:
-   grep "networks:" docker/compose.*.yml
+   grep -A 4 "networks:" docker/compose.*.yml
 
-   # If missing, add to service:
-   services:
-     my-service:
-       networks:
-         - ai-inference
-         - ai-storage
+   # The shared network is the external `ai-workstation`. Most compose files
+   # make it their default network:
+   networks:
+     default:
+       name: ai-workstation
+       external: true
+
+   # Caddy and loadout-manager name it in their own `networks:` list instead
+   # (a service with such a list is only on what it names). Not every service is
+   # on it: nothing in compose.auth.yml is (to reach the Authentik database or
+   # Redis, use `--net ai-auth-backend`), and some others are kept off on
+   # purpose, such as the Dify database and Redis.
+
+   # Containers left on docker_default: report them (without --check it moves them)
+   bash scripts/migrate-network.sh --check
    ```
 
 2. **Ports not exposed correctly**
@@ -553,20 +677,23 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
    # Check ports section
    docker port <service-name>
 
-   # If missing, add to compose:
+   # Containers reach each other without a published port. For the host, add to
+   # compose, on loopback unless the LAN really needs it (many services have no login):
    services:
      my-service:
        ports:
-         - "8000:8000"  # host:container
+         - "127.0.0.1:8000:8000"  # host:container
    ```
 
 3. **Firewall blocking (unlikely in Docker network)**
    ```bash
-   # Check host firewall
+   # Check host firewall (read-only)
    sudo ufw show added
+   sudo bash scripts/setup-ufw.sh --check
 
-   # If too restrictive, allow container subnet
-   sudo ufw allow from 172.17.0.0/16  # Docker default
+   # Change rules with that script, not by hand: it allows the Docker subnets by
+   # default and is a dry run without --apply (docs/runbooks/ufw-setup.md)
+   bash scripts/setup-ufw.sh --allow-from <management CIDR> --docker-user
    ```
 
 ### Can't Reach Services from Host/Jumpbox
@@ -578,9 +705,8 @@ docker run --net ai-inference --rm alpine nslookup <service-name>
 # Check if service is listening
 docker port <service-name>
 
-# Check if DNS resolves
-nslookup webui.ai.local
-dig webui.ai.local
+# Check if the name resolves (reads /etc/hosts too, which nslookup and dig skip)
+getent hosts webui.ai.local
 
 # Test the host directly (WORKSTATION_HOST from docker/.env)
 curl http://<WORKSTATION_HOST>:3000
@@ -596,11 +722,22 @@ curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/ca
    # Verify Caddy is running
    docker ps | grep caddy
 
-   # Check Caddyfile is mounted
-   docker inspect <caddy-container> | grep Caddyfile
+   # Check Caddyfile is mounted (from /data/caddy/Caddyfile)
+   docker inspect caddy | grep Caddyfile
 
-   # Reload configuration
-   docker exec <caddy-container> caddy reload
+   # After a change in configs/caddy/Caddyfile.security: compare. Lines only in
+   # /data/caddy/Caddyfile are local edits, which the next block replaces
+   diff configs/caddy/Caddyfile.security /data/caddy/Caddyfile
+   ```
+
+   ```bash
+   # Validate, keep the old file, copy (cp keeps the mounted file) and reload.
+   # Needs a running Caddy; if it keeps restarting, see docker logs caddy first
+   docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
+       < configs/caddy/Caddyfile.security &&
+     sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak-$(date +%Y%m%d-%H%M%S)" &&
+     sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile &&
+     docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
    ```
 
 2. **DNS resolution failing**
@@ -615,12 +752,11 @@ curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/ca
 
 3. **Port not exposed on host**
    ```bash
-   # If using a reverse proxy, check that port
-   netstat -tlnp | grep LISTEN | grep caddy
+   # If using a reverse proxy, check that port (80 and 443)
+   docker port caddy
+   sudo ss -ltnp | grep -E ':(80|443) '   # who holds them (docker-proxy = a container)
 
-   # Expose different port if needed
-   docker compose -f docker/compose.caddy.yml down
-   # Edit: ports: ["80:80", "443:443"]
+   # Start it if it is not running
    docker compose -f docker/compose.caddy.yml up -d
    ```
 
@@ -635,13 +771,14 @@ curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/ca
 **Diagnosis:**
 ```bash
 # Check n8n logs
-docker logs n8n | tail -50
+docker logs --tail 50 n8n
 
-# Check webhook endpoints
-curl -i http://localhost:5678/hook/test
+# Check webhook endpoints (/webhook/ for an active workflow, /webhook-test/ while
+# testing in the editor)
+curl -i http://localhost:5678/webhook/<path>
 
-# Verify database connectivity
-docker exec n8n npm run start
+# Verify database connectivity (n8n uses SQLite in /data/n8n)
+docker exec n8n wget -qO- http://127.0.0.1:5678/healthz/readiness
 ```
 
 **Fixes:**
@@ -655,20 +792,17 @@ docker exec n8n npm run start
 2. **Webhook not triggering**
    ```bash
    # Check webhook URL is accessible
-   curl -X POST http://localhost:5678/hook/my-webhook-id
+   curl -X POST http://localhost:5678/webhook/<path>
 
    # From another machine or an outside service it cannot work: port 5678 is loopback
    # only and https://ai.local/n8n/webhook/... is behind Authentik (#474, see
    # docs/runbooks/caddy-subpaths.md "n8n webhooks")
-   # If external: verify DNS and firewall
-   nslookup ai.local
-   telnet ai.local 443
    ```
 
 3. **Missing credentials**
    ```bash
    # Verify credentials are configured in n8n UI
-   # Open WebUI → Settings → Credentials
+   # n8n (https://ai.local/n8n/) → Credentials
    # Re-save any that show errors
    ```
 
@@ -689,14 +823,15 @@ credential pointing at loadout-manager's stable address (#290,
    `inference-4gpu` loadout is active: re-point it.
 
 ```bash
-# From inside the n8n container
+# From inside the n8n container (with LLM_PROXY_API_KEY set the answer is 401
+# Unauthorized, which still shows that the address is reachable)
 docker exec n8n wget -qO- http://loadout-manager:8801/v1/models
 ```
 
 ### n8n after an upgrade
 
 n8n migrates its SQLite database (`/data/n8n/database.sqlite`) on the first start of a newer
-image, one way. Back up first (`bash scripts/backup.sh` archives `/data/n8n`); to roll back,
+image, one way. Back up first (`sudo bash scripts/backup.sh` archives `/data/n8n`); to roll back,
 restore that archive with the old image tag. `docker logs n8n` should show the migrations and
 then `Editor is now accessible`. Since #271 the Code node runs in a task runner
 (`N8N_RUNNERS_ENABLED=true`), a separate process inside the container. If a Code node that
@@ -713,25 +848,21 @@ worked before now fails, check its error in the execution and n8n's task-runner 
 # Check Docker socket is mounted
 docker inspect openhands | grep docker.sock
 
-# Check user permissions
-id $USER
-groups $USER
-
-# Test Docker access
-docker ps
+# Check it from inside the container
+docker exec openhands ls -l /var/run/docker.sock
+docker logs --tail 50 openhands
 ```
 
 **Fix:**
 ```bash
-# Add user to docker group (one-time)
+# The container opens the mounted socket with its own user: your shell's groups do
+# not reach it. Recreate it
+docker compose -f docker/compose.codegen.yml up -d --force-recreate openhands
+
+# "permission denied" from docker commands in your own shell is something else:
+# add your user to the docker group (one-time), then start a new session
 sudo usermod -aG docker $USER
-
-# Apply group changes
 newgrp docker
-
-# Or restart the session
-# Then restart OpenHands
-docker restart openhands
 ```
 
 ### OpenHands Conversation Never Starts Its Sandbox
@@ -762,7 +893,7 @@ docker logs openhands 2>&1 | grep -i runtime | tail -20
 **Diagnosis:**
 ```bash
 # Check training logs
-docker logs axolotl | tail -100 | grep -i "memory\|cuda\|oom"
+docker logs --tail 100 axolotl 2>&1 | grep -i "memory\|cuda\|oom"
 
 # Check VRAM usage during training
 nvidia-smi -l 1  # Refresh every 1s
@@ -770,30 +901,36 @@ nvidia-smi -l 1  # Refresh every 1s
 
 **Fixes:**
 
+The settings are in `configs/axolotl/qlora_4gpu.yml` (or the file that
+`AXOLOTL_CONFIG` in `docker/.env` names).
+
 1. **Reduce batch size**
    ```bash
-   # Edit /data/configs/training.yml or training compose file
-   # batch_size: 16  →  batch_size: 8
+   # micro_batch_size: 2  →  micro_batch_size: 1
+   # (gradient_accumulation_steps does not change the peak VRAM; raising it keeps
+   # the effective batch size)
    # The trainers are profiled (#156): start them through a training loadout,
    # not a bare `up -d`:
    curl -X POST http://localhost:8800/stop
+   curl -s http://localhost:8800/status | jq .switching   # wait for false
    curl -X POST http://localhost:8800/activate/training-lora-text
    ```
 
-2. **Reduce gradient accumulation**
+2. **Shorten the sequences**
    ```bash
-   # gradient_accumulation_steps: 4  →  gradient_accumulation_steps: 2
+   # sequence_len: 8192  →  sequence_len: 4096
    ```
 
 3. **Use smaller model**
    ```bash
-   # model: meta-llama/Llama-2-70b  →  model: meta-llama/Llama-2-7b
+   # base_model: points to a directory under /data/models/vllm, seen by the
+   # container as /workspace/models/<name>
    ```
 
-4. **Enable gradient checkpointing** (slower but saves memory)
+4. **Keep activation checkpointing on** (slower but saves memory)
    ```yaml
-   # In training config:
-   gradient_checkpointing: true
+   activation_checkpointing:
+     enabled: true
    ```
 
 ### Training Checkpoint Corruption
@@ -802,28 +939,28 @@ nvidia-smi -l 1  # Refresh every 1s
 
 **Diagnosis:**
 ```bash
-# List checkpoints
+# List checkpoints (Axolotl: one checkpoint-<step> directory per save)
 ls -lh /data/checkpoints/
 
-# Check checkpoint integrity
-python3 -c "
-import torch
-ckpt = torch.load('/data/checkpoints/latest.pt', map_location='cpu')
-print('Keys:', list(ckpt.keys())[:5])
-"
+# Check checkpoint integrity: an interrupted save shows as missing or much smaller
+# files than in the one before
+ls -l /data/checkpoints/axolotl/qlora-run-001/checkpoint-*/
+docker logs --tail 50 axolotl
 ```
 
 **Fix:**
 
 ```bash
-# Backup corrupted checkpoint
-mv /data/checkpoints/latest.pt /data/checkpoints/latest.pt.corrupted
+# Set the corrupted checkpoint aside (sudo: the container writes as root)
+sudo mv /data/checkpoints/axolotl/qlora-run-001/checkpoint-<step> \
+  /data/checkpoints/axolotl/qlora-run-001/corrupted-checkpoint-<step>
 
-# Remove it from training config
-# model_name_or_path: /data/checkpoints/latest  →  model_name_or_path: original-model
+# In configs/axolotl/qlora_4gpu.yml name the last good one:
+# resume_from_checkpoint: /workspace/outputs/qlora-run-001/checkpoint-<step>
 
-# Restart training from previous checkpoint or base model
-docker compose -f docker/compose.training.yml restart axolotl
+# Restart training from previous checkpoint or base model, through the loadout
+# (if another loadout is active, /stop it first)
+curl -X POST http://localhost:8800/activate/training-lora-text
 ```
 
 ---
@@ -837,34 +974,42 @@ docker compose -f docker/compose.training.yml restart axolotl
 **Diagnosis:**
 ```bash
 # Check Open WebUI logs
-docker logs open-webui | tail -50
+docker logs --tail 50 open-webui
 
-# Check database
-docker exec postgres psql -U webui_user -d open_webui_db -c "SELECT id, email FROM auth_user LIMIT 5;"
+# Check database (SQLite in the open-webui-data volume, opened read-only)
+docker exec open-webui python3 -c '
+import sqlite3
+db = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True)
+print(db.execute("PRAGMA integrity_check").fetchone())
+print(db.execute("SELECT email, role FROM user LIMIT 5").fetchall())
+'
 ```
 
 **Fixes:**
 
-1. **Reset password**
+1. **Reset password** (another admin can do it in the Admin Panel under Users)
    ```bash
-   # Via docker exec
-   docker exec open-webui python3 -c "
-   from apps.web.models import User
-   user = User.find_by_email('your@email.com')
-   user.set_password('newpassword')
-   user.save()
-   print('Password reset')
-   "
+   # Via docker exec; it asks for both, so the password is not in your shell history
+   docker exec -it open-webui python3 -c '
+   import bcrypt, getpass, sqlite3
+   email = input("Email: ")
+   password = getpass.getpass("New password: ").encode()
+   db = sqlite3.connect("/app/backend/data/webui.db")
+   hashed = bcrypt.hashpw(password, bcrypt.gensalt()).decode()
+   print(db.execute("UPDATE auth SET password = ? WHERE email = ?", (hashed, email)).rowcount, "account(s) changed")
+   db.commit()
+   '
    ```
 
 2. **Database corrupted**
    ```bash
-   # Backup then reset database
-   docker compose -f docker/compose.webui.yml down
-   docker volume rm open-webui-data
-   docker volume create open-webui-data
-   docker compose -f docker/compose.webui.yml up -d
-   # Create new account (default admin)
+   # The volume holds every account and chat. Restore it as under "Docker Volume
+   # Corruption" above: stack webui, service open-webui, volume
+   # ai-webui_open-webui-data, archive open-webui.tar.gz.
+   # Only without any backup start empty: steps 1 and 2 there first (a damaged
+   # database can often still be read), then "Without a usable archive". Open
+   # WebUI then creates the admin from WEBUI_ADMIN_EMAIL and WEBUI_ADMIN_PASSWORD
+   # in docker/.env
    ```
 
 ### Authentik Login Not Working
@@ -874,7 +1019,7 @@ docker exec postgres psql -U webui_user -d open_webui_db -c "SELECT id, email FR
 **Diagnosis:**
 ```bash
 # Check Authentik logs
-docker logs authentik | tail -50
+docker logs --tail 50 authentik
 
 # Check Authentik UI
 curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is MinIO)
@@ -884,19 +1029,20 @@ curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is M
 
 1. **Provider not configured**
    ```bash
-   # In Authentik UI (http://localhost:9080, or https://auth.ai.local)
-   # Admin → Providers → Create new OAuth2 provider
-   # Set the redirect URI the app expects (Open WebUI: https://webui.ai.local/oauth/oidc/callback)
-   # Copy Client ID and Client Secret
-   # Then add to application
+   # Caddy guards the apps with forward auth, so Authentik needs one proxy provider,
+   # not a provider per app. In Authentik UI (https://auth.ai.local/if/admin/):
+   # Applications → Providers → the proxy provider: "Forward auth (domain level)",
+   # Authentication URL https://ai.local, cookie domain ai.local. It belongs to an
+   # application and is selected in the embedded outpost (Applications → Outposts).
+   # See runbooks/caddy-subpaths.md and, for redirect loops, runbooks/authentik-https.md
    ```
 
 2. **Database issue**
    ```bash
-   # Restart Authentik PostgreSQL
-   docker compose -f docker/compose.auth.yml restart authentik-postgres
+   # Restart Authentik PostgreSQL (service `postgres`, container authentik-postgres)
+   docker compose -f docker/compose.auth.yml restart postgres
    sleep 10
-   docker compose -f docker/compose.auth.yml up -d
+   docker compose -f docker/compose.auth.yml restart authentik authentik-worker
    ```
 
 ---
@@ -961,8 +1107,11 @@ curl http://localhost:9091/api/v1/query?query=up | jq '.data.result[] | select(.
 
 2. **Metrics endpoint changed**
    ```bash
-   # Update prometheus config (if you have scrape config)
-   # Check service port: docker port <service> | grep <expected-port>
+   # The scrape config is configs/prometheus/prometheus.yml: container names and
+   # container ports, not published ones. Ask from Prometheus itself:
+   docker exec prometheus wget -qO- http://<service>:<port>/metrics | head
+   # After editing the file, reload it
+   docker kill -s HUP prometheus
    ```
 
 ### Grafana Dashboards Blank
@@ -983,8 +1132,8 @@ curl 'http://localhost:9091/api/v1/query?query=node_cpu_seconds_total' | jq '.st
 
 1. **Prometheus datasource not configured**
    ```bash
-   # In Grafana UI (http://localhost:3001)
-   # Admin → Configuration → Data Sources → Prometheus
+   # In Grafana UI (https://ai.local/grafana/)
+   # Connections → Data sources → Prometheus
    # Set URL: http://prometheus:9090 (provisioned: configs/grafana/provisioning/datasources/prometheus.yml)
    # Test connection
    ```
@@ -1003,15 +1152,21 @@ curl 'http://localhost:9091/api/v1/query?query=node_cpu_seconds_total' | jq '.st
 
 ```bash
 # 1. Don't panic, backup current state
-bash scripts/backup.sh volumes
+sudo bash scripts/backup.sh volumes
 
 # 2. Identify the problem
 bash scripts/healthcheck.sh > /tmp/health.txt
 cat /tmp/health.txt
 
-# 3. Stop everything (one compose project per file, so one command per stack;
+# 3. Check logs, before step 4: `down` removes containers and their logs with them
+docker logs <failing-service> > /tmp/logs.txt 2>&1
+cat /tmp/logs.txt
+```
+
+```bash
+# 4. Stop everything (one compose project per file, so one command per stack;
 #    --profile '*' includes the profiled GPU services). Stack names are the
-#    compose.<stack>.yml files, the systemd unit stops them all in this order.
+#    compose.<stack>.yml files; the systemd unit stops them all the same way.
 #    THIS IS A FULL OUTAGE: it also stops loadout-manager (8800), Caddy and
 #    Authentik, so every `curl localhost:8800` below fails until it is back.
 #    Bring everything back with `bash scripts/start-all.sh` (it re-activates the
@@ -1025,26 +1180,30 @@ done
 for stack in agentic auth storage; do
   docker compose -f docker/compose.$stack.yml --profile '*' stop
 done
+```
 
-# 4. Check logs
-docker logs <failing-service> > /tmp/logs.txt
-cat /tmp/logs.txt
-
+```bash
 # 5. Try to restart just the failing service (a GPU service: re-activate its
 #    loadout instead, curl -X POST http://localhost:8800/activate/<profile>;
-#    start loadout-manager first if step 3 stopped it)
+#    start loadout-manager first if step 4 stopped it)
 docker compose -f docker/compose.<tier>.yml up -d <service>
+```
 
+```bash
 # 6. If that fails, restart the entire tier (GPU tiers: inference, training,
 #    studio start nothing on a bare `up -d`; use /activate). For agentic, auth and
 #    storage, back up first (step 1): their `up -d` can recreate the database.
 docker compose -f docker/compose.<tier>.yml --profile '*' stop
 docker compose -f docker/compose.<tier>.yml up -d
+```
 
+```bash
 # 7. If that fails, consider restore from backup
-# Restore scripts are in /data/backups/
+# Each run in /data/backups/ has its restore commands in MANIFEST.txt
+sudo ls /data/backups
+sudo cat /data/backups/<run>/MANIFEST.txt
 
-# 8. Last resort: contact support with:
+# 8. Last resort: contact support with (logs can hold secrets: read them first):
 # - /tmp/health.txt
 # - /tmp/logs.txt
 # - Output of: nvidia-smi, df -h, docker ps -a

@@ -18,6 +18,21 @@ check() {
     fi
 }
 
+PROFILES_FILE="$(dirname "${BASH_SOURCE[0]}")/../loadout-manager/profiles.yaml"
+
+# Is every profile this checkout ships in GET /loadouts? Custom ones may come on top.
+shipped_profiles_listed() {
+    local shipped listed name
+    # the two-space keys under `profiles:`
+    shipped=$(awk '/^[^[:space:]#]/ { inp = /^profiles:/ }
+        inp && /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { sub(/:.*/, ""); print $1 }' "$PROFILES_FILE") || return 1
+    [[ -n "$shipped" ]] || return 1
+    listed=$(curl -sf http://localhost:8800/loadouts | jq -r 'keys[]') || return 1
+    for name in $shipped; do
+        grep -Fxq -- "$name" <<< "$listed" || return 1
+    done
+}
+
 echo "=== Phase 06 Validation ==="
 echo ""
 
@@ -28,11 +43,12 @@ check "API responding at :8800" "curl -sf http://localhost:8800/health"
 # Endpoints
 check "GET /loadouts lists all profiles" "curl -sf http://localhost:8800/loadouts | jq -e 'length > 1' > /dev/null"
 check "GET /status returns GPU info" "curl -sf http://localhost:8800/status | jq -e '.gpus[0]' > /dev/null"
-check "Web UI loads" "curl -sf http://localhost:8800/ | grep -q 'Loadout Manager'"
+# the root element is in the built UI only, not in the "not built yet" fallback page
+check "Web UI loads" "output_has 'id=\"root\"' curl -sf http://localhost:8800/"
 
 # Profiles validation
 echo ""
-check "8 profiles defined" "curl -sf http://localhost:8800/loadouts | jq 'length' | grep -q 8"
+check "Every profile in profiles.yaml is listed" "shipped_profiles_listed"
 check "inference-4gpu profile exists" "curl -sf http://localhost:8800/loadouts | jq -e '.\"inference-4gpu\"' > /dev/null"
 check "training-lora-text profile exists" "curl -sf http://localhost:8800/loadouts | jq -e '.\"training-lora-text\"' > /dev/null"
 

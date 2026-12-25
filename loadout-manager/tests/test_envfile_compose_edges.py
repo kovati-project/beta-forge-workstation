@@ -54,6 +54,21 @@ def test_names_compose_takes(tmp_path, content, value):
     assert envfile.shell_value(path, "K") == plain
 
 
+# Checked with `docker compose config`, v5.8.1.
+@pytest.mark.parametrize("line, value", [
+    ("export\vK=2", "1"), ("export \vK=2", "2"), ("export\t\vK=2", "2"), ("export\fK=2", "2"),
+])
+def test_a_vertical_tab_right_after_export_is_part_of_the_name(tmp_path, line, value):
+    from api import envfile
+    path = _file(tmp_path, f"K=1\n{line}\n")
+    assert envfile.compose_value(path, "K") == envfile.read_env(path)["K"] == value
+    plain = subprocess.run(
+        ["bash", "-c", 'source "$1"; env_file_value "$2" K', "_", str(LIB), str(path)],
+        capture_output=True, text=True, check=True).stdout
+    assert plain == envfile.shell_value(path, "K") == value
+    assert _shell(path, "K").partition(":")[2] == value
+
+
 @pytest.mark.parametrize("content, value", [
     ("K=new\x1c\n", "new\x1c"),
     ("K=new\x1f \t\n", "new\x1f"),

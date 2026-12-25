@@ -1,5 +1,11 @@
 # Phase 03 — Text Inference
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `df94175`. Ollama is gone from this stack. `scripts/deploy-phase03.sh` now downloads Qwen3.8-27B-FP8, links it as `/data/models/vllm/large`, removes a stopped `ollama` container and starts `vllm-4gpu` (:8002) and `vllm-embed` (:8003), both bound to loopback.
+>
+> Use instead: [`scripts/deploy-phase03.sh`](../../scripts/deploy-phase03.sh), then [`scripts/validate-phase03.sh`](../../scripts/validate-phase03.sh); clients use the [stable LLM endpoint](../../docs/runbooks/stable-llm-endpoint.md).
+>
+> The text below is kept as it was written.
+
 **Services:** Ollama (`:11434`), vLLM pair A (`:8000`)  
 **Compose file:** `docker/compose.inference.yml`  
 **Scripts:** `setup-storage.sh`, `deploy-phase03.sh`, `validate-phase03.sh`

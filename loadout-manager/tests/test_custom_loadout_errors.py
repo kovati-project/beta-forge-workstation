@@ -114,3 +114,77 @@ def test_unreadable_compose_files_keep_builtins_and_say_why(lm, monkeypatch, tmp
     r = lm.client.get("/loadouts")
     assert r.status_code == 200 and "idle" in r.json() and "mine" not in r.json()
     assert "compose files" in lm.main.custom_loadouts.skipped()["(custom loadouts)"]
+
+
+SURROGATE = "\ud800"
+
+
+@pytest.mark.parametrize("over", [
+    {"description": SURROGATE},
+    {"name": SURROGATE},
+    {"services": [SURROGATE]},
+    {"incompatible_with": [SURROGATE]},
+    {"accent": SURROGATE},
+    {SURROGATE: 1},
+], ids=["description", "name", "service", "incompatible", "accent", "key"])
+def test_text_that_is_not_utf8_is_refused_before_saving(lm, over):
+    """A lone surrogate was saved, and every GET /loadouts after it was a 500."""
+    _refused(lm, _post(lm, **over), "UTF-8")
+    assert lm.client.get("/loadouts").status_code == 200
+
+
+HUGE = 10 ** 400
+BAD_GPUS = [["x"], [None], [[0]], ["\u00b2"]]
+BAD_GPU_IDS = ["letter", "null", "nested", "superscript"]
+
+
+@pytest.mark.parametrize("gpus", BAD_GPUS, ids=BAD_GPU_IDS)
+def test_bad_gpu_index_with_too_much_vram_is_a_422(lm, gpus):
+    _refused(lm, _post(lm, exclusive_gpus=gpus, services=["comfyui"], vram_required_gb=60),
+             "not reserved")
+
+
+def test_vram_too_large_for_a_float_is_a_422(lm):
+    _refused(lm, _post(lm, vram_required_gb=HUGE), "exceeds")
+
+
+@pytest.mark.parametrize("name", ["mine\n", "\nmine"])
+def test_name_with_a_line_break_is_refused(lm, name):
+    _refused(lm, _post(lm, name=name), "name must be")
+
+
+GOOD = "{description: d, services: [comfyui], vram_required_gb: 8}"
+UNUSABLE = {
+    "bad-gpu": "bad: {description: d, services: [comfyui], exclusive_gpus: [x], vram_required_gb: 60}",
+    "huge-vram": f"bad: {{description: d, services: [comfyui], vram_required_gb: {HUGE}}}",
+    "mixed-keys": "bad: {1: a, foo: b}",
+    "number-name": f"123: {GOOD}",
+    "null-name": f"~: {GOOD}",
+    "surrogate-name": f'"\\uD800": {GOOD}',
+    "surrogate-text": 'bad: {description: "\\uD800", services: [comfyui], vram_required_gb: 8}',
+}
+
+
+@pytest.mark.parametrize("entry", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_an_unusable_entry_costs_only_itself(lm, entry):
+    """Its neighbour on the same GPU stays listed, and nothing answers 500."""
+    _stored(lm, f"loadouts:\n  {entry}\n  good: {GOOD}\n")
+    r = lm.client.get("/loadouts")
+    assert r.status_code == 200, r.text
+    assert "good" in r.json() and "idle" in r.json()
+    skipped = lm.client.get("/loadouts/catalog")
+    assert skipped.status_code == 200 and len(skipped.json()["skipped"]) == 1
+    assert lm.client.post("/activate/idle").status_code == 200
+    assert _post(lm).status_code == 201
+    assert lm.client.delete("/loadouts/mine").status_code == 200
+
+
+def test_delete_names_referencing_loadouts_of_mixed_types(lm):
+    assert _post(lm).status_code == 201
+    path = lm.main.custom_loadouts.CUSTOM_PATH
+    ref = "{services: [comfyui], incompatible_with: [mine]}"
+    path.write_text(path.read_text() +
+                    f'  123: {ref}\n  other: {ref}\n  "\\uD800": {ref}\n')
+    r = lm.client.delete("/loadouts/mine")
+    assert r.status_code == 409, r.text
+    assert "123" in r.json()["detail"]["message"] and "other" in r.json()["detail"]["message"]

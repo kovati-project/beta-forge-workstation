@@ -42,9 +42,13 @@ check "ComfyUI reachable at :8188"    "curl -sf http://localhost:8188/system_sta
 
 # Config
 echo ""
-check "WEBUI_SECRET_KEY not default"       "docker inspect open-webui | grep WEBUI_SECRET_KEY | grep -v 'change-this'"
+# inspect prints each variable as "NAME=value": an empty value has the quote right after "="
+check "WEBUI_SECRET_KEY not default"       "docker inspect open-webui | grep 'WEBUI_SECRET_KEY=[^\"]' | grep -v 'change-this'"
 check "ENABLE_SIGNUP=false set"            "output_has 'ENABLE_SIGNUP=false' docker inspect open-webui"
-check "SearXNG secret_key not placeholder" "! grep -q 'change-this-to-a-random-32-char-string' configs/searxng/settings.yml"
+# `! grep` alone succeeds on a missing file, on a directory (Docker makes one for
+# a bind mount of a missing file, see init-secrets.sh) and on an empty file
+SEARXNG_CFG="$(dirname "${BASH_SOURCE[0]}")/../configs/searxng/settings.yml"
+check "SearXNG secret_key not placeholder" '[[ -f "$SEARXNG_CFG" && -s "$SEARXNG_CFG" && -r "$SEARXNG_CFG" ]] && ! grep -qE "change-this-to-a-random-32-char-string|@SEARXNG_SECRET_KEY@" "$SEARXNG_CFG"'
 
 # Manual checks
 echo ""

@@ -82,7 +82,7 @@ fi
 
 # 8. All services defined in compose
 for service in prometheus grafana dcgm-exporter node-exporter cadvisor; do
-    if docker compose -f docker/compose.monitoring.yml config | grep -q "^    $service:"; then
+    if docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null | grep -qx "$service"; then
         check_pass "Service defined: $service"
     else
         check_fail "Service not defined: $service"
@@ -114,16 +114,34 @@ echo "Prometheus target status:"
 echo ""
 
 # Query Prometheus for all targets
-TARGETS_UP=$(curl -s http://localhost:9091/api/v1/targets | jq '.data.activeTargets | length')
-TARGETS_DOWN=$(curl -s http://localhost:9091/api/v1/targets | jq '.data.droppedTargets | length')
+TARGETS=$(curl -s http://localhost:9091/api/v1/targets) || TARGETS=""
 
-echo "Active targets: $TARGETS_UP"
-echo "Dropped targets: $TARGETS_DOWN"
+if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
+    echo "Active targets: $(jq '.data.activeTargets | length' <<< "$TARGETS")"
+    echo "Dropped targets: $(jq '.data.droppedTargets | length' <<< "$TARGETS")"
 
-# Show target details
-echo ""
-echo "Target health:"
-curl -s http://localhost:9091/api/v1/targets | jq -r '.data.activeTargets[] | "  \(.labels.job): \(.health)"' 2>/dev/null || check_warn "Could not parse targets"
+    # Show target details
+    echo ""
+    echo "Target health:"
+    jq -r '.data.activeTargets[] | "  \(.labels.job): \(.health)"' <<< "$TARGETS"
+
+    # profile_gated targets (the vllm-* jobs) are down whenever their loadout is
+    # not active, so they do not count, as in the ServiceDown alert (alerts.yml).
+    DOWN=$(jq -r '[.data.activeTargets[] | select(.health == "down" and .labels.profile_gated != "true") | .labels.job] | join(" ")' <<< "$TARGETS")
+    # not scraped yet: normal for a few seconds after Prometheus starts
+    UNSCRAPED=$(jq -r '[.data.activeTargets[] | select(.health == "unknown" and .labels.profile_gated != "true") | .labels.job] | join(" ")' <<< "$TARGETS")
+    if [ "$(jq '.data.activeTargets | length' <<< "$TARGETS")" -eq 0 ]; then
+        check_fail "Prometheus has no active targets"
+    fi
+    if [ -n "$DOWN" ]; then
+        check_fail "Prometheus targets down: $DOWN"
+    fi
+    if [ -n "$UNSCRAPED" ]; then
+        check_warn "Prometheus targets not scraped yet: $UNSCRAPED (run this again)"
+    fi
+else
+    check_fail "Prometheus targets could not be read"
+fi
 
 echo ""
 
