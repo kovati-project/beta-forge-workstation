@@ -15,7 +15,7 @@ Line numbers are `loadout-manager/main.py` at `ac67cdd` unless another file is n
 
 | Item | Status | Fixed by | Code on main |
 |------|--------|----------|--------------|
-| BUG-1 incompatibility not enforced | Fixed | #88 | `_incompatible` 876, `_check_incompatibility` 882, `validate_activation` 994 |
+| BUG-1 incompatibility not enforced | Fixed | #88 | `_incompatible` 876, `_check_incompatibility` 882, `validate_activation` 994; `list_loadouts` 1521 (`main.py:287` in the original finding) is no longer the only reader |
 | BUG-2a one-way declarations | Fixed | #88 | `profiles.yaml` has none; the check reads both directions anyway (876) |
 | BUG-2b `compatible_with` pair sharing GPU0 | Fixed | #88 | no built-in profile declares `compatible_with` |
 | BUG-3 free VRAM summed over all GPUs | Fixed | #88, then per GPU in #112 | `_check_vram` 903, `_gpu_needs` 841 |
@@ -31,7 +31,7 @@ Line numbers are `loadout-manager/main.py` at `ac67cdd` unless another file is n
 | Observation: 96 GB profiles need every byte | Fixed in code; **needs a host check** | #88 (driver reserve), #193 (vLLM utilization) | `_vram_reserve_per_gpu` 761, `_vllm_gpu_fractions` 794 |
 | Observation: GPU overlap not declared incompatible | **Still open** (no issue) | - | `image-studio` against `inference-pair-a` and against `training-unsloth` (GPU0) |
 | Minor: GiB values labelled `_gb` | **Still open** (no issue) | - | `api/gpu.py` 102-104 divides by `1024**3` |
-| Real `compose` command lines, partial-start behaviour, real NVML figures, switching on hardware | **Needs a host check** | - | the host checklists on #75 and #220 include profile-switch items |
+| Real `compose` command lines, partial-start behaviour, real NVML figures, switching on hardware | **Needs a host check** | - | only partly covered by the host checklists on #75 and #220; tracked by #15, #16, #17 and #8 (open, `needs:profile-switch`) |
 
 Notes on the open and changed items:
 
@@ -41,12 +41,15 @@ Notes on the open and changed items:
   The third pair in the original row (`inference-small`/`image-studio`) is gone with that
   profile. `vllm-embed` on GPU1 is still outside `inference-pair-a.exclusive_gpus`, but the
   VRAM gate now counts it (`_check_vram`, `shared`).
-- **GiB labels.** The effect on the gate is absorbed by the driver reserve and, on vLLM GPUs,
-  by reading the utilization from compose. Only the labels are imprecise.
+- **GiB labels.** No effect on the gate: the YAML figures are whole-card numbers (48 = two
+  24 GiB cards), so both sides of the comparison are effectively GiB, and on vLLM GPUs the
+  requirement is utilization x the card's total. Only the labels are imprecise.
 - **What changed since the 2026-11-14 fix section at the end.** A switch that fails after
   teardown (VRAM refusal or failed `up`) now starts the previous profile again (#341), so the
   "trade-off" and "`active_profile` is `null`" wording there applies only when there was
-  nothing to roll back to or the rollback also failed.
+  nothing to roll back to or the rollback also failed. `/stop` no longer returns 502 on a
+  failed teardown: since #341 it runs in the background (`main.py` 1671-1680), answers 200
+  `{"status": "stopping"}`, and reports the failure in `last_error` (`do_stop` 1646).
 - **Profiles.** `inference-small` no longer exists (vLLM migration, on main since #106). There
   are 13 built-in profiles now, not 11: see `loadout-manager/profiles.yaml`.
 - **UI.** The disable logic is `ui/src/components/ProfileGrid.jsx` 136-141 and is symmetric,
@@ -151,7 +154,7 @@ are presumably GB. On 24 GB cards the units differ by ~7%.
 ### 2. Incompatibility gate (#16 / TASK-026)
 
 **Key finding: `incompatible_with` is exposed as data only. Nothing in `main.py` or `api/`
-reads it except `list_loadouts` (`main.py:287`; now line 1521, and no longer the only reader).** The only "enforcement" is client-side:
+reads it except `list_loadouts` (`main.py:287`).** The only "enforcement" is client-side:
 `ui/src/components/ProfileGrid.jsx` computes `isIncompatible` and `ProfileCard.jsx` disables
 the button. A direct `curl -X POST /activate/...`, another client, or a schedule entry is not
 checked.
@@ -296,7 +299,8 @@ remaining xfails are OPS/SET/UI items outside this document). Still **not** run 
   telemetry is down, not limited otherwise.
 - **Teardown (BUG-7).** `stop_all_services()` returns the stacks it could not stop (non-zero
   exit, timeout, exception). A switch then aborts before `up` with state unchanged and
-  `last_error` set; `/stop` returns 502.
+  `last_error` set; `/stop` returns 502. *[Annotation 2026-12-25: no longer true of `/stop`
+  since #341, see "Current status".]*
 - **Failed start (BUG-8).** A failed or timed-out `up` is followed by `stop_all_services()`;
   `last_error` records the failure. `last_error` is in `/status` and the `/ws` events.
 - **idle (BUG-9).** A profile with no services issues no `up` at all and becomes the active

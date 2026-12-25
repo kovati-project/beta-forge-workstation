@@ -329,6 +329,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 ### Docs
 
 - Adapress catch-up runbook, step 13: set OpenHands' model with `OPENHANDS_LLM_*` in `docker/.env` and move the values of a local override there (the file is kept as a backup). The override file remains only for checkouts without those settings, such as the runbook's pinned `5ab203c`.
+- The loadout gating validation record (`docs/validation/TASK-025-026-027-loadout-gating.md`) says which of its findings are fixed, still open or need a host check, as re-checked from code.
 
 ### Upgrade notes
 
@@ -386,10 +387,6 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 - **#404 (Grafana password, Dify signed files).** (1) Check that `grep '^GF_ADMIN_PASSWORD=' docker/.env` prints a value; if it is empty, set one in `docker/.env` (for example `openssl rand -hex 16`; do not re-run `init-secrets.sh` in full, that regenerates every secret) before Grafana is recreated: a new Grafana refuses to start without it, an existing one only warns. (2) If Grafana was ever started without that value, its admin password is `admin` unless someone changed it since: `docker exec grafana grafana cli admin reset-admin-password "$(grep '^GF_ADMIN_PASSWORD=' docker/.env | cut -d= -f2-)"`. (3) `docker compose --env-file docker/.env -f docker/compose.monitoring.yml up -d --no-deps grafana`. (4) Reload Caddy for the `/files` route: `sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile`, then `docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`.
 - #429: recreate loadout-manager once (`docker compose --env-file docker/.env -f docker/compose.loadout.yml up -d loadout-manager`; `update.sh` does it) so it drops `WORKSTATION_HOST` and `LLM_PROXY_API_KEY` from its environment. After that, changing either in docker/.env or on the Settings page needs no loadout-manager recreate (CORS headers aside).
 - #132 (alert webhook): to get alerts to a human, set `ALERT_WEBHOOK_URL` in `docker/.env` to an ntfy topic URL (`https://ntfy.sh/<long-random-topic>`, subscribed in the ntfy app) or a Discord webhook URL, run `docker compose -f docker/compose.loadout.yml up -d loadout-manager`, then press **Send test** on the Monitor page (or `POST /api/alerts/channels/test`) and check the message arrives. No Alertmanager change or recreate is needed.
-
-### Documentation
-
-- The loadout gating validation record (`docs/validation/TASK-025-026-027-loadout-gating.md`) says which of its findings are fixed, still open or need a host check, as re-checked from code.
 
 ## [0.3.0] - 2026-12-23
 
