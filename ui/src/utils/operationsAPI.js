@@ -4,7 +4,7 @@
  */
 
 import { withBase } from './basePath.js';
-import { errorDetail, unavailableFrom } from './apiErrors';
+import { apiError, errorDetail, unavailableFrom } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
 import { readSSE } from './sse';
 
@@ -40,13 +40,14 @@ export const operationsAPI = {
   // `service` is a compose service or container name; the container name is
   // unambiguous (two compose services are both called "postgres").
   // `onProgress` gets a line while the restart waits for a database.
-  async restartService(service, onProgress) {
+  async restartService(service, onProgress, signal) {
     const res = await fetchWithProgress('/api/operations/restart-service', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ service }),
+      signal,
     }, onProgress);
-    if (!res.ok) throw new Error(await errorDetail(res, `Restart: ${res.status}`));
+    if (!res.ok) throw await apiError(res, `Restart: ${res.status}`);
     return res.json();
   },
 

@@ -45,6 +45,8 @@ from typing import Awaitable, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException
 
+from . import errors
+
 logger = logging.getLogger(__name__)
 
 # container name -> (the claim's token, the action that holds it)
@@ -68,10 +70,8 @@ def claim(action: str, *containers: str, name: Optional[str] = None) -> Callable
     for container in containers:
         running = current(container)
         if running:
-            raise HTTPException(
-                status_code=409,
-                detail=f"{name or container} is busy: {running} is in progress. "
-                       f"Try again when it has finished.")
+            raise errors.busy(f"{name or container} is busy: {running} is in progress. "
+                              f"Try again when it has finished.")
     token = object()
     for container in containers:
         _claims[container] = (token, action)

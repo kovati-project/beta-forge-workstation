@@ -7,6 +7,9 @@ import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
+import { lateNote, namingService, usePageActions } from '../hooks/usePageActions';
+import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
+import { isBusyRefusal } from '../utils/apiErrors';
 import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
@@ -31,9 +34,9 @@ export function OperationsPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
-  // Per container: what a restart in flight is waiting for (a database).
-  const [restartProgress, setRestartProgress] = useState({});
   const [notice, setNotice] = useState(null);
+  // One banner per restart outcome: several can arrive together.
+  const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
 
   // Answers that arrive after unmount are dropped; so is a log answer for a
@@ -103,6 +106,7 @@ export function OperationsPanel() {
     setActionInProgress(key);
     setNotice(null);
     setError(null);
+    setRestartResults([]);
     try {
       const result = await action();
       const msg = successMessage(result);
@@ -132,28 +136,45 @@ export function OperationsPanel() {
     );
   };
 
+  // A restart is kept outside the page (utils/serviceActions.js), so it is still
+  // busy, and its outcome still shown, after leaving and coming back.
+  const restarts = usePageActions('restart', async (outcome, late) => {
+    const { id, name, value: r, error: failure } = outcome;
+    let tone = 'ok';
+    let text;
+    if (!failure) {
+      // note: a database container is restarted, not recreated
+      text = [`${r.service} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ');
+    } else if (isBusyRefusal(failure)) {
+      tone = 'warn';
+      text = `Already in progress: ${namingService(name, failure.message)}`;
+    } else {
+      tone = 'fail';
+      text = namingService(name, failure.message);
+    }
+    setRestartResults((prev) => [...prev, { id, tone, text: text + lateNote(outcome, late) }]);
+    // Show the status Docker reports now, whether or not the restart worked.
+    try {
+      const serviceData = await operationsAPI.getServices();
+      if (!mounted.current) return;
+      setServices(serviceData.services || []);
+      setServicesReason(serviceData.available === false ? serviceData.reason : null);
+    } catch {
+      // keep the list we have
+    }
+  });
+
   const handleRestartService = async (service) => {
     const note = service === 'caddy'
       ? 'This UI is served through Caddy: the connection will drop while it restarts. '
         + 'The restart still completes; reload the page afterwards.'
       : undefined;
     if (!(await confirm({ title: `Restart ${service}?`, message: note, confirmLabel: 'Restart' }))) return;
-    const showProgress = (line) => setRestartProgress((prev) => ({ ...prev, [service]: line }));
-    await runAction(
-      `restart-${service}`,
-      () => operationsAPI.restartService(service, showProgress),
-      // note: a database container is restarted, not recreated
-      (r) => [`${r.service} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ')
-    );
-    showProgress(null);
-    // Show the status Docker reports now, whether or not the restart worked.
-    try {
-      const serviceData = await operationsAPI.getServices();
-      setServices(serviceData.services || []);
-      setServicesReason(serviceData.available === false ? serviceData.reason : null);
-    } catch {
-      // keep the list we have
-    }
+    setNotice(null);
+    setError(null);
+    setRestartResults([]);
+    await runPageAction('restart', service,
+      (onProgress, signal) => operationsAPI.restartService(service, onProgress, signal));
   };
 
   const handleLogService = async (service) => {
@@ -241,9 +262,8 @@ export function OperationsPanel() {
       ) : (
         <div className="services-grid">
           {services.map((svc) => {
-            const waitingFor = restartProgress[svc.container];
-            // still busy when a restart of another service has started meanwhile
-            const restarting = Boolean(waitingFor) || actionInProgress === `restart-${svc.container}`;
+            const waitingFor = pageActionProgress(restarts, 'restart', svc.container);
+            const restarting = isPageActionRunning(restarts, 'restart', svc.container);
             return (
             <div key={svc.container} className="service-card">
               <div className="service-header">
@@ -447,6 +467,10 @@ export function OperationsPanel() {
             )}
           </div>
         )}
+        {restartResults.map(({ id, tone, text }) => (
+          <div key={id} className={tone === 'fail' ? 'error-banner'
+            : `notice-banner${tone === 'ok' ? '' : ` ${tone}`}`}>{text}</div>
+        ))}
       </PageHeader>
 
       <div className="ops-tabs">
