@@ -54,9 +54,17 @@ sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase03.sh" > "$REPO/scr
 echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
 mkdir -p "$WORK/data/models/hf-cache"
 ln -s qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
-for s in setup-storage-phase07.sh setup-storage.sh healthcheck.sh; do
+for s in setup-storage.sh healthcheck.sh; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/$s"
 done
+# setup-storage-phase07.sh (sudo chown/chmod -R over /data) is deploy-time only
+# (#279): the stub records every run, so start-all.sh can be shown not to call it.
+printf '#!/usr/bin/env bash\necho ran >> "$STUB_STORAGE_SETUP_LOG"\n' > "$REPO/scripts/setup-storage-phase07.sh"
+# start-all.sh checks (never creates) these under STORAGE_ROOT; all present by default.
+STORAGE_DIRS="datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files
+    models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai
+    outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg"
+for d in $STORAGE_DIRS; do mkdir -p "$WORK/data/$d"; done
 printf '#!/usr/bin/env bash\necho "deploy-ui.sh" >> "$STUB_DOCKER_LOG"\n[ -z "${STUB_FAIL_UI:-}" ]\n' \
     > "$REPO/scripts/deploy-ui.sh"
 
@@ -151,20 +159,50 @@ EOF
 
 # curl stub. Knobs: STUB_STATUS_JSON (body of GET /status), STUB_STATUS_FAIL=1
 # (/status unreachable), STUB_ACTIVATE_CODE (HTTP code for POST /activate/*),
+# STUB_SERVICE_CODE (HTTP code for POST /api/services/*/start),
 # STUB_MODELS_FAIL="8002 8003" (those ports' /v1/models never answer).
+# Auth, like the manager (#394): when $STUB_ENV_FILE has LOADOUT_REQUIRE_AUTH=true,
+# a POST without "Authorization: Bearer <its LOADOUT_API_KEY>" (from -H or from a
+# config on stdin, -K -) gets 401. Every POST is logged to STUB_AUTH_LOG as
+# "<path> auth=yes|no", plus "<path> KEY-ON-ARGV" when the key is in argv.
 cat > "$STUB/curl" <<'EOF'
 #!/usr/bin/env bash
-url="" out="" want_code="" method=GET
+url="" out="" want_code="" method=GET hdrs="" argv="$*"
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2 ;;
     -w) want_code=1; shift 2 ;;
     -X) method=$2; shift 2 ;;
-    -H|--max-time) shift 2 ;;
+    -H) hdrs="$hdrs$2"$'\n'; shift 2 ;;
+    -K|--config)
+      # only `-K -` is used; a curl config line: header = "Name: value"
+      if [ "$2" = - ]; then
+        while IFS= read -r line; do
+          # value between the outer quotes, with curl's \" and \\ escapes undone
+          case "$line" in header*=*) line=${line#*\"}; line=${line%\"}
+            hdrs="$hdrs$(printf '%s' "$line" | sed 's/\\\(.\)/\1/g')"$'\n' ;; esac
+        done
+      fi
+      shift 2 ;;
+    --max-time) shift 2 ;;
     http*) url=$1; shift ;;
     *) shift ;;
   esac
 done
+envval() { sed -n "s/^$1=//p" "$STUB_ENV_FILE" 2>/dev/null | tail -n1 | tr -d '\r'; }
+if [ "$method" = POST ]; then
+  path=/${url#*://*/}
+  key=$(envval LOADOUT_API_KEY)
+  if [ -n "$key" ] && [[ "$argv" == *"$key"* ]]; then echo "$path KEY-ON-ARGV" >> "$STUB_AUTH_LOG"; fi
+  if [ -n "$key" ] && grep -Fxq "Authorization: Bearer $key" <<< "$hdrs"; then auth=yes; else auth=no; fi
+  echo "$path auth=$auth" >> "$STUB_AUTH_LOG"
+  if [ "$(envval LOADOUT_REQUIRE_AUTH)" = true ] && [ "$auth" = no ]; then
+    echo "$method $url" >> "$STUB_CURL_LOG"
+    [ -n "$out" ] && echo '{"detail":"stub 401: API key required"}' > "$out"
+    [ -n "$want_code" ] && printf 401
+    exit 0
+  fi
+fi
 case "$url" in
   */status)
     [ -n "${STUB_STATUS_FAIL:-}" ] && exit 22
@@ -173,6 +211,11 @@ case "$url" in
     echo "$method $url" >> "$STUB_CURL_LOG"
     code=${STUB_ACTIVATE_CODE:-200}
     [ -n "$out" ] && echo '{"detail":"stub answer"}' > "$out"
+    [ -n "$want_code" ] && printf '%s' "$code" ;;
+  */api/services/*/start)
+    echo "$method $url" >> "$STUB_CURL_LOG"
+    code=${STUB_SERVICE_CODE:-200}
+    [ -n "$out" ] && echo '{"detail":"stub service answer"}' > "$out"
     [ -n "$want_code" ] && printf '%s' "$code" ;;
   *:8002/v1/models|*:8003/v1/models)
     port=${url##*:}; port=${port%%/*}
@@ -214,8 +257,9 @@ chmod +x "$STUB"/*
 # ── runner ────────────────────────────────────────────────────────────────────
 export STUB_DOCKER_LOG="$WORK/docker.log" STUB_COMPOSE_LOG="$WORK/compose.log"
 export STUB_CURL_LOG="$WORK/curl.log" STUB_GIT_N="$WORK/git.n"
-export STUB_TOKEN_LOG="$WORK/token.log" STUB_ENV_FILE="$REPO/docker/.env"
+export STUB_TOKEN_LOG="$WORK/token.log" STUB_ENV_FILE="$REPO/docker/.env" STUB_AUTH_LOG="$WORK/auth.log"
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
+export STORAGE_ROOT="$WORK/data" STUB_STORAGE_SETUP_LOG="$WORK/storage-setup.log"
 # The scripts only ever touch n8n's key file through this path (never the host's).
 export N8N_CONFIG_FILE="$WORK/n8n-config"
 # update.sh's record of the last applied commit (#188); run() clears it unless
@@ -227,7 +271,7 @@ RC=0
 run() {
     local script=$1
     shift
-    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; rm -f "$STUB_GIT_N"
+    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; : > "$STUB_AUTH_LOG"; rm -f "$STUB_GIT_N" "$STUB_STORAGE_SETUP_LOG"
     [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE"
     RC=0
     env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/$script" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
@@ -598,6 +642,51 @@ check "caddy: a failed start is reported"                  out_has 'Caddy failed
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="whisper" STUB_RUNNING=""
 check "whisper is never started here, even if its container exists (#250)" bash -c '! positional up | grep -q whisper'
 
+# #279/#250: whisper is restored after a `down` only when the active loadout has it
+# (it is in running_services), through the loadout manager, never through compose.
+ACTIVE_4GPU_WHISPER='{"active_profile":"inference-4gpu","switching":false,"running_services":["vllm-4gpu","vllm-embed","whisper"],"gpus":[]}'
+svc_posted() { grep -q "POST .*/api/services/$1/start\$" "$STUB_CURL_LOG"; }
+export -f svc_posted
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "whisper: in the loadout, no container: the manager creates it" svc_posted whisper-stt
+check "whisper: in the loadout, no container: the loadout is not re-activated" bash -c '! grep -q "/activate/" "$STUB_CURL_LOG"'
+check "whisper: in the loadout, no container: not created through compose" bash -c '! positional up | grep -q whisper'
+check "whisper: in the loadout, no container: exits 0"     rc_is 0
+check "whisper: in the loadout, no container: says what it did" out_has 'Whisper is in loadout .inference-4gpu. but has no container'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed" STUB_SERVICE_CODE=409
+check "whisper: the manager refuses: exits non-zero"       rc_nonzero
+check "whisper: the manager refuses: the reason is shown"  err_has 'stub service answer'
+check "whisper: the manager refuses: the models are left running" bash -c '! grep -q "/activate/" "$STUB_CURL_LOG" && ! grep -Eq "^docker (rm|stop|restart|kill)" "$STUB_DOCKER_LOG"'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed whisper" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "whisper: in the loadout, stopped container: docker start whisper" grep -Fxq 'docker start whisper' "$STUB_DOCKER_LOG"
+check "whisper: in the loadout, stopped container: no API call"  no_post
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed whisper" \
+    STUB_RUNNING="vllm-huihui vllm-huihui-coder vllm-embed"
+check "whisper: not in the loadout: its container is not started" bash -c '! grep -q "^docker start whisper" "$STUB_DOCKER_LOG"'
+check "whisper: not in the loadout: the manager is not asked" bash -c '! svc_posted whisper-stt'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="" STUB_RUNNING=""
+check "whisper: after a down (nothing left): the loadout is activated" posted inference-4gpu
+check "whisper: after a down: no separate whisper start"   bash -c '! svc_posted whisper-stt && ! positional up | grep -q whisper'
+
+# #279: storage setup (sudo chown/chmod -R over /data/models) is deploy-time only.
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "storage: setup-storage-phase07.sh is not run at start" bash -c '! [ -s "$STUB_STORAGE_SETUP_LOG" ]'
+check "storage: all directories present: no warning"       bash -c '! grep -q "Storage directories missing" "$WORK/out" "$WORK/err"'
+rmdir "$WORK/data/models/whisper" "$WORK/data/n8n-files"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "storage: a missing directory is reported"           err_has 'Storage directories missing:.*/models/whisper.*/n8n-files|Storage directories missing:.*/n8n-files.*/models/whisper'
+check "storage: says how to create them"                   err_has 'bash scripts/setup-storage-phase07.sh'
+check "storage: a missing directory does not stop the start" bash -c '[ "$RC" = 0 ] && up_names "^compose.storage.yml\|"'
+check "storage: a missing directory is not created at start" bash -c '[ ! -d "$0/models/whisper" ] && ! [ -s "$STUB_STORAGE_SETUP_LOG" ]' "$WORK/data"
+mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
+
+# #279: no per-start --force-recreate; a plain `up -d` recreates only what changed.
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "recreate: no --force-recreate on any up"            bash -c '! grep -q -- "--force-recreate" "$STUB_COMPOSE_LOG"'
+check "recreate: storage is one plain up -d (langfuse not named alone)" bash -c '[ "$(grep -c "^compose|compose.storage.yml|up|" "$STUB_COMPOSE_LOG")" = 1 ] && grep -qx "compose|compose.storage.yml|up|-d" "$STUB_COMPOSE_LOG"'
+check "recreate: n8n and the MCP servers: plain up -d"     grep -qx 'compose|compose.agentic.yml|up|-d n8n mcp-filesystem mcp-fetch mcp-browser' "$STUB_COMPOSE_LOG"
+check "recreate: no --no-deps on start-all's ups (#68: caddy/minio/qdrant inits run)" bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -q -- "--no-deps"'
+
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
     STUB_RUNNING="vllm-huihui vllm-huihui-coder vllm-embed"
 check "loadout already running: it is not re-activated"    no_post
@@ -873,6 +962,57 @@ check "phase07: cannot ensure: jupyterlab is not started"  bash -c '! jupyter_na
 check "phase07: cannot ensure: says why"                   out_has 'blocked: JUPYTER_TOKEN is not set'
 run deploy-phase07.sh STUB_STATUS_JSON="$ACTIVE_4GPU" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed" PHASE07_FORCE_JUPYTERLAB=1 STUB_OPENSSL_FAIL=1
 check "phase07: cannot ensure: PHASE07_FORCE_JUPYTERLAB does not override it" bash -c '! jupyter_named'
+seed_env
+
+# ── API key with enforcement on (#394) ────────────────────────────────────────
+# The key is only in docker/.env (not exported) and the manager (stub) answers
+# 401 to a POST without it. Every POST must carry it; none may put it on argv.
+echo "API key from docker/.env (#394)"
+KEY394="nk_stub394-not-a-real-key"
+seed_auth_env() { seed_env; printf 'LOADOUT_REQUIRE_AUTH=true\nLOADOUT_API_KEY=%s\n' "$KEY394" >> "$REPO/docker/.env"; }
+all_auth()   { grep -q . "$STUB_AUTH_LOG" && ! grep -qv ' auth=yes$' "$STUB_AUTH_LOG"; }
+key_hidden() { ! grep -qF "$KEY394" "$WORK/out" "$WORK/err" "$STUB_DOCKER_LOG" "$STUB_COMPOSE_LOG" "$STUB_CURL_LOG"; }
+export KEY394; export -f all_auth key_hidden
+unset LOADOUT_API_KEY
+seed_auth_env
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: /activate carries the key from docker/.env"     bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=yes" "$STUB_AUTH_LOG" && all_auth'
+check "start-all: the activation succeeds (no 401), exits 0"      bash -c '[ "$RC" = 0 ] && ! grep -q "HTTP 401" "$WORK/err"'
+check "start-all: the key is never printed"                       key_hidden
+check "start-all: the key is not on curl's command line"          bash -c '! grep -q KEY-ON-ARGV "$STUB_AUTH_LOG"'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "start-all: whisper start carries the key from docker/.env" bash -c 'grep -qx "/api/services/whisper-stt/start auth=yes" "$STUB_AUTH_LOG" && all_auth'
+check "start-all: whisper start succeeds, exits 0"                rc_is 0
+check "start-all: whisper: the key is never printed"              key_hidden
+check "start-all: whisper: the key is not on argv"                bash -c '! grep -q KEY-ON-ARGV "$STUB_AUTH_LOG"'
+run update.sh STUB_CHANGED="docker/compose.inference.yml" STUB_CONTAINERS="$EXISTING" STUB_RUNNING="vllm-4gpu vllm-embed" \
+    STUB_STATUS_JSON="$ACTIVE_HUIHUI" UPDATE_REACTIVATE_LOADOUT=1
+check "update: re-activation carries the key from docker/.env"    bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=yes" "$STUB_AUTH_LOG" && all_auth'
+check "update: re-activation succeeds, exits 0"                   rc_is 0
+check "update: the key is never printed"                          key_hidden
+check "update: the key is not on argv"                            bash -c '! grep -q KEY-ON-ARGV "$STUB_AUTH_LOG"'
+# An exported key wins over docker/.env (a wrong one is sent, and refused).
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_API_KEY=nk_exported-other
+check "start-all: an exported key is used instead of docker/.env" bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=no" "$STUB_AUTH_LOG" && [ "$RC" != 0 ]'
+# A key with a double quote and a backslash survives the curl config quoting.
+KEY394='nk_q"uote\back'
+seed_auth_env
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all: a key with \" and \\ is sent intact"            bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=yes" "$STUB_AUTH_LOG"'
+KEY394="nk_stub394-not-a-real-key"
+# Enforcement off and no key anywhere: no header, and nothing breaks.
+seed_env
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+check "auth off, no key: start-all activates without a header"    bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=no" "$STUB_AUTH_LOG" && [ "$RC" = 0 ]'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "auth off, no key: start-all starts whisper"                bash -c 'grep -qx "/api/services/whisper-stt/start auth=no" "$STUB_AUTH_LOG" && [ "$RC" = 0 ]'
+run update.sh STUB_CHANGED="docker/compose.inference.yml" STUB_CONTAINERS="$EXISTING" STUB_RUNNING="vllm-4gpu vllm-embed" \
+    STUB_STATUS_JSON="$ACTIVE_HUIHUI" UPDATE_REACTIVATE_LOADOUT=1
+check "auth off, no key: update re-activates (pipefail-safe .env read)" bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=no" "$STUB_AUTH_LOG" && [ "$RC" = 0 ]'
+# Auth off with a key in docker/.env: still sent, still fine.
+printf 'LOADOUT_API_KEY=%s\n' "$KEY394" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+check "auth off, key in docker/.env: activation works"            bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=yes" "$STUB_AUTH_LOG" && [ "$RC" = 0 ]'
 seed_env
 
 # ── container_running under pipefail ──────────────────────────────────────────

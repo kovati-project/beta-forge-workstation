@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { PageHeader } from '../components/PageHeader';
 import SetupWizard from '../components/setup/SetupWizard';
 import { setupAPI } from '../utils/setupAPI';
 import './Setup.css';
+
+// /setup sits outside the shell (no top bar), so it renders its own page <h1>
+// through PageHeader, in every state. The wizard's steps use <h2> and below (#288).
+const SETUP_TITLE = 'First-boot setup';
 
 export function Setup() {
   const navigate = useNavigate();
@@ -40,30 +45,34 @@ export function Setup() {
     };
   }, [navigate, attempt]);
 
+  let content;
   if (error) {
-    return (
+    content = (
       <div className="setup-status setup-status-column">
         <p role="alert">Could not read the setup status: {error}</p>
         <button onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</button>
       </div>
     );
-  }
-
-  if (isComplete === null) {
-    return (
+  } else if (isComplete === null) {
+    content = (
       <div className="setup-status">
         <div className="spinner"></div>
       </div>
     );
-  }
-
-  if (isComplete) {
-    return (
+  } else if (isComplete) {
+    content = (
       <div className="setup-status">
         <p>Setup already complete. Redirecting to dashboard...</p>
       </div>
     );
+  } else {
+    content = <SetupWizard />;
   }
 
-  return <SetupWizard />;
+  return (
+    <>
+      <PageHeader title={SETUP_TITLE} hidden />
+      {content}
+    </>
+  );
 }

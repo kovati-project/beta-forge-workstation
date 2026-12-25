@@ -1,7 +1,7 @@
 .loadout-editor-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--black-a60);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -23,7 +23,7 @@
 }
 
 .loadout-editor-title {
-  font-size: 12px;
+  font-size: var(--fs-md);
   color: var(--cyan);
 }
 
@@ -31,18 +31,15 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
   flex: 1;
 }
 
 .le-field input,
-.le-field select,
-.la-settings input,
-.la-settings select,
-.la-input textarea {
+.le-field select {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-base);
   background: var(--surface2);
   color: var(--text);
   border: 1px solid var(--border2);
@@ -70,7 +67,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -84,7 +81,7 @@
 }
 
 .le-muted {
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text3);
 }
 
@@ -93,7 +90,7 @@
   background: var(--red-dim);
   border-radius: 3px;
   padding: 6px 8px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   white-space: pre-wrap;
   font-family: var(--mono);
 }

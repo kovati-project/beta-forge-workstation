@@ -1,7 +1,8 @@
 # OpenHands overseer
 
-The overseer (`overseer/`, container `openhands-overseer`, port 3004) runs
-OpenHands tasks under supervision. You submit a task; it starts an OpenHands
+The overseer (`overseer/`, container `openhands-overseer`) runs OpenHands tasks
+under supervision. Its API is published on `127.0.0.1:3004` only; other machines
+reach it through Caddy at `https://overseer.ai.local` (see [Access](#access)). You submit a task; it starts an OpenHands
 conversation on the local Qwen3.8-27B, reads the agent's events as they happen,
 enforces hard limits, and decides when a run needs a review. Each review ends
 in one decision:
@@ -71,12 +72,40 @@ stops it.
    cannot reach OpenHands is a warning. Without a token it is reported as not
    running (opt-in), not as a failure.
 
+## Access
+
+Port 3004 is bound to loopback on the workstation (#291, owner decision
+2026-12-25), so it is not reachable from the LAN and UFW has no rule for it.
+From another machine, use Caddy's `https://overseer.ai.local`:
+
+- **Hosts entry** on the client, next to the other names
+  ([caddy-subpaths.md](caddy-subpaths.md#one-time-host-steps)):
+  `<workstation-ip>  overseer.ai.local`.
+- **Trust Caddy's internal CA**, as for every `https://*.ai.local` page: install
+  `root.crt` (`/data/caddy/certs/caddy/pki/authorities/local/root.crt` on the
+  workstation) in the client's trust store, or copy it to the client and set
+  `OVERSEER_CA_FILE` to its path. `scripts/overseer.py` always verifies the
+  certificate; there is no switch to turn that off.
+- **Bearer token, no Authentik login.** The overseer's callers are scripts, so a
+  request that carries `Authorization: Bearer ...` on a plain path skips Authentik's
+  forward auth and the overseer checks the token, as before. A request without one
+  (a browser, or `/health` from the LAN) goes through Authentik like every other
+  `*.ai.local` app. So the token is still the overseer's only credential for
+  scripts; Caddy adds TLS and keeps unauthenticated traffic away from it.
+
+`OVERSEER_URL` overrides the default. On the workstation itself,
+`OVERSEER_URL=http://localhost:3004` talks to the port directly (that is what
+`healthcheck.sh`, `deploy-phase11.sh` and `validate-phase11.sh` do for
+`/health`).
+
 ## Using it
 
-From any machine that can reach port 3004 (Windows: Python 3.10+):
+From a machine with the hosts entry and the CA (Windows: Python 3.10+):
 
 ```powershell
 $env:OVERSEER_TOKEN = "<OVERSEER_API_TOKEN>"
+# only if root.crt is not in the Windows trust store:
+$env:OVERSEER_CA_FILE = "C:\path\to\caddy-root.crt"
 python scripts/overseer.py submit "In /workspace/myproj, add a --verbose flag to cli.py with pytest tests"
 python scripts/overseer.py list
 python scripts/overseer.py next <id>          # waits up to 5 min for a review to be due, prints the digest

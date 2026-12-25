@@ -446,7 +446,7 @@ curl -k https://ai.local/webui
    ```bash
    # Add to /etc/hosts on the client (auth.ai.local serves the Authentik login,
    # see docs/runbooks/authentik-https.md)
-   echo "<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local" | sudo tee -a /etc/hosts
+   echo "<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local overseer.ai.local" | sudo tee -a /etc/hosts
 
    # Or configure DNS server if available
    nslookup ai.local <dns-server>
@@ -565,6 +565,23 @@ newgrp docker
 # Then restart OpenHands
 docker restart openhands
 ```
+
+### OpenHands Conversation Never Starts Its Sandbox
+
+**Symptom:** the runtime fails to start with `cannot assign requested address`, or
+stays "starting" until it times out.
+
+**Cause:** sandbox ports are bound to the Docker bridge gateway, 172.17.0.1 (#217,
+`docs/security/access-model.md`). The host's default bridge uses another address.
+
+**Diagnosis:**
+```bash
+docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'
+docker logs openhands 2>&1 | grep -i runtime | tail -20
+```
+
+**Fix:** set `OPENHANDS_SANDBOX_BIND_IP=<that gateway>` in `docker/.env`, then
+`docker compose -f docker/compose.codegen.yml up -d openhands`.
 
 ---
 

@@ -4,11 +4,13 @@
  */
 
 import { VoiceChat } from '../components/VoiceChat';
+import { PageHeader } from '../components/PageHeader';
 import './Voice.css';
 
 export function Voice() {
   return (
     <div className="voice-page">
+      <PageHeader title="Voice" hidden />
       <VoiceChat />
     </div>
   );

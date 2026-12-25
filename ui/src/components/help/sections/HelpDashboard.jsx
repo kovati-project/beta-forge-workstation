@@ -27,7 +27,7 @@ export function HelpDashboard() {
 
       <Panel title="Active Loadout Banner">
         <div className="help-body">
-          <p>The banner at the top of the dashboard shows the currently active GPU loadout profile name (e.g., <span className="help-code">inference-pair-a</span>). If no profile is active, the banner is hidden.</p>
+          <p>The banner at the top of the dashboard shows the currently active loadout name (e.g., <span className="help-code">inference-pair-a</span>). If no loadout is active, the banner is hidden.</p>
           <p>A spinning indicator appears while a loadout switch is in progress — avoid starting new workloads during this time.</p>
         </div>
       </Panel>

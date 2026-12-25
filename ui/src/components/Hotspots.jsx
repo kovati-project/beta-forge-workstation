@@ -8,8 +8,8 @@ const TOP_CONTAINERS = 5;
 
 function cpuCellColor(pct) {
   if (pct < 20) return 'var(--surface3)';
-  if (pct < 50) return 'rgba(0, 217, 255, 0.25)';
-  if (pct < 80) return 'rgba(255, 179, 71, 0.6)';
+  if (pct < 50) return 'var(--cyan-a25)';
+  if (pct < 80) return 'var(--amber-a60)';
   return 'var(--red)';
 }
 

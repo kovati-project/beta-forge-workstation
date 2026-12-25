@@ -1,4 +1,5 @@
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { PageHeader } from '../components/PageHeader';
 import './Help.css';
 import { HelpNav } from '../components/help/HelpNav';
 import { HelpCommonTasks } from '../components/help/sections/HelpCommonTasks';
@@ -48,6 +49,7 @@ export function Help() {
 
   return (
     <div className="help-page">
+      <PageHeader title="Help" hidden />
       <HelpNav active={active} onChange={setActive} />
       <div className="help-content">
         {renderSection ? renderSection(setActive) : null}

@@ -1,4 +1,4 @@
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { useVersion } from '../hooks/useVersion';
 import { NavItem } from './NavItem';

@@ -91,7 +91,8 @@ These need the admin role on top of authentication: `/api/admin/*`,
   page's routes for these, `POST /api/operations/backup` (the same backup run) and
   `POST /api/operations/restart-service` (force-recreates a service),
 * (#302) `POST /api/training/start|stop|export`,
-  `POST /api/models/vllm/activate|download`, `POST /schedule` and
+  `POST /api/models/vllm/activate|download` (and `.../download/cancel`, #361),
+  `POST /schedule` and
   `DELETE /schedule/{id}`: starting GPU work, repointing a vLLM slot, pulling
   large models and changing scheduled loadout switches,
 * (#328) `PATCH /api/operations/alert-routing` and `POST /api/alerts/channels/test`:
@@ -237,9 +238,12 @@ Recommended order to turn enforcement on:
 Recovery if you lock yourself out: edit `docker/.env` on the host, set
 `LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key.
 
-Host scripts that call `localhost:8800` (`scripts/start-all.sh`,
-`scripts/update-system.sh`) pass `X-API-Key: $LOADOUT_API_KEY` when that
-variable is set. Without it they get 401 once enforcement is on.
+Host scripts that POST to `localhost:8800` (`scripts/start-all.sh`,
+`scripts/update.sh` with `UPDATE_REACTIVATE_LOADOUT=1`,
+`scripts/update-system.sh driver`) send `Authorization: Bearer $LOADOUT_API_KEY`,
+taken from the environment or, when it is not exported, from `docker/.env`. The
+key is passed to curl on stdin, never on its command line, so `ps` does not show
+it. Without a key they get 401 once enforcement is on (#394).
 
 Direct `http://<host>:8800` in a browser: reads on the allowlist and the UI
 files load, but every other page gets 401, because browsers cannot send a key.

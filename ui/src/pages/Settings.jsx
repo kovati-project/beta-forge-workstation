@@ -1,4 +1,4 @@
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { Panel } from '../components/Panel';
 import { SecretsSection } from '../components/SecretsSection';
 import { NetworkSection } from '../components/NetworkSection';
@@ -7,6 +7,7 @@ import { StackManagementSection } from '../components/StackManagementSection';
 import { BackupsSection } from '../components/BackupsSection';
 import { PlatformSetupSection } from '../components/PlatformSetupSection';
 import { ConfigSection } from '../components/ConfigSection';
+import { PageHeader } from '../components/PageHeader';
 import './Settings.css';
 
 export function Settings() {
@@ -15,12 +16,11 @@ export function Settings() {
 
   return (
     <div className="settings-page">
-      <header className="page-header">
-        <h1>Settings</h1>
+      <PageHeader title="Settings">
         <span className="mode-indicator">
           [{isAppliance ? 'appliance' : 'workstation'}]
         </span>
-      </header>
+      </PageHeader>
 
       <div className="settings-grid">
         <div className="left-column">

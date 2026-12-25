@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getVectorCollections, deleteVectorCollection, reEmbedCollection } from '../utils/resourcesAPI';
 import { Unavailable } from './Unavailable';
 import { Modal } from './Modal';
@@ -17,22 +17,23 @@ export function VectorsTab() {
   const deletingRef = useRef(false);
   const { notify } = useDialogs();
 
-  useEffect(() => {
-    loadCollections();
-  }, []);
-
-  const loadCollections = async () => {
-    setLoading(true);
-    try {
-      const data = await getVectorCollections();
+  // Declared before the effect that calls it (#288). `loading` starts true and
+  // only covers the first load; a reload after re-embed or delete keeps the
+  // list on screen.
+  const loadCollections = useCallback(() => getVectorCollections().then(
+    (data) => {
       setCollections(data.collections || []);
       setLoadError(null);
-    } catch (error) {
+    },
+    (error) => {
       setCollections([]);
       setLoadError(error.message);
-    }
-    setLoading(false);
-  };
+    },
+  ).finally(() => setLoading(false)), []);
+
+  useEffect(() => {
+    loadCollections();
+  }, [loadCollections]);
 
   const handleReEmbed = async (name) => {
     setReEmbedding(name);

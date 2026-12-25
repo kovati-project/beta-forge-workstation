@@ -1,6 +1,6 @@
 import { Btn } from './Btn';
 import { Tag } from './Tag';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import './ProfileCard.css';
 
 function MiniGpuDiagram({ profile }) {
@@ -37,7 +37,7 @@ function VramCheck({ profile, gpuMap }) {
   if (!profile.gpus || profile.gpus.length === 0) {
     return (
       <div className="vram-check">
-        <span className="vram-check-label">CPU-only profile</span>
+        <span className="vram-check-label">CPU-only loadout</span>
       </div>
     );
   }

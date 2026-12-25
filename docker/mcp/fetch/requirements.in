@@ -1,0 +1,3 @@
+# mcp-fetch's fetch-server venv (/opt/fetch, the one egress_guard.py is loaded
+# into). Edit this file, never requirements.txt, then run docker/mcp/lock.sh (#376).
+mcp-server-fetch==2026.10.28

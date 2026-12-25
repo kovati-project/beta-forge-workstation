@@ -273,7 +273,7 @@ def test_failed_recreate_is_a_502_that_says_the_value_was_saved(cfg):
     assert _env(cfg)["HUGGINGFACE_TOKEN"] == "hf_new"
 
 
-@pytest.mark.parametrize("value", ["••••••", " •••••• "])
+@pytest.mark.parametrize("value", ["••••••", " •••••• ", "•••••", "•••••••", "•"])
 def test_the_masked_placeholder_is_refused_and_nothing_changes(cfg, value):
     # GET /api/config shows sensitive values as "••••••"; sending that back
     # must not overwrite the real token or recreate anything (#288).
@@ -283,6 +283,13 @@ def test_the_masked_placeholder_is_refused_and_nothing_changes(cfg, value):
     assert "masked placeholder" in r.json()["detail"]
     assert _env(cfg)["HUGGINGFACE_TOKEN"] == "old"
     assert _ups(cfg) == []
+
+
+def test_a_value_that_only_contains_a_bullet_is_saved(cfg):
+    # Only a value made entirely of mask characters is refused (#288).
+    r = _patch_config(cfg, "HUGGINGFACE_TOKEN", "hf_•new")
+    assert r.status_code == 200
+    assert _env(cfg)["HUGGINGFACE_TOKEN"] == "hf_•new"
 
 
 def test_status_check_failure_is_a_502(cfg):
@@ -566,7 +573,11 @@ def test_alertmanager_config_is_mounted_where_the_api_reads_it():
     mount = "../configs/prometheus:/configs/prometheus"
     assert mount in vols                                     # read-write, that one directory
     assert not any(isinstance(v, str) and v.startswith("../configs") and v != mount for v in vols)
-    assert operations.ALERTMANAGER_CONFIG.startswith("/configs/prometheus/")
+    # The default, not the running value: conftest points ALERTMANAGER_CONFIG
+    # at the session's scratch dir so tests never read the host's (#289).
+    src = Path(operations.__file__).read_text(encoding="utf-8")
+    default = re.search(r'ALERTMANAGER_CONFIG = os\.getenv\(\s*"ALERTMANAGER_CONFIG",\s*"([^"]+)"', src)
+    assert default and default.group(1).startswith("/configs/prometheus/")
     assert (REPO / "configs/prometheus/alertmanager.yml").is_file()
 
 

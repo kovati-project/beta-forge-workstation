@@ -394,11 +394,17 @@ def dl(api, monkeypatch, tmp_path):
     monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
     hub = types.ModuleType("huggingface_hub")
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
-    return types.SimpleNamespace(api=api, models=models, vllm=vllm, started=started, hub=hub)
+    return types.SimpleNamespace(api=api, models=models, vllm=vllm, started=started, hub=hub,
+                                 monkeypatch=monkeypatch)
 
 
-def _start_download(dl, snapshot):
-    dl.hub.snapshot_download = snapshot
+def _start_download(dl, fetch):
+    """Start a download whose file list is config.json and whose fetch_file is
+    ``fetch`` (no network), and run the download thread body inline."""
+    from api import hf_download
+    dl.monkeypatch.setattr(hf_download, "list_files",
+                           lambda repo_id, token: [hf_download.RemoteFile("config.json", 2)])
+    dl.monkeypatch.setattr(hf_download, "fetch_file", fetch)
     r = dl.api.client.post("/api/models/vllm/download",
                            json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"})
     assert r.status_code == 200, r.text
@@ -406,8 +412,8 @@ def _start_download(dl, snapshot):
 
 
 def test_cut_off_download_is_not_listed_or_activatable(dl):
-    def partial(repo_id, local_dir, **kw):
-        (Path(local_dir) / "config.json").write_text("{}")
+    def partial(http, repo_id, rf, dest, cancel, on_progress):
+        (Path(dest) / "config.json").write_text("{}")
         raise OSError("connection reset")
 
     _start_download(dl, partial)
@@ -425,8 +431,9 @@ def test_cut_off_download_is_not_listed_or_activatable(dl):
 
 
 def test_finished_download_drops_the_marker(dl):
-    def complete(repo_id, local_dir, **kw):
-        (Path(local_dir) / "config.json").write_text("{}")
+    def complete(http, repo_id, rf, dest, cancel, on_progress):
+        (Path(dest) / "config.json").write_text("{}")
+        on_progress(2)
 
     _start_download(dl, complete)
     assert dl.models._download_state["status"] == "done"
@@ -446,9 +453,27 @@ def test_harness_does_not_read_host_compose_or_env(main_module):
     assert Path(secrets.COMPOSE_DIR).resolve() == docker
     assert Path(services._COMPOSE_DIR).resolve() == docker
     scratch = Path(tempfile.gettempdir()).resolve()
-    for p in (secrets.ENV_FILE, access.ENV_FILE, services._ENV_FILE):
+    from api import activity
+    for p in (secrets.ENV_FILE, access.ENV_FILE, services._ENV_FILE,
+              activity.ACTIVITY_LOG_PATH):
         assert scratch in Path(p).resolve().parents, p
     assert os.environ["ENV_FILE"] == str(secrets.ENV_FILE)
+
+
+def test_harness_does_not_touch_host_data_paths(main_module):
+    """Backups, models, checkpoints, the rollback record, the Alertmanager
+    config, the setup flags, the WireGuard key and the storage browser's root
+    all sit in the session's scratch dir, not at /data or /configs on the host
+    (the paths without an env override are redirected after import)."""
+    from api import backup, models, operations, setup, stack, storage
+    scratch = Path(tempfile.gettempdir()).resolve()
+    paths = (backup.BACKUP_ROOT, models.MODELS_ROOT, models.CHECKPOINTS_ROOT,
+             models.VLLM_MODEL_DIR, stack.PREVIOUS_IMAGES_PATH,
+             operations.ALERTMANAGER_CONFIG, storage.DATA_DIR, setup.DATA_DIR,
+             setup.SETUP_COMPLETE_FLAG, setup.LEGACY_SETUP_COMPLETE_FLAG,
+             setup.SETUP_RESET_FLAG, setup.WIREGUARD_DIR, setup.LEGACY_WIREGUARD_DIR)
+    for p in paths:
+        assert scratch in Path(p).resolve().parents, p
 
 
 # ── Counts that were hard-coded ──────────────────────────────────────────────

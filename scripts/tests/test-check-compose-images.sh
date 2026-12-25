@@ -59,6 +59,16 @@ for img in a/x:20261129 b/y:2026-11-29 c/z:v2026.11.29 d/w:nightly-20261129 e/v:
 done
 check "the message says dated" grep -q "^FAIL    a/x:20261129 (dated tag" <<<"$OUT"
 
+echo "codename tags (#376)"
+run_images debian:bookworm-slim ubuntu:noble x/y:trixie a/b:alpine
+check "exit 1" [ "$RC" -eq 1 ]
+for img in debian:bookworm-slim ubuntu:noble x/y:trixie a/b:alpine; do
+    check "$img is flagged" flagged "$img"
+done
+check "the message says codename and how to pin" grep -q "^FAIL    debian:bookworm-slim (codename tag .*bookworm-YYYYMMDD-slim" <<<"$OUT"
+run_images debian:bookworm-20261218-slim golang:1.24.8-bookworm ubuntu:24.04 node:24.24.0-alpine3.25
+check "dated and versioned codename tags pass (exit 0)" [ "$RC" -eq 0 ]
+
 echo "pinned tags pass"
 run_images quay.io/jupyter/pytorch-notebook:cuda12-pytorch-2.4.0 searxng/searxng:2026.11.28-d96f0ec9b \
     kovati/mcp-fetch:2026.10.28-auth kovati/minio:RELEASE.2025-10-15T17-29-55Z fedirz/faster-whisper-server:0.5.0-cuda \
@@ -106,6 +116,44 @@ run_df $'ARG TAG=nightly\nFROM x/y:${TAG}'
 check "a floating tag set by an ARG default fails" flagged x/y:nightly
 run_df $'FROM a/b:1.0.0 AS build\nFROM build'
 check "a stage name is not treated as an untagged image" [ "$RC" -eq 0 ]
+run_df 'FROM debian:bookworm-slim'
+check "a codename Dockerfile base fails (#376)" bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    debian:bookworm-slim (codename" <<<"$2"' _ "$RC" "$OUT"
+
+echo "registry lookup of digest-pinned images (stub docker)"
+# The stub knows one digest. Like a registry after the tag was republished,
+# name:tag@digest fails verification (the tag now points elsewhere), while
+# name@digest still resolves. Plain tags resolve.
+GOOD=sha256:8e7dd5f9f526227c4601bce89aa40a66bf20783806841aeae1c826c067ea5526
+BAD=sha256:0000000000000000000000000000000000000000000000000000000000000000
+mkdir -p "$WORK/stubbin"
+cat > "$WORK/stubbin/docker" <<STUB
+#!/usr/bin/env bash
+[ "\$1 \$2" = "manifest inspect" ] || exit 0
+name=\${3%@*}
+case "\$3" in
+    *@sha256:*) [[ "\${name##*/}" == *:* ]] && { echo "manifest verification failed for digest \${3#*@}" >&2; exit 1; } ;;
+esac
+case "\$3" in
+    *@$GOOD)      echo '{}'; exit 0 ;;
+    *@sha256:*)   echo "manifest unknown" >&2; exit 1 ;;
+    *)            echo '{}'; exit 0 ;;
+esac
+STUB
+chmod +x "$WORK/stubbin/docker"
+run_registry() {
+    local d="$WORK/c$((++N))" i=0 img
+    mkdir -p "$d"
+    { echo "services:"; for img in "$@" unsloth/unsloth:v0.1.924-beta; do i=$((i + 1)); printf '  s%d:\n    image: %s\n' "$i" "$img"; done; } > "$d/compose.t.yml"
+    RC=0
+    OUT=$(PATH="$WORK/stubbin:$PATH" COMPOSE_DIR="$d" bash "$SCRIPT" 2>&1) || RC=$?
+}
+run_registry "ubuntu/squid:7.2-26.04@$GOOD" "localhost:5000/team/app:1.2.3@$GOOD" caddy:2.11.9-alpine
+check "a moved tag with a still-valid digest resolves (exit 0)" [ "$RC" -eq 0 ]
+check "and is reported ok" grep -q "^ok      ubuntu/squid:7.2-26.04@$GOOD" <<<"$OUT"
+check "a registry with a port keeps it in the lookup" grep -q "^ok      localhost:5000/team/app:1.2.3@$GOOD" <<<"$OUT"
+run_registry "ubuntu/squid:7.2-26.04@$BAD"
+check "a digest the registry does not have fails (exit 1)" \
+    bash -c '[ "$1" -eq 1 ] && grep -q "^FAIL    ubuntu/squid:7.2-26.04@$2: manifest unknown" <<<"$3"' _ "$RC" "$BAD" "$OUT"
 
 echo "the repository's own compose files"
 RC=0

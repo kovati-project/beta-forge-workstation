@@ -1,13 +1,13 @@
 .active-alerts-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
 .active-alerts-table th {
   text-align: left;
   padding: 6px 8px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
@@ -34,6 +34,6 @@
 .active-alerts-empty {
   padding: 16px;
   text-align: center;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text3);
 }

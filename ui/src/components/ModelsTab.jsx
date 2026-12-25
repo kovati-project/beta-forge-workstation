@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import {
   getVllmLocalModels, activateVllmModel, downloadVllmModel, getVllmDownloadStatus,
+  cancelVllmDownload,
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
@@ -50,6 +51,19 @@ function formatDate(iso) {
   return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
+// While these hold, the backend is still working on the download (polling
+// continues and no second download can start).
+const ACTIVE_DL = new Set(['running', 'cancelling']);
+
+function formatBytes(n) {
+  if (n == null) return '?';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
+}
+
 // One vLLM download at a time (the backend enforces it); shared by the
 // by-repo form and the Hugging Face browser so both show the same progress.
 function useVllmDownload(onDone) {
@@ -66,24 +80,27 @@ function useVllmDownload(onDone) {
     getVllmDownloadStatus().then(s => s && setDlStatus(s));
   }, []);
 
+  const active = ACTIVE_DL.has(dlStatus?.status);
   useEffect(() => {
-    if (dlStatus?.status === 'running') {
+    if (active) {
       pollRef.current = setInterval(async () => {
         const s = await getVllmDownloadStatus();
-        // A failed poll (null) keeps the last status, so 'running' stays set and
-        // the effect keeps its interval: the next tick simply tries again.
+        // A failed poll (null) keeps the last status, so the download stays
+        // active and the effect keeps its interval: the next tick tries again.
         if (!s) return;
         setDlStatus(s);
         if (s.status === 'done') {
           clearInterval(pollRef.current);
           onDoneRef.current?.();
-        } else if (s.status === 'error') {
+        } else if (!ACTIVE_DL.has(s.status)) {
+          // error or cancelled (a cancel may remove a directory it created)
           clearInterval(pollRef.current);
+          onDoneRef.current?.();
         }
-      }, 3000);
+      }, 2000);
     }
     return () => clearInterval(pollRef.current);
-  }, [dlStatus?.status]);
+  }, [active]);
 
   const start = async (repoId, localName) => {
     setDlError(null);
@@ -97,25 +114,92 @@ function useVllmDownload(onDone) {
     }
   };
 
-  return { dlStatus, dlError, start, running: dlStatus?.status === 'running' };
+  const cancel = async () => {
+    setDlError(null);
+    try {
+      await cancelVllmDownload();
+      setDlStatus(prev => ({ ...prev, status: 'cancelling' }));
+    } catch (e) {
+      setDlError(e.message);
+    }
+  };
+
+  return { dlStatus, dlError, start, cancel, running: active };
+}
+
+function DownloadProgress({ s }) {
+  const known = s.bytes_total != null;
+  const files = s.files || [];
+  const current = files.find(f => f.path === s.current_file);
+  return (
+    <>
+      <div>
+        {s.phase === 'listing' ? 'Listing files…' : (
+          <>
+            {formatBytes(s.bytes_done)}{known && ` of ${formatBytes(s.bytes_total)}`}
+            {s.percent != null && ` (${s.percent}%)`}
+            {s.files_total != null && ` · ${s.files_done ?? 0} of ${s.files_total} files`}
+          </>
+        )}
+      </div>
+      <progress
+        max={100}
+        value={s.percent ?? undefined}
+        aria-label={`Download progress of ${s.repo_id}`}
+      />
+      {current && (
+        <div className="model-path">
+          {current.path}: {formatBytes(current.bytes_done)}
+          {current.size != null && ` of ${formatBytes(current.size)}`}
+        </div>
+      )}
+      {files.length > 0 && (
+        <details>
+          <summary>Files</summary>
+          <ul>
+            {files.map(f => (
+              <li key={f.path} className="model-path">
+                {f.path}: {f.done ? 'done' : `${formatBytes(f.bytes_done)} of ${formatBytes(f.size)}`}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
 }
 
 function DownloadStatus({ dl }) {
   const { dlStatus, dlError } = dl;
+  const status = dlStatus?.status;
   return (
     <>
-      {dlError && <div className="error-message">{dlError}</div>}
-      {dlStatus?.status === 'running' && (
-        <div className="dl-status">
-          Downloading <strong>{dlStatus.repo_id}</strong> → {dlStatus.local_name}…
+      {dlError && <div className="error-message" role="alert">{dlError}</div>}
+      {ACTIVE_DL.has(status) && (
+        <div className="dl-status" data-testid="download-progress">
+          <div className="load-row">
+            <span>
+              {status === 'cancelling' ? 'Cancelling' : 'Downloading'}{' '}
+              <strong>{dlStatus.repo_id}</strong> → {dlStatus.local_name}…
+            </span>
+            <Btn size="sm" onClick={dl.cancel} disabled={status === 'cancelling'}>
+              {status === 'cancelling' ? 'Cancelling…' : 'Cancel'}
+            </Btn>
+          </div>
+          <DownloadProgress s={dlStatus} />
         </div>
       )}
-      {dlStatus?.status === 'done' && (
+      {status === 'done' && (
         <div className="dl-status dl-done">
           Download complete: {dlStatus.local_name}
         </div>
       )}
-      {dlStatus?.status === 'error' && (
+      {status === 'cancelled' && (
+        <div className="dl-status">
+          Download of {dlStatus.repo_id} cancelled; its partial files were removed.
+        </div>
+      )}
+      {status === 'error' && (
         <div className="error-message">Download failed: {dlStatus.error}</div>
       )}
     </>
@@ -138,15 +222,8 @@ function VllmModelsSection({ refreshKey, dl }) {
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
-  const loadVllm = useCallback(async () => {
-    let data;
-    try {
-      data = await getVllmLocalModels();
-    } catch (e) {
-      // Keep what was last shown (if anything); say the refresh failed.
-      setVllmError(e.message);
-      return;
-    }
+  // A promise chain, so the effect below sets no state synchronously (#288).
+  const loadVllm = useCallback(() => getVllmLocalModels().then((data) => {
     setVllmError(null);
     setVllmData(data);
     // initialise load-target dropdowns to first slot
@@ -157,7 +234,10 @@ function VllmModelsSection({ refreshKey, dl }) {
       }
       return next;
     });
-  }, []);
+  }, (e) => {
+    // Keep what was last shown (if anything); say the refresh failed.
+    setVllmError(e.message);
+  }), []);
 
   useEffect(() => { loadVllm(); }, [loadVllm, refreshKey]);
 
@@ -365,24 +445,31 @@ function VllmModelsSection({ refreshKey, dl }) {
 
 function LocalModelsSection({ refreshKey, onRegistered }) {
   const [data, setData]         = useState({ roots: [], models: [] });
-  const [scanning, setScanning] = useState(false);
+  const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
+  const [rescanning, setRescanning] = useState(false);
   const [error, setError]       = useState(null);
   const [names, setNames]       = useState({});      // { path: name to register as }
   const [busy, setBusy]         = useState(null);    // path being registered
 
-  const scan = useCallback(async () => {
-    setScanning(true);
+  // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
+  // from whether the scan for the current refreshKey has finished.
+  const scan = useCallback((key) => getLocalModels().then(
+    (d) => { setData(d); setError(null); },
+    (e) => setError(e.message),
+  ).finally(() => setScannedFor(key)), []);
+
+  useEffect(() => { scan(refreshKey); }, [scan, refreshKey]);
+
+  const rescan = async () => {
+    setRescanning(true);
     setError(null);
     try {
-      setData(await getLocalModels());
-    } catch (e) {
-      setError(e.message);
+      await scan(refreshKey);
     } finally {
-      setScanning(false);
+      setRescanning(false);
     }
-  }, []);
-
-  useEffect(() => { scan(); }, [scan, refreshKey]);
+  };
+  const scanning = rescanning || scannedFor !== refreshKey;
 
   const handleRegister = async (m) => {
     const name = (names[m.path] ?? m.name).trim();
@@ -390,7 +477,7 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
     setError(null);
     try {
       await registerLocalModel(m.path, name);
-      await scan();
+      await rescan();
       onRegistered?.();
     } catch (e) {
       setError(e.message);
@@ -405,7 +492,7 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
     <div className="vllm-section">
       <div className="local-header">
         <div className="vllm-section-header">Local Models</div>
-        <Btn size="sm" onClick={scan} disabled={scanning}>
+        <Btn size="sm" onClick={rescan} disabled={scanning}>
           {scanning ? 'Scanning…' : 'Rescan'}
         </Btn>
       </div>

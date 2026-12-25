@@ -607,10 +607,11 @@ services:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
     # tag suffix means a host that still has the unauthenticated image builds
     # the new one on `up` instead of silently reusing the old one (#164).
+    # -locked: the proxy venv installs a hash-locked requirements.txt (#376).
     build:
       context: ./mcp
       dockerfile: filesystem/Dockerfile
-    image: kovati/mcp-filesystem:2.1.0-auth2
+    image: kovati/mcp-filesystem:2.1.0-auth2-locked
     container_name: mcp-filesystem
     restart: unless-stopped
     # Not published (#164): it serves user data, so only containers on
@@ -648,11 +649,12 @@ services:
     # Context is docker/mcp: the image shares common/bearer_auth.py. The -auth
     # tag suffix means a host that still has an older image builds the new
     # one on `up` instead of silently running it: -auth for #138, -auth2 for
-    # per-server tokens (#215), -egress for the egress guard (#272).
+    # per-server tokens (#215), -egress for the egress guard (#272), -locked
+    # for the hash-locked venvs (#376).
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress-locked
     container_name: mcp-fetch
     restart: unless-stopped
     # Not published (#138): fetch makes requests from inside the Docker
@@ -728,11 +730,12 @@ services:
     # `docker compose --profile code-exec up -d`.
     profiles: ["code-exec"]
     # Context is docker/mcp: the image shares common/bearer_auth.py. The tag
-    # was bumped with #138 so an old, unauthenticated image is never reused.
+    # was bumped with #138 so an old, unauthenticated image is never reused,
+    # and with #376 for the hash-locked server venv.
     build:
       context: ./mcp
       dockerfile: code-exec/Dockerfile
-    image: kovati/mcp-code-exec:4
+    image: kovati/mcp-code-exec:5
     container_name: mcp-code-exec
     restart: unless-stopped
     # Not published (#138): it runs arbitrary code, so only containers on

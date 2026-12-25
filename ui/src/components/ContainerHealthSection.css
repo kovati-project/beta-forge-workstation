@@ -5,7 +5,7 @@
 .containers-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -24,7 +24,7 @@
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.2px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .containers-table td {
@@ -38,20 +38,26 @@
 }
 
 .containers-table tbody tr:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
 .containers-table tr.alert {
-  background-color: rgba(255, 51, 51, 0.08);
+  background-color: var(--red-a08);
 }
 
 .containers-table tr.alert:hover {
-  background-color: rgba(255, 51, 51, 0.12);
+  background-color: var(--red-dim);
 }
 
-.service-name {
+:where(.container-health-section) .service-name {
   color: var(--cyan);
   font-weight: 500;
+  /* size and overflow are what rendered: ServiceCard's .service-name used to
+     apply to this cell too (#354) */
+  font-size: var(--fs-base);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .oom-alert {
@@ -59,15 +65,3 @@
   font-weight: 600;
 }
 
-.empty {
-  text-align: center;
-  color: var(--text3);
-  padding: 16px !important;
-}
-
-.loading {
-  text-align: center;
-  padding: 20px;
-  color: var(--text3);
-  font-size: 10px;
-}

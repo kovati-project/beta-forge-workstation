@@ -12,20 +12,10 @@
   text-align: center;
   color: var(--text3);
   padding: 20px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
-.error-banner {
-  background-color: rgba(255, 51, 51, 0.1);
-  border: 1px solid var(--red);
-  border-radius: 4px;
-  padding: 8px;
-  color: var(--red);
-  font-size: 9px;
-  margin-bottom: 8px;
-}
-
-.config-item {
+:where(.network-section) .config-item {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -33,12 +23,12 @@
   border-bottom: 1px solid var(--border);
 }
 
-.config-item:last-child {
+:where(.network-section) .config-item:last-child {
   border-bottom: none;
 }
 
-.label {
-  font-size: 9px;
+:where(.network-section) .label {
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text3);
   text-transform: uppercase;
@@ -46,8 +36,8 @@
   min-width: 120px;
 }
 
-.value {
-  font-size: 9px;
+:where(.network-section) .value {
+  font-size: var(--fs-xs);
   color: var(--text2);
   font-family: 'JetBrains Mono', monospace;
 }
@@ -57,7 +47,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
 }
 
@@ -74,51 +64,51 @@
   color: var(--text);
 }
 
-.edit-btn,
-.save-btn,
-.cancel-btn {
-  background-color: rgba(0, 217, 255, 0.1);
+:where(.network-section) .edit-btn,
+:where(.network-section) .save-btn,
+:where(.network-section) .cancel-btn {
+  background-color: var(--cyan-a10);
   border: 1px solid var(--cyan);
   border-radius: 2px;
   padding: 4px 8px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--cyan);
   cursor: pointer;
   transition: all 0.15s ease;
   font-weight: 500;
 }
 
-.edit-btn:hover,
-.save-btn:hover,
-.cancel-btn:hover {
-  background-color: rgba(0, 217, 255, 0.2);
+:where(.network-section) .edit-btn:hover,
+:where(.network-section) .save-btn:hover,
+:where(.network-section) .cancel-btn:hover {
+  background-color: var(--cyan-a20);
 }
 
-.cancel-btn {
-  background-color: rgba(255, 51, 51, 0.1);
+:where(.network-section) .cancel-btn {
+  background-color: var(--red-a10);
   border-color: var(--red);
   color: var(--red);
 }
 
-.cancel-btn:hover {
-  background-color: rgba(255, 51, 51, 0.2);
+:where(.network-section) .cancel-btn:hover {
+  background-color: var(--red-a20);
 }
 
 .mode-badge {
   display: inline-block;
   padding: 4px 8px;
   border-radius: 2px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   text-transform: lowercase;
   letter-spacing: 0.2px;
-  background-color: rgba(0, 217, 255, 0.1);
+  background-color: var(--cyan-a10);
   color: var(--cyan);
   border: 1px solid var(--cyan);
 }
 
 .mode-badge.appliance {
-  background-color: rgba(255, 179, 71, 0.1);
+  background-color: var(--amber-a10);
   color: var(--amber);
   border-color: var(--amber);
 }
@@ -134,6 +124,6 @@
 /* the note under the interface list (a generic .muted rule from the admin page made it 0.85rem) */
 .network-section .value .muted {
   margin: 2px 0 0;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
 }

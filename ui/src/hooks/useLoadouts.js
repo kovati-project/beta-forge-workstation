@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp } from '../context/useApp';
 import { usePoll } from './usePoll';
 
 // GET /loadouts returns a dict keyed by profile name (no `profiles` wrapper).
