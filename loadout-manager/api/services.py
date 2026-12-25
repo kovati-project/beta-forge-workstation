@@ -528,8 +528,9 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
                     then=None if container else f"start {name}")
                 todo = f"Once that is fixed, {hint}"
             else:
-                # not start-all.sh: it also starts what the user has stopped
-                todo = "Start that first."
+                # `why` has the commands. Not start-all.sh: it also starts what
+                # the user has stopped
+                todo = "Try again once that is fixed."
             raise HTTPException(status_code=409,
                                 detail=f"Cannot start {name}, {held.why}. {todo}")
 

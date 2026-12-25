@@ -41,7 +41,7 @@ def _fake_host(api, **states):
     """`docker container inspect` of the status: "running" unless ``states`` (by
     compose service) says otherwise; None for no container; a tuple for a failed
     inspect. The Redis still has the old password."""
-    containers = {"redis": "authentik-redis"}
+    containers = {"redis": "authentik-redis", "postgres": "authentik-postgres"}
     by_container = {containers.get(s.replace("_", "-"), s.replace("_", "-")): state
                     for s, state in states.items()}
 
@@ -147,9 +147,8 @@ def test_a_paused_redis_is_said_to_be_needed(restarting, caplog):
 @pytest.mark.parametrize("answer", [
     (1, "Cannot connect to the Docker daemon"),
     (124, "timed out after 600s; the docker operation may still complete"),
-    "removing",
     "",
-], ids=["daemon error", "timeout", "removing", "no status"])
+], ids=["daemon error", "timeout", "no status"])
 def test_what_cannot_be_checked_gets_both_commands(restarting, caplog, answer):
     _fake_host(restarting, redis=answer, authentik_worker="exited")
     assert _hint(_refused(restarting, caplog)) == (
@@ -357,10 +356,22 @@ def test_rotation_creates_a_missing_redis_for_consumers_that_run(rotating):
     assert detail.endswith(f"`{_up('redis')} && {_up('authentik')}`")     # said once
 
 
-async def _hint_for(api, monkeypatch, service, first, **states):
+def _redis_password(api, password):
+    """What the look at the environment of the Redis container finds: the password
+    of docker/.env ("current"), another ("old"), or nothing (None: it fails)."""
+    answer = (1, ["Cannot connect to the Docker daemon"]) if password is None else (
+        0, [json.dumps([f"REDISCLI_AUTH={OLD_PASSWORD if password == 'old' else NEW_PASSWORD}"])])
+    api.exec.rules.insert(0, lambda a: answer if "Config.Env" in a[-2]
+                          and a[-1] == "authentik-redis" else None)
+
+
+async def _hint_for(api, monkeypatch, service, first, password="", **states):
     from api import db_gate
     monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
+    api.env_file.write_text(ENV)
     _fake_host(api, **states)
+    # unless a test says otherwise, the password is what ``first`` was made from
+    _redis_password(api, password if password != "" else "old" if first else "current")
     looked = await db_gate.with_states(DOCKER, "compose.auth.yml", service, first)
     return db_gate.how_to_recreate(DOCKER, "compose.auth.yml", service, looked)
 
@@ -440,9 +451,29 @@ def _refused_for_redis(api, state, health):
 CHECK_LOGS = "(check: docker logs authentik-redis)"
 
 
+def _command(verb, service):
+    return f"docker compose --env-file docker/.env -f docker/compose.auth.yml {verb} {service}"
+
+
+def _up_but_unhealthy(container, service):
+    return (f"; {container} is up but not healthy: check its logs; unless it is still starting "
+            f"or recovering, restart it with `{_command('restart', service)}`")
+
+
+def _removing(container, up):
+    return (f"; {container} is being removed: try again once that has finished; if it has no "
+            f"container then, `{up}` creates and starts it")
+
+
 @pytest.mark.parametrize("state", ["running", "restarting"])
-def test_a_refusal_for_an_unhealthy_redis_that_runs_gives_no_command(restarting, state):
-    assert _refused_for_redis(restarting, state, (0, [UNHEALTHY])).endswith(CHECK_LOGS)
+def test_a_refusal_for_an_unhealthy_redis_that_runs_says_to_restart_it(restarting, state):
+    message = _refused_for_redis(restarting, state, (0, [UNHEALTHY]))
+    assert message.endswith(CHECK_LOGS + _up_but_unhealthy("authentik-redis", "redis"))
+
+
+def test_a_refusal_for_a_redis_being_removed_says_to_wait(restarting):
+    assert _refused_for_redis(restarting, "removing", (0, [UNHEALTHY])).endswith(
+        CHECK_LOGS + _removing("authentik-redis", _up("redis")))
 
 
 def test_a_refusal_for_a_paused_redis_says_to_unpause_it(restarting):
@@ -450,11 +481,9 @@ def test_a_refusal_for_a_paused_redis_says_to_unpause_it(restarting):
         f"{CHECK_LOGS}; authentik-redis is paused, set it going with `{UNPAUSE_REDIS}`")
 
 
-@pytest.mark.parametrize("state", [(1, "Cannot connect to the Docker daemon"), "removing"],
-                         ids=["inspect error", "removing"])
-def test_a_refusal_for_a_redis_that_cannot_be_checked_gives_the_commands(restarting, state):
-    health = (state[0], [state[1]]) if isinstance(state, tuple) else (0, [UNHEALTHY])
-    assert _refused_for_redis(restarting, state, health).endswith(
+def test_a_refusal_for_a_redis_that_cannot_be_checked_gives_the_commands(restarting):
+    state = (1, "Cannot connect to the Docker daemon")
+    assert _refused_for_redis(restarting, state, (1, [state[1]])).endswith(
         CHECK_LOGS + _any_state("could not be checked"))
 
 
@@ -472,7 +501,7 @@ def test_a_refusal_for_a_redis_another_action_has_gives_the_commands(
 @pytest.mark.parametrize("state, note", [
     ("paused", f"; after that, unpause authentik-redis (`{UNPAUSE_REDIS}`): until it runs, its "
                f"consumers cannot work and {REFUSED}"),
-    ("removing", _any_state("could not be checked")
+    ("removing", _removing("authentik-redis", _up("redis"))
                  + f". Until it runs, its consumers cannot work and {REFUSED}"),
 ])
 async def test_the_note_for_a_redis_without_a_step_names_the_command(api, monkeypatch, state,
@@ -505,7 +534,7 @@ def test_a_refused_tools_start_does_not_send_to_start_all(never_created):
     r = never_created.client.post("/api/services/authentik/start")
     assert r.status_code == 409, r.text
     message = r.json()["detail"]["message"]
-    assert message.endswith(f"{STOPPED_WHY}. Start that first.")
+    assert message.endswith(f"{STOPPED_WHY}. Try again once that is fixed.")
     assert "start-all" not in message
 
 
@@ -619,3 +648,175 @@ def test_rollback(stack):
         f"service stays stopped): `{_no_start('redis')}`"
         f"{_start_redis('you cannot roll back again')}")
     assert _ups(stack.exec) == []
+
+
+# ── a database that is in the way ───────────────────────────────────────────
+# Never recreated (REPORT_ONLY), and `start` keeps the password in its data.
+
+PG = "authentik-postgres"
+PG_UP = _command("up -d --no-deps --no-recreate", "postgres")
+PG_STOPPED = f"; {PG} is stopped, start it with `{_command('start', 'postgres')}`"
+PG_UNKNOWN = (f"`{PG_UP}` starts or creates it, without recreating one that exists; if it is "
+              f"paused after that, `{_command('unpause', 'postgres')}`")
+PG_CASES = [
+    ("exited", PG_STOPPED),
+    ("created", PG_STOPPED),
+    ("dead", PG_STOPPED),
+    (None, f"; {PG} has no container, `{PG_UP}` creates and starts it"),
+    ("paused", f"; {PG} is paused, set it going with `{_command('unpause', 'postgres')}`"),
+    ("running", _up_but_unhealthy(PG, "postgres")),
+    ("restarting", _up_but_unhealthy(PG, "postgres")),
+    ("removing", _removing(PG, PG_UP)),
+    ((1, "Cannot connect to the Docker daemon"), f"; {PG} could not be checked: {PG_UNKNOWN}"),
+]
+PG_IDS = ["exited", "created", "dead", "no container", "paused", "unhealthy", "restarting",
+          "removing", "inspect error"]
+
+
+def _postgres_is(api, state):
+    """authentik-postgres in ``state`` and not healthy; the Redis is as it should be."""
+    _fake_host(api, postgres=state)
+    _redis_password(api, "current")
+    health = (1, ["Error: No such object"]) if state is None else (0, [UNHEALTHY])
+    api.exec.rules.insert(0, lambda a: health if a[:2] == ["docker", "inspect"]
+                          and "State.Health" in a[-2] and a[-1] == PG else None)
+
+
+@pytest.mark.parametrize("state, remedy", PG_CASES, ids=PG_IDS)
+def test_a_refusal_for_a_database_gives_the_command(restarting, state, remedy):
+    _postgres_is(restarting, state)
+    r = restarting.client.post("/api/operations/restart-service", json={"service": "authentik"})
+    assert r.status_code == 409, r.text
+    message = r.json()["detail"]["message"]
+    assert message.endswith(f"(check: docker logs {PG}){remedy}")
+    assert "--force-recreate" not in message
+
+
+@pytest.mark.parametrize("state, remedy", PG_CASES, ids=PG_IDS)
+def test_a_refused_tools_start_says_how_to_get_the_database_going(never_created, state, remedy):
+    never_created.env_file.write_text(ENV)
+    _postgres_is(never_created, state)
+    r = never_created.client.post("/api/services/authentik/start")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["message"].endswith(
+        f"(check: docker logs {PG}){remedy}. Try again once that is fixed.")
+
+
+def test_a_database_another_action_has_is_not_recreated_either(restarting, monkeypatch):
+    _busy(monkeypatch, "a restart", PG)
+    _postgres_is(restarting, "exited")
+    r = restarting.client.post("/api/operations/restart-service", json={"service": "authentik"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["message"].endswith(
+        f"; {PG} had a restart in progress: {PG_UNKNOWN}")
+
+
+def test_update_and_rotation_give_the_database_command_too(stack):
+    stack.env_file.write_text(ENV)
+    _running(stack, "authentik")
+    _postgres_is(stack, "exited")
+    error = next(l for l in _update(stack) if l.startswith("ERROR: authentik: not applied"))
+    assert f"{PG_STOPPED}. Run the update again once that is fixed." in error
+
+
+def test_a_rotation_gives_the_database_command(rotating):
+    rotating.env_file.write_text(ENV)
+    _postgres_is(rotating, "exited")
+    r = rotating.client.post("/api/secrets/AUTHENTIK_PG_PASSWORD/rotate")
+    assert r.status_code == 200, r.text
+    detail = next(s for s in r.json()["services"] if s["service"] == "authentik")["detail"]
+    assert f"{PG_STOPPED}. It still runs with the old value" in detail
+
+
+@pytest.mark.parametrize("state", ["running", "stopped", "absent", "is paused",
+                                   "is being removed", "could not be checked"])
+def test_no_database_is_ever_told_to_be_recreated(lm, monkeypatch, state):
+    from api import db_gate, secrets
+    monkeypatch.setattr(secrets, "COMPOSE_DIR", DOCKER)
+    for compose_file, service in db_gate.REPORT_ONLY.values():
+        remedy = db_gate._remedy(compose_file, service, state)
+        commands = remedy.split("`")[1::2]
+        assert commands and all(c.endswith(f" {service}") for c in commands)
+        assert "--force-recreate" not in remedy
+        assert all("--no-recreate" in c for c in commands if " up " in c)
+        # qdrant waits for an init container, which --no-deps would leave out (#68)
+        if service == "qdrant":
+            assert "--no-deps" not in remedy
+
+
+# ── a Redis whose password cannot be compared with docker/.env ──────────────
+# `start`, `unpause` and `restart` keep the password it was created with.
+
+UNCOMPARED = "the password it was created with could not be compared with docker/.env"
+UNSURE = {
+    "exited": f"is stopped, and {UNCOMPARED}: `{_up('redis')}` starts it with the one there",
+    "paused": (f"is paused, and {UNCOMPARED}: `{_up('redis')}` applies a changed one; if it is "
+               f"still paused after that, `{UNPAUSE_REDIS}`"),
+    "running": (f"is up but not healthy, and {UNCOMPARED}: check its logs; unless it is still "
+                f"starting or recovering, `{_up('redis')}` applies a changed one, and if it is "
+                f"still not healthy after that, `{_command('restart', 'redis')}`"),
+}
+
+
+@pytest.mark.parametrize("state", list(UNSURE))
+def test_a_refusal_for_a_redis_whose_password_is_unknown_applies_it_first(restarting, state):
+    _fake_host(restarting, redis=state)
+    _redis_password(restarting, None)
+    restarting.exec.rules.insert(0, lambda a: (0, [UNHEALTHY]) if a[:2] == ["docker", "inspect"]
+                                 and "State.Health" in a[-2] else None)
+    r = restarting.client.post("/api/operations/restart-service", json={"service": "authentik"})
+    assert r.status_code == 409, r.text
+    message = r.json()["detail"]["message"]
+    assert f"; authentik-redis {UNSURE[state]}" in message
+    assert START_REDIS not in message
+
+
+@pytest.mark.anyio
+async def test_the_note_for_a_stopped_redis_whose_password_is_unknown(api, monkeypatch):
+    hint = await _hint_for(api, monkeypatch, "authentik", [], password=None, redis="exited")
+    assert hint.endswith(f"`{_up('authentik')}`; after that, get authentik-redis running, as it "
+                         f"{UNSURE['exited']}. Until it runs, its consumers cannot work and "
+                         f"{REFUSED}")
+    assert START_REDIS not in hint
+
+
+@pytest.mark.anyio
+async def test_the_note_for_a_paused_redis_whose_password_is_unknown(api, monkeypatch):
+    hint = await _hint_for(api, monkeypatch, "authentik", [], password=None, redis="paused")
+    assert hint.endswith(f"`{_up('authentik')}`; after that, get authentik-redis running, as it "
+                         f"{UNSURE['paused']}. Until it runs, its consumers cannot work and "
+                         f"{REFUSED}")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("env, inspected", [
+    ("AUTHENTIK_REDIS_PASSWORD=${OTHER}\n", (0, ['["REDISCLI_AUTH=fake-a"]'])),
+    ("AUTHENTIK_REDIS_PASSWORD=\n", (0, ['["REDISCLI_AUTH=fake-a"]'])),
+    ("X=1\n", (0, ['["REDISCLI_AUTH=fake-a"]'])),
+    (ENV, (1, ["Cannot connect to the Docker daemon"])),
+    (ENV, (0, ['["OTHER=1"]'])),
+    (ENV, (0, ["null"])),
+], ids=["a reference", "blank", "not set", "inspect fails", "no REDISCLI_AUTH", "no environment"])
+async def test_what_cannot_be_compared_is_neither_old_nor_current(api, env, inspected):
+    from api import db_gate
+    api.env_file.write_text(env)
+    api.exec.rules.insert(0, lambda a: inspected if "Config.Env" in a[-2] else None)
+    assert await db_gate._old_password("authentik-redis") is None
+    assert await db_gate.has_old_password("authentik-redis") is False
+
+
+# ── a container that is being removed ───────────────────────────────────────
+
+def test_a_consumer_being_removed_is_to_be_waited_for(restarting, caplog):
+    _fake_host(restarting, authentik_worker="removing")
+    assert _hint(_refused(restarting, caplog)).endswith(
+        f"`{_up('authentik')}`, then (authentik-worker is being removed: try again once that "
+        f"has finished)")
+
+
+def test_a_redis_being_removed_is_created_once_that_is_done(restarting, caplog):
+    _fake_host(restarting, redis="removing")
+    hint = _hint(_refused(restarting, caplog))
+    assert (f"(authentik-redis is being removed: try again once that has finished; if it has no "
+            f"container then, `{_up('redis')}`)") in hint
+    assert hint.endswith(_redis_needed())

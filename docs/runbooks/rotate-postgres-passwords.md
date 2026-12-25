@@ -19,8 +19,20 @@ container that was never created (e.g. `dify-db` on a host without Dify) is skip
 reported as `not_deployed`; a stopped one blocks the rotation until it is started.
 A running consumer whose database or Redis does not get healthy within
 `DB_WAIT_TIMEOUT` seconds is not recreated: the response lists it as `held back` with
-the reason and the command to run once that is fixed. Until then it runs with the old
-value. The commands go by what each container is at that moment: no `up` command starts a
+the reason, the command that gets the database or Redis in the way going, and, after
+that, what to run for the consumer. Until then it runs with the old value.
+
+The command for a database goes by its container: `start` if it is stopped (the password
+is in its data volume, so this brings no old one back), `unpause` if it is paused,
+`restart` if it is up but not healthy (look at its logs first, and leave one that is
+still starting or recovering), `up -d --no-recreate` if it has no container or its state
+cannot be told. None of these recreates an existing database container. A container that
+is being removed is to be tried again once that has finished. A Redis gets the same,
+without `--no-recreate`; where the password it was created with cannot be compared with
+`docker/.env` (a `${...}` there, a failed inspect), `up -d`, which applies a changed one,
+comes first.
+
+The commands for the consumers go by what each container is at that moment: no `up` command starts a
 stopped service or creates one that has no container, and where that cannot be told (or
 the container is paused) both are given to choose from. A Redis that they need is the
 exception, as it has to run: the response gives the command that creates, starts or

@@ -72,10 +72,11 @@ _STATE_FORMAT = ("{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}
 _NO_CONTAINER = re.compile(r"no such (object|container)", re.IGNORECASE)
 
 # What how_to_recreate goes by for each status of a container. A restart loop
-# counts as running; a status not listed (`removing`) is one that cannot be told.
+# counts as running; a status not listed is one that cannot be told.
 _STATUS_FORMAT = "{{.State.Status}}"
 _HINT_STATES = {"running": "running", "restarting": "running", "exited": "stopped",
-                "created": "stopped", "dead": "stopped", "paused": "is paused"}
+                "created": "stopped", "dead": "stopped", "paused": "is paused",
+                "removing": "is being removed"}
 _UNCHECKED = "could not be checked"
 # Actions of this API (the names they claim with, service_locks.py) under which a
 # container not seen running may be running when they end: a start or restart
@@ -197,12 +198,13 @@ async def wait_healthy(containers: List[str],
         waited += pause
 
 
-async def has_old_password(container: str) -> bool:
-    """True when the Redis ``container`` was created with another password than
+async def _old_password(container: str) -> Optional[bool]:
+    """Whether the Redis ``container`` was created with another password than
     docker/.env has now, say after a recreate that failed in an earlier operation.
-    False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
-    or a value in docker/.env that only compose can resolve). The output of the
-    inspect holds the password: it is never logged."""
+    False also for what is not a Redis. None when that cannot be told (no
+    container, a failed inspect, no REDISCLI_AUTH, or a value in docker/.env that
+    only compose can resolve). The output of the inspect holds the password: it is
+    never logged."""
     key = REDIS_PASSWORD_KEYS.get(container)
     if key is None:
         return False
@@ -211,18 +213,24 @@ async def has_old_password(container: str) -> bool:
         # compose's value, not read_env()'s: that one misses a later `KEY: value`, say
         want = compose_value(env_file, key)
         if not want or reference_line(env_file, key) or escape_line(env_file, key):
-            return False
+            return None
     except (OSError, UnicodeError):
-        return False
+        return None
     rc, out = await secrets_api._run(
         ["docker", "inspect", "--format", "{{json .Config.Env}}", container])
     if rc != 0:
-        return False
+        return None
     try:
         env = dict(item.partition("=")[::2] for item in json.loads(out))
     except (ValueError, TypeError, AttributeError):
-        return False
-    return "REDISCLI_AUTH" in env and env["REDISCLI_AUTH"] != want
+        return None
+    return env["REDISCLI_AUTH"] != want if "REDISCLI_AUTH" in env else None
+
+
+async def has_old_password(container: str) -> bool:
+    """True when the Redis ``container`` is known to have another password than
+    docker/.env (_old_password)."""
+    return await _old_password(container) is True
 
 
 def _password_consumers(compose_dir: Path, compose_file: str, redis: str) -> List[str]:
@@ -238,10 +246,17 @@ def _password_consumers(compose_dir: Path, compose_file: str, redis: str) -> Lis
             and reference.search(str(definition))]
 
 
+def _services_of(compose_dir: Path, compose_file: str, containers: List[str],
+                 among: AbstractSet[Tuple[str, str]]) -> List[str]:
+    """The compose services of ``among`` ((file, service)) whose containers are
+    in ``containers``."""
+    return [s for f, s in sorted(among)
+            if f == compose_file and container_of(compose_dir, f, s) in containers]
+
+
 def _redis_services(compose_dir: Path, compose_file: str, containers: List[str]) -> List[str]:
     """The compose services of the Redis among ``containers``."""
-    return [s for f, s in sorted(WAIT_ONLY)
-            if f == compose_file and container_of(compose_dir, f, s) in containers]
+    return _services_of(compose_dir, compose_file, containers, WAIT_ONLY)
 
 
 def _needed_redis(compose_dir: Path, compose_file: str, service: str,
@@ -266,25 +281,52 @@ def _compose_command(compose_file: str, *args: str) -> str:
     return f"docker compose --env-file docker/.env -f docker/{compose_file} {' '.join(args)}"
 
 
-def _redis_remedy(compose_file: str, redis: str, state: str) -> Optional[str]:
-    """What gets the Redis service ``redis`` running, for the ``state`` it was
-    seen in (_state_for_hint), in words that follow its container name; None for
-    one that runs. Where the state is not known, `up -d` comes first, paused or
-    not: it also applies a new password, which may not have been seen either,
-    and `unpause` alone would bring back the old one."""
+def _remedy(compose_file: str, service: str, state: str, unsure: bool = False) -> str:
+    """What gets the database or Redis ``service`` going, for the ``state`` it was
+    seen in (_state_for_hint), in words that follow its container name. One that
+    was seen up has not got healthy, and is restarted, not started.
+
+    A database is never recreated (REPORT_ONLY): where `up` is needed it has
+    --no-recreate, and its password is in its data, which `start` keeps. A Redis
+    has the password it was created with. ``unsure``: that one could not be
+    compared with docker/.env, so `up -d`, which applies a changed one, comes
+    before `start`, `unpause` or `restart`, which would keep it. It comes first
+    too where the state is not known."""
     from . import stack  # stack imports this module
 
+    database = is_database(compose_file, service)
+    if database:
+        up = _compose_command(compose_file, "up", "-d",
+                              *secrets_api.deps_flag(compose_file, service),
+                              "--no-recreate", service)
+    else:
+        up = stack.recreate_command(compose_file, service)
+    start, restart, unpause = (_compose_command(compose_file, verb, service)
+                               for verb in ("start", "restart", "unpause"))
+    uncompared = "the password it was created with could not be compared with docker/.env"
     if state == "running":
-        return None
-    up = stack.recreate_command(compose_file, redis)
-    unpause = _compose_command(compose_file, "unpause", redis)
+        check = "check its logs; unless it is still starting or recovering,"
+        if unsure:
+            return (f"is up but not healthy, and {uncompared}: {check} `{up}` applies a changed "
+                    f"one, and if it is still not healthy after that, `{restart}`")
+        return f"is up but not healthy: {check} restart it with `{restart}`"
     if state == "stopped":
-        return f"is stopped, start it with `{_compose_command(compose_file, 'start', redis)}`"
+        if unsure:
+            return f"is stopped, and {uncompared}: `{up}` starts it with the one there"
+        return f"is stopped, start it with `{start}`"
     if state == "absent":
         return f"has no container, `{up}` creates and starts it"
     if state == "is paused":
+        if unsure:
+            return (f"is paused, and {uncompared}: `{up}` applies a changed one; if it is "
+                    f"still paused after that, `{unpause}`")
         return f"is paused, set it going with `{unpause}`"
-    return (f"{state}: `{up}` starts or creates it, and leaves one that runs as it should; "
+    if state == "is being removed":
+        return (f"is being removed: try again once that has finished; if it has no container "
+                f"then, `{up}` creates and starts it")
+    leaves = ("without recreating one that exists" if database
+              else "and leaves one that runs as it should")
+    return (f"{state}: `{up}` starts or creates it, {leaves}; "
             f"if it is paused after that, `{unpause}`")
 
 
@@ -312,9 +354,11 @@ async def _state_for_hint(container: str, own: bool) -> str:
 
 class RedisFirst(List[str]):
     """The Redis containers to recreate before a service. ``states``: what each
-    compose service how_to_recreate may name is now (_state_for_hint). ``said``:
-    the Redis services Held.why already gives the command for."""
+    compose service how_to_recreate may name is now (_state_for_hint). ``unsure``:
+    the Redis services whose password could not be compared with docker/.env.
+    ``said``: the Redis services Held.why already gives the command for."""
     states: Mapping[str, str] = {}
+    unsure: AbstractSet[str] = frozenset()
     said: AbstractSet[str] = frozenset()
 
 
@@ -337,6 +381,9 @@ async def with_states(compose_dir: Path, compose_file: str, service: str,
         own = claimed and (container == held or service_locks.same_claim(held, container))
         states[name] = await _state_for_hint(container, own)
     result.states = states
+    result.unsure = {redis for redis in needed if states[redis] != "absent"
+                     and await _old_password(container_of(compose_dir, compose_file, redis))
+                     is None}
     return result
 
 
@@ -393,12 +440,13 @@ async def held_back(compose_dir: Path, compose_file: str, service: str,
         return None
     looked = await with_states(compose_dir, compose_file, service, first)
     why, said = ", and ".join(reasons), set()
-    # "check the logs" alone does not say how to get a Redis going
-    for redis in _redis_services(compose_dir, compose_file, blocked):
-        remedy = _redis_remedy(compose_file, redis, looked.states.get(redis, _UNCHECKED))
-        if remedy:
-            why += f"; {container_of(compose_dir, compose_file, redis)} {remedy}"
-            said.add(redis)
+    # "check the logs" alone does not say how to get one going
+    gated = WAIT_ONLY | set(REPORT_ONLY.values())
+    for name in _services_of(compose_dir, compose_file, blocked, gated):
+        container = container_of(compose_dir, compose_file, name)
+        state = looked.states.get(name) or await _state_for_hint(container, own=False)
+        why += f"; {container} {_remedy(compose_file, name, state, name in looked.unsure)}"
+        said.add(name)
     looked.said = said
     return Held(why, looked, blocked)
 
@@ -448,7 +496,12 @@ def how_to_recreate(compose_dir: Path, compose_file: str, service: str, first: L
         up = stack.recreate_command(compose_file, s)
         no_start = _compose_command(compose_file, "up", "--no-start", "--no-deps",
                                     "--force-recreate", s)
-        if state == "running" or s in missing:
+        if state == "is being removed":
+            open_choice = True
+            then_up = f"; if it has no container then, `{up}`" if s in wanted else ""
+            steps.append((f"({container} is being removed: try again once that has "
+                          f"finished{then_up})", False))
+        elif state == "running" or s in missing:
             steps.append((up, True))
         elif state == "stopped":
             steps.append((no_start, True))
@@ -502,6 +555,7 @@ def _redis_notes(compose_dir: Path, compose_file: str, first: List[str], needed:
     they may leave not running: after them, as a Redis started before is taken
     down by `--no-start`. ``named``: the services the commands are for."""
     said = getattr(first, "said", frozenset())
+    unsure = getattr(first, "unsure", frozenset())
     refused = f"you cannot {then}" if then else "a start or restart of them is refused"
     after = "after that, " if named else ""
     notes = ""
@@ -514,6 +568,10 @@ def _redis_notes(compose_dir: Path, compose_file: str, first: List[str], needed:
         unpause = _compose_command(compose_file, "unpause", redis)
         if redis in missing:
             notes += f"; {name} has no container: its `up -d` creates and starts it"
+        elif redis not in named and redis in unsure and state in ("stopped", "is paused"):
+            # no step recreates it: `start` and `unpause` would keep its password
+            notes += (f"; {after}get {name} running, as it {_remedy(compose_file, redis, state, True)}. "
+                      f"Until it runs, {down}")
         elif state == "stopped":
             start = _compose_command(compose_file, "start", redis)
             notes += f"; {after}start {name} (`{start}`): until it runs, {down}"
@@ -523,10 +581,11 @@ def _redis_notes(compose_dir: Path, compose_file: str, first: List[str], needed:
         elif state in ("running", "absent"):
             continue
         elif redis in named:        # the commands for it are in its step
-            notes += (f"; {name} has to be running: while it is stopped, {down}; if it is "
-                      f"still paused after that, unpause it with `{unpause}`")
+            notes += f"; {name} has to be running: while it is stopped, {down}"
+            if state != "is being removed":
+                notes += f"; if it is still paused after that, unpause it with `{unpause}`"
         else:
-            notes += f"; {name} {_redis_remedy(compose_file, redis, state)}. Until it runs, {down}"
+            notes += f"; {name} {_remedy(compose_file, redis, state)}. Until it runs, {down}"
     return notes
 
 
