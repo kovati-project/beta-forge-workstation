@@ -25,7 +25,7 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
-from .envfile import (EnvFileError, check_env_values, compose_environment,
+from .envfile import (EnvFileError, check_env_values, compose_environment, every_assignment,
                       multiline_values, read_env, read_text, restore, set_env_values)
 from .filecache import FileCache
 
@@ -61,11 +61,12 @@ ROTATION_NOT_ROLLED_BACK = ("Secret rotation failed and could NOT be fully rolle
 
 class RotationError(Exception):
     """``str(e)`` is the detailed reason, for the log only. ``public`` is the
-    fixed message for the response."""
+    fixed message for the response, ``status`` its HTTP status."""
 
-    def __init__(self, msg: str, public: str = ROTATION_FAILED):
+    def __init__(self, msg: str, public: str = ROTATION_FAILED, status: int = 502):
         super().__init__(msg)
         self.public = public
+        self.status = status
 
 
 async def _run(argv: List[str], stdin: Optional[str] = None,
@@ -153,9 +154,11 @@ _IPV6_HOST = re.compile(r"\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?\](?![\w-])
 def _secret_values() -> List[str]:
     """The secret-named values of docker/.env and of this process, which may
     still hold one the file no longer has. A value over several lines is also
-    returned line by line: output quotes one line of it."""
+    returned line by line: output quotes one line of it. Every line of the file
+    counts, also one compose does not take for an assignment."""
     try:
-        in_file = list(read_env(ENV_FILE).items()) + multiline_values(ENV_FILE)
+        in_file = (list(read_env(ENV_FILE).items()) + every_assignment(ENV_FILE)
+                   + multiline_values(ENV_FILE))
     except (OSError, UnicodeError):
         in_file = []
     values = []
@@ -383,7 +386,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     try:
         check_env_values(ENV_FILE, [key])
     except EnvFileError as e:
-        raise RotationError(str(e), public=ROTATION_ENV_UNSAFE)
+        # 409 like a config or setup write refused for the same reason
+        raise RotationError(str(e), public=ROTATION_ENV_UNSAFE, status=409)
     old = env.get(key) or None
     new = secrets.token_urlsafe(32)
     roles, skipped = [], []
@@ -565,7 +569,7 @@ async def rotate_secret(key: str) -> Dict:
             not_deployed = await _rotate_value(key, read_env(ENV_FILE))
         except RotationError as e:
             logger.exception("rotating %s failed: %s", key, e)
-            raise HTTPException(status_code=502, detail=e.public)
+            raise HTTPException(status_code=e.status, detail=e.public)
         services = [await _recreate_if_running(f, s) for f, s in _consumers([key])]
     finally:
         _main()._release_rotation()

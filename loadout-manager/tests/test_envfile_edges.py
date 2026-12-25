@@ -120,11 +120,11 @@ def test_a_line_inside_a_quoted_value_is_not_rewritten(tmp_path):
     assert _set(tmp_path, before, {"K": "new"}) == b"K=new\n" + BLOCK + b"Z=1\n"
 
 
-def test_a_key_that_is_only_inside_a_quoted_value_is_appended(tmp_path):
+def test_a_key_that_is_nowhere_is_appended_after_a_quoted_value(tmp_path):
     from api import envfile
     before = BLOCK + b"Z=1\n"
-    assert _set(tmp_path, before, {"K": "new", "OTHER": "o"}) == before + b"K=new\nOTHER=o\n"
-    assert envfile.read_env(tmp_path / ".env")["K"] == "new"
+    assert _set(tmp_path, before, {"N": "new"}) == before + b"N=new\n"
+    assert envfile.read_env(tmp_path / ".env")["N"] == "new"
 
 
 def test_a_key_after_a_quoted_value_is_replaced_there(tmp_path):
@@ -161,6 +161,17 @@ def test_appending_after_a_second_assignment_takes_effect(tmp_path):
     # compose rejects the file, and a quote in a new value could close it
     b'K="fake-pw\nB=2\n',
     b"K=old\nA='fake-pw\n",
+    # a forgotten closing quote that a later opening quote closes: compose
+    # rejects what follows it
+    b'N_NOTE="x\nK="fake-pw"\n',
+    b"N_NOTE='x\n# old\nB='fake-pw'\nZ=1\n",
+    b'A="fake-pw" b c\n',
+    b'A="fake-pw",\n',
+    b'A="x\ny" =fake-pw\n',
+    # compose accepts these, but the key is only inside the value
+    b'N_NOTE="x\nK="\nZ=1\n',
+    b'N_NOTE="x\nK=fake-pw\nend"\n',
+    b'N_NOTE="x\n  export\tK=fake-pw"\n',
 ])
 def test_refuses_without_writing_or_naming_a_value(tmp_path, before):
     from api import envfile
@@ -171,6 +182,21 @@ def test_refuses_without_writing_or_naming_a_value(tmp_path, before):
     assert "line " in str(e.value) and "fake-pw" not in str(e.value)
     with pytest.raises(envfile.EnvFileError):
         envfile.check_env_values(path, ["K"])
+
+
+@pytest.mark.parametrize("rest", [
+    b"", b" ", b" # c", b"# c", b"junk", b" junk", b"B=1", b" B: 1", b" export B=1", b" export B",
+    b" a[0]=1", b" a.b-c", b"\r", b" 1"])
+def test_what_compose_accepts_after_a_closing_quote_is_not_refused(tmp_path, rest):
+    before = b'A="x"' + rest + b"\nK=old\n"
+    assert _set(tmp_path, before, {"K": "new"}) == b'A="x"' + rest + b"\nK=new\n"
+
+
+@pytest.mark.parametrize("content", [
+    BOM + b"export\tK=one\n", b"  export \t K = one\r\n", b"export\t\tK='one'\n"])
+def test_export_followed_by_any_blank(tmp_path, content):
+    from api import envfile
+    assert envfile.read_env(_file(tmp_path, content)) == {"K": "one"}
 
 
 @pytest.mark.parametrize("value", [
@@ -221,13 +247,55 @@ def _rotate(api, content: bytes):
     b'LANGFUSE_DB_PASSWORD=stale\nA="x" LANGFUSE_DB_PASSWORD=live\n',
     b'LANGFUSE_DB_PASSWORD="live" B=2\n',
     b'LANGFUSE_DB_PASSWORD=live\nA="open\n',
+    # a forgotten closing quote: the key is swallowed, or not
+    b'NOTE="x\nLANGFUSE_DB_PASSWORD="fake-pw"\n',
+    b'NOTE="x\nLANGFUSE_DB_PASSWORD="\n',
+    b'LANGFUSE_DB_PASSWORD=live\nNOTE="x\nA="fake-pw"\n',
+    # the old value could not be read back to restore it
+    b'A="x" LANGFUSE_DB_PASSWORD=live\n',
+    b"LANGFUSE_DB_PASSWORD: live\n",
+    b'LANGFUSE_DB_PASSWORD="li\nve"\n',
 ])
 def test_rotation_refuses_before_any_role_changes(api, content):
     r = _rotate(api, content)
-    assert r.status_code == 502
+    assert r.status_code == 409
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_UNSAFE
     assert api.env_file.read_bytes() == content
     assert api.exec.procs == []            # no psql, no compose
+
+
+def test_rotation_of_an_export_tab_line_can_be_rolled_back(api, monkeypatch):
+    before = b"export\tLANGFUSE_DB_PASSWORD=live-old\n"
+
+    def boom(path, values):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(api.secrets, "set_env_values", boom)
+    r = _rotate(api, before)
+    assert r.json()["detail"]["message"] == api.secrets.ROTATION_ROLLED_BACK
+    assert "PASSWORD 'live-old';" in [p.input for a, p in api.exec.procs if "psql" in a][-1]
+
+
+@pytest.mark.parametrize("content", [
+    # forgotten closing quotes, which a later opening quote closes: compose
+    # rejects the file and quotes the line
+    'NOTE="hello\nDB_PASSWORD="hunterFAKE123"\n',
+    "GREETING='it is\nAPI_TOKEN='hunterFAKE123'\n",
+    'A_NOTE="x\n# old\nSMTP_PASSWORD="hunterFAKE123"\nZ=1\n',
+    # never closed
+    'DB_PASSWORD=hunterFAKE123\nNOTE="hello\n',
+    # inside a value compose accepts
+    'CFG="\nDB_PASSWORD=hunterFAKE123\n"\n',
+    'CFG="\n  export\tDB_PASSWORD=hunterFAKE123\n"\n',
+    # superseded, and line endings compose does not split on
+    "DB_PASSWORD=hunterFAKE123\nDB_PASSWORD=other-value\n",
+    "A=1\rDB_PASSWORD=hunterFAKE123\r",
+])
+def test_every_secret_line_of_the_file_is_redacted(api, content):
+    api.env_file.write_bytes(content.encode())
+    assert "hunterFAKE123" not in api.secrets.redact("login failed for hunterFAKE123")
+    line = 'line 2: unexpected character in variable name "hunterFAKE123\\""'
+    assert "hunterFAKE123" not in api.secrets.redact(line)
 
 
 def test_rotation_rollback_keeps_crlf_and_bom(api, monkeypatch):
