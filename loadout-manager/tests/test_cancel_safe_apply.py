@@ -174,6 +174,26 @@ async def test_a_timed_out_setup_pull_takes_its_plugin_with_it(api, child, monke
     assert job.status == "fail" and c.started() and not c.alive()
 
 
+@linux
+async def test_a_cancelled_setup_pull_stops_its_plugin_and_stays_cancelled(
+        api, child, monkeypatch):
+    """Not taken for a failed pull: the job does not go on to the next stack."""
+    from api import setup
+    from api.jobs import Job
+    monkeypatch.setattr(setup, "_stack_files",
+                        lambda: ["compose.core.yml", "compose.agentic.yml"])
+    c = child()
+    runs(monkeypatch, api, c, lambda a: "pull" in a)
+    job = Job()
+    task = asyncio.ensure_future(setup._provision(job))
+    await until(c.started, "the pull")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 30)
+    assert not c.alive() and not c.done.exists()
+    assert len([a for a in api.exec.calls if "pull" in a]) == 1
+
+
 # ── stack update, client gone ────────────────────────────────────────────────
 
 async def post_update(app, leave: asyncio.Event, sent: list):
