@@ -9,20 +9,20 @@
 ## Prerequisites
 
 - [ ] Phase 02 complete (driver, CUDA, Docker)
-- [ ] Phase 06 deployed — Loadout Manager running at `:8800` (required before starting any training)
+- [ ] Phase 06 deployed — Loadout Manager running at `:8800` (the deploy script exits without it)
 - [ ] Phase 04 deployed — SDXL checkpoint downloaded (required for image LoRA)
 - [ ] Phase 03 deployed — Qwen2.5-32B downloaded (required for text fine-tuning)
-- [ ] Files on workstation: `scp -r docker scripts configs kasemo@10.10.10.2:~/ai-workstation/`
+- [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 - [ ] Disk space: ≥100GB free for datasets + checkpoints
 
-Label Studio and JupyterLab run independently and do not require Phase 06. Kohya and Axolotl require Phase 06 to activate the correct GPU profile before starting.
+Kohya, Axolotl and Unsloth are started by their loadouts (`training-lora-image`, `training-lora-text`, `training-unsloth`).
 
 ---
 
 ## Step 1 — Create Storage Layout
 
 ```bash
-ssh kasemo@10.10.10.2 "bash ~/ai-workstation/scripts/setup-storage-phase07.sh"
+ssh kasemo@10.10.10.2 "bash ~/share/src/beta-workstation/scripts/setup-storage-phase07.sh"
 ```
 
 Creates:
@@ -34,19 +34,18 @@ Creates:
 
 ---
 
-## Step 2 — Start Always-On Services
+## Step 2 — Start Label Studio and JupyterLab
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase07.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase07.sh"
 ```
 
-This starts Label Studio and JupyterLab only. Kohya, Axolotl, and Unsloth are started per-run via the Loadout Manager — do not start them here.
+JupyterLab reserves GPU0, so it is started only when the active loadout leaves GPU0 free (for example `training-lora-image`); `PHASE07_FORCE_JUPYTERLAB=1` overrides that. It also needs a `JUPYTER_TOKEN` in `docker/.env` that is not `changeme`. A service listed in `DISABLED_SERVICES` is skipped.
 
-Expected output:
+URLs:
 ```
-Services started:
-  Label Studio  → http://10.10.10.2:8081  (admin@local.dev / changeme)
-  JupyterLab    → http://10.10.10.2:8888  (token: changeme)
+Label Studio  → http://10.10.10.2:8081          (admin@local.dev, LABEL_STUDIO_PASSWORD in docker/.env)
+JupyterLab    → http://10.10.10.2:8888/jupyter/ (JUPYTER_TOKEN in docker/.env)
 ```
 
 ---
@@ -54,28 +53,16 @@ Services started:
 ## Step 3 — Validate
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase07.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase07.sh"
 ```
 
-Expected: 16 automated checks pass, 8 manual checks listed.
+Expected: no failed checks; manual checks are listed.
 
 ---
 
-## Step 4 — Change Default Credentials
+## Step 4 — Credentials
 
-Label Studio and JupyterLab ship with placeholder credentials. Update them before exposing to the LAN.
-
-```bash
-# Label Studio — change password via the UI
-# http://10.10.10.2:8081 → Account → Change Password
-
-# JupyterLab — update JUPYTER_TOKEN in compose.training.yml
-ssh kasemo@10.10.10.2 "nano ~/ai-workstation/docker/compose.training.yml"
-# Replace: JUPYTER_TOKEN=changeme
-# Then restart:
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.training.yml \
-  up -d jupyterlab"
-```
+There are no placeholder credentials to replace: `LABEL_STUDIO_PASSWORD` and `JUPYTER_TOKEN` come from `docker/.env`, and both services refuse to start when theirs is empty.
 
 ---
 
@@ -89,24 +76,21 @@ scp my_images/*.jpg kasemo@10.10.10.2:/data/datasets/images/raw/
 ```
 
 Tag images using Kohya's WD14 auto-tagger:
-1. Open `http://10.10.10.2:7860` (after starting Kohya — see below)
+1. Open `https://kohya.ai.local` (after starting Kohya, see below; port 7860 is loopback only)
 2. Tools → WD14 Captioning → point at `/dataset/images/raw`
 3. Review and correct tags
 4. Move tagged images to `/data/datasets/images/tagged/`
 
 Or annotate manually in Label Studio (`http://10.10.10.2:8081`).
 
-### Activate GPU Profile + Start Kohya
+### Activate the Loadout (Starts Kohya)
 
 ```bash
-# Stop inference services, reserve GPU1+2 for Kohya
+# GPU1+2 for Kohya; the loadout starts kohya and label-studio
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-image"
 
 # Wait for switching to complete
 ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | python3 -m json.tool"
-
-# Start Kohya
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.training.yml up -d kohya"
 ```
 
 ### Configure and Train
@@ -114,7 +98,7 @@ ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.trainin
 Edit the config template on the workstation:
 
 ```bash
-ssh kasemo@10.10.10.2 "cp ~/ai-workstation/configs/kohya/sdxl_lora.toml \
+ssh kasemo@10.10.10.2 "cp ~/share/src/beta-workstation/configs/kohya/sdxl_lora.toml \
   /data/configs/kohya/my_concept_v1.toml"
 ssh kasemo@10.10.10.2 "nano /data/configs/kohya/my_concept_v1.toml"
 ```
@@ -124,15 +108,14 @@ Key values to update:
 - `max_train_epochs = 20` (adjust for dataset size)
 - `learning_rate = 1e-4`
 
-Open `http://10.10.10.2:7860`, load the TOML config, and start training.
+Open `https://kohya.ai.local`, load the TOML config, and start training.
 
 Output LoRA saved to `/data/models/comfyui/loras/` — immediately usable in ComfyUI.
 
 ### Return to Inference
 
 ```bash
-ssh kasemo@10.10.10.2 "docker stop kohya"
-ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-small"
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-4gpu"
 ```
 
 ---
@@ -156,9 +139,9 @@ python3 scripts/convert_labelstudio_to_alpaca.py export.json \
 ### Edit Config
 
 ```bash
-ssh kasemo@10.10.10.2 "cp ~/ai-workstation/configs/axolotl/qlora_4gpu.yml \
-  ~/ai-workstation/configs/axolotl/my_run.yml"
-ssh kasemo@10.10.10.2 "nano ~/ai-workstation/configs/axolotl/my_run.yml"
+ssh kasemo@10.10.10.2 "cp ~/share/src/beta-workstation/configs/axolotl/qlora_4gpu.yml \
+  ~/share/src/beta-workstation/configs/axolotl/my_run.yml"
+ssh kasemo@10.10.10.2 "nano ~/share/src/beta-workstation/configs/axolotl/my_run.yml"
 ```
 
 Update:
@@ -166,21 +149,13 @@ Update:
 - `num_epochs: 3`
 - `base_model: /workspace/models/qwen2.5-32b` (or another model path)
 
-### Activate GPU Profile + Run Training
+### Activate the Loadout (Starts Training)
+
+Activating `training-lora-text` starts the `axolotl` container, which trains at once with the file in `configs/axolotl/` named by `AXOLOTL_CONFIG` (default `qlora_4gpu.yml`). Set `AXOLOTL_CONFIG=my_run.yml` in `docker/.env` (or in the UI settings) first.
 
 ```bash
-# Reserve all 4 GPUs for Axolotl FSDP
+# All 4 GPUs for Axolotl
 ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/training-lora-text"
-
-# Confirm switching complete
-ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | python3 -m json.tool"
-
-# Start training (runs in foreground — use tmux)
-ssh kasemo@10.10.10.2 "tmux new-session -d -s training"
-ssh kasemo@10.10.10.2 "tmux send-keys -t training \
-  'cd ~/ai-workstation && docker compose -f docker/compose.training.yml \
-  --profile training run axolotl accelerate launch -m axolotl.cli.train \
-  /workspace/configs/my_run.yml' Enter"
 
 # Monitor
 ssh kasemo@10.10.10.2 "docker logs -f axolotl"
@@ -192,8 +167,7 @@ Checkpoints saved to `/data/checkpoints/axolotl/my-run-001/`.
 ### Return to Inference
 
 ```bash
-ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
-ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-small"
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/activate/inference-4gpu"
 ```
 
 ---
@@ -237,8 +211,8 @@ The records hold the captions only, not the image paths.
 # Check always-on services
 ssh kasemo@10.10.10.2 "docker ps --filter name=label-studio --filter name=jupyterlab"
 
-# Get JupyterLab token from logs
-ssh kasemo@10.10.10.2 "docker logs jupyterlab 2>&1 | grep token="
+# JupyterLab token
+ssh kasemo@10.10.10.2 "grep '^JUPYTER_TOKEN=' ~/share/src/beta-workstation/docker/.env"
 
 # Monitor GPU during training
 ssh kasemo@10.10.10.2 "nvidia-smi dmon -s u -d 2"
@@ -249,9 +223,8 @@ ssh kasemo@10.10.10.2 "ls -lt /data/checkpoints/axolotl/"
 # Check LoRA output directory (use in ComfyUI)
 ssh kasemo@10.10.10.2 "ls -lt /data/models/comfyui/loras/"
 
-# Stop all training services + return to idle
-ssh kasemo@10.10.10.2 "docker stop kohya axolotl unsloth 2>/dev/null; \
-  curl -sX POST http://localhost:8800/stop"
+# Stop the active loadout
+ssh kasemo@10.10.10.2 "curl -sX POST http://localhost:8800/stop"
 ```
 
 ---
@@ -263,7 +236,7 @@ ssh kasemo@10.10.10.2 "docker stop kohya axolotl unsloth 2>/dev/null; \
 | CUDA OOM during Axolotl | Reduce `micro_batch_size` or `sequence_len` in the YAML config |
 | NCCL timeout during training | Verify NVLink: `nvidia-smi topo -m`; confirm `ipc: host` is set in `compose.training.yml` |
 | Kohya shows wrong GPU | `docker inspect kohya \| grep NVIDIA_VISIBLE_DEVICES` — should show `1,2` |
-| Label Studio login fails | Reset volume: `docker volume rm label-studio-data && docker compose up -d label-studio` |
+| Label Studio login fails | Check `LABEL_STUDIO_PASSWORD` in `docker/.env` and `docker logs label-studio` |
 | JupyterLab no GPU | Check `docker logs jupyterlab` for CUDA errors; verify GPU0 is free (`nvidia-smi`) |
 | Permission denied on `/data/datasets` | `ssh kasemo@10.10.10.2 "sudo chown -R kasemo:kasemo /data/datasets"` |
-| Axolotl exits immediately | Config YAML error — run `docker compose run axolotl python -c "import axolotl"` to check import |
+| Axolotl exits immediately | Check `docker logs axolotl` for a config YAML error |

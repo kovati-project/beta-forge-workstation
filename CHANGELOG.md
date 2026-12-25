@@ -331,6 +331,7 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ### Docs
 
+- The deployment guides in `plan/deployment/` were checked against `scripts/deploy-phase*.sh`: the guides for phases 02, 04, 05, 07-10, 14 and the index are corrected (vLLM instead of Ollama, current loadouts, secrets from `docker/.env`, loopback ports, the git checkout instead of `scp`); those for phases 03, 06 and 11-13 are marked historical with what replaces them, as is the network step of the phase 13 brief.
 - Adapress catch-up runbook, step 13: set OpenHands' model with `OPENHANDS_LLM_*` in `docker/.env` and move the values of a local override there (the file is kept as a backup). The override file remains only for checkouts without those settings, such as the runbook's pinned `5ab203c`.
 
 ### Upgrade notes

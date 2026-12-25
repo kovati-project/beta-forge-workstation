@@ -1,6 +1,6 @@
 # Phase 05 — Open WebUI
 
-**Services:** Open WebUI (`:3000`), SearXNG (`:8080`)  
+**Services:** Open WebUI (`:3000`), SearXNG (`:8080`, loopback only)  
 **Compose file:** `docker/compose.webui.yml`  
 **Scripts:** `deploy-phase05.sh`, `validate-phase05.sh`
 
@@ -8,87 +8,58 @@
 
 ## Prerequisites
 
-- [ ] Phase 03 deployed — Ollama running at `:11434`
-- [ ] `nomic-embed-text` pulled in Ollama (required for RAG)
-- [ ] Phase 04 deployed — ComfyUI running at `:8188` (required for `/image` command)
-- [ ] Files on workstation: `scp -r docker scripts configs kasemo@10.10.10.2:~/ai-workstation/`
-
-The deploy script checks for Ollama at startup and exits if it's not running.
+- [ ] Phase 03 deployed: `vllm-4gpu` serves `qwen3.8-27b` on `:8002` and `vllm-embed` serves `nomic-embed-text` on `:8003` (the deploy script exits otherwise)
+- [ ] `docker/.env` exists (`bash scripts/init-secrets.sh`)
+- [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 
 ---
 
-## Step 1 — Update Secrets
+## Step 1 — Secrets
 
-Do this before deploying. Both secrets ship as placeholders.
-
-```bash
-# Generate a random key
-openssl rand -hex 32
-
-# Update SearXNG secret (replace YOUR_KEY with output above)
-ssh kasemo@10.10.10.2 "sed -i 's/change-this-to-a-random-32-char-string/YOUR_KEY/' \
-  ~/ai-workstation/configs/searxng/settings.yml"
-
-# Update Open WebUI secret key
-# Edit compose.webui.yml on the workstation and replace:
-#   WEBUI_SECRET_KEY=change-this-to-a-random-secret
-ssh kasemo@10.10.10.2 "nano ~/ai-workstation/docker/compose.webui.yml"
-```
+Nothing to edit by hand. `WEBUI_SECRET_KEY` comes from `docker/.env` (`scripts/init-secrets.sh`), and the deploy script renders `configs/searxng/settings.yml` from its template and adds `MCP_AUTH_TOKEN` and `WEBUI_ADMIN_PASSWORD` when missing.
 
 ---
 
 ## Step 2 — Deploy
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase05.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase05.sh"
 ```
 
 The script:
-1. Confirms Ollama is running
-2. Pulls `nomic-embed-text` if not already present
-3. Warns if SearXNG secret is still a placeholder
+1. Confirms `vllm-4gpu` and `vllm-embed` are serving
+2. Renders the SearXNG config
+3. Ensures the MCP token and the Open WebUI admin password in `docker/.env`
 4. Starts Open WebUI and SearXNG
-5. Confirms Open WebUI is responding at `:3000`
+5. Waits for Open WebUI on `:3000`
 
 ---
 
-## Step 3 — Create Admin Account
+## Step 3 — Sign In as Admin
 
 Open `http://10.10.10.2:3000` in a browser.
 
-The first user to register becomes admin. **Register immediately** — `ENABLE_SIGNUP=false` prevents any further accounts without admin action.
+Sign in as `WEBUI_ADMIN_EMAIL` (default `admin@kovati.local`) with the initial `WEBUI_ADMIN_PASSWORD` from `docker/.env`, or with your existing account. If no password was set, the first sign-up becomes admin, so register at once.
 
 ---
 
-## Step 4 — Verify Model Connections (Admin UI)
+## Step 4 — Model Connections
 
-Navigate to **Admin Panel → Settings → Connections**:
-
-| Connection | URL | Key |
-|------------|-----|-----|
-| Ollama | `http://10.10.10.2:11434` | — |
-| vLLM pair A | `http://10.10.10.2:8000` | `EMPTY` |
-| vLLM pair B | `http://10.10.10.2:8001` | `EMPTY` |
-| vLLM 4-GPU | `http://10.10.10.2:8002` | `EMPTY` |
-
-vLLM connections show offline if those services aren't active — expected until a model is loaded.
+Nothing to add. `docker/compose.webui.yml` sets the vLLM base URLs by container name (`OPENAI_API_BASE_URLS`) and disables Ollama. Only servers in the active loadout offer models.
 
 ---
 
 ## Step 5 — Verify RAG
 
-Navigate to **Admin Panel → Settings → Documents**:
-- Chunk size: `1000`
-- Overlap: `100`
-- Embedding model: `nomic-embed-text` via Ollama
+Set in `docker/compose.webui.yml`: vectors in Qdrant (`compose.storage.yml`, Phase 09), embeddings `nomic-embed-text` from `vllm-embed`, chunk size `1000`, overlap `100`.
 
-Test: create a Knowledge Base, upload a PDF, ask a question in chat using `#knowledge-base-name`.
+Test (after Phase 09): create a Knowledge Base, upload a PDF, ask a question in chat using `#knowledge-base-name`.
 
 ---
 
 ## Step 6 — Verify Image Generation
 
-Requires ComfyUI running (Phase 04) and at least one checkpoint downloaded.
+Requires ComfyUI running (the `image-studio` loadout) and at least one checkpoint downloaded.
 
 In chat:
 ```
@@ -102,23 +73,16 @@ First generation may be slow as the model loads into VRAM.
 ## Step 7 — Validate
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase05.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase05.sh"
 ```
 
-The `WEBUI_SECRET_KEY not default` check will fail if you haven't replaced the placeholder — that's intentional.
+`validate-phase05.sh` also checks ComfyUI on `:8188`, which only answers while the `image-studio` loadout is active.
 
 ---
 
 ## Step 8 — Configure Continue.dev (Client Machine)
 
-Run this on your local machine (laptop/desktop), not the workstation:
-
-```bash
-cp configs/open-webui/continue-config.json ~/.continue/config.json
-code --install-extension Continue.continue
-```
-
-The config connects directly to `http://10.10.10.2:<port>` — no proxy required.
+Copy `configs/continue/config.yaml` to `~/.continue/config.yaml` on the client and install the extension (`code --install-extension Continue.continue`). It reaches the models at `https://ai.local/v1` with `LLM_PROXY_LAN_API_KEY` (see [stable-llm-endpoint.md](../../docs/runbooks/stable-llm-endpoint.md)).
 
 ---
 
@@ -126,7 +90,7 @@ The config connects directly to `http://10.10.10.2:<port>` — no proxy required
 
 ```bash
 # Restart Open WebUI (after changing env vars)
-ssh kasemo@10.10.10.2 "docker compose -f ~/ai-workstation/docker/compose.webui.yml up -d"
+ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/compose.webui.yml up -d"
 
 # View logs
 ssh kasemo@10.10.10.2 "docker logs -f open-webui"
@@ -143,8 +107,8 @@ ssh kasemo@10.10.10.2 "curl -sf 'http://localhost:8080/search?q=test&format=json
 
 | Symptom | Check |
 |---------|-------|
-| Open WebUI shows no models | Verify Ollama is running: `docker ps \| grep ollama`; check connections in Admin panel |
-| `/image` fails | Confirm ComfyUI running at `:8188` and a checkpoint is downloaded |
+| Open WebUI shows no models | Check that a loadout is active: `curl http://localhost:8800/status`; `docker logs vllm-4gpu` |
+| `/image` fails | Confirm the `image-studio` loadout is active and a checkpoint is downloaded |
 | Web search returns nothing | `docker logs searxng`; verify `settings.yml` is mounted correctly |
-| RAG returns irrelevant results | Confirm `nomic-embed-text` pulled and selected as embedding model in Documents settings |
+| RAG fails or returns nothing | Confirm `vllm-embed` answers on `:8003` and Qdrant is running |
 | Session expires immediately | `WEBUI_SECRET_KEY` may be empty or too short — update and restart |

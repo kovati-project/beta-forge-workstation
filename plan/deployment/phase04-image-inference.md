@@ -1,6 +1,6 @@
 # Phase 04 — Image Inference
 
-**Services:** ComfyUI (`:8188`), Real-ESRGAN (`:8189`), Rembg (`:8190`)  
+**Services:** ComfyUI (`:8188`), Rembg (`:8190`), both loopback only. Real-ESRGAN is not a service: its model is used by ComfyUI's upscale nodes  
 **Compose file:** `docker/compose.studio.yml`  
 **Scripts:** `setup-storage-phase04.sh`, `deploy-phase04.sh`, `validate-phase04.sh`
 
@@ -9,16 +9,16 @@
 ## Prerequisites
 
 - [ ] Phase 02 complete (driver, CUDA, Docker verified)
-- [ ] Files on workstation: `scp -r docker scripts configs kasemo@10.10.10.2:~/ai-workstation/`
+- [ ] The workstation checkout `~/share/src/beta-workstation` is up to date (`git pull --ff-only`)
 
-Phase 04 can run before, after, or in parallel with Phase 03. They use separate services and do not block each other. However, ComfyUI and Ollama both default to GPU0 — do not run them simultaneously until Phase 06 (Loadout Manager) is deployed.
+Phase 04 can run before, after, or in parallel with Phase 03. They use separate services and do not block each other. However, ComfyUI and vLLM both use GPU0, which is why only a loadout starts ComfyUI.
 
 ---
 
 ## Step 1 — Create Storage Layout
 
 ```bash
-ssh kasemo@10.10.10.2 "bash ~/ai-workstation/scripts/setup-storage-phase04.sh"
+ssh kasemo@10.10.10.2 "bash ~/share/src/beta-workstation/scripts/setup-storage-phase04.sh"
 ```
 
 Creates:
@@ -31,10 +31,10 @@ Creates:
 ## Step 2 — Start Services + Install ComfyUI Manager
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/deploy-phase04.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase04.sh"
 ```
 
-Starts Rembg (CPU). ComfyUI takes GPU0, so this script does not start it: it belongs to the `image-studio` loadout (`curl -X POST http://10.10.10.2:8800/activate/image-studio`, or pick it in the UI, once Phase 06 is deployed). While ComfyUI is running, the script also installs ComfyUI Manager inside it, so run it again after the first activation. InvokeAI is not started (it's behind the `studio` profile).
+Starts Rembg (CPU). ComfyUI takes GPU0, so this script does not start it: it belongs to the `image-studio` loadout (pick it in the UI, or `curl -X POST http://localhost:8800/activate/image-studio` on the workstation, once Phase 06 is deployed). While ComfyUI is running, the script also installs ComfyUI Manager inside it, so run it again after the first activation. InvokeAI is not started (it's behind the `studio` profile).
 
 Monitor ComfyUI startup:
 
@@ -90,7 +90,7 @@ ssh kasemo@10.10.10.2 "huggingface-cli download black-forest-labs/FLUX.1-dev \
 
 ## Step 6 — Install Custom Nodes (in Browser)
 
-Open `http://10.10.10.2:8188` after deployment.
+Open `https://comfyui.ai.local` while the `image-studio` loadout is active (port 8188 is loopback only).
 
 Navigate to **Manager → Install Missing Custom Nodes** and install:
 
@@ -112,10 +112,10 @@ ssh kasemo@10.10.10.2 "docker restart comfyui"
 ## Step 7 — Validate
 
 ```bash
-ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase04.sh"
+ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase04.sh"
 ```
 
-Then confirm in the browser (`http://10.10.10.2:8188`):
+Then confirm in the browser (`https://comfyui.ai.local`):
 - Checkpoint visible in model list (refresh if needed)
 - Queue a simple txt2img workflow, confirm output appears in `/data/outputs/comfyui/`
 - `nvidia-smi` shows GPU0 VRAM at 8–12GB during generation
@@ -131,7 +131,7 @@ ssh kasemo@10.10.10.2 "docker stop comfyui"
 
 # Start InvokeAI (stop ComfyUI first — both use GPU0)
 ssh kasemo@10.10.10.2 "docker stop comfyui && \
-  docker compose -f ~/ai-workstation/docker/compose.studio.yml --profile studio up -d invokeai"
+  docker compose -f ~/share/src/beta-workstation/docker/compose.studio.yml --profile studio up -d invokeai"
 
 # Check recent outputs
 ssh kasemo@10.10.10.2 "ls -lt /data/outputs/comfyui/ | head -10"
@@ -149,5 +149,4 @@ ssh kasemo@10.10.10.2 "nvidia-smi dmon -s u -d 2"
 | Checkpoint not in model list | Confirm `.safetensors` exists in `/data/models/comfyui/checkpoints/`; restart container |
 | ComfyUI Manager missing after update | Re-run `deploy-phase04.sh` — it re-installs if not found |
 | FLUX.1 OOM | Confirm no other service holds GPU0 VRAM: `nvidia-smi` |
-| Real-ESRGAN not at `:8189` | `docker logs realesrgan` — image may still be pulling on first start |
 | Rembg not at `:8190` | `docker logs rembg` — CPU-only service, should start quickly |
