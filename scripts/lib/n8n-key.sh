@@ -20,6 +20,8 @@
 #       may be the only copy of the key.
 #   the line cannot be removed on its own (env_file_can_edit) -> KEPT, with the
 #       reason: e.g. it assigns a second key too, which would go with it.
+#   another line assigns it in a form that is not removed (`KEY: value`, a second
+#       assignment on a line) -> KEPT: compose would read that one instead.
 # Whenever the line is removed, docker/.env is first copied to
 # docker/.env.bak-<timestamp> (mode 600).
 #
@@ -56,13 +58,6 @@ n8n_retire_env_key() {
         return 0
     fi
 
-    backup="$env_file.bak-$(date +%Y%m%d-%H%M%S)"
-    if ! ( umask 077; cp -p "$env_file" "$backup" && chmod 600 "$backup" ) 2>/dev/null; then
-        echo "[!] Could not back up $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
-        return 0
-    fi
-    # Rewrite in place (keep the inode): docker/.env is bind-mounted as a single
-    # file into loadout-manager, and `sed -i` would leave it reading the old one.
     local tmp
     tmp=$(mktemp) || return 0
     if ! LC_ALL=C sed -E "$(env_file_sed_skip "$env_file")/$assigns/d" "$env_file" > "$tmp"; then
@@ -70,6 +65,23 @@ n8n_retire_env_key() {
         echo "[!] Could not rewrite $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
         return 0
     fi
+    # not grep -q: it would stop reading early, a failed pipe under pipefail
+    if env_file_names "$tmp" | grep -x N8N_ENCRYPTION_KEY >/dev/null; then
+        rm -f "$tmp"
+        echo "[!] Leaving N8N_ENCRYPTION_KEY in $env_file (n8n keeps using the key in $cfg):" >&2
+        echo "    another line assigns it too (\`KEY: value\`, or after another value on the line)," >&2
+        echo "    which compose would then read. Remove both by hand." >&2
+        return 0
+    fi
+
+    backup="$env_file.bak-$(date +%Y%m%d-%H%M%S)"
+    if ! ( umask 077; cp -p "$env_file" "$backup" && chmod 600 "$backup" ) 2>/dev/null; then
+        rm -f "$tmp"
+        echo "[!] Could not back up $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
+        return 0
+    fi
+    # Rewrite in place (keep the inode): docker/.env is bind-mounted as a single
+    # file into loadout-manager, and `sed -i` would leave it reading the old one.
     cat "$tmp" > "$env_file"
     rm -f "$tmp"
 

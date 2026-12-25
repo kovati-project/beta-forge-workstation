@@ -772,7 +772,7 @@ echo "phase 09 and a docker/.env line in the way"
 cp "$ROOT/scripts/init-secrets.sh" "$REPO/scripts/"
 cp "$ROOT/configs/postgres/init.sql.template" "$REPO/configs/postgres/"
 pw='LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'
-for case in "a second assignment|${pw}A=\"x\" N8N_DB_PASSWORD=fake-pw\n" \
+for case in 'a second assignment|LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nA="x" DIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n' \
             "an unclosed quote|${pw}A=\"fake-open\n" \
             'a password the scripts do not read|LANGFUSE_DB_PASSWORD: aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'; do
     # shellcheck disable=SC2059
