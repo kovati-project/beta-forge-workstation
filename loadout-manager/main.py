@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 import signal
 import subprocess
+import threading
 import yaml
 import asyncio
 import contextlib
@@ -48,6 +49,8 @@ from api import whisper_watch
 from api import service_probe
 from api import llm_proxy
 from api import optional_services
+from api import state_files
+from api.log_limit import warn_occasionally
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
@@ -307,10 +310,25 @@ _PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_s
                    "skipped_services")
 
 
+# The state file is there and has not been read: save_state keeps a copy of it
+# before replacing it, and scheduler_loop tries to read it again.
+_state_unread = False
+
+
 def save_state() -> None:
     """Persist state to disk. Never fatal — a failed write must not break a switch."""
+    global _state_unread
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if _state_unread:
+            try:
+                kept = state_files.set_aside(STATE_PATH)
+                logger.warning(f"The state file that was not read is kept as {kept.name}" if kept
+                               else "Replacing the state file that was not read: every name "
+                                    "for a copy of it is taken")
+            except FileNotFoundError:
+                pass        # removed since
+            _state_unread = False
         payload = {k: state[k] for k in _PERSISTED_KEYS}
         # Write via a temp file in the same directory so a crash mid-write
         # cannot leave a truncated state.json behind.
@@ -324,12 +342,11 @@ def save_state() -> None:
 
 def load_state() -> None:
     """Restore state from disk at startup. Absent or corrupt file is not an error."""
-    if not STATE_PATH.exists():
-        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
-        return
+    global _state_unread
     try:
-        with open(STATE_PATH) as f:
-            saved = json.load(f)
+        with open(STATE_PATH, "rb") as f:
+            raw = f.read()
+        saved = json.loads(raw) if raw.strip() else {}
         if not isinstance(saved, dict):
             raise ValueError("state file is not an object")
         for k in _PERSISTED_KEYS:
@@ -345,9 +362,22 @@ def load_state() -> None:
         state["switching"] = False
         state["rotating"] = False
         state["phase"] = None
+        _state_unread = False
         logger.info(f"Restored state: active_profile={state['active_profile']}")
+    except FileNotFoundError:
+        _state_unread = False
+        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
     except Exception as e:
-        logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
+        _state_unread = True
+        warn_occasionally(logger, "Ignoring unreadable state file %s (%s)",
+                          STATE_PATH, type(e).__name__)
+
+
+def _retry_state_read() -> None:
+    """Read a state file again that could not be read, while nothing has been
+    saved since and no switch is under way."""
+    if _state_unread and not (state["switching"] or state["rotating"]):
+        load_state()
 
 
 load_state()
@@ -444,6 +474,7 @@ def reconcile_state() -> None:
     recorded profile is never overridden. Read-only towards docker: nothing
     is started or stopped.
     """
+    _retry_state_read()     # a record that could not be read comes first
     if state["active_profile"] or state["switching"]:
         return
     running = _running_containers()
@@ -1750,9 +1781,10 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
     if op != "create" and (state["switching"] or name == state["active_profile"]):
         raise HTTPException(409, f"'{name}' is active or a switch is running; stop it "
                                  f"before changing it")
-    if op == "delete" and any(e.get("profile") == name for e in schedule):
-        raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
     if op == "delete":
+        _require_schedule()         # whether it is scheduled must be known
+        if any(e.get("profile") == name for e in schedule):
+            raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
@@ -2213,6 +2245,10 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
                                     str(STATE_PATH.parent / "schedule.json")))
 
 schedule: List[Dict] = []
+# The schedule file is there and could not be read: `schedule` is then empty and
+# is not what the file holds. Nothing runs from it and nothing is saved over it.
+_schedule_unreadable = False
+_schedule_lock = threading.Lock()
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
@@ -2293,26 +2329,59 @@ def _normalize_time(at) -> Optional[str]:
         return None
 
 
+def _is_schedule_entry(entry) -> bool:
+    """Can the scheduler and the routes handle this entry?"""
+    return (isinstance(entry, dict)
+            and all(isinstance(entry.get(k), str) for k in ("id", "profile", "time"))
+            and isinstance(entry.get("days"), (list, type(None))))
+
+
 def load_schedule() -> None:
-    global schedule
-    if not SCHEDULE_PATH.exists():
-        return
+    """Read the schedule file, all of it or nothing: with one entry unusable,
+    running the others could leave the wrong loadout up."""
+    global schedule, _schedule_unreadable
     try:
-        with open(SCHEDULE_PATH) as f:
-            loaded = json.load(f)
-        schedule = loaded if isinstance(loaded, list) else []
-        # Entries saved before times were normalized ("7:00") never matched.
-        for entry in schedule:
-            if isinstance(entry, dict) and _normalize_time(entry.get("time")):
-                entry["time"] = _normalize_time(entry.get("time"))
-            # A switch still "running" when the process stopped never finished.
-            if isinstance(entry, dict) and entry.get("last_status") == "running":
-                entry["last_status"] = "failed"
-                entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
-        logger.info(f"Loaded {len(schedule)} schedule entries")
-    except Exception as e:
-        logger.warning(f"Ignoring unreadable schedule {SCHEDULE_PATH}: {e}")
+        raw = SCHEDULE_PATH.read_bytes()
+        loaded = json.loads(raw) if raw.strip() else []
+        if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
+            raise ValueError("not a list of schedule entries")
+    except FileNotFoundError:
+        _schedule_unreadable = False
+        return
+    except (OSError, ValueError, RecursionError) as e:
         schedule = []
+        _schedule_unreadable = True
+        warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
+                          "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
+        return
+    for entry in loaded:
+        # Entries saved before times were normalized ("7:00") never matched.
+        if _normalize_time(entry["time"]):
+            entry["time"] = _normalize_time(entry["time"])
+        # A switch still "running" when the process stopped never finished.
+        if entry.get("last_status") == "running":
+            entry["last_status"] = "failed"
+            entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
+    schedule = loaded
+    _schedule_unreadable = False
+    logger.info(f"Loaded {len(schedule)} schedule entries")
+
+
+def _schedule_readable() -> bool:
+    """Is `schedule` what the file holds? A failed read is tried again here."""
+    if _schedule_unreadable:
+        with _schedule_lock:        # a second reader would replace the first one's list
+            if _schedule_unreadable:
+                load_schedule()
+    return not _schedule_unreadable
+
+
+def _require_schedule() -> None:
+    """503 while the schedule file cannot be read."""
+    if not _schedule_readable():
+        raise api_errors.unavailable(
+            "The switch schedule file cannot be read, so it is left as it is and no scheduled "
+            "switch runs; see the loadout-manager log")
 
 
 def save_schedule() -> None:
@@ -2347,6 +2416,8 @@ async def scheduler_loop() -> None:
     """Check every 30s for entries due to fire."""
     while True:
         try:
+            _retry_state_read()
+            _schedule_readable()        # `schedule` is empty until a read succeeds
             now = _schedule_now()
             for entry in list(schedule):
                 if not _entry_due(entry, now):
@@ -2384,6 +2455,7 @@ async def scheduler_loop() -> None:
 
 @app.get("/schedule")
 async def list_schedule():
+    _require_schedule()         # an empty list would say there are none
     return {"schedule": schedule, "timezone": _schedule_tz_label()}
 
 
@@ -2410,6 +2482,7 @@ async def add_schedule(entry: Dict):
             raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
 
+    _require_schedule()
     new = {
         "id": f"sch-{int(time.time() * 1000)}",
         "profile": profile,
@@ -2425,6 +2498,7 @@ async def add_schedule(entry: Dict):
 @app.delete("/schedule/{entry_id}")
 async def delete_schedule(entry_id: str):
     global schedule
+    _require_schedule()
     remaining = [e for e in schedule if e["id"] != entry_id]
     if len(remaining) == len(schedule):
         raise HTTPException(404, f"No schedule entry '{entry_id}'")

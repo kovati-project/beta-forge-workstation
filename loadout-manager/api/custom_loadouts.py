@@ -352,12 +352,17 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
 # ── Storage ──────────────────────────────────────────────────────────────────
 
 def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
-    """Stored specs by name. Absent file -> {}. A corrupt file raises."""
+    """Stored specs by name. Absent or empty file -> {}. A corrupt file raises."""
     path = path or CUSTOM_PATH
     if not path.exists():
         return {}
-    doc = yaml.safe_load(path.read_text()) or {}
-    specs = doc.get("loadouts") if isinstance(doc, dict) else None
+    doc = yaml.safe_load(path.read_text())
+    if doc is None:
+        return {}
+    # Anything else must not read as "no loadouts": the next save would replace it.
+    if not isinstance(doc, dict) or (doc and "loadouts" not in doc):
+        raise ValueError(f"{path}: not a mapping with 'loadouts'")
+    specs = doc.get("loadouts")
     if specs is None:
         return {}
     if not isinstance(specs, dict):

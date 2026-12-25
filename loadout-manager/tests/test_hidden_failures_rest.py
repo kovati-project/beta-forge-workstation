@@ -372,3 +372,48 @@ def test_invalid_whisper_leak_threshold_is_logged_once(lm, monkeypatch, caplog):
         assert whisper_watch._leak_threshold() == whisper_watch.DEFAULT_LEAK_GB
     (line,) = _warnings(caplog, "api.whisper_watch")
     assert "LOADOUT_WHISPER_LEAK_GB" in line
+
+
+# ── models.py: the parts of the scan, one by one (review of #657) ────────────
+
+def test_model_size_says_nothing_of_a_file_that_vanishes(roots, monkeypatch, caplog):
+    d = _model(roots.root / "good")
+    (d / "gone.bin").write_bytes(b"x")
+    real = Path.is_symlink
+
+    def is_symlink(self):
+        if self.name == "gone.bin":
+            self.unlink()           # after is_file(), before stat()
+            return False
+        return real(self)
+    monkeypatch.setattr(Path, "is_symlink", is_symlink)
+    with caplog.at_level(logging.WARNING, logger="api.models"):
+        assert roots.models._dir_size_gb(d) == 0.0
+    assert not (d / "gone.bin").exists()
+    assert _warnings(caplog, "api.models") == []
+
+
+def _cannot_list(monkeypatch, directory):
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self == directory:
+            raise PermissionError(13, "denied")
+        return real(self)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+
+def test_model_format_logs_a_directory_it_cannot_read(roots, monkeypatch, caplog):
+    d = _model(roots.root / "locked")
+    _cannot_list(monkeypatch, d)
+    with caplog.at_level(logging.WARNING, logger="api.models"):
+        assert roots.models._model_format(d) is None
+    assert len(_warnings(caplog, "api.models", "locked")) == 1
+
+
+def test_model_scan_logs_a_root_it_cannot_list(roots, monkeypatch, caplog):
+    # a root is never asked for its format, so only the scan itself can say this
+    _cannot_list(monkeypatch, roots.root)
+    with caplog.at_level(logging.WARNING, logger="api.models"):
+        assert roots.models.discover_local_models([roots.root]) == []
+    assert len(_warnings(caplog, "api.models", str(roots.root))) == 1

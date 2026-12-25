@@ -14,7 +14,8 @@ Backend
 
   Several named configs are saved, one active (see "Saved configs" below).
   They persist in /data/loadout-manager/assistant.json
-  (LOADOUT_ASSISTANT_CONFIG_PATH, mode 0600 because it may hold API keys). A key
+  (LOADOUT_ASSISTANT_CONFIG_PATH, mode 0600 because it may hold API keys). A file
+  that is there and cannot be used is never written over (503). A key
   is never returned by the API, and is only ever sent to the endpoint it was
   saved for.
 
@@ -75,6 +76,8 @@ except ImportError:
 
 from . import assistant_providers as providers
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
+from .errors import unavailable
+from .log_limit import warn_occasionally
 from .url_mask import (mask_url as _mask_url, misread_userinfo, request_logged_as,
                        parseable, requestable, shown_request, userinfo_of)
 
@@ -314,31 +317,64 @@ def _clean_stored(raw: Dict) -> Dict:
     return cfg
 
 
+UNREADABLE = ("The assistant config file cannot be read, so it is left as it is; "
+              "see the loadout-manager log")
+NOT_SAVED = ("The assistant config file holds a config that cannot be used, so nothing is "
+             "saved over it; see the loadout-manager log")
+
+
+def _refuse(path: Path, reason: str, message: str = UNREADABLE):
+    """Log why the file is not used (never its content) and raise the 503."""
+    warn_occasionally(logger, "The assistant config %s is left as it is (%s)", path, reason)
+    raise unavailable(message)
+
+
+def _usable(raw: Any) -> bool:
+    """A config this code can use. An unknown provider is not read as "openai",
+    which would send its key to the default server."""
+    return isinstance(raw, dict) and raw.get("provider", "openai") in PROVIDERS
+
+
 def _read_store(path: Path):
-    """(store, migrated). An unreadable or missing file is the default store."""
+    """(store, migrated, complete). The default store for a missing or empty
+    file; 503 for one that is there and cannot be used, as the default in its
+    place would be saved over it. ``complete`` is False when some of its configs
+    cannot be used: the others are read, and nothing is saved, which would drop
+    those."""
     store = {"version": STORE_VERSION, "active": DEFAULT_NAME,
              "configs": {DEFAULT_NAME: default_config()}}
     try:
-        if not path.exists():
-            return store, False
-        saved = json.loads(path.read_text())
-    except Exception as e:
-        logger.warning(f"Ignoring unreadable assistant config {path}: {e}")
-        return store, False
+        raw = path.read_bytes()
+        if not raw.strip():
+            return store, False, True
+        saved = json.loads(raw)
+    except FileNotFoundError:
+        return store, False, True
+    except (OSError, ValueError, RecursionError) as e:
+        _refuse(path, type(e).__name__)
     if not isinstance(saved, dict):
-        return store, False
-    if isinstance(saved.get("configs"), dict):
-        configs = {n: _clean_stored(c) for n, c in saved["configs"].items()
-                   if isinstance(n, str) and NAME_RE.fullmatch(n) and isinstance(c, dict)}
+        _refuse(path, "not a JSON object")
+    if "configs" not in saved and "version" not in saved:
+        # Pre-#249 file: one flat OpenAI-compatible config.
+        if not _usable(saved):
+            _refuse(path, "unknown provider")
+        store["configs"] = {DEFAULT_NAME: _clean_stored(saved)}
+        return store, True, True
+    entries = saved.get("configs")
+    if not isinstance(entries, dict):
+        _refuse(path, "no 'configs' object")
+    configs = {n: _clean_stored(c) for n, c in entries.items()
+               if NAME_RE.fullmatch(n) and _usable(c)}
+    complete = len(configs) == len(entries)
+    active = saved.get("active")
+    if not isinstance(active, str) or active not in configs:
+        # Another config in its place could be another server, even a hosted one.
+        if not complete:
+            _refuse(path, "the active config cannot be used")
         if not configs:
-            return store, False
-        active = saved.get("active")
-        if active not in configs:
-            active = DEFAULT_NAME if DEFAULT_NAME in configs else sorted(configs)[0]
-        return {"version": STORE_VERSION, "active": active, "configs": configs}, False
-    # Pre-#249 file: one flat OpenAI-compatible config.
-    store["configs"] = {DEFAULT_NAME: _clean_stored(saved)}
-    return store, True
+            return store, False, True
+        active = DEFAULT_NAME if DEFAULT_NAME in configs else sorted(configs)[0]
+    return {"version": STORE_VERSION, "active": active, "configs": configs}, False, complete
 
 
 def _write_store(store: Dict, path: Path) -> None:
@@ -372,11 +408,10 @@ def _keep_v1_backup(path: Path) -> None:
     raise OSError(f"could not find a free backup name for {path}")
 
 
-def load_store(path: Optional[Path] = None) -> Dict:
-    """{"active": name, "configs": {name: cfg}}, migrating an old file in place."""
-    path = path or CONFIG_PATH
+def _open_store(path: Path):
+    """(store, complete), migrating an old file in place."""
     with _store_lock:
-        store, migrated = _read_store(path)
+        store, migrated, complete = _read_store(path)
         if migrated:
             try:
                 _keep_v1_backup(path)
@@ -384,7 +419,21 @@ def load_store(path: Optional[Path] = None) -> Dict:
                 logger.info(f"Migrated {path} to saved configs (config '{DEFAULT_NAME}')")
             except OSError as e:
                 logger.warning(f"Could not rewrite {path} after migration: {e}")
-        return store
+        return store, complete
+
+
+def load_store(path: Optional[Path] = None) -> Dict:
+    """{"active": name, "configs": {name: cfg}}. 503 when the file cannot be used."""
+    return _open_store(path or CONFIG_PATH)[0]
+
+
+def _store_to_change(path: Path) -> Dict:
+    """load_store for a change that is saved: also 503 when saving would drop
+    something the file holds. The caller holds _store_lock."""
+    store, complete = _open_store(path)
+    if not complete:
+        _refuse(path, "a config in it cannot be used", NOT_SAVED)
+    return store
 
 
 def load_config(path: Optional[Path] = None, name: Optional[str] = None) -> Dict:
@@ -578,10 +627,12 @@ def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = 
                 name: Optional[str] = None) -> Dict:
     """Apply `update` to a saved config (default: the active one) and store it."""
     path = path or CONFIG_PATH
+    with _store_lock:
+        _store_to_change(path)      # first: an unusable config is not "no such config"
     current = load_config(path, name)
     merged = _merge(current, update, valid_services)
     with _store_lock:
-        store = load_store(path)
+        store = _store_to_change(path)
         if current["name"] not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{current['name']}'")
         store["configs"][current["name"]] = merged
@@ -597,7 +648,7 @@ def create_config(name: Any, update: Dict, valid_services: List[str],
                          "or '-', starting with a letter or digit")
     merged = new_config(update, valid_services)
     with _store_lock:
-        store = load_store(path)
+        store = _store_to_change(path)
         if name in store["configs"]:
             raise ConfigConflict(f"A config named '{name}' already exists")
         if len(store["configs"]) >= MAX_CONFIGS:
@@ -612,7 +663,7 @@ def create_config(name: Any, update: Dict, valid_services: List[str],
 def activate_config(name: str, path: Optional[Path] = None) -> Dict:
     path = path or CONFIG_PATH
     with _store_lock:
-        store = load_store(path)
+        store = _store_to_change(path)
         if name not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{name}'")
         store["active"] = name
@@ -623,7 +674,7 @@ def activate_config(name: str, path: Optional[Path] = None) -> Dict:
 def delete_config(name: str, path: Optional[Path] = None) -> None:
     path = path or CONFIG_PATH
     with _store_lock:
-        store = load_store(path)
+        store = _store_to_change(path)
         if name not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{name}'")
         if name == store["active"]:
