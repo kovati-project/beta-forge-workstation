@@ -57,7 +57,12 @@ export function Sidebar({ id, drawerOpen = false, onClose }) {
       tabIndex={drawerOpen ? -1 : undefined}
       onKeyDown={onKeyDown}
       // The link to the page already shown changes no route but still closes it.
-      onClick={(e) => { if (drawerOpen && e.target.closest('a')) onClose(); }}
+      // Not on a click that opens a new tab or window: this page stays as it is.
+      // (defaultPrevented says nothing here: the router's Link sets it on a plain click.)
+      onClick={(e) => {
+        const plain = e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
+        if (drawerOpen && plain && e.target.closest('a')) onClose();
+      }}
     >
       <button type="button" className="sidebar-close" aria-label="Close navigation menu" onClick={onClose}>
         ✕
