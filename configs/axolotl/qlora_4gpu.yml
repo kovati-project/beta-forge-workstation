@@ -48,6 +48,9 @@ val_set_size: 0.02
 output_dir: /workspace/outputs/qlora-run-001
 sequence_len: 8192
 sample_packing: true
+# Needed with sample_packing: without it, samples packed into one sequence also attend
+# to each other. The pinned image includes flash-attn.
+flash_attention: true
 
 micro_batch_size: 2
 gradient_accumulation_steps: 4
