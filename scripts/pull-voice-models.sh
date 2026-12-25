@@ -70,7 +70,13 @@ download_voice() {  # download_voice en_US-lessac-high
         if [ -s "$PIPER_DIR/$voice.$ext" ]; then
             continue
         fi
-        sudo wget -q -O "$PIPER_DIR/$voice.$ext" "$base.$ext"
+        # Under another name until it is complete: an interrupted download would
+        # otherwise count as present on the next run.
+        if ! sudo wget -q -O "$PIPER_DIR/$voice.$ext.part" "$base.$ext"; then
+            echo "ERROR: could not download $voice.$ext from $base.$ext" >&2
+            exit 1
+        fi
+        sudo mv "$PIPER_DIR/$voice.$ext.part" "$PIPER_DIR/$voice.$ext"
     done
     echo "✓ $voice"
 }

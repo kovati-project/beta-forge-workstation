@@ -83,6 +83,8 @@ jobs:
       - run: bash scripts/tests/test-script-defects.sh
       # #277: deploy-all.sh phase arguments (08/09 are decimal; bad values refused).
       - run: bash scripts/tests/test-deploy-all-args.sh
+      # migrate-network.sh, pull-voice-models.sh and setup-phase08.sh; docker, sudo and wget are stubs.
+      - run: bash scripts/tests/test-setup-scripts.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
       # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
