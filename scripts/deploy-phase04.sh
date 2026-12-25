@@ -45,6 +45,7 @@ echo "  ✓ Storage directories present"
 echo "[2/3] Starting Rembg..."
 remove_orphan comfyui ai-studio   # a stopped leftover would keep the loadout from creating it
 remove_orphan rembg ai-studio
+ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.studio.yml" up -d rembg
 echo "  Waiting for Rembg (up to ${REMBG_TIMEOUT}s)..."
 if wait_for_url http://localhost:8190/api "$REMBG_TIMEOUT" 5; then

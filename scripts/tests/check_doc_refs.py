@@ -32,7 +32,6 @@ SKIP = {
     "CHANGELOG.md": "history: names files as they were then",
     "docs/validation/": "dated test reports",
     "plan/archive/": "history",
-    "plan/deployment/": "being rewritten in PR #597; remove this entry after it merges",
 }
 
 # Reference (fnmatch pattern) -> why it is right although git has no such file.
@@ -42,6 +41,7 @@ ALLOW = {
     "docker/postgres-roles.bak-*": "role backups, made by init-secrets.sh --sync-db-role-passwords",
     "docker/openhands.local-override.yml": "host-only compose override that the catch-up runbook removes",
     "docker/compose.agentic.override.yml": "override file that the reader creates",
+    "configs/axolotl/my_run.yml": "the reader's own copy of qlora_4gpu.yml (phase 07 guide)",
     "configs/postgres/init.sql": "rendered on the host by scripts/init-secrets.sh",
     "configs/searxng/settings.yml": "rendered on the host by scripts/init-secrets.sh",
     "loadout-manager/static*": "UI build output, made on the host by scripts/deploy-ui.sh",

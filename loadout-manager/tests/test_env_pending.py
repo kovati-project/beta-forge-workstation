@@ -675,6 +675,15 @@ def test_the_services_list_and_logs_keep_working(tools, monkeypatch):
     assert r.status_code == 200 and r.json() == {"logs": ["a line"]}, r.text
 
 
+def test_backups_still_run_and_can_be_deleted(pending):
+    r = pending.client.post("/api/backup/run")
+    assert r.status_code == 200 and "Backup complete" in r.text, r.text
+    (pending.backups / "20261001-020000").mkdir()
+    r = pending.client.delete("/api/backup/20261001-020000")
+    assert r.status_code == 200, r.text
+    assert [c[:2] for c in pending.exec.calls] == [["docker", "run"]] * 2
+
+
 # ── a new way of launching something has to be looked at ─────────────────────
 
 # Method names that start a process or a container, whatever they are called on:
@@ -710,14 +719,9 @@ _LOCKED = "service_locks.run: runs a coroutine under a lock; what that launches 
 LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
     ("main.py", "_run_blocking", "subprocess.run"): (1, _GATE),
-    ("api/setup.py", "_compose_output", "asyncio.create_subprocess_exec"): (1, _GATE),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
-    ("api/backup.py", "_execute", "asyncio.create_subprocess_exec"):
-        (1, "backup.sh helper: applies no stack, and matters while something is broken"),
-    ("api/backup.py", "delete_backup", "asyncio.create_subprocess_exec"):
-        (1, "rm helper: applies no stack"),
     ("api/hostpath.py", "mounted_source", "subprocess.run"): (1, "docker inspect: reads"),
     ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"): (1, "nvidia-smi: reads"),
     ("api/setup.py", "_run_wg", "subprocess.run"): (1, "wg: key tool, no container"),
@@ -839,6 +843,20 @@ def _launches():
         for name, expression in _launch_sites(path.read_text(encoding="utf-8")):
             found[path.relative_to(LM_DIR).as_posix(), name, expression] += 1
     return dict(found)
+
+def test_only_the_backup_helpers_start_without_the_env_gate():
+    """start_process(env_gate=False) runs a command whatever docker/.env is like."""
+    found = set()
+    for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(function):
+                if (isinstance(node, ast.keyword) and node.arg == "env_gate"
+                        and not (isinstance(node.value, ast.Constant) and node.value.value is True)):
+                    found.add((path.relative_to(LM_DIR).as_posix(), function.name))
+    assert found == {("api/backup.py", "_execute"), ("api/backup.py", "delete_backup")}
+
 
 def test_every_launch_site_is_listed():
     """A new one is added to LAUNCHES once it goes through secrets.start_process
