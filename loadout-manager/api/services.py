@@ -475,7 +475,8 @@ async def _start(name: str) -> Dict:
                 await asyncio.to_thread(container.reload)
                 if container.status == "exited":
                     logs = await asyncio.to_thread(
-                        lambda: container.logs(tail=30).decode("utf-8", errors="ignore")
+                        lambda: secrets_api.redact_log(
+                            container.logs(tail=30).decode("utf-8", errors="ignore"))
                     )
                     raise HTTPException(status_code=500, detail=logs.strip() or "Container exited immediately")
             return {"status": "starting", "service": name}
@@ -561,6 +562,7 @@ MAX_LOG_LINES = 20000
 async def get_logs(name: str, n: int = 200, download: bool = False):
     """Get last N log lines for a service (1..MAX_LOG_LINES, else 400).
 
+    Secret values in them are blanked (secrets.redact_log), as in the stream.
     ``download=1`` returns the same lines as a text/plain attachment.
     """
     if n < 1 or n > MAX_LOG_LINES:
@@ -568,9 +570,10 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     container = await asyncio.to_thread(_get_container, name)
 
     try:
-        # Blocking Docker SDK call: keep it off the event loop.
-        raw = await asyncio.to_thread(lambda: container.logs(tail=n, timestamps=True))
-        logs = raw.decode('utf-8', errors='ignore')
+        # Blocking Docker SDK call, and redacting up to MAX_LOG_LINES lines:
+        # keep both off the event loop.
+        logs = await asyncio.to_thread(lambda: secrets_api.redact_log(
+            container.logs(tail=n, timestamps=True).decode('utf-8', errors='ignore')))
     except Exception:
         logger.exception("Reading logs of %s failed", name)
         raise HTTPException(status_code=500, detail=f"Could not read the logs of {name}; see the loadout-manager log")
@@ -652,6 +655,14 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         stream = None
         pending = None
         job = None            # the concurrent future of the thread call in flight
+
+        def next_line(it):
+            """The next line, redacted; blocking, so it runs in the pool."""
+            chunk = next(it, _end)
+            if chunk is _end:
+                return _end
+            return secrets_api.redact_log(chunk.decode('utf-8', errors='ignore').strip())
+
         try:
             job = _log_stream_pool.submit(
                 lambda: container.logs(stream=True, follow=True, timestamps=True, **log_opts))
@@ -659,7 +670,7 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
             job = None
             it = iter(stream)
             while True:
-                job = _log_stream_pool.submit(next, it, _end)
+                job = _log_stream_pool.submit(next_line, it)
                 pending = asyncio.wrap_future(job)
                 while True:
                     done, _ = await asyncio.wait({pending}, timeout=1.0)
@@ -671,11 +682,12 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                 job = None
                 if line is _end:
                     return
-                decoded = line.decode('utf-8', errors='ignore').strip()
-                if decoded:
-                    yield f"data: {decoded}\n\n"
-        except Exception as e:
-            yield f"data: Error: {e}\n\n"
+                if line:
+                    yield f"data: {line}\n\n"
+        except Exception:
+            # Docker's text names host paths (#364): log it, do not send it.
+            logger.exception("Streaming logs of %s failed", name)
+            yield f"data: Error: could not read the logs of {name}; see the loadout-manager log\n\n"
         finally:
             close = getattr(stream, "close", None)
             if close:
