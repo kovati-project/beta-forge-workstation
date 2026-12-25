@@ -365,7 +365,7 @@ check "ALERTMANAGER_WEBHOOK_TOKEN is new and written once (#330)" bash -c '[ "$(
 check "no key is written twice (GENERATED_KEYS is in step)"  bash -c '[ -z "$(grep -E "^[A-Za-z_][A-Za-z0-9_]*=" "$0" | cut -d= -f1 | sort | uniq -d)" ]' "$REPO/docker/.env"
 check "the new .env is mode 600"                             bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
 check "init.sql was rendered with the new passwords"         bash -c '! grep -q "@[A-Z0-9_]*_PASSWORD@" "$0"' "$REPO/configs/postgres/init.sql"
-check "the backup name is gitignored"                        grep -q '^\.env\.bak-\*' "$REAL_ROOT/.gitignore"
+check "the backup names are gitignored"                      bash -c 'd=$(mktemp -d) && git init -q "$d" && cp "$0/.gitignore" "$d" && cd "$d" && git check-ignore -q docker/.env.bak-20260101 && git check-ignore -q docker/.env.bak.20260101; rc=$?; rm -rf "$d"; exit $rc' "$REAL_ROOT"
 check "tells the user where the backup is"                   out_has 'saved to docker/.env.bak-'
 
 fresh_init_repo
