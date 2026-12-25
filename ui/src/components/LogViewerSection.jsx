@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { getInitialLogs } from '../utils/monitorAPI';
 import { downloadServiceLogs } from '../utils/logDownload';
 import {
-  MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
+  BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
 } from '../utils/logTail';
 import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
@@ -20,8 +20,6 @@ const SERVICES = [
   'whisper-stt',
   'piper-tts',
 ];
-
-const BACKFILL_LINES = 200; // loaded first; the stream replays (and de-duplicates) the same tail
 
 const STATUS_TEXT = {
   connecting: 'connecting...',

@@ -4,6 +4,7 @@
 // RFC 3339 nano timestamp, and the overlap is exactly the streamed lines that are
 // not newer than the last line already shown.
 
+export const BACKFILL_LINES = 200; // loaded first; the stream replays (and de-duplicates) the same tail
 export const MAX_LINES = 500; // lines the log viewer keeps, and saves with Download
 
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z)(?:\s|$)/;
