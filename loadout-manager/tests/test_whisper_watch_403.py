@@ -42,6 +42,36 @@ class Whisper:
         self.attrs = {"State": {"StartedAt": f"2026-01-01T00:00:{self.restarts:02d}Z"}}
 
 
+class _VirtualTimeLoop(asyncio.SelectorEventLoop):
+    """An event loop whose clock stands still while there is work to do. When
+    nothing is ready and no thread (asyncio.to_thread) is still running, it jumps
+    to the next timer. So a wait_for() runs out only for a probe that can no longer
+    finish, such as a hanging load, never because a slow machine took longer than
+    a real-time limit (#558)."""
+
+    def __init__(self):
+        super().__init__()
+        self._virtual = 0.0
+        self._in_threads = 0
+
+    def time(self):
+        return self._virtual
+
+    def run_in_executor(self, executor, func, *args):
+        future = super().run_in_executor(executor, func, *args)
+        self._in_threads += 1
+
+        def returned(_):
+            self._in_threads -= 1
+        future.add_done_callback(returned)
+        return future
+
+    def _run_once(self):
+        if not self._ready and self._scheduled and not self._in_threads:
+            self._virtual = max(self._virtual, self._scheduled[0]._when)
+        super()._run_once()
+
+
 @pytest.fixture
 def watch(api, lm, probe, monkeypatch):
     from api import access, services, whisper_watch
@@ -57,9 +87,11 @@ def watch(api, lm, probe, monkeypatch):
     monkeypatch.setattr(whisper_watch, "_now", lambda: probe.clock["t"])
     monkeypatch.delenv("LOADOUT_WHISPER_AUTORESTART", raising=False)
     monkeypatch.delenv("LOADOUT_WHISPER_LEAK_GB", raising=False)
-    # how long a pass waits for a load that hangs: real time
-    monkeypatch.setattr(whisper_watch, "LOAD_PROBE_TIMEOUT_SECONDS", 0.02)
-    monkeypatch.setattr(probe.voice, "PROBE_TIMEOUT_SECONDS", 0.02)
+    # how long a pass waits for a load that hangs, on the loop's virtual clock
+    # (_VirtualTimeLoop): it runs out only once nothing else can happen, so the
+    # value only has to stay below BLOCK_BUDGET_SECONDS, as 0.02 s did (#558)
+    monkeypatch.setattr(whisper_watch, "LOAD_PROBE_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(probe.voice, "PROBE_TIMEOUT_SECONDS", 1.0)
     server = probe.server                       # a container that just started
     server.listed = server.loaded = False
     server.ttl = 300
@@ -71,7 +103,7 @@ def watch(api, lm, probe, monkeypatch):
                                            else [str(server.held_mib())])
                           if argv[:3] == ["docker", "exec", "whisper"] else None)
     # one loop for all passes, as in the manager: a probe outlives its pass
-    loop = asyncio.new_event_loop()
+    loop = _VirtualTimeLoop()
     server.loop = loop
 
     class W:
