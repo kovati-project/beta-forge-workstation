@@ -22,7 +22,8 @@
 
 # env_file_key_pattern KEY: extended regex for the start of a line that assigns KEY,
 # up to and including the `=`. For the code that rewrites or removes such lines, so
-# that it finds the same ones the reader does. KEY is a plain variable name.
+# that it finds the same ones the reader does. KEY is a plain variable name, or, to
+# list every assignment, a parenthesised regex for one: it is then the second group.
 env_file_key_pattern() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]*=' "$1"; }
 
 # env_file_value FILE KEY: prints the value, without a newline. Prints nothing and
