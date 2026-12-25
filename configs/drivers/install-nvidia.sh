@@ -4,6 +4,7 @@
 #
 # Installs the NVIDIA driver on Ubuntu 26.04 LTS Server (595 by default, the
 # version the reference workstation runs). Override with DRIVER_VERSION=<n>.
+# Without it, an installed branch newer than 595 is kept.
 #
 # Keeps the installed kernel module flavour (open or proprietary); with no driver
 # it installs proprietary, or open when a GPU needs it (Blackwell and newer).
@@ -23,6 +24,7 @@
 
 set -euo pipefail
 
+REQUESTED_VERSION="${DRIVER_VERSION:-}"   # empty: the default, never a downgrade
 DRIVER_VERSION="${DRIVER_VERSION:-595}"
 MIN_DRIVER_VERSION=580
 
@@ -49,7 +51,7 @@ log_warn() { echo "[WARN] $1"; }
 log_error() { echo "[ERROR] $1" >&2; }
 # shellcheck source=../../scripts/lib/nvidia-driver.sh
 source "$NVIDIA_LIB"
-nvidia_resolve_install "$DRIVER_VERSION"
+nvidia_resolve_install "$DRIVER_VERSION" "$REQUESTED_VERSION"
 
 CUDA_KEYRING_DEB="cuda-keyring_1.1-1_all.deb"
 CUDA_REPO_URL="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64"

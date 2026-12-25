@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { getInitialLogs } from '../utils/monitorAPI';
+import { downloadServiceLogs } from '../utils/logDownload';
 import { appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches } from '../utils/logTail';
 import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
@@ -46,6 +47,8 @@ export function LogViewerSection() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('connecting');
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState(null); // { service, message }
 
   const logContainerRef = useRef(null);
 
@@ -126,6 +129,19 @@ export function LogViewerSection() {
     }
   }, [filteredLines, autoScroll, loading]);
 
+  // Saves as many lines as the panel can hold, unaffected by the level and grep filters.
+  const handleDownload = async () => {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      await downloadServiceLogs(serviceName, MAX_LINES);
+    } catch (error) {
+      setDownloadError({ service: serviceName, message: `Download failed: ${error.message || error}` });
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   return (
     <div className="log-viewer-section">
       <div className="log-controls">
@@ -173,7 +189,21 @@ export function LogViewerSection() {
           />
           <span>Auto-scroll</span>
         </label>
+
+        <button
+          type="button"
+          className="log-download"
+          onClick={handleDownload}
+          disabled={downloading}
+          title={`Save the last ${MAX_LINES} log lines of this service as a .log file`}
+        >
+          {downloading ? 'Downloading…' : 'Download'}
+        </button>
       </div>
+
+      {downloadError?.service === serviceName && (
+        <div className="log-download-error" role="alert">{downloadError.message}</div>
+      )}
 
       {loading ? (
         <div className="log-content loading">Loading logs...</div>

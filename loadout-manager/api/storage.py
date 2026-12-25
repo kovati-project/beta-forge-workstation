@@ -1,11 +1,12 @@
 """Storage and data management API endpoints."""
 
 import asyncio
+import io
 import logging
 import os
 import shutil
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException
 from pathlib import Path
 
@@ -272,6 +273,7 @@ def _get_filesystem_collections(partitions: List[Dict]) -> List[Dict]:
         result.append({
             "name": name,
             "path": str(dir_path),
+            "browsable": name in READABLE_ROOTS,
             "size_bytes": size,
             "size_human": _fmt(size) if size else "0 B",
             "mountpoint": _mountpoint_for(str(DATA_DIR), partitions),
@@ -295,6 +297,58 @@ def _under_data(path: str, *, follow_symlinks: bool = True) -> Path:
     if real != root and root not in real.parents:
         raise HTTPException(status_code=400, detail="Path is outside the data directory")
     return real
+
+
+# What GET /storage/list, /storage/preview and /storage/detail?type=filesystem may
+# read: the data directories. Read-only keys and non-admin users reach these
+# routes, and the rest of /data holds credentials: backups/ (scripts/backup.sh
+# copies docker/.env there), loadout-manager/ (assistant.json, the VPN key,
+# alertmanager.yml) and other services' own state. An allowlist, so that a new
+# directory under /data is private until somebody adds it here. training/ is what
+# the UI's Text LoRA dataset picker browses.
+READABLE_ROOTS = ("datasets", "outputs", "models", "checkpoints", "training")
+
+# models/hf-cache and models/whisper are HF_HOME of the model servers
+# (compose.inference.yml), where huggingface_hub keeps its login tokens.
+HF_TOKEN_FILES = ("token", "stored_tokens")
+
+# Preview counts lines, and one line can be the whole file.
+PREVIEW_MAX_BYTES = 256 * 1024
+
+
+def _is_readable(real: Path) -> bool:
+    """Whether ``real``, a path with its symlinks resolved, may be read."""
+    root = DATA_DIR.resolve()
+    if root not in real.parents:
+        return False
+    parts = real.relative_to(root).parts
+    if parts[0] == "models" and parts[-1] in HF_TOKEN_FILES:
+        return False
+    return parts[0] in READABLE_ROOTS
+
+
+def _readable(path: str) -> Path:
+    """_under_data for reading: after symlinks are resolved the path must also be
+    in a readable directory. DATA_DIR itself passes; _entries filters it."""
+    real = _under_data(path)
+    if real != DATA_DIR.resolve() and not _is_readable(real):
+        # Before any existence check: a refusal does not say what is there.
+        raise HTTPException(
+            status_code=403,
+            detail=f"Only files under {', '.join(READABLE_ROOTS)} can be read through the API")
+    return real
+
+
+def _entries(directory: Path) -> Iterator[Tuple[Path, bool]]:
+    """What a listing of ``directory`` shows, as (entry, follow). ``follow`` is
+    False for a link that leads nowhere readable: it is described as a link, so
+    the listing says nothing about its target."""
+    at_root = directory == DATA_DIR.resolve()
+    for entry in directory.iterdir():
+        if at_root and entry.name not in READABLE_ROOTS:
+            continue
+        # exists() is False for a dangling or looping link
+        yield entry, not entry.is_symlink() or (entry.exists() and _is_readable(entry.resolve()))
 
 
 @router.get("/storage/summary")
@@ -386,26 +440,28 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
             raise HTTPException(status_code=500, detail="Postgres request failed")
 
     elif type == "filesystem":
-        dir_path = _under_data(name)
+        dir_path = _readable(name)
         if not dir_path.exists():
             raise HTTPException(status_code=404, detail=f"Directory not found: {name}")
         try:
             items = []
-            for entry in dir_path.iterdir():
+            for entry, follow in _entries(dir_path):
                 size = 0
-                if entry.is_file():
-                    size = entry.stat().st_size
-                elif entry.is_dir():
+                is_dir = follow and entry.is_dir()
+                info = entry.stat() if follow else entry.lstat()
+                if follow and entry.is_file():
+                    size = info.st_size
+                elif is_dir:
                     try:
                         size = sum(f.stat().st_size for f in entry.rglob("*") if f.is_file())
                     except Exception:
                         pass
                 items.append({
                     "name": entry.name,
-                    "is_dir": entry.is_dir(),
+                    "is_dir": is_dir,
                     "size_bytes": size,
                     "size_human": _fmt(size) if size else "0 B",
-                    "modified": datetime.fromtimestamp(entry.stat().st_mtime).isoformat(),
+                    "modified": datetime.fromtimestamp(info.st_mtime).isoformat(),
                 })
             items.sort(key=lambda x: x["size_bytes"], reverse=True)
             return {
@@ -507,18 +563,19 @@ def list_buckets() -> Dict:
 
 @router.get("/storage/list")
 def list_storage(path: str = "") -> Dict:
-    """List files in storage directory."""
+    """List files in a data directory (READABLE_ROOTS)."""
     try:
-        full_path = _under_data(path)
+        full_path = _readable(path)
         if not full_path.is_dir():
             raise HTTPException(status_code=404, detail="Path not found")
         files = []
-        for item in full_path.iterdir():
+        for item, follow in _entries(full_path):
+            info = item.stat() if follow else item.lstat()
             files.append({
                 "name": item.name,
-                "size": item.stat().st_size if item.is_file() else 0,
-                "is_dir": item.is_dir(),
-                "modified": item.stat().st_mtime,
+                "size": info.st_size if follow and item.is_file() else 0,
+                "is_dir": follow and item.is_dir(),
+                "modified": info.st_mtime,
             })
         return {"files": files, "path": str(full_path)}
     except HTTPException:
@@ -530,20 +587,28 @@ def list_storage(path: str = "") -> Dict:
 
 @router.get("/storage/preview")
 def preview_file(path: str, n: int = 3) -> Dict:
-    """Preview first N lines of a file."""
+    """Preview the first N lines of a file in a data directory, reading at most
+    PREVIEW_MAX_BYTES of it. ``truncated``: that limit cut the answer short."""
     try:
-        full_path = _under_data(path)
+        full_path = _readable(path)
         if not full_path.is_file():
             raise HTTPException(status_code=404, detail="File not found")
         n = max(0, min(n, 200))
+        with open(full_path, "rb") as f:
+            head = f.read(PREVIEW_MAX_BYTES + 1)
+        cut = len(head) > PREVIEW_MAX_BYTES
         lines = []
         i = 0
-        with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
-            for i, line in enumerate(f):
-                if i >= n:
-                    break
-                lines.append(line.strip())
-        return {"path": path, "lines": lines, "total_lines": i + 1}
+        truncated = False
+        text = io.TextIOWrapper(io.BytesIO(head[:PREVIEW_MAX_BYTES]), encoding="utf-8",
+                                errors="ignore")
+        for i, line in enumerate(text):
+            if i >= n:
+                break
+            lines.append(line.strip())
+        else:
+            truncated = cut
+        return {"path": path, "lines": lines, "total_lines": i + 1, "truncated": truncated}
     except HTTPException:
         raise
     except Exception:

@@ -56,6 +56,15 @@ describe('Service card log export', () => {
     expect(blobs).toHaveLength(0);
   });
 
+  it('saves nothing when the answer is not plain text', async () => {
+    const { card, blobs } = await exportPostgres(
+      (r) => (r.query.get('download') ? { ...raw, contentType: 'text/html', text: '<html>' } : { logs: [] }),
+    );
+    expect(within(card).getByRole('alert').textContent)
+      .toBe('Export failed: The server did not return a text log');
+    expect(blobs).toHaveLength(0);
+  });
+
   it('saves nothing when there are no lines', async () => {
     const { card, blobs } = await exportPostgres(
       (r) => (r.query.get('download') ? { ...raw, text: '' } : { logs: [] }),

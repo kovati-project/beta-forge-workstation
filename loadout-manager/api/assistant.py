@@ -64,7 +64,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import httpx
 
@@ -168,6 +168,10 @@ def normalize_base_url(url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("base_url must be an http(s) URL, e.g. http://vllm-4gpu:8000/v1")
+    # The key has its own write-only field (api_key); a credential in the URL
+    # would be part of a setting that GET /api/assistant/config shows.
+    if "@" in parsed.netloc or "?" in url or "#" in url:
+        raise ValueError("base_url must not contain credentials, a query or a fragment")
     if parsed.path in ("", "/"):
         url += "/v1"
     return url
@@ -582,12 +586,28 @@ def delete_config(name: str, path: Optional[Path] = None) -> None:
         _write_store(store, path)
 
 
+def _mask_url(url: str) -> str:
+    """A saved URL as a reader may see it: configs saved before userinfo, queries
+    and fragments were refused still have them. The "@", "?" and "#" stay, so a
+    form that sends the shown value back is refused instead of saving the mask
+    over the real URL."""
+    parts = urlsplit(url)
+    _, at, host = parts.netloc.rpartition("@")
+    if not (at or parts.query or parts.fragment):
+        return url
+    return urlunsplit((parts.scheme, f"***@{host}" if at else host, parts.path,
+                       "***" if parts.query else "", "***" if parts.fragment else ""))
+
+
 def public_config(cfg: Dict) -> Dict:
-    """For the UI: everything but the key, which is never sent back."""
+    """For the UI and any caller who may read: never the key, and no credential
+    that is part of the URL."""
     out = {k: v for k, v in cfg.items() if k != "api_key"}
+    if "base_url" in out:
+        out["base_url"] = _mask_url(out["base_url"] or "")
     out["api_key_set"] = bool(cfg.get("api_key"))
     out["hosted"] = is_hosted(cfg)
-    out["endpoint"] = describe_endpoint(cfg)
+    out["endpoint"] = _mask_url(describe_endpoint(cfg))
     return out
 
 

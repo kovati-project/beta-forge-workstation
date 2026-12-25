@@ -146,6 +146,27 @@ authentication for every `/api/setup` path there.
 could mint a key (keys are admin) or turn `LOADOUT_REQUIRE_AUTH` off would
 otherwise escalate.
 
+### Storage browsing (`/api/storage/list`, `/preview`, `/detail?type=filesystem`)
+
+Read-only keys and non-admin users may call these, so they read the data
+directories only: `datasets/`, `outputs/`, `models/`, `checkpoints/` and
+`training/` under `/data` (`READABLE_ROOTS` in `api/storage.py`). The rest of
+`/data` answers 403, for every role, admins included: `backups/` (a run holds a
+copy of `docker/.env`), `loadout-manager/` (keys, the assistant's provider keys,
+the VPN key, Alertmanager's receivers) and other services' state. The Hugging
+Face token files (`token`, `stored_tokens`) under `models/` are refused too.
+
+* The path is checked after symlinks are resolved: a link in a data directory to
+  a refused place is refused, and a listing describes it as a link only.
+* Listing `/data` itself shows the readable directories only.
+* `preview` reads at most 256 KiB of a file (`truncated` says when that cut the
+  answer short).
+* `GET /api/storage/summary` still reports the size of `backups/`, marked
+  `"browsable": false`. Backup runs are listed by `GET /api/backup/history`.
+
+Do not put credentials under the readable directories. A new directory under
+`/data` is not readable until it is added to `READABLE_ROOTS`.
+
 ### Assistant backend URL (`/api/assistant/test`, `PUT /api/assistant/config`, `/api/assistant/configs`)
 
 `POST /api/assistant/test` sends one `GET <base_url>/models` from inside the
@@ -156,6 +177,10 @@ backend URL and then chat. So the URL is restricted the same way on both routes,
 and a URL the test refuses cannot be saved either:
 
 * only `http` and `https`;
+* no userinfo (`user:password@`), query or fragment (422): the key has its own
+  write-only field. A config saved before this rule keeps working, `GET
+  /api/assistant/config` and `/configs` show those parts as `***`, and the URL
+  has to be re-entered without them the next time it is saved;
 * link-local addresses (`169.254.0.0/16`, `fe80::/10`, which is where cloud
   instance-metadata services live), the metadata addresses `169.254.169.254`,
   `fd00:ec2::254` and `100.100.100.200`, the names `metadata.google.internal`,

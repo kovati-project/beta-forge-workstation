@@ -58,7 +58,7 @@ def test_list_outside_data_is_refused(api, data):
 
 
 def test_missing_file_is_404_not_500(api, data):
-    assert api.client.get("/api/storage/preview", params={"path": "nope.txt"}).status_code == 404
+    assert api.client.get("/api/storage/preview", params={"path": "datasets/nope.txt"}).status_code == 404
 
 
 def test_delete_outside_data_is_refused(api, data):
