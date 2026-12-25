@@ -129,7 +129,8 @@ echo "✓ MinIO image built"
 
 # A postgres or qdrant that is already there is only started, never recreated (#233):
 # a changed image or definition is reported with the command to apply it after a
-# backup. A missing one is created. Langfuse waits for a healthy postgres.
+# backup. A missing one is created. Langfuse waits for a healthy postgres, and is not
+# started without one.
 DB_WAIT_TIMEOUT="${DB_WAIT_TIMEOUT:-$PG_TIMEOUT}"
 up_keeping_databases compose.storage.yml
 report_kept_databases compose.storage.yml
@@ -261,8 +262,10 @@ echo "   bash scripts/setup-minio-buckets.sh to restore it)"
 echo "   (buckets are already created; check with: bash scripts/setup-minio-buckets.sh --check)"
 echo "   (Qdrant collections too: python3 scripts/setup-qdrant.py --check)"
 echo ""
-echo "2. Ingest documents:"
-echo "   python3 scripts/ingest-documents.py"
+echo "2. Ingest documents, from a venv (the system Python lacks the packages and refuses pip):"
+echo "   python3 -m venv ~/.local/share/beta-forge/ingest-venv"
+echo "   ~/.local/share/beta-forge/ingest-venv/bin/pip install requests qdrant-client pypdf"
+echo "   ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py"
 echo ""
 echo "3. Configure Open WebUI RAG:"
 echo "   Admin → Documents → Vector Database"

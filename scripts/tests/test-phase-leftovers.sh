@@ -325,7 +325,7 @@ check "deploy: ...which asks for a token first"    says 'Set a real JUPYTER_TOKE
 
 # ── phases 09 and 13 leave existing databases alone (#233) ───────────────────
 echo "phases 09 and 13 and the databases"
-cp "$ROOT"/scripts/{deploy-phase09,deploy-phase13}.sh "$REPO/scripts/"
+cp "$ROOT"/scripts/{deploy-phase09,validate-phase09,deploy-phase13}.sh "$REPO/scripts/"
 sed -i "s#/data/#$WORK/data/#g" "$REPO"/scripts/deploy-phase09.sh "$REPO"/scripts/deploy-phase13.sh
 printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/setup-minio-buckets.sh"
 : > "$REPO/scripts/setup-qdrant.py"
@@ -387,12 +387,18 @@ init_mode() { [[ "$(stat -c %a "$REPO/configs/postgres/init.sql")" == 600 ]]; }
 
 db deploy-phase09.sh
 check "phase09, fresh install: exits 0"                     rc_is 0
+check "phase09, prints the ingest venv interpreter (#26)" says 'ingest-venv/bin/python scripts/ingest-documents.py'
 check "...postgres and qdrant are created, with their deps" has_up storage '-d --no-recreate qdrant postgres'
 check "...minio runs after its init"                        has_up storage '-d minio'
 check "...langfuse is started"                              has_up storage '-d --no-deps langfuse'
 check "...no database can be recreated"                     no_db_recreate
 check "...init.sql is mode 600 again"                       init_mode
 check "...nothing to update by hand"                        lacks 'Manual update needed'
+
+db validate-phase09.sh
+check "validate-phase09, prints the venv creation (#26)"    says 'python3 -m venv ~/.local/share/beta-forge/ingest-venv'
+check "...and the pip install"                              says 'ingest-venv/bin/pip install requests qdrant-client pypdf'
+check "...and the venv interpreter"                         says 'ingest-venv/bin/python scripts/ingest-documents.py'
 
 db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_STALE="postgres qdrant"
 check "phase09, databases behind the repo: exits 0"         rc_is 0
@@ -432,6 +438,10 @@ check "...langfuse is not started"                          log_lacks 'compose .
 rm "$WORK/dbbin/mcp-fetch"
 env_token tok-not-a-real-secret
 
+# what depends on an unhealthy database is not started; the rest is
+started() { grep -Eq -- "(^| )$2( |\$)" < <(ups "$1"); }
+not_started() { ! started "$1" "$2"; }
+
 for d in postgres qdrant; do
     db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY="$d" DB_WAIT_TIMEOUT=4
     check "phase09, unhealthy $d: fails"                    rc_is 1
@@ -439,7 +449,20 @@ for d in postgres qdrant; do
     check "...without claiming the containers started"      lacks 'Containers started'
     check "...or going on to the service checks"            lacks 'Setup Complete'
     check "...without recreating it"                        no_db_recreate
+    check "...minio, which needs no database, is started"   started storage minio
+    if [[ "$d" == postgres ]]; then
+        check "...langfuse, which needs it, is not"         not_started storage langfuse
+        check "...and the message says so"                  says 'Not started, because they depend on postgres: langfuse.'
+    else
+        check "...langfuse, which does not need it, is"     started storage langfuse
+        check "...and nothing is reported as held back"     lacks 'Not started, because'
+    fi
 done
+
+db deploy-phase09.sh STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4
+check "phase09, first init, unhealthy postgres: fails"      rc_is 1
+check "...langfuse is not started"                          not_started storage langfuse
+check "...init.sql is mode 600 again"                       init_mode
 
 db deploy-phase13.sh
 check "phase13, fresh install: exits 0"                     rc_is 0
@@ -457,6 +480,52 @@ db deploy-phase13.sh STUB_HAVE=authentik-postgres STUB_UNHEALTHY=authentik-postg
 check "phase13, unhealthy database: fails"                  rc_is 1
 check "...and names it"                                     says 'authentik-postgres is not healthy'
 check "...without recreating it"                            no_db_recreate
+check "...authentik is not started"                         not_started auth authentik
+check "...nor its worker"                                   not_started auth authentik-worker
+check "...redis, which needs no database, is"               started auth redis
+check "...and the message says so"                          says 'depend on authentik-postgres: authentik authentik-worker.'
+
+# ── the depends_on reader behind that ────────────────────────────────────────
+echo "compose dependencies"
+cat > "$WORK/deps.yml" <<'YMLEOF'
+name: x
+services:
+  # a comment at service level
+  db:
+    image: y
+  inline:
+    depends_on: ["db", other]   # trailing comment
+  listed:
+    depends_on:
+      # comment
+      - db
+  mapped:
+    depends_on:
+      listed:
+        condition: service_started
+    environment:
+      - db
+  plain:
+    environment:
+      - db
+volumes:
+  db:
+YMLEOF
+deps() { # deps <compose file> <service>: its direct dependencies, one line
+    bash -c 'source "$0"; compose_dependencies "$1" "$2"' "$ROOT/scripts/lib/databases.sh" "$1" "$2" | xargs
+}
+deps_are() { [[ "$(deps "$1" "$2")" == "$3" ]]; }
+on_db() { bash -c 'source "$0"; depends_on_any "$1" "$2" "other db"' "$ROOT/scripts/lib/databases.sh" "$WORK/deps.yml" "$1"; }
+not_on_db() { ! on_db "$1"; }
+check "deps: inline list"                                   deps_are "$WORK/deps.yml" inline 'db other'
+check "deps: block list"                                    deps_are "$WORK/deps.yml" listed db
+check "deps: map, and no other list counts"                 deps_are "$WORK/deps.yml" mapped listed
+check "deps: none"                                          deps_are "$WORK/deps.yml" plain ''
+check "deps: indirect"                                      on_db mapped
+check "deps: not dependent"                                 not_on_db plain
+check "deps: real langfuse"                                 deps_are "$ROOT/docker/compose.storage.yml" langfuse postgres
+check "deps: real authentik"                                deps_are "$ROOT/docker/compose.auth.yml" authentik 'postgres redis'
+check "deps: real authentik-worker"                         deps_are "$ROOT/docker/compose.auth.yml" authentik-worker 'postgres redis'
 
 # ── wait-helpers: the probe's own time counts ─────────────────────────────────
 echo "wait-helpers limits"
