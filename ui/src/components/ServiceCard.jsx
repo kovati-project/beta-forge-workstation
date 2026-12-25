@@ -11,6 +11,7 @@ import { Tag } from './Tag';
 import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { appendLines, createReplayFilter } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
+import { errorDetail } from '../utils/apiErrors';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -48,9 +49,12 @@ function ServiceCardExpanded({ service, serviceName }) {
           const data = await response.json();
           backfilled = data.logs || [];
           if (!cancelled) setLogs(appendLines([], backfilled, MAX_LOG_LINES));
+        } else {
+          const reason = await errorDetail(response, `HTTP ${response.status}`);
+          if (!cancelled) setLogsError(`Failed to load logs: ${reason}`);
         }
-      } catch {
-        if (!cancelled) setLogsError('Failed to load logs');
+      } catch (error) {
+        if (!cancelled) setLogsError(`Failed to load logs: ${error.message}`);
       }
 
       if (cancelled) return;
@@ -167,9 +171,8 @@ function ServiceCardExpanded({ service, serviceName }) {
           </span>
         </div>
         {exportError && <div className="logs-error" role="alert">{exportError}</div>}
-        {logsError ? (
-          <div className="logs-error">{logsError}</div>
-        ) : logs && logs.length > 0 ? (
+        {/* Lines the stream brought are shown even when the first request failed. */}
+        {logs && logs.length > 0 ? (
           <div className="logs-content">
             {logs.map((line) => (
               <div key={line.seq} className="log-line">
@@ -177,6 +180,8 @@ function ServiceCardExpanded({ service, serviceName }) {
               </div>
             ))}
           </div>
+        ) : logsError ? (
+          <div className="logs-error">{logsError}</div>
         ) : (
           <div className="logs-empty">No logs available</div>
         )}

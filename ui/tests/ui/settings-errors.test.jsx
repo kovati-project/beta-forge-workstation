@@ -1,0 +1,152 @@
+// Settings and the setup wizard when a change to secrets or configuration fails,
+// or a result cannot be read: the reason is shown and nothing is claimed.
+import { act, fireEvent, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { pageText, renderPage, settle } from './helpers.jsx';
+import { answer } from './dialogHelpers.jsx';
+import { error, sse } from '../../tools/mock-api/index.js';
+
+const click = async (api, el, opts) => {
+  await act(async () => { fireEvent.click(el); });
+  await settle(api, opts);
+};
+function gate() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  return { handler: () => promise, release };
+}
+
+const secrets = (container) => container.querySelector('.secrets-section');
+const rotateButton = (container, key) => within([...secrets(container).querySelectorAll('tbody tr')]
+  .find((tr) => tr.querySelector('.key-name')?.textContent === key))
+  .getByRole('button', { name: /Rotat/ });
+
+describe('Settings > Secrets', () => {
+  it('shows why the list could not be read, not "No secrets found"', async () => {
+    const { container } = await renderPage('/settings', {
+      overrides: { 'GET /api/secrets': () => error(503, 'The stack\'s .env file was not found') },
+    });
+    expect(within(secrets(container)).getByRole('alert').textContent)
+      .toBe('Could not load secrets: The stack\'s .env file was not found');
+    expect(secrets(container).textContent).not.toMatch(/No secrets found/);
+    expect(within(secrets(container)).getByRole('button', { name: 'Rotate All Secrets' }).disabled).toBe(true);
+  });
+
+  it('a failed rotation holds every rotate button, then says why and frees them', async () => {
+    const held = gate();
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'POST /api/secrets/POSTGRES_PASSWORD/rotate': held.handler },
+    });
+    const all = () => within(secrets(container)).getByRole('button', { name: /Rotat(e|ing) [Aa]ll/ });
+    await click(api, rotateButton(container, 'POSTGRES_PASSWORD'));
+    await act(async () => {
+      fireEvent.click(within(within(document.body).getByRole('dialog')).getByRole('button', { name: 'Rotate' }));
+    });
+    await settle(api, { held: 1 });
+    expect(rotateButton(container, 'POSTGRES_PASSWORD').textContent).toMatch(/Rotating/);
+    expect(rotateButton(container, 'MCP_AUTH_TOKEN').disabled).toBe(true);
+    expect(all().disabled).toBe(true);
+
+    await act(async () => { held.release(error(500, 'ALTER ROLE failed; nothing was changed')); });
+    await settle(api);
+    expect(within(secrets(container)).getByRole('alert').textContent)
+      .toBe('Failed to rotate POSTGRES_PASSWORD: ALTER ROLE failed; nothing was changed');
+    expect(rotateButton(container, 'POSTGRES_PASSWORD').textContent).toBe('Rotate');
+    expect(rotateButton(container, 'MCP_AUTH_TOKEN').disabled).toBe(false);
+    expect(all().disabled).toBe(false);
+  });
+
+  it('Rotate All names what was not rotated and what was not recreated', async () => {
+    vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
+    const { container, api } = await renderPage('/settings', {
+      overrides: {
+        'POST /api/secrets/rotate-all': () => ({
+          status: 'partial',
+          failed: [{ key: 'MCP_AUTH_TOKEN' }],
+          services: [
+            { service: 'langfuse', status: 'error', detail: 'compose up timed out' },
+            { service: 'postgres', status: 'recreated' },
+          ],
+        }),
+      },
+    });
+    await click(api, within(secrets(container)).getByRole('button', { name: 'Rotate All Secrets' }));
+    await answer(api, 'Continue');
+    expect(within(secrets(container)).getByRole('alert').textContent).toBe(
+      'Rotation incomplete (not rotated: MCP_AUTH_TOKEN; recreate failed: langfuse; langfuse: compose up timed out).');
+  });
+});
+
+describe('Settings > Configuration', () => {
+  const section = (container) => container.querySelector('.config-section');
+
+  async function edit(overrides, key, value) {
+    const view = await renderPage('/settings', { overrides });
+    const row = () => [...section(view.container).querySelectorAll('tr')]
+      .find((tr) => tr.querySelector('.config-key')?.textContent === key);
+    await click(view.api, within(row()).getByRole('button', { name: 'Edit' }));
+    const input = () => within(row()).getByRole('textbox', { name: `New value for ${key}` });
+    await act(async () => { fireEvent.change(input(), { target: { value } }); });
+    return { ...view, row, input };
+  }
+
+  it('a refused save keeps the editor and the typed value, and says why', async () => {
+    const { container, api, row, input } = await edit(
+      { 'PATCH /api/config/WORKSTATION_HOST': () => error(400, 'Not a host name') },
+      'WORKSTATION_HOST', 'bad host');
+    await click(api, within(row()).getByRole('button', { name: 'Save' }));
+
+    expect(within(section(container)).getByRole('alert').textContent)
+      .toBe('Failed to save WORKSTATION_HOST: Not a host name');
+    expect(input().value).toBe('bad host');
+    expect(within(row()).getByRole('button', { name: 'Save' }).disabled).toBe(false);
+  });
+
+  it('keys do nothing while a save runs, like the disabled buttons', async () => {
+    const held = gate();
+    const { api, row, input } = await edit(
+      { 'PATCH /api/config/WORKSTATION_HOST': held.handler }, 'WORKSTATION_HOST', 'box.local');
+    await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }); });
+    await settle(api, { held: 1 });
+    expect(within(row()).getByRole('button', { name: 'Saving...' }).disabled).toBe(true);
+
+    await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }); });
+    await act(async () => { fireEvent.keyDown(input(), { key: 'Escape' }); });
+    await settle(api, { held: 1 });
+    expect(api.callsTo('/api/config/WORKSTATION_HOST', 'PATCH')).toHaveLength(1);
+    expect(within(row()).getByRole('button', { name: 'Saving...' })).toBeTruthy();
+
+    await act(async () => { held.release({ status: 'updated' }); });
+    await settle(api);
+    expect(within(row()).queryByRole('textbox')).toBeNull();
+  });
+});
+
+describe('Setup wizard > Validate', () => {
+  const atValidate = () => {
+    sessionStorage.setItem('setup_step', '5');
+    sessionStorage.setItem('setup_data', JSON.stringify({ profile: 'dual-stack', provisioned: true }));
+  };
+  const incomplete = { 'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }) };
+
+  it.each([
+    ['a check fails',
+      () => sse(['✓ Secrets', '✗ postgres: not running', 'Progress: 1/2', '✗ Validation failed']),
+      /✗ postgres: not running/],
+    ['the request is refused', () => error(500, 'Docker is not available'), /✗ Error: Docker is not available/],
+  ])('does not let the wizard go on when %s, and can run again', async (_, failing, shown) => {
+    atValidate();
+    let handler = failing;
+    const { container, api } = await renderPage('/setup', {
+      overrides: { ...incomplete, 'POST /api/setup/validate': () => handler() },
+    });
+    expect(pageText(container)).toMatch(shown);
+    expect(within(container).queryByRole('button', { name: /Next: Complete/ })).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem('setup_data')).validated).toBe(false);
+
+    handler = () => sse(['✓ Secrets', 'Progress: 1/1', '✓ Validation complete']);
+    await click(api, within(container).getByRole('button', { name: 'Re-run checks' }));
+    expect(within(container).getByRole('button', { name: /Next: Complete/ })).toBeTruthy();
+    expect(pageText(container)).not.toMatch(shown);
+  });
+});

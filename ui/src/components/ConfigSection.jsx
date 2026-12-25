@@ -66,7 +66,8 @@ export function ConfigSection({ isAppliance }) {
 
   async function handleSave(entry) {
     const { key } = entry;
-    if (!canSave(entry)) return;
+    // Enter reaches this while the Save button is disabled.
+    if (saving !== null || !canSave(entry)) return;
     const jobs = trainingJobs(entry.affects || []);
     if (entry.affects?.length > 0
         && !(await confirm({
@@ -175,7 +176,7 @@ export function ConfigSection({ isAppliance }) {
                               autoFocus
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') handleSave(entry);
-                                if (e.key === 'Escape') cancelEdit();
+                                if (e.key === 'Escape' && !isSaving) cancelEdit();
                               }}
                             />
                             {entry.sensitive && (
