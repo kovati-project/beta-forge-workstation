@@ -1187,6 +1187,9 @@ cat /tmp/logs.txt
 #    `docker compose -f docker/compose.loadout.yml up -d`.
 #    The stacks with a database are only stopped: `down` would remove the database
 #    containers and the next start would recreate them, without a backup.
+#    Let the stops finish: databases and other services that save state on
+#    shutdown have up to 60 s (stop_grace_period in the compose files). Do not
+#    pass a shorter -t / --timeout.
 for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
 done
