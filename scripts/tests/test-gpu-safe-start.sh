@@ -600,13 +600,13 @@ check "update: marker: says what to do"                           bash -c 'grep 
 check "update: marker: the run is not recorded as applied"        bash -c '[ ! -s "$0" ] || ! grep -q bbbbbbb2222 "$0"' "$UPDATE_STATE_FILE"
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "start-all: marker: only Authentik's postgres and redis are started" \
-    bash -c '[ "$(grep "^compose.auth.yml|up|" "$0")" = "compose.auth.yml|up|-d postgres redis" ]' "$STUB_COMPOSE_LOG"
+    bash -c '[ "$(grep "^compose|compose.auth.yml|up|" "$0")" = "compose|compose.auth.yml|up|-d postgres redis" ]' "$STUB_COMPOSE_LOG"
 check "start-all: marker: exits non-zero"                         rc_nonzero
 check "start-all: marker: says what to do"                        err_has 'Authentik upgrade to 2025.8.6 did not finish'
 check "start-all: marker: the other stacks still start"           up_names '^compose.loadout.yml\|'
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
-check "start-all: no marker: compose.auth.yml is started whole"   bash -c 'grep -qx "compose.auth.yml|up|-d" "$0"' "$STUB_COMPOSE_LOG"
+check "start-all: no marker: compose.auth.yml is started whole"   bash -c 'grep -qx "compose|compose.auth.yml|up|-d" "$0"' "$STUB_COMPOSE_LOG"
 
 # ── start-all.sh ──────────────────────────────────────────────────────────────
 echo "start-all.sh"
