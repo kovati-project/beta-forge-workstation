@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 from . import access
 from .envfile import read_env
-from .errors import unavailable
+from .errors import error_body, unavailable
 
 router = APIRouter(tags=["admin"])
 
@@ -57,12 +57,60 @@ def _token() -> str:
 # Upper bound on pages followed when listing every group (Authentik pages at 100).
 _MAX_PAGES = 50
 
+# How the user routes answer when Authentik is the problem (#60, the 503 rule of #414):
+#   no AUTHENTIK_TOKEN                       503 on every route
+#   reads (GET users, user, groups):
+#     Authentik unreachable or erroring      503 with the reason
+#   writes (create, update, delete, promote, demote):
+#     Authentik unreachable                  502 "Authentik is unreachable"
+#     Authentik refuses the input (400)      400, its field errors in detail.errors
+#     the user does not exist                404
+#     any other Authentik error              502 with the HTTP status
+# A bug of ours stays a 500 with fixed text. Every body is {"detail": {"message", "errors"?}}.
+
 
 def _auth_headers():
     token = _token()
     if not token:
-        raise HTTPException(status_code=503, detail="AUTHENTIK_TOKEN not configured")
+        raise unavailable(_NO_TOKEN)
     return {"Authorization": f"Bearer {token}"}
+
+
+def _upstream_problem(resp: httpx.Response, action: str) -> str:
+    """Readable reason for an Authentik error answer to a write."""
+    if resp.status_code in (401, 403):
+        return f"Authentik rejected the API token {action} (HTTP {resp.status_code})"
+    return f"Authentik returned HTTP {resp.status_code} {action}"
+
+
+def _rejected(resp: httpx.Response, what: str) -> HTTPException:
+    """400 for input Authentik refused. Its ValidationError body ({field: [msg]},
+    ``non_field_errors``) becomes ``detail.errors`` as {loc, msg, type} items."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    errors = []
+    if isinstance(body, dict):
+        for field, msgs in body.items():
+            if field == "code":
+                continue
+            for msg in msgs if isinstance(msgs, list) else [msgs]:
+                if isinstance(msg, str) and msg:
+                    loc = [] if field in ("non_field_errors", "detail") else ["body", field]
+                    errors.append({"loc": loc, "msg": msg, "type": "authentik"})
+    text = "; ".join(f"{e['loc'][-1]}: {e['msg']}" if e["loc"] else e["msg"] for e in errors)
+    message = f"Authentik refused {what}" + (f": {text}" if text else "")
+    return HTTPException(status_code=400, detail=error_body(message, errors=errors or None))
+
+
+def _read_unavailable(e: Exception) -> HTTPException:
+    """503 for a read route that could not get its answer from Authentik."""
+    if isinstance(e, AuthentikError):
+        return unavailable(str(e))
+    # The exception text names the internal Authentik URL; it goes to the log only.
+    logger.error("Authentik is unreachable: %s", e or type(e).__name__, exc_info=e)
+    return unavailable("Authentik is unreachable")
 
 
 class UserCreate(BaseModel):
@@ -86,23 +134,9 @@ class UserUpdate(BaseModel):
 # ── Authentik group helpers ─────────────────────────────────────────────────
 
 async def _fetch_groups(client: httpx.AsyncClient) -> List[Dict]:
-    """Every Authentik group (all pages), without the member lists."""
-    groups: List[Dict] = []
-    page = 1
-    for _ in range(_MAX_PAGES):
-        resp = await client.get(
-            f"{AUTHENTIK_URL}/api/v3/core/groups/",
-            headers=_auth_headers(),
-            params={"include_users": "false", "ordering": "name", "page": page},
-        )
-        if resp.status_code != 200:
-            raise HTTPException(status_code=502, detail=f"Authentik group listing failed: {resp.status_code}")
-        data = resp.json()
-        groups.extend(data.get("results", []))
-        page = (data.get("pagination") or {}).get("next") or 0
-        if not page:
-            break
-    return groups
+    """Every Authentik group (all pages), without the member lists. Raises
+    ``AuthentikError`` on an error answer."""
+    return await _fetch_paged(client, "/api/v3/core/groups/", {"include_users": "false", "ordering": "name"})
 
 
 async def _resolve_groups(client: httpx.AsyncClient, refs: List[str]) -> List[str]:
@@ -132,7 +166,7 @@ async def _get_user(client: httpx.AsyncClient, user_id: int) -> Dict:
     if resp.status_code == 404:
         raise HTTPException(status_code=404, detail=f"User {user_id} not found")
     if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Authentik user lookup failed: {resp.status_code}")
+        raise AuthentikError(_authentik_problem(resp, f"user {user_id}"))
     return resp.json()
 
 
@@ -230,6 +264,8 @@ async def list_groups():
             return {"groups": groups, "count": len(groups)}
     except HTTPException:
         raise
+    except (AuthentikError, _HTTPError) as e:
+        raise _read_unavailable(e)
     except Exception as e:
         logger.exception("Authentik group listing failed")
         raise HTTPException(status_code=500, detail="Group listing failed; see the loadout-manager log")
@@ -243,14 +279,13 @@ async def list_users():
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            try:
-                users = await _fetch_paged(client, "/api/v3/core/users/", {"include_groups": "true"})
-            except AuthentikError as e:
-                raise HTTPException(status_code=502, detail=str(e))
+            users = await _fetch_paged(client, "/api/v3/core/users/", {"include_groups": "true"})
             users = await _annotate_users(client, users)
             return {"users": users, "count": len(users)}
     except HTTPException:
         raise
+    except (AuthentikError, _HTTPError) as e:
+        raise _read_unavailable(e)
     except Exception as e:
         logger.exception("Authentik user listing failed")
         raise HTTPException(status_code=500, detail="User listing failed; see the loadout-manager log")
@@ -265,19 +300,65 @@ async def get_user(user_id: int):
             return (await _annotate_users(client, [user]))[0]
     except HTTPException:
         raise
+    except (AuthentikError, _HTTPError) as e:
+        raise _read_unavailable(e)
     except Exception as e:
         logger.exception("Authentik get user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not read the user; see the loadout-manager log")
 
 
+async def _finish_create(client: httpx.AsyncClient, pk: int, password: str, group_pks: List[str]) -> None:
+    """Set the new user's password and groups. Raises HTTPException with a str detail."""
+    try:
+        pw_resp = await client.post(
+            f"{AUTHENTIK_URL}/api/v3/core/users/{pk}/set_password/",
+            headers=_auth_headers(),
+            json={"password": password},
+        )
+    except _HTTPError as e:
+        raise _unreachable(e)
+    if pw_resp.status_code == 400:
+        # Authentik 2025.2 answers 400 with an empty body when the password is refused.
+        raise HTTPException(status_code=400, detail="Authentik refused the password")
+    if pw_resp.status_code not in (200, 204):
+        raise HTTPException(status_code=502, detail=_upstream_problem(pw_resp, "setting the password"))
+    if group_pks:
+        try:
+            await _set_user_groups(client, pk, [], group_pks)
+        except HTTPException as e:
+            raise HTTPException(status_code=502, detail=f"group assignment failed: {e.detail}")
+        except _HTTPError as e:
+            raise HTTPException(status_code=502, detail=f"group assignment failed: {_unreachable(e).detail}")
+
+
+async def _discard_new_user(client: httpx.AsyncClient, pk: int, failure: HTTPException) -> HTTPException:
+    """Delete a user whose creation could not be finished, so a retry with the
+    same username works. Returns ``failure`` with the outcome in its message."""
+    try:
+        resp = await client.delete(f"{AUTHENTIK_URL}/api/v3/core/users/{pk}/", headers=_auth_headers())
+        removed = resp.status_code in (204, 404)
+    except Exception as e:
+        logger.error("Removing half-created Authentik user %s failed: %s", pk, e or type(e).__name__, exc_info=e)
+        removed = False
+    outcome = ("the user was not created" if removed else
+               f"the half-created user {pk} could not be removed; delete it in Authentik")
+    return HTTPException(status_code=failure.status_code,
+                         detail=f"Could not finish creating the user: {failure.detail}; {outcome}")
+
+
 @router.post("/admin/users")
 async def create_user(payload: UserCreate):
-    """Create a new user in Authentik, optionally in some groups."""
+    """Create a new user in Authentik, optionally in some groups.
+
+    All or nothing: if the password or a group cannot be set, the new user is
+    deleted again so the same username can be retried.
+    """
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             # Resolve groups first so an unknown name fails before anything is created.
             group_pks = await _resolve_groups(client, payload.groups) if payload.groups else []
 
+            # UserRequest of Authentik 2025.2: username and name are required.
             resp = await client.post(
                 f"{AUTHENTIK_URL}/api/v3/core/users/",
                 headers=_auth_headers(),
@@ -290,32 +371,27 @@ async def create_user(payload: UserCreate):
                     "attributes": {},
                 },
             )
+            if resp.status_code == 400:
+                raise _rejected(resp, "the new user")
             if resp.status_code not in (200, 201):
-                detail = resp.json() if resp.content else resp.status_code
-                raise HTTPException(status_code=502, detail=f"Authentik create failed: {detail}")
+                raise HTTPException(status_code=502, detail=_upstream_problem(resp, "creating the user"))
 
             created = resp.json()
-
-            # Set password via separate endpoint
-            pw_resp = await client.post(
-                f"{AUTHENTIK_URL}/api/v3/core/users/{created['pk']}/set_password/",
-                headers=_auth_headers(),
-                json={"password": payload.password},
-            )
-            if pw_resp.status_code not in (200, 204):
-                raise HTTPException(status_code=502, detail="User created but password set failed")
+            try:
+                await _finish_create(client, created["pk"], payload.password, group_pks)
+            except HTTPException as e:
+                raise await _discard_new_user(client, created["pk"], e)
 
             if not group_pks:
                 return _with_group_names(created)
-
-            try:
-                await _set_user_groups(client, created["pk"], [], group_pks)
-            except HTTPException as e:
-                raise HTTPException(status_code=502, detail=f"User created but group assignment failed: {e.detail}")
             user = await _get_user(client, created["pk"])
             return (await _annotate_users(client, [user]))[0]
     except HTTPException:
         raise
+    except AuthentikError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except _HTTPError as e:
+        raise _unreachable(e)
     except Exception as e:
         logger.exception("Authentik create user failed")
         raise HTTPException(status_code=500, detail="Could not create the user; see the loadout-manager log")
@@ -349,8 +425,12 @@ async def update_user(user_id: int, payload: UserUpdate):
                     headers=_auth_headers(),
                     json=update_body,
                 )
+                if resp.status_code == 400:
+                    raise _rejected(resp, "the change")
+                if resp.status_code == 404:
+                    raise HTTPException(status_code=404, detail=f"User {user_id} not found")
                 if resp.status_code != 200:
-                    raise HTTPException(status_code=502, detail=f"Authentik update failed: {resp.status_code}")
+                    raise HTTPException(status_code=502, detail=_upstream_problem(resp, "updating the user"))
                 user = resp.json()
             else:
                 user = await _get_user(client, user_id)
@@ -362,6 +442,10 @@ async def update_user(user_id: int, payload: UserUpdate):
             return (await _annotate_users(client, [user]))[0]
     except HTTPException:
         raise
+    except AuthentikError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except _HTTPError as e:
+        raise _unreachable(e)
     except Exception as e:
         logger.exception("Authentik update user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not update the user; see the loadout-manager log")
@@ -398,9 +482,15 @@ async def delete_user(user_id: int):
             )
             if resp.status_code == 204:
                 return {"status": "deleted", "user_id": user_id}
-            raise HTTPException(status_code=502, detail=f"Authentik delete failed: {resp.status_code}")
+            if resp.status_code == 404:
+                raise HTTPException(status_code=404, detail=f"User {user_id} not found")
+            raise HTTPException(status_code=502, detail=_upstream_problem(resp, "deleting the user"))
     except HTTPException:
         raise
+    except AuthentikError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except _HTTPError as e:
+        raise _unreachable(e)
     except Exception as e:
         logger.exception("Authentik delete user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not delete the user; see the loadout-manager log")
@@ -477,6 +567,8 @@ async def promote_user(user_id: int) -> Dict:
             return {"status": "promoted", "user_id": user_id, "role": "admin", "group": target["name"]}
     except HTTPException:
         raise
+    except AuthentikError as e:
+        raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
     except Exception:
@@ -508,6 +600,8 @@ async def demote_user(user_id: int) -> Dict:
             return {"status": "demoted", "user_id": user_id, "role": "user"}
     except HTTPException:
         raise
+    except AuthentikError as e:
+        raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
     except Exception:
