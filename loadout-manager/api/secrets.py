@@ -15,7 +15,7 @@ import os
 import re
 import secrets
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException
@@ -25,8 +25,9 @@ try:
 except ImportError:
     from ..config import MANAGED_SECRETS
 from . import compose_deps
-from .envfile import (EnvFileError, check_env_values, compose_environment, every_assignment,
-                      multiline_values, read_env, read_text, restore, set_env_values)
+from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
+                      every_assignment, multiline_values, read_env, read_text, reference_line,
+                      restore, set_env_values)
 from .filecache import FileCache
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,13 @@ ROTATION_DB_STOPPED = ("A database container that holds this secret is stopped; 
                        "then rotate again (the loadout-manager log names it)")
 ROTATION_ENV_UNSAFE = ("docker/.env cannot be rewritten safely, so nothing was changed; "
                        "the loadout-manager log names the line to fix")
+ROTATION_ENV_REFERENCE = ("The current value in docker/.env refers to a variable ($NAME or ${...}), so it "
+                          "could not be put back if the rotation failed; nothing was changed. The "
+                          "loadout-manager log names the line: write the value itself there")
+ROTATION_ENV_ESCAPE = ("The current value in docker/.env is in double quotes with a backslash escape "
+                       "compose reads differently from this API, so it could not be put back if the "
+                       "rotation failed; nothing was changed. The loadout-manager log names the "
+                       "line: write the value in single quotes or without the escape there")
 ROTATION_NOT_ROLLED_BACK = ("Secret rotation failed and could NOT be fully rolled back: a database "
                             "password or docker/.env may no longer match. Check the loadout-manager "
                             "log and docs/runbooks/rotate-postgres-passwords.md (Rollback) before "
@@ -338,10 +346,112 @@ def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
     return cmd + ["-f", str(COMPOSE_DIR / compose_file)]
 
 
-async def _recreate_if_running(compose_file: str, service: str,
-                               profile: Optional[str] = None) -> Dict:
-    """Recreate a running consumer so it picks up the new value. A stopped one is
-    left stopped; it reads the new value whenever it is next started."""
+# the status of a running service that was deliberately not recreated
+HELD_BACK = "held back"
+
+
+# The docker/.env key behind each Redis of db_gate.WAIT_ONLY. Both containers get
+# it as REDISCLI_AUTH (compose.auth.yml, compose.agentic.yml).
+REDIS_PASSWORD_KEYS = {"authentik-redis": "AUTHENTIK_REDIS_PASSWORD",
+                       "dify-redis": "DIFY_REDIS_PASSWORD"}
+
+
+async def _has_old_password(container: str) -> bool:
+    """True when the Redis ``container`` was created with another password than
+    docker/.env has now, say after a recreate that failed in an earlier operation.
+    False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
+    or a value in docker/.env that only compose can resolve). The output of the
+    inspect holds the password: it is never logged."""
+    key = REDIS_PASSWORD_KEYS.get(container)
+    if key is None:
+        return False
+    try:
+        want = read_env(ENV_FILE).get(key)
+        if not want or reference_line(ENV_FILE, key) or escape_line(ENV_FILE, key):
+            return False
+    except (OSError, UnicodeError):
+        return False
+    rc, out = await _run(["docker", "inspect", "--format", "{{json .Config.Env}}", container])
+    if rc != 0:
+        return False
+    try:
+        env = dict(item.partition("=")[::2] for item in json.loads(out))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return "REDISCLI_AUTH" in env and env["REDISCLI_AUTH"] != want
+
+
+async def _why_held(compose_file: str, service: str, unhealthy: Set[str],
+                    not_recreated: Set[str]) -> Tuple[Optional[str], List[str]]:
+    """(why ``service`` must not be recreated now, or None; the Redis containers
+    that have to be recreated before it). Waits for the databases and Redis it
+    depends on (db_gate); one that does not get healthy goes into ``unhealthy``
+    and is not waited for again by the same operation."""
+    from . import db_gate  # db_gate imports this module
+
+    containers = db_gate.dependencies(COMPOSE_DIR, compose_file, service)
+    reasons, stale = [], []
+    for c in containers:
+        # A healthy Redis that was not recreated still has the old password.
+        if c in not_recreated:
+            reasons.append(f"because {c}, which it depends on, was not recreated")
+        elif await _has_old_password(c):
+            reasons.append(f"because {c}, which it depends on, still has another password "
+                           f"than docker/.env")
+        else:
+            continue
+        stale.append(c)
+    check = [c for c in containers if c not in unhealthy and c not in stale]
+    healthy = await asyncio.gather(*(db_gate.wait_healthy(c, logger.info) for c in check))
+    unhealthy.update(c for c, ok in zip(check, healthy) if not ok)
+    blocked = [c for c in containers if c in unhealthy and c not in stale]
+    if blocked:
+        reasons.append(db_gate.why_held(blocked))
+    return (", and ".join(reasons) or None), stale
+
+
+def _how_to_recreate(compose_file: str, service: str, first: List[str]) -> str:
+    """What the operator does about a held back ``service``; ``first`` are the Redis
+    containers that must be recreated before it (else it would get a password
+    its Redis does not have)."""
+    from . import db_gate, stack  # both import this module
+
+    before = [s for f, s in sorted(db_gate.WAIT_ONLY)
+              if f == compose_file and db_gate.container_of(COMPOSE_DIR, f, s) in first]
+    if not before:
+        return (f"recreate it (Operations > Restart, or on the host: "
+                f"{stack.recreate_command(compose_file, service)})")
+    order = [*before, service]
+    commands = " && ".join(stack.recreate_command(compose_file, s) for s in order)
+    return (f"recreate {' and '.join(first)} first and only then {service} (Operations > "
+            f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
+
+
+async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
+    """Recreate the running ones of ``consumers`` ((compose file, service, compose
+    profile)) so they pick up a new value, one result each. What depends on a
+    database or Redis that is not healthy, or that could not be recreated here, is
+    held back: it keeps running with the old value and the result says so."""
+    from . import db_gate  # db_gate imports this module
+
+    unhealthy, not_recreated, results = set(), set(), []
+    # Redis first, so that what reads its password finds the new one there:
+    # rotating everything lists Authentik (its database password) before its Redis.
+    for compose_file, service, profile in sorted(
+            consumers, key=lambda c: c[:2] not in db_gate.WAIT_ONLY):
+        result = await _recreate_if_running(compose_file, service, profile,
+                                            unhealthy, not_recreated)
+        if result["status"] == "error":
+            not_recreated.add(db_gate.container_of(COMPOSE_DIR, compose_file, service))
+        results.append(result)
+    return results
+
+
+async def _recreate_if_running(compose_file: str, service: str, profile: Optional[str] = None,
+                               unhealthy: Optional[Set[str]] = None,
+                               not_recreated: Optional[Set[str]] = None) -> Dict:
+    """Recreate a running consumer so it picks up the new value, once what it
+    depends on allows it (_why_held). A stopped one is left stopped."""
     rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
     if rc != 0:
         logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
@@ -349,6 +459,13 @@ async def _recreate_if_running(compose_file: str, service: str,
                 "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
     if not out:
         return {"service": service, "status": "not running"}
+    why, first = await _why_held(compose_file, service,
+                                 set() if unhealthy is None else unhealthy, not_recreated or set())
+    if why:
+        logger.warning("%s not recreated, %s", service, why)
+        return {"service": service, "status": HELD_BACK,
+                "detail": f"not recreated, {why}. It still runs with the old value; once that is "
+                          f"fixed, {_how_to_recreate(compose_file, service, first)}"}
     rc, out = await _run(_compose(compose_file, profile)
                          + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())
@@ -388,6 +505,19 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     except EnvFileError as e:
         # 409 like a config or setup write refused for the same reason
         raise RotationError(str(e), public=ROTATION_ENV_UNSAFE, status=409)
+    # read_env() returns `${OTHER}` as written, compose expands it: rolling a role
+    # back to that text would give it a password no service has.
+    if spec["db_roles"] and (line := reference_line(ENV_FILE, key)):
+        raise RotationError(f"docker/.env line {line}: the value of {key} refers to a variable "
+                            f"($NAME or ${{...}}). Write the value itself there (`$$` for a "
+                            f"literal `$`), then rotate again",
+                            public=ROTATION_ENV_REFERENCE, status=409)
+    # read_env() keeps `\a` and the like as written, compose does not: same problem.
+    if spec["db_roles"] and (line := escape_line(ENV_FILE, key)):
+        raise RotationError(f"docker/.env line {line}: the double-quoted value of {key} has a "
+                            f"backslash escape (\\a, \\b, \\f, \\v or \\0) that only compose "
+                            f"resolves. Write the value without it (or in single quotes), then "
+                            f"rotate again", public=ROTATION_ENV_ESCAPE, status=409)
     old = env.get(key) or None
     new = secrets.token_urlsafe(32)
     roles, skipped = [], []
@@ -455,12 +585,14 @@ def _recreate_by_hand(keys: List[str], not_deployed: List[str]) -> List[Dict]:
             for c, (f, s) in stack.REPORT_ONLY.items() if c in superusers and c not in not_deployed]
 
 
-def _consumers(keys: List[str]) -> List[Tuple[str, str]]:
+def _consumers(keys: List[str]) -> List[Tuple[str, str, None]]:
+    """What to recreate after rotating ``keys``, for recreate_consumers (no
+    managed secret's consumer is behind a compose profile)."""
     seen = []
     for k in keys:
         for pair in MANAGED_SECRETS[k]["recreate"]:
-            if pair not in seen:
-                seen.append(pair)
+            if (*pair, None) not in seen:
+                seen.append((*pair, None))
     return seen
 
 
@@ -570,11 +702,11 @@ async def rotate_secret(key: str) -> Dict:
         except RotationError as e:
             logger.exception("rotating %s failed: %s", key, e)
             raise HTTPException(status_code=e.status, detail=e.public)
-        services = [await _recreate_if_running(f, s) for f, s in _consumers([key])]
+        services = await recreate_consumers(_consumers([key]))
     finally:
         _main()._release_rotation()
 
-    ok = all(s["status"] != "error" for s in services)
+    ok = all(s["status"] not in ("error", HELD_BACK) for s in services)
     return {
         "status": "rotated" if ok else "partial",
         "key": key,
@@ -607,11 +739,11 @@ async def rotate_all_secrets() -> Dict:
             except RotationError as e:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
-        services = [await _recreate_if_running(f, s) for f, s in _consumers(rotated)]
+        services = await recreate_consumers(_consumers(rotated))
     finally:
         _main()._release_rotation()
 
-    ok = not failed and all(s["status"] != "error" for s in services)
+    ok = not failed and all(s["status"] not in ("error", HELD_BACK) for s in services)
     return {
         "status": "rotated" if ok else "partial",
         "total": len(rotated),

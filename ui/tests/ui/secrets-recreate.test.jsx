@@ -53,3 +53,38 @@ describe('secret rotation that leaves a database to recreate', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 });
+
+describe('secret rotation that holds services back', () => {
+  const held = {
+    service: 'authentik',
+    status: 'held back',
+    detail: 'not recreated, because it depends on authentik-redis, not running and healthy.',
+  };
+
+  function partial(services) {
+    globalThis.fetch = window.fetch = vi.fn(async (url) => {
+      if (url === '/api/secrets/WEBUI_SECRET_KEY/rotate') {
+        return json({ status: 'partial', key: 'WEBUI_SECRET_KEY', services });
+      }
+      return json({ secrets: [{ key: 'WEBUI_SECRET_KEY', affects: [], rotatable: true }] });
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<SecretsSection />);
+  }
+
+  it('names each held-back service and why', async () => {
+    partial([held]);
+    await rotate(0);
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(alert).toContain(`authentik: ${held.detail}`);
+    expect(alert).not.toContain('failed');
+  });
+
+  it('names failed and held-back services together', async () => {
+    partial([{ service: 'redis', status: 'error' }, held]);
+    await rotate(0);
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(alert).toContain('Recreating redis failed');
+    expect(alert).toContain(`authentik: ${held.detail}`);
+  });
+});

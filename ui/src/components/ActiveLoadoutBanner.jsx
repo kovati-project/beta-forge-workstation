@@ -142,6 +142,12 @@ export function ActiveLoadoutBanner() {
           ))}
         </div>
 
+        {state.skippedServices.length > 0 && (
+          <ul className="loadout-skipped">
+            {state.skippedServices.map((s) => <li key={s.service}>{s.reason}</li>)}
+          </ul>
+        )}
+
         {lastError}
 
 

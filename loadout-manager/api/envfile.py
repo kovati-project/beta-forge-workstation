@@ -8,7 +8,7 @@ name, and a line inside a quoted value over several lines is not an assignment.
 import os
 import re
 from pathlib import Path
-from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 
 _ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
@@ -41,12 +41,26 @@ _WS = r"[ \t\r\f\v]"
 # the start of an assignment, up to its value. `KEY: value` is one to compose too.
 _ASSIGN = re.compile(rf"{_WS}*(?:export{_WS}+)?([A-Za-z_][A-Za-z0-9_.-]*){_WS}*[=:]{_WS}*")
 # the rest of a quoted value: up to the first quote no backslash escapes
-_CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}") for q in "\"'"}
+_CLOSING = {q: re.compile(rf"(?:\\.|[^{q}\\])*{q}", re.S) for q in "\"'"}
 # what compose accepts after a closing quote: nothing, a comment or the next
 # statement (NAME, NAME=..., NAME: ...). It rejects the file for anything else.
 _AFTER_QUOTE = re.compile(
     rf"{_WS}*(?:#.*|(?:export{_WS}+)?[\w.\[\]-]+{_WS}*(?:[=:].*)?)?")
 _EXPORT = re.compile(rf"^export{_WS}+")
+# What compose accepts where a statement starts: nothing, a comment, or a name
+# (any whitespace in it but a space) alone or followed by `=` or `:`. It rejects
+# the file for anything else (checked with `docker compose config`, v5.8.1).
+_STATEMENT = re.compile(
+    r"\s*(?:#.*|(?:export\s+)?[\w.\[\]-]+(?:[^\S ]+[\w.\[\]-]+)*\s*(?:[=:].*)?)?")
+_BARE_EXPORT = re.compile(r"\s*export\s+")          # "key cannot be empty"
+# a name _ASSIGN does not follow (compose takes `1A`, `a[0]`), its value quoted
+_OTHER_OPENING = re.compile(r"""\s*(?:export\s+)?[\w.\[\]-]+\s*[=:]\s*(["'])""")
+# What compose substitutes in a value: `$NAME` and `${...}`. `$$` is a literal
+# `$`, and between double quotes so is `\$`.
+_REFERENCE_QUOTED = re.compile(r"\\.|\$\$|(\$)(?=[A-Za-z_{])", re.S)
+_REFERENCE_PLAIN = re.compile(r"\$\$|(\$)(?=[A-Za-z_{])")
+# a `${` compose can read: a name, then `}` or an operator with a `}` further on
+_BRACED = re.compile(r"\$\{[A-Za-z_]\w*(?:\}|:?[-?+](?=[^\n]*\}))", re.ASCII)
 
 
 class _Entry(NamedTuple):
@@ -96,6 +110,98 @@ def _entries(lines: List[str]) -> _Parsed:
         entries.append(_Entry(i, end, tuple(names)))
         i = end + 1
     return _Parsed(entries, unterminated, junk)
+
+
+def _references(statement: str) -> Iterator[Tuple[str, str, int]]:
+    """(name, value, offset of the ``$``) of every variable compose substitutes in
+    ``statement`` (the lines of one entry). Single quotes keep a value literal."""
+    rest = statement
+    while assign := _ASSIGN.match(rest):
+        name, rest = assign.group(1), rest[assign.end():]
+        quote = rest[:1]
+        if quote in _CLOSING:
+            closing = _CLOSING[quote].match(rest, 1)
+            if not closing:
+                return
+            value, rest = rest[1:closing.end() - 1], rest[closing.end():]
+            pattern = _REFERENCE_QUOTED if quote == '"' else None
+        else:
+            comment = rest.find(" #", 1)
+            value, rest = rest[:comment] if comment > 0 else rest, ""
+            pattern = _REFERENCE_PLAIN
+        if pattern:
+            for m in pattern.finditer(value):
+                if m.group(1):
+                    yield name, value, m.start()
+
+
+def _check_readable(lines: List[str], entries: List[_Entry]) -> None:
+    """EnvFileError for the first line, quotes apart (_entries), that makes compose
+    reject the file. The message never quotes the line: it may be a pasted secret."""
+    for entry in entries:
+        line, at = lines[entry.first], entry.first + 1
+        if not entry.names:
+            opening = _OTHER_OPENING.match(line)
+            if opening and not _CLOSING[opening.group(1)].match(line, opening.end()):
+                return      # its value runs on: the lines below cannot be told apart
+        ending = "\n" if entry.first < len(lines) - 1 else ""
+        if not _STATEMENT.fullmatch(line) or _BARE_EXPORT.fullmatch(line + ending):
+            raise EnvFileError(
+                f"docker/.env line {at}: compose cannot read this line (a space or another "
+                f"character a name cannot have, or no name), so it rejects the file. Fix the "
+                f"line or make it a comment; nothing was written.")
+        for name, value, pos in _references("\n".join(lines[entry.first:entry.last + 1])):
+            if value.startswith("${", pos) and not _BRACED.match(value, pos):
+                raise EnvFileError(
+                    f"docker/.env line {at}: the value of {name} has a `${{` that compose "
+                    f"cannot read, so it rejects the file. Write `$$` for a literal `$`; "
+                    f"nothing was written.")
+
+
+def _assignment(path: Path, key: str) -> Optional[Tuple[int, str]]:
+    """(line number, text) of the statement compose takes ``key`` from, else None."""
+    if not path.exists():
+        return None
+    lines = read_text(path).removeprefix(_BOM).split("\n")
+    for entry in reversed(_entries(lines).entries):
+        if key in entry.names:
+            return entry.first + 1, "\n".join(lines[entry.first:entry.last + 1])
+    return None
+
+
+def reference_line(path: Path, key: str) -> Optional[int]:
+    """The line of the assignment compose takes for ``key`` if that value refers to
+    a variable, which read_env() returns as written; else None."""
+    found = _assignment(path, key)
+    if found and any(name == key for name, _, _ in _references(found[1])):
+        return found[0]
+    return None
+
+
+# The escapes compose resolves between double quotes and _value() leaves as
+# written: BEL, backspace, form feed, vertical tab and octal `\0...`.
+_UNREAD_ESCAPES = frozenset("abfv0")
+
+
+def escape_line(path: Path, key: str) -> Optional[int]:
+    """The line of the assignment compose takes for ``key`` if that value is in
+    double quotes and has an escape read_env() does not resolve; else None."""
+    found = _assignment(path, key)
+    if not found:
+        return None
+    line, rest = found
+    while assign := _ASSIGN.match(rest):
+        name, rest = assign.group(1), rest[assign.end():]
+        quote = rest[:1]
+        closing = _CLOSING[quote].match(rest, 1) if quote in _CLOSING else None
+        if not closing:
+            return None
+        # in pairs, so the `a` of `\\a` is no escape
+        escapes = re.findall(r"\\(.)", rest[1:closing.end() - 1], re.S)
+        if name == key and quote == '"' and _UNREAD_ESCAPES.intersection(escapes):
+            return line
+        rest = rest[closing.end():]
+    return None
 
 
 def read_text(path: Path) -> str:
@@ -229,6 +335,7 @@ def _updated(content: str, values: Dict[str, str]) -> str:
             f"docker/.env line {at + 1}: compose cannot read what follows the closing quote "
             f"of {name} (value opened on line {opened + 1}), so it rejects the file. Check "
             f"the quotes; nothing was written.")
+    _check_readable(lines, parsed.entries)
     for key, value in values.items():
         new = f"{key}={value}"
         if "\n" in new or "\r" in new or _entries([new]) != ([_Entry(0, 0, (key,))], None, None):
@@ -236,6 +343,11 @@ def _updated(content: str, values: Dict[str, str]) -> str:
                 f"{key}: the new value would not stay one setting in docker/.env (a line "
                 f"break, an unclosed quote, text after a closing quote or a second assignment). Nothing "
                 f"was written.")
+        if any(value_.startswith("${", pos) and not _BRACED.match(value_, pos)
+               for _, value_, pos in _references(new)):
+            raise EnvValueError(
+                f"{key}: the new value has a `${{` that compose cannot read, so it would reject "
+                f"docker/.env. Write `$$` for a literal `$`. Nothing was written.")
         # indentation and `export ` are kept: compose reads those lines too
         assigns = re.compile(rf"^({_WS}*(?:export{_WS}+)?){re.escape(key)}{_WS}*=")
         entries = _entries(lines).entries

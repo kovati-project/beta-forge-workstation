@@ -7,8 +7,9 @@
 # healthcheck.sh does not require it. Neither stops or removes a container that
 # is already there. A script that takes another env file (predeploy-check.sh
 # --env-file) sets DISABLED_SERVICES_ENV_FILE to it before sourcing this.
-# loadout-manager reads the same line and refuses to start a listed service
-# (loadout-manager/api/optional_services.py): keep the two parsers in step.
+# loadout-manager reads the same line, refuses to start a listed service and
+# leaves it out of a loadout it starts (loadout-manager/api/optional_services.py):
+# keep the two parsers, and the list below, in step.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/optional-services.sh"
 #        service_disabled langfuse && echo "opted out"

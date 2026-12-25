@@ -64,6 +64,7 @@ function LoadoutHandoff({ profile }) {
 
   const active = status?.active_profile || null;
   const running = status?.running_services || [];
+  const skipped = status?.skipped_services || [];
   const canStart = profile && profile !== 'idle' && profile !== active;
 
   return (
@@ -82,6 +83,7 @@ function LoadoutHandoff({ profile }) {
       ) : (
         <p className="detail">Reading the stack status…</p>
       )}
+      {!statusError && skipped.map((s) => <p className="detail" key={s.service}>{s.reason}</p>)}
       {canStart && (
         <button className="btn-secondary" onClick={startProfile} disabled={starting || status?.switching}>
           {starting ? 'Starting…' : `Start ${profile}`}
