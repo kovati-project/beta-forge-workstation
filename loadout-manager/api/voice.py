@@ -379,6 +379,13 @@ def proven() -> bool:
     return at is not None and _now() - at < PROBE_TTL_SECONDS
 
 
+def worked() -> bool:
+    """True when a transcription worked and no look at /api/ps since has found
+    nothing listed, however long ago that was (proven() expires). A model that
+    now fails is then probably still loaded, not one whose load failed."""
+    return _probe["worked_at"] is not None
+
+
 def forget_probe() -> None:
     """What was seen no longer counts. A probe under way stays the only one."""
     _probe.update(checked=False, worked_at=None, dropped=False)
@@ -416,8 +423,9 @@ def _record(ok: Optional[bool], detail: str) -> Tuple[Optional[bool], str]:
     if ok:
         _probe["worked_at"] = _now()
         clear_faults()
-    elif not proven():  # a model that worked is loaded: that is no failed load
-        set_fault("load", f"the model failed to load ({detail})")
+    elif not proven():  # a model that worked lately is loaded: no failed load
+        what = "worked earlier and now fails" if worked() else "failed to load"
+        set_fault("load", f"the model {what} ({detail})")
     return ok, detail
 
 

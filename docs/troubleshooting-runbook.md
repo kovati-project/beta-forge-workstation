@@ -259,9 +259,27 @@ GPU memory that stays held for two minutes after a failed load, or with nothing
 listed (at most hourly, three times a day, never during a loadout switch, a secret
 rotation or maintenance). It does not restart while its own check transcription is
 still waiting, and asks once more right before: a load that another request has
-under way makes that check wait. It also leaves whisper alone while `/api/ps` lists
-more than one model. When it holds back for the limits, maintenance or a second
-model, its log says why (`degraded but not restarted: ...`).
+under way makes that check wait. A load that a request starts just after that
+check's answer can still be cut off; send the request again. It also leaves whisper
+alone while `/api/ps` lists more than one model.
+
+While another service of the loadout is starting (Docker reports it `starting` or
+`restarting`) the restart waits, because memory freed during a vLLM start can
+abort that start. It waits at most 15 minutes, counted across the retries of a
+crash loop, since the memory whisper holds can be why vLLM cannot start. A vLLM
+container created before it had a healthcheck cannot be seen starting. When the
+restart is held back for the limits, maintenance, a second model or another
+service, the log says why (`degraded but not restarted: ...`).
+
+A model that worked and then answers with errors is restarted too, once its last
+success is more than 10 minutes old: `/api/ps` and the memory look the same as
+after a failed load, and a restart is what clears a broken CUDA state. If the cause was passing, e.g.
+`out of memory` during a long transcription, the restart loses a transcription that
+is still running; run it again. The loadout-manager log then says `Restarting
+whisper: its model worked earlier and now fails`, instead of `... left by a failed
+model load`; `docker logs whisper` has the error. If this keeps happening, make room
+on GPU 2 or set `LOADOUT_WHISPER_AUTORESTART=false`.
+
 `LOADOUT_WHISPER_AUTORESTART=false` in `docker/.env` turns the restart off. If it
 reports degraded although transcriptions work, the second command shows what an
 idle whisper holds: set `LOADOUT_WHISPER_LEAK_GB` above that.

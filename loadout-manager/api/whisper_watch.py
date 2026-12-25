@@ -40,10 +40,18 @@ degraded for as long as it does not answer, and no longer:
 Memory that stays held after a failed load, or with nothing listed, is freed by
 restarting the container. A restart never happens while a load could be under
 way: not while a probe is, and for a listed model only after one more
-transcription, which waits behind any load of it, was answered with an error. It
-is rate limited and never runs during a loadout switch, a secret rotation or
-another operation that recreates containers. A failed load that holds no memory
-restarts nothing: a restart does not fix a wrong model name.
+transcription, which waits behind any load of it, was answered with an error
+(one that a client starts after that answer can still be cut off). It is rate
+limited and never runs during a loadout switch, a secret rotation or another
+operation that recreates containers. While another service of the loadout is
+starting it waits, for at most START_WAIT_SECONDS: freed memory can abort a vLLM
+start, and held memory can be why vLLM does not start. A failed load that holds
+no memory restarts nothing: a restart does not fix a wrong model name.
+
+A model that worked and now answers with errors looks the same as a failed load
+once its proof expired, and is restarted too: right for a broken CUDA state, but
+a passing error (out of memory during a long transcription) costs that job. The
+logs say which of the two it was (voice.worked).
 
 Settings (docker/.env, read on every pass):
   LOADOUT_WHISPER_AUTORESTART   false: detect and alert only
@@ -85,6 +93,10 @@ SLOW_CHECK_SECONDS = 600.0
 # (the next load fails the same way) must not turn into a loop.
 RESTART_MIN_INTERVAL_SECONDS = 3600.0
 RESTARTS_PER_DAY = 3
+# The longest a restart waits for another service of the loadout to start. One
+# vLLM start stays "starting" for up to about 13 minutes (healthcheck in
+# compose.inference.yml: start_period 600s, then 5 checks 30s apart).
+START_WAIT_SECONDS = 900.0
 _DAY = 86400.0
 # A `docker exec` can fail once for reasons of its own.
 MEMORY_READ_ATTEMPTS = 3
@@ -94,10 +106,11 @@ _MEMORY_QUERY = ["nvidia-smi", "--query-compute-apps=used_memory", "--format=csv
 # About one container start; reset when State.StartedAt changes.
 # load_tried: when the load was last checked. leak_since: since when memory has
 # been held. held_back: why a restart was last withheld, so that is logged once.
+# waiting_since: since when a restart has waited for another service to start.
 # memory_checked / memory_unread: nvidia-smi was asked about a loaded model / how
 # often it could not answer.
 _PER_START: Dict = {"load_tried": None, "leak_since": None, "held_back": None,
-                    "memory_checked": False, "memory_unread": 0}
+                    "waiting_since": None, "memory_checked": False, "memory_unread": 0}
 # About whisper for as long as it stays up in the loadout: a new container
 # start, also each one of a crash loop, keeps these.
 # degraded: the last verdict on the model, None while unknown (only a 1 is kept
@@ -221,8 +234,9 @@ async def _check_memory() -> None:
     if _seen["leak_since"] is None:
         _seen["leak_since"] = _now()
     elif _now() - _seen["leak_since"] >= LEAK_CONFIRM_SECONDS:
-        voice.set_fault("memory", f"{held:.1f} GiB of GPU memory held with no model loaded "
-                                  f"(left by a failed load)")
+        by = ("by a model that worked earlier and now fails" if voice.worked()
+              else "with no model loaded (left by a failed load)")
+        voice.set_fault("memory", f"{held:.1f} GiB of GPU memory held {by}")
 
 
 async def _check_memory_visible() -> None:
@@ -242,11 +256,9 @@ async def _check_memory_visible() -> None:
                        "unnoticed")
 
 
-def _others_ready() -> bool:
-    """False while another service of the active loadout is still starting.
-    vLLM aborts its start when GPU memory on its card is released while it
-    measures what is free, and the model the load probe loads is released a few
-    minutes later, in the middle of a vLLM load. Blocking (docker SDK)."""
+def _others():
+    """(status, health) of each other container of the active loadout. Blocking
+    (docker SDK)."""
     lm = services_api._loadout_main()
     profile = lm.load_profiles().get(lm.state["active_profile"]) or {}
     for name in profile.get("services") or []:
@@ -256,8 +268,38 @@ def _others_ready() -> bool:
         if other is None:
             continue
         health = (((other.attrs or {}).get("State") or {}).get("Health") or {}).get("Status")
-        if other.status == "restarting" or (other.status == "running" and health not in (None, "healthy")):
-            return False
+        yield other.status, health
+
+
+def _others_ready() -> bool:
+    """False while another service of the active loadout is not up and healthy.
+    vLLM aborts its start when GPU memory on its card is released while it
+    measures what is free, and the model the load probe loads is released a few
+    minutes later, in the middle of a vLLM load. Blocking."""
+    return not any(status == "restarting" or (status == "running" and health not in (None, "healthy"))
+                   for status, health in _others())
+
+
+def _others_starting() -> bool:
+    """True while one of them is starting. Not while it is "unhealthy": that
+    start is over. Blocking."""
+    return any(status == "restarting" or (status == "running" and health == "starting")
+               for status, health in _others())
+
+
+async def _wait_for_start() -> bool:
+    """True while the restart should wait for another service to start. The wait
+    is counted from the first time it held the restart, so a crash loop, which
+    starts over and over, does not extend it."""
+    if not await asyncio.to_thread(_others_starting):
+        _seen["waiting_since"] = None
+        return False
+    if _seen["waiting_since"] is None:
+        _seen["waiting_since"] = _now()
+    if _now() - _seen["waiting_since"] >= START_WAIT_SECONDS:
+        return False
+    _held_back(f"another service of the loadout is starting (waiting up to "
+               f"{START_WAIT_SECONDS / 60:.0f} minutes for it)")
     return True
 
 
@@ -353,11 +395,18 @@ async def _restart_to_free_memory() -> None:
         return
     if voice.probe_age() is not None:  # a load may be under way
         return
+    if await _wait_for_start():  # before the check below, which can load the model
+        return
     listed, verdict = await _models()
     if verdict is not None:
         return
     if listed > 1:  # the check asks for the configured model only
         _held_back("another model is listed, which may still be loading")
+        return
+    # Read before whisper is asked the last questions: a load that a client
+    # starts after their answer is cut off, so nothing slow may follow them.
+    held = await _held_gb()
+    if held is None or held < _leak_threshold():
         return
     if listed and not await _still_failing():
         _seen["leak_since"] = _now()  # not again before another confirmation time
@@ -374,12 +423,11 @@ async def _restart_to_free_memory() -> None:
     if not lm._claim_maintenance(label):
         return
     try:
+        if await _wait_for_start():  # the check can take long enough for one
+            return
         listed_now, verdict = await _models()
         if verdict is not None or listed_now != listed:
             return  # something asked for a model, or whisper stopped answering
-        held = await _held_gb()
-        if held is None or held < _leak_threshold():
-            return
         # The last look, with nothing awaited between it and the restart. A pass
         # can outlast a whole switch, the operator may have stopped or recreated
         # whisper, and our claim does not keep a rotation or other maintenance
@@ -394,8 +442,14 @@ async def _restart_to_free_memory() -> None:
         if getattr(container, "status", None) != "running" or _started(container) != _seen["started"]:
             return
         _restarts.append(_now())
-        logger.warning("Restarting whisper to free GPU memory left by a failed model load")
-        log_event("service", "whisper restarted to free GPU memory left by a failed model load")
+        if voice.worked():
+            logger.warning("Restarting whisper: its model worked earlier and now fails. A broken "
+                           "GPU state needs this; if it was a passing error, such as out of memory "
+                           "during a long transcription, a transcription still running is lost")
+            log_event("service", "whisper restarted: its model worked earlier and now fails")
+        else:
+            logger.warning("Restarting whisper to free GPU memory left by a failed model load")
+            log_event("service", "whisper restarted to free GPU memory left by a failed model load")
         await asyncio.to_thread(container.restart, timeout=10)
     except Exception:
         logger.exception("whisper watch: restart failed")
@@ -436,6 +490,7 @@ async def check_once() -> None:
             await _check_load()  # memory is looked at from the next pass
         elif listed and voice.proven():  # loaded: nothing left behind
             _no_leak()
+            _seen["waiting_since"] = None  # no restart is wanted any more
             await _check_memory_visible()
         elif voice.fault("load") or (not listed and voice.probe_age() is None):
             await _check_memory()
