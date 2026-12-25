@@ -54,9 +54,17 @@ sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase03.sh" > "$REPO/scr
 echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
 mkdir -p "$WORK/data/models/hf-cache"
 ln -s qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
-for s in setup-storage-phase07.sh setup-storage.sh healthcheck.sh; do
+for s in setup-storage.sh healthcheck.sh; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/$s"
 done
+# setup-storage-phase07.sh (sudo chown/chmod -R over /data) is deploy-time only
+# (#279): the stub records every run, so start-all.sh can be shown not to call it.
+printf '#!/usr/bin/env bash\necho ran >> "$STUB_STORAGE_SETUP_LOG"\n' > "$REPO/scripts/setup-storage-phase07.sh"
+# start-all.sh checks (never creates) these under STORAGE_ROOT; all present by default.
+STORAGE_DIRS="datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files
+    models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai
+    outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg"
+for d in $STORAGE_DIRS; do mkdir -p "$WORK/data/$d"; done
 printf '#!/usr/bin/env bash\necho "deploy-ui.sh" >> "$STUB_DOCKER_LOG"\n[ -z "${STUB_FAIL_UI:-}" ]\n' \
     > "$REPO/scripts/deploy-ui.sh"
 
@@ -151,6 +159,7 @@ EOF
 
 # curl stub. Knobs: STUB_STATUS_JSON (body of GET /status), STUB_STATUS_FAIL=1
 # (/status unreachable), STUB_ACTIVATE_CODE (HTTP code for POST /activate/*),
+# STUB_SERVICE_CODE (HTTP code for POST /api/services/*/start),
 # STUB_MODELS_FAIL="8002 8003" (those ports' /v1/models never answer).
 cat > "$STUB/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -173,6 +182,11 @@ case "$url" in
     echo "$method $url" >> "$STUB_CURL_LOG"
     code=${STUB_ACTIVATE_CODE:-200}
     [ -n "$out" ] && echo '{"detail":"stub answer"}' > "$out"
+    [ -n "$want_code" ] && printf '%s' "$code" ;;
+  */api/services/*/start)
+    echo "$method $url" >> "$STUB_CURL_LOG"
+    code=${STUB_SERVICE_CODE:-200}
+    [ -n "$out" ] && echo '{"detail":"stub service answer"}' > "$out"
     [ -n "$want_code" ] && printf '%s' "$code" ;;
   *:8002/v1/models|*:8003/v1/models)
     port=${url##*:}; port=${port%%/*}
@@ -216,6 +230,7 @@ export STUB_DOCKER_LOG="$WORK/docker.log" STUB_COMPOSE_LOG="$WORK/compose.log"
 export STUB_CURL_LOG="$WORK/curl.log" STUB_GIT_N="$WORK/git.n"
 export STUB_TOKEN_LOG="$WORK/token.log" STUB_ENV_FILE="$REPO/docker/.env"
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
+export STORAGE_ROOT="$WORK/data" STUB_STORAGE_SETUP_LOG="$WORK/storage-setup.log"
 # The scripts only ever touch n8n's key file through this path (never the host's).
 export N8N_CONFIG_FILE="$WORK/n8n-config"
 # update.sh's record of the last applied commit (#188); run() clears it unless
@@ -227,7 +242,7 @@ RC=0
 run() {
     local script=$1
     shift
-    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; rm -f "$STUB_GIT_N"
+    : > "$STUB_DOCKER_LOG"; : > "$STUB_COMPOSE_LOG"; : > "$STUB_CURL_LOG"; : > "$STUB_TOKEN_LOG"; rm -f "$STUB_GIT_N" "$STUB_STORAGE_SETUP_LOG"
     [ -n "$KEEP_STATE" ] || rm -f "$UPDATE_STATE_FILE"
     RC=0
     env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/$script" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
@@ -597,6 +612,51 @@ check "caddy: a failed start is reported"                  out_has 'Caddy failed
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="whisper" STUB_RUNNING=""
 check "whisper is never started here, even if its container exists (#250)" bash -c '! positional up | grep -q whisper'
+
+# #279/#250: whisper is restored after a `down` only when the active loadout has it
+# (it is in running_services), through the loadout manager, never through compose.
+ACTIVE_4GPU_WHISPER='{"active_profile":"inference-4gpu","switching":false,"running_services":["vllm-4gpu","vllm-embed","whisper"],"gpus":[]}'
+svc_posted() { grep -q "POST .*/api/services/$1/start\$" "$STUB_CURL_LOG"; }
+export -f svc_posted
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "whisper: in the loadout, no container: the manager creates it" svc_posted whisper-stt
+check "whisper: in the loadout, no container: the loadout is not re-activated" bash -c '! grep -q "/activate/" "$STUB_CURL_LOG"'
+check "whisper: in the loadout, no container: not created through compose" bash -c '! positional up | grep -q whisper'
+check "whisper: in the loadout, no container: exits 0"     rc_is 0
+check "whisper: in the loadout, no container: says what it did" out_has 'Whisper is in loadout .inference-4gpu. but has no container'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed" STUB_SERVICE_CODE=409
+check "whisper: the manager refuses: exits non-zero"       rc_nonzero
+check "whisper: the manager refuses: the reason is shown"  err_has 'stub service answer'
+check "whisper: the manager refuses: the models are left running" bash -c '! grep -q "/activate/" "$STUB_CURL_LOG" && ! grep -Eq "^docker (rm|stop|restart|kill)" "$STUB_DOCKER_LOG"'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="vllm-4gpu vllm-embed whisper" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "whisper: in the loadout, stopped container: docker start whisper" grep -Fxq 'docker start whisper' "$STUB_DOCKER_LOG"
+check "whisper: in the loadout, stopped container: no API call"  no_post
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed whisper" \
+    STUB_RUNNING="vllm-huihui vllm-huihui-coder vllm-embed"
+check "whisper: not in the loadout: its container is not started" bash -c '! grep -q "^docker start whisper" "$STUB_DOCKER_LOG"'
+check "whisper: not in the loadout: the manager is not asked" bash -c '! svc_posted whisper-stt'
+run start-all.sh STUB_STATUS_JSON="$ACTIVE_4GPU_WHISPER" STUB_CONTAINERS="" STUB_RUNNING=""
+check "whisper: after a down (nothing left): the loadout is activated" posted inference-4gpu
+check "whisper: after a down: no separate whisper start"   bash -c '! svc_posted whisper-stt && ! positional up | grep -q whisper'
+
+# #279: storage setup (sudo chown/chmod -R over /data/models) is deploy-time only.
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "storage: setup-storage-phase07.sh is not run at start" bash -c '! [ -s "$STUB_STORAGE_SETUP_LOG" ]'
+check "storage: all directories present: no warning"       bash -c '! grep -q "Storage directories missing" "$WORK/out" "$WORK/err"'
+rmdir "$WORK/data/models/whisper" "$WORK/data/n8n-files"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "storage: a missing directory is reported"           err_has 'Storage directories missing:.*/models/whisper.*/n8n-files|Storage directories missing:.*/n8n-files.*/models/whisper'
+check "storage: says how to create them"                   err_has 'bash scripts/setup-storage-phase07.sh'
+check "storage: a missing directory does not stop the start" bash -c '[ "$RC" = 0 ] && up_names "^compose.storage.yml\|"'
+check "storage: a missing directory is not created at start" bash -c '[ ! -d "$0/models/whisper" ] && ! [ -s "$STUB_STORAGE_SETUP_LOG" ]' "$WORK/data"
+mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
+
+# #279: no per-start --force-recreate; a plain `up -d` recreates only what changed.
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "recreate: no --force-recreate on any up"            bash -c '! grep -q -- "--force-recreate" "$STUB_COMPOSE_LOG"'
+check "recreate: storage is one plain up -d (langfuse not named alone)" bash -c '[ "$(grep -c "^compose|compose.storage.yml|up|" "$STUB_COMPOSE_LOG")" = 1 ] && grep -qx "compose|compose.storage.yml|up|-d" "$STUB_COMPOSE_LOG"'
+check "recreate: n8n and the MCP servers: plain up -d"     grep -qx 'compose|compose.agentic.yml|up|-d n8n mcp-filesystem mcp-fetch mcp-browser' "$STUB_COMPOSE_LOG"
+check "recreate: no --no-deps on start-all's ups (#68: caddy/minio/qdrant inits run)" bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -q -- "--no-deps"'
 
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="vllm-huihui vllm-huihui-coder vllm-embed" \
     STUB_RUNNING="vllm-huihui vllm-huihui-coder vllm-embed"

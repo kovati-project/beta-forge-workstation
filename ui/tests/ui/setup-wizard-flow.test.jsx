@@ -52,7 +52,7 @@ describe('Back and resume', () => {
   it('Back goes to the previous step and keeps the earlier choice', async () => {
     atStep(2, { profile: 'dual-stack', hardware: { total_vram_gb: 96, gpus: [{}] } });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
-    await click(api, within(container).getByRole('button', { name: /Back: Profile/ }));
+    await click(api, within(container).getByRole('button', { name: /Back: Loadout/ }));
     expect(pageText(container)).toMatch(/Step 2/);
     expect(within(container).getByRole('radio', { name: 'Dual Stack' }).checked).toBe(true);
     expect(sessionStorage.getItem('setup_step')).toBe('1');
@@ -63,7 +63,7 @@ describe('Back and resume', () => {
     sessionStorage.setItem('setup_completed', JSON.stringify([0, 1]));
     const { container } = await renderPage('/setup', { overrides: incomplete });
     const text = pageText(container);
-    expect(text).toMatch(/✓Hardware✓Profile/);
+    expect(text).toMatch(/✓Hardware✓Loadout/);
   });
 });
 

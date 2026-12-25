@@ -8,7 +8,7 @@
   text-align: center;
   color: var(--text3);
   padding: 20px;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
 .stack-section.appliance {
@@ -16,35 +16,26 @@
   background-color: var(--surface2);
   border-radius: 4px;
   color: var(--text3);
-  font-size: 9px;
+  font-size: var(--fs-xs);
   text-align: center;
 }
 
-.error-banner {
-  background-color: rgba(255, 51, 51, 0.1);
-  border: 1px solid var(--red);
-  border-radius: 4px;
-  padding: 8px;
-  color: var(--red);
-  font-size: 9px;
-}
-
 .success-banner {
-  background-color: rgba(0, 255, 100, 0.1);
+  background-color: var(--green-a10);
   border: 1px solid var(--green);
   border-radius: 4px;
   padding: 8px;
   color: var(--green);
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .warning-banner {
-  background-color: rgba(255, 179, 71, 0.1);
+  background-color: var(--amber-a10);
   border: 1px solid var(--amber);
   border-radius: 4px;
   padding: 8px;
   color: var(--amber);
-  font-size: 9px;
+  font-size: var(--fs-xs);
 }
 
 .warning-banner ul {
@@ -54,11 +45,11 @@
 }
 
 .update-all-btn {
-  background-color: rgba(0, 255, 100, 0.1);
+  background-color: var(--green-a10);
   border: 1px solid var(--green);
   border-radius: 4px;
   padding: 8px 12px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--green);
   cursor: pointer;
   font-weight: 600;
@@ -68,7 +59,7 @@
 }
 
 .update-all-btn:hover:not(:disabled) {
-  background-color: rgba(0, 255, 100, 0.2);
+  background-color: var(--green-a20);
 }
 
 .update-all-btn:disabled {
@@ -88,7 +79,7 @@
 .update-progress pre {
   margin: 0;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text2);
   line-height: 1.4;
   white-space: pre-wrap;
@@ -98,7 +89,7 @@
 .stack-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -117,7 +108,7 @@
   color: var(--text3);
   text-transform: uppercase;
   letter-spacing: 0.2px;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
 }
 
 .stack-table td {
@@ -131,37 +122,43 @@
 }
 
 .stack-table tbody tr:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
-.service-name {
+:where(.stack-section) .service-name {
   color: var(--cyan);
   font-weight: 500;
+  /* size and overflow are what rendered: ServiceCard's .service-name used to
+     apply to this cell too (#354) */
+  font-size: var(--fs-base);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .image-name {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
 }
 
 .digest {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
   cursor: help;
 }
 
-.actions {
+:where(.stack-section) .actions {
   text-align: center;
 }
 
 .rollback-btn {
-  background-color: rgba(255, 179, 71, 0.1);
+  background-color: var(--amber-a10);
   border: 1px solid var(--amber);
   border-radius: 2px;
   padding: 4px 6px;
-  font-size: 7px;
+  font-size: var(--fs-2xs);
   color: var(--amber);
   cursor: pointer;
   transition: all 0.15s ease;
@@ -170,11 +167,6 @@
 }
 
 .rollback-btn:hover {
-  background-color: rgba(255, 179, 71, 0.2);
+  background-color: var(--amber-a20);
 }
 
-.empty {
-  text-align: center;
-  color: var(--text3);
-  padding: 16px !important;
-}

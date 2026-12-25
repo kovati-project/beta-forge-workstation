@@ -1,4 +1,5 @@
 import { Panel } from '../../Panel';
+import { PRODUCT_NAME } from '../../../utils/productName';
 
 export function HelpSettings() {
   return (
@@ -50,7 +51,7 @@ export function HelpSettings() {
 
       <Panel title="Stack Management">
         <div className="help-body">
-          <p>Controls the Docker Compose stacks that make up the Kovati OS service layer:</p>
+          <p>Controls the Docker Compose stacks that make up the {PRODUCT_NAME} service layer:</p>
           <ul>
             <li><strong>List stacks</strong> — shows all compose stacks and their current state (running, stopped, degraded)</li>
             <li><strong>Update from repo</strong> — pulls the latest compose file definitions from the Git repository and applies changes (equivalent to <span className="help-code">docker compose pull && docker compose up -d</span>)</li>
@@ -83,7 +84,7 @@ export function HelpSettings() {
         <div className="help-body">
           <p>Re-runs or resets the first-boot setup wizard:</p>
           <ul>
-            <li><strong>Re-run Setup Wizard</strong> — navigate back to <span className="help-code">/#/setup</span> to step through hardware detection, profile selection, secrets generation, and network configuration again</li>
+            <li><strong>Re-run Setup Wizard</strong> — navigate back to <span className="help-code">/#/setup</span> to step through hardware detection, loadout selection, secrets generation, and network configuration again</li>
             <li><strong>Verify Prerequisites</strong> — checks that all system requirements are still met (GPU drivers, Docker, required ports free)</li>
             <li><strong>Reset Setup State</strong> — clears the setup completion flag, allowing the wizard to run again on next page load. Use this if setup was interrupted or the system was reconfigured from scratch.</li>
           </ul>

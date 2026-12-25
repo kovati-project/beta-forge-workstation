@@ -3,7 +3,7 @@
 **Purpose:** Auto-start on boot, scheduled backups, recurring health checks, operational tooling  
 **No new services deployed.** This phase installs systemd units and validates the full stack.  
 **Scripts:** `setup-systemd-service.sh`, `start-all.sh`, `healthcheck.sh`, `backup.sh`  
-**Static unit:** `configs/systemd/ai-workstation.service`
+**Unit template:** `configs/systemd/ai-workstation.service.in` (rendered by `setup-systemd-service.sh`)
 
 ---
 
@@ -32,11 +32,11 @@ The script installs 5 units into `/etc/systemd/system/`:
 | ---- | ---- | ------- |
 | `ai-workstation.service` | oneshot + RemainAfterExit | Starts all services on boot via `start-all.sh` |
 | `ai-workstation-backup.service` | oneshot | Runs `backup.sh` |
-| `ai-workstation-backup.timer` | timer | Fires backup daily at 02:00 |
+| `ai-workstation-backup.timer` | timer | Fires backup daily at 03:30 (`BACKUP_ONCALENDAR`) |
 | `ai-workstation-healthcheck.service` | oneshot | Runs `healthcheck.sh` |
-| `ai-workstation-healthcheck.timer` | timer | Fires 5min after boot, then every 6h |
+| `ai-workstation-healthcheck.timer` | timer | Fires 5min after boot, then every 6h (enabled by the script) |
 
-The service unit uses literal paths (`/home/kasemo/ai-workstation/`) — no shell variable expansion.
+The service unit is rendered from `configs/systemd/ai-workstation.service.in`: the script fills in the repository path (`@PROJECT_DIR@`) and the user who ran `sudo` (`@USER@`), so the installed unit has literal paths (systemd does no shell variable expansion). It has `RequiresMountsFor=/data`. Re-run the script after a change to the template.
 
 **ExecStop** shuts down all compose stacks:
 ```
@@ -59,10 +59,9 @@ ssh kasemo@10.10.10.2 "sudo systemctl is-enabled ai-workstation"
 # Expected: enabled
 ```
 
-Enable the timers:
+The script already enables both timers (backup and health check). To check:
 ```bash
-ssh kasemo@10.10.10.2 "sudo systemctl enable --now ai-workstation-backup.timer && \
-  sudo systemctl enable --now ai-workstation-healthcheck.timer"
+ssh kasemo@10.10.10.2 "systemctl is-enabled ai-workstation-backup.timer ai-workstation-healthcheck.timer"
 ```
 
 ---
@@ -202,15 +201,7 @@ ssh kasemo@10.10.10.2 "sudo systemctl daemon-reload"
 
 ## Systemd Unit Reference
 
-The static reference unit is at `configs/systemd/ai-workstation.service`. The `setup-systemd-service.sh` generator produces the same unit with paths set at install time. Both should be kept in sync.
-
-To install the static unit directly (alternative to the generator script):
-```bash
-scp configs/systemd/ai-workstation.service kasemo@10.10.10.2:/tmp/
-ssh kasemo@10.10.10.2 "sudo cp /tmp/ai-workstation.service /etc/systemd/system/ && \
-  sudo systemctl daemon-reload && \
-  sudo systemctl enable ai-workstation"
-```
+The unit is kept in one place, the template `configs/systemd/ai-workstation.service.in`. It has `@PROJECT_DIR@` and `@USER@` placeholders and cannot be copied into `/etc/systemd/system` as is: install it with `sudo bash scripts/setup-systemd-service.sh`, which renders it for the repository it runs from and the user who ran `sudo`, and re-run the script after the template changes.
 
 ---
 
@@ -224,4 +215,4 @@ ssh kasemo@10.10.10.2 "sudo cp /tmp/ai-workstation.service /etc/systemd/system/ 
 | `start-all.sh` exits with "Code generation services failed" | compose.codegen.yml error is non-fatal (`\|\| echo "…"`) — check `docker logs openhands` |
 | Backup script fails | `/data/backups` not writable — `sudo chown kasemo:kasemo /data/backups` |
 | Timers not firing | `systemctl list-timers` shows timers but `ACTIVATES` column empty — `sudo systemctl daemon-reload && sudo systemctl restart ai-workstation-backup.timer` |
-| `$USER` not expanded in unit | Correct by design — systemd units use literal `kasemo`; `$USER` is not expanded in ExecStart/ExecStop |
+| `$USER` not expanded in unit | Correct by design — `setup-systemd-service.sh` writes the literal user and path into the unit; systemd does not expand `$USER` in ExecStart/ExecStop |

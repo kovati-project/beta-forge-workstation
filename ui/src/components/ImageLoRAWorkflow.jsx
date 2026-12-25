@@ -54,7 +54,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
         {step === 1 && (
           <div className="workflow-step">
             <div className="step-header">DATASET</div>
-            <p style={{ color: 'var(--text3)', fontSize: '10px' }}>
+            <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
               Upload images or browse MinIO /data/training/images/
             </p>
             <div style={{ marginTop: '12px' }}>
@@ -68,7 +68,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
         {step === 2 && (
           <div className="workflow-step">
             <div className="step-header">ANNOTATION (OPTIONAL)</div>
-            <p style={{ color: 'var(--text3)', fontSize: '10px' }}>
+            <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
               Open Label Studio for image captioning
             </p>
             <div style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
@@ -129,7 +129,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
         {step === 4 && (
           <div className="workflow-step">
             <div className="step-header">GPU ASSIGNMENT</div>
-            <p style={{ color: 'var(--text3)', fontSize: '10px' }}>
+            <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
               Using training-lora-image (GPU 1+2) · GPU 0+3 remain available for inference
             </p>
             <div style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
@@ -166,12 +166,12 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
               </Btn>
             </div>
             {!TRAINING_JOBS_SUPPORTED && (
-              <p className="training-unsupported" role="note" style={{ color: 'var(--amber)', fontSize: '10px', marginTop: '8px' }}>
+              <p className="training-unsupported" role="note" style={{ color: 'var(--amber)', fontSize: 'var(--fs-sm)', marginTop: '8px' }}>
                 {TRAINING_UNSUPPORTED_NOTICE}
               </p>
             )}
             {error && (
-              <p role="alert" style={{ color: 'var(--red)', fontSize: '10px', marginTop: '8px' }}>{error}</p>
+              <p role="alert" style={{ color: 'var(--red)', fontSize: 'var(--fs-sm)', marginTop: '8px' }}>{error}</p>
             )}
           </div>
         )}

@@ -152,21 +152,26 @@ function ItemsTable({ type, items }) {
 }
 
 export function StorageDetail({ type, name, onBack }) {
-  const [detail, setDetail] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  // The answer is stored with the item it is for: while another item loads,
+  // `loading` is derived from the key, and a late answer for the previous item
+  // is dropped (#288: no setState straight from the effect).
+  const key = `${type}:${name}`;
+  const [result, setResult] = useState({ key: null, detail: null, error: null });
 
   useEffect(() => {
-    setLoading(true);
-    setError(null);
+    let cancelled = false;
     getStorageDetail(type, name)
-      .then((d) => {
-        if (d) setDetail(d);
-        else setError('No data returned from server.');
-      })
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
+      .then((d) => (d
+        ? { detail: d, error: null }
+        : { detail: null, error: 'No data returned from server.' }))
+      .catch((e) => ({ detail: null, error: e.message }))
+      .then((r) => { if (!cancelled) setResult({ key: `${type}:${name}`, ...r }); });
+    return () => { cancelled = true; };
   }, [type, name]);
+
+  const loading = result.key !== key;
+  const detail = loading ? null : result.detail;
+  const error = loading ? null : result.error;
 
   return (
     <div className="storage-detail">

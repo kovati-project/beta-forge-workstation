@@ -5,7 +5,7 @@
 }
 
 .gpu-header {
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   text-transform: uppercase;
   color: var(--text);
@@ -22,18 +22,18 @@
   gap: 8px;
 }
 
-.info-row {
+:where(.text-lora-gpu) .info-row {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: var(--fs-sm);
 }
 
-.info-label {
+:where(.text-lora-gpu) .info-label {
   color: var(--text3);
   font-weight: 600;
 }
 
-.info-value {
+:where(.text-lora-gpu) .info-value {
   color: var(--text);
 }
 
@@ -57,21 +57,21 @@
   background-color: var(--amber-dim);
   border: 2px solid var(--amber);
   border-radius: 4px;
-  font-size: 11px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--amber);
   margin: 0 6px;
 }
 
-.bridge-line {
-  font-size: 10px;
+:where(.text-lora-gpu) .bridge-line {
+  font-size: var(--fs-sm);
   color: var(--amber);
   font-family: var(--mono);
   letter-spacing: 1px;
 }
 
 .warning-box {
-  background-color: rgba(255, 179, 71, 0.1);
+  background-color: var(--amber-a10);
   border: 1px solid var(--amber);
   border-radius: 4px;
   padding: 12px;
@@ -81,14 +81,14 @@
 }
 
 .warning-icon {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   color: var(--amber);
   flex-shrink: 0;
 }
 
-.warning-text {
+:where(.text-lora-gpu) .warning-text {
   flex: 1;
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
 }
 
@@ -118,13 +118,13 @@
 }
 
 .ack-label {
-  font-size: 10px;
+  font-size: var(--fs-sm);
   color: var(--text2);
   cursor: pointer;
   user-select: none;
 }
 
-.button-row {
+:where(.text-lora-gpu) .button-row {
   display: flex;
   justify-content: space-between;
   gap: 8px;

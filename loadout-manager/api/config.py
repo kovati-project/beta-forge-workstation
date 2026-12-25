@@ -139,7 +139,10 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
         raise HTTPException(status_code=400, detail=f"Unknown config key: {key}")
     # GET returns MASKED in place of a sensitive value. Sending it back would
     # replace the real secret with the bullets and recreate services (#288).
-    if body.value.strip() == MASKED:
+    # Any run of the mask character counts: a pasted or retyped mask can be one
+    # bullet longer or shorter than the six GET sends.
+    stripped = body.value.strip()
+    if stripped and set(stripped) == {MASKED[0]}:
         raise HTTPException(status_code=400, detail=(
             f"{key}: that is the masked placeholder, not a value. Type the new value."))
     _validate_value(key, body.value)

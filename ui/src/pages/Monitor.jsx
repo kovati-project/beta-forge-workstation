@@ -19,6 +19,7 @@ import {
   tabFromParam,
   tabPath,
 } from '../utils/historyChart';
+import { PageHeader } from '../components/PageHeader';
 import './Monitor.css';
 
 function Overview({ alerts }) {
@@ -61,10 +62,9 @@ export function Monitor() {
 
   return (
     <div className="monitor-page">
-      <header className="page-header">
-        <h1>Monitor</h1>
+      <PageHeader title="Monitor">
         <span className="system-mode">{state?.systemMode || 'workstation'}</span>
-      </header>
+      </PageHeader>
 
       {/* Each tab is a route (/monitor/alerts, ...), so these are links in a nav
           with aria-current, not an ARIA tablist: role="tab" promises arrow-key

@@ -8,20 +8,25 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   color: var(--text2);
 }
 
-.status-indicator {
+:where(.external-access-section) .status-indicator {
+  /* rendered values: the Admin, External Access and OpenAI endpoint
+     .status-indicator rules all used to apply to all three (#354) */
   display: flex;
   align-items: center;
   gap: 6px;
+  font-weight: bold;
+  font-size: var(--fs-xl);
+  padding: 0.5rem 0;
 }
 
 .routes-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 9px;
+  font-size: var(--fs-xs);
   background-color: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -49,17 +54,23 @@
 }
 
 .routes-table tbody tr:hover {
-  background-color: rgba(0, 255, 255, 0.03);
+  background-color: var(--cyan-a04);
 }
 
-.service-name {
+:where(.external-access-section) .service-name {
   color: var(--cyan);
   font-weight: 500;
+  /* size and overflow are what rendered: ServiceCard's .service-name used to
+     apply to this cell too (#354) */
+  font-size: var(--fs-base);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .path {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 8px;
+  font-size: var(--fs-2xs);
   color: var(--text3);
 }
 
@@ -69,9 +80,3 @@
   background-color: var(--surface);
 }
 
-.loading {
-  text-align: center;
-  color: var(--text3);
-  padding: 12px;
-  font-size: 9px;
-}

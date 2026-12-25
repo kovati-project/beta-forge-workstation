@@ -45,7 +45,7 @@ export function HelpResources() {
           </ol>
           <h3 style={{marginTop: 10}}>Dataset format for text LoRA</h3>
           <p>Axolotl expects JSONL with one JSON object per line. Recommended format (instruction tuning):</p>
-          <pre className="help-code" style={{display: 'block', padding: '8px 10px', marginTop: 6, lineHeight: 1.6, fontSize: 10}}>
+          <pre className="help-code" style={{display: 'block', padding: '8px 10px', marginTop: 6, lineHeight: 1.6, fontSize: 'var(--fs-sm)'}}>
 {`{"instruction": "Summarize this:", "input": "...", "output": "..."}`}
           </pre>
         </div>

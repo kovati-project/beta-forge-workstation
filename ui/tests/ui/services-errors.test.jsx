@@ -66,7 +66,7 @@ describe('/status fails', () => {
     expect(pageText(main)).toMatch(/Telemetry unavailable/);
     expect(pageText(main)).toMatch(/GET \/status failed: status backend down/);
     expect(pageText(main)).toMatch(/Unavailable: active loadout/);
-    expect(pageText(main)).not.toMatch(/No active profile/);
+    expect(pageText(main)).not.toMatch(/No active loadout/);
   });
 
   it('the GPU cards come back when /status answers again', async () => {
