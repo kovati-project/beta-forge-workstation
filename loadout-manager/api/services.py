@@ -30,6 +30,7 @@ from .envfile import read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
+from . import progress  # noqa: E402
 from . import service_locks  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
@@ -455,14 +456,23 @@ def _refuse_log_only(name: str) -> None:
 
 
 @router.post("/services/{name}/start")
-async def start_service(name: str) -> Dict:
+async def start_service(name: str, request: Request = None) -> Dict:
     """Start a service via Docker SDK (fast, no path-resolution issues).
     Falls back to docker compose only when the container doesn't exist yet.
     GPU services are refused unless they belong to the active profile;
     log-only services (config.LOG_ONLY_SERVICES) and those the host opted out
     of (DISABLED_SERVICES) always. One that is not running is also refused (409)
     while a database or Redis it depends on is not running and healthy, and any
-    start while another action on the service runs (api/service_locks.py)."""
+    start while another action on the service runs (api/service_locks.py).
+
+    With ``Accept: text/event-stream``, a wait for a database is streamed as
+    progress lines, then the outcome (api/progress.py)."""
+    return await progress.respond(request, lambda report: _gated_start(name, report))
+
+
+async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
+    """Body of POST /services/{name}/start: the refusals, then _start under the
+    GPU gate and the service's claim."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
@@ -470,11 +480,11 @@ async def start_service(name: str) -> Dict:
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "starting")
-    return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name),
+    return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name, report),
                                    name=name, done=lambda: _release_gate(gate))
 
 
-async def _start(name: str) -> Dict:
+async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
     # Pre-flight: secrets gate
     missing = _missing_secrets(name)
     if missing:
@@ -506,7 +516,9 @@ async def _start(name: str) -> Dict:
     # crash-loops. Neither `docker start` nor `up --no-deps` looks. A running one
     # is not changed by a start, so it is not waited for.
     if compose_file and (container is None or container.status != "running"):
-        blocked = await db_gate.unhealthy_dependencies(_COMPOSE_DIR, compose_file, svc)
+        blocked = await progress.wait_for_databases(
+            _COMPOSE_DIR, compose_file, svc, report,
+            f"What {name} depends on is healthy; starting it…")
         if blocked:
             raise HTTPException(status_code=409,
                                 detail=f"Cannot start {name}, {db_gate.why_held(blocked)}. "

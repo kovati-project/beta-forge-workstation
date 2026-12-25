@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
@@ -22,6 +22,8 @@ export function StackManagementSection({ isAppliance }) {
   const [notice, setNotice] = useState(null);
   const { confirm } = useDialogs();
   const rollingBack = useInFlight();
+  // Per service: what a rollback in flight is waiting for (a database).
+  const [rollbackProgress, setRollbackProgress] = useState({});
 
   // Databases the update pulled a new image for but never recreates (#233).
   const manualLines = updateLines
@@ -87,12 +89,15 @@ export function StackManagementSection({ isAppliance }) {
     await rollingBack.run(serviceName, async () => {
       setError(null);
       setNotice(null);
+      const showProgress = (line) => setRollbackProgress((prev) => ({ ...prev, [serviceName]: line }));
       try {
-        const result = await rollbackService(serviceName);
+        const result = await rollbackService(serviceName, showProgress);
         setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
         await reload();
       } catch (err) {
         setError(`Rollback failed: ${err.message}`);
+      } finally {
+        showProgress(null);
       }
     });
   };
@@ -164,26 +169,35 @@ export function StackManagementSection({ isAppliance }) {
             </tr>
           ) : (
             images.map((image) => (
-              <tr key={image.service}>
-                <td className="service-name">{image.service}</td>
-                <td className="image-name">{image.image}</td>
-                <td className="digest" title={image.digest}>
-                  {truncateDigest(image.digest)}
-                </td>
-                <td className="actions">
-                  {image.previous_digest && (
-                    <button
-                      className="rollback-btn"
-                      onClick={() => handleRollback(image.service)}
-                      disabled={rollingBack.isBusy(image.service)}
-                      title="Roll back to the previous image"
-                      aria-label={`Roll back ${image.service}`}
-                    >
-                      {rollingBack.isBusy(image.service) ? 'Rolling back…' : 'Roll back'}
-                    </button>
-                  )}
-                </td>
-              </tr>
+              <Fragment key={image.service}>
+                <tr>
+                  <td className="service-name">{image.service}</td>
+                  <td className="image-name">{image.image}</td>
+                  <td className="digest" title={image.digest}>
+                    {truncateDigest(image.digest)}
+                  </td>
+                  <td className="actions">
+                    {image.previous_digest && (
+                      <button
+                        className="rollback-btn"
+                        onClick={() => handleRollback(image.service)}
+                        disabled={rollingBack.isBusy(image.service)}
+                        title="Roll back to the previous image"
+                        aria-label={`Roll back ${image.service}`}
+                      >
+                        {rollingBack.isBusy(image.service) ? 'Rolling back…' : 'Roll back'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                {rollbackProgress[image.service] && (
+                  <tr className="rollback-progress">
+                    <td colSpan="4">
+                      <div role="status">{rollbackProgress[image.service]}</div>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))
           )}
         </tbody>

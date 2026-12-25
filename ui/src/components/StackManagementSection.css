@@ -86,6 +86,10 @@
   word-break: break-word;
 }
 
+.rollback-progress td {
+  overflow-wrap: anywhere;
+}
+
 .stack-table {
   width: 100%;
   border-collapse: collapse;
