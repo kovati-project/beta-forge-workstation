@@ -84,6 +84,7 @@ echo "Starting Piper (TTS)..."
 remove_orphan whisper ai-inference
 remove_orphan piper ai-voice
 remove_orphan piper-openai ai-voice
+ensure_workstation_network
 docker compose -f docker/compose.voice.yml up -d
 echo "✓ Piper TTS starting (Whisper STT is not started here: it comes with a loadout that includes it)"
 echo ""

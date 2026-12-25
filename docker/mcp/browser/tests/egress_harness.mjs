@@ -2,21 +2,38 @@
 //
 //   node egress_harness.mjs real   the proxy with its real policy
 //   node egress_harness.mjs test   the proxy with only 127.0.0.1 allowed, so a
-//                                  loopback stub can stand in for a public site
+//                                  loopback stub can stand in for a public site;
+//                                  names under .stubbed.invalid get the DNS
+//                                  answers in ANSWERS below
 //
 // Starts a stub HTTP server, a misbehaving raw server and the proxy on loopback
 // and prints one JSON line, {"proxy": <port>, "stub": <port>, "bad": <port>},
 // then runs until killed. The stub answers every request with JSON naming the
 // method, path and Host it saw. The bad server answers by path with a response
 // Node's client accepts but that could crash a careless proxy (/s099, /s000,
-// /s700, /reason), one it rejects (/garbage), or a reset (/reset). Refusals the
-// proxy logs go to stderr.
+// /s700, /reason, /trailer), one it rejects (/garbage), or a reset (/reset).
+// Refusals the proxy logs go to stderr.
+import dns from 'node:dns/promises';
 import http from 'node:http';
 import net from 'node:net';
 import { createEgressProxy } from '../egress-proxy.mjs';
 
 const mode = process.argv[2];
 const options = mode === 'test' ? { isBlocked: (a) => a !== '127.0.0.1' } : {};
+
+// Only the proxy's own lookup (dns/promises) sees these. The real resolver does
+// not know the names, so a connection made by name instead of by the checked
+// address cannot succeed.
+const ANSWERS = {
+  'public.stubbed.invalid': ['127.0.0.1'],
+  'mixed.stubbed.invalid': ['127.0.0.1', '127.0.0.2'],     // one allowed, one not
+  'empty.stubbed.invalid': [],
+};
+if (mode === 'test') {
+  const lookup = dns.lookup;
+  dns.lookup = async (host, opts) => (Object.hasOwn(ANSWERS, host)
+    ? ANSWERS[host].map((address) => ({ address, family: 4 })) : lookup(host, opts));
+}
 
 const stub = http.createServer((req, res) => {
   req.resume();
@@ -33,6 +50,7 @@ const BAD = {
   '/s700': 'HTTP/1.1 700 Big\r\nContent-Length: 2\r\n\r\nok',
   '/reason': 'HTTP/1.1 200 O\x7fK\r\nContent-Length: 2\r\n\r\nok',
   '/garbage': 'NOT HTTP AT ALL\r\n\r\n',
+  '/trailer': 'HTTP/1.1 200 OK\r\nTrailer: x\r\nContent-Length: 2\r\n\r\nok',   // writeHead refuses it
 };
 const bad = net.createServer((socket) => {
   socket.on('error', () => {});

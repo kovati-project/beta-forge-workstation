@@ -9,16 +9,18 @@
 # Usage: source "$REPO_ROOT/scripts/lib/first-owner.sh"
 #        first_owner_rows | while IFS='|' read -r state name note; do ...; done
 
-FIRST_OWNER_DOC="docs/troubleshooting-runbook.md, \"An app has no owner, or the API needs no key\""
+FIRST_OWNER_DOC="docs/troubleshooting-runbook.md, \"An App Has No Owner, or the API Needs No Key\""
 
 _first_owner_running() {
     [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]
 }
 
-# _first_owner_app NAME CONTAINER URL OPEN CLAIMED: one row. OPEN and CLAIMED are the
-# texts, without spaces, that the answer holds in that state. OPEN is looked for first.
+# _first_owner_app NAME CONTAINER URL OPEN CLAIMED [RISK]: one row. OPEN and CLAIMED are
+# the texts, without spaces, that the answer holds in that state. OPEN is looked for
+# first. RISK: what an unclaimed app means, when not the usual.
 _first_owner_app() {
     local name=$1 url=$3 open=$4 claimed=$5 answer code body
+    local risk=${6:-whoever opens it first becomes its owner}
     _first_owner_running "$2" || { echo "skipped|$name|not running"; return 0; }
     answer=$(curl -s --max-time 10 -w '\n%{http_code}' "$url" 2>/dev/null) || true   # the callers may run under set -e
     code=${answer##*$'\n'}
@@ -26,7 +28,7 @@ _first_owner_app() {
     if [[ "$code" != 200 ]]; then
         echo "unknown|$name|cannot tell whether it has an owner (HTTP ${code:-000} from $url)"
     elif [[ "$body" == *"$open"* ]]; then
-        echo "open|$name|has no owner account yet: whoever opens it first becomes its owner"
+        echo "open|$name|has no owner account yet: $risk"
     elif [[ "$body" == *"$claimed"* ]]; then
         echo "ok|$name|has an owner account"
     else
@@ -51,10 +53,13 @@ _first_owner_api() {
 first_owner_rows() {
     _first_owner_app n8n n8n http://localhost:5678/rest/settings \
         '"showSetupOnFirstLoad":true' '"showSetupOnFirstLoad":false'
-    # "onboarding" is only there while Open WebUI has no user
+    # Open WebUI has no field for "claimed": "onboarding" is there only while it has no
+    # user, and "status":true always is. If an update renames "onboarding", an unclaimed
+    # app would pass here, so check it when OPEN_WEBUI_TAG moves (a test fails then).
     _first_owner_app "Open WebUI" open-webui http://localhost:3000/api/config \
         '"onboarding":true' '"status":true'
     _first_owner_app Dify dify-api http://localhost:5001/console/api/setup \
-        '"step":"not_started"' '"step":"finished"'
+        '"step":"not_started"' '"step":"finished"' \
+        "whoever opens it first becomes its owner, unless DIFY_INIT_PASSWORD was set when it started"
     _first_owner_api
 }

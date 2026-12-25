@@ -22,6 +22,7 @@ services:
       - /data/models/comfyui/loras:/output/loras
       - /data/checkpoints/kohya:/output/checkpoints
       - /data/models/comfyui/checkpoints:/models/checkpoints
+      - ../configs/kohya:/configs:ro
     environment:
       - NVIDIA_VISIBLE_DEVICES=1,2
       - KOHYA_LOG_LEVEL=INFO

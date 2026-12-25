@@ -675,6 +675,15 @@ def test_the_services_list_and_logs_keep_working(tools, monkeypatch):
     assert r.status_code == 200 and r.json() == {"logs": ["a line"]}, r.text
 
 
+def test_backups_still_run_and_can_be_deleted(pending):
+    r = pending.client.post("/api/backup/run")
+    assert r.status_code == 200 and "Backup complete" in r.text, r.text
+    (pending.backups / "20261001-020000").mkdir()
+    r = pending.client.delete("/api/backup/20261001-020000")
+    assert r.status_code == 200, r.text
+    assert [c[:2] for c in pending.exec.calls] == [["docker", "run"]] * 2
+
+
 # ── a new way of launching something has to be looked at ─────────────────────
 
 # Method names that start a process or a container, whatever they are called on:
@@ -694,7 +703,8 @@ _MODULE_LAUNCHERS = {
     "asyncio": frozenset({"run", "create_subprocess_exec", "create_subprocess_shell"}),
 }
 # take a callable (or a name), so a launcher can be run without being called here
-_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer"})
+_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer",
+                       "add_task", "map", "call_soon"})
 # `build` runs containers on these: docker's client.images.build() and client.api.build()
 _BUILDERS = frozenset({"images", "api"})
 # a request posted to the docker API by hand, where the path is written out
@@ -708,15 +718,11 @@ _REGEX = "a regex match position, starts nothing"
 _LOCKED = "service_locks.run: runs a coroutine under a lock; what that launches is listed or gated"
 LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
-    ("main.py", "_run_blocking", "subprocess.run"): (1, _GATE),
-    ("api/setup.py", "_compose_output", "asyncio.create_subprocess_exec"): (1, _GATE),
+    ("main.py", "_run_in_group", "subprocess.Popen"):
+        (1, "the runner of _run_blocking, which asks first (checked below)"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
-    ("api/backup.py", "_execute", "asyncio.create_subprocess_exec"):
-        (1, "backup.sh helper: applies no stack, and matters while something is broken"),
-    ("api/backup.py", "delete_backup", "asyncio.create_subprocess_exec"):
-        (1, "rm helper: applies no stack"),
     ("api/hostpath.py", "mounted_source", "subprocess.run"): (1, "docker inspect: reads"),
     ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"): (1, "nvidia-smi: reads"),
     ("api/setup.py", "_run_wg", "subprocess.run"): (1, "wg: key tool, no container"),
@@ -746,8 +752,8 @@ def _launch_sites(source: str):
     A reference counts as much as a call, so a callable handed to to_thread,
     run_in_executor, partial, submit or Thread(target=) is seen. Known gaps:
 
-    - a method whose name is built at run time, unless it is used or handed on
-      where the getattr is;
+    - a method whose name is built at run time, unless what getattr returns is
+      called there, or is itself an argument of a call named in _INDIRECT;
     - exec/eval, __import__ and importlib;
     - a module aliased other than by `import as` or `name = module` (through a
       container, an attribute, a parameter or tuple unpacking);
@@ -839,10 +845,35 @@ def _launches():
             found[path.relative_to(LM_DIR).as_posix(), name, expression] += 1
     return dict(found)
 
+def test_only_the_backup_helpers_start_without_the_env_gate():
+    """start_process(env_gate=False) runs a command whatever docker/.env is like."""
+    found = set()
+    for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(function):
+                if (isinstance(node, ast.keyword) and node.arg == "env_gate"
+                        and not (isinstance(node.value, ast.Constant) and node.value.value is True)):
+                    found.add((path.relative_to(LM_DIR).as_posix(), function.name))
+    assert found == {("api/backup.py", "_execute"), ("api/backup.py", "delete_backup")}
+
+
 def test_every_launch_site_is_listed():
     """A new one is added to LAUNCHES once it goes through secrets.start_process
     or asks secrets.refuse_if_env_pending() itself, or needs neither (say why)."""
     assert _launches() == {site: count for site, (count, _) in LAUNCHES.items()}
+
+
+def test_only_the_gated_runner_uses_the_switchs_process_runner():
+    """main._run_in_group has no gate of its own: nothing but _run_blocking,
+    which has, may name it."""
+    users = []
+    for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
+        for top in ast.parse(path.read_text(encoding="utf-8")).body:
+            users += [(path.name, getattr(top, "name", "")) for n in ast.walk(top)
+                      if getattr(n, "attr", getattr(n, "id", None)) == "_run_in_group"]
+    assert users == [("main.py", "_run_blocking")]
 
 
 @pytest.mark.parametrize("source", [
@@ -880,6 +911,9 @@ def test_every_launch_site_is_listed():
     "threading.Timer(1, getattr(c, a))",
     "pool.submit(getattr(c, a))",
     "asyncio.to_thread(func=getattr(c, a))",
+    "background_tasks.add_task(getattr(c, a))",
+    "pool.map(getattr(c, a), names)",
+    "loop.call_soon(getattr(c, a))",
     "import subprocess\nsp = subprocess\nsp.run(['docker'])",
     "import subprocess\nsp = subprocess\nsp.check_output(['docker'])",
     "import os\no: object = os\np = o\np.system('docker')",
