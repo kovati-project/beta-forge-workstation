@@ -10,6 +10,10 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
 
 ## [Unreleased]
 
+### Fixed
+
+- Follow-up to #578 (#583): `BackupNoData` also fires when loadout-manager is scraped but has no backup metrics. One backup run that cannot be read no longer hides the others: it is counted (`health.unreadable_runs`), listed as `unreadable`, and no longer makes the Backups page fail. "Last backup" and the history are ordered by when the runs ran, not by their names. Ages under an hour are given in minutes, and an overdue age no longer reads the same as the limit. The Backups help text describes what the page does.
+
 ### Security
 
 - Follow-up to #559: where two forms of the known secrets overlap in a text (or one overlaps itself), replacing one broke the match of the other, so part of a value stayed readable in logs and API responses; #559's added forms could leave readable what was blanked before it. Every form is now looked for in the text as it came and all of what any of them covers is blanked, as one `***` where they overlap. The `NAME=value`, URL and signature rules are applied to that as well as to the text with the forms replaced one by one, so nothing is shown that was hidden before.
