@@ -118,6 +118,13 @@ loadout-manager reports it at `GET /api/version` and in the UI sidebar.
   upgrade notes and `docs/security-api-access.md` printed nothing unless authentication was
   enforced; it now asks loadout-manager for the setting.
 - A loadout switch that fails after the running loadout was torn down no longer leaves nothing running (#275). When the new loadout is refused by the VRAM check after teardown (memory held by something unmanaged) or its `up` fails, the loadout-manager starts the previous loadout again; `last_error` says what failed and whether the rollback worked. No rollback is attempted on top of a failed cleanup (some of the new loadout may still be up; it stays recorded as active, as before).
+- Script nits from the 2026-12 audit (#407). `update-system.sh driver latest` never found an
+  upgrade; it now does, and installs the package apt lists, so an `-open` or `-server` driver keeps
+  its flavour. `setup-minio-buckets.sh` and `sync-checkpoints.sh` give `mc` the MinIO password on
+  stdin instead of as an argument any local user could read in `ps`. `setup-storage.sh` and
+  `setup-storage-phase04.sh` no longer assume a user called `kasemo`; phase 07 and 09 no longer run
+  a recursive `chmod -R 755` over the model and document trees; `start-all.sh` runs the health check
+  next to it from any directory; phase 05 no longer says the first signup becomes admin (#245).
 - The activation VRAM check also covers GPUs that `gpu_assignment` uses outside `exclusive_gpus` (vllm-embed on GPU1 in `inference-pair-a`), so a full GPU there is refused: at `/activate` when no loadout is running, otherwise by the check after teardown, which now rolls back (#275).
 - `docker compose` calls made by `POST /api/services/{name}/start|stop` have a timeout (`LOADOUT_UP_TIMEOUT`, default 300 s): a hung compose or a long image pull no longer holds the request and blocks every switch (#275).
 - `POST /schedule` with `"days": []` is refused with 400 (#409): the scheduler read the empty list as no restriction and fired every day. Entries already saved that way keep running daily; delete them (`DELETE /schedule/{id}`) if that was not intended.
