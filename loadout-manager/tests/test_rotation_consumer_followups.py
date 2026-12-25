@@ -170,6 +170,18 @@ def test_the_hint_of_a_stopped_consumer_recreates_what_runs_and_starts_nothing_e
                                     _up_d("authentik-worker")]
 
 
+def test_a_consumer_that_cannot_be_looked_at_stays_in_the_hint_and_is_not_started(host):
+    """Unlike one that does not exist: the inspect failed for another reason."""
+    _containers(host, redis="running", authentik="exited", authentik_worker="running")
+    host.exec.rules.insert(0, lambda a: (1, ["Cannot connect to the Docker daemon"])
+                           if a[:3] == ["docker", "container", "inspect"]
+                           and a[-1] == "authentik-worker" else None)
+    _fail_redis(host)
+    detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
+    assert _commands_of(detail) == [_up_d("redis"), _no_start("authentik"),
+                                    _no_start("authentik-worker")]
+
+
 def test_a_stopped_consumer_of_a_redis_with_the_old_password_is_held_back(host):
     """A stopped Redis is not started by the hint either."""
     _containers(host, redis="exited", authentik="exited", authentik_worker="created")

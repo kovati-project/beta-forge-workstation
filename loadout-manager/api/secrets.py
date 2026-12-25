@@ -562,8 +562,9 @@ async def _stopped_hint(compose_file: str, service: str, first: List[str]) -> Li
     """The host commands for a held back stopped ``service``: for the Redis
     containers ``first``, then for what is given their passwords. Unlike
     db_gate.how_to_recreate they start nothing that is stopped: `up -d` for what
-    runs, `up --no-start` for what does not. One without a container is left out,
-    so that none is created."""
+    runs, `up --no-start` for what does not. One known to have no container is left
+    out, so that none is created; one that cannot be looked at stays in, with
+    `--no-start` as it may be the stopped one."""
     from . import db_gate, stack  # both import this module
 
     redis = [s for f, s in sorted(db_gate.WAIT_ONLY)
@@ -573,11 +574,12 @@ async def _stopped_hint(compose_file: str, service: str, first: List[str]) -> Li
         given.append(service)
     commands = []
     for s in [*redis, *given]:
-        state = await _db_container_state(db_gate.container_of(COMPOSE_DIR, compose_file, s))
-        if state == "running":
+        rc, out = await _run(["docker", "container", "inspect", "-f", "{{.State.Running}}",
+                              db_gate.container_of(COMPOSE_DIR, compose_file, s)])
+        if rc == 0 and out.strip() == "true":
             commands.append(stack.recreate_command(compose_file, s))
-        # "absent" is also a failed inspect: the Redis and this service are named anyway
-        elif state == "stopped" or s == service or s in redis:
+        # the Redis and this service have a part in the result: named in any case
+        elif rc == 0 or not db_gate._NO_CONTAINER.search(out) or s == service or s in redis:
             commands.append(f"docker compose --env-file docker/.env -f docker/{compose_file} "
                             f"up --no-start --no-deps --force-recreate {s}")
     return commands
