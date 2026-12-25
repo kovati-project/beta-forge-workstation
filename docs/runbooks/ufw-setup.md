@@ -219,6 +219,9 @@ and is gone otherwise:
 sudo iptables -S DOCKER-USER
 ```
 
+If the reload failed, or the jump is missing although the file holds a block, published
+ports are open: fix the error and run `sudo ufw reload` again.
+
 Remove all rules and reset to defaults (destructive; UFW is left disabled; it keeps
 dated copies of its rule files in `/etc/ufw/`), then clear the Docker rules:
 
