@@ -4,6 +4,7 @@ import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDialogs } from '../hooks/useDialogs';
+import { busyText } from '../utils/apiErrors';
 import './ConfigSection.css';
 
 export function ConfigSection({ isAppliance }) {
@@ -16,6 +17,7 @@ export function ConfigSection({ isAppliance }) {
   const [showValue, setShowValue] = useState(false);
   const [saving, setSaving] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
 
   // On mount, on Refresh and after a save; a late or superseded answer is
@@ -56,13 +58,14 @@ export function ConfigSection({ isAppliance }) {
     if (entry.affects?.length > 0
         && !(await confirm({
           title: `Save ${key}?`,
-          message: `This recreates ${entry.affects.join(', ')} if running; anything using them is interrupted.`,
+          message: `This recreates ${entry.affects.join(', ')}. A running service restarts, which interrupts anything using it; a stopped one stays stopped.`,
           confirmLabel: 'Save',
         }))) {
       return;
     }
     setSaving(key);
     setError(null);
+    setBusy(null);
     try {
       await updateConfig(key, draft);
       setSaved(key);
@@ -72,7 +75,9 @@ export function ConfigSection({ isAppliance }) {
       // Refresh to update value_set indicator
       await reload();
     } catch (err) {
-      setError(`Failed to save ${key}: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to save ${key}: ${err.message}`);
     } finally {
       setSaving(null);
     }
@@ -110,6 +115,7 @@ export function ConfigSection({ isAppliance }) {
     <div className="config-section">
       {refresh}
       {error && <div role="alert" className="error-banner">{error}</div>}
+      {busy && <div role="status" className="warning-banner">{busy}</div>}
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">
@@ -138,7 +144,7 @@ export function ConfigSection({ isAppliance }) {
                         <div className="config-edit-row">
                           {entry.affects?.length > 0 && (
                             <div className="restart-notice">
-                              Saving will restart: {entry.affects.join(', ')}
+                              Saving recreates: {entry.affects.join(', ')}
                             </div>
                           )}
                           <div className="config-input-row">
@@ -168,6 +174,12 @@ export function ConfigSection({ isAppliance }) {
                               </button>
                             )}
                           </div>
+                          {draft.includes('$') && (
+                            <div className="literal-notice">
+                              A changed value is saved as typed: {'${NAME}'} in it is not filled in.
+                              To use a variable, edit docker/.env on the host.
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <span className={entry.value_set ? 'value-set' : 'value-unset'}>

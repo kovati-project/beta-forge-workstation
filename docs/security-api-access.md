@@ -558,3 +558,11 @@ body is not echoed back.
 | `LOADOUT_ALLOWED_ORIGINS` | empty | extra browser origins for writes and CORS |
 | `LOADOUT_ALLOWED_HOSTS` | empty | extra Host names accepted (DNS-rebinding allowlist) |
 | `WORKSTATION_HOST` | `10.10.10.2` | also added to the allowed origins |
+
+A value saved on the Settings page (`PATCH /api/config/<key>`) is taken as typed: compose does
+not expand a `$NAME` or `${NAME}` in it, nor cut it at ` #`. One that holds either is written
+quoted in `docker/.env`. So editing a value that refers to a variable, say
+`http://${WORKSTATION_HOST}:5173`, makes the reference plain text; only a value sent back
+unchanged stays as it was. The loadout manager does not expand references in the variables
+above anyway; for a setting that compose reads and should follow another variable, edit
+`docker/.env` on the host.

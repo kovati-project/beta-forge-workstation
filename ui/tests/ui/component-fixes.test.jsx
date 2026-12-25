@@ -67,7 +67,7 @@ describe('Settings > Configuration', () => {
       fireEvent.change(row(container, 'HF_TOKEN').querySelector('input'), { target: { value: 'hf_new' } });
     });
     await click(api, buttonByText(row(container, 'HF_TOKEN'), 'Save'));
-    expect(openDialog('Save HF_TOKEN?').textContent).toMatch(/recreates vllm-4gpu/);
+    expect(openDialog('Save HF_TOKEN?').textContent).toMatch(/recreates vllm-4gpu.*a stopped one stays stopped/);
     await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/config/HF_TOKEN', 'PATCH')).toHaveLength(0);
 
@@ -76,6 +76,18 @@ describe('Settings > Configuration', () => {
     const sent = api.callsTo('/api/config/HF_TOKEN', 'PATCH');
     expect(sent).toHaveLength(1);
     expect(sent[0].body).toEqual({ value: 'hf_new' });
+  });
+
+  it('says a value with `$` is saved as typed', async () => {
+    const { container, api } = await renderPage('/settings');
+    await click(api, within(row(container, 'WORKSTATION_HOST')).getByText('Edit'));
+    const type = (value) => act(async () => {
+      fireEvent.change(row(container, 'WORKSTATION_HOST').querySelector('input'), { target: { value } });
+    });
+    await type('box.lan');
+    expect(row(container, 'WORKSTATION_HOST').textContent).not.toMatch(/saved as typed/);
+    await type('http://${HOST}:5173');
+    expect(row(container, 'WORKSTATION_HOST').textContent).toMatch(/saved as typed: \$\{NAME\} in it is not filled in/);
   });
 
   it('saves a setting that affects nothing without asking', async () => {

@@ -28,6 +28,7 @@ try:
 except ImportError:
     from ..config import BATCH_SERVICES, MANAGED_SECRETS
 from . import compose_deps
+from . import errors
 from . import service_locks
 from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
                       every_assignment, multiline_values, read_env, read_text, reference_line,
@@ -418,6 +419,7 @@ async def _still_busy(compose_file: str, service: str, running: str,
 
     first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
              if c in not_recreated or await db_gate.has_old_password(c)]
+    first = await db_gate.with_idle(COMPOSE_DIR, compose_file, first)
     logger.warning("%s not recreated, %s still in progress on it", service, running)
     return {"service": service, "status": HELD_BACK,
             "detail": f"not recreated, {running} was still in progress on it after "
@@ -535,11 +537,13 @@ async def _recreate_if_stopped(compose_file: str, service: str, profile: Optiona
     if first:
         logger.warning("%s (stopped) not recreated, %s still has the old password",
                        service, " and ".join(first))
-        hint = db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, first)
+        commands = await _stopped_hint(compose_file, service, first)
         return {"service": service, "status": HELD_BACK,
                 "detail": f"not recreated, because {' and '.join(first)}, which it depends on, "
                           f"still has the old password. It is stopped, and starting it as it is "
-                          f"brings the old value back; once that is fixed, {hint}"}
+                          f"brings the old value back. Once that is fixed, recreate, on the host "
+                          f"and in this order (what is stopped stays stopped): "
+                          f"{' && '.join(commands)}"}
     rc, out = await _run(_compose(compose_file, profile)
                          + ["up", "--no-start", "--no-deps", "--force-recreate", service],
                          env=active_profile_env())
@@ -552,6 +556,31 @@ async def _recreate_if_stopped(compose_file: str, service: str, profile: Optiona
                           f"was recreated before starting it: the old container has the old value"}
     return {"service": service, "status": "recreated",
             "detail": "it was stopped: recreated, not started"}
+
+
+async def _stopped_hint(compose_file: str, service: str, first: List[str]) -> List[str]:
+    """The host commands for a held back stopped ``service``: for the Redis
+    containers ``first``, then for what is given their passwords. Unlike
+    db_gate.how_to_recreate they start nothing that is stopped: `up -d` for what
+    runs, `up --no-start` for what does not. One without a container is left out,
+    so that none is created."""
+    from . import db_gate, stack  # both import this module
+
+    redis = [s for f, s in sorted(db_gate.WAIT_ONLY)
+             if f == compose_file and db_gate.container_of(COMPOSE_DIR, f, s) in first]
+    given = [s for c in first for s in db_gate._password_consumers(COMPOSE_DIR, compose_file, c)]
+    if service not in given:        # it only depends on one that has the password
+        given.append(service)
+    commands = []
+    for s in [*redis, *given]:
+        state = await _db_container_state(db_gate.container_of(COMPOSE_DIR, compose_file, s))
+        if state == "running":
+            commands.append(stack.recreate_command(compose_file, s))
+        # "absent" is also a failed inspect: the Redis and this service are named anyway
+        elif state == "stopped" or s == service or s in redis:
+            commands.append(f"docker compose --env-file docker/.env -f docker/{compose_file} "
+                            f"up --no-start --no-deps --force-recreate {s}")
+    return commands
 
 
 async def _db_container_state(container: str) -> str:
@@ -710,11 +739,9 @@ def _claim_rotation():
     """
     m = _main()
     if m.state["switching"]:
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     if not m._claim_rotation():
-        raise HTTPException(status_code=409,
-                            detail="a secret rotation is already in progress; retry when it finishes")
+        raise errors.busy("a secret rotation is already in progress; retry when it finishes")
 
 
 @contextlib.contextmanager
@@ -727,8 +754,7 @@ def outside_switch(label: str):
     await between any check of the state and the `with`."""
     m = _main()
     if not m._claim_maintenance(label):
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     try:
         yield
     finally:

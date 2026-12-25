@@ -159,7 +159,7 @@ def test_update_without_a_healthcheck_wants_the_same_start_twice(stack, monkeypa
     _running(stack, "langfuse")
     _says(stack.exec, "postgres", NO_HEALTHCHECK)
     assert _update(stack)[-1] == "Update complete"
-    assert slept == [5] and len(_state_checks(stack.exec, "postgres")) == 2
+    assert slept == [2, 2, 2] and len(_state_checks(stack.exec, "postgres")) == 4
 
 
 def test_update_does_not_pass_a_crash_looping_database_without_a_healthcheck(stack, monkeypatch):
@@ -289,7 +289,7 @@ def test_an_interval_out_of_range_is_the_default(stack, monkeypatch, value):
     slept = _fake_sleep(monkeypatch)
     _running(stack, "langfuse")
     _says(stack.exec, "postgres", NO_HEALTHCHECK)
-    assert _update(stack)[-1] == "Update complete" and slept == [5]
+    assert _update(stack)[-1] == "Update complete" and slept == [2, 2, 2]
 
 
 @pytest.mark.parametrize("value", ["3601", "9" * 400], ids=["3601", "400 digits"])
@@ -319,9 +319,9 @@ def test_the_short_last_pause_does_not_pass_a_database_that_just_restarted(stack
     monkeypatch.setenv("DB_WAIT_TIMEOUT", "12")
     slept = _fake_sleep(monkeypatch)
     _running(stack, "langfuse")
-    # the looks are at 0, 5, 10 and 12 s; only the last two see the same start
-    _says(stack.exec, "postgres", *[f"none true false t{i}" for i in (0, 1, 2, 2)])
-    assert "langfuse: held back" in _update(stack)[-1] and slept == [5, 5, 2]
+    # the looks are at 0, 2, ... 12 s; only the last two see the same start
+    _says(stack.exec, "postgres", *[f"none true false t{i}" for i in (0, 1, 2, 3, 4, 5, 5)])
+    assert "langfuse: held back" in _update(stack)[-1] and slept == [2] * 6
 
 
 def test_a_long_interval_still_says_it_is_waiting(stack, monkeypatch):
@@ -331,11 +331,56 @@ def test_a_long_interval_still_says_it_is_waiting(stack, monkeypatch):
     _running(stack, "langfuse")
     _says(stack.exec, "postgres", NO_HEALTHCHECK)
     lines = _update(stack)
-    assert lines[-1] == "Update complete" and slept == [15, 15, 10]
+    assert lines[-1] == "Update complete" and slept == [2] * 20
     assert [l for l in lines if "aiting for" in l] == [
         "Waiting for postgres to be healthy (up to 180 s)…",
-        "Still waiting for postgres to be healthy (15 s of up to 180 s)…",
-        "Still waiting for postgres to be healthy (30 s of up to 180 s)…",
+        "Still waiting for postgres to be healthy (16 s of up to 180 s)…",
+        "Still waiting for postgres to be healthy (32 s of up to 180 s)…",
+    ]
+
+
+# ── the verdicts, the same as the scripts' ──────────────────────────────────
+
+def _verdict_cases():
+    """scripts/tests/db-wait-verdicts.cases, which the shell suite checks too."""
+    path = DOCKER.parent / "scripts" / "tests" / "db-wait-verdicts.cases"
+    for number, line in enumerate(path.read_text(encoding="ascii").split("\n"), 1):
+        if not line or line.startswith("#"):
+            continue
+        limit, interval, looks, verdict, count, seconds = line.split("|")
+        yield pytest.param(limit, interval, looks.split(";"), verdict == "pass", int(count),
+                           int(seconds), id=f"line{number}")
+
+
+@pytest.mark.parametrize("limit,interval,looks,passes,count,seconds", _verdict_cases())
+def test_a_wait_ends_as_it_does_in_the_scripts(api, monkeypatch, limit, interval, looks, passes,
+                                               count, seconds):
+    from api import db_gate
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", limit)
+    monkeypatch.setenv("DB_STABLE_INTERVAL", interval)
+    slept = _fake_sleep(monkeypatch)
+    _says(api.exec, "db", *looks)
+    assert asyncio.run(db_gate.wait_healthy(["db"])) == [passes]
+    assert (len(_state_checks(api.exec, "db")), sum(slept)) == (count, seconds)
+
+
+def test_a_database_without_a_healthcheck_does_not_slow_the_looks_at_another(api, monkeypatch):
+    """One look and one progress line per pause for all of them together."""
+    from api import db_gate
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "180")
+    monkeypatch.setenv("DB_STABLE_INTERVAL", "300")
+    slept = _fake_sleep(monkeypatch)
+    _says(api.exec, "slow", NO_HEALTHCHECK)
+    _says(api.exec, "quick", STARTING, STARTING, HEALTHY)
+    lines = []
+    assert asyncio.run(db_gate.wait_healthy(["slow", "quick"], lines.append)) == [True, True]
+    assert len(_state_checks(api.exec, "quick")) == 3     # found healthy at 4 s
+    assert slept == [2] * 90
+    assert lines[:3] == [
+        "Waiting for slow to be healthy (up to 180 s)… "
+        "Waiting for quick to be healthy (up to 180 s)…",
+        "Still waiting for slow to be healthy (4 s of up to 180 s)…",
+        "Still waiting for slow to be healthy (20 s of up to 180 s)…",
     ]
 
 

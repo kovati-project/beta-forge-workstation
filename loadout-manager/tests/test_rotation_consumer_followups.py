@@ -37,16 +37,48 @@ def host(api, monkeypatch):
     return api
 
 
+AUTH_CONTAINERS = {"redis": "authentik-redis", "authentik": "authentik",
+                   "authentik-worker": "authentik-worker"}
+
+
 def _containers(api, **states):
     """`docker compose ps` of services whose container is in the given state
-    ("running", "restarting", "exited", "created"); the others have none."""
+    ("running", "restarting", "exited", "created"); the others have none.
+    `docker container inspect` says the same of the Authentik ones."""
     states = {name.replace("_", "-"): state for name, state in states.items()}
+    by_container = {c: states.get(s) for s, c in AUTH_CONTAINERS.items()}
 
     def rule(argv):
         if argv[:2] == ["docker", "compose"] and "ps" in argv:
             asked = {argv[i + 1] for i, a in enumerate(argv) if a == "--status"}
             return 0, ["c0ffee"] if states.get(argv[-1]) in asked else []
-    api.exec.rules.append(rule)
+        if argv[:3] == ["docker", "container", "inspect"] and argv[-1] in by_container:
+            state = by_container[argv[-1]]
+            if state is None:
+                return 1, ["Error: No such container"]
+            return 0, ["true" if state in ("running", "restarting") else "false"]
+    api.exec.rules.insert(0, rule)      # before the fixture's "every container runs"
+
+
+def _up_d(service):
+    return f"docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps {service}"
+
+
+def _no_start(service):
+    return ("docker compose --env-file docker/.env -f docker/compose.auth.yml "
+            f"up --no-start --no-deps --force-recreate {service}")
+
+
+def _commands_of(detail):
+    """The host commands a held back result ends with, in order."""
+    return detail[detail.index("docker compose"):].split(" && ")
+
+
+def _redis_keeps(api, password="ak-redis-older"):
+    def inspect(argv):
+        if argv[:2] == ["docker", "inspect"] and "Config.Env" in argv[-2]:
+            return 0, [json.dumps([f"REDISCLI_AUTH={password}"])]
+    api.exec.rules.append(inspect)
 
 
 def _ups(api):
@@ -109,27 +141,46 @@ def test_a_stopped_stack_gets_the_new_redis_password_redis_first(host):
     assert body["status"] == "rotated"
 
 
+def _fail_redis(api):
+    api.exec.on(lambda a: "up" in a and a[-1] == "redis", rc=1, lines=["no space"])
+
+
 def test_a_stopped_consumer_of_a_redis_that_was_not_recreated_is_held_back(host):
+    """The worker was never created: following the hint must not create it, nor
+    start the server the operator had stopped."""
     _containers(host, redis="running", authentik="exited")
-    host.exec.on(lambda a: "up" in a and a[-1] == "redis", rc=1, lines=["no space"])
+    _fail_redis(host)
     body = _rotate(host, "AUTHENTIK_REDIS_PASSWORD")
     assert list(_ups(host)) == ["redis"] and body["status"] == "partial"
     s = _by_service(body)["authentik"]
     assert s["status"] == "held back"
     assert "authentik-redis" in s["detail"] and "stopped" in s["detail"]
-    assert "compose.auth.yml up -d --no-deps authentik)" in s["detail"]
+    assert _commands_of(s["detail"]) == [_up_d("redis"), _no_start("authentik")]
+    assert "authentik-worker" not in s["detail"] and "Operations" not in s["detail"]
+    assert _by_service(body)["authentik-worker"] == {"service": "authentik-worker",
+                                                     "status": "not running"}
+
+
+@pytest.mark.parametrize("state", ["running", "restarting"])
+def test_the_hint_of_a_stopped_consumer_recreates_what_runs_and_starts_nothing_else(host, state):
+    _containers(host, redis="running", authentik="exited", authentik_worker=state)
+    _fail_redis(host)
+    detail = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))["authentik"]["detail"]
+    assert _commands_of(detail) == [_up_d("redis"), _no_start("authentik"),
+                                    _up_d("authentik-worker")]
 
 
 def test_a_stopped_consumer_of_a_redis_with_the_old_password_is_held_back(host):
-    _containers(host, authentik="exited")
-
-    def inspect(argv):
-        if argv[:2] == ["docker", "inspect"] and "Config.Env" in argv[-2]:
-            return 0, [json.dumps(["REDISCLI_AUTH=ak-redis-older"])]
-    host.exec.rules.append(inspect)
+    """A stopped Redis is not started by the hint either."""
+    _containers(host, redis="exited", authentik="exited", authentik_worker="created")
+    _redis_keeps(host)
     body = _rotate(host, "AUTHENTIK_PG_PASSWORD")
     assert _ups(host) == {} and body["status"] == "partial"
-    assert _by_service(body)["authentik"]["status"] == "held back"
+    for name in ("authentik", "authentik-worker"):
+        s = _by_service(body)[name]
+        assert s["status"] == "held back"
+        assert _commands_of(s["detail"]) == [_no_start("redis"), _no_start("authentik"),
+                                             _no_start("authentik-worker")]
 
 
 @pytest.mark.parametrize("rc,says", [(1, "exit 1"), (124, "timed out")])
