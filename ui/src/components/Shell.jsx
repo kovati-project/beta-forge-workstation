@@ -11,6 +11,12 @@ import { useAlerts } from '../hooks/useAlerts';
 const NARROW = '(max-width: 768px)';
 const SIDEBAR_ID = 'app-sidebar';
 
+// Where focus goes when the control that had it is not shown on a wide screen.
+function focusPageLink() {
+  const sidebar = document.getElementById(SIDEBAR_ID);
+  (sidebar?.querySelector('a[aria-current="page"]') || document.getElementById('main-content'))?.focus();
+}
+
 export function Shell({ children }) {
   // Start polling hooks
   useGpuStatus();
@@ -30,6 +36,40 @@ export function Shell({ children }) {
   const mainColumnRef = useRef(null);
   const openNav = () => setNav({ open: true, route });
   const closeNav = useCallback(() => setNav((n) => ({ ...n, open: false })), []);
+
+  // Crossing the breakpoint hides the sidebar (narrow) or the menu button (wide).
+  // A hidden element drops focus to the body, so hand it to what took its place.
+  // An open drawer is handled by the effect below.
+  useEffect(() => {
+    // Not document.activeElement: browsers can blur the hidden element before
+    // they report the change. So remember it, unless focus left it while it was
+    // still shown (a click on blank space).
+    let focused = document.activeElement;
+    const onFocusIn = (e) => { focused = e.target; };
+    const onFocusOut = (e) => {
+      // The window lost focus, not the element: it is still the active one.
+      if (document.activeElement === e.target) return;
+      const { visibility, display } = window.getComputedStyle(e.target);
+      if (visibility !== 'hidden' && display !== 'none') focused = null;
+    };
+    const narrow = window.matchMedia(NARROW);
+    const onChange = (e) => {
+      if (e.matches) {
+        const sidebar = document.getElementById(SIDEBAR_ID);
+        if (sidebar?.contains(focused)) menuButtonRef.current?.focus();
+      } else if (focused === menuButtonRef.current) {
+        focusPageLink();
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    narrow.addEventListener('change', onChange);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      narrow.removeEventListener('change', onChange);
+    };
+  }, []);
 
   useEffect(() => {
     if (!nav.open) return undefined;
@@ -56,9 +96,8 @@ export function Shell({ children }) {
       }
       // The menu and close buttons are not shown at this width. Keep focus on a
       // sidebar link; otherwise go to the current page's link.
-      const sidebar = document.getElementById(SIDEBAR_ID);
-      if (sidebar?.querySelector('a:focus')) return;
-      (sidebar?.querySelector('a[aria-current="page"]') || document.getElementById('main-content'))?.focus();
+      if (document.getElementById(SIDEBAR_ID)?.querySelector('a:focus')) return;
+      focusPageLink();
     };
   }, [nav.open, closeNav]);
 

@@ -9,16 +9,25 @@ const menuButton = () => screen.getByRole('button', { name: /^navigation menu/i 
 const drawer = () => screen.queryByRole('dialog', { name: 'Navigation' });
 const open = () => fireEvent.click(menuButton());
 
-// jsdom has no layout: stand in for the media query and widen on demand.
-function mockWiden() {
-  let onChange;
+// jsdom has no layout: stand in for the media query and cross the breakpoint on
+// demand. It applies no CSS either: `hideAndBlur` does what a browser may do to the
+// focused element before it reports the change.
+function mockBreakpoint() {
+  const listeners = new Set();
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
     matches: true,
     media: query,
-    addEventListener: (_, fn) => { onChange = fn; },
-    removeEventListener: vi.fn(),
+    addEventListener: (_, fn) => listeners.add(fn),
+    removeEventListener: (_, fn) => listeners.delete(fn),
   }));
-  return () => act(() => onChange({ matches: false }));
+  const cross = (matches) => act(() => [...listeners].forEach((fn) => fn({ matches })));
+  return { widen: () => cross(false), narrow: () => cross(true) };
+}
+
+function hideAndBlur(el, style) {
+  Object.assign(el.style, style);
+  act(() => el.blur());
+  expect(document.activeElement).toBe(document.body);
 }
 
 describe('navigation drawer', () => {
@@ -133,7 +142,7 @@ describe('navigation drawer', () => {
   });
 
   it('widening with focus on the close button moves it to the current page link', async () => {
-    const widen = mockWiden();
+    const { widen } = mockBreakpoint();
     await renderPage('/tools');
     open();
     expect(document.activeElement.className).toBe('sidebar-close');
@@ -144,7 +153,7 @@ describe('navigation drawer', () => {
   });
 
   it('widening keeps focus on a sidebar link', async () => {
-    const widen = mockWiden();
+    const { widen } = mockBreakpoint();
     await renderPage('/tools');
     open();
     const link = screen.getByRole('link', { name: 'Admin' });
@@ -152,6 +161,98 @@ describe('navigation drawer', () => {
     widen();
     expect(drawer()).toBeNull();
     expect(document.activeElement).toBe(link);
+  });
+
+  it('narrowing with focus on a sidebar link moves it to the menu button', async () => {
+    const { narrow } = mockBreakpoint();
+    await renderPage('/tools');
+    screen.getByRole('link', { name: 'Admin' }).focus();
+    narrow();
+    expect(document.activeElement).toBe(menuButton());
+  });
+
+  it('narrowing again after widening an open drawer moves focus to the menu button', async () => {
+    const { widen, narrow } = mockBreakpoint();
+    await renderPage('/tools');
+    open();
+    widen();
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Tools' }));
+    narrow();
+    expect(document.activeElement).toBe(menuButton());
+  });
+
+  it('widening with focus on the menu button moves it to the current page link', async () => {
+    const { widen } = mockBreakpoint();
+    await renderPage('/tools');
+    menuButton().focus();
+    widen();
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Tools' }));
+  });
+
+  it('narrowing moves focus to the menu button when the link was blurred first', async () => {
+    const { narrow } = mockBreakpoint();
+    await renderPage('/tools');
+    const link = screen.getByRole('link', { name: 'Admin' });
+    link.focus();
+    hideAndBlur(link, { visibility: 'hidden' });
+    narrow();
+    expect(document.activeElement).toBe(menuButton());
+  });
+
+  it('widening moves focus to the page link when the menu button was blurred first', async () => {
+    const { widen } = mockBreakpoint();
+    await renderPage('/tools');
+    menuButton().focus();
+    hideAndBlur(menuButton(), { display: 'none' });
+    widen();
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Tools' }));
+  });
+
+  it('narrowing does not take focus after it left a sidebar link that was still shown', async () => {
+    const { narrow } = mockBreakpoint();
+    await renderPage('/tools');
+    const link = screen.getByRole('link', { name: 'Admin' });
+    link.focus();
+    act(() => link.blur()); // a click on blank space
+    narrow();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('narrowing still moves focus after the window itself lost focus', async () => {
+    const { narrow } = mockBreakpoint();
+    await renderPage('/tools');
+    const link = screen.getByRole('link', { name: 'Admin' });
+    link.focus();
+    fireEvent.focusOut(link); // another window: the link stays the active element
+    narrow();
+    expect(document.activeElement).toBe(menuButton());
+  });
+
+  it('crossing the breakpoint leaves focus in the page alone', async () => {
+    const { widen, narrow } = mockBreakpoint();
+    await renderPage('/tools');
+    const main = document.getElementById('main-content');
+    main.focus();
+    narrow();
+    widen();
+    expect(document.activeElement).toBe(main);
+  });
+
+  it.each([
+    ['Ctrl-click', { ctrlKey: true }],
+    ['Cmd-click', { metaKey: true }],
+    ['Shift-click', { shiftKey: true }],
+    ['Alt-click', { altKey: true }],
+    ['middle-click', { button: 1 }],
+  ])('stays open on a %s on a link (new tab, window or download)', async (_, init) => {
+    await renderPage('/dashboard');
+    open();
+    // After the app's handlers: keep jsdom from following the link itself.
+    const stay = (e) => e.preventDefault();
+    window.addEventListener('click', stay);
+    fireEvent.click(within(drawer()).getByRole('link', { name: 'Tools' }), init);
+    window.removeEventListener('click', stay);
+    expect(drawer()).not.toBeNull();
   });
 });
 
