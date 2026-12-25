@@ -93,6 +93,18 @@ LAN client -> workstation:<published port> -> service     (no gate)
 Until the first two rows are closed, "no service port reachable from outside the
 LAN" depends on the network perimeter alone, not on this host.
 
+## n8n and Langfuse (#474)
+
+n8n `:5678` and Langfuse `:3002` have their own logins, so #213 left them on `0.0.0.0`. A login
+that nobody has claimed is no protection: n8n without an owner offers the setup form to the
+first visitor, and `langfuse:2` lets anyone register unless told not to. Both ports are now
+bound to `127.0.0.1`, so the LAN goes through Caddy and Authentik
+(`https://ai.local/n8n/`, `https://langfuse.ai.local`), and Langfuse sign-up is disabled by
+default ([how to add an account](../runbooks/caddy-subpaths.md#langfuse-accounts)). Anyone
+with an Authentik login can still claim an unclaimed n8n, so create its owner account right
+after the first start. n8n webhooks are not callable by outside systems
+([why](../runbooks/caddy-subpaths.md#n8n-webhooks)).
+
 ## OpenHands sandbox ports (#217)
 
 OpenHands starts one `openhands-runtime-<id>` container per conversation through the

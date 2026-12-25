@@ -112,8 +112,9 @@ ai.local, localhost {
 	# ────── n8n (Workflow Automation) ──────────────────────────────
 	# N8N_PATH=/n8n/ + N8N_EDITOR_BASE_URL (prefix stripped: n8n serves /assets and
 	# /rest at its root and only writes the prefix into the page). The editor's push
-	# channel is a WebSocket. Webhook URLs stay on :5678 (WEBHOOK_URL), outside forward
-	# auth, on purpose.
+	# channel is a WebSocket. This route also forward-auths the webhook paths
+	# (/n8n/webhook/...), and :5678 is loopback only (#474): no outside system can call a
+	# webhook. Opening a route for them without Authentik is an open decision.
 	redir /n8n /n8n/ permanent
 	handle /n8n/* {
 		import authentik_forward_auth

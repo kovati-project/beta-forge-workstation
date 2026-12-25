@@ -145,8 +145,8 @@ Things that moved as a side effect:
 * **Prometheus's direct port**: the UI is at `http://<host>:9091/query` (its bare `/`
   redirects to the prefixed URL). `/-/healthy`, `/metrics` and the API are unchanged.
 * **Grafana's direct port** redirects to `https://ai.local/grafana/`.
-* **n8n webhooks** stay on `WEBHOOK_URL` (`:5678`), outside forward auth, on purpose:
-  outside systems cannot sign in to Authentik.
+* **n8n webhooks** are advertised under `https://ai.local/n8n/` since #474 and sit behind
+  forward auth: see [n8n webhooks](#n8n-webhooks).
 * The `dify-web` env lines `NEXT_PUBLIC_API_PREFIX` / `NEXT_PUBLIC_APP_API_PREFIX` were
   removed: the image's entrypoint overwrote them from `CONSOLE_API_URL`/`APP_API_URL`,
   so they never took effect.
@@ -162,12 +162,59 @@ Things that moved as a side effect:
   serve (vLLM, ComfyUI, InvokeAI, Qdrant, ...) keep `http://<host>:<port>`.
   `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against the
   Caddyfile's sites and `/x/*` routes.
-* **Langfuse's direct port** (`:3002`): sign-in there redirects to
-  `https://langfuse.ai.local` (`NEXTAUTH_URL`). To use the port without Caddy, set
-  `LANGFUSE_URL=http://<host>:3002` in `docker/.env`. Existing Langfuse browser sessions
+* **Langfuse's direct port** (`:3002`, loopback only since #474): sign-in there redirects to
+  `https://langfuse.ai.local` (`NEXTAUTH_URL`). To use the port without Caddy, tunnel it
+  (`ssh -L 3002:127.0.0.1:3002 <user>@<workstation>`) and set
+  `LANGFUSE_URL=http://localhost:3002` in `docker/.env`. Existing Langfuse browser sessions
   end (new cookie origin); data is untouched.
 * `https://ai.local/loadout/` now needs the pinned `ai-loadout` network for sign-in to
   be accepted by the API: see [security-api-access.md](../security-api-access.md#trusted-proxy).
+
+## n8n and Langfuse: loopback ports (#474)
+
+`:5678` and `:3002` are published on `127.0.0.1` only. From the LAN both are reached through
+Caddy, behind Authentik; scripts on the workstation keep using `localhost`, and containers on
+`ai-workstation` use `http://n8n:5678` and `http://langfuse:3000`.
+
+### n8n webhooks
+
+The `/n8n/` route forward-auths everything under it, the webhook, form and wait-resume paths
+(`/n8n/webhook/...`, `/n8n/webhook-test/...`, `/n8n/form/...`, `/n8n/webhook-waiting/...`)
+included. n8n shows those URLs under `https://ai.local/n8n/` (`WEBHOOK_URL`):
+
+| Caller | Use | Works |
+|---|---|---|
+| A browser signed in to Authentik | the URL n8n shows | yes |
+| A container on `ai-workstation` (a workflow calling itself, loadout-manager's alert webhook) | `http://n8n:5678/webhook/<path>` | yes |
+| A program on the workstation | `http://localhost:5678/webhook/<path>` | yes |
+| Another machine or an outside service | the URL n8n shows | **no**: redirected to the Authentik login |
+
+Nothing opens a webhook path without Authentik. Doing so is a separate decision: each such
+webhook would then be protected only by its own URL and whatever authentication its Webhook
+node is configured with, which can be none.
+
+### Langfuse accounts
+
+Sign-up is disabled (`AUTH_DISABLE_SIGNUP=true`), because `langfuse:2` otherwise lets anyone
+who reaches it register. That also blocks the first account on a fresh install, and the
+sign-up of someone invited to an organization. To create an account, open sign-up, register,
+and close it again, on the workstation:
+
+```bash
+# 1. open sign-up (the variable in the shell wins over docker/.env, and nothing is saved)
+LANGFUSE_AUTH_DISABLE_SIGNUP=false docker compose -f docker/compose.storage.yml up -d --no-deps langfuse
+# 2. open https://langfuse.ai.local, pass Authentik, choose "Sign up"
+# 3. close sign-up again
+docker compose -f docker/compose.storage.yml up -d --no-deps langfuse
+docker exec langfuse printenv AUTH_DISABLE_SIGNUP          # must print: true
+```
+
+If `docker/.env` has a `LANGFUSE_AUTH_DISABLE_SIGNUP=false` line, remove it: it keeps sign-up
+open. To see which accounts exist:
+
+```bash
+docker exec postgres psql -U langfuse -d langfuse -c 'select email, created_at from users order by created_at'
+```
 
 ## One-time host steps
 
