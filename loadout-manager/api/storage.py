@@ -580,13 +580,13 @@ def _running_mount_sources() -> List[tuple]:
 
     Docker reports host paths. /data is bind-mounted at the same path here
     (compose.loadout.yml), so they compare directly against DATA_DIR.
-    No Docker client means there are no containers to protect, so the static
-    lists above are what apply; a Docker client that fails is an error, not a
-    reason to delete (the caller refuses).
+    Raises when Docker cannot be asked, and the caller refuses the delete: no
+    client (Docker was unreachable when the manager started) means unknown,
+    not "no containers" (#440).
     """
     client = services_api.docker_client
     if client is None:
-        return []
+        raise RuntimeError("Docker client not available")
     own_id = os.getenv("HOSTNAME", "")
     out = []
     for c in client.containers.list():           # running only

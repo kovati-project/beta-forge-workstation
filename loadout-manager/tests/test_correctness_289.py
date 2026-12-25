@@ -113,7 +113,7 @@ async def test_scheduled_switch_that_fails_is_recorded_as_failed(lm, monkeypatch
     await asyncio.sleep(0)
     entry = lm.main.schedule[0]
     assert entry["last_status"] == "failed"
-    assert "boom" in entry["last_error"]
+    assert "compose.training.yml: exit 1" in entry["last_error"]
 
 
 @pytest.mark.anyio
