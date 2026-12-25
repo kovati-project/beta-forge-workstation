@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Test harness for #405 item 3: deploy-ui.sh (which update.sh runs when the UI or
+# the loadout-manager changed) must not restart loadout-manager in the middle of
+# a loadout switch. Restarting it killed the manager's background `down`/`up`,
+# left the GPU stacks half switched and the manager reporting the old profile.
+# It now waits (DEPLOY_UI_SWITCH_WAIT seconds) for GET /status to stop reporting
+# `switching`, then refuses.
+#
+# Runs a copy of the real deploy-ui.sh (with --docker-only: no npm) in a temp
+# repo against stub `docker`, `curl` and `sleep` on PATH. Nothing touches a
+# Docker daemon or the loadout-manager.
+#
+# Usage: bash scripts/tests/test-deploy-ui-switch.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL_ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; fi
+}
+
+REPO="$WORK/repo"
+mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/loadout-manager"
+cp "$REAL_ROOT/scripts/deploy-ui.sh" "$REPO/scripts/"
+cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+touch "$REPO/docker/compose.loadout.yml" "$REPO/loadout-manager/Dockerfile" \
+      "$REPO/loadout-manager/main.py" "$REPO/loadout-manager/profiles.yaml"
+
+STUB="$WORK/bin"
+mkdir -p "$STUB"
+# One log for both stubs, so the order of /status reads and docker calls shows.
+export STUB_LOG="$WORK/calls.log" STUB_STATUS_N="$WORK/status.n"
+
+# docker stub: every call logged; `compose ps --quiet` finds the container;
+# `network inspect` prints nothing (no old-subnet network, #161).
+cat > "$STUB/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+case "$*" in
+  *" ps --quiet "*) echo 0123456789ab ;;
+  "--version") echo "Docker version 27.0.0, build stub" ;;
+esac
+exit 0
+EOF
+
+# curl stub. GET /status reports switching:true for the first STUB_SWITCH_FOR
+# reads (default 0; "always" never stops), then switching:false. STUB_STATUS_FAIL=1:
+# the manager cannot be reached. /health always answers.
+cat > "$STUB/curl" <<'EOF'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do case "$a" in http*) url=$a ;; esac; done
+case "$url" in
+  */status)
+    [ -n "${STUB_STATUS_FAIL:-}" ] && { echo "status unreachable" >> "$STUB_LOG"; exit 7; }
+    n=$(cat "$STUB_STATUS_N" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_STATUS_N"
+    if [ "${STUB_SWITCH_FOR:-0}" = always ] || [ "$n" -lt "${STUB_SWITCH_FOR:-0}" ]; then
+      echo "status switching" >> "$STUB_LOG"
+      echo '{"active_profile":"inference-4gpu","switching":true,"running_services":[]}'
+    else
+      echo "status idle" >> "$STUB_LOG"
+      echo '{"active_profile":"inference-huihui-4gpu","switching":false,"running_services":[]}'
+    fi ;;
+  */health) echo ok ;;
+esac
+exit 0
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+chmod +x "$STUB"/*
+
+export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
+RC=0
+run() { # run [VAR=value ...]
+    : > "$STUB_LOG"; rm -f "$STUB_STATUS_N"
+    RC=0
+    env PATH="$STUB:$PATH" "$@" bash "$REPO/scripts/deploy-ui.sh" --docker-only > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
+}
+rc_is() { [ "$RC" = "$1" ]; }
+rc_nonzero() { [ "$RC" != 0 ]; }
+restarted() { grep -Eq '^docker compose .* (stop|up -d) loadout-manager$' "$STUB_LOG"; }
+not_restarted() { ! restarted; }
+# The first line that stops or starts the manager comes after a non-switching
+# /status read, and no switching read comes after that one.
+restart_after_switch_ended() {
+    local first_restart last_switching last_idle
+    first_restart=$(grep -nE '^docker compose .* (stop|up -d) loadout-manager$' "$STUB_LOG" | head -n1 | cut -d: -f1)
+    last_switching=$(grep -n '^status switching$' "$STUB_LOG" | tail -n1 | cut -d: -f1)
+    last_idle=$(grep -n '^status idle$' "$STUB_LOG" | tail -n1 | cut -d: -f1)
+    [ -n "$first_restart" ] && [ -n "$last_switching" ] && [ -n "$last_idle" ] \
+        && [ "$last_switching" -lt "$last_idle" ] && [ "$last_idle" -lt "$first_restart" ]
+}
+out_has() { grep -Eq "$1" "$WORK/out" "$WORK/err"; }
+
+echo "deploy-ui.sh during a loadout switch (#405)"
+run STUB_SWITCH_FOR=3
+check "switch that ends: exits 0"                               rc_is 0
+check "switch that ends: waited, restarted only after it ended" restart_after_switch_ended
+check "switch that ends: says it is waiting"                    out_has 'loadout switch is in progress'
+
+run STUB_SWITCH_FOR=always DEPLOY_UI_SWITCH_WAIT=20
+check "switch that never ends: exits non-zero"                  rc_nonzero
+check "switch that never ends: the manager is not stopped or restarted" not_restarted
+check "switch that never ends: says why"                        out_has 'loadout switch is still in progress after 20s'
+
+run
+check "no switch: exits 0"                                      rc_is 0
+check "no switch: the manager is restarted"                     restarted
+
+run STUB_STATUS_FAIL=1
+check "manager unreachable: exits 0"                            rc_is 0
+check "manager unreachable: the manager is restarted"           restarted
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[ "$FAILS" = 0 ]
