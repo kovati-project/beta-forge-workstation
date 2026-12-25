@@ -32,6 +32,8 @@ function ServiceCardExpanded({ service, serviceName }) {
   const [exportError, setExportError] = useState(null);
   const [exportLines, setExportLines] = useState(5000);
   const sourceRef = useRef(null);
+  // /api/services gives no image while the service has no container.
+  const hasContainer = Boolean(service.image);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,10 +50,18 @@ function ServiceCardExpanded({ service, serviceName }) {
         if (response.ok) {
           const data = await response.json();
           backfilled = data.logs || [];
-          if (!cancelled) setLogs(appendLines([], backfilled, MAX_LOG_LINES));
+          if (!cancelled) {
+            setLogsError(null);
+            setLogs(appendLines([], backfilled, MAX_LOG_LINES));
+          }
         } else {
           const reason = await errorDetail(response, `HTTP ${response.status}`);
-          if (!cancelled) setLogsError(`Failed to load logs: ${reason}`);
+          // Never started is a normal state, not a failure.
+          if (!cancelled) {
+            setLogsError(response.status === 404 && !hasContainer
+              ? 'No logs yet: the service has no container.'
+              : `Failed to load logs: ${reason}`);
+          }
         }
       } catch (error) {
         if (!cancelled) setLogsError(`Failed to load logs: ${error.message}`);
@@ -91,7 +101,7 @@ function ServiceCardExpanded({ service, serviceName }) {
         sourceRef.current = null;
       }
     };
-  }, [serviceName]);
+  }, [serviceName, hasContainer]);
 
   // Pull a deeper tail than the panel shows and hand it to the browser as a
   // file. The inline view is capped at 500 lines; an export is for the cases

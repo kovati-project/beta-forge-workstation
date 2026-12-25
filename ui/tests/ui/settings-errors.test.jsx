@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
 import { answer } from './dialogHelpers.jsx';
 import { error, sse } from '../../tools/mock-api/index.js';
+import { config } from '../../tools/mock-api/data.js';
 
 const click = async (api, el, opts) => {
   await act(async () => { fireEvent.click(el); });
@@ -119,6 +120,23 @@ describe('Settings > Configuration', () => {
     await act(async () => { held.release({ status: 'updated' }); });
     await settle(api);
     expect(within(row()).queryByRole('textbox')).toBeNull();
+  });
+
+  it('no other row can be edited until the list is reloaded after a save', async () => {
+    const reload = gate();
+    let saved = false;
+    const { container, api, row } = await edit({
+      'PATCH /api/config/WORKSTATION_HOST': () => { saved = true; return { status: 'updated' }; },
+      'GET /api/config': () => (saved ? reload.handler() : config()),
+    }, 'WORKSTATION_HOST', 'box.local');
+    await act(async () => { fireEvent.click(within(row()).getByRole('button', { name: 'Save' })); });
+    await settle(api, { held: 1 });
+    const others = () => within(section(container)).getAllByRole('button', { name: 'Edit' });
+    expect(others().every((b) => b.disabled)).toBe(true);
+
+    await act(async () => { reload.release(config()); });
+    await settle(api);
+    expect(others().some((b) => !b.disabled)).toBe(true);
   });
 });
 

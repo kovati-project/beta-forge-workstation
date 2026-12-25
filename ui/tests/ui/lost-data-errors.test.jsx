@@ -46,16 +46,43 @@ describe('Run Backup Now when the output stops without a result', () => {
 describe('Tools > service card logs', () => {
   it('says why the logs cannot be read, not "No logs available", until the stream brings lines', async () => {
     const { container, api } = await renderPage('/tools', {
-      overrides: { 'GET /api/services/vllm-4gpu/logs': () => error(404, 'Container for vllm-4gpu not found') },
+      overrides: { 'GET /api/services/vllm-4gpu/logs': () => error(503, 'Docker not available') },
     });
     await click(api, within(container).getByRole('button', { name: 'vllm-4gpu details' }));
     const logs = () => container.querySelector('#svc-vllm-4gpu .expanded-logs').textContent;
-    expect(logs()).toMatch(/Failed to load logs: Container for vllm-4gpu not found/);
+    expect(logs()).toMatch(/Failed to load logs: Docker not available/);
     expect(logs()).not.toMatch(/No logs available/);
 
     await act(async () => { FakeEventSource.instances.at(-1).emit('2026-11-29T11:00:00Z server started'); });
     expect(logs()).toMatch(/server started/);
     expect(logs()).not.toMatch(/Failed to load logs/);
+  });
+
+  it('a service without a container is no failure, and its logs appear once it has one', async () => {
+    fakePollTimers();
+    let created = false;
+    const services = () => {
+      const reply = d.services();
+      if (!created) Object.assign(reply['vllm-4gpu'], { status: 'stopped', image: null });
+      return reply;
+    };
+    const { container, api } = await renderPage('/tools', {
+      overrides: {
+        'GET /api/services': services,
+        'GET /api/services/vllm-4gpu/logs': () => (created
+          ? { logs: ['2026-11-29T11:00:00Z loading weights'] }
+          : error(404, 'Container for vllm-4gpu not found')),
+      },
+    });
+    await click(api, within(container).getByRole('button', { name: 'vllm-4gpu details' }));
+    const logs = () => container.querySelector('#svc-vllm-4gpu .expanded-logs').textContent;
+    expect(logs()).toMatch(/No logs yet: the service has no container/);
+    expect(logs()).not.toMatch(/Failed/);
+
+    created = true;
+    await nextPoll(api, 30000);
+    expect(logs()).toMatch(/loading weights/);
+    expect(logs()).not.toMatch(/No logs yet/);
   });
 });
 

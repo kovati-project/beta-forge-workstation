@@ -230,7 +230,7 @@ export function ConfigSection({ isAppliance }) {
                         <button
                           className="edit-btn"
                           onClick={() => startEdit(entry)}
-                          disabled={editing !== null}
+                          disabled={editing !== null || saving !== null}
                           title="Edit value"
                         >
                           {wasSaved ? 'Saved' : 'Edit'}
