@@ -527,7 +527,7 @@ class FakeAuthentik:
         self.next_pk += 1
         self.users[pk] = {"pk": pk, "username": username, "name": username.title(),
                           "email": f"{username}@lab.test", "is_active": active, "groups": list(groups),
-                          "last_login": "2026-11-27T09:00:00Z", **extra}
+                          "last_login": "2026-11-27T09:00:00Z", "type": "internal", **extra}
         return pk
 
     def _out(self, u):
