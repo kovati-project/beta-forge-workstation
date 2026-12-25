@@ -1,7 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { getInitialLogs } from '../utils/monitorAPI';
 import { downloadServiceLogs } from '../utils/logDownload';
-import { appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches } from '../utils/logTail';
+import {
+  BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
+} from '../utils/logTail';
 import { Unavailable } from './Unavailable';
 import './LogViewerSection.css';
 
@@ -18,9 +20,6 @@ const SERVICES = [
   'whisper-stt',
   'piper-tts',
 ];
-
-const BACKFILL_LINES = 200; // loaded first; the stream replays (and de-duplicates) the same tail
-const MAX_LINES = 500; // kept in the panel
 
 const STATUS_TEXT = {
   connecting: 'connecting...',
@@ -47,8 +46,8 @@ export function LogViewerSection() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('connecting');
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState(null); // { service, message }
+  const [downloading, setDownloading] = useState(() => new Set()); // services being saved
+  const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
 
   const logContainerRef = useRef(null);
 
@@ -129,25 +128,44 @@ export function LogViewerSection() {
     }
   }, [filteredLines, autoScroll, loading]);
 
+  const clearDownloadError = (service) => {
+    setDownloadErrors((prev) => ({ ...prev, [service]: null }));
+  };
+
+  // A failure that was on screen is not shown again after switching back.
+  const selectService = (name) => {
+    clearDownloadError(serviceName);
+    setServiceName(name);
+  };
+
   // Saves as many lines as the panel can hold, unaffected by the level and grep filters.
+  // Busy and error state belong to the service being saved, which need not be the
+  // selected one by the time the request ends.
   const handleDownload = async () => {
-    setDownloading(true);
-    setDownloadError(null);
+    const service = serviceName;
+    setDownloading((prev) => new Set(prev).add(service));
+    clearDownloadError(service);
     try {
-      await downloadServiceLogs(serviceName, MAX_LINES);
+      await downloadServiceLogs(service, MAX_LINES);
     } catch (error) {
-      setDownloadError({ service: serviceName, message: `Download failed: ${error.message || error}` });
+      setDownloadErrors((prev) => ({ ...prev, [service]: `Download failed: ${error.message || error}` }));
     } finally {
-      setDownloading(false);
+      setDownloading((prev) => {
+        const next = new Set(prev);
+        next.delete(service);
+        return next;
+      });
     }
   };
+
+  const isDownloading = downloading.has(serviceName);
 
   return (
     <div className="log-viewer-section">
       <div className="log-controls">
         <select
           value={serviceName}
-          onChange={(e) => setServiceName(e.target.value)}
+          onChange={(e) => selectService(e.target.value)}
           className="service-select"
           aria-label="Service"
         >
@@ -194,15 +212,15 @@ export function LogViewerSection() {
           type="button"
           className="log-download"
           onClick={handleDownload}
-          disabled={downloading}
+          disabled={isDownloading}
           title={`Save the last ${MAX_LINES} log lines of this service as a .log file`}
         >
-          {downloading ? 'Downloading…' : 'Download'}
+          {isDownloading ? 'Downloading…' : 'Download'}
         </button>
       </div>
 
-      {downloadError?.service === serviceName && (
-        <div className="log-download-error" role="alert">{downloadError.message}</div>
+      {downloadErrors[serviceName] && (
+        <div className="log-download-error" role="alert">{downloadErrors[serviceName]}</div>
       )}
 
       {loading ? (

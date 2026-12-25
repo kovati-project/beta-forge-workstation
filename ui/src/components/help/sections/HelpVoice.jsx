@@ -29,21 +29,21 @@ export function HelpVoice() {
           <li className="help-step">
             <span className="help-step-number">1</span>
             <div className="help-step-body">
-              <strong>Allow microphone access</strong>
+              <strong className="help-step-title">Allow microphone access</strong>
               The first time you use Voice, your browser will prompt for microphone permission. Click Allow. If you accidentally deny it, go to browser site settings and reset the permission.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong>Click Record</strong>
+              <strong className="help-step-title">Click Record</strong>
               The button changes to a red Stop button while recording. Speak clearly into your microphone.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
-              <strong>Click Stop</strong>
+              <strong className="help-step-title">Click Stop</strong>
               The audio is sent to Whisper for transcription. The resulting text appears in the Voice History below.
             </div>
           </li>

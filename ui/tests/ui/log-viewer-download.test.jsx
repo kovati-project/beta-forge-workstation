@@ -63,3 +63,84 @@ describe('Log viewer download', () => {
     expect(blobs).toHaveLength(0);
   });
 });
+
+describe('Log viewer download state', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const select = (api, value) => change(api, () => fireEvent.change(
+    screen.getByRole('combobox', { name: 'Service' }), { target: { value } },
+  ));
+  const button = () => screen.getByRole('button', { name: /^Download/ });
+
+  // The axolotl download stays unanswered until `answer(reply)`.
+  async function slowDownload() {
+    let answer;
+    const held = new Promise((resolve) => { answer = resolve; });
+    const names = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:mock');
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+      names.push(this.download);
+    });
+    const { api } = await renderPage('/monitor/logs', {
+      overrides: {
+        'GET /api/services/axolotl/logs': (r) => (r.query.get('download') ? held : { logs: [] }),
+      },
+    });
+    // Not settle(): the request is still in flight.
+    await act(async () => { fireEvent.click(button()); });
+    return { names, answer: (reply) => change(api, () => answer(reply)) };
+  }
+
+  // Changes the selection while the axolotl request is still unanswered.
+  const selectWhileBusy = async (value) => {
+    await act(async () => {
+      fireEvent.change(screen.getByRole('combobox', { name: 'Service' }), { target: { value } });
+    });
+  };
+
+  it('is disabled and says Downloading… until the request ends', async () => {
+    const { answer } = await slowDownload();
+    expect(button().textContent).toBe('Downloading…');
+    expect(button().disabled).toBe(true);
+    await answer(raw);
+    expect(button().textContent).toBe('Download');
+    expect(button().disabled).toBe(false);
+  });
+
+  it('is busy only for the service being saved, and names the file after it', async () => {
+    const { names, answer } = await slowDownload();
+    await selectWhileBusy('whisper-stt');
+    expect(button().textContent).toBe('Download');
+    expect(button().disabled).toBe(false);
+    await selectWhileBusy('axolotl');
+    expect(button().disabled).toBe(true);
+    await selectWhileBusy('whisper-stt');
+    await answer(raw);
+    expect(names).toHaveLength(1);
+    expect(names[0]).toMatch(/^axolotl-\d{4}-.*\.log$/);
+  });
+
+  it('shows a failure that happened while another service was selected', async () => {
+    const { answer } = await slowDownload();
+    await selectWhileBusy('whisper-stt');
+    await answer(error(500, 'Could not read the logs'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(button().disabled).toBe(false);
+    await selectWhileBusy('axolotl');
+    expect(screen.getByRole('alert').textContent).toBe('Download failed: Could not read the logs');
+  });
+
+  it('forgets a failure that was shown once the service is changed', async () => {
+    const { api } = await downloadLogs(error(500, 'Could not read the logs'));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    await select(api, 'whisper-stt');
+    await select(api, 'axolotl');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says so and saves nothing when the log is empty', async () => {
+    const { blobs } = await downloadLogs({ ...raw, text: '' });
+    expect(screen.getByRole('alert').textContent).toBe('Download failed: No log lines returned');
+    expect(blobs).toHaveLength(0);
+  });
+});
