@@ -437,6 +437,10 @@ Every error response of the API, whatever its status, has one body:
 Route code keeps raising `HTTPException(status, "text")`; the exception
 handlers in `loadout-manager/api/errors.py` give every error this shape.
 
+Not covered: the OpenAI-compatible model endpoint (`api/llm_proxy.py`, its own
+app serving `/v1/*`) answers errors in OpenAI's `{"error": {...}}` shape,
+which its clients expect.
+
 **For API consumers.** Until #289 `detail` was usually a string (and a raw list
 for validation errors). Read `detail.message`; to support both versions, use
 `detail.message` when `detail` is an object and `detail` itself when it is a
