@@ -223,7 +223,7 @@ _redactor_cache = FileCache()       # a log stream asks once per line
 # What `docker logs --timestamps` puts in front of a line. The container did not
 # print it: the rules for the start of a line must look past it, and a value that
 # happens to be digits must not damage it (the UI matches lines on it).
-_LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d) ")
+LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d) ")
 
 
 def redact_log(text: str) -> str:
@@ -231,7 +231,7 @@ def redact_log(text: str) -> str:
     apply = _redactor_cache.get([ENV_FILE], redactor)
     lines = []
     for line in text.splitlines(keepends=True):
-        stamp = _LOG_STAMP.match(line)
+        stamp = LOG_STAMP.match(line)
         head = stamp.end() if stamp else 0
         lines.append(line[:head] + apply(line[head:]))
     return "".join(lines)

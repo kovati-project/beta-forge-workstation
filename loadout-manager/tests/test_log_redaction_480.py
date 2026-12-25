@@ -115,11 +115,42 @@ def test_stream_keeps_the_timestamp_of_an_empty_line(env, monkeypatch):
     env.env_file.write_text("SMTP_PASSWORD=2026\n")
     monkeypatch.setattr(services, "_get_container", lambda name: Quiet("postgres"))
     plain = env.client.get("/api/services/postgres/logs").json()["logs"]
-    assert plain == [STAMPS[0], f"{STAMPS[1]}  indented  ", f"{STAMPS[2]}50%", "100%"]
+    assert plain == [STAMPS[0], f"{STAMPS[1]}  indented  ", f"{STAMPS[2]}100%"]
     with env.client.stream("GET", "/api/services/postgres/logs/stream") as r:
         body = "".join(r.iter_text())
     _wait_streams_drained()
     assert body == "".join(f"data: {line}\n\n" for line in plain)
+
+
+def test_every_line_of_a_progress_bar_log_keeps_its_timestamp(env, monkeypatch):
+    """The UI stops dropping the replayed overlap at the first line without a
+    timestamp, so a "\\r" (tqdm) must not start a line, in GET or in the stream."""
+    from api import services
+    written = [
+        ("Loading:  50%\rLoading: 100%\n", "Loading: 100%"),
+        ("\rstep 1\rstep 2\r\n", "step 2"),
+        (f"1%\rpassword is {PASSWORD}\r\n", "password is ***"),
+        ("page\x0cbreak\u2028here\n", "page\x0cbreak\u2028here"),
+        ("\r\n", ""),
+    ]
+    chunks = [stamp + text for stamp, (text, _) in zip(STAMPS * 2, written)]
+    expected = [stamp + shown for stamp, (_, shown) in zip(STAMPS * 2, written)]
+    chunks.append("\n")           # no timestamp, nothing on it: both send it
+    expected.append("")
+
+    class Progress(FakeContainer):
+        def logs(self, stream=False, **kw):
+            if stream:
+                return iter(c.encode() for c in chunks)
+            return "".join(chunks).encode()
+
+    env.env_file.write_text(f"POSTGRES_ADMIN_PASSWORD={PASSWORD}\n")
+    monkeypatch.setattr(services, "_get_container", lambda name: Progress("postgres"))
+    assert env.client.get("/api/services/postgres/logs").json()["logs"] == expected
+    with env.client.stream("GET", "/api/services/postgres/logs/stream") as r:
+        body = r.read().decode()
+    _wait_streams_drained()
+    assert body == "".join(f"data: {line}\n\n" for line in expected)
 
 
 def test_stream_error_does_not_carry_docker_text(env, monkeypatch, caplog):
