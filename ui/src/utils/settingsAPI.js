@@ -4,7 +4,7 @@ import { fetchWithProgress } from './progress.js';
 
 export async function getSecrets() {
   const response = await fetch('/api/secrets');
-  if (!response.ok) throw new Error(`Failed to fetch secrets: ${response.status}`);
+  if (!response.ok) throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   return response.json();
 }
 
