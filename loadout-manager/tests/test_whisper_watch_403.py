@@ -1189,3 +1189,36 @@ def test_a_later_start_of_another_service_gets_the_whole_wait(watch, monkeypatch
     assert watch.container.restarts == 0
     watch.run(150)
     assert watch.container.restarts == 1
+
+
+def test_a_leak_that_went_away_does_not_shorten_the_next_wait(watch, monkeypatch):
+    """The memory is released with no restart and no successful transcription;
+    much later a new leak meets a new start of the other service."""
+    wait = watch.module.START_WAIT_SECONDS
+    vllm = _leak_while_vllm_loads(watch, monkeypatch)
+    watch.run(120)                                          # the restart is held
+    assert watch.module._seen["waiting_since"] is not None
+    watch.memory["out"] = [CONTEXT_ONLY]
+    _vllm_is(vllm, "running", "healthy")
+    watch.later(30)
+    watch.run(wait)
+    watch.memory["out"] = None                              # held again
+    _vllm_is(vllm, "running", "starting")
+    watch.later(30)
+    watch.run(150)
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+    watch.run(wait)
+    assert watch.container.restarts == 1
+
+
+def test_an_unreadable_memory_query_does_not_extend_the_wait(watch, monkeypatch):
+    """It says nothing about the memory, so the wait goes on from where it was."""
+    wait = watch.module.START_WAIT_SECONDS
+    _leak_while_vllm_loads(watch, monkeypatch)
+    watch.run(wait - 60)
+    watch.memory.update(rc=1)
+    watch.later(30)
+    watch.memory.update(rc=0)
+    watch.later(30)
+    watch.run(150)
+    assert watch.container.restarts == 1

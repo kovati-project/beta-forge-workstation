@@ -230,6 +230,10 @@ async def _check_memory() -> None:
     held = await _held_gb() if threshold > 0 else None
     if held is None or held < threshold:
         _no_leak()
+        # A measured release ends the wait, so that a later leak gets a whole one.
+        # An unreadable query says nothing and must not stretch the wait.
+        if held is not None:
+            _seen["waiting_since"] = None
         return
     if _seen["leak_since"] is None:
         _seen["leak_since"] = _now()
@@ -403,8 +407,9 @@ async def _restart_to_free_memory() -> None:
     if listed > 1:  # the check asks for the configured model only
         _held_back("another model is listed, which may still be loading")
         return
-    # Read before whisper is asked the last questions: a load that a client
-    # starts after their answer is cut off, so nothing slow may follow them.
+    # Read before the check below: a load that a client starts after its answer is
+    # cut off while whisper stays listed, so no `docker exec` may follow it. The
+    # docker SDK lookups (other services, whisper's container) and /api/ps do.
     held = await _held_gb()
     if held is None or held < _leak_threshold():
         return
