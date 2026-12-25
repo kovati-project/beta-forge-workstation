@@ -445,7 +445,7 @@ env_file_complete() {
     restore=$(_env_file_restore "$copy" "$file")
     # a file that is gone is created by the command: not readable by others
     [[ -e "$file" ]] || restore="(umask 077; $restore)"
-    printf '[!] %s: a write of it did not finish, so it may be cut short or empty.\n    The content that was being written is kept in %s (mode 600).\n    Nothing is added to it or started from it until this is resolved. Compare the two\n    (both hold secrets). To finish that write:\n      %s\n    If %s is already as you want it (repaired or edited since), remove the copy instead:\n      rm %q\n' \
+    printf '[!] %s: a write of it did not finish, so it may be cut short or empty.\n    The content that was being written is kept in %s (mode 600).\n    (After a write that loadout-manager reported as failed, it holds the content from before.)\n    Nothing is added to it or started from it until this is resolved. Compare the two\n    (both hold secrets). To finish that write:\n      %s\n    If %s is already as you want it (repaired or edited since), remove the copy instead:\n      rm %q\n' \
         "$file" "$copy" "$restore" "$file" "$copy" >&2
     # A failed env_file_write leaves FILE as the start of its copy. loadout-manager does not
     # empty FILE first, so one of its writes, stopped part-way, can leave the old end there.

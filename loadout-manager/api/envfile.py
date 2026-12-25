@@ -537,18 +537,22 @@ def pending_copies(path: Path) -> List[PendingCopy]:
             if not copy.exists():
                 continue        # the write finished while we looked
             info = None
-        name = copy.relative_to(path.parent).as_posix()
-        found.append((info.st_mtime_ns if info else 0, place, name, info, same))
+        found.append((info.st_mtime_ns if info else 0, place, copy, info, same))
     if all(same for *_, same in found):
         return []               # none, or left over / restored by hand
-    return [PendingCopy(
-                # a name that is no UTF-8 must not make a response fail to encode
-                name="docker/" + name.encode("utf-8", "replace").decode("utf-8"),
-                size=info.st_size if info else None,
-                modified=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
-                if info else None,
-                same_as_env=same)
-            for _, _, name, info, same in sorted(found, key=lambda f: f[:2])]
+    return [_listed(path, copy, info, same)
+            for _, _, copy, info, same in sorted(found, key=lambda f: f[:2])]
+
+
+def _listed(path: Path, copy: Path, info: Optional[os.stat_result], same: bool) -> PendingCopy:
+    name = copy.relative_to(path.parent).as_posix()
+    return PendingCopy(
+        # a name that is no UTF-8 must not make a response fail to encode
+        name="docker/" + name.encode("utf-8", "replace").decode("utf-8"),
+        size=info.st_size if info else None,
+        modified=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
+        if info else None,
+        same_as_env=same)
 
 
 def pending_message(copies: List[PendingCopy]) -> str:
@@ -572,6 +576,20 @@ class EnvPendingError(EnvFileError):
 
     def __init__(self, copies: List[PendingCopy]):
         super().__init__(pending_message(copies))
+        self.copies = copies
+
+
+class EnvLeftoverError(EnvPendingError):
+    """The same, because of a copy a finished write left, which cannot be removed
+    from here (_clear_finished_copies)."""
+
+    def __init__(self, copies: List[PendingCopy]):
+        EnvFileError.__init__(self, (
+            f"{', '.join(c.name for c in copies)}: left by a write of docker/.env that had "
+            f"finished, and loadout-manager cannot remove it. Nothing was written: once "
+            f"docker/.env changed, it would read as an unfinished write and offer to put the "
+            f"old content back. To remove it, run in the repository directory on the host: "
+            f"{PENDING_COMMAND}"))
         self.copies = copies
 
 
@@ -661,8 +679,10 @@ def check_env_values(path: Path, keys: Iterable[str]) -> None:
     """For a caller that changes something else first and may have to put the
     old values back: raise EnvFileError if set_env_values would refuse to set
     ``keys``, or if the file assigns one in a way read_env() does not return
-    in full. Writes nothing."""
+    in full. Does not write ``path``; removes finished copies, as
+    set_env_values does."""
     refuse_pending(path)
+    _clear_finished_copies(path)
     keys = list(keys)
     content = read_text(path) if path.exists() else ""
     _updated(content, {key: "x" for key in keys})
@@ -736,23 +756,29 @@ def _rename(new: Path, target: Path) -> None:
 _NO_NEW_FILE = (errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOENT, errno.ENOTDIR)
 
 
+def _new_copy(directory: Path, path: Path, data: bytes) -> Path:
+    """_new_file for ``path``, with its owner, so that the operator can restore
+    from it."""
+    owner = path.stat()
+    new = _new_file(directory, path.name, data)
+    if hasattr(os, "chown"):
+        with contextlib.suppress(OSError):      # not root: it is ours already
+            os.chown(new, owner.st_uid, owner.st_gid)
+    return new
+
+
 def _keep_copy(path: Path, data: bytes) -> Optional[Path]:
     """A ``path.bak-write-*`` holding ``data``, the content about to be written to
     ``path``, as env_file_write in env-file.sh keeps one: in PENDING_DIR if that
-    takes a file, else beside ``path``. It gets that name only once complete. It
-    has the owner of ``path``, so that the operator can restore from it. None if
-    neither directory takes a file; OSError for a full or failing disk."""
-    owner = path.stat()
+    takes a file, else beside ``path``. It gets that name only once complete.
+    None if neither directory takes a file; OSError for a full or failing disk."""
     for directory in (path.parent / PENDING_DIR, path.parent):
         try:
-            new = _new_file(directory, path.name, data)
+            new = _new_copy(directory, path, data)
         except OSError as e:
             if e.errno in _NO_NEW_FILE:
                 continue
             raise
-        if hasattr(os, "chown"):
-            with contextlib.suppress(OSError):      # not root: it is ours already
-                os.chown(new, owner.st_uid, owner.st_gid)
         copy = new.with_name(new.name.replace(".bak-new-", ".bak-write-"))
         _rename(new, copy)
         return copy
@@ -762,14 +788,44 @@ def _keep_copy(path: Path, data: bytes) -> Optional[Path]:
     return None
 
 
+def _discard(spare: Optional[Path]) -> None:
+    """Remove the unused old content of set_env_values, best effort. Its name is
+    not one of a pending copy, and env_file_complete removes one left."""
+    if spare is not None:
+        with contextlib.suppress(OSError):
+            spare.unlink()
+
+
 def _drop_copy(copy: Optional[Path]) -> None:
-    """Remove a copy that is no longer needed. One left equals docker/.env, so it
-    does not count as pending, and the next write removes it."""
+    """Remove a copy that is no longer needed, best effort. One left equals
+    docker/.env, so it does not count as pending; the next write removes it, and
+    is refused if it cannot (_clear_finished_copies)."""
     if copy is None:
         return
     with contextlib.suppress(OSError):
         copy.unlink()
         _sync_directory(copy.parent)
+
+
+def _clear_finished_copies(path: Path) -> None:
+    """Remove the copies that equal ``path``, left by a write stopped after it had
+    finished: once ``path`` changes they would read as unfinished, and restoring
+    one would undo the change. EnvLeftoverError when one cannot be removed (a
+    host script's, in the read-only /compose). Only for after refuse_pending, so
+    that no copy differs."""
+    kept = []
+    for copy in list(_copies(path)):
+        if not (copy.is_file() and _same_content(copy, path)):
+            continue
+        try:
+            copy.unlink()
+            _sync_directory(copy.parent)
+        except FileNotFoundError:
+            pass                    # its writer removed it meanwhile
+        except OSError:
+            kept.append(_listed(path, copy, copy.stat(), True))
+    if kept:
+        raise EnvLeftoverError(kept)
 
 
 def set_env_values(path: Path, values: Dict[str, str]) -> None:
@@ -778,15 +834,19 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
     written on several lines is replaced on each of them: compose takes the last
     one, so changing only the first would change nothing (#408). A value over
     several lines is replaced as a whole. Raises EnvFileError, having written
-    nothing, where rewriting would damage the file or have no effect, and while
-    an earlier write is unfinished (EnvPendingError).
+    nothing, where rewriting would damage the file or have no effect, while an
+    earlier write is unfinished (EnvPendingError) and while a finished one left a
+    copy that cannot be removed (EnvLeftoverError).
 
     An existing file is written in place, not via temp file + rename: in the
     container docker/.env is a single-file bind mount, and a rename would replace
     the inode and detach it from the host file. So a reader can catch a write
     half done; as in env_file_write (env-file.sh), a copy of the new content is
     kept until it is complete, which pending_copies and the host scripts report
-    if the process dies. A file that is not there yet is renamed into place.
+    if the process dies. If the write fails and the old content cannot be put
+    back, the copy gets the old content instead: the failure is reported, so
+    nothing must offer to finish the write. A file that is not there yet is
+    renamed into place.
     """
     refuse_pending(path)
     existed = path.exists()
@@ -796,24 +856,36 @@ def set_env_values(path: Path, values: Dict[str, str]) -> None:
         target = Path(os.path.realpath(path))       # through a dangling link
         _rename(_new_file(target.parent, path.name, data), target)
         return
-    # Left by a write stopped after it had finished (none differs, or refuse_pending
-    # would have raised): once the file changes they would read as unfinished.
-    for leftover in list(_copies(path)):
-        if _same_content(leftover, path):
-            _drop_copy(leftover)
+    _clear_finished_copies(path)
+    before = original.encode("utf-8")
     copy = _keep_copy(path, data)
+    spare = None            # the old content, ready to take the copy's place
+    if copy is not None:
+        try:
+            spare = _new_copy(copy.parent, path, before)
+        except OSError:
+            _drop_copy(copy)
+            raise
     try:
         _overwrite(path, data)
     except Exception:
         # A write that fails part-way (disk full) can leave the file damaged.
         # Put the original content back, best effort, before reporting failure.
-        # The copy stays if that does not work either.
-        with contextlib.suppress(Exception):
-            before = original.encode("utf-8")
+        try:
             if path.read_bytes() != before:
                 _overwrite(path, before)
+        except Exception:
+            # The copy stays, with the old content: the caller rolls back what
+            # depends on the write (a rotation the database passwords), so
+            # restoring it must not bring the new value. A rename needs no room.
+            if spare is not None:
+                with contextlib.suppress(OSError):
+                    _rename(spare, copy)
+        else:
             _drop_copy(copy)
+        _discard(spare)
         raise
+    _discard(spare)
     _drop_copy(copy)
 
 
@@ -829,6 +901,7 @@ def restore(path: Path, content: str) -> bool:
                 copy = _keep_copy(path, data)
             _overwrite(path, data)
             _drop_copy(copy)
+            _clear_finished_copies(path)    # one a failed write left, now equal
     except Exception:
         pass
     try:

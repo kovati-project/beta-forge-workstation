@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from conftest import ENV_SAMPLE
+
 # `api` reads host paths when it is imported: only after conftest.py has redirected them.
 
 REPO = Path(__file__).resolve().parents[2]
@@ -181,21 +183,165 @@ def test_a_full_disk_before_the_write_changes_nothing(envfile, tmp_path, monkeyp
     assert path.read_text() == OLD and _files(path) == [".env"]
 
 
-def test_the_copy_stays_when_the_file_cannot_be_put_back(envfile, tmp_path, monkeypatch):
-    path = _docker(tmp_path)
+def _fail_writes(envfile, monkeypatch, path, times):
+    """The first write of docker/.env stops after a few bytes, and ``times``
+    attempts to write it fail in all."""
     calls = []
 
     def failing(real, fd, data):
-        if not calls:
-            calls.append(real(fd, b"XXX"))
+        calls.append(None)
+        if len(calls) > times:
+            return real(fd, data)
+        if len(calls) == 1:
+            real(fd, b"XXX")
         raise OSError(errno.EIO, "Input/output error")
 
     _on_env(envfile, monkeypatch, path, "write", failing)
+
+
+def _holding(path: Path, text: str):
+    """The files under docker/ that hold ``text``."""
+    return [name for name in _files(path) if text in (path.parent / name).read_text()]
+
+
+@pytest.mark.parametrize("pending_dir", [True, False], ids=["env-pending", "beside"])
+def test_the_copy_of_a_failed_write_that_cannot_be_put_back_holds_the_old_content(
+        envfile, tmp_path, monkeypatch, pending_dir):
+    """The caller is told the write failed: what stays pending must not finish it."""
+    path = _docker(tmp_path, pending_dir=pending_dir)
+    _fail_writes(envfile, monkeypatch, path, times=99)
+    with pytest.raises(OSError):
+        envfile.set_env_values(path, {"A": "fake"})
+    assert envfile.restore(path, OLD) is False
+    monkeypatch.undo()
+    copies = envfile.pending_copies(path)
+    assert copies and path.read_bytes() != OLD.encode()
+    for copy in copies:
+        kept = tmp_path / copy.name
+        assert kept.read_text() == OLD and stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert _holding(path, "A=fake\n") == []
+
+
+def test_the_copy_gets_the_old_content_on_a_full_disk_too(envfile, tmp_path, monkeypatch):
+    path = _docker(tmp_path)
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def failing(real, fd, data):
+        monkeypatch.setattr(envfile.tempfile, "mkstemp", full)     # nothing new from here on
+        full()
+
+    _on_env(envfile, monkeypatch, path, "write", failing)
+    _on_env(envfile, monkeypatch, path, "fsync", lambda real, fd: full())
+    monkeypatch.setattr(envfile.Path, "read_bytes", full)          # the put-back is tried
     with pytest.raises(OSError):
         envfile.set_env_values(path, {"A": "fake"})
     monkeypatch.undo()
-    _recoverable(envfile, path, NEW)
-    assert len(envfile.pending_copies(path)) == 1
+    [kept] = [name for name in _files(path) if ".bak-write-" in name]
+    assert (path.parent / kept).read_text() == OLD
+
+
+def test_a_rollback_after_two_failed_writes_leaves_nothing_pending(
+        envfile, tmp_path, monkeypatch):
+    path = _docker(tmp_path)
+    _fail_writes(envfile, monkeypatch, path, times=2)       # the write and the put-back
+    with pytest.raises(OSError):
+        envfile.set_env_values(path, {"A": "fake"})
+    assert envfile.restore(path, OLD) is True
+    monkeypatch.undo()
+    assert path.read_text() == OLD and envfile.pending_copies(path) == []
+    assert _files(path) == [".env"]
+
+
+def test_a_failing_fsync_leaves_nothing_that_brings_the_new_value_back(
+        envfile, tmp_path, monkeypatch):
+    path = _docker(tmp_path)
+
+    def fail(real, fd):
+        raise OSError(errno.EIO, "Input/output error")
+
+    _on_env(envfile, monkeypatch, path, "fsync", fail)
+    with pytest.raises(OSError):
+        envfile.set_env_values(path, {"A": "fake"})
+    assert envfile.restore(path, OLD) is True
+    monkeypatch.undo()
+    assert path.read_text() == OLD and envfile.pending_copies(path) == []
+    assert _holding(path, "A=fake\n") == []
+
+
+@pytest.mark.parametrize("fault", ["write", "fsync"])
+def test_a_rotation_reported_as_rolled_back_is_not_pending(api, monkeypatch, fault):
+    """The database has the old password again, so no copy may hold the new one."""
+    from api import envfile
+    api.env_file.write_text(ENV_SAMPLE)
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    if fault == "write":
+        _fail_writes(envfile, monkeypatch, api.env_file, times=2)
+    else:
+        def fail(real, fd):
+            raise OSError(errno.EIO, "Input/output error")
+        _on_env(envfile, monkeypatch, api.env_file, "fsync", fail)
+
+    r = api.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    monkeypatch.undo()
+    assert r.status_code == 502
+    assert r.json()["detail"]["message"] == api.secrets.ROTATION_ROLLED_BACK
+    assert api.env_file.read_text() == ENV_SAMPLE
+    assert envfile.pending_copies(api.env_file) == []
+    new = [proc.input for argv, proc in api.exec.procs if "psql" in argv][0]
+    new = new.decode() if isinstance(new, bytes) else new
+    password = new.split("PASSWORD '")[1].split("'")[0]
+    left = [p for p in api.env_file.parent.rglob(".env*") if password in p.read_text()]
+    assert left == []
+
+
+@not_root
+def test_a_finished_copy_that_cannot_be_removed_stops_the_write(envfile, tmp_path):
+    """A host script killed between writing docker/.env and removing its copy; in
+    the container that copy is in the read-only /compose. Writing anyway would
+    turn it into a pending copy that puts the old content back."""
+    path = _docker(tmp_path)
+    leftover = path.parent / ".env.bak-write-host1"
+    leftover.write_text(OLD)
+    path.parent.chmod(0o500)
+    try:
+        for call in (lambda: envfile.set_env_values(path, {"A": "fake"}),
+                     lambda: envfile.check_env_values(path, ["A"])):
+            with pytest.raises(envfile.EnvPendingError) as refused:
+                call()
+            message = str(refused.value)
+            assert "docker/.env.bak-write-host1" in message
+            assert "cannot remove it" in message and envfile.PENDING_COMMAND in message
+            assert "fake" not in message
+            assert [c.name for c in refused.value.copies] == ["docker/.env.bak-write-host1"]
+        assert path.read_text() == OLD and leftover.read_text() == OLD
+        assert _files(path) == [".env", ".env.bak-write-host1"]
+        assert envfile.pending_copies(path) == []
+    finally:
+        path.parent.chmod(0o700)
+
+
+def test_a_rotation_stops_before_the_database_for_a_copy_it_cannot_remove(api, monkeypatch):
+    from api import envfile
+    api.env_file.write_text(ENV_SAMPLE)
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    leftover = api.env_file.parent / ".env.bak-write-host1"
+    leftover.write_text(ENV_SAMPLE)
+    real = Path.unlink
+
+    def read_only(self, *args, **kwargs):
+        if self.name == leftover.name:
+            raise OSError(errno.EROFS, "Read-only file system")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(envfile.Path, "unlink", read_only)
+    r = api.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
+    monkeypatch.undo()
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "env_write_pending"
+    assert leftover.name in r.json()["detail"]["message"]
+    assert api.env_file.read_text() == ENV_SAMPLE
+    assert [argv for argv, _ in api.exec.procs if "psql" in argv] == []
 
 
 @not_root
@@ -219,8 +365,9 @@ def test_mode_owner_and_inode_stay(envfile, tmp_path, monkeypatch, mode):
     after = path.stat()
     assert (after.st_ino, stat.S_IMODE(after.st_mode), after.st_uid, after.st_gid) == (
         before.st_ino, mode, before.st_uid, before.st_gid)
-    assert copies == [0o600]                    # never wider than the owner
-    assert owners == [(before.st_uid, before.st_gid)]     # so the operator can restore from it
+    # the copy and the old content set aside: never wider than the owner
+    assert copies == [0o600, 0o600]
+    assert owners == [(before.st_uid, before.st_gid)] * 2     # so the operator can restore
 
 
 @not_root
