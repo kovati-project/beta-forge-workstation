@@ -164,6 +164,32 @@ describe('Operations', () => {
     expect(page.querySelector('.unavailable').textContent).toContain('refresh reason');
   });
 
+  it('a pick drops the alert already raised while its answer is pending', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await answer(0, 'refresh reason');
+    expect(alerts(page)).toHaveLength(1);
+    await pick(b);
+    expect(alerts(page)).toEqual([]);
+  });
+
+  // 0: the pick, 1: a Refresh clicked on the Health tab while it is pending
+  it.each([
+    [[0, 1], 'picked reason'], [[1, 0], 'refresh reason'],
+  ])('a Refresh on another tab leaves the alert to the pending pick, answered in order %j', async (order, said) => {
+    const { page, b, pick, refresh, answer, raised } = await heldLogs();
+    const open = (name) => act(async () => {
+      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+    });
+    await pick(b);
+    await open('Health');
+    await refresh();
+    await open('Logs');
+    const reasons = ['picked reason', 'refresh reason'];
+    for (const index of order) await answer(index, reasons[index]);
+    expect([...raised.values()]).toEqual([expect.stringContaining(said)]);
+  });
+
   it('the logs of a picked service that cannot be read', async () => {
     const state = { down: false };
     const { api, page, tab } = await open({ 'GET /api/operations/logs': until(state, '/api/operations/logs') });
