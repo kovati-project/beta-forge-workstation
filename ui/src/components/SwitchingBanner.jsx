@@ -1,4 +1,5 @@
 import { useApp } from '../context/useApp';
+import { switchPhaseText } from '../utils/switchPhase';
 import './SwitchingBanner.css';
 
 export function SwitchingBanner() {
@@ -24,7 +25,7 @@ export function SwitchingBanner() {
           <div className="switching-progress-bar">
             <div className="switching-progress-fill"></div>
           </div>
-          <div className="switching-phase">stopping services…</div>
+          <div className="switching-phase">{switchPhaseText(state.phase)}</div>
         </div>
 
         <div className="switching-note">
