@@ -29,6 +29,7 @@ except ImportError:
     from ..config import BATCH_SERVICES, MANAGED_SECRETS
 from . import compose_deps
 from . import errors
+from . import rotation_times
 from . import service_locks
 from .envfile import (EnvFileError, EnvPendingError, check_env_values, compose_environment,
                       escape_line, every_assignment, multiline_values, read_env, read_text,
@@ -848,6 +849,13 @@ def _consumers(keys: List[str]) -> List[Tuple[str, str, None]]:
     return seen
 
 
+def _all_recreated(keys: List[str], services: List[Dict]) -> List[str]:
+    """The ``keys`` none of whose consumers was left with the old value."""
+    behind = {s["service"] for s in services if s["status"] in ("error", HELD_BACK)}
+    return [k for k in keys
+            if behind.isdisjoint(svc for _, svc in MANAGED_SECRETS[k]["recreate"])]
+
+
 # The loadout manager's entry-point module (profiles, state, the switch/rotation
 # slot). main.py binds itself here when it is imported, so this package does not
 # import it by name: the module may be `main` or `__main__`, and an `import main`
@@ -921,12 +929,20 @@ def _require_env_file():
 
 @router.get("/secrets")
 async def list_secrets() -> Dict:
-    """Platform-managed secrets present in docker/.env (names only, never values)."""
+    """Platform-managed secrets present in docker/.env (names only, never values).
+
+    ``last_rotated`` is the UTC time of the last rotation through this API, and
+    ``all_services_recreated`` whether every service using the secret was then
+    recreated. Without a record both are null and ``rotation_record`` is
+    "not_recorded", which does not mean never rotated (api/rotation_times.py)."""
     env = read_env(ENV_FILE)
+    rotations = rotation_times.load()
     return {"secrets": [
         {
             "key": key,
-            "last_rotated": None,  # not tracked
+            "last_rotated": rotations.get(key, {}).get("at"),
+            "rotation_record": "recorded" if key in rotations else "not_recorded",
+            "all_services_recreated": rotations.get(key, {}).get("all_services_recreated"),
             "affects": [svc for _, svc in spec["recreate"]],
             "rotatable": spec["rotate"] is None,
             "note": spec["rotate"],
@@ -952,7 +968,10 @@ async def rotate_secret(key: str) -> Dict:
         except RotationError as e:
             logger.exception("rotating %s failed: %s", key, e)
             raise HTTPException(status_code=e.status, detail=e.public)
+        # before the recreate, which takes minutes: the value has changed already
+        rotation_times.record_rotated(key)
         services = await recreate_consumers(_consumers([key]))
+        rotation_times.record_recreated(_all_recreated([key], services))
     finally:
         _main()._release_rotation()
 
@@ -987,6 +1006,7 @@ async def rotate_all_secrets() -> Dict:
                     if container not in not_deployed:
                         not_deployed.append(container)
                 rotated.append(key)
+                rotation_times.record_rotated(key)
             except EnvPendingError as e:       # a host write failed since the check above
                 logger.error("rotating %s refused: %s", key, e)
                 failed.append({"key": key, "detail": str(e)})
@@ -994,6 +1014,7 @@ async def rotate_all_secrets() -> Dict:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
         services = await recreate_consumers(_consumers(rotated))
+        rotation_times.record_recreated(_all_recreated(rotated, services))
     finally:
         _main()._release_rotation()
 

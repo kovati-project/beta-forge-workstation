@@ -99,6 +99,7 @@ else
         echo "     PHASE07_FORCE_JUPYTERLAB=1 bash scripts/deploy-phase07.sh to share GPU0 anyway."
     fi
 fi
+ensure_workstation_network
 # With no target, `up -d` would start every unprofiled service (label-studio).
 if (( ${#targets[@]} )); then
     docker compose -f "$REPO_ROOT/docker/compose.training.yml" up -d "${targets[@]}"
@@ -171,13 +172,13 @@ echo "2. Image LoRA workflow:"
 echo "   - Activate Loadout Manager profile: curl -X POST http://localhost:8800/activate/training-lora-image"
 echo "   - Access Kohya at https://kohya.ai.local (host port 7860 is loopback only: http://localhost:7860 on this machine)"
 echo "   - Tag images with WD14 tagger or use Label Studio"
-echo "   - Configure TOML file at configs/kohya/sdxl_lora.toml"
-echo "   - Start training from Kohya UI"
+echo "   - Start training from the Kohya UI, or with configs/kohya/sdxl_lora.toml (its first lines give the command)"
 echo ""
 echo "3. Text LoRA workflow:"
 echo "   - Prepare Alpaca format dataset in /data/datasets/text/formatted/"
-echo "   - Activate profile: curl -X POST http://localhost:8800/activate/training-lora-text"
-echo "   - Run: docker compose -f docker/compose.training.yml --profile training run axolotl accelerate launch -m axolotl.cli.train configs/axolotl/qlora_4gpu.yml"
+echo "   - Choose the config: AXOLOTL_CONFIG in docker/.env, a file in configs/axolotl/ (default qlora_4gpu.yml)"
+echo "   - Activate profile, which starts the training run at once: curl -X POST http://localhost:8800/activate/training-lora-text"
+echo "   - Follow it: docker logs -f axolotl"
 echo ""
 echo "4. Label Studio (annotation):"
 echo "   - http://${WORKSTATION_HOST}:8081"

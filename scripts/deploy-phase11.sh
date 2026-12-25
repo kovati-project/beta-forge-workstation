@@ -69,6 +69,7 @@ else
     # Start OpenHands service
     echo "Starting OpenHands..."
     remove_orphan openhands ai-codegen
+    ensure_workstation_network
     docker compose -f docker/compose.codegen.yml up -d openhands
     echo "✓ OpenHands container started"
     echo ""

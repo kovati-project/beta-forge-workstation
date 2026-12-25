@@ -15,8 +15,10 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -215,6 +217,108 @@ def test_allowed_connect_opens_a_tunnel(permissive):
     assert json.loads(data.split(b"\r\n\r\n", 1)[1])["path"] == "/through-the-tunnel"
 
 
+def test_a_name_is_reached_on_the_address_that_was_checked(permissive):
+    proxy, stub = permissive
+    status, body = _get(proxy, f"http://public.stubbed.invalid:{stub}/by-name")
+    assert status == 200
+    assert json.loads(body)["host"] == f"public.stubbed.invalid:{stub}"      # the name is kept for the site
+    status, s = _connect(proxy, f"public.stubbed.invalid:{stub}")
+    s.close()
+    assert status == "HTTP/1.1 200 Connection Established"
+
+
+@pytest.mark.parametrize("name", ["mixed.stubbed.invalid", "empty.stubbed.invalid"])
+def test_a_name_is_refused_unless_every_address_it_has_is_public(permissive, name):
+    proxy, stub = permissive
+    status, body = _get(proxy, f"http://{name}:{stub}/")
+    assert status == 403 and b'"method"' not in body
+    status, s = _connect(proxy, f"{name}:{stub}")
+    s.close()
+    assert status == "HTTP/1.1 403 Forbidden"
+
+
+class _Origin:
+    """A one-connection server on loopback, driven by the test."""
+
+    def __enter__(self):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener.settimeout(10)
+        self.port = self.listener.getsockname()[1]
+        self.conn = None
+        return self
+
+    def accept(self, *, request=False):
+        self.conn, _ = self.listener.accept()
+        self.conn.settimeout(10)
+        if request:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = self.conn.recv(4096)
+                assert chunk, "closed before the request arrived"
+                head += chunk
+        return self.conn
+
+    def closed_by_peer(self) -> bool:
+        try:
+            while self.conn.recv(4096):
+                pass
+        except ConnectionResetError:
+            pass
+        except TimeoutError:
+            return False
+        return True
+
+    def __exit__(self, *exc):
+        if self.conn:
+            self.conn.close()
+        self.listener.close()
+
+
+def _abort(sock):
+    """Close with a reset, as a client that dies does (not an orderly shutdown)."""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    sock.close()
+
+
+def test_a_response_that_dies_halfway_is_cut_off_not_left_hanging(permissive):
+    proxy, stub = permissive
+    with _Origin() as origin:
+        def serve():
+            conn = origin.accept(request=True)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\npartial")
+            time.sleep(0.2)
+            conn.close()
+
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        conn = http.client.HTTPConnection("127.0.0.1", proxy, timeout=5)
+        conn.request("GET", f"http://127.0.0.1:{origin.port}/")
+        response = conn.getresponse()
+        with pytest.raises(http.client.IncompleteRead):      # a time-out here would mean it hangs
+            response.read()
+        conn.close()
+        server.join(10)
+    assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
+
+
+@pytest.mark.parametrize("kind", ["tunnel", "request"])
+def test_a_client_that_goes_away_takes_the_upstream_connection_with_it(permissive, kind):
+    proxy, _ = permissive
+    with _Origin() as origin:
+        if kind == "tunnel":
+            status, client = _connect(proxy, f"127.0.0.1:{origin.port}")
+            assert status == "HTTP/1.1 200 Connection Established"
+            origin.accept()
+        else:                                                # an answer that never ends
+            client = socket.create_connection(("127.0.0.1", proxy), timeout=5)
+            client.sendall(f"GET http://127.0.0.1:{origin.port}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+            conn = origin.accept(request=True)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n")
+            assert b"200" in client.recv(4096)
+        _abort(client)
+        assert origin.closed_by_peer()
+
+
 def test_unreachable_allowed_destination_gets_502(permissive):
     proxy, _ = permissive
     with socket.socket() as s:                     # a port nothing listens on
@@ -226,7 +330,7 @@ def test_unreachable_allowed_destination_gets_502(permissive):
     assert status == "HTTP/1.1 502 Bad Gateway"
 
 
-@pytest.mark.parametrize("path", ["/s099", "/s000", "/s700", "/garbage", "/reset"])
+@pytest.mark.parametrize("path", ["/s099", "/s000", "/s700", "/garbage", "/reset", "/trailer"])
 def test_a_malformed_upstream_response_gets_502_and_the_proxy_keeps_serving(misbehaving, path):
     proc, proxy, stub, bad = misbehaving
     status, body = _get(proxy, f"http://127.0.0.1:{bad}{path}")
@@ -334,6 +438,21 @@ def test_auth_proxy_refuses_another_playwright_config(extra_args, extra_env):
     assert "PLAYWRIGHT_MCP_CONFIG cannot be used" in r.stderr
 
 
+def test_playwright_is_not_started_when_the_filter_cannot_listen(tmp_path):
+    started = tmp_path / "started"
+    command = [sys.executable, "-c", "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(60)",
+               str(started)]
+    with socket.create_server(("127.0.0.1", 0)) as taken:     # something else has the filter's port
+        r = subprocess.run(
+            [NODE, str(AUTH_PROXY), "--listen-port", str(_free_port()), "--upstream-port", str(_free_port()),
+             "--egress-port", str(taken.getsockname()[1]), "--", *command],
+            env=dict(os.environ, MCP_AUTH_TOKEN=TOKEN), capture_output=True, text=True, timeout=30)
+    assert r.returncode == 1
+    assert "cannot start the egress proxy" in r.stderr
+    time.sleep(0.5)
+    assert not started.exists()
+
+
 @pytest.mark.parametrize("ports", [("5", "6", "5"), ("5", "6", "6"), ("5", "6", "abc")])
 def test_auth_proxy_refuses_a_bad_egress_port(ports):
     listen, up, egress = ports
@@ -341,3 +460,36 @@ def test_auth_proxy_refuses_a_bad_egress_port(ports):
     r = subprocess.run([NODE, str(AUTH_PROXY), "--listen-port", listen, "--upstream-port", up,
                         "--egress-port", egress, "--", "true"], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 1
+
+
+# ── disable-tools.cjs: the image build step that keeps code out of Playwright's own process ──
+
+def _bundle(*tools):
+    return "".join(f'defineTool({{\n  capability: "core",\n  schema: {{\n    name: "{t}",\n  }},\n}});\n' for t in tools)
+
+
+def _disable(tmp_path, source, *tools):
+    bundle = tmp_path / "node_modules" / "playwright-core" / "lib" / "coreBundle.js"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text(source)
+    r = subprocess.run([NODE, str(HERE.parent / "disable-tools.cjs"), str(tmp_path), *tools],
+                       capture_output=True, text=True, timeout=30)
+    return r, bundle.read_text()
+
+
+def test_disable_tools_moves_only_the_listed_tools_out_of_core(tmp_path):
+    r, after = _disable(tmp_path, _bundle("run_code", "keep_me"), "run_code")
+    assert r.returncode == 0, r.stderr
+    assert after == _bundle("run_code", "keep_me").replace('"core"', '"kovati-disabled"', 1)
+
+
+@pytest.mark.parametrize("source", [
+    _bundle("first"),                                   # the second tool is not there (renamed upstream)
+    _bundle("first", "second", "second"),               # defined twice
+    _bundle("first") + 'name: "second"',                # there, but not written as expected
+], ids=["missing", "twice", "other-shape"])
+def test_disable_tools_fails_the_build_unless_each_tool_is_found_once(tmp_path, source):
+    r, after = _disable(tmp_path, source, "first", "second")
+    assert r.returncode == 1
+    assert "expected one definition of second" in r.stderr
+    assert after == source                              # nothing half-done is written
