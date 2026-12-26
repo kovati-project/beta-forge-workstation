@@ -38,8 +38,9 @@ def _save_file(lm, configs, active="default"):
 
 
 def _openai(**over):
-    return {"provider": "openai", "base_url": "http://vllm-4gpu:8000/v1", "model": "m",
-            "api_key": "", "runs_on": "auto", "timeout_s": 120, **over}
+    # The keys in the order the app writes them.
+    return {"provider": "openai", "model": "m", "api_key": "", "runs_on": "auto",
+            "timeout_s": 120, "base_url": "http://vllm-4gpu:8000/v1", **over}
 
 
 # ── new writes are refused ───────────────────────────────────────────────────
@@ -146,12 +147,122 @@ def test_a_surrogate_in_any_other_stored_setting_can_be_corrected(lm, field):
 
 def test_a_flat_file_with_a_surrogate_is_migrated_and_readable(lm):
     _file(lm).write_text(json.dumps({"base_url": "http://vllm-4gpu:8000/v1",
-                                     "model": "a" + LONE}))
+                                     "model": "a" + LONE, "api_key": "sk-fake-" + LONE}))
     assert _get(lm)["model"] == "a\ufffd"
-    assert _stored(lm)["model"] == "a\ufffd"
-    # the backup is the file as it was
-    backup = _file(lm).with_name("assistant.json.v1.bak")
-    assert json.loads(backup.read_text())["model"] == "a" + LONE
+    # rewritten in the new shape, with the values as they were
+    assert (_stored(lm)["model"], _stored(lm)["api_key"]) == ("a" + LONE, "sk-fake-" + LONE)
+
+
+# ── what a write leaves on disk ──────────────────────────────────────────────
+# Cleaned values are for reading. A stored one is replaced only by the request
+# that changes it.
+
+BAD = {"model": "a" + LONE, "api_key": "sk-fake-" + LONE,
+       "base_url": "http://vllm-4gpu:8000/v\udc00"}
+
+
+def _damaged(lm, active="default"):
+    """A good config, a damaged one and a spare, written as the app writes them."""
+    configs = {"default": _openai(), "old": _openai(**BAD), "spare": _openai()}
+    _file(lm).write_text(json.dumps({"version": 2, "active": active, "configs": configs},
+                                    indent=2))
+
+
+def _entry(lm, name="old"):
+    """The bytes of one config in the file."""
+    data = _file(lm).read_bytes()
+    start = data.index(f'    "{name}": {{'.encode())
+    return data[start:data.index(b"\n    }", start)]
+
+
+def _on_disk(lm, field):
+    return f'"{field}": {json.dumps(BAD[field])}'.encode() in _entry(lm)
+
+
+def _shown(lm, name="old"):
+    return {c["name"]: c for c in _get(lm)["configs"]}[name]
+
+
+@pytest.mark.parametrize("method,url,body", [
+    ("POST", "/api/assistant/configs/old/activate", None),
+    ("POST", "/api/assistant/configs/spare/activate", None),
+    ("PUT", "/api/assistant/config", {"model": "other"}),
+    ("PUT", "/api/assistant/configs/spare", {"api_key": "sk-fake-spare"}),
+    ("POST", "/api/assistant/configs", {"name": "new", "activate": True}),
+    ("DELETE", "/api/assistant/configs/spare", None),
+], ids=["activate-it", "activate-other", "edit-active", "edit-other", "create", "delete-other"])
+def test_a_write_to_another_config_leaves_the_stored_values(lm, method, url, body):
+    _damaged(lm)
+    before = _entry(lm)
+    written = _file(lm).read_bytes()
+    r = lm.client.request(method, url, json=body)
+    assert r.status_code == 200, r.text
+    assert "sk-fake-" not in r.text
+    assert _file(lm).read_bytes() != written
+    assert _entry(lm) == before
+    assert _shown(lm)["api_key_set"] is False
+
+
+def _form(lm, **edits):
+    """What the settings form sends: every setting as shown, and no key."""
+    shown = _shown(lm)
+    return {**{k: shown[k] for k in ("provider", "model", "base_url", "runs_on")}, **edits}
+
+
+@pytest.mark.parametrize("body", [
+    lambda lm: {"timeout_s": 30},
+    lambda lm: {"timeout_s": 30, "api_key": None},
+    lambda lm: _form(lm, timeout_s=30),
+], ids=["one-field", "null-key", "the-form"])
+def test_an_edit_of_another_setting_leaves_the_stored_values(lm, body):
+    _damaged(lm, active="old")
+    r = _send(lm, "PUT", "/api/assistant/config", body(lm))
+    assert r.status_code == 200, r.text
+    assert r.json()["model"] == "a\ufffd" and r.json()["api_key_set"] is False
+    assert all(_on_disk(lm, field) for field in BAD)
+    assert _stored(lm, "old")["timeout_s"] == 30
+
+
+@pytest.mark.parametrize("field,new", [
+    ("model", "good"), ("model", ""), ("base_url", "http://vllm-4gpu:8000/v1"),
+], ids=["model", "model-emptied", "base_url"])
+def test_an_edited_setting_replaces_only_that_stored_value(lm, field, new):
+    _damaged(lm, active="old")
+    r = _send(lm, "PUT", "/api/assistant/config", _form(lm, **{field: new}))
+    assert r.status_code == 200, r.text
+    assert _stored(lm, "old")[field] == new
+    assert all(_on_disk(lm, other) for other in BAD if other != field)
+
+
+@pytest.mark.parametrize("key", ["sk-fake-new", ""], ids=["new-key", "cleared"])
+def test_a_new_key_or_a_cleared_one_replaces_the_stored_key(lm, key):
+    _damaged(lm)
+    r = _send(lm, "PUT", "/api/assistant/configs/old", {"api_key": key})
+    assert r.status_code == 200, r.text
+    assert _stored(lm, "old")["api_key"] == key
+    assert _shown(lm)["api_key_set"] is bool(key)
+    assert _on_disk(lm, "model") and _on_disk(lm, "base_url")
+
+
+@pytest.mark.parametrize("change", [
+    {"base_url": "http://vllm-pair-a:8000/v1"},
+    {"provider": "anthropic"},
+    {"provider": "bedrock", "region": "us-east-1", "auth": "aws"},
+], ids=["url", "provider", "aws-credentials"])
+def test_a_key_that_cannot_be_sent_stays_until_replaced_or_cleared(lm, change):
+    """A good key is dropped when the endpoint changes, so that it is not sent
+    there. This one is never sent, and is the owner's to remove."""
+    _damaged(lm, active="old")
+    r = _send(lm, "PUT", "/api/assistant/config", change)
+    assert r.status_code == 200, r.text
+    assert r.json()["api_key_set"] is False
+    assert _on_disk(lm, "api_key")
+
+
+def test_deleting_the_damaged_config_removes_its_values(lm):
+    _damaged(lm)
+    assert lm.client.delete("/api/assistant/configs/old").status_code == 200
+    assert b"sk-fake-" not in _file(lm).read_bytes()
 
 
 def test_a_chat_with_a_stored_surrogate_key_sends_no_key_and_says_why(lm, monkeypatch, caplog):

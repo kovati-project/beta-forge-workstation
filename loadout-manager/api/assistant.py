@@ -316,20 +316,45 @@ def _clean_stored(raw: Dict) -> Dict:
     cfg = default_config(provider)
     allowed = set(COMMON_FIELDS) | set(PROVIDER_FIELDS[provider])
     cfg.update({k: v for k, v in raw.items() if k in allowed})
-    # A file written before _merge refused unpaired surrogates: no answer or
-    # request can be encoded with one. Replaced, so the config can be read and
-    # corrected; a key with characters replaced would be a different key, so it
-    # is dropped and api_key_set says to enter it again.
+    return cfg
+
+
+def _readable(cfg: Dict) -> Dict:
+    """A stored config as it is shown and used. A file written before _merge
+    refused unpaired surrogates can hold them, and no answer or request can be
+    encoded with one: they are replaced, and a key with one is left out (with
+    characters replaced it would be a different key). A copy: the file keeps
+    what it holds (_keeping_stored)."""
+    out = dict(cfg)
     for field, value in cfg.items():
         if not isinstance(value, str) or providers.well_formed(value) == value:
             continue
         if field == "api_key":
             warn_occasionally(logger, "A saved assistant API key holds an unpaired surrogate "
                                       "and is ignored; enter the API key again")
-            cfg[field] = ""
+            out[field] = ""
         else:
-            cfg[field] = providers.well_formed(value)
-    return cfg
+            out[field] = providers.well_formed(value)
+    return out
+
+
+def _keeping_stored(new: Dict, stored: Dict, update: Dict) -> Dict:
+    """``new``, what `update` made of the readable form of ``stored``, as it is
+    to be written: a value _readable changed stays as the file has it unless the
+    update changed it. For the key that is a new one, or "" to clear it. For
+    another setting it is anything but what was shown, which the settings form
+    sends back untouched."""
+    shown = _readable(stored)
+    out = dict(new)
+    for field, value in stored.items():
+        if value == shown[field]:
+            continue
+        if field == "api_key":
+            if update.get("api_key") is None:
+                out[field] = value
+        elif new.get(field) == shown[field]:
+            out[field] = value
+    return out
 
 
 UNREADABLE = ("The assistant config file cannot be read, so it is left as it is; "
@@ -438,13 +463,16 @@ def _open_store(path: Path):
 
 
 def load_store(path: Optional[Path] = None) -> Dict:
-    """{"active": name, "configs": {name: cfg}}. 503 when the file cannot be used."""
-    return _open_store(path or CONFIG_PATH)[0]
+    """{"active": name, "configs": {name: cfg}}, to read: each cfg is as _readable
+    gives it. 503 when the file cannot be used."""
+    store = _open_store(path or CONFIG_PATH)[0]
+    return {**store, "configs": {n: _readable(c) for n, c in store["configs"].items()}}
 
 
 def _store_to_change(path: Path) -> Dict:
-    """load_store for a change that is saved: also 503 when saving would drop
-    something the file holds. The caller holds _store_lock."""
+    """The store for a change that is saved, with its values as the file has them:
+    also 503 when saving would drop something it holds. The caller holds
+    _store_lock."""
     store, complete = _open_store(path)
     if not complete:
         _refuse(path, "a config in it cannot be used", NOT_SAVED)
@@ -658,9 +686,10 @@ def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = 
         store = _store_to_change(path)
         if current["name"] not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{current['name']}'")
-        store["configs"][current["name"]] = merged
+        saved = _keeping_stored(merged, store["configs"][current["name"]], update)
+        store["configs"][current["name"]] = saved
         _write_store(store, path)
-    return {"name": current["name"], **merged}
+    return {"name": current["name"], **_readable(saved)}
 
 
 def create_config(name: Any, update: Dict, valid_services: List[str],
@@ -691,7 +720,7 @@ def activate_config(name: str, path: Optional[Path] = None) -> Dict:
             raise UnknownConfig(f"No saved config named '{name}'")
         store["active"] = name
         _write_store(store, path)
-        return {"name": name, **store["configs"][name]}
+        return {"name": name, **_readable(store["configs"][name])}
 
 
 def delete_config(name: str, path: Optional[Path] = None) -> None:
