@@ -1004,6 +1004,15 @@ def test_security_policies_agree_with_the_middleware(ak, monkeypatch, switch, mo
     assert status == (401 if reported else 200)
 
 
+def test_security_policies_never_pair_off_with_a_reason(ak, monkeypatch):
+    """A settings change between the two reads must not report "off" with a source."""
+    import asyncio
+    monkeypatch.setattr(ak.admin.access, "auth_enforced", lambda: False)
+    monkeypatch.setattr(ak.admin.access, "auth_enforcement_source", lambda: "env")
+    policies = asyncio.run(ak.admin.get_security_policies())["policies"]
+    assert policies["require_auth"] is False and policies["require_auth_source"] is None
+
+
 def test_security_policies_have_none_of_the_old_constants(ak):
     text = json.dumps(ak.client.get("/api/admin/security-policies").json())
     for invented in ("password_min_length", "session_timeout_minutes", "login_attempts_limit",

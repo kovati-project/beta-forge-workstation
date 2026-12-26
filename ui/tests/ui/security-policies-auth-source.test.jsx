@@ -1,6 +1,8 @@
 // Admin › Security Policies says why API access requires credentials (#723):
 // appliance mode enforces sign-in whatever LOADOUT_REQUIRE_AUTH says, so a bare
 // "No" from the switch alone gave the wrong picture.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { adminPolicies } from '../../tools/mock-api/data.js';
 import { renderPage } from './helpers.jsx';
@@ -35,8 +37,52 @@ describe('Security Policies: require_auth source', () => {
     expect(row.querySelector('.policy-value').textContent).toBe('No');
   });
 
+  it('reads "No" when auth is off, whatever the source says', async () => {
+    const { row } = await requireAuthRow(withAuth(false, 'appliance'));
+    expect(row.querySelector('.policy-value').textContent).toBe('No');
+  });
+
+  it('shows the reason only on the require_auth row', async () => {
+    const body = adminPolicies();
+    const overrides = { 'GET /api/admin/security-policies': () => ({
+      ...body, policies: { ...body.policies, require_auth: true, require_auth_source: 'appliance', extra_flag: true },
+    }) };
+    const { container } = await renderPage('/admin/policies', { overrides });
+    const extra = [...container.querySelectorAll('.policy-item')]
+      .find((r) => r.querySelector('.policy-key').textContent === 'extra_flag');
+    expect(extra.querySelector('.policy-value').textContent).toBe('Yes');
+  });
+
   it('reads plain "Yes" from a backend that sends no source', async () => {
     const { row } = await requireAuthRow(withAuth(true, undefined));
     expect(row.querySelector('.policy-value').textContent).toBe('Yes');
+  });
+});
+
+// jsdom does no layout, so textContent cannot show clipping: check the CSS instead.
+// The longest value, "Yes (LOADOUT_REQUIRE_AUTH and appliance mode)", is wider
+// than a card, so the value must wrap, never be cut off or hidden (#726 review).
+describe('Security Policies: values wrap instead of being clipped', () => {
+  const css = readFileSync(join(process.cwd(), 'src/components/AdminPanel.css'), 'utf8');
+  const rulesFor = (selector) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, sel]) => sel.split(',').some((s) => s.trim().startsWith(selector)))
+    .map(([, , body]) => body);
+
+  it.each(['.policy-value', '.policy-item', '.policy-key', '.policies-grid'])('%s neither clips nor forbids wrapping', (selector) => {
+    const bodies = rulesFor(selector);
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) {
+      expect(body).not.toMatch(/white-space\s*:\s*(nowrap|pre)\b/);
+      expect(body).not.toMatch(/text-overflow\s*:/);
+      expect(body).not.toMatch(/overflow(-x)?\s*:\s*(hidden|clip)/);
+      expect(body).not.toMatch(/-webkit-line-clamp|line-clamp/);
+    }
+  });
+
+  it('.policy-value breaks long words and may shrink in its card', () => {
+    const body = rulesFor('.policy-value').join(';');
+    expect(body).toMatch(/overflow-wrap\s*:\s*anywhere/);
+    expect(body).toMatch(/min-width\s*:\s*0/);
+    expect(rulesFor('.policy-item').join(';')).toMatch(/flex-wrap\s*:\s*wrap/);
   });
 });
