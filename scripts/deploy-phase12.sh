@@ -14,8 +14,8 @@ Usage: bash scripts/deploy-phase12.sh [-h|--help]
 Deploys Phase 12, voice: starts Piper TTS and its OpenAI-compatible adapter
 (docker/compose.voice.yml). Whisper is not started here; loadouts include it.
 Creates /data/models/whisper, /data/models/piper and /data/audio with sudo, sets
-/data/audio to mode 755 (recursively) and removes a whisper container that is not
-part of the ai-inference project.
+/data/audio to mode 755 (recursively), and removes a stopped whisper, piper or
+piper-openai container left by another compose project.
 
 Environment:
   PHASE12_TIMEOUT        seconds to wait for Piper (default 300)

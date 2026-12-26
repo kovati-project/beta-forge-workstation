@@ -9,7 +9,7 @@ usage() {
 Usage: bash scripts/deploy-phase04.sh [-h|--help]
 
 Deploys Phase 04, image inference: starts rembg. When ComfyUI is running (the
-image-studio loadout), it installs ComfyUI-Manager in it and restarts it. Runs
+image-studio loadout) without ComfyUI-Manager, installs that and restarts it. Runs
 setup-storage-phase04.sh if the /data directories are missing, and removes a
 stopped comfyui or rembg container left by another compose project.
 

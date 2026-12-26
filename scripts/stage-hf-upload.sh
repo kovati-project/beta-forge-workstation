@@ -23,7 +23,7 @@ as yourself (needs `hf auth login` with a write token):
 
 Environment:
   MODELS_DIR    converted models (default /data/models/vllm)
-  STAGE_DIR     output, on the same filesystem (default /data/models/hf-upload)
+  STAGE_DIR     output, under the parent of MODELS_DIR (default /data/models/hf-upload)
   LICENSE_FROM  model in MODELS_DIR whose LICENSE is copied (default qwen3.8-27b-fp8)
   IMAGE         container image used (default vllm/vllm-openai:VLLM_TAG)
   VLLM_TAG      tag for the default image (default v0.23.0)

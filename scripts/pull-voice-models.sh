@@ -17,7 +17,8 @@ Usage: bash scripts/pull-voice-models.sh [-h|--help]
 
 Downloads the Whisper model into /data/models/whisper/hub and the Piper voices
 (PIPER_VOICE, en_US-ryan-high, en_US-lessac-medium) into /data/models/piper.
-Creates those directories and /data/audio with sudo and changes their owners.
+Creates those directories and /data/audio with sudo, and changes the owners of
+the two model directories.
 
 Environment (WHISPER_MODEL and PIPER_VOICE are read from docker/.env when unset):
   WHISPER_MODEL  Hugging Face repo (default Systran/faster-whisper-large-v3)

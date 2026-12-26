@@ -8,10 +8,11 @@
 # source args.sh, then no_args or help_arg with the argument checks. That is read
 # from the file first, and a script that does not match is reported and NOT run.
 #
-# What is run is a copy, with /data, /etc, /var, /opt, /srv and /tmp paths pointed
-# into a temp directory, no docker/.env, and a PATH that holds a few read-only
-# tools. Every other command (docker, sudo, systemctl, curl, apt, git, mkdir, ...)
-# is a stub or unknown: either way it is recorded and fails the test.
+# What is run is a copy, with /data, /etc, /var, /opt, /srv, /tmp, /usr, /bin and
+# /sbin paths pointed into a temp directory (so /usr/bin/docker does not exist), no
+# docker/.env, and a PATH that holds a few read-only tools. Every other command
+# (docker, sudo, systemctl, curl, apt, git, mkdir, ...) is a stub or unknown: either
+# way it is recorded and fails the test.
 #
 # Usage: bash scripts/tests/test-script-help.sh      (exit 0 = all passed)
 
@@ -57,9 +58,13 @@ TREE="$WORK/tree"
 FAKE="$WORK/root"
 BIN="$WORK/bin"
 LOG="$WORK/calls"
+# /usr, /bin and /sbin only where a path starts, not in "$VENV/bin/python"
+localised() {
+    sed -E "s#(/data|/etc|/var|/opt|/srv|/tmp)/#$FAKE\1/#g; s#(^|[^A-Za-z0-9_}./-])(/usr|/bin|/sbin)/#\1$FAKE\2/#g" "$1"
+}
 mkdir -p "$TREE/scripts/lib" "$TREE/docker" "$FAKE" "$BIN" "$WORK/home" "$WORK/elsewhere" "$WORK/tmp"
 for f in "$ROOT"/scripts/*.sh "$ROOT"/scripts/lib/*.sh; do
-    sed -E "s#(/data|/etc|/var|/opt|/srv|/tmp)/#$FAKE\1/#g" "$f" > "$TREE/scripts/${f#"$ROOT"/scripts/}"
+    localised "$f" > "$TREE/scripts/${f#"$ROOT"/scripts/}"
 done
 
 SHELL_BIN=$(type -P bash)
@@ -120,7 +125,8 @@ expect_usage_error() {
 
 # Is the argument handling the first thing the script does? Prints "none" (no_args),
 # "options" (help_arg and then the argument checks, down to the one on their number),
-# or nothing.
+# or nothing. Where arguments are allowed, one that starts with "-" must be refused
+# too: --no-such-option would otherwise get past the count and run the script.
 preamble() {
     awk '
         state == "heredoc" { if ($0 == "USAGE") state = "close"; next }
@@ -134,11 +140,14 @@ preamble() {
         state == "source" && $0 == "source \"$(dirname \"${BASH_SOURCE[0]}\")/lib/args.sh\"" { state = "call"; next }
         state == "call" && $0 == "no_args \"$@\"" { print "none"; exit }
         state == "call" && $0 == "help_arg \"$@\"" { state = "args"; next }
-        state == "args" && /^\[ \$# -(eq|le) [0-9]+ \] \|\| usage_error "[^"]*"$/ { print "options"; exit }
+        state == "args" && /^\[ \$# -(eq|le) [0-9]+ \] \|\| usage_error "[^"]*"$/ {
+            if (dash || /-eq 0 /) print "options"
+            exit
+        }
         state == "args" && /^[A-Z_]+=(true|false)$/ { next }
         state == "args" && /^if \[\[ "\$\{1-\}" == --[a-z-]+ \]\]; then [A-Z_]+=true; shift; fi$/ { next }
-        state == "args" && /^\[\[ "\$\{1-\}" != -\* \]\] \|\| usage_error "[^"]*"$/ { next }
-        state == "args" && /^for arg in "\$@"; do \[\[ "\$arg" != -\* \]\] \|\| usage_error "[^"]*"; done$/ { next }
+        state == "args" && /^\[\[ "\$\{1-\}" != -\* \]\] \|\| usage_error "[^"]*"$/ { dash = 1; next }
+        state == "args" && /^for arg in "\$@"; do \[\[ "\$arg" != -\* \]\] \|\| usage_error "[^"]*"; done$/ { dash = 1; next }
         { exit }
     ' "$1"
 }
@@ -159,6 +168,24 @@ expect_help probe.sh "Usage: probe" "$WORK/elsewhere" "$TREE/scripts/probe.sh" -
 expect_usage_error probe.sh --no-such-option
 expect_usage_error probe.sh ""
 rm "$TREE/scripts/probe.sh"
+
+# The two safeguards against running a script for real.
+sample() { # <argument checks>: a script that has them, and then a command
+    printf '%s\n' 'set -eu' 'usage() {' "    cat <<'USAGE'" 'Usage: x' USAGE '}' \
+        'source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"' "$@" 'docker ps' > "$WORK/sample.sh"
+    preamble "$WORK/sample.sh"
+}
+DASH='[[ "${1-}" != -* ]] || usage_error "x"'
+is() { if [ "$1" = "$2" ]; then pass; else fail "$3: wants '$2', got '$1'"; fi; }
+is "$(sample 'no_args "$@"')" none "no arguments"
+is "$(sample 'help_arg "$@"' '[ $# -eq 0 ] || usage_error "x"')" options "options, none left over"
+is "$(sample 'help_arg "$@"' "$DASH" '[ $# -le 1 ] || usage_error "x"')" options "one argument, no option"
+is "$(sample 'help_arg "$@"' '[ $# -le 1 ] || usage_error "x"')" "" "one argument, options not refused: not run"
+is "$(sample 'help_arg "$@"')" "" "no check on the arguments: not run"
+is "$(sample 'docker ps' 'no_args "$@"')" "" "a command before the check: not run"
+printf '%s\n' '/usr/bin/docker ps' 'x=$(/bin/rm a)' '"$VENV/bin/python" /sbin/ip' > "$WORK/sample.sh"
+is "$(localised "$WORK/sample.sh")" "$(printf '%s\n' "$FAKE/usr/bin/docker ps" "x=\$($FAKE/bin/rm a)" "\"\$VENV/bin/python\" $FAKE/sbin/ip")" \
+    "a command by absolute path is pointed away"
 # with a broken helper, no script that relies on it is run
 ARGS_LIB_OK=$(( FAILS == 0 ))
 

@@ -9,7 +9,8 @@ Usage: bash scripts/setup-storage-phase07.sh [-h|--help]
 
 Creates the dataset, checkpoint, model, output, notebook and n8n directories
 under /data with sudo, and gives them to the user running it (the n8n ones to
-uid 1000). Run it as yourself, not with sudo, or they end up owned by root.
+uid 1000; /data/unsloth stays as it is, owned by root when new). Run it as
+yourself, not with sudo, or they end up owned by root.
 USAGE
 }
 # shellcheck source=lib/args.sh

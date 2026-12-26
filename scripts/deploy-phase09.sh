@@ -13,7 +13,8 @@ Deploys Phase 09, storage: MinIO (image built here), Qdrant, PostgreSQL and
 Langfuse, then the MinIO buckets and Qdrant collections. Phase 06 must be
 running. Creates /data/minio and /data/documents with sudo; adds LANGFUSE_SALT
 to docker/.env and renders configs/postgres/init.sql when missing. An existing
-postgres or qdrant container is not recreated.
+postgres or qdrant container is not recreated, unless another compose project
+made it: a stopped container of these names from another project is removed.
 
 Environment:
   PHASE09_TIMEOUT        seconds to wait for each service (default 120)
@@ -23,8 +24,7 @@ Environment:
                          (default: PHASE09_PG_TIMEOUT)
   DISABLED_SERVICES      langfuse in it: not started (default: docker/.env)
   WORKSTATION_HOST       address printed for the services (default: docker/.env)
-  REMOVE_ORPHAN_FORCE=1  remove a running container of these names that belongs
-                         to another compose project
+  REMOVE_ORPHAN_FORCE=1  also remove such a container while it is running
 USAGE
 }
 # shellcheck source=lib/args.sh
