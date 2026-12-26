@@ -253,7 +253,11 @@ def keys(w):
 
 def security_policies(w):
     w.monkeypatch.setenv("LOADOUT_TRUSTED_PROXIES", "172.20.0.0/16")
-    return [_ok(w.client.get("/api/admin/security-policies"))]
+    admin = _ok(w.client.post("/api/keys/generate", params={"name": "p", "scope": "admin"}))["key"]
+    with w.monkeypatch.context() as m:      # require_auth_source is null while it is off
+        m.setenv("LOADOUT_REQUIRE_AUTH", "true")
+        return [_ok(w.client.get("/api/admin/security-policies",
+                                 headers={"Authorization": f"Bearer {admin}"}))]
 
 
 def setup_probe(w):
