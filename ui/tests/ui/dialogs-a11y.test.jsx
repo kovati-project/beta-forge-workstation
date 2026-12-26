@@ -99,7 +99,7 @@ describe('vector collection delete', () => {
 
   it('icon buttons have names, and the dialog survives a backdrop click but not Escape', async () => {
     const { container, api, dialog } = await openDelete();
-    expect(button(container, 'Re-embed docs')).toBeTruthy();
+    expect(button(container, 'Delete docs')).toBeTruthy();
     fireEvent.mouseDown(dialog.parentElement);
     expect(within(document.body).getByRole('dialog')).toBe(dialog);
     await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }); });

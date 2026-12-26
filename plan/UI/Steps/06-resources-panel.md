@@ -10,17 +10,17 @@ Compared with `ui/src/` (router in `ui/src/App.jsx`, `ui/src/pages/Resources.jsx
 |---|---|---|---|---|
 | 2. Layout | 2 | 0 | 0 | 0 |
 | 3. Models tab | 0 | 5 | 4 | 0 |
-| 4. Datasets tab | 1 | 1 | 5 | 0 |
+| 4. Datasets tab | 0 | 0 | 7 | 0 |
 | 5. Checkpoints tab | 0 | 0 | 4 | 0 |
 | 6. Vectors tab | 3 | 1 | 2 | 0 |
 | 7. Storage tab | 3 | 4 | 0 | 0 |
 | 8. API dependencies | 5 | 2 | 5 | 0 |
-| **Total** | 14 | 13 | 20 | 0 |
+| **Total** | 13 | 12 | 22 | 0 |
 
 Not built:
 - Dataset and checkpoint listing (no route; the tabs say so, PR #240): no issue.
-- Dataset upload: the Datasets tab has a drop zone and file picker, but they post to `POST /api/storage/upload`, which does not exist, so every upload fails. A known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
-- Re-embed: the Vectors tab shows a Re-embed button, but it posts to `POST /api/vectors/re-embed`, which does not exist. A known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
+- Dataset upload: `POST /api/storage/upload` does not exist, and the Datasets tab no longer shows a drop zone or file picker (removed in #709).
+- Re-embed: `POST /api/vectors/re-embed` does not exist, and the Vectors tab no longer shows a Re-embed button (removed in #709).
 - LoRA adapters and loading a LoRA (`POST /api/models/load-lora` answers 501), "Merge & Pull", creating a vector collection, Set Default and Copy model ID: no issue.
 - Previewing or deleting a dataset file from this panel: the routes exist (`GET /api/storage/preview`, `DELETE /api/storage/file`) but nothing in this panel calls them. No issue.
 
@@ -28,7 +28,8 @@ Not built:
 
 > **Design spec, not the current API** (checked 2026-12-25):
 > `/api/models`, dataset upload, bucket listing and re-embedding,
-> among others, were not built.
+> among others, were not built. The upload zone and the Re-embed button below are not
+> in the UI: copy datasets onto the workstation under `/data/datasets/`.
 > See [Routes as built](10-backend-api.md#routes-as-built).
 
 ## 1. Purpose
@@ -59,7 +60,7 @@ URL state: `/#/resources?tab=models` (or datasets, checkpoints, vectors, storage
 
 ## 3. Models Tab
 
-Source: `GET /api/models` — merged from Ollama API (`GET :11434/api/tags`) and vLLM loaded models. **[Changed]** no `GET /api/models`; Ollama is gone (PR #115). The tab reads `GET /api/models/vllm/local` and `GET /api/models/local`, `ui/src/components/ModelsTab.jsx`.
+Source: `GET /api/models` — merged from Ollama API (`GET :11434/api/tags`) and vLLM loaded models. **[Changed]** no `GET /api/models`; Ollama is gone (PR #115). The tab reads `GET /api/models/vllm/local` and `GET /api/models/local`, `ui/src/components/models/VllmModelsSection.jsx` and `LocalModelsSection.jsx` (tab: `ui/src/components/ModelsTab.jsx`).
 
 ### Ollama Models Table
 
@@ -121,11 +122,11 @@ Source: `GET /api/storage/buckets/training` (MinIO bucket listing). **[Not built
 └──────────────────────────────────────────────────────────┘
 ```
 
-`border: 2px dashed --border2`, `border-radius: 6px`. Drag-over state: `border-color: --cyan`, `background: --cyan-dim`. **[Built]** drop zone plus a file picker for the keyboard (#288), `ui/src/components/DatasetsTab.jsx`
+`border: 2px dashed --border2`, `border-radius: 6px`. Drag-over state: `border-color: --cyan`, `background: --cyan-dim`. **[Not built]** the drop zone and file picker were removed in #709
 
-Upload uses multipart form to `POST /api/storage/upload` with a `path` parameter (user selects destination: text/formatted or images). **[Not built]** the UI posts there (destination picked from the extension), but the route does not exist, so uploads fail. Known gap: `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
+Upload uses multipart form to `POST /api/storage/upload` with a `path` parameter (user selects destination: text/formatted or images). **[Not built]** the route does not exist, and the Datasets tab no longer shows an upload control (removed in #709).
 
-Progress bar shown per file: `VBar` component at 0-100% driven by XHR `upload.onprogress`. **[Changed]** a spinner, then one result line per file (#288); no progress bar
+Progress bar shown per file: `VBar` component at 0-100% driven by XHR `upload.onprogress`. **[Not built]** the upload spinner and result lines were removed in #709
 
 ### File Browser
 
@@ -191,7 +192,7 @@ Source: `GET /api/vectors/collections` (Qdrant REST API proxied). **[Built]** `u
 
 **Vector counts:** Formatted with `toLocaleString()`. **[Built]**
 
-**Re-embed action:** `POST /api/vectors/re-embed {collection}` — triggers re-ingestion pipeline (runs nomic-embed-text via Ollama, re-populates Qdrant). Shows progress indicator. **[Not built]** the button is shown and posts there, but the route does not exist, so it always fails. Known gap: `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
+**Re-embed action:** `POST /api/vectors/re-embed {collection}` — triggers re-ingestion pipeline (runs nomic-embed-text via Ollama, re-populates Qdrant). Shows progress indicator. **[Not built]** the route does not exist, and the Vectors tab no longer shows a Re-embed button (removed in #709).
 
 **Delete action:** Two-step confirmation (type collection name to confirm) → `DELETE /api/vectors/collections/{name}`. **[Built]**
 
@@ -266,8 +267,8 @@ Schedule:       0 6 * * *   (daily at 06:00)
 | Vector collections | `GET /api/vectors/collections` | Qdrant proxy **[Built]** |
 | Storage summary | `GET /api/storage/summary` | MinIO + PG + disk **[Built]** |
 | Backup history | `GET /api/backup/history` | Last 10 **[Built]** |
-| Upload | `POST /api/storage/upload` | Multipart **[Not built]** the UI calls it anyway |
+| Upload | `POST /api/storage/upload` | Multipart **[Not built]** no upload control in the Datasets tab (removed in #709) |
 | Pull model | `POST /api/models/pull` | Ollama pull **[Changed]** `POST /api/models/vllm/download` (Hugging Face) |
 | Load LoRA | `POST /api/models/load-lora` | Merge adapter **[Not built]** answers 501 |
-| Re-embed | `POST /api/vectors/re-embed` | Trigger pipeline **[Not built]** the UI calls it anyway |
+| Re-embed | `POST /api/vectors/re-embed` | Trigger pipeline **[Not built]** no Re-embed button in the Vectors tab (removed in #709) |
 | Run backup | `POST /api/backup/run` | Returns job ID **[Built]** `loadout-manager/api/backup.py` |

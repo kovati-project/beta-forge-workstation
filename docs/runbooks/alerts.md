@@ -330,7 +330,8 @@ list needs changing, not the host. Otherwise reseat the cable and check the swit
 for 1 minute: the container is stopped, crash-looping or not answering on its
 metrics port. The job is not always the container name: `gpu-dcgm` is
 `dcgm-exporter`, `node-metrics` is `node-exporter`, `docker-containers` is `cadvisor`
-(`configs/prometheus/prometheus.yml`). While `loadout-manager` is down no alert
+(`configs/prometheus/prometheus.yml`; [metrics.md](metrics.md) lists every job,
+and says why `caddy` and `minio` can be absent). While `loadout-manager` is down no alert
 notification leaves the host: check Prometheus `http://localhost:9091/alerts`.
 
 **Check:**

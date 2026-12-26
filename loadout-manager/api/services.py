@@ -9,7 +9,6 @@ from typing import Dict, Optional, Set
 from pathlib import Path
 import docker
 import docker.errors
-import yaml
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, Request
 
@@ -35,6 +34,7 @@ from . import service_locks  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
+from . import yaml_load  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
 from . import runtime  # noqa: E402  (list_inspected)
 
@@ -177,7 +177,7 @@ def _compose_gpu_services() -> Set[str]:
     found: Set[str] = set()
     for path in sorted(_COMPOSE_DIR.glob("compose.*.yml")):
         try:
-            doc = yaml.safe_load(path.read_text()) or {}
+            doc = yaml_load.load(path) or {}
         except Exception as e:
             logger.warning("GPU gate: cannot read %s: %s", path, e)
             continue
@@ -554,6 +554,13 @@ def _sdk_find(docker_name: str):
     return _find_exact(_list_named(docker_name), docker_name)
 
 
+def stop_grace(container) -> Optional[int]:
+    """The container's own stop grace period in seconds (compose
+    ``stop_grace_period``), None when it sets none. Passed to the SDK's stop and
+    restart, which also lengthens their HTTP timeout by it."""
+    return ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("StopTimeout")
+
+
 def _refuse_log_only(name: str) -> None:
     """409 for a service that is listed for its status and logs only."""
     reason = LOG_ONLY_SERVICES.get(name)
@@ -726,7 +733,7 @@ async def _stop(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Container '{docker_name}' not found")
 
     try:
-        await asyncio.to_thread(container.stop, timeout=10)
+        await asyncio.to_thread(container.stop, timeout=stop_grace(container))
         return {"status": "stopping", "service": name}
     except docker.errors.APIError as e:
         logger.error("Stopping %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))

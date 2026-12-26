@@ -35,7 +35,9 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
+from . import yaml_load
 from .env_number import env_number
+from .json_depth import TOO_DEEP, too_deep
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +58,6 @@ ACCENTS = {"cyan", "amber", "purple"}
 RETIRED = {"dual-stack"}
 MAX_SERVICES = 8
 MAX_DESCRIPTION = 200
-# A valid spec is a mapping of lists, two levels. Copying, printing and dumping a
-# value recurse into it and fail a few hundred levels down.
-MAX_DEPTH = 32
 
 # Custom loadouts the last merge() left out, name -> why (for the UI / assistant).
 _skipped: Dict[str, str] = {}
@@ -138,7 +137,7 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
         return cached
     catalog: Dict[str, Dict] = {}
     for f, path in zip(files, paths):
-        doc = yaml.safe_load(path.read_text()) or {}
+        doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
             svc = svc or {}
             catalog.setdefault(name, {
@@ -202,20 +201,6 @@ def _label(value) -> str:
     except ValueError:      # an integer past Python's digit limit (hex in YAML)
         text = hex(value)[:40] + "..."
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
-
-
-def _too_deep(value) -> bool:
-    """Whether ``value`` nests more than MAX_DEPTH containers. Does not recurse."""
-    containers = (dict, list, tuple, set)
-    level, seen = [value], set()
-    for _ in range(MAX_DEPTH):
-        inner = []
-        for v in level:
-            if isinstance(v, containers) and id(v) not in seen:
-                seen.add(id(v))     # YAML anchors can make a value contain itself
-                inner.extend(v.values() if isinstance(v, dict) else v)
-        level = inner
-    return any(isinstance(v, containers) and id(v) not in seen for v in level)
 
 
 def _profile_gpus(p: Dict) -> Set[str]:
@@ -372,7 +357,7 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
     path = path or CUSTOM_PATH
     if not path.exists():
         return {}
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml_load.load(path)
     if doc is None:
         return {}
     # Anything else must not read as "no loadouts": the next save would replace it.
@@ -408,8 +393,8 @@ def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
     except RecursionError:
         # A hand-edited entry can load and still be too deep to write back.
         # Refuse, rather than drop it; deleting that entry still works.
-        deep = sorted(_label(n) for n, sp in specs.items() if _too_deep(sp))
-        raise LoadoutError([f"stored loadout(s) {deep} are nested too deeply to save; "
+        deep = sorted(_label(n) for n, sp in specs.items() if too_deep(sp))
+        raise LoadoutError([f"stored loadout(s) {deep} are {TOO_DEEP} and cannot be saved; "
                             f"delete them or fix the custom loadouts file"])
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ("# Custom loadouts written by Loadout Manager (GUI / assistant).\n"
@@ -502,8 +487,8 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         if op == "update" and name not in specs:
             raise KeyError(name)
         catalog = compose_catalog(compose_dir, files)
-        if _too_deep(spec):     # before anything recurses into it
-            raise LoadoutError([f"spec is nested more than {MAX_DEPTH} levels deep"])
+        if too_deep(spec):      # before anything recurses into it
+            raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
         others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)
