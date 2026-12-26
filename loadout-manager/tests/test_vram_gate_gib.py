@@ -50,7 +50,7 @@ GB_WORD = re.compile(r"\bGB\b")
 
 @pytest.fixture(autouse=True)
 def _pin(lm, monkeypatch):
-    monkeypatch.setattr(lm.main, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
+    monkeypatch.setattr(lm.main.activation_gates, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
     monkeypatch.setitem(lm.main.config.FIXED_VRAM_GB, "whisper", WHISPER)
 
 
@@ -63,7 +63,7 @@ def _telemetry(free, total=None):
 
 
 def _check(lm, name, telemetry, outgoing_running=False):
-    return lm.main._check_vram(name, lm.profiles[name], telemetry, outgoing_running)
+    return lm.main.activation_gates._check_vram(name, lm.profiles[name], telemetry, outgoing_running)
 
 
 def _loadout(lm, name):
@@ -122,9 +122,9 @@ def test_the_driver_reserve_default_is_half_a_gib(lm, monkeypatch):
     (LOADOUT_VRAM_RESERVE_GB_PER_GPU unset) moving: every non-vLLM boundary
     above assumes 0.5 GiB."""
     monkeypatch.delenv("LOADOUT_VRAM_RESERVE_GB_PER_GPU", raising=False)
-    assert lm.main._vram_reserve_per_gpu() == RESERVE
+    assert lm.main.activation_gates._vram_reserve_per_gpu() == RESERVE
     monkeypatch.setenv("LOADOUT_VRAM_RESERVE_GB_PER_GPU", "not a number")
-    assert lm.main._vram_reserve_per_gpu() == RESERVE
+    assert lm.main.activation_gates._vram_reserve_per_gpu() == RESERVE
 
 
 # ── the messages say GiB ─────────────────────────────────────────────────────

@@ -29,7 +29,7 @@ RESERVE = 0.5
 
 @pytest.fixture(autouse=True)
 def _pin_reserve(lm, monkeypatch):
-    monkeypatch.setattr(lm.main, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
+    monkeypatch.setattr(lm.main.activation_gates, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
 
 
 def threshold(h, name, required):

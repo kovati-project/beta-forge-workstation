@@ -18,6 +18,15 @@ vi.mock('../../src/pages/Help.jsx', async (importOriginal) => {
   await help.arrived;
   return importOriginal();
 });
+const voice = vi.hoisted(() => {
+  let arrive;
+  const arrived = new Promise((resolve) => { arrive = resolve; });
+  return { arrived, arrive: () => arrive() };
+});
+vi.mock('../../src/pages/Voice.jsx', async (importOriginal) => {
+  await voice.arrived;
+  return importOriginal();
+});
 // These two never arrive: the import is rejected, as for a file that is gone.
 vi.mock('../../src/pages/Operations.jsx', () => { throw new TypeError('Failed to fetch dynamically imported module'); });
 vi.mock('../../src/pages/Setup.jsx', () => { throw new TypeError('Failed to fetch dynamically imported module'); });
@@ -42,6 +51,22 @@ describe('a page that is still loading', () => {
     expect(main.querySelector('h1').textContent).toBe('Help');
     // the same shell as before, not a new one
     expect(container.querySelector('.main-content')).toBe(main);
+  });
+});
+
+describe('a menu link to a page that is still loading', () => {
+  it('leaves the old page at once and says that the new one loads', async () => {
+    const { container, api } = await renderPage('/dashboard');
+    expect(container.querySelector('.topbar-page-name').textContent).toBe('Dashboard');
+
+    await act(async () => { fireEvent.click(sidebarLink(container, 'Voice')); });
+    expect(container.querySelector('.topbar-page-name').textContent).toBe('Voice');
+    await waitFor(() => expect(container.querySelector('.page-loading [role="status"]')?.textContent).toBe('Loading…'));
+
+    await act(async () => { voice.arrive(); });
+    await settle(api);
+    expect(container.querySelector('.page-loading')).toBeNull();
+    expect(container.querySelector('.main-content h1').textContent).toBe('Voice');
   });
 });
 

@@ -171,7 +171,7 @@ def test_vllm_utilization_of_an_unreadable_compose_file(lm, compose_dir, caplog)
     (compose_dir / "compose.studio.yml").write_text(UNTERMINATED)
     profile = {"compose_files": ["compose.studio.yml"], "gpu_assignment": {"a": [0]}}
     with caplog.at_level(logging.DEBUG):
-        assert lm.main._vllm_gpu_fractions(profile) == {}
+        assert lm.main.activation_gates._vllm_gpu_fractions(profile) == {}
     _clean(caplog)
     assert "ScannerError in compose.studio.yml" in caplog.text
 

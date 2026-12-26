@@ -7,5 +7,5 @@ it('captureConsole sees an error that jsdom reports', () => {
   const con = captureConsole();
   window.alert('not in jsdom');
   expect(con.unexpected()).toHaveLength(1);
-  expect(con.unexpected()[0]).toMatch(/Not implemented: window\.alert|Not implemented: Window's alert\(\)/);
+  expect(con.unexpected()[0]).toMatch(/Not implemented: Window's alert\(\)/);
 });
