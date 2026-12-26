@@ -422,7 +422,8 @@ def _under_data(path: str, *, follow_symlinks: bool = True) -> Path:
 # copies docker/.env there), loadout-manager/ (assistant.json, the VPN key,
 # alertmanager.yml) and other services' own state. An allowlist, so that a new
 # directory under /data is private until somebody adds it here. training/ is what
-# the UI's Text LoRA dataset picker browses.
+# the UI's Text LoRA dataset picker browsed before it moved to datasets/, which
+# the trainers mount; it stays readable for files put there.
 READABLE_ROOTS = ("datasets", "outputs", "models", "checkpoints", "training")
 
 # models/hf-cache and models/whisper are HF_HOME of the model servers
